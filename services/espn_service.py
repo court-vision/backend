@@ -20,7 +20,7 @@ import json
 from schemas.espn import ValidateLeagueResp, PlayerResp, LeagueInfo, TeamDataResp
 from schemas.matchup import MatchupResp, MatchupData, MatchupTeamResp, MatchupPlayerResp
 from utils.constants import ESPN_FANTASY_ENDPOINT
-from utils.espn_helpers import TEAM_ABBREV_CORRECTIONS, POSITION_MAP, PRO_TEAM_MAP, STATS_MAP, STAT_ID_MAP, AVG_WINDOW_MAP, json_parsing
+from utils.espn_helpers import TEAM_ABBREV_CORRECTIONS, POSITION_MAP, PRO_TEAM_MAP, STATS_MAP, STAT_ID_MAP, AVG_WINDOW_MAP, first_values
 from schemas.common import ApiStatus
 from services.schedule_service import (
     espn_scoring_periods,
@@ -72,28 +72,38 @@ class PoolEntry:
     waivers_until: Optional[date] = None
 
 
+# The keys Player finds by search (json_parsing's first match), all read in one walk
+_PLAYER_KEYS = ('fullName', 'id', 'defaultPositionId', 'eligibleSlots', 'acquisitionType', 'proTeamId',
+                'injuryStatus', 'positionalRanking', 'expectedReturnDate')
+
+
 class Player(object):
     '''Player are part of team'''
     def __init__(self, data, year, pro_team_schedule = None):
-        self.name = json_parsing(data, 'fullName')
-        self.playerId = json_parsing(data, 'id')
+        found = first_values(data, _PLAYER_KEYS)
+
+        def first(key):
+            return found.get(key, [])   # what json_parsing answers when nothing matches
+
+        self.name = first('fullName')
+        self.playerId = first('id')
         self.year = year
-        self.defaultPositionId = json_parsing(data, 'defaultPositionId')
+        self.defaultPositionId = first('defaultPositionId')
         self.position = POSITION_MAP[self.defaultPositionId - 1]
         self.lineupSlot = POSITION_MAP.get(data.get('lineupSlotId'), '')
-        self.eligibleSlots = [POSITION_MAP[pos] for pos in json_parsing(data, 'eligibleSlots')]
-        self.acquisitionType = json_parsing(data, 'acquisitionType')
-        self.proTeam = PRO_TEAM_MAP[json_parsing(data, 'proTeamId')]
-        self.injuryStatus = json_parsing(data, 'injuryStatus')
-        self.posRank = json_parsing(data, 'positionalRanking')
+        self.eligibleSlots = [POSITION_MAP[pos] for pos in first('eligibleSlots')]
+        self.acquisitionType = first('acquisitionType')
+        self.proTeam = PRO_TEAM_MAP[first('proTeamId')]
+        self.injuryStatus = first('injuryStatus')
+        self.posRank = first('positionalRanking')
         self.stats = {}
         self.schedule = {}
         self.news = {}
-        expected_return_date = json_parsing(data, 'expectedReturnDate')
+        expected_return_date = first('expectedReturnDate')
         self.expected_return_date = datetime(*expected_return_date).date() if expected_return_date else None
 
         if pro_team_schedule:
-            pro_team_id = json_parsing(data, 'proTeamId')
+            pro_team_id = first('proTeamId')
             pro_team = pro_team_schedule.get(pro_team_id, {})
             for key in pro_team:
                 game = pro_team[key][0]

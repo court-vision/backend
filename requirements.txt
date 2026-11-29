@@ -28,6 +28,8 @@ yoyo-migrations==9.0.0
 
 # Data processing
 numpy==2.3.4
+# ESPN bodies parse 2-3x faster than with json (services/providers/http.py)
+orjson==3.13.0
 pandas==2.2.3
 python-dateutil==2.9.0.post0
 pytz==2025.2

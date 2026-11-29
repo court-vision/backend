@@ -230,6 +230,36 @@ async def test_bad_json_and_missing_key_map_to_bad_response(http):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+@pytest.mark.parametrize("text, expected", [
+    # orjson reads ESPN's bodies; these are the ones it refuses and json reads
+    ('{"teams": [], "ratio": NaN}', None),
+    ('{"teams": [], "big": 1e400}', {"teams": [], "big": float("inf")}),
+    ('{"teams": [], "name": "\\ud800"}', {"teams": [], "name": "\ud800"}),
+    ('\ufeff{"teams": []}', {"teams": []}),
+])
+async def test_a_body_orjson_refuses_is_read_as_json_reads_it(http, text, expected):
+    http.queue = [response(200, text)]
+    body = await provider_http.provider_get("espn", URL, expect_key="teams")
+    if expected is None:   # NaN != NaN: compare the shape
+        assert body["teams"] == [] and body["ratio"] != body["ratio"]
+    else:
+        assert body == expected
+
+
+@pytest.mark.unit
+def test_bodies_parse_identically_with_orjson_and_json():
+    import json
+
+    import orjson
+
+    text = '{"a": [1, 2.5, -0.0, 1e-07, true, null, "é\\u00e9"], "b": {"c": 12345678901234}}'
+    response = httpx.Response(200, content=text.encode())
+    assert provider_http._parse_body(response) == json.loads(text)
+    assert orjson.loads(text) == json.loads(text)   # the fast path took it, not the fallback
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_post_never_retries(http):
     http.queue = [response(400, {"error": "INVALID_REFRESH_TOKEN"})]
     with pytest.raises(ProviderAuthError):

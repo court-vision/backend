@@ -12,21 +12,60 @@ ESPN's, so Yahoo resolves by normalized name; matching a Yahoo id against
 `espn_id` would silently return a different player.
 """
 
+import threading
+import time
 from typing import Optional
 
 from db.models.nba.players import Player as PlayerModel
 from services.player_service import _normalize_name
 
+# ESPN id -> NBA id answers kept for ESPN_ID_MEMO_SECONDS. One page load asks for the
+# same roster's ids several times (a Week desk /week read three), and the map changes
+# only when data-platform links a player. Only found ids are kept: an id with no
+# nba.players row is asked again every time, so a newly linked player resolves at once.
+ESPN_ID_MEMO_SECONDS = 300.0
+ESPN_ID_MEMO_MAX = 20_000
+_espn_memo: dict[int, int] = {}
+_espn_memo_started = 0.0
+_espn_memo_lock = threading.Lock()
+
+
+def clear_espn_id_memo() -> None:
+    global _espn_memo_started
+    with _espn_memo_lock:
+        _espn_memo.clear()
+        _espn_memo_started = 0.0
+
 
 def nba_ids_by_espn_id(espn_ids: list[int]) -> dict[int, int]:
     """Map ESPN player ID -> NBA player ID for the ids given."""
+    global _espn_memo_started
     if not espn_ids:
         return {}
-    return {
+    found: dict[int, int] = {}
+    missing: list[int] = []
+    with _espn_memo_lock:
+        now = time.monotonic()
+        if now - _espn_memo_started >= ESPN_ID_MEMO_SECONDS or len(_espn_memo) >= ESPN_ID_MEMO_MAX:
+            _espn_memo.clear()
+            _espn_memo_started = now
+        for espn_id in espn_ids:
+            nba_id = _espn_memo.get(espn_id)
+            if nba_id is None:
+                missing.append(espn_id)
+            else:
+                found[espn_id] = nba_id
+    if not missing:
+        return found
+    read = {
         row.espn_id: row.id
         for row in PlayerModel.select(PlayerModel.id, PlayerModel.espn_id)
-        .where(PlayerModel.espn_id.in_(espn_ids))
+        .where(PlayerModel.espn_id.in_(missing))
     }
+    with _espn_memo_lock:
+        _espn_memo.update(read)
+    found.update(read)
+    return found
 
 
 def nba_ids_by_name(names: list[str]) -> dict[str, int]:

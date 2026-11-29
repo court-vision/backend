@@ -204,6 +204,31 @@ def json_parsing(obj, key):
     results = extract(obj, arr, key)
     return results[0] if results else results
 
+
+def first_values(obj, keys) -> dict:
+    """`json_parsing` for several keys in one walk: each key's first match, found in the
+    same depth-first order. A key with no match is left out (`json_parsing` answers []).
+
+    `Player` reads nine keys from a player's JSON, and a walk per key was most of the
+    CPU of a free-agent read (300 players: about 60 ms, on the one event loop).
+    """
+    wanted = frozenset(keys)
+    found: dict = {}
+
+    def walk(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if isinstance(v, dict) or (isinstance(v, list) and v and isinstance(v[0], (list, dict))):
+                    walk(v)
+                elif k in wanted and k not in found:
+                    found[k] = v
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(obj)
+    return found
+
 def remove_diacritics(s: str) -> str:
     """Removes diacritics from a string"""
     return ''.join(c for c in unicodedata.normalize('NFD', s) if unicodedata.category(c) != 'Mn')

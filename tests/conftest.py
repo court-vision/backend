@@ -57,6 +57,26 @@ def empty_category_value_cache():
 
 
 @pytest.fixture(autouse=True)
+def empty_nba_read_holds():
+    """The latest rolling snapshot date (db.models.nba.player_rolling_stats) and the ESPN id ->
+    NBA id memo (services.providers.identity) are held per process; one test's rows must never
+    answer for the next. Looked up in sys.modules, as above."""
+    import sys
+
+    def clear():
+        rolling = sys.modules.get("db.models.nba.player_rolling_stats")
+        if rolling is not None:
+            rolling.clear_latest_date_hold()
+        identity = sys.modules.get("services.providers.identity")
+        if identity is not None:
+            identity.clear_espn_id_memo()
+
+    clear()
+    yield
+    clear()
+
+
+@pytest.fixture(autouse=True)
 def empty_draft_live_cache():
     """The stored boards' facts beside an in-season draft board are cached per process
     (services.draft_live); one test's seeded days must never answer for the next."""
