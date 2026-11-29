@@ -14,6 +14,7 @@ The season is `settings.nba_season` (derived from today's date unless pinned).
 
 from __future__ import annotations
 
+import functools
 import json
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
@@ -82,8 +83,14 @@ def assert_calendar_available(season: Optional[str] = None) -> None:
     log.info("calendar_loaded", season=_season(season), weeks=get_max_week(season))
 
 
+@functools.lru_cache(maxsize=4096)
 def _parse_date(date_str: str) -> date:
-    """Parse date string in MM/DD/YYYY format."""
+    """Parse date string in MM/DD/YYYY format.
+
+    Cached: the season calendar holds a few hundred distinct dates, and one
+    `get_season_bounds` call parsed about 870 of them with strptime. A `date` is
+    immutable, so handing out the same object is safe.
+    """
     return datetime.strptime(date_str, "%m/%d/%Y").date()
 
 

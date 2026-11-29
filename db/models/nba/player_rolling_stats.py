@@ -9,6 +9,7 @@ Stats are per-game averages; shooting percentages are computed from
 window totals (sum FGM / sum FGA) rather than averaged per-game.
 """
 
+import time
 from datetime import datetime
 from uuid import UUID
 
@@ -25,6 +26,14 @@ from peewee import (
 from db.base import BaseModel
 from db.models.nba.players import Player
 from db.models.nba.teams import NBATeam
+
+# `PlayerRollingStats._latest_as_of`'s answers per window: (monotonic time read, date)
+LATEST_DATE_HOLD_SECONDS = 60.0
+_latest_held: dict[int, tuple[float, object]] = {}
+
+
+def clear_latest_date_hold() -> None:
+    _latest_held.clear()
 
 
 class PlayerRollingStats(BaseModel):
@@ -193,13 +202,26 @@ class PlayerRollingStats(BaseModel):
 
     @classmethod
     def _latest_as_of(cls, window_days: int):
-        return (
+        """The newest snapshot date for a window, held for LATEST_DATE_HOLD_SECONDS.
+
+        Every valued read asks for it (an /actions read twice), and it changes once a
+        night, when data-platform writes the next snapshot. Older snapshots stay in the
+        table, so a read that still holds yesterday's date answers from yesterday's
+        rows for at most a minute.
+        """
+        now = time.monotonic()
+        held = _latest_held.get(window_days)
+        if held is not None and now - held[0] < LATEST_DATE_HOLD_SECONDS:
+            return held[1]
+        latest = (
             cls.select(cls.as_of_date)
             .where(cls.window_days == window_days)
             .order_by(cls.as_of_date.desc())
             .limit(1)
             .scalar()
         )
+        _latest_held[window_days] = (now, latest)
+        return latest
 
     @classmethod
     def latest_fresh_date(cls, window_days: int, today=None):

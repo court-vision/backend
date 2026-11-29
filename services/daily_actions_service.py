@@ -398,6 +398,11 @@ def _next_game_label(team: str, pool: StreamerData, streamer_day: date) -> Optio
     return f"next plays {(pool.start_date + timedelta(days=min(later))).strftime('%a')}"
 
 
+async def _answer(value):
+    """An awaitable of `value`, for a lookup a read skips inside an `asyncio.gather`."""
+    return value
+
+
 # ------------------------------- service ------------------------------- #
 
 
@@ -435,22 +440,13 @@ class DailyActionsService:
         players = planner_players(state)
         counts = slot_counts_of(state)
         today = date.fromisoformat(state.nba_date) if state.nba_date else None
-        verdicts = await _verdicts_for(team.team_id, state, today)
-        # The fill as auto-lineup will make it, with Dime's holds (services/steering.py), over our
-        # verdicts; IR on ESPN's own statuses, for the players who sit today. IR wins: the fill
-        # doesn't start a bench player headed there
-        holds = await steering.holds_for(team.team_id, today) if today else []
-        fill_players = planner_players(state, planner_verdicts(list(verdicts.values()), today)) if verdicts else players
-        ir = plan_ir(players, counts, playing=plays_today(fill_players))
-        fill = steering.fill_with(ir_first(fill_players, ir), counts, holds, today)
         value_kind = state.players[0].value_kind if state.players else "fpts"
 
-        suggestion: Optional[TransactionSuggestion] = None
-        pickup_game: Optional[tuple[str, Optional[str]]] = None
-        drop_next: Optional[str] = None
+        # The pool suggests a move only when it is for the board's day and in its value kind
+        board_day = today
+        pool_fits = False
         if pool_data is not None:
             streamer_day = pool_data.start_date + timedelta(days=pool_data.target_day or 0)
-            board_day = date.fromisoformat(state.nba_date) if state.nba_date else None
             if board_day != streamer_day:
                 streamers_error = "day_mismatch"
                 log.info("daily_actions_day_mismatch", team_id=team.team_id, board=state.nba_date,
@@ -458,15 +454,34 @@ class DailyActionsService:
             elif pool_data.value_kind != value_kind:
                 streamers_error = "value_kind_mismatch"
             else:
-                ir_eligible = {p.player_id: p.ir_eligible for p in players}
-                # Never a protected player as the drop (the write chain refuses one anyway)
-                protected = await roster_protection.ids_soft(team.team_id)
-                candidates = [] if has_open_seat(state) else drop_candidates(state, ir_eligible, protected)
-                evidence = await _drop_evidence_for(league_info, candidates) if candidates else None
-                suggestion = suggest_transaction(
-                    state, pool_data.streamers, ir_eligible=ir_eligible, ratio=ratio, evidence=evidence,
-                    protected=protected,
-                )
+                pool_fits = True
+
+        # Three independent lookups, none of which raises (each logs a failure and answers
+        # empty): read them together rather than one after another
+        verdicts, holds, protected = await asyncio.gather(
+            _verdicts_for(team.team_id, state, today),
+            steering.holds_for(team.team_id, today) if today else _answer([]),
+            # Never a protected player as the drop (the write chain refuses one anyway)
+            roster_protection.ids_soft(team.team_id) if pool_fits else _answer(frozenset()),
+        )
+        # The fill as auto-lineup will make it, with Dime's holds (services/steering.py), over our
+        # verdicts; IR on ESPN's own statuses, for the players who sit today. IR wins: the fill
+        # doesn't start a bench player headed there
+        fill_players = planner_players(state, planner_verdicts(list(verdicts.values()), today)) if verdicts else players
+        ir = plan_ir(players, counts, playing=plays_today(fill_players))
+        fill = steering.fill_with(ir_first(fill_players, ir), counts, holds, today)
+
+        suggestion: Optional[TransactionSuggestion] = None
+        pickup_game: Optional[tuple[str, Optional[str]]] = None
+        drop_next: Optional[str] = None
+        if pool_fits:
+            ir_eligible = {p.player_id: p.ir_eligible for p in players}
+            candidates = [] if has_open_seat(state) else drop_candidates(state, ir_eligible, protected)
+            evidence = await _drop_evidence_for(league_info, candidates) if candidates else None
+            suggestion = suggest_transaction(
+                state, pool_data.streamers, ir_eligible=ir_eligible, ratio=ratio, evidence=evidence,
+                protected=protected,
+            )
             if suggestion is not None and board_day is not None:
                 pickup_game = await _pickup_game(suggestion.pickup, board_day)
                 if suggestion.drop is not None:
