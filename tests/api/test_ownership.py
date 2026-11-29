@@ -36,6 +36,7 @@ TEAM_SCOPED_PATHS = [
     "/v1/internal/matchups/season-summary/999",
     "/v1/internal/matchups/daily/999?date=2026-01-15",
     "/v1/internal/teams/999/league",
+    "/v1/internal/teams/999/activity",
 ]
 
 VALID_SAVE_BODY = {

@@ -82,7 +82,7 @@ def make_test_app() -> FastAPI:
         rankings as internal_rankings, sqlmate as internal_sqlmate,
         drafts, lineup_editor, jobs, team_streamers, roster_transactions,
         connections, ai, scheduled_pickups, stream_lanes, lineup_snapshots,
-        app_map, holds, protections,
+        app_map, holds, protections, team_activity,
     )
     from api.v1.public import (
         rankings, players, games,
@@ -138,6 +138,7 @@ def make_test_app() -> FastAPI:
     api_v1_internal.include_router(drafts.router)
     api_v1_internal.include_router(lineup_editor.router)
     api_v1_internal.include_router(lineup_snapshots.router)
+    api_v1_internal.include_router(team_activity.router)
     api_v1_internal.include_router(jobs.router)
     api_v1_internal.include_router(team_streamers.router)
     api_v1_internal.include_router(roster_transactions.router)
