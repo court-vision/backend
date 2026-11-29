@@ -616,12 +616,21 @@ def test_a_scheduled_pickups_player_listed_out_is_worth_nothing_under_any_value(
     def plan_lanes(board, holder_ids, pool, days, pending, budget, rehold, values=None, steer=None, day_values=None):
         seen["pool"] = {f.player_id: f.value for f in pool}
         seen["values"] = values
-        return original(board, holder_ids, pool, days, pending, budget, rehold, values)
+        seen["day_values"] = day_values
+        return original(board, holder_ids, pool, days, pending, budget, rehold, values, steer, day_values)
     monkeypatch.setattr(fantasy, "plan_lanes", plan_lanes)
     plan(value="blk")
     assert seen["pool"][50] == 0.0 and seen["values"][50] == 0.0 and seen["values"][10] == 3.0
     plan()
     assert seen["pool"][50] == 0.0 and seen["values"] is None
+    # The projection still prices his nights (it expects him back): the plan does not read them
+    lanes.day_values = {50: (None, 33.0, 33.0), 10: (None, 41.0, 20.0)}
+    plan()
+    assert seen["day_values"] == {10: (None, 41.0, 20.0)}
+    # Not listed out, he is priced each night like anyone else
+    lanes.scheduled_pool = ([fa(50, "LAL", value=22.0, positions=("C",), pos=5)], set())
+    plan()
+    assert seen["day_values"][50] == (None, 33.0, 33.0)
 
 
 @pytest.mark.unit

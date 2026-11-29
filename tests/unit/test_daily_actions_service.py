@@ -531,6 +531,23 @@ def test_the_pickup_is_the_free_agent_expected_to_score_the_most_tonight_not_the
 
 
 @pytest.mark.unit
+def test_an_unpriced_free_agent_keeps_the_rule_it_was_when_no_priced_one_is_worth_the_drop():
+    players = full_board({12: player(12, "P12", BE, game=False, value=10.0)})
+    drop = evidence(season={12: 30.0})                                   # the bar tonight is 25.5
+    unpriced = pick(91, "unpriced", value=30.0, game_days=(0,))
+    weak = pick(92, "priced, weak", value=28.0, live=(10.0,), game_days=(0,))
+    strong = pick(93, "priced, strong", value=12.0, live=(27.0,), game_days=(0,))
+    # the first the search lists is unpriced and his average is worth it: offered, as before the prices
+    assert suggest(players, [unpriced, weak], day=0, evidence=drop).pickup.player_id == 91
+    # a priced one worth the drop still comes first
+    assert suggest(players, [unpriced, weak, strong], day=0, evidence=drop).pickup.player_id == 93
+    # only the first listed is the old rule's: a priced one that fails is not passed over for a later unpriced one
+    assert suggest(players, [weak, unpriced], day=0, evidence=drop) is None
+    # and his average has to clear the bar too
+    assert suggest(players, [pick(94, "unpriced, weak", value=20.0, game_days=(0,)), weak], day=0, evidence=drop) is None
+
+
+@pytest.mark.unit
 def test_a_back_to_back_counts_both_nights_for_the_choice_and_tonight_alone_for_the_ratio():
     players = full_board({12: player(12, "P12", BE, game=False, value=10.0)})
     one_night = pick(91, "one night", live=(26.0, 24.0), game_days=(2, 5))

@@ -275,6 +275,24 @@ def test_a_streamer_the_projection_has_on_another_schedule_keeps_his_averages_al
 
 
 @pytest.mark.unit
+def test_a_day_his_listed_team_is_off_has_no_price_even_when_the_projection_has_one(stubbed, monkeypatch, live_prices):
+    """Traded this morning to LAL (one game left, Friday); the projection still has him on a team
+    that plays tonight and Friday. His Friday is priced, so he is; tonight is not his game."""
+    _espn_fas(monkeypatch, [_fa(2, "Just Traded", "LAL", 12.0)])
+    week = [date(2026, 11, 2) + timedelta(days=d) for d in range(7)]
+    live_prices([_live(102, 2, "DEN", [["2026-11-04", "2026-12-31", 20, 1.0, 30.0, 1.0]])],
+                {"DEN": [week[2], week[4]], "LAL": [week[4]]}, as_of=date(2026, 11, 4))
+    from services.providers.adapters import EspnAdapter
+
+    monkeypatch.setattr(EspnAdapter, "nba_ids", lambda self, rows: {2: 102})
+
+    resp = asyncio.run(StreamerService.find_streamers(ESPN, fa_count=10, mode=StreamerMode.WEEK, avg_days=7))
+
+    (s,) = resp.data.streamers
+    assert (s.game_days, s.live_values, s.live_week, s.live_day) == ([4], [15.0], 15.0, None)
+
+
+@pytest.mark.unit
 def test_without_a_projection_the_list_is_the_one_it_was(stubbed, monkeypatch):
     _espn_fas(monkeypatch, [_fa(1, "Nikola Jokić", "DEN", 55.0)])
     resp = asyncio.run(StreamerService.find_streamers(ESPN, fa_count=10, mode=StreamerMode.WEEK, avg_days=7))

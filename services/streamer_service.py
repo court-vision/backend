@@ -75,7 +75,8 @@ class StreamerService:
     def _price(streamer: StreamerPlayerResp, found: Optional[LivePrice], start_date: date, on_day: date) -> bool:
         """Set a streamer's `live_*` fields from his price; False when he is left unpriced.
         He is priced only when every one of his `game_days` is: a player the projection
-        still has on another team's schedule keeps his averages alone."""
+        still has on another team's schedule keeps his averages alone. `live_day` is his
+        price on `on_day` when that is one of his game days, else None."""
         if found is None or not streamer.game_days:
             return False
         values = [found.on(start_date + timedelta(days=d)) for d in streamer.game_days]
@@ -83,7 +84,8 @@ class StreamerService:
             return False
         streamer.live_values = values
         streamer.live_week = round(sum(values), 2)
-        streamer.live_day = found.on(on_day)
+        by_day = dict(zip(streamer.game_days, values))
+        streamer.live_day = by_day.get((on_day - start_date).days)
         return True
 
     @staticmethod

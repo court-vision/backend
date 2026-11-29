@@ -26,6 +26,7 @@ first day; with none, it keeps the blend it used before
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, fields, replace
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Mapping, Optional, Sequence
@@ -274,13 +275,16 @@ def apply(
 
 
 def _rates(raw: object) -> dict[str, float]:
-    """Stored per-minute rates, the ones that read as numbers."""
+    """Stored per-minute rates, the ones that read as numbers (a finite one: "NaN" and "inf"
+    read as floats and would carry through every price built on them)."""
     out: dict[str, float] = {}
     for key, value in (raw.items() if isinstance(raw, Mapping) else ()):
         try:
-            out[str(key)] = float(value)
+            number = float(value)
         except (TypeError, ValueError):
             continue
+        if math.isfinite(number):
+            out[str(key)] = number
     return out
 
 

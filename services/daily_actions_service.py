@@ -257,7 +257,9 @@ def suggest_transaction(
     `ratio` of the drop's. Among the free agents the live projection prices, the pickup
     is the one expected to score the most over the nights the add buys (`stream_value`)
     of those worth the drop tonight: a second night never carries a first one that is
-    not. With none priced, it is the first the search lists."""
+    not. A free agent it does not price keeps the rule it was: with no priced one worth
+    the drop, the first the search lists is offered when he is unpriced and his recent
+    average is worth it."""
     roster_ids = {p.player_id for p in state.players}
     drop: Optional[LineupPlayer] = None
     weighed: Optional[DropValue] = None
@@ -284,14 +286,17 @@ def suggest_transaction(
     if not eligible:
         return None
     floor = weighed.value * ratio if drop is not None and weighed is not None else None
-    worth = [s for s in eligible if floor is None or pickup_value(s) >= floor]
-    priced = [(v, s) for s in eligible if (v := stream_value(s, day)) is not None]
-    if priced:
-        running = [vs for vs in priced if vs[1] in worth]
+
+    def worth(s: StreamerPlayerResp) -> bool:
+        return floor is None or pickup_value(s) >= floor
+
+    running = [(v, s) for s in eligible if (v := stream_value(s, day)) is not None and worth(s)]
+    if running:
         # max keeps the first of equals, so the search's own order breaks a tie
-        pickup = max(running, key=lambda vs: vs[0])[1] if running else None
+        pickup = max(running, key=lambda vs: vs[0])[1]
     else:
-        pickup = eligible[0] if eligible[0] in worth else None
+        first = eligible[0]
+        pickup = first if stream_value(first, day) is None and worth(first) else None
     if pickup is None:
         return None
     return TransactionSuggestion(pickup, drop, weighed) if floor is not None else TransactionSuggestion(pickup, None)

@@ -881,10 +881,12 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
     kept = ranked_pool[:POOL_CAP] + [f for f in ranked_pool[POOL_CAP:] if f.player_id in keep]
 
     # The league value prices each night off the live projection, as the lanes do; a value function
-    # (a category, the matchup) answers for itself
-    day_values = (await lane_day_values_soft(
+    # (a category, the matchup) answers for itself. One a scheduled pickup brings in while listed out
+    # is not priced: he counts for nothing while out, whatever the projection expects of him.
+    nightly = (await lane_day_values_soft(
         league_info, [p.player_id for p in board.players] + [f.player_id for f in kept],
         [d.nba_date for d in days])) if values is None else {}
+    day_values = {e: row for e, row in nightly.items() if e not in scheduled_out}
     plan = await run_cpu("ai.plan_lanes", plan_lanes, board, holder_ids, kept, days, pending, budget, rehold, values,
                          steer, day_values)
 
