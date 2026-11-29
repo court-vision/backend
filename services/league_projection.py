@@ -382,7 +382,9 @@ def simulate(
 
     def scores(tid: int, matchup: int) -> np.ndarray:
         m = mean.get((tid, matchup), 0.0)
-        noise = rng.normal(0.0, score_sd(m, typical_week), size=runs) if m > 0 else 0.0
+        # drawn for every side, a zero mean too (its spread is 0), so a move that empties a
+        # side's week leaves every later draw where it was
+        noise = rng.standard_normal(runs) * score_sd(m, typical_week)
         return base.get((tid, matchup), 0.0) + m * factor[:, idx[tid]] + noise
 
     for matchup, home, away in games:

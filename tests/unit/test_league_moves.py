@@ -132,6 +132,14 @@ def test_a_trade_benches_what_comes_in_and_the_partner_fits_his_roster():
     assert moved.open_spots == 1                          # yours, left open: you didn't add
 
 
+def test_a_trade_the_partner_has_nobody_to_drop_for_is_refused():
+    # one seat and a bench: Bricks holds only the star it gives, so three coming back can't fit
+    lg = league([lp.Roster(1, "Atlas", (A, B, C)), lp.Roster(2, "Bricks", (S,)), *DEPTH[2:]], {"UT": 1, "BE": 1})
+    with pytest.raises(lm.MoveError) as e:
+        lm.apply_move(lg, DEPTH_FAS, lm.Move(give=(51, 52, 53), get=(61,), partner=2), value_of(lg, DEPTH_FAS))
+    assert e.value.code == "LEAGUE_MOVE_PARTNER_ROSTER_FULL" and "Bricks" in e.value.message
+
+
 def test_a_drop_alone_leaves_a_spot_and_an_add_fills_it():
     lg = fit_league()
     assert lm.apply_move(lg, FAS, lm.Move(drop=(13,)), value_of(lg, FAS)).open_spots == 1
@@ -241,6 +249,7 @@ def _read(lg, snapshot=None):
 
 
 def _patch(monkeypatch, lg, fas, loaded=True, protected=frozenset()):
+    """`protected` an exception: the protections read fails with it."""
     from services import roster_protection
 
     async def read(info, today):
@@ -250,11 +259,13 @@ def _patch(monkeypatch, lg, fas, loaded=True, protected=frozenset()):
         return fn(*args, **kwargs)
 
     async def ids(team_id):
+        if isinstance(protected, Exception):
+            raise protected
         return protected
 
     monkeypatch.setattr(lms, "_read", read)
     monkeypatch.setattr(lms, "run_cpu", direct)
-    monkeypatch.setattr(roster_protection, "ids_soft", ids)
+    monkeypatch.setattr(roster_protection, "ids", ids)
 
 
 def test_the_service_tests_a_move_and_says_what_the_partner_was_made_to_do(monkeypatch):
@@ -283,6 +294,16 @@ def test_the_service_finds_trades_over_the_rest_of_the_season_by_default(monkeyp
     assert data.window.playoffs and data.protected == ["Centre One"]
     assert data.trades and all("Centre One" not in [p.name for p in t.give] for t in data.trades)
     assert any("protected players aren't offered: Centre One" in n for n in data.notes)
+
+
+def test_protections_that_can_t_be_read_are_said_not_passed_off_as_none(monkeypatch):
+    _patch(monkeypatch, fit_league(), FAS, protected=RuntimeError("database down"))
+    data = LeagueTradesData.model_validate(asyncio.run(lms.find_trades(7, _league_info(), today=MON)))
+    assert data.protections_read is False and data.protected == []
+    assert any("protected players couldn't be read" in n for n in data.notes)
+    _patch(monkeypatch, fit_league(), FAS)
+    data = LeagueTradesData.model_validate(asyncio.run(lms.find_trades(7, _league_info(), today=MON)))
+    assert data.protections_read is True and not any("couldn't be read" in n for n in data.notes)
 
 
 def test_the_service_refuses_a_window_with_its_code(monkeypatch):

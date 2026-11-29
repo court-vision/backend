@@ -146,6 +146,7 @@ class LeagueTradesData(ApiModel):
     complete: bool                              # False: some were only estimated
     min_gain_week: float
     protected: list[str] = []                   # your players never offered
+    protections_read: bool = True               # False: they couldn't be read, so none were left out
     notes: list[str] = []
 
 

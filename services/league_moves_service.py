@@ -7,8 +7,8 @@ The reads are the league projection's (`league_projection_service.read_league`: 
 league read with every roster, the morning's live projection, the calendar and today's
 games so far) and the values' free agents (`league_values_service`: ESPN's most-owned free
 agents and waiver claims, valued the same way). The finder never offers or drops your
-protected players (`roster_protection`). ESPN points leagues only, as the projection,
-with the same 400 codes for anything else.
+protected players (`roster_protection`), and says when they couldn't be read. ESPN points
+leagues only, as the projection, with the same 400 codes for anything else.
 """
 
 from __future__ import annotations
@@ -44,6 +44,19 @@ async def _read(league_info: LeagueInfo, today: date):
     pool = await run_db("league_moves.free_agents", lvs.value_free_agents, listed or [], league_info, read.snapshot,
                         rostered)
     return read, [p for _, p in pool], listed is not None
+
+
+async def _protected(team_id: int) -> tuple[frozenset[int], bool]:
+    """Your protected players, and whether they could be read. A failed read leaves none
+    out but is said: the finder only suggests, yet nothing checks a keeper it offers again
+    (a trade is sent on ESPN), so it can't pass for a team that protects nobody."""
+    from services import roster_protection
+
+    try:
+        return await roster_protection.ids(team_id), True
+    except Exception as exc:
+        log.warning("league_trades_protections_unread", team_id=team_id, error=str(exc))
+        return frozenset(), False
 
 
 def _names(rows: Sequence[dict]) -> str:
@@ -114,12 +127,11 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
                       partner: Optional[int] = None, today: Optional[date] = None) -> dict[str, Any]:
     """The trades both teams gain from over a window of matchups (rest of the season by
     default), best for you first."""
-    from services import roster_protection
     from services.matchup_days import fantasy_today
 
     today = today or fantasy_today()
-    (read, free_agents, loaded), protected = await asyncio.gather(
-        _read(league_info, today), roster_protection.ids_soft(team_id))
+    (read, free_agents, loaded), (protected, protections_read) = await asyncio.gather(
+        _read(league_info, today), _protected(team_id))
     league = read.league
     final = lv.final_matchup(league.regular_season_matchups, league.playoff_teams, len(league.rosters))
     key = (window or TRADES_WINDOW) if first_matchup is None and last_matchup is None else None
@@ -147,6 +159,9 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
         notes.append("The window has no days left once the move counts, so no trade can gain in it.")
     if kept_out:
         notes.append(f"Your protected players aren't offered: {_names([{'name': n} for n in kept_out])}.")
+    if not protections_read:
+        notes.append("Your protected players couldn't be read just now, so any of your players may be "
+                     "offered: pass over a trade that gives up one you keep.")
     if not result["complete"]:
         notes.append("The most promising two-for-one trades were valued in full and the rest only estimated, "
                      "so one further down the list could be missing.")
@@ -171,5 +186,6 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
         "complete": result["complete"],
         "min_gain_week": lm.MIN_GAIN,
         "protected": kept_out,
+        "protections_read": protections_read,
         "notes": notes,
     }

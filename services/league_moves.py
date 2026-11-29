@@ -10,9 +10,10 @@ before it are played by the rosters as they are. The players received sit on the
 where ESPN puts them, until a lineup is set: the projection seats every roster each day
 anyway. Each roster must fit the league's spots (every lineup slot and the bench; IR
 holds its own). A move that leaves you over is refused, so you pick the drop. A partner
-left over drops the player worth least to him over the rest of the season, and a partner
-left with a spot the trade opened picks up the best free agent left (`worth`: points per
-game times expected games). That is a guess at what he'd do, and it is said so.
+left over drops the player worth least to them over the rest of the season (a trade that
+leaves them nobody to drop is refused), and a partner left with a spot the trade opened
+picks up the best free agent left (`worth`: points per game times expected games). That
+is a guess at what they'd do, and it is said so.
 
 **Testing one.** The league is projected twice with the same runs
 (`league_projection.project` with the same seed, so the change is the move's and not the
@@ -244,6 +245,9 @@ def apply_move(league: lp.League, free_agents: Sequence[lp.ProjPlayer], move: Mo
         kept, partner_drops, partner_adds = _fit(
             kept, _active(partner.players), limit, frozenset(move.give), frozenset(), free_agents,
             set(move.add), value)
+        if _active(kept) > max(limit, _active(partner.players)):
+            raise MoveError("LEAGUE_MOVE_PARTNER_ROSTER_FULL",
+                            f"{partner.team_name} has no player to drop for that trade")
         rosters[partner.league_team_id] = replace(partner, players=tuple(kept))
     return Applied(rosters=rosters, give=give, get=get, add=add, drop=drop,
                    partner_drops=tuple(partner_drops), partner_adds=tuple(partner_adds),
@@ -539,7 +543,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
 
     def fit(c: _Trade) -> bool:
         """The trade's drops and pickups on both sides; False when you'd have to drop a
-        protected player."""
+        protected player, or either side has nobody left to drop."""
         t = others[c.partner]
         give_ids = frozenset(p.espn_id for p in c.give)
         get_ids = frozenset(p.espn_id for p in c.get)
@@ -549,7 +553,10 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         if _active(mine_after) > max(limit, me.before):
             return False
         theirs_after = [p for p in t.roster.players if p.espn_id not in get_ids] + [_bench(p) for p in c.give]
-        _, p_drops, p_adds = _fit(theirs_after, t.before, limit, give_ids, frozenset(), pool, taken, value)
+        theirs_after, p_drops, p_adds = _fit(theirs_after, t.before, limit, give_ids, frozenset(), pool, taken,
+                                             value)
+        if _active(theirs_after) > max(limit, t.before):
+            return False
         c.add, c.drop, c.partner_adds, c.partner_drops = tuple(add), tuple(drop), tuple(p_adds), tuple(p_drops)
         return True
 
@@ -669,8 +676,6 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     done, complete = 0, True
     top = _chosen(found, kept)
     for n, c in enumerate(cands):
-        if n % 20 == 0:
-            top = _chosen(found, kept)
         if len(top) == kept and ceiling[n] < top[-1].score:
             break
         if done >= valued:
@@ -680,7 +685,9 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         done += 1
         if c.you >= min_total and c.them >= min_total:
             found.append(c)
-    top = _chosen(found, kept)
+            # chosen again at once: a trade bringing two players can push out two kept ones
+            # (`PER_PLAYER`) and lower the cut, so a stale list could stop the search early
+            top = _chosen(found, kept)
 
     names = {r.league_team_id: r.team_name for r in league.rosters}
     raw = {k: lu.raw(k) for k in lu.ev}
