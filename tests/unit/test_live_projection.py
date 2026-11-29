@@ -162,3 +162,11 @@ def test_a_snapshot_from_yesterday_is_priced_from_today():
     pool, source = {1: _pool_row(1, 24.0)}, {1: "projection"}
     applied = live.apply(pool, source, snapshot, MON, _calendar())
     assert applied.games_left[1] == pytest.approx(12 * 0.9)
+
+
+def test_stored_rates_are_the_finite_numbers():
+    """A rate that is not a number is left out, and so is one that reads as NaN or infinity:
+    it would carry through every price built on it and fail the response that prints it."""
+    assert live._rates({"pts": 0.61, "reb": "0.2", "ast": "NaN", "stl": float("inf"), "blk": "-inf",
+                        "tov": None, "fg3m": "x"}) == {"pts": 0.61, "reb": 0.2}
+    assert live._rates(None) == {} and live._rates([1, 2]) == {}
