@@ -86,6 +86,7 @@ class ProjPlayer:
     projected: bool = True                  # False: valued off stored stats, no live projection
     slot: Optional[str] = None              # the ESPN lineup slot he's in now; None when not known
     unplayed: bool = False                  # True: hasn't played this season, so plays no games
+    espn_id: Optional[int] = None           # ESPN id, which names him in a move
 
     def chance_on(self, day: date) -> float:
         return chance_on(self.timeline, day) if self.timeline else self.chance
@@ -252,14 +253,15 @@ def day_seats(players: Sequence[ProjPlayer], teams: frozenset[str], day: date, s
 
 
 def week_values(roster: Roster, weeks: Sequence[DatedWeek], first_day: date,
-                slots: Sequence[str], today_left: Optional[Mapping[str, float]] = None) -> dict[int, float]:
+                slots: Sequence[str], today_left: Optional[Mapping[str, float]] = None,
+                until: Optional[date] = None) -> dict[int, float]:
     """A roster's expected points in each calendar week, counting days from `first_day`
-    (that day read with `today_left`, when given)."""
+    (that day read with `today_left`, when given) and, with `until`, before that day."""
     out: dict[int, float] = {}
     for w in weeks:
         total = 0.0
         for day, teams in zip(w.dates(), w.days):
-            if day >= first_day and teams:
+            if day >= first_day and teams and (until is None or day < until):
                 total += day_value(roster.players, teams, day, slots,
                                    today_left if day == first_day else None)
         out[w.number] = total
@@ -441,9 +443,13 @@ def _score(p: Pairing, tid: int) -> Optional[float]:
 
 
 def project(league: League, weeks: Sequence[DatedWeek], today: date, *, runs: int = SIMULATIONS,
-            seed: int = 0) -> dict:
+            seed: int = 0, moved: Optional[Mapping[int, Roster]] = None,
+            moved_from: Optional[date] = None) -> dict:
     """Every roster projected, the benchmarks, the matchups, and the odds (see the module
-    docstring). Returns plain rows for the service to wrap."""
+    docstring). Returns plain rows for the service to wrap.
+
+    With `moved` (league team id -> its roster after a move, `services.league_moves`), those
+    teams play their league roster before `moved_from` and the moved one from that day on."""
     slots = active_slots(league.roster_slots)
     by_number = {w.number: w for w in weeks}
     incomplete = incomplete_weeks(weeks)
@@ -453,9 +459,19 @@ def project(league: League, weeks: Sequence[DatedWeek], today: date, *, runs: in
     mine = league.mine
     line_rank = max(1, min(league.playoff_teams, len(team_ids))) if league.playoff_teams else 0
 
-    # every roster's weeks from today
-    week_points = {r.league_team_id: week_values(r, weeks, today, slots, league.today_left)
-                   for r in league.rosters}
+    # every roster's weeks from today; a moved roster's from the day its move counts
+    moved = moved or {}
+    switch = max(moved_from or today, today)
+
+    def points(r: Roster) -> dict[int, float]:
+        after = moved.get(r.league_team_id)
+        if after is None:
+            return week_values(r, weeks, today, slots, league.today_left)
+        old = week_values(r, weeks, today, slots, league.today_left, until=switch)
+        new = week_values(after, weeks, switch, slots, league.today_left if switch == today else None)
+        return {w: old.get(w, 0.0) + new.get(w, 0.0) for w in set(old) | set(new)}
+
+    week_points = {r.league_team_id: points(r) for r in league.rosters}
 
     current, regular = league.current_matchup, league.regular_season_matchups
     rounds = playoff_rounds(min(league.playoff_teams, len(team_ids)))
@@ -554,7 +570,7 @@ def project(league: League, weeks: Sequence[DatedWeek], today: date, *, runs: in
     teams = []
     for tid in team_ids:
         st = standings.get(tid)
-        roster = next(r for r in league.rosters if r.league_team_id == tid)
+        roster = moved.get(tid) or next(r for r in league.rosters if r.league_team_id == tid)
         teams.append({
             "league_team_id": tid,
             "team_name": names[tid],

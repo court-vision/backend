@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import re
 import zlib
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping, Optional
 
@@ -338,6 +339,7 @@ def value_players(rosters: list, league_info: LeagueInfo, today: date):
                 players.append(lp.ProjPlayer(
                     name=e.name, team=row.team or espn_team, value=max(scoring.points.score(row.line), 0.0),
                     slots=slots, timeline=row.timeline, player_id=nba, projected=True, slot=slot,
+                    espn_id=e.player_id,
                 ))
             else:
                 valued = stored.get(e.player_id)
@@ -347,7 +349,7 @@ def value_players(rosters: list, league_info: LeagueInfo, today: date):
                 players.append(lp.ProjPlayer(
                     name=e.name, team=espn_team, value=max(value, 0.0), slots=slots,
                     chance=0.0 if out_now else 1.0, player_id=nba, projected=False, slot=slot,
-                    unplayed=idle,
+                    unplayed=idle, espn_id=e.player_id,
                 ))
         out.append(lp.Roster(league_team_id=tid, team_name=name, players=tuple(players)))
     return tuple(out), snapshot
@@ -404,15 +406,30 @@ async def read_points_league(league_info: LeagueInfo) -> dict[str, Any]:
     return payload
 
 
-async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = None,
-                            runs: int = lp.SIMULATIONS) -> dict[str, Any]:
-    """The league projected for one of the user's ESPN teams (see the module docstring)."""
+@dataclass(frozen=True)
+class LeagueRead:
+    """One read of an ESPN points league, ready to project: the league as `project` takes it,
+    the calendar, the morning's snapshot, ESPN's roster entries (in the rosters' order), the
+    seed of the day's runs and the payload the rest comes from."""
+
+    payload: Mapping[str, Any]
+    league: lp.League
+    weeks: list
+    snapshot: Any
+    entries: list
+    seed: int
+    today: date
+    tiebreaker: Optional[str]
+    divisions: int
+
+
+async def read_league(league_info: LeagueInfo, today: date, *,
+                      payload: Optional[Mapping[str, Any]] = None) -> LeagueRead:
+    """The league read and valued for `project` (see the module docstring); `payload` is a
+    read already made with `read_points_league`."""
     from services.espn_service import EspnService
-    from services.matchup_days import fantasy_today
 
-    payload = await read_points_league(league_info)
-    today = today or fantasy_today()
-
+    payload = payload if payload is not None else await read_points_league(league_info)
     me = EspnService.resolve_team(league_info, payload.get("teams") or [])
     mine = _int(me.get("id")) if me else None
     sched = ((payload.get("settings") or {}).get("scheduleSettings") or {})
@@ -459,7 +476,23 @@ async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = 
     )
     # the same runs for the same league on the same day, so a reload doesn't move the odds
     seed = zlib.crc32(f"{league_info.league_id}:{league_info.year}:{today.isoformat()}".encode())
-    result = await run_cpu("league_projection.project", lp.project, league, weeks, today, runs=runs, seed=seed)
+    return LeagueRead(payload=payload, league=league, weeks=weeks, snapshot=snapshot, entries=entries, seed=seed,
+                      today=today, tiebreaker=tiebreaker, divisions=len(sched.get("divisions") or []) or 1)
+
+
+async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = None,
+                            runs: int = lp.SIMULATIONS) -> dict[str, Any]:
+    """The league projected for one of the user's ESPN teams (see the module docstring)."""
+    from services.matchup_days import fantasy_today
+
+    payload = await read_points_league(league_info)
+    today = today or fantasy_today()
+    read = await read_league(league_info, today, payload=payload)
+    league, snapshot, rosters = read.league, read.snapshot, read.league.rosters
+    left, mine, tiebreaker = league.today_left, league.mine, read.tiebreaker
+    playoff_teams = league.playoff_teams
+    result = await run_cpu("league_projection.project", lp.project, league, read.weeks, today, runs=runs,
+                           seed=read.seed)
 
     log.info("league_projection_built", league_id=league_info.league_id, teams=len(rosters),
              runs=result["simulations"], live_as_of=str(snapshot.as_of) if snapshot else None,
@@ -475,5 +508,5 @@ async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = 
         "lineup_slots": {k: v for k, v in league.roster_slots.items() if k not in ("BE", "IR")},
         **result,
         "notes": notes_for(result, snapshot.as_of if snapshot else None, mine,
-                           divisions=len(sched.get("divisions") or []) or 1, tiebreaker=tiebreaker),
+                           divisions=read.divisions, tiebreaker=tiebreaker),
     }

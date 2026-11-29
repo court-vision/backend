@@ -74,12 +74,14 @@ def value_free_agents(free_agents: list, league_info: LeagueInfo, snapshot, rost
         row = live.get(nba) if nba is not None else None
         if row is not None:
             p = lp.ProjPlayer(name=f.name, team=row.team or team, value=max(scoring.points.score(row.line), 0.0),
-                              slots=slots, timeline=row.timeline, player_id=nba, projected=True)
+                              slots=slots, timeline=row.timeline, player_id=nba, projected=True,
+                              espn_id=f.player_id)
         else:
             idle = lps.unplayed(nba, snapshot, f.value_source)
             out_now = idle or (f.injury_status or "").upper() == "OUT"
             p = lp.ProjPlayer(name=f.name, team=team, value=max(f.avg_points or 0.0, 0.0), slots=slots,
-                              chance=0.0 if out_now else 1.0, player_id=nba, projected=False, unplayed=idle)
+                              chance=0.0 if out_now else 1.0, player_id=nba, projected=False, unplayed=idle,
+                              espn_id=f.player_id)
         out.append((f, p))
     return out
 

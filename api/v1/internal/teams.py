@@ -10,11 +10,14 @@ from schemas.team_insights import TeamInsightsResp
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.league import LeagueGetResp, LeagueSyncResp
 from schemas.league_projection import LeagueProjectionResp
+from schemas.league_moves import LeagueMoveReq, LeagueMoveTestResp, LeagueTradesResp
 from schemas.league_values import LeagueValuesResp, ValueWindowKey
 from schemas.streaming_line import StreamingLineResp
 from schemas.team_overview import TeamsOverviewResp
 from services.league_service import LeagueService
 from services.league_projection_service import league_projection
+from services.league_moves import Move
+from services.league_moves_service import find_trades, move_test
 from services.league_values_service import FREE_AGENTS_READ, FREE_AGENTS_SHOWN, league_values
 from services.streaming_line_service import streaming_line
 from services import team_overview_service
@@ -116,6 +119,36 @@ async def get_team_streaming_line(
     data = await streaming_line(team.team_id, league_info, window=window, first_matchup=first_matchup,
                                 last_matchup=last_matchup)
     return respond(StreamingLineResp(status=ApiStatus.SUCCESS, message="Streaming line worked out", data=data))
+
+
+@router.post('/{team_id}/league/moves/test', response_model=LeagueMoveTestResp)
+async def test_team_league_move(req: LeagueMoveReq, team: OwnedTeamContext = Depends(get_owned_team)):
+    """A trade, an add or a drop tested against the league: both teams' projected week and
+    rank, playoff weeks, projected wins, playoff and title odds before and after, with your
+    matchups to come (ESPN points leagues). Never sends the move."""
+    league_info = await load_owned_league_info(team)
+    move = Move(give=tuple(req.give), get=tuple(req.get), add=tuple(req.add), drop=tuple(req.drop),
+                partner=req.partner_league_team_id)
+    data = await move_test(league_info, move)
+    return respond(LeagueMoveTestResp(status=ApiStatus.SUCCESS, message="Move tested", data=data))
+
+
+@router.get('/{team_id}/league/trades', response_model=LeagueTradesResp)
+async def get_team_league_trades(
+    team: OwnedTeamContext = Depends(get_owned_team),
+    window: Optional[ValueWindowKey] = Query(None, description="A preset window; rest_of_season when no matchups are given"),
+    first_matchup: Optional[int] = Query(None, ge=1, description="The window's first matchup (wins over the preset)"),
+    last_matchup: Optional[int] = Query(None, ge=1, description="The window's last matchup"),
+    partner: Optional[int] = Query(None, ge=1, description="Search one team only, by its league team id"),
+):
+    """The 1-for-1 and 2-for-1 trades with every other roster that both teams gain from over a
+    window, best for you first; your protected players are never offered (ESPN points
+    leagues). Never sends a trade."""
+    league_info = await load_owned_league_info(team)
+    data = await find_trades(team.team_id, league_info, window=window, first_matchup=first_matchup,
+                             last_matchup=last_matchup, partner=partner)
+    return respond(LeagueTradesResp(status=ApiStatus.SUCCESS, message=f"{len(data['trades'])} trade(s) found",
+                                    data=data))
 
 
 @router.post('/{team_id}/league/sync', response_model=LeagueSyncResp)
