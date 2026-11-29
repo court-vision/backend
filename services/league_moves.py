@@ -608,6 +608,11 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         left = [p for p in s.roster.players if p is not out and p.slot != "IR" and p.espn_id not in keep]
         return min(left, key=lambda p: (w(p), p.name)) if left else None
 
+    def drop_loss(s: _Side, p: Optional[lp.ProjPlayer]) -> float:
+        # nobody left to drop (all protected or on IR): the estimate leaves it out, and the
+        # full valuation finds whether the trade fits at all
+        return s.loss.get(_key(p), 0.0) if p is not None else 0.0
+
     for tid, t in others.items():
         theirs = [p for p in t.roster.players if p.espn_id is not None]
         for q in theirs:
@@ -629,7 +634,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                     # as if the two went out apart, and the partner's drop cost him alone
                     est_you = gained + (swap_you[(k1, kq)] - me.loss[_key(g2)]
                                         + swap_you[(k2, kq)] - me.loss[_key(g1)]) / 2
-                    est_them = ub_them - t.loss.get(_key(low_after(t, q)), 0.0)
+                    est_them = ub_them - drop_loss(t, low_after(t, q))
                     cands.append(_Trade(tid, (g1, g2), (q,), bound=min(ub_you, 2 * ub_them),
                                         estimate=min(est_you, 2 * est_them)))
         for g in offered:
@@ -648,7 +653,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                 gained = fill_gain(t, tid, frozenset((_key(q1), _key(q2))))
                 ub_them += gained
                 if ub_them >= min_total:
-                    est_you = ub_you - me.loss.get(_key(low_after(me, g, protected)), 0.0)
+                    est_you = ub_you - drop_loss(me, low_after(me, g, protected))
                     est_them = gained + (swap_them[(k1, kg)] - t.loss[_key(q2)]
                                          + swap_them[(k2, kg)] - t.loss[_key(q1)]) / 2
                     cands.append(_Trade(tid, (g,), (q1, q2), bound=min(ub_you, 2 * ub_them),

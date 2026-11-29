@@ -295,3 +295,13 @@ def test_the_service_refuses_a_window_with_its_code(monkeypatch):
 def test_a_yahoo_team_is_told_moves_are_espn_only():
     with pytest.raises(BadRequestError):
         asyncio.run(lms.move_test(_league_info(FantasyProvider.YAHOO), lm.Move(drop=(1,))))
+
+
+def test_a_two_for_one_you_d_have_to_drop_a_protected_player_for_is_skipped_not_an_error():
+    # Atlas gets two for its star but every other player is protected: nobody to drop
+    lg = league([lp.Roster(1, "Atlas", (player(51, "Star", "ATL", 50), player(52, "Keep", "BOS", 1),
+                                        player(53, "Keep Two", "CHI", 1))),
+                 lp.Roster(2, "Bricks", (player(61, "Good", "DEN", 30), player(62, "Fine", "ATL", 29),
+                                         player(63, "Spare", "BOS", 2))), *DEPTH[2:]], DEPTH_SLOTS)
+    out = lm.find_trades(lg, WEEKS, MON, DEPTH_FAS, 2, 4, protected=frozenset({52, 53}))
+    assert all(len(t["get"]) == 1 for t in out["trades"])
