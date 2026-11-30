@@ -1,37 +1,32 @@
 """
 Fantasy-week calendar for the active season.
 
-Two generated static files per season (see scripts/build_season_calendar.py):
+The generated calendar files and the week and season math over them live in
+cv-core (`cv_core.season_calendar`, package data since v0.4.0); backend's
+`scripts/build_season_calendar.py` writes them there. This module fills in the
+active season (`settings.nba_season`, derived from today's date unless pinned)
+and ESPN's fantasy day, and keeps the names both services import.
 
-- static/schedule{yy}-{yy}.json — the fantasy weeks: {"schedule": {"1": {startDate,
-  endDate, gameSpan, games: {TRICODE: {"dayIdx": true}}}}}. Week ids match ESPN's
-  weekly scoring-period ids (the All-Star weeks are merged into one 14-day week).
-- static/matchupsPerDay{yy}-{yy}.json — {"MM/DD/YYYY": [{homeTeam, awayTeam}]} for
-  every game date, preseason included.
-
-The season is `settings.nba_season` (derived from today's date unless pinned).
+Mirrored byte-for-byte in backend and data-platform
+(data-platform/scripts/check_backend_mirror.py).
 """
 
 from __future__ import annotations
 
-import functools
-import json
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Iterator, Literal, Optional
+from typing import Iterator, Optional
+
+from cv_core import season_calendar as _cal
+from cv_core.season_calendar import CALENDAR_DIR, CalendarKind, SeasonBounds, SeasonPhase  # noqa: F401 (re-exported)
+from cv_core.season_calendar import espn_scoring_periods  # noqa: F401 (re-exported)
+from cv_core.season_calendar import parse_date as _parse_date  # noqa: F401 (tests clear its cache)
 
 from core.logging import get_logger
 from core.nba_calendar import FANTASY_DAY_ROLLOVER_ET, fantasy_day, fantasy_day_start  # noqa: F401 (constant re-exported)
-from core.season import espn_year_for, short_key
 from core.settings import settings
 
-STATIC_DIR = Path(__file__).parent.parent / "static"
-CalendarKind = Literal["schedule", "matchupsPerDay"]
-SeasonPhase = Literal["preseason", "regular", "offseason"]
-
-_CACHE: dict[tuple[str, str], dict] = {}
-log = get_logger()
+log = get_logger("schedule_service")
 
 
 # ---- files -----------------------------------------------------------------
@@ -42,37 +37,22 @@ def _season(season: Optional[str]) -> str:
 
 
 def calendar_path(kind: CalendarKind, season: Optional[str] = None) -> Path:
-    return STATIC_DIR / f"{kind}{short_key(_season(season))}.json"
-
-
-def _load(kind: CalendarKind, season: Optional[str] = None) -> dict:
-    season = _season(season)
-    key = (kind, season)
-    if key not in _CACHE:
-        path = calendar_path(kind, season)
-        if not path.exists():
-            raise FileNotFoundError(
-                f"No {kind} calendar for season {season}: expected {path.name} in {STATIC_DIR} "
-                "(run scripts/build_season_calendar.py)"
-            )
-        with open(path, "r") as f:
-            _CACHE[key] = json.load(f)
-    return _CACHE[key]
+    return _cal.calendar_path(kind, _season(season))
 
 
 def _load_schedule(season: Optional[str] = None) -> dict:
     """The fantasy-week file (top-level {"schedule": {...}})."""
-    return _load("schedule", season)
+    return _cal.load_calendar("schedule", _season(season))
 
 
 def _load_schedule_v2(season: Optional[str] = None) -> dict:
     """The per-day matchups file."""
-    return _load("matchupsPerDay", season)
+    return _cal.load_calendar("matchupsPerDay", _season(season))
 
 
 def reset_cache() -> None:
     """Forget loaded calendars (tests switch `settings.nba_season` between cases)."""
-    _CACHE.clear()
+    _cal.reset_cache()
 
 
 def assert_calendar_available(season: Optional[str] = None) -> None:
@@ -82,26 +62,15 @@ def assert_calendar_available(season: Optional[str] = None) -> None:
     log.info("calendar_loaded", season=_season(season), weeks=get_max_week(season))
 
 
-@functools.lru_cache(maxsize=4096)
-def _parse_date(date_str: str) -> date:
-    """Parse date string in MM/DD/YYYY format.
-
-    Cached: the season calendar holds a few hundred distinct dates, and one
-    `get_season_bounds` call parsed about 870 of them with strptime. A `date` is
-    immutable, so handing out the same object is safe.
-    """
-    return datetime.strptime(date_str, "%m/%d/%Y").date()
-
-
 # ---- today -----------------------------------------------------------------
 
 
 # ESPN's fantasy day turns at 3 AM ET (midnight Pacific): its
 # `latestScoringPeriod` advances then, and the matchup scores pipeline's 02:00
 # Central gate is the same moment. The rule is cv-core's
-# (`cv_core.nba_calendar.fantasy_day`), shared with data-platform so the two
-# services cannot drift apart again (its copy turned at 2 AM until cv-core
-# v0.2.0). FANTASY_DAY_ROLLOVER_ET is re-exported here for existing importers.
+# (`cv_core.nba_calendar.fantasy_day`), shared by both services so they cannot
+# drift apart again (data-platform's copy turned at 2 AM until cv-core v0.2.0).
+# FANTASY_DAY_ROLLOVER_ET is re-exported here for existing importers.
 
 
 def get_nba_today() -> date:
@@ -119,7 +88,7 @@ def _get_nba_today() -> date:
     *game*-date rule (6 AM ET); this is the ESPN *fantasy*-day rule (3 AM ET),
     and they deliberately disagree for three hours a night. Conflating them is
     not hypothetical: it dropped a full day off live matchup scores whenever
-    ESPN's batch ran late (see matchup_service's cutover notes).
+    ESPN's batch ran late (see backend matchup_service's cutover notes).
     """
     return fantasy_day()
 
@@ -139,26 +108,13 @@ def seconds_left_in_fantasy_day(day: date, now: Optional[datetime] = None) -> in
 # ---- weeks -----------------------------------------------------------------
 
 
-def _week_dict(matchup_num: int, matchup_data: dict) -> dict:
-    return {
-        "matchup_number": int(matchup_num),
-        "start_date": _parse_date(matchup_data["startDate"]),
-        "end_date": _parse_date(matchup_data["endDate"]),
-        "game_span": matchup_data["gameSpan"],
-        "games": matchup_data["games"],
-    }
-
-
 def iter_weeks(season: Optional[str] = None) -> Iterator[dict]:
     """Every fantasy week in order: {matchup_number, start_date, end_date, game_span, games}."""
-    schedule = _load_schedule(season).get("schedule", {})
-    for num, data in sorted(schedule.items(), key=lambda kv: int(kv[0])):
-        yield _week_dict(int(num), data)
+    return _cal.iter_weeks(_season(season))
 
 
 def get_max_week(season: Optional[str] = None) -> int:
-    schedule = _load_schedule(season).get("schedule", {})
-    return max((int(k) for k in schedule), default=0)
+    return _cal.max_week(_season(season))
 
 
 def get_current_matchup(current_date: Optional[date] = None) -> Optional[dict]:
@@ -175,12 +131,7 @@ def get_current_matchup(current_date: Optional[date] = None) -> Optional[dict]:
     """
     if current_date is None:
         current_date = _get_nba_today()
-
-    for week in iter_weeks():
-        if week["start_date"] <= current_date <= week["end_date"]:
-            week["current_day_index"] = (current_date - week["start_date"]).days
-            return week
-    return None
+    return _cal.week_containing(current_date, _season(None))
 
 
 def get_streaming_matchup(current_date: Optional[date] = None) -> Optional[dict]:
@@ -196,41 +147,17 @@ def get_streaming_matchup(current_date: Optional[date] = None) -> Optional[dict]
     """
     if current_date is None:
         current_date = _get_nba_today()
-
-    current = get_current_matchup(current_date)
-    if current is not None:
-        current["upcoming"] = False
-        return current
-
-    first = next(iter_weeks(), None)
-    if first is not None and current_date < first["start_date"]:
-        first["current_day_index"] = 0
-        first["upcoming"] = True
-        return first
-    return None
+    return _cal.streaming_week(current_date, _season(None))
 
 
 def get_matchup_by_number(matchup_number: int) -> Optional[dict]:
     """Matchup info for a week number (1-based), or None if it isn't in the calendar."""
-    schedule = _load_schedule().get("schedule", {})
-    matchup_data = schedule.get(str(matchup_number))
-    if matchup_data:
-        return _week_dict(int(matchup_number), matchup_data)
-    return None
+    return _cal.week_by_number(matchup_number, _season(None))
 
 
 def get_remaining_games(team_abbrev: str, current_date: Optional[date] = None) -> int:
     """Number of games on or after `current_date` for a team in the current matchup."""
-    if current_date is None:
-        current_date = _get_nba_today()
-
-    matchup = get_current_matchup(current_date)
-    if not matchup:
-        return 0
-
-    current_day_index = matchup["current_day_index"]
-    team_games = matchup["games"].get(team_abbrev, {})
-    return sum(1 for day in team_games.keys() if int(day) >= current_day_index)
+    return len(get_remaining_game_days(team_abbrev, current_date))
 
 
 def get_matchup_dates(matchup_number: int) -> Optional[tuple[date, date]]:
@@ -248,84 +175,32 @@ def get_dates_for_scoring_periods(scoring_periods: list[int]) -> Optional[tuple[
     Playoff rounds map one matchup period to several ids (e.g. [22, 23]).
     Ids outside the calendar are ignored; None when none match.
     """
-    schedule = _load_schedule().get("schedule", {})
-    starts, ends = [], []
-    for sp in scoring_periods:
-        entry = schedule.get(str(sp))
-        if entry:
-            starts.append(_parse_date(entry["startDate"]))
-            ends.append(_parse_date(entry["endDate"]))
-    if not starts:
-        return None
-    return (min(starts), max(ends))
+    return _cal.dates_for_scoring_periods(scoring_periods, _season(None))
 
 
 # ---- season bounds ---------------------------------------------------------
 
 
-@dataclass(frozen=True)
-class SeasonBounds:
-    season: str
-    espn_year: int
-    opening_night: date
-    regular_season_end: date
-    preseason_start: Optional[date]
-    week_count: int
-
-
 def get_season_bounds(season: Optional[str] = None) -> SeasonBounds:
-    season = _season(season)
-    weeks = list(iter_weeks(season))
-    if not weeks:
-        raise ValueError(f"Calendar for {season} has no weeks")
-    per_day = _load_schedule_v2(season)
-    first_day = min((_parse_date(k) for k in per_day), default=None)
-    opening = weeks[0]["start_date"]
-    preseason_start = first_day if first_day is not None and first_day < opening else None
-    return SeasonBounds(
-        season=season,
-        espn_year=espn_year_for(season),
-        opening_night=opening,
-        regular_season_end=weeks[-1]["end_date"],
-        preseason_start=preseason_start,
-        week_count=len(weeks),
-    )
+    return _cal.season_bounds(_season(season))
 
 
 def get_season_phase(today: Optional[date] = None, season: Optional[str] = None) -> SeasonPhase:
     """preseason (from the first preseason game to opening night), regular, or offseason."""
-    today = today or _get_nba_today()
-    b = get_season_bounds(season)
-    if today < b.opening_night:
-        return "preseason" if b.preseason_start is not None and today >= b.preseason_start else "offseason"
-    if today <= b.regular_season_end:
-        return "regular"
-    return "offseason"
+    return _cal.season_phase(today or _get_nba_today(), _season(season))
 
 
 def season_day(today: Optional[date] = None, season: Optional[str] = None) -> Optional[int]:
     """1-based day of the regular season (ESPN's scoringPeriodId), None outside it."""
-    today = today or _get_nba_today()
-    b = get_season_bounds(season)
-    if b.opening_night <= today <= b.regular_season_end:
-        return (today - b.opening_night).days + 1
-    return None
+    return _cal.season_day(today or _get_nba_today(), _season(season))
 
 
 def date_for_espn_scoring_period(period_id: int, season: Optional[str] = None) -> date:
     """ESPN's day-granular scoringPeriodId → calendar date (1 = opening night)."""
-    return get_season_bounds(season).opening_night + timedelta(days=int(period_id) - 1)
+    return _cal.date_for_espn_scoring_period(period_id, _season(season))
 
 
 # ---- provider period resolution --------------------------------------------
-
-
-def espn_scoring_periods(matchup_period_map: Optional[dict], current_matchup_period: int) -> list[int]:
-    """ESPN weekly scoring-period ids for a matchup period (falls back to the id itself)."""
-    ids = matchup_period_map.get(str(current_matchup_period)) if matchup_period_map else None
-    if not ids:
-        return [int(current_matchup_period)]
-    return [int(x) for x in ids]
 
 
 def get_espn_matchup_dates(
@@ -372,20 +247,12 @@ def get_remaining_game_days(team_abbrev: str, current_date: Optional[date] = Non
     """Remaining game day indices (0-indexed) for a team in the current matchup."""
     if current_date is None:
         current_date = _get_nba_today()
-
-    matchup = get_current_matchup(current_date)
-    if not matchup:
-        return []
-
-    current_day_index = matchup["current_day_index"]
-    team_games = matchup["games"].get(team_abbrev, {})
-    return sorted([int(day) for day in team_games.keys() if int(day) >= current_day_index])
+    return _cal.remaining_game_days(team_abbrev, current_date, _season(None))
 
 
 def _find_b2b_pairs(game_days: list[int]) -> list[tuple[int, int]]:
     """Consecutive day pairs (back-to-backs) in a sorted list of day indices."""
-    return [(game_days[i], game_days[i + 1]) for i in range(len(game_days) - 1)
-            if game_days[i + 1] - game_days[i] == 1]
+    return _cal.back_to_back_pairs(game_days)
 
 
 def has_remaining_b2b(team_abbrev: str, current_date: Optional[date] = None) -> bool:
@@ -415,4 +282,4 @@ def get_teams_with_b2b(current_date: Optional[date] = None) -> list[str]:
 
 def get_upcoming_games_on_date(date: date) -> list[dict]:
     """Games on a date from the per-day file ([{homeTeam, awayTeam}]; [] if none)."""
-    return _load_schedule_v2().get(date.strftime("%m/%d/%Y"), [])
+    return _cal.games_on_date(date, _season(None))

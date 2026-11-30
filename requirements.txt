@@ -44,7 +44,7 @@ curl_cffi==0.7.4
 
 # Auth / Security
 bcrypt==5.0.0
-cv-core @ https://github.com/court-vision/cv-core/archive/refs/tags/v0.3.0.tar.gz
+cv-core @ https://github.com/court-vision/cv-core/archive/9074f4764527d4902d7e7098e999928ffae5e9d4.tar.gz
 cryptography==50.0.0
 PyJWT==2.14.0
 cffi==2.0.0

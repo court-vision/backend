@@ -8,7 +8,7 @@ network) so tests can import them; the CLI just loads files and prints.
 
 Usage:
     python scripts/validate_calendar.py --season 2026-27
-    python scripts/validate_calendar.py --season 2026-27 --raw static/schedule_raw2026-2027.json --static-dir static
+    python scripts/validate_calendar.py --season 2026-27 --raw static/schedule_raw2026-2027.json --static-dir ../cv-core/cv_core/calendars
 
 Checks (PASS/FAIL each; exit code 1 on any FAIL):
  1. week structure     weeks are contiguous, week 1 starts on opening night and
@@ -39,6 +39,8 @@ from typing import Optional
 BACKEND_ROOT = Path(__file__).resolve().parent.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
+
+from cv_core.season_calendar import CALENDAR_DIR  # noqa: E402
 
 from scripts.build_season_calendar import (  # noqa: E402
     NBA_TRICODES,
@@ -302,7 +304,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--season", required=True, help="season label, e.g. 2026-27")
     p.add_argument("--raw", type=Path, help="raw feed path (default: static/schedule_raw{YYYY}-{YYYY+1}.json)")
-    p.add_argument("--static-dir", type=Path, default=BACKEND_ROOT / "static", help="directory holding the generated files")
+    p.add_argument(
+        "--static-dir", type=Path, default=CALENDAR_DIR,
+        help="directory holding the generated files (default: the installed cv-core's calendars)",
+    )
     p.add_argument(
         "--espn-team-id",
         type=int,

@@ -75,7 +75,7 @@ async def lifespan(app: FastAPI):
         start_fantasy_writer_runtime()
         log.info("database_initialized")
 
-        # The season's fantasy calendar must ship with the image (static/schedule{yy}-{yy}.json)
+        # The season's fantasy calendar must ship in the pinned cv-core (cv_core/calendars/)
         assert_calendar_available()
 
         # The first requests after a deploy no longer pay for the JWKS, an empty

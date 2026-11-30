@@ -1,22 +1,24 @@
 """Generated season-calendar files stay consistent with the raw NBA feed they came from.
 
-Runs the validator's four checks as assertions over every static/schedule{yy}-{yy}.json
-that has a matching raw feed on disk, plus unit tests for the All-Star detector
-and the feed-week dedupe. No DB, no network.
+Runs the validator's four checks as assertions over every schedule{yy}-{yy}.json in
+cv-core's calendars (`cv_core.season_calendar`) that has a matching raw feed in
+static/, plus unit tests for the All-Star detector and the feed-week dedupe. No
+DB, no network.
 """
 
 import re
 from datetime import date
-from pathlib import Path
 
 import pytest
+
+from cv_core.season_calendar import CALENDAR_DIR
 
 from scripts import build_season_calendar as bsc
 from scripts import validate_calendar as vc
 
 pytestmark = pytest.mark.unit
 
-STATIC_DIR = Path(__file__).resolve().parents[2] / "static"
+STATIC_DIR = CALENDAR_DIR
 
 
 def _seasons_with_raw_feed() -> list[str]:
