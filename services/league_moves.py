@@ -544,26 +544,33 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     def pickups(r: lp.Roster, keep: frozenset[int]) -> tuple[lp.Roster, list[tuple]]:
         """The roster after the free-agent moves it gains from alone: the best add (for the
         drop that costs least, none when it has an open spot), again while one gains at least
-        `min_total`, up to `PICKUPS`. Never drops a player in `keep` or on IR. Exact: a free
-        agent adds no more than all his games (`raw`) nor, with a drop, more than added alone."""
+        `min_total`, up to `PICKUPS`. Never drops a player in `keep`, on IR or picked up by an
+        earlier move. Exact: a free agent adds no more than all his games (`raw`) nor, with a
+        drop, more than added alone."""
         players: list[lp.ProjPlayer] = list(r.players)
         moves: list[tuple[lp.ProjPlayer, Optional[lp.ProjPlayer], float]] = []
         used: set[int] = set()
+
+        def beats(gain: float) -> bool:
+            # at least min_total to be taken at all, then strictly more than the best so far
+            return gain > best if pick is not None else gain >= min_total
+
         for _ in range(PICKUPS):
             base = lu.by_day([lu.register(p) for p in players])
-            drops = [p for p in players if p.slot != "IR" and p.espn_id is not None and p.espn_id not in keep]
+            drops = [p for p in players
+                     if p.slot != "IR" and p.espn_id is not None and p.espn_id not in keep and p.espn_id not in used]
             loss = {_key(p): -lu.change(base, [_key(p)], []) for p in drops}
             drops.sort(key=lambda p: (loss[_key(p)], p.name))
             room = _active(players) < limit
             best, pick = min_total, None
             for f in by_raw:
                 kf = _key(f)
-                if lu.raw(kf) <= best:
+                if not beats(lu.raw(kf)):
                     break
                 if f.espn_id in used:
                     continue
                 alone = sum(lu.gain(i, base.get(i, empty), kf) for i in lu.ev[kf])
-                if alone <= best:
+                if not beats(alone):
                     continue
                 if room:
                     best, pick = alone, (f, None)
@@ -573,10 +580,10 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                     kd = _key(d)
                     # dropping d frees f no more than d's own points on f's days, so the swap
                     # gains at most that over what d's loss costs
-                    if alone - loss[kd] + sum(lu.ev[kd].get(i, 0.0) for i in evf) <= best:
+                    if not beats(alone - loss[kd] + sum(lu.ev[kd].get(i, 0.0) for i in evf)):
                         continue
                     gained = lu.swap(base, loss[kd], kd, kf)
-                    if gained > best:
+                    if beats(gained):
                         best, pick = gained, (f, d)
                         if gained >= alone:         # no drop does better than none
                             break

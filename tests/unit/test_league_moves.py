@@ -259,6 +259,36 @@ def test_your_own_free_agent_move_comes_first_and_the_trades_count_from_it():
         assert "Spare" not in [p["name"] for p in t["give"]]
 
 
+def week_three(*days):
+    """The calendar with matchup 3's week played on `days` (the NBA teams of each), the rest of
+    that week empty."""
+    return [*WEEKS[:2], lp.DatedWeek(3, WEEKS[2].start, (*days, *(frozenset(),) * (7 - len(days)))), *WEEKS[3:]]
+
+
+ONE_SEAT = {"UT": 1, "BE": 1}
+ZERO = player(56, "Zero One", "DEN", 1)         # DEN doesn't play in week 3
+ZERO_TWO = player(57, "Zero Two", "DEN", 1)
+
+
+def test_a_later_free_agent_move_never_drops_an_earlier_one():
+    # one seat and two game days: Flex plays both, Grip the first, Hook the second. Flex comes
+    # first, then Grip for the other spot; Hook for Flex would gain 4 more, but a player added
+    # only to be dropped is no move, so the list stops at two
+    weeks = week_three(frozenset({"ATL", "BOS"}), frozenset({"ATL", "CHI"}))
+    lg = league([lp.Roster(1, "Atlas", (ZERO, ZERO_TWO)), *DEPTH[1:]], ONE_SEAT)
+    fas = [player(97, "Flex", "ATL", 6), player(98, "Grip", "BOS", 10), player(99, "Hook", "CHI", 10)]
+    moves = lm.find_trades(lg, weeks, MON, fas, 3, 3)["free_agent_moves"]
+    assert [(m["add"]["name"], m["drop"]["name"]) for m in moves] == [("Flex", "Zero One"), ("Grip", "Zero Two")]
+    assert [m["gain_week"] for m in moves] == [pytest.approx(12), pytest.approx(4)]
+
+
+def test_a_free_agent_move_worth_exactly_the_minimum_is_made():
+    # an open spot, and Edge's one game is worth MIN_GAIN over the week
+    lg = league([lp.Roster(1, "Atlas", (ZERO,)), *DEPTH[1:]], ONE_SEAT)
+    out = lm.find_trades(lg, week_three(frozenset({"ATL"})), MON, [player(97, "Edge", "ATL", lm.MIN_GAIN)], 3, 3)
+    assert [(m["add"]["name"], m["drop"]) for m in out["free_agent_moves"]] == [("Edge", None)]
+
+
 def test_the_finder_refuses_a_partner_outside_the_league():
     with pytest.raises(lm.MoveError):
         lm.find_trades(fit_league(), WEEKS, MON, FAS, 2, 4, partner=1)
