@@ -144,6 +144,19 @@ def four_team_sim(means, runs=4000, playoff_teams=2, standings=None):
     return lp.simulate(ids, st, games, {}, mean, [7], playoff_teams, 100.0, runs=runs, seed=3)
 
 
+def test_a_side_left_with_nothing_to_score_keeps_every_other_draw_where_it_was():
+    # team 1 has no points left in week 5 after a move: teams 3 and 4, simulated after it,
+    # play the very same draws, so the move changes nothing for them
+    ids = [1, 2, 3, 4]
+    st = {t: standing(t, 2, 2, 400.0) for t in ids}
+    games = [(5, 1, 2), (5, 3, 4)]
+    before = {(t, 5): 100.0 for t in ids}
+    after = {**before, (1, 5): 0.0}
+    odds = [lp.simulate(ids, st, games, {}, m, [7], 2, 100.0, runs=500, seed=3) for m in (before, after)]
+    assert odds[0].wins[3] == odds[1].wins[3] and odds[0].wins[4] == odds[1].wins[4]
+    assert odds[1].wins[2] > odds[0].wins[2]
+
+
 def test_the_simulation_s_odds_add_up_and_favour_the_stronger_roster():
     odds = four_team_sim({1: 140.0, 2: 100.0, 3: 100.0, 4: 60.0})
     assert sum(odds.playoffs.values()) == pytest.approx(2.0)

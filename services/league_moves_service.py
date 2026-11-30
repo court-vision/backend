@@ -1,0 +1,191 @@
+"""
+Moves tested against one owned team's league (the Analysis desk plan, step 5): a trade,
+an add or a drop re-projected for both teams it touches (`services.league_moves.move_test`),
+and the trades both teams gain from (`find_trades`). Nothing here sends a move.
+
+The reads are the league projection's (`league_projection_service.read_league`: one ESPN
+league read with every roster, the morning's live projection, the calendar and today's
+games so far) and the values' free agents (`league_values_service`: ESPN's most-owned free
+agents and waiver claims, valued the same way). The finder never offers or drops your
+protected players (`roster_protection`), and says when they couldn't be read. ESPN points
+leagues only, as the projection, with the same 400 codes for anything else.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import date
+from typing import Any, Optional, Sequence
+
+from core.compute import run_cpu
+from core.errors import BadRequestError
+from core.logging import get_logger
+from db.base import run_db
+from schemas.common import LeagueInfo
+from services import league_moves as lm
+from services import league_projection as lp
+from services import league_projection_service as lps
+from services import league_values as lv
+from services import league_values_service as lvs
+
+log = get_logger("league_moves")
+
+TRADES_WINDOW = "rest_of_season"
+
+
+async def _read(league_info: LeagueInfo, today: date):
+    """The league read for a move, its free agents valued, and whether ESPN's list loaded."""
+    lps.ensure_espn(league_info)
+    payload, listed = await asyncio.gather(lps.read_points_league(league_info), lvs.read_free_agents(league_info))
+    read = await lps.read_league(league_info, today, payload=payload)
+    if read.league.mine is None:
+        raise BadRequestError("LEAGUE_MOVE_NO_TEAM", "Court Vision could not tell which team in this league is yours")
+    rostered = {e.player_id for _, _, es in read.entries for e in es}
+    pool = await run_db("league_moves.free_agents", lvs.value_free_agents, listed or [], league_info, read.snapshot,
+                        rostered)
+    return read, [p for _, p in pool], listed is not None
+
+
+async def _protected(team_id: int) -> tuple[frozenset[int], bool]:
+    """Your protected players, and whether they could be read. A failed read leaves none
+    out but is said: the finder only suggests, yet nothing checks a keeper it offers again
+    (a trade is sent on ESPN), so it can't pass for a team that protects nobody."""
+    from services import roster_protection
+
+    try:
+        return await roster_protection.ids(team_id), True
+    except Exception as exc:
+        log.warning("league_trades_protections_unread", team_id=team_id, error=str(exc))
+        return frozenset(), False
+
+
+def _names(rows: Sequence[dict]) -> str:
+    names = [r["name"] for r in rows]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _common_notes(read: lps.LeagueRead, from_day: str, incomplete: Sequence[int]) -> list[str]:
+    day = date.fromisoformat(from_day)
+    notes = [f"The move counts from {day:%a %b} {day.day}: a trade waits on ESPN's review and a claim on the "
+             "waiver clock, so until then every roster plays as it is."]
+    if incomplete:
+        weeks = " and ".join(str(w) for w in incomplete)
+        notes.append(f"The calendar is missing games in week{'s' if len(incomplete) > 1 else ''} {weeks} that the "
+                     "NBA hasn't scheduled yet, so every roster is undercounted there alike.")
+    if read.snapshot is None:
+        notes.append("No live projection this morning: players are valued off stored stats and expected to "
+                     "play every game.")
+    return notes
+
+
+def move_notes(result: dict[str, Any], read: lps.LeagueRead, free_agents_loaded: bool) -> list[str]:
+    notes = _common_notes(read, result["from_day"], result["incomplete_weeks"])
+    move = result["move"]
+    if move["partner_drops"]:
+        notes.append(f"{move['partner_name']} would be a player over, so the projection drops "
+                     f"{_names(move['partner_drops'])}, the least worth to them over the rest of the season.")
+    if move["partner_adds"]:
+        notes.append(f"{move['partner_name']} would have an open spot, so the projection picks up "
+                     f"{_names(move['partner_adds'])}, the best free agent left.")
+    if move["open_spots"]:
+        one = move["open_spots"] == 1
+        notes.append(f"You'd have {move['open_spots']} open roster spot{'' if one else 's'}: add a free agent to "
+                     f"the move to fill {'it' if one else 'them'}.")
+    if not free_agents_loaded:
+        notes.append("ESPN's free agent list didn't load, so no free agent can be added or picked up.")
+    if result["in_playoffs"]:
+        notes.append("The playoffs have started: odds are no longer simulated.")
+    return notes
+
+
+async def move_test(league_info: LeagueInfo, move: lm.Move, *, today: Optional[date] = None,
+                    runs: int = lp.SIMULATIONS) -> dict[str, Any]:
+    """The league projected with and without the move, for both teams it touches."""
+    from services.matchup_days import fantasy_today
+
+    today = today or fantasy_today()
+    read, free_agents, loaded = await _read(league_info, today)
+    try:
+        result = await run_cpu("league_moves.test", lm.move_test, read.league, read.weeks, today, free_agents, move,
+                               runs=runs, seed=read.seed)
+    except lm.MoveError as e:
+        raise BadRequestError(e.code, e.message) from None
+    log.info("league_move_tested", league_id=league_info.league_id, give=len(move.give), get=len(move.get),
+             add=len(move.add), drop=len(move.drop), partner=move.partner)
+    return {
+        "league_name": (read.payload.get("settings") or {}).get("name"),
+        "format": "points",
+        "today": today.isoformat(),
+        "projection_as_of": read.snapshot.as_of.isoformat() if read.snapshot else None,
+        **result,
+        "notes": move_notes(result, read, loaded),
+    }
+
+
+async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional[str] = None,
+                      first_matchup: Optional[int] = None, last_matchup: Optional[int] = None,
+                      partner: Optional[int] = None, today: Optional[date] = None) -> dict[str, Any]:
+    """The trades both teams gain from over a window of matchups (rest of the season by
+    default), best for you first."""
+    from services.matchup_days import fantasy_today
+
+    today = today or fantasy_today()
+    (read, free_agents, loaded), (protected, protections_read) = await asyncio.gather(
+        _read(league_info, today), _protected(team_id))
+    league = read.league
+    final = lv.final_matchup(league.regular_season_matchups, league.playoff_teams, len(league.rosters))
+    key = (window or TRADES_WINDOW) if first_matchup is None and last_matchup is None else None
+    try:
+        first, last = lv.window_range(key, first_matchup, last_matchup, current=league.current_matchup,
+                                      regular=league.regular_season_matchups, final=final)
+    except lv.WindowError as e:
+        raise BadRequestError(e.code, e.message) from None
+    try:
+        result = await run_cpu("league_moves.trades", lm.find_trades, league, read.weeks, today, free_agents,
+                               first, last, protected=protected, partner=partner)
+    except lm.MoveError as e:
+        raise BadRequestError(e.code, e.message) from None
+
+    mine = next(r for r in league.rosters if r.league_team_id == league.mine)
+    kept_out = [p.name for p in mine.players if p.espn_id in protected]
+    notes = _common_notes(read, result["from_day"],
+                          [w for w in lp.incomplete_weeks(read.weeks)
+                           if any(w in lp.matchup_weeks(league.periods, m) for m in range(first, last + 1))])
+    notes.append(f"Every trade listed gains both teams at least {lm.MIN_GAIN:g} point a week over the window, "
+                 "each side valued as what its lineups gain. A side the trade leaves a player over drops its "
+                 "least worth over the rest of the season; one left a player short picks up the best free "
+                 "agent.")
+    if not result["days"]:
+        notes.append("The window has no days left once the move counts, so no trade can gain in it.")
+    if kept_out:
+        notes.append(f"Your protected players aren't offered: {_names([{'name': n} for n in kept_out])}.")
+    if not protections_read:
+        notes.append("Your protected players couldn't be read just now, so any of your players may be "
+                     "offered: pass over a trade that gives up one you keep.")
+    if not result["complete"]:
+        notes.append("The most promising two-for-one trades were valued in full and the rest only estimated, "
+                     "so one further down the list could be missing.")
+    if not loaded:
+        notes.append("ESPN's free agent list didn't load, so no side picks anyone up.")
+    log.info("league_trades_found", league_id=league_info.league_id, window=f"{first}-{last}",
+             tried=result["tried"], valued=result["valued"], both_gain=result["both_gain"],
+             complete=result["complete"], lineups=result["lineups_valued"])
+    return {
+        "league_name": (read.payload.get("settings") or {}).get("name"),
+        "format": "points",
+        "today": today.isoformat(),
+        "projection_as_of": read.snapshot.as_of.isoformat() if read.snapshot else None,
+        "from_day": result["from_day"],
+        "window": {"key": key, "first_matchup": first, "last_matchup": last, "start": result["start"],
+                   "end": result["end"], "days": result["days"],
+                   "playoffs": last > league.regular_season_matchups},
+        "trades": result["trades"],
+        "tried": result["tried"],
+        "valued": result["valued"],
+        "both_gain": result["both_gain"],
+        "complete": result["complete"],
+        "min_gain_week": lm.MIN_GAIN,
+        "protected": kept_out,
+        "protections_read": protections_read,
+        "notes": notes,
+    }
