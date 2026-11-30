@@ -161,3 +161,36 @@ def test_the_request_carries_the_token():
     finally:
         oc._client = original
     assert sent[0].url.path == oc.PLAN_PATH and sent[0].headers["authorization"] == "Bearer t0ken"
+
+
+def _other_holder(plan: dict, request: dict) -> dict:
+    """`plan` with the one spot's added player swapped for the other candidate, as another solver
+    path might pick."""
+    [day0] = plan["spots"][0]
+    other = next(c for c in request["candidates"] if c["player_id"] != day0)
+    return {**plan, "spots": [[other["player_id"]]], "value": other["values"][0],
+            "switches": [{**sw, "add_id": other["player_id"]} for sw in plan["switches"]]}
+
+
+@pytest.mark.unit
+def test_a_tie_is_scored_the_way_the_planner_ranks_plans():
+    """Points count to the nearest UNIT per player and day, as in the planner's objective: 10.004
+    and 9.996 are the same 1,000 UNITs (a tie, though 0.008 apart), 10.004 and 10.006 are not (a
+    mismatch, though 0.002 apart)."""
+    for values, verdict in (((9.996, 10.004), ("tie", ["spots"])), ((10.004, 10.006), ("mismatch", ["value"]))):
+        args = ([s(1, 0)], [s(2, values[0]), s(3, values[1])], [[]], {UT: 1})
+        request = oc.plan_request(*args, adds=1)
+        python = oc.plan_to_json(plan_streams(*args, adds=1))
+        assert python["adds"] == 1 and python["considered"] == [2, 3]
+        assert oc.compare(python, _other_holder(python, request), request) == verdict
+    # without the request, half a UNIT of the plans' values is all it can go on
+    assert oc.compare(python, _other_holder(python, request)) == ("tie", ["spots"])
+
+
+@pytest.mark.unit
+def test_a_stretch_worth_another_value_is_a_mismatch():
+    request = oc.plan_request(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
+    plan = oc.plan_to_json(plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW))
+    off = {**plan, "stretches": [[{**r, "value": 999.0} for r in s] for s in plan["stretches"]]}
+    assert oc.compare(plan, dict(plan), request) == ("same", [])
+    assert oc.compare(plan, off, request) == ("mismatch", ["stretches"])

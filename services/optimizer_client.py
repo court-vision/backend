@@ -31,7 +31,8 @@ import httpx
 from core.logging import get_logger
 from core.settings import settings
 from services import multi_stream_planner as msp
-from services.stream_planner import DayPlayer, Stretch
+from services.lineup_planner import ACTIVE_SLOT_IDS
+from services.stream_planner import DayPlayer, Stretch, best_lineup_value
 from utils.constants import FEATURES_SERVER_ENDPOINT
 
 log = get_logger("optimizer")
@@ -139,14 +140,39 @@ def _close(a: Sequence[float], b: Sequence[float]) -> bool:
     return len(a) == len(b) and all(abs(x - y) <= CLOSE * max(1.0, abs(x)) for x, y in zip(a, b))
 
 
-def compare(python: Mapping[str, Any], rust: Mapping[str, Any]) -> tuple[str, list[str]]:
+def points(plan: Mapping[str, Any], request: Mapping[str, Any]) -> int:
+    """A plan's first objective level as the planner scores it, in UNITs: each day's best lineup of
+    the rest of the roster and the spots' players, every value rounded to the nearest UNIT first
+    (`multi_stream_planner`'s `seat`), so plans the planner ranks equal score equal."""
+    seats = {int(s): int(n) for s, n in request["slot_counts"] if s in ACTIVE_SLOT_IDS and int(n or 0) > 0}
+    players = {p["player_id"]: p for p in [*request["holders"], *request["candidates"]]}
+
+    def units(pid: int, value: float, eligible: Sequence[int]) -> DayPlayer:
+        return DayPlayer(pid, float(round(value / msp.UNIT)), frozenset(eligible))
+
+    total = 0
+    for d, rest in enumerate(request["rest_by_day"]):
+        day = [units(r["player_id"], r["value"], r["eligible"]) for r in rest]
+        held = [s[d] for s in plan["spots"]]
+        day += [units(pid, players[pid]["values"][d], players[pid]["eligible"]) for pid in held]
+        total += round(best_lineup_value(day, seats))
+    return total
+
+
+def compare(python: Mapping[str, Any], rust: Mapping[str, Any],
+            request: Optional[Mapping[str, Any]] = None) -> tuple[str, list[str]]:
     """How two plans (`plan_to_json`'s shape) compare: "same" (the same holders every day and the
-    same values), "tie" (other holders, equal on every level the planner compares: points to the
-    nearest UNIT, adds, switches today, and both proven or not), or "mismatch", with the fields
-    that differ."""
+    same values), "tie" (other holders, equal on every level the planner ranks plans by: points to
+    the nearest UNIT, adds, switches today, and both proven or not), or "mismatch", with the fields
+    that differ. With the `request` both answered, points are scored exactly as the planner scores
+    them (`points`); without it, plans whose values are within half a UNIT count as equal."""
     today = lambda p: sum(1 for s in p["switches"] if s["day"] == 0)       # noqa: E731
+    if request is not None:
+        same_points = points(python, request) == points(rust, request)
+    else:
+        same_points = abs(python["value"] - rust["value"]) < TIE
     level = [k for k, same in (
-        ("value", abs(python["value"] - rust["value"]) < TIE),
+        ("value", same_points),
         ("adds", python["adds"] == rust["adds"]),
         ("switches_today", today(python) == today(rust)),
         ("optimal", python["optimal"] == rust["optimal"]),
@@ -158,10 +184,12 @@ def compare(python: Mapping[str, Any], rust: Mapping[str, Any]) -> tuple[str, li
         return "tie", ["spots"]
     off = [k for k in ("day_values", "hold_values") if not _close(python[k], rust[k])]
     off += [k for k in ("value", "hold_value") if not _close([python[k]], [rust[k]])]
-    if any(not _close(a, b) for a, b in zip(python["marginals"], rust["marginals"])):
+    if len(python["marginals"]) != len(rust["marginals"]) or \
+            any(not _close(a, b) for a, b in zip(python["marginals"], rust["marginals"])):
         off.append("marginals")
-    if [[(r["player_id"], r["start"], r["end"]) for r in s] for s in python["stretches"]] != \
-            [[(r["player_id"], r["start"], r["end"]) for r in s] for s in rust["stretches"]]:
+    runs = lambda p: [[(r["player_id"], r["start"], r["end"]) for r in s] for s in p["stretches"]]  # noqa: E731
+    worth = lambda p: [r["value"] for s in p["stretches"] for r in s]                                # noqa: E731
+    if runs(python) != runs(rust) or not _close(worth(python), worth(rust)):
         off.append("stretches")
     if python["switches"] != rust["switches"]:
         off.append("switches")
@@ -192,7 +220,7 @@ def _shadow(payload: dict[str, Any], python: dict[str, Any], python_ms: float, c
         started = time.perf_counter()
         rust = request_plan(payload)
         rust_ms = (time.perf_counter() - started) * 1000
-        verdict, fields = compare(python, rust)
+        verdict, fields = compare(python, rust, payload)
         log_fn = log.warning if verdict == "mismatch" else log.info
         log_fn("optimizer_parity", endpoint="stream_plan", verdict=verdict, fields=fields,
                python_ms=round(python_ms, 1), rust_ms=round(rust_ms, 1),
