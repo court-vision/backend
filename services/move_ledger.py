@@ -52,10 +52,10 @@ from services import schedule_service
 from services.providers.identity import nba_ids_by_espn_id
 from services.scoring.models import StatLine
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
+from utils.espn_helpers import ACTIVE_SLOT_IDS
 
 log = get_logger("move_ledger")
 
-ACTIVE_SLOT_IDS = frozenset(range(0, 12))      # ESPN: 12 = BE, 13 = IR
 WINDOWS = ("day", "matchup", "two_weeks")
 TWO_WEEKS = 14
 MATCH_DAYS = 2                                  # a write counts from its day, or up to two days later

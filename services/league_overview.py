@@ -37,8 +37,7 @@ from core.errors import AppError, BadRequestError
 from core.logging import get_logger
 from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
-from services.scoring.providers.espn_settings import ESPN_SCORING_TYPE_MAP
-from utils.espn_helpers import POSITION_MAP
+from utils.espn_helpers import POSITION_MAP, espn_scoring_format
 
 log = get_logger("league_overview")
 
@@ -339,7 +338,7 @@ def league_format(payload: Mapping[str, Any]) -> str:
     """points | categories | roto, from the league's own scoring settings (never a team's
     preview: standings are the league's)."""
     raw = ((payload.get("settings") or {}).get("scoringSettings") or {}).get("scoringType") or "H2H_POINTS"
-    return ESPN_SCORING_TYPE_MAP.get(str(raw), ("points", None))[0]
+    return espn_scoring_format(str(raw))
 
 
 def roster_rows(payload: Mapping[str, Any], league_team_id: int) -> tuple[str, list[dict[str, Any]]]:

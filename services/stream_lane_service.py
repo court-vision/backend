@@ -127,7 +127,7 @@ from services.scheduled_pickup_service import (
 from services.multi_stream_planner import MultiStreamPlan, Streamer, plan_streams
 from services.steering import NO_STEER, LaneSteer, holds_for, lane_steer
 from services.stream_planner import DayPlayer
-from utils.espn_helpers import POSITION_MAP, normalize_nba_abbrev
+from utils.espn_helpers import POSITION_MAP, UTIL_SLOT_ID, normalize_nba_abbrev
 
 log = get_logger("stream_lane")
 
@@ -257,7 +257,6 @@ def lane_budget(acq: Optional[AcquisitionState], days: Sequence[LaneDay], pendin
 # ESPN's combo slots, from the base positions the pool keeps.
 _COMBOS = {7: {"SG", "SF"}, 8: {"PG", "SG", "SF", "PF", "G", "F"}, 9: {"PF", "C"}, 10: {"SF", "PF", "C", "F"}}
 _BASE = ("PG", "SG", "SF", "PF", "C", "G", "F")
-UTIL_SLOT_ID = 11
 
 
 def active_slots(valid_positions: Iterable[str]) -> frozenset[int]:

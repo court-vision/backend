@@ -100,6 +100,7 @@ from services.providers import unavailable_message
 from services.scheduled_pickup_service import et_at
 from services.scoring.vocab import STATS
 from services.stream_lane_service import StreamLaneService
+from utils.espn_helpers import MAY_SIT_STATUSES
 
 log = get_logger("team_overview")
 
@@ -133,7 +134,7 @@ LINEUP_KINDS = (SCRATCH, START)
 # What Court Vision makes of the list at daily_actions `act`: IR moves and open-spot adds, never a drop
 ACT_KINDS = ("ir_in", "ir_out", "add")
 FAILED_STATUSES = ("rejected", "failed")
-MAY_SIT = frozenset({"QUESTIONABLE", "DOUBTFUL", "DAY_TO_DAY", "GTD", "DTD"})
+MAY_SIT = MAY_SIT_STATUSES
 MARKS = ("live", "later", "final", "questionable", "out", "idle", "empty")
 STATES = ("needs_you", "your_call", "set", "autopilot", "cant_read")
 _STATE_ORDER = {"needs_you": 0, "cant_read": 1, "your_call": 2, "set": 3, "autopilot": 4}
