@@ -110,6 +110,10 @@ class Settings(BaseSettings):
     # write fence is per process: read core/inflight.py before adding a replica.
     provider_read_coalescing: bool = True
     features_max_in_flight: int = 4
+    # The Rust optimizers on the same features service (services/optimizer_client.py) are
+    # called only with this shared token (FEATURES_TOKEN, set on both services). Unset, the
+    # backend never calls them and its own Python planners answer, as before.
+    features_token: Optional[SecretStr] = None
     # SQLMate is reached only over Railway private networking in deployed
     # environments. The browser talks to the public/internal proxy routes on
     # this API instead of connecting to SQLMate directly.
