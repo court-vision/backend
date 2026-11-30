@@ -72,6 +72,7 @@ from peewee import IntegrityError, fn
 
 from core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError
 from core.logging import get_logger
+from core.nba_calendar import FANTASY_DAY_ROLLOVER_ET, fantasy_day_start
 from core.settings import settings
 from db.base import db, run_db
 from schemas.common import ApiStatus, LeagueInfo
@@ -109,7 +110,6 @@ from services.lineup_read_service import LineupReadService
 from services.providers import get_provider_adapter, unavailable_message
 from services.providers.identity import nba_ids_by_espn_id
 from services.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService, _moves_json
-from services.schedule_service import FANTASY_DAY_ROLLOVER_ET
 from utils.espn_helpers import POSITION_MAP
 
 log = get_logger("scheduled_pickup")
@@ -189,8 +189,8 @@ def et_at(d: date, t: time) -> datetime:
 
 
 def rollover_at(d: date) -> datetime:
-    """When the ESPN fantasy day `d` begins (3 AM ET, `schedule_service.FANTASY_DAY_ROLLOVER_ET`), as UTC."""
-    return et_at(d, ROLLOVER_ET)
+    """When the ESPN fantasy day `d` begins (3 AM ET, cv-core's `fantasy_day_start`), as UTC."""
+    return fantasy_day_start(d)
 
 
 def _audit_source(row: Any) -> str:

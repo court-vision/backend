@@ -17,13 +17,12 @@ from __future__ import annotations
 import functools
 import json
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterator, Literal, Optional
 
-import pytz
-
 from core.logging import get_logger
+from core.nba_calendar import FANTASY_DAY_ROLLOVER_ET, fantasy_day, fantasy_day_start  # noqa: F401 (constant re-exported)
 from core.season import espn_year_for, short_key
 from core.settings import settings
 
@@ -99,8 +98,10 @@ def _parse_date(date_str: str) -> date:
 
 # ESPN's fantasy day turns at 3 AM ET (midnight Pacific): its
 # `latestScoringPeriod` advances then, and the matchup scores pipeline's 02:00
-# Central gate is the same moment.
-FANTASY_DAY_ROLLOVER_ET = time(3)
+# Central gate is the same moment. The rule is cv-core's
+# (`cv_core.nba_calendar.fantasy_day`), shared with data-platform so the two
+# services cannot drift apart again (its copy turned at 2 AM until cv-core
+# v0.2.0). FANTASY_DAY_ROLLOVER_ET is re-exported here for existing importers.
 
 
 def get_nba_today() -> date:
@@ -120,11 +121,7 @@ def _get_nba_today() -> date:
     not hypothetical: it dropped a full day off live matchup scores whenever
     ESPN's batch ran late (see matchup_service's cutover notes).
     """
-    eastern = pytz.timezone("US/Eastern")
-    now_et = datetime.now(eastern)
-    if now_et.time() < FANTASY_DAY_ROLLOVER_ET:
-        return (now_et - timedelta(days=1)).date()
-    return now_et.date()
+    return fantasy_day()
 
 
 def seconds_left_in_fantasy_day(day: date, now: Optional[datetime] = None) -> int:
@@ -135,10 +132,8 @@ def seconds_left_in_fantasy_day(day: date, now: Optional[datetime] = None) -> in
     response was built from, rather than reading the clock twice, means a body
     built a moment before the rollover is never handed out with a full day left.
     """
-    eastern = pytz.timezone("US/Eastern")
-    now_et = datetime.now(eastern) if now is None else now.astimezone(eastern)
-    ends = eastern.localize(datetime.combine(day + timedelta(days=1), FANTASY_DAY_ROLLOVER_ET))
-    return max(1, int((ends - now_et).total_seconds()))
+    now = datetime.now(timezone.utc) if now is None else now.astimezone(timezone.utc)
+    return max(1, int((fantasy_day_start(day + timedelta(days=1)) - now).total_seconds()))
 
 
 # ---- weeks -----------------------------------------------------------------
