@@ -8,5 +8,8 @@ mirror-drift guard. Do not add code here — change cv-core and bump the pin.
 from cv_core.nba_calendar import (  # noqa: F401
     DAY_ROLLOVER_HOUR_ET,
     EASTERN,
+    FANTASY_DAY_ROLLOVER_ET,
+    fantasy_day,
+    fantasy_day_start,
     nba_date_et,
 )

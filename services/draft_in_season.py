@@ -65,10 +65,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable, Mapping, Optional, Sequence
-from zoneinfo import ZoneInfo
 
+from core import nba_calendar
 from services.draft_congestion import SampleWeek
-from services.schedule_service import FANTASY_DAY_ROLLOVER_ET
 from services.scoring.category_rank import PoolRow
 
 # What a board built on this module's blend is called (nba.daily_rankings.model);
@@ -278,18 +277,12 @@ def load_live_injuries(as_of: date) -> dict[int, str]:
     return out
 
 
-_EASTERN = ZoneInfo("America/New_York")
-
-
 def fantasy_day(stamp: datetime) -> date:
     """The fantasy day a stored timestamp falls on. Rooms store naive UTC
     (datetime.utcnow()), and the fantasy day turns at 3 AM ET, so a first pick
     at 9 PM ET on Oct 19 is Oct 19, not the Oct 20 its UTC date says."""
     aware = stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
-    local = aware.astimezone(_EASTERN)
-    if local.time() < FANTASY_DAY_ROLLOVER_ET:
-        return local.date() - timedelta(days=1)
-    return local.date()
+    return nba_calendar.fantasy_day(aware)
 
 
 def drafted_on(

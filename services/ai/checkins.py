@@ -60,7 +60,7 @@ from peewee import fn
 
 from core.errors import AppError, AuthorizationError, ConflictError, NotFoundError, ServiceUnavailableError
 from core.logging import get_logger
-from core.nba_calendar import EASTERN
+from core.nba_calendar import fantasy_day
 from core.settings import settings
 from db.base import db_operation
 from db.models.autopilot import AiAsk, AiCheckin, AiDecision, Autopilot, AutopilotAction
@@ -104,12 +104,6 @@ def _now() -> datetime:
 
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-
-
-def fantasy_day(now: datetime) -> date:
-    """The ESPN fantasy day at `now`: before 3 AM ET it is still yesterday (schedule_service)."""
-    et = now.astimezone(EASTERN)
-    return (et - timedelta(days=1)).date() if et.time() < schedule_service.FANTASY_DAY_ROLLOVER_ET else et.date()
 
 
 # ------------------------------- the schedule ------------------------------- #
