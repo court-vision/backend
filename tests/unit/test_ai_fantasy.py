@@ -30,7 +30,8 @@ from services.espn_service import PoolEntry
 from services.player_value_service import PlayerValueService
 from services.scoring.models import StatLine
 from services.scoring.resolver import resolve_scoring
-from services.stream_lane_service import LaneDay, PendingPickup, PoolPlayer, StreamLaneService, active_slots
+from services.steering import LaneSteer
+from services.stream_lane_service import LaneDay, PendingPickup, PoolPlayer, StreamLaneService, active_slots, pool_night
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=555, team_name="T", year=2027, espn_s2="s2", swid="{swid}")
 POINTS = resolve_scoring(None)
@@ -505,7 +506,8 @@ def test_the_league_value_prices_each_night_off_the_live_projection_and_a_catego
     and FA 11 for the night after."""
     lanes.day_values = {10: (None, 41.0, 20.0), 11: (None, 30.0, 30.0), BIG: (None, None, None)}
     out = plan()
-    assert lanes.day_values_asked == ([HOLDER, GUARD, BIG, OUT, 11, 10], [D0, date(2026, 11, 17), date(2026, 11, 18)])
+    # The roster and the whole pool as read: the prices come before any cut of it.
+    assert lanes.day_values_asked == ([HOLDER, GUARD, BIG, OUT, 10, 11], [D0, date(2026, 11, 17), date(2026, 11, 18)])
     assert [(r["day"], r["player_id"], r["value"]) for r in out["plan"]] == [
         (0, 1003, 0.0), (1, 1010, 41.0), (2, 1011, 30.0)]
     # A category answers for itself: the points prices are not asked for.
@@ -689,3 +691,43 @@ def test_the_pool_is_capped_to_the_best_under_the_value_plus_the_named(lanes, mo
     lanes.pending = [PendingPickup(1, 29, date(2026, 11, 17), 198, None)]
     plan(candidates=[1199])
     assert len(seen["pool"]) == fantasy.POOL_CAP + 2 and seen["pool"][-2:] == [198, 199]
+
+
+@pytest.mark.unit
+def test_a_priced_pool_is_cut_on_the_best_night_ahead_not_on_the_average(lanes, monkeypatch):
+    """A backup who starts tomorrow has a low average and a high price that night. Cut on the
+    average he never reaches the prices; cut on the nights he is the first the planner sees."""
+    slots = active_slots(["PG", "G", "UT1"])
+    starter = fa(300, "LAL", value=5.0)                                              # 5 a game, 250 tomorrow
+    idle = fa(301, "NYK", value=500.0)                                               # no game left to play
+    waived = PoolPlayer(302, "FA 302", "LAL", slots, 5.0, 1, date(2026, 11, 18))     # his big night is before his waivers clear
+    lanes.pool = [fa(100 + i, "LAL", value=float(200 - i)) for i in range(100)] + [starter, idle, waived]
+    seen, original = {}, fantasy.plan_lanes
+
+    def plan_lanes(board, holder_ids, pool, *rest):
+        seen["pool"] = [f.player_id for f in pool]
+        return original(board, holder_ids, pool[:3], *rest)
+    monkeypatch.setattr(fantasy, "plan_lanes", plan_lanes)
+
+    lanes.day_values = {300: (None, 250.0, 4.0), 302: (None, 240.0, 3.0)}
+    out = plan()
+    assert seen["pool"] == [300, *range(100, 179)]
+    assert (1, 1300, 250.0) in [(r["day"], r["player_id"], r["value"]) for r in out["plan"]]
+
+    # No nightly prices (a category league, no fresh projection): the cut is the average's, as it was.
+    lanes.day_values = {}
+    plan()
+    assert seen["pool"] == [301, *range(100, 179)]
+
+
+@pytest.mark.unit
+def test_a_free_agents_night_is_his_price_that_night_else_his_average_and_nothing_on_a_day_off():
+    days = [lane_day(0, "MIA"), lane_day(1, "LAL"), lane_day(2, "LAL")]
+    f = fa(10, "LAL", value=22.0)
+    assert pool_night(f, 0, days, None, {10: (9.0, 41.0, None)}) == 0.0       # his team is off, whatever the price
+    assert pool_night(f, 1, days, None, {10: (9.0, 41.0, None)}) == 41.0
+    assert pool_night(f, 2, days, None, {10: (9.0, 41.0, None)}) == 22.0      # no price that night: his average
+    assert pool_night(f, 1, days) == 22.0
+    # A value function answers for itself, and a hold scales the night it is on.
+    assert pool_night(f, 1, days, {10: 3.0}, {10: (9.0, 41.0, None)}) == 3.0
+    assert pool_night(f, 1, days, None, {10: (9.0, 41.0, None)}, LaneSteer({10: (1.0, 0.5, 1.0)}, {}, {})) == 20.5

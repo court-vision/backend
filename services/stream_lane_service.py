@@ -311,6 +311,20 @@ async def lane_day_values_soft(league_info: LeagueInfo, espn_ids: Sequence[int],
         return {}
 
 
+def pool_night(f: PoolPlayer, i: int, days: Sequence[LaneDay], values: Optional[Mapping[int, float]] = None,
+               day_values: Optional[DayValues] = None, steer: LaneSteer = NO_STEER) -> float:
+    """What a free agent is worth to a plan on `days[i]`: nothing when his team is off; that night's
+    price off the live projection where `day_values` answers (never over a value function), else
+    his value per game; at his share of it under Dime's holds. `plan_lanes` counts a stream's night
+    this way, and a cut of the pool made before the plan ranks on the same number."""
+    if not f.team or normalize_nba_abbrev(f.team) not in days[i].teams:
+        return 0.0
+    row = day_values.get(f.player_id) if day_values and values is None else None
+    live = row[i] if row is not None and i < len(row) else None
+    base = live if live is not None else _value_of(values, f.player_id, f.value)
+    return base * steer.share(f.player_id, i)
+
+
 def plan_lanes(board: LineupState, holder_ids: Sequence[int], pool: Sequence[PoolPlayer], days: Sequence[LaneDay],
                pending: Sequence[PendingPickup], budget: Budget, rehold_after: int,
                values: Optional[Mapping[int, float]] = None, steer: LaneSteer = NO_STEER,
@@ -357,11 +371,7 @@ def plan_lanes(board: LineupState, holder_ids: Sequence[int], pool: Sequence[Poo
         return frozenset(s for s in p.eligible_slot_ids if s in ACTIVE_SLOT_IDS)
 
     def pool_value(f: PoolPlayer, i: int) -> float:
-        if not plays(f.team, days[i]):
-            return 0.0
-        live = priced(f.player_id, i)
-        base = live if live is not None else _value_of(values, f.player_id, f.value)
-        return base * steer.share(f.player_id, i)
+        return pool_night(f, i, days, values, day_values, steer)
 
     rest_by_day: list[list[DayPlayer]] = []
     for i, day in enumerate(days):
