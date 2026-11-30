@@ -66,8 +66,10 @@ from services.scheduled_pickup_service import et_at
 from services.scoring.category_rank import compute_category_scores
 from services.scoring.category_value import rankable_categories
 from services.scoring.models import CategoryTeamScoreData, StatLine
-from services.steering import holds_for, lane_steer
+from services.steering import LaneSteer, holds_for, lane_steer
 from services.stream_lane_service import (
+    DayValues,
+    LaneDay,
     PoolPlayer,
     StreamLaneService,
     _days,
@@ -77,6 +79,7 @@ from services.stream_lane_service import (
     lane_budget,
     lane_day_values_soft,
     plan_lanes,
+    pool_night,
 )
 from services.stream_value import (
     LEAGUE,
@@ -96,7 +99,7 @@ log = get_logger("ai.fantasy")
 MAX_MOVES = 6
 MAX_SPOTS = 3
 MAX_NAMED = 30
-# Free agents the planner sees: the best under the value function, plus the ones named.
+# Free agents the planner sees: the best under the value function (`_pool_cut`), plus the ones named.
 POOL_CAP = 80
 NBA_TEAMS = 30
 # What the add's value and line are read over when the matchup read has none for him.
@@ -685,6 +688,32 @@ def _category_lines(espn_ids: list[int]) -> dict[int, Optional[StatLine]]:
     return {e: rolling.get(e) or baseline.get(e) for e in espn_ids}
 
 
+def _pool_cut(pool: Sequence[PoolPlayer], days: Sequence[LaneDay], keep: frozenset[int] | set[int],
+              values: Optional[Mapping[int, float]], day_values: DayValues, steer: LaneSteer) -> list[PoolPlayer]:
+    """The free agents the planner sees: the best `POOL_CAP`, plus `keep` (the candidates named and
+    the players scheduled pickups bring in).
+
+    Where the plan prices each night (`day_values`: the league value, on a league the live projection
+    prices), best is the best night ahead a pickup of him could count for, as the plan itself counts
+    it (`pool_night`), from the day his waivers clear; equal nights go to the more points over the
+    days. A backup who starts for two nights has a low average and a high price on those nights, and
+    a cut on the average would keep him from the prices that would have picked him. Without nightly
+    prices best is his value per game, as it always was."""
+    def per_game(f: PoolPlayer) -> float:
+        return f.value if values is None else float(values.get(f.player_id, 0.0))
+
+    def by_night(f: PoolPlayer) -> tuple[float, float, int]:
+        start = 0 if f.available_on is None else max(0, (f.available_on - days[0].nba_date).days)
+        nights = [pool_night(f, i, days, values, day_values, steer) for i in range(start, len(days))]
+        return (-max(nights, default=0.0), -sum(nights), f.player_id)
+
+    if day_values and values is None:
+        ranked = sorted(pool, key=by_night)
+    else:
+        ranked = sorted(pool, key=lambda f: (-per_game(f), f.player_id))
+    return ranked[:POOL_CAP] + [f for f in ranked[POOL_CAP:] if f.player_id in keep]
+
+
 @dataclass(frozen=True)
 class _Valued:
     values: Optional[Mapping[int, float]]        # by ESPN id; None = the board's own values
@@ -874,19 +903,18 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
             named.add(eid)
             if eid in steer.no_add:
                 notes.append(f"{in_pool[eid].name} has a block hold: the plan won't add him on its days.")
-    # The pool the planner sees: the best under the value, plus the candidates named and the players
-    # scheduled pickups bring in (the plan's roster-to-be needs their games and positions).
-    keep = named | {pk.add_player_id for pk in pending}
-    ranked_pool = sorted(pool, key=lambda f: (-value_of(f.player_id, f.value), f.player_id))
-    kept = ranked_pool[:POOL_CAP] + [f for f in ranked_pool[POOL_CAP:] if f.player_id in keep]
-
     # The league value prices each night off the live projection, as the lanes do; a value function
-    # (a category, the matchup) answers for itself. One a scheduled pickup brings in while listed out
-    # is not priced: he counts for nothing while out, whatever the projection expects of him.
+    # (a category, the matchup) answers for itself. The whole pool is priced, before the cut below,
+    # so the cut is made on those nights and not on an average that hides them. One a scheduled
+    # pickup brings in while listed out is not priced: he counts for nothing while out, whatever
+    # the projection expects of him.
     nightly = (await lane_day_values_soft(
-        league_info, [p.player_id for p in board.players] + [f.player_id for f in kept],
+        league_info, [p.player_id for p in board.players] + [f.player_id for f in pool],
         [d.nba_date for d in days])) if values is None else {}
     day_values = {e: row for e, row in nightly.items() if e not in scheduled_out}
+    # The pool the planner sees: the best under the value, plus the candidates named and the players
+    # scheduled pickups bring in (the plan's roster-to-be needs their games and positions).
+    kept = _pool_cut(pool, days, named | {pk.add_player_id for pk in pending}, values, day_values, steer)
     plan = await run_cpu("ai.plan_lanes", plan_lanes, board, holder_ids, kept, days, pending, budget, rehold, values,
                          steer, day_values)
 
