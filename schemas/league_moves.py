@@ -122,6 +122,19 @@ class FoundTrade(ApiModel):
     them_gain_week: Optional[float] = None
 
 
+class FreeAgentMove(ApiModel):
+    """A free-agent move a side gains from without any trade: the trades count from after it."""
+    add: MovePlayer
+    drop: Optional[MovePlayer] = None           # None: into an open spot
+    gain: Optional[float] = None                # what its lineups gain over the window
+    gain_week: Optional[float] = None
+
+
+class PartnerFreeAgentMove(FreeAgentMove):
+    partner_league_team_id: int
+    partner_name: str
+
+
 class TradeWindow(ApiModel):
     key: Optional[ValueWindowKey] = None        # None: a first and last matchup were asked for
     first_matchup: int
@@ -140,6 +153,8 @@ class LeagueTradesData(ApiModel):
     from_day: str
     window: TradeWindow
     trades: list[FoundTrade]                    # best for you first
+    free_agent_moves: list[FreeAgentMove] = []  # yours, before any trade: the trades count from after them
+    partner_free_agent_moves: list[PartnerFreeAgentMove] = []   # each partner's, how its side is counted
     tried: int                                  # trades looked at
     valued: int                                 # trades valued in full
     both_gain: int                              # of those, the ones both teams gain from

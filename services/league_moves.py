@@ -26,11 +26,18 @@ each side valued as what its lineup gains over the window's days from the day th
 counts. A day's lineup is seated as the projection seats it (`draft_congestion.lineup`'s
 greedy, optimal on the lineup matroid), recomputed only on the days a traded player plays
 and remembered by the set of players playing that day. A side that gives two fills its
-open spot with the best free agent (for you, the first one; for the partner, the best one
-left), and a side that gets two drops the player worth least to it over the rest of the
-season, never one of your protected players. Two for one only to consolidate: the one is
+open spot with the best free agent neither side took on its own (below), and a side that
+gets two drops the player worth least to it over the rest of the season, never one of your
+protected players. Two for one only to consolidate: the one is
 worth more over the rest of the season than each of the two. Your protected players
 aren't offered.
+
+**Free agents first.** Before any trade, each side makes the free-agent moves it gains
+from on its own (`pickups`: the best add, for its least needed player, while one gains at
+least `MIN_GAIN` a week, up to `PICKUPS`), and every trade is valued from there. Otherwise a
+trade that opens a spot would get the credit for a free agent that side could add without
+it. Your moves are returned for you to make; a partner's are only how its side is counted.
+Players picked up that way aren't traded, dropped or picked up again in a trade.
 
 Kept: the trades where both sides gain at least `MIN_GAIN` a week, ranked by what you
 gain capped at twice what they do (a trade they barely gain from is one they'd turn down),
@@ -62,6 +69,7 @@ MIN_GAIN = 1.0              # points a week each side must gain for a found trad
 TRADES_KEPT = 20
 PER_PLAYER = 2              # the most kept trades that bring you the same player
 VALUED = 400                # the most two-player trades valued in full in one search
+PICKUPS = 3                 # the most free-agent moves a side is counted as making alone before a trade
 SIDE_FIELDS = ("regular_season_week", "regular_season_rank", "playoff_week", "playoff_rank",
                "projected_wins", "playoff_odds", "title_odds")
 
@@ -530,16 +538,78 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     for p in pool:
         lu.register(p)
 
+    by_raw = sorted(pool, key=lambda p: (-lu.raw(_key(p)), p.name))
+    empty: frozenset[int] = frozenset()
+
+    def pickups(r: lp.Roster, keep: frozenset[int]) -> tuple[lp.Roster, list[tuple]]:
+        """The roster after the free-agent moves it gains from alone: the best add (for the
+        drop that costs least, none when it has an open spot), again while one gains at least
+        `min_total`, up to `PICKUPS`. Never drops a player in `keep` or on IR. Exact: a free
+        agent adds no more than all his games (`raw`) nor, with a drop, more than added alone."""
+        players: list[lp.ProjPlayer] = list(r.players)
+        moves: list[tuple[lp.ProjPlayer, Optional[lp.ProjPlayer], float]] = []
+        used: set[int] = set()
+        for _ in range(PICKUPS):
+            base = lu.by_day([lu.register(p) for p in players])
+            drops = [p for p in players if p.slot != "IR" and p.espn_id is not None and p.espn_id not in keep]
+            loss = {_key(p): -lu.change(base, [_key(p)], []) for p in drops}
+            drops.sort(key=lambda p: (loss[_key(p)], p.name))
+            room = _active(players) < limit
+            best, pick = min_total, None
+            for f in by_raw:
+                kf = _key(f)
+                if lu.raw(kf) <= best:
+                    break
+                if f.espn_id in used:
+                    continue
+                alone = sum(lu.gain(i, base.get(i, empty), kf) for i in lu.ev[kf])
+                if alone <= best:
+                    continue
+                if room:
+                    best, pick = alone, (f, None)
+                    continue
+                evf = lu.ev[kf]
+                for d in drops:
+                    kd = _key(d)
+                    # dropping d frees f no more than d's own points on f's days, so the swap
+                    # gains at most that over what d's loss costs
+                    if alone - loss[kd] + sum(lu.ev[kd].get(i, 0.0) for i in evf) <= best:
+                        continue
+                    gained = lu.swap(base, loss[kd], kd, kf)
+                    if gained > best:
+                        best, pick = gained, (f, d)
+                        if gained >= alone:         # no drop does better than none
+                            break
+            if pick is None:
+                break
+            f, d = pick
+            players = [p for p in players if p is not d] + [_bench(f)]
+            used.add(f.espn_id)
+            moves.append((f, d, best))
+        return replace(r, players=tuple(players)), moves
+
     def side(r: lp.Roster) -> _Side:
         keys = [lu.register(p) for p in r.players]
         base = lu.by_day(keys)
         return _Side(r, base, {k: -lu.change(base, [k], []) for k in keys}, _active(r.players))
 
-    me = side(_roster(league, mine))
-    others = {r.league_team_id: side(r) for r in league.rosters
-              if r.league_team_id != mine and (partner is None or r.league_team_id == partner)}
-    offered = [p for p in me.roster.players if p.espn_id is not None and p.espn_id not in protected]
+    # every side as it stands after its own free-agent moves (see the module docstring)
+    mine_after, my_moves = pickups(_roster(league, mine), protected)
+    me = side(mine_after)
+    my_adds = frozenset(f.espn_id for f, _, _ in my_moves)
+    keep_mine = protected | my_adds
+    others: dict[int, _Side] = {}
+    their_moves: dict[int, list[tuple]] = {}
+    for r in league.rosters:
+        if r.league_team_id != mine and (partner is None or r.league_team_id == partner):
+            after, their_moves[r.league_team_id] = pickups(r, frozenset())
+            others[r.league_team_id] = side(after)
+    picked = {tid: frozenset(f.espn_id for f, _, _ in mv) for tid, mv in their_moves.items()}
+    offered = [p for p in me.roster.players if p.espn_id is not None and p.espn_id not in keep_mine]
     w = lambda p: value.get(p.espn_id, 0.0)             # noqa: E731
+
+    def theirs_of(tid: int) -> list[lp.ProjPlayer]:
+        return [p for p in others[tid].roster.players if p.espn_id is not None and p.espn_id not in picked[tid]]
 
     def fit(c: _Trade) -> bool:
         """The trade's drops and pickups on both sides; False when you'd have to drop a
@@ -547,14 +617,14 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         t = others[c.partner]
         give_ids = frozenset(p.espn_id for p in c.give)
         get_ids = frozenset(p.espn_id for p in c.get)
-        taken: set[int] = set()
-        mine_after = [p for p in me.roster.players if p.espn_id not in give_ids] + [_bench(p) for p in c.get]
-        mine_after, drop, add = _fit(mine_after, me.before, limit, get_ids, protected, pool, taken, value)
-        if _active(mine_after) > max(limit, me.before):
+        taken = set(my_adds | picked[c.partner])
+        ours = [p for p in me.roster.players if p.espn_id not in give_ids] + [_bench(p) for p in c.get]
+        ours, drop, add = _fit(ours, me.before, limit, get_ids, keep_mine, pool, taken, value)
+        if _active(ours) > max(limit, me.before):
             return False
         theirs_after = [p for p in t.roster.players if p.espn_id not in get_ids] + [_bench(p) for p in c.give]
-        theirs_after, p_drops, p_adds = _fit(theirs_after, t.before, limit, give_ids, frozenset(), pool, taken,
-                                             value)
+        theirs_after, p_drops, p_adds = _fit(theirs_after, t.before, limit, give_ids, picked[c.partner], pool,
+                                             taken, value)
         if _active(theirs_after) > max(limit, t.before):
             return False
         c.add, c.drop, c.partner_adds, c.partner_drops = tuple(add), tuple(drop), tuple(p_adds), tuple(p_drops)
@@ -577,7 +647,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     swap_you: dict[tuple[int, int], float] = {}
     swap_them: dict[tuple[int, int], float] = {}
     for tid, t in others.items():
-        theirs = [p for p in t.roster.players if p.espn_id is not None]
+        theirs = theirs_of(tid)
         for g in offered:
             for q in theirs:
                 tried += 1
@@ -598,17 +668,22 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     # the swaps (submodularity): giving g1 and g2 for q gains no more than swapping either for
     # q, plus what the free agent filling the spot adds without both; receiving g1 and g2 for
     # q gains no more than both swaps and what q's loss cost once
-    fill = pool[0] if pool else None        # the free agent a side that gives two picks up first
-    fills: dict[tuple[int, frozenset[int]], float] = {}
+    # the free agent a side that gives two picks up first in a trade with each partner: the best
+    # one neither side took on its own
+    fill_by = {tid: next((p for p in pool if p.espn_id not in my_adds | picked[tid]), None) for tid in others}
+    fills: dict[tuple[int, int, frozenset[int]], float] = {}
 
-    def fill_gain(s: _Side, tid: int, out: frozenset[int]) -> float:
+    def fill_gain(s: _Side, who: int, fill: Optional[lp.ProjPlayer], out: frozenset[int]) -> float:
         if fill is None:
             return 0.0
-        key = (tid, out)
+        fk = _key(fill)
+        key = (who, fk, out)
         if key not in fills:
-            fk, empty = _key(fill), frozenset()
             fills[key] = sum(lu.gain(i, s.base.get(i, empty) - out, fk) for i in lu.ev[fk])
         return fills[key]
+
+    def fill_most(fill: Optional[lp.ProjPlayer]) -> float:
+        return fill.value * len(lu.ev[_key(fill)]) if fill else 0.0
 
     def low_after(s: _Side, out: lp.ProjPlayer, keep: frozenset[int] = frozenset()) -> Optional[lp.ProjPlayer]:
         """The player a side drops when one more comes in for `out` than leaves."""
@@ -621,7 +696,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         return s.loss.get(_key(p), 0.0) if p is not None else 0.0
 
     for tid, t in others.items():
-        theirs = [p for p in t.roster.players if p.espn_id is not None]
+        theirs, fill = theirs_of(tid), fill_by[tid]
         for q in theirs:
             kq = q.espn_id
             for g1, g2 in combinations(offered, 2):
@@ -633,15 +708,15 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                 if ub_them < min_total:
                     continue
                 ub_you = min(swap_you[(k1, kq)], swap_you[(k2, kq)])
-                if ub_you + (fill.value * len(lu.ev[_key(fill)]) if fill else 0.0) < min_total:
+                if ub_you + fill_most(fill) < min_total:
                     continue
-                gained = fill_gain(me, mine, frozenset((_key(g1), _key(g2))))
+                gained = fill_gain(me, mine, fill, frozenset((_key(g1), _key(g2))))
                 ub_you += gained
                 if ub_you >= min_total:
                     # as if the two went out apart, and the partner's drop cost him alone
                     est_you = gained + (swap_you[(k1, kq)] - me.loss[_key(g2)]
                                         + swap_you[(k2, kq)] - me.loss[_key(g1)]) / 2
-                    est_them = ub_them - drop_loss(t, low_after(t, q))
+                    est_them = ub_them - drop_loss(t, low_after(t, q, picked[tid]))
                     cands.append(_Trade(tid, (g1, g2), (q,), bound=min(ub_you, 2 * ub_them),
                                         estimate=min(est_you, 2 * est_them)))
         for g in offered:
@@ -655,12 +730,12 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                 if ub_you < min_total:
                     continue
                 ub_them = min(swap_them[(k1, kg)], swap_them[(k2, kg)])
-                if ub_them + (fill.value * len(lu.ev[_key(fill)]) if fill else 0.0) < min_total:
+                if ub_them + fill_most(fill) < min_total:
                     continue
-                gained = fill_gain(t, tid, frozenset((_key(q1), _key(q2))))
+                gained = fill_gain(t, tid, fill, frozenset((_key(q1), _key(q2))))
                 ub_them += gained
                 if ub_them >= min_total:
-                    est_you = ub_you - drop_loss(me, low_after(me, g, protected))
+                    est_you = ub_you - drop_loss(me, low_after(me, g, keep_mine))
                     est_them = gained + (swap_them[(k1, kg)] - t.loss[_key(q2)]
                                          + swap_them[(k2, kg)] - t.loss[_key(q1)]) / 2
                     cands.append(_Trade(tid, (g,), (q1, q2), bound=min(ub_you, 2 * ub_them),
@@ -695,6 +770,10 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     def rows(ps: Iterable[lp.ProjPlayer]) -> list[dict]:
         return [player_row(p, value, raw) for p in ps]
 
+    def pickup_row(f: lp.ProjPlayer, d: Optional[lp.ProjPlayer], gained: float) -> dict:
+        return {"add": player_row(f, value, raw), "drop": player_row(d, value, raw) if d is not None else None,
+                "gain": _r(gained), "gain_week": _r(gained * per_week)}
+
     return {
         "from_day": from_day.isoformat(),
         "start": window[0][0].isoformat() if window else None,
@@ -708,6 +787,9 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
             "you_gain": _r(c.you), "them_gain": _r(c.them),
             "you_gain_week": _r(c.you * per_week), "them_gain_week": _r(c.them * per_week),
         } for c in top],
+        "free_agent_moves": [pickup_row(*m) for m in my_moves],
+        "partner_free_agent_moves": [{"partner_league_team_id": tid, "partner_name": names[tid], **pickup_row(*m)}
+                                     for tid, mv in their_moves.items() for m in mv],
         "tried": tried,
         "valued": len(swap_you) + done,
         "both_gain": len(found),
