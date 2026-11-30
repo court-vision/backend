@@ -29,11 +29,10 @@ from core.nba_calendar import nba_date_et
 from services import schedule_service
 from services.scoring.models import CategoryComparisonData, StatLine
 from services.scoring.resolver import ResolvedScoring
+from utils.espn_helpers import BENCH_SLOT_ID, IR_SLOT_ID  # noqa: F401  (team_overview imports BENCH_SLOT_ID here)
 
 EASTERN = pytz.timezone("US/Eastern")
 STAT_FIELDS = ("pts", "reb", "ast", "stl", "blk", "tov", "min", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta")
-BENCH_SLOT_ID = 12
-IR_SLOT_ID = 13
 
 
 @dataclass(frozen=True)

@@ -48,17 +48,19 @@ from collections import deque
 from dataclasses import dataclass, replace
 from typing import Collection, Iterable, Mapping, Optional, Sequence
 
-ACTIVE_SLOT_IDS: frozenset[int] = frozenset(range(0, 12))
-BENCH_SLOT_ID = 12
-IR_SLOT_ID = 13
+# The slot ids and the out / IR sets are cv-core's (cv_core.espn_vocab), read by
+# team insights and the overview too. DTD / GTD / QUESTIONABLE count as healthy here:
+# ESPN still scores them if they play. A suspension is out but never opens IR (ESPN
+# refuses it, TRAN_ROSTER_INELIGIBLE_IR_NOT_INJURED). DOUBTFUL is its own tier.
+from utils.espn_helpers import (  # noqa: F401  (re-exported: providers.vocab and the readers import them here)
+    ACTIVE_SLOT_IDS,
+    BENCH_SLOT_ID,
+    IR_SLOT_ID,
+    IR_STATUSES,
+    OUT_STATUSES,
+)
+
 UNTOUCHABLE_SLOT_IDS: frozenset[int] = frozenset({14, 15})
-# Mirrors services.team_insights_service._OUT_STATUSES; DTD / GTD / QUESTIONABLE
-# count as healthy — ESPN still scores them if they play. DOUBTFUL is its own tier.
-OUT_STATUSES: frozenset[str] = frozenset({"OUT", "O", "IL", "IL+", "SUSPENSION", "INJURY_RESERVE"})
-# ESPN's IR rule asks whether the player is *injured*, not whether he can play: a
-# suspension keeps him out of the lineup but the transaction is still refused with
-# TRAN_ROSTER_INELIGIBLE_IR_NOT_INJURED, so it must not open slot 13.
-IR_STATUSES: frozenset[str] = OUT_STATUSES - {"SUSPENSION"}
 DOUBTFUL_STATUSES: frozenset[str] = frozenset({"DOUBTFUL"})
 
 TIER_A, TIER_A2, TIER_B, TIER_C = 0, 1, 2, 3

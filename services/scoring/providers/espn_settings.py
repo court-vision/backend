@@ -9,19 +9,14 @@ from typing import Any
 
 from services.scoring.models import CategoryDef, CategoryTeamScoreData, LeagueSettings, StatLine
 from services.scoring.vocab import ESPN_ID_TO_KEY, RATE_KEYS, STATS
-from utils.espn_helpers import POSITION_MAP, STATS_MAP
+from utils.espn_helpers import ESPN_SCORING_TYPES, POSITION_MAP, STATS_MAP
 
 # ESPN player position ids (defaultPositionId space, used by rosterSettings.positionLimits).
 # Not the lineup-slot ids POSITION_MAP covers.
 POSITION_ID_MAP: dict[int, str] = {1: "PG", 2: "SG", 3: "SF", 4: "PF", 5: "C"}
 
-ESPN_SCORING_TYPE_MAP: dict[str, tuple[str, str | None]] = {
-    "H2H_POINTS": ("points", None),
-    "H2H_CATEGORY": ("categories", "each_category"),
-    "H2H_MOST_CATEGORIES": ("categories", "most_categories"),
-    "ROTO": ("roto", None),
-    "TOTAL_SEASON_POINTS": ("points", None),
-}
+# scoringType -> (format, win mode): cv-core's table, which data-platform's category scores read too.
+ESPN_SCORING_TYPE_MAP: dict[str, tuple[str, str | None]] = ESPN_SCORING_TYPES
 
 
 def parse_espn_settings(payload: dict[str, Any]) -> LeagueSettings:

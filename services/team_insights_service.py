@@ -28,10 +28,12 @@ from services.scoring.vocab import DEFAULT_CATEGORIES
 from services import schedule_service
 from core.logging import get_logger
 from db.base import DB_RUNTIME_ERRORS, run_db
+from utils.espn_helpers import OUT_STATUSES
 
 
-# Injury statuses that mean the player is out
-_OUT_STATUSES = {"OUT", "O", "IL", "IL+", "SUSPENSION"}
+# Injury statuses that mean the player is out: cv-core's set, the one the lineup
+# planner reads (it counts INJURY_RESERVE as out, which this copy used to miss).
+_OUT_STATUSES = OUT_STATUSES
 _DTD_STATUSES = {"DAY_TO_DAY", "DTD"}
 _GTD_STATUSES = {"GTD", "QUESTIONABLE", "DOUBTFUL"}
 
