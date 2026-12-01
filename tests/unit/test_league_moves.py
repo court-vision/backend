@@ -68,14 +68,15 @@ def fit_league(**over):
     return league(FIT, FIT_SLOTS, **over)
 
 
-# two UT seats: Bricks has one star and nobody behind him, Atlas two good players and a spare
+# two UT seats: Bricks has one star and little behind him, Atlas two good players and a good
+# spare on its bench; no free agent beats a starter anywhere
 DEPTH_SLOTS = {"UT": 2, "BE": 1}
 A = player(51, "Able", "ATL", 30)
 B = player(52, "Baker", "BOS", 29)
-C = player(53, "Carter", "CHI", 5)
+C = player(53, "Carter", "CHI", 15)
 S = player(61, "Star", "DEN", 50)
-T = player(62, "Thin", "ATL", 1)
-U = player(63, "Usher", "BOS", 1)
+T = player(62, "Thin", "ATL", 6)
+U = player(63, "Usher", "BOS", 5)
 DEPTH = [
     lp.Roster(1, "Atlas", (A, B, C)),
     lp.Roster(2, "Bricks", (S, T, U)),
@@ -84,7 +85,7 @@ DEPTH = [
     lp.Roster(4, "Dunkers", (player(81, "Dunk", "DEN", 20), player(82, "Dunk Two", "ATL", 20),
                              player(83, "Dunk Three", "BOS", 2))),
 ]
-DEPTH_FAS = [player(95, "Fill", "CHI", 12), player(96, "Scrap", "DEN", 3)]
+DEPTH_FAS = [player(95, "Fill", "CHI", 4), player(96, "Scrap", "DEN", 3)]
 
 
 def depth_league(**over):
@@ -224,11 +225,68 @@ def test_two_for_one_consolidates_and_fills_the_spot_as_a_tested_move_does():
     assert top["kind"] == "2-for-1" and [p["name"] for p in top["get"]] == ["Star"]
     assert {p["name"] for p in top["give"]} == {"Able", "Baker"}
     assert [p["name"] for p in top["add"]] == ["Fill"] and len(top["partner_drops"]) == 1
-    # Atlas: Star and Fill for Able and Baker, 3 a day; Bricks: Able and Baker for Star and Thin, 8 a day
-    assert top["you_gain_week"] == pytest.approx(3 * 7) and top["them_gain_week"] == pytest.approx(8 * 7)
+    # Atlas: Star and Carter start for Able and Baker, 6 a day; Bricks: Able and Baker for Star and Thin, 3
+    assert top["you_gain_week"] == pytest.approx(6 * 7) and top["them_gain_week"] == pytest.approx(3 * 7)
+    assert not out["free_agent_moves"] and not out["partner_free_agent_moves"]
     move = lm.Move(give=tuple(p["espn_id"] for p in top["give"]), get=(61,), add=(95,), partner=2)
     tested = lm.apply_move(lg, DEPTH_FAS, move, value_of(lg, DEPTH_FAS))
     assert [p.espn_id for p in tested.partner_drops] == [p["espn_id"] for p in top["partner_drops"]]
+
+
+def test_a_trade_worth_only_a_free_agent_its_partner_could_add_alone_isn_t_kept():
+    # Ace on waivers: Bricks gains 19 a day adding him for Usher with no trade, so Able and
+    # Baker for Star (3 a day to Bricks without Ace) now costs it 16 a day and isn't kept
+    ace = player(97, "Ace", "CHI", 25)
+    out = lm.find_trades(depth_league(), WEEKS, MON, [*DEPTH_FAS, ace], 2, 4)
+    bricks = [m for m in out["partner_free_agent_moves"] if m["partner_name"] == "Bricks"]
+    assert [(m["add"]["name"], m["drop"]["name"]) for m in bricks] == [("Ace", "Usher")]
+    assert bricks[0]["gain_week"] == pytest.approx(19 * 7)
+    assert not any({p["name"] for p in t["give"]} == {"Able", "Baker"} and t["get"][0]["name"] == "Star"
+                   for t in out["trades"])
+    assert all("Ace" not in [p["name"] for p in (*t["add"], *t["partner_adds"])] for t in out["trades"])
+
+
+def test_your_own_free_agent_move_comes_first_and_the_trades_count_from_it():
+    # Atlas starts a 3 beside Able; Fill (12) for the spare adds 9 a day with no trade
+    lg = league([lp.Roster(1, "Atlas", (A, player(54, "Weak", "BOS", 3), player(55, "Spare", "CHI", 2))),
+                 *DEPTH[1:]], DEPTH_SLOTS)
+    fill = player(95, "Fill", "CHI", 12)
+    out = lm.find_trades(lg, WEEKS, MON, [fill], 2, 4)
+    assert [(m["add"]["name"], m["drop"]["name"]) for m in out["free_agent_moves"]] == [("Fill", "Spare")]
+    assert out["free_agent_moves"][0]["gain_week"] == pytest.approx(9 * 7)
+    for t in out["trades"]:
+        assert "Fill" not in [p["name"] for p in (*t["give"], *t["add"], *t["drop"], *t["partner_adds"])]
+        assert "Spare" not in [p["name"] for p in t["give"]]
+
+
+def week_three(*days):
+    """The calendar with matchup 3's week played on `days` (the NBA teams of each), the rest of
+    that week empty."""
+    return [*WEEKS[:2], lp.DatedWeek(3, WEEKS[2].start, (*days, *(frozenset(),) * (7 - len(days)))), *WEEKS[3:]]
+
+
+ONE_SEAT = {"UT": 1, "BE": 1}
+ZERO = player(56, "Zero One", "DEN", 1)         # DEN doesn't play in week 3
+ZERO_TWO = player(57, "Zero Two", "DEN", 1)
+
+
+def test_a_later_free_agent_move_never_drops_an_earlier_one():
+    # one seat and two game days: Flex plays both, Grip the first, Hook the second. Flex comes
+    # first, then Grip for the other spot; Hook for Flex would gain 4 more, but a player added
+    # only to be dropped is no move, so the list stops at two
+    weeks = week_three(frozenset({"ATL", "BOS"}), frozenset({"ATL", "CHI"}))
+    lg = league([lp.Roster(1, "Atlas", (ZERO, ZERO_TWO)), *DEPTH[1:]], ONE_SEAT)
+    fas = [player(97, "Flex", "ATL", 6), player(98, "Grip", "BOS", 10), player(99, "Hook", "CHI", 10)]
+    moves = lm.find_trades(lg, weeks, MON, fas, 3, 3)["free_agent_moves"]
+    assert [(m["add"]["name"], m["drop"]["name"]) for m in moves] == [("Flex", "Zero One"), ("Grip", "Zero Two")]
+    assert [m["gain_week"] for m in moves] == [pytest.approx(12), pytest.approx(4)]
+
+
+def test_a_free_agent_move_worth_exactly_the_minimum_is_made():
+    # an open spot, and Edge's one game is worth MIN_GAIN over the week
+    lg = league([lp.Roster(1, "Atlas", (ZERO,)), *DEPTH[1:]], ONE_SEAT)
+    out = lm.find_trades(lg, week_three(frozenset({"ATL"})), MON, [player(97, "Edge", "ATL", lm.MIN_GAIN)], 3, 3)
+    assert [(m["add"]["name"], m["drop"]) for m in out["free_agent_moves"]] == [("Edge", None)]
 
 
 def test_the_finder_refuses_a_partner_outside_the_league():
@@ -304,6 +362,23 @@ def test_protections_that_can_t_be_read_are_said_not_passed_off_as_none(monkeypa
     _patch(monkeypatch, fit_league(), FAS)
     data = LeagueTradesData.model_validate(asyncio.run(lms.find_trades(7, _league_info(), today=MON)))
     assert data.protections_read is True and not any("couldn't be read" in n for n in data.notes)
+
+
+def test_the_service_says_your_free_agent_move_comes_before_any_trade(monkeypatch):
+    lg = league([lp.Roster(1, "Atlas", (A, player(54, "Weak", "BOS", 3), player(55, "Spare", "CHI", 2))),
+                 *DEPTH[1:]], DEPTH_SLOTS)
+    _patch(monkeypatch, lg, [player(95, "Fill", "CHI", 12)])
+    data = LeagueTradesData.model_validate(asyncio.run(lms.find_trades(7, _league_info(), today=MON)))
+    assert data.free_agent_moves[0].add.name == "Fill" and data.free_agent_moves[0].drop.name == "Spare"
+    assert any(n.startswith("Before any trade, your best free-agent move: add Fill for Spare, worth +63.0 a week")
+               for n in data.notes)
+
+
+def test_notes_put_weeks_in_order_and_end_on_one_full_stop():
+    notes = lms._common_notes(_read(fit_league()), "2026-11-24", [8, 7, 12])
+    assert "weeks 7, 8 and 12 that" in notes[1]
+    assert lms._sentence("Not offered: Sam Hale Jr.") == "Not offered: Sam Hale Jr."
+    assert lms._sentence("Not offered: Sam Hale") == "Not offered: Sam Hale."
 
 
 def test_the_service_refuses_a_window_with_its_code(monkeypatch):

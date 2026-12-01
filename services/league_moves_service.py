@@ -7,7 +7,8 @@ The reads are the league projection's (`league_projection_service.read_league`: 
 league read with every roster, the morning's live projection, the calendar and today's
 games so far) and the values' free agents (`league_values_service`: ESPN's most-owned free
 agents and waiver claims, valued the same way). The finder never offers or drops your
-protected players (`roster_protection`), and says when they couldn't be read. ESPN points
+protected players (`roster_protection`), and says when they couldn't be read; it lists your
+free-agent moves worth making before any trade, which every trade counts from. ESPN points
 leagues only, as the projection, with the same 400 codes for anything else.
 """
 
@@ -59,9 +60,23 @@ async def _protected(team_id: int) -> tuple[frozenset[int], bool]:
         return frozenset(), False
 
 
+def _join(words: Sequence[str]) -> str:
+    words = list(words)
+    return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
+
+
 def _names(rows: Sequence[dict]) -> str:
-    names = [r["name"] for r in rows]
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return _join([r["name"] for r in rows])
+
+
+def _sentence(text: str) -> str:
+    """`text` ended with one full stop, a name ending in one (Jr.) not given a second."""
+    return text if text.endswith(".") else text + "."
+
+
+def _pickups(moves: Sequence[dict]) -> str:
+    return _join([f"add {m['add']['name']} for {m['drop']['name']}" if m.get("drop")
+                  else f"add {m['add']['name']} to your open spot" for m in moves])
 
 
 def _common_notes(read: lps.LeagueRead, from_day: str, incomplete: Sequence[int]) -> list[str]:
@@ -69,7 +84,7 @@ def _common_notes(read: lps.LeagueRead, from_day: str, incomplete: Sequence[int]
     notes = [f"The move counts from {day:%a %b} {day.day}: a trade waits on ESPN's review and a claim on the "
              "waiver clock, so until then every roster plays as it is."]
     if incomplete:
-        weeks = " and ".join(str(w) for w in incomplete)
+        weeks = _join([str(w) for w in sorted(incomplete)])
         notes.append(f"The calendar is missing games in week{'s' if len(incomplete) > 1 else ''} {weeks} that the "
                      "NBA hasn't scheduled yet, so every roster is undercounted there alike.")
     if read.snapshot is None:
@@ -149,16 +164,23 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
     mine = next(r for r in league.rosters if r.league_team_id == league.mine)
     kept_out = [p.name for p in mine.players if p.espn_id in protected]
     notes = _common_notes(read, result["from_day"],
-                          [w for w in lp.incomplete_weeks(read.weeks)
+                          [w for w in sorted(lp.incomplete_weeks(read.weeks))
                            if any(w in lp.matchup_weeks(league.periods, m) for m in range(first, last + 1))])
+    moves = result["free_agent_moves"]
+    if moves:
+        week = sum(m["gain_week"] or 0.0 for m in moves)
+        notes.append(f"Before any trade, your best free-agent move{'s' if len(moves) > 1 else ''}: "
+                     f"{_pickups(moves)}, worth {week:+.1f} a week over the window by "
+                     f"{'themselves' if len(moves) > 1 else 'itself'}. The trades count from there, so none "
+                     "gets credit for a free agent you could add without it.")
     notes.append(f"Every trade listed gains both teams at least {lm.MIN_GAIN:g} point a week over the window, "
-                 "each side valued as what its lineups gain. A side the trade leaves a player over drops its "
-                 "least worth over the rest of the season; one left a player short picks up the best free "
-                 "agent.")
+                 "each side valued as what its lineups gain after the free-agent moves it would gain from on "
+                 "its own. A side the trade leaves a player over drops its least worth over the rest of the "
+                 "season; one left a player short picks up the best free agent neither side took.")
     if not result["days"]:
         notes.append("The window has no days left once the move counts, so no trade can gain in it.")
     if kept_out:
-        notes.append(f"Your protected players aren't offered: {_names([{'name': n} for n in kept_out])}.")
+        notes.append(_sentence(f"Your protected players aren't offered: {_join(kept_out)}"))
     if not protections_read:
         notes.append("Your protected players couldn't be read just now, so any of your players may be "
                      "offered: pass over a trade that gives up one you keep.")
@@ -169,6 +191,7 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
         notes.append("ESPN's free agent list didn't load, so no side picks anyone up.")
     log.info("league_trades_found", league_id=league_info.league_id, window=f"{first}-{last}",
              tried=result["tried"], valued=result["valued"], both_gain=result["both_gain"],
+             pickups=len(result["free_agent_moves"]),
              complete=result["complete"], lineups=result["lineups_valued"])
     return {
         "league_name": (read.payload.get("settings") or {}).get("name"),
@@ -180,6 +203,8 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
                    "end": result["end"], "days": result["days"],
                    "playoffs": last > league.regular_season_matchups},
         "trades": result["trades"],
+        "free_agent_moves": result["free_agent_moves"],
+        "partner_free_agent_moves": result["partner_free_agent_moves"],
         "tried": result["tried"],
         "valued": result["valued"],
         "both_gain": result["both_gain"],
