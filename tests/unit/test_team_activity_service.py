@@ -3,8 +3,11 @@ services.team_activity_service without Postgres: the rules that turn a team's st
 into its log (`entries_of`). What made a write, which rows a pickup stands for, which lane
 events are a pickup's echo, when an in-flight write is listed, where an email goes, and the
 order and the cap. The read itself is tests/integration/test_team_activity_integration.py.
+ESPN's side: which of ESPN's transactions are ours (`is_ours`), what a move made on ESPN
+itself becomes, and which of ESPN's days the service asks for (`for_team` with `espn`).
 """
 
+import asyncio
 import json
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -12,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from services import team_activity_service as svc
+from services.espn_transactions import Item, Transaction
 
 pytestmark = pytest.mark.unit
 
@@ -25,9 +29,10 @@ def ago(minutes):
 
 
 def write(id, source, *, kind="lineup", status="applied", moves=None, at=None, error=None, nba_date=DAY,
-          trigger=None):
+          trigger=None, period=None):
     return SimpleNamespace(id=id, source=source, kind=kind, status=status, moves=moves or [], error=error,
-                           nba_date=nba_date, created_at=at or ago(60), trigger_player_id=trigger)
+                           nba_date=nba_date, created_at=at or ago(60), trigger_player_id=trigger,
+                           scoring_period_id=period)
 
 
 def start(player_id, note="vs LAL · 7:30 PM"):
@@ -288,6 +293,269 @@ def test_a_row_the_schema_does_not_know_is_left_out_and_the_rest_of_the_log_stan
 def test_an_email_never_marks_a_write_that_was_left_out():
     made = log(writes=[write(1, "auto", kind="trade")], emails=[email("a", "auto_lineup")])
     assert ids(made) == ["e:a"]
+
+
+# ------------------------------- ESPN's side ------------------------------- #
+
+PERIOD = 31
+
+
+def item(kind, player_id, frm=None, to=None):
+    return Item(kind=kind, player_id=player_id, from_slot_id=frm, to_slot_id=to)
+
+
+def espn(id, items, *, type="FREEAGENT", status="EXECUTED", at=None, period=PERIOD):
+    return Transaction(id=id, team_id=4, at=at or ago(60), scoring_period_id=period, type=type, status=status,
+                       items=tuple(items))
+
+
+ADD_DROP = [item("add", 501, None, BE), item("drop", 502, UT, None)]
+OUR_ADD_DROP = [{"player_id": 501, "action": "add", "name": "Ayo Dosunmu"},
+                {"player_id": 502, "action": "drop", "name": "Kyle Anderson"}]
+
+
+def test_a_move_made_on_espn_is_a_line_of_its_own():
+    [entry] = log(espn=[espn("t-1", ADD_DROP, at=ago(20))], espn_days={PERIOD: DAY},
+                  names={501: (1501, "Ayo Dosunmu"), 502: (1502, "Kyle Anderson")})
+    assert (entry.id, entry.by, entry.kind, entry.at, entry.nba_date) == ("x:t-1", "espn", "espn", ago(20), DAY)
+    assert (entry.espn.transaction_id, entry.espn.how) == ("t-1", "free_agent")
+    add, drop = entry.espn.moves
+    assert (add.action, add.name, add.nba_player_id, add.from_slot, add.to_slot) == \
+        ("add", "Ayo Dosunmu", 1501, None, "BE")
+    assert (drop.action, drop.name, drop.from_slot, drop.to_slot) == ("drop", "Kyle Anderson", "UT", None)
+
+
+def test_a_move_court_vision_sent_is_on_espn_s_list_too_and_stays_one_line():
+    ours = write(1, "manual", kind="transaction", moves=OUR_ADD_DROP, at=ago(20))
+    made = log(writes=[ours], espn=[espn("t-1", ADD_DROP, at=ago(20) + timedelta(seconds=4))])
+    assert ids(made) == ["w:1"]
+
+
+def test_a_write_minutes_away_does_not_claim_an_espn_move():
+    ours = write(1, "manual", kind="transaction", moves=OUR_ADD_DROP, at=ago(30))
+    made = log(writes=[ours], espn=[espn("t-1", ADD_DROP, at=ago(20))])
+    assert ids(made) == ["x:t-1", "w:1"]
+
+
+def test_a_write_claims_only_the_players_it_names():
+    ours = write(1, "manual", kind="transaction", moves=OUR_ADD_DROP[:1], at=ago(20))
+    made = log(writes=[ours], espn=[espn("t-1", ADD_DROP, at=ago(20))])
+    assert ids(made) == ["x:t-1", "w:1"]
+
+
+@pytest.mark.parametrize("status", ["rejected", "failed", "noop"])
+def test_a_write_that_did_not_go_through_claims_nothing(status):
+    ours = write(1, "manual", kind="transaction", status=status, moves=OUR_ADD_DROP, at=ago(20))
+    made = log(writes=[ours], espn=[espn("t-1", ADD_DROP, at=ago(20) + timedelta(seconds=4))])
+    assert "x:t-1" in ids(made)
+
+
+def test_a_pickup_s_own_writes_claim_espn_s_record_of_it():
+    # The pickup is the entry and its writes are hidden, yet they are what ESPN recorded
+    add = write(1, "scheduled", kind="transaction", moves=OUR_ADD_DROP, at=ago(30))
+    seat = write(2, "scheduled", moves=[start(501)], at=ago(30), period=PERIOD)
+    made = log(writes=[add, seat], pickups=[pickup(4, audit_id=1, lineup_audit_id=2, at=ago(30))],
+               espn=[espn("t-1", ADD_DROP, at=ago(30)),
+                     espn("t-2", [item("lineup", 501, BE, UT)], type="ROSTER", at=ago(30))])
+    assert ids(made) == ["p:4"]
+
+
+def test_two_writes_of_ours_claim_what_espn_filed_as_one():
+    drop = write(1, "manual", kind="transaction", moves=OUR_ADD_DROP[1:], at=ago(20))
+    seat = write(2, "manual", moves=[{"player_id": 503, "from_slot_id": IR, "to_slot_id": UT}], at=ago(20))
+    both = espn("t-1", [item("lineup", 503, IR, UT), item("drop", 502, UT, None)], type="ROSTER", at=ago(20))
+    assert ids(log(writes=[drop, seat], espn=[both])) == ["w:2", "w:1"]
+    assert ids(log(writes=[drop], espn=[both])) == ["x:t-1", "w:1"]
+
+
+def test_a_lineup_of_ours_for_another_day_does_not_claim_one_set_on_espn():
+    ours = write(1, "manual", moves=[start(501)], at=ago(20), period=PERIOD)
+    same_day = espn("t-1", [item("lineup", 501, BE, UT)], type="ROSTER", at=ago(20))
+    next_day = espn("t-2", [item("lineup", 501, BE, UT)], type="FUTURE_ROSTER", at=ago(20), period=PERIOD + 1)
+    assert ids(log(writes=[ours], espn=[same_day, next_day])) == ["x:t-2", "w:1"]
+
+
+def test_a_lineup_move_of_ours_does_not_claim_its_undoing_on_espn_a_minute_later():
+    ours = write(1, "manual", moves=[start(501)], at=ago(20), period=PERIOD)
+    sent = espn("t-1", [item("lineup", 501, BE, UT)], type="ROSTER", at=ago(20))
+    undone = espn("t-2", [item("lineup", 501, UT, BE)], type="ROSTER", at=ago(19))
+    assert ids(log(writes=[ours], espn=[sent, undone])) == ["x:t-2", "w:1"]
+
+
+def test_a_drop_of_ours_does_not_claim_the_same_player_added_back_on_espn():
+    ours = write(1, "manual", kind="transaction", moves=OUR_ADD_DROP[1:], at=ago(20))
+    back = espn("t-1", [item("add", 502, None, BE)], at=ago(19))
+    assert ids(log(writes=[ours], espn=[back])) == ["x:t-1", "w:1"]
+
+
+def test_an_add_of_ours_does_not_claim_a_lineup_change_made_on_espn():
+    ours = write(1, "manual", kind="transaction", moves=OUR_ADD_DROP, at=ago(20))
+    made = log(writes=[ours], espn=[espn("t-1", [item("lineup", 501, BE, UT)], type="ROSTER", at=ago(19))])
+    assert ids(made) == ["x:t-1", "w:1"]
+
+
+def test_a_lineup_move_made_on_espn_is_a_start_a_sit_or_a_shift_by_its_slots():
+    [entry] = log(espn=[espn("t-1", [item("lineup", 501, BE, UT), item("lineup", 502, UT, BE),
+                                     item("lineup", 503, BE, IR), item("lineup", 504, UT, 3),
+                                     item("lineup", 505, IR, BE), item("lineup", 506, None, UT)],
+                             type="FUTURE_ROSTER")])
+    assert entry.espn.how == "roster"
+    assert [(m.action, m.from_slot, m.to_slot) for m in entry.espn.moves] == [
+        ("start", "BE", "UT"), ("bench", "UT", "BE"), ("shift", "BE", "IR"), ("shift", "UT", "PF"),
+        ("shift", "IR", "BE"), ("shift", None, "UT")]
+    # A player nba.players doesn't know keeps his ESPN id for a name, as on a write
+    assert entry.espn.moves[0].name == "501"
+
+
+def test_a_waiver_claim_that_went_through_is_listed_as_one():
+    [entry] = log(espn=[espn("t-1", ADD_DROP, type="WAIVER")])
+    assert entry.espn.how == "waiver"
+
+
+def test_what_did_not_happen_or_is_not_known_yet_is_left_out_and_counted():
+    listed = [espn("t-1", ADD_DROP, type="WAIVER", status="CANCELED"),
+              espn("t-2", ADD_DROP, type="WAIVER", status="PENDING"),
+              espn("t-3", ADD_DROP, type="TRADE_ACCEPT"),
+              espn("t-4", [], type="ROSTER"),
+              espn("t-5", ADD_DROP, at=ago(5))]
+    found = svc.Found(espn=listed, writes=[write(1, "manual", kind="transaction", moves=OUR_ADD_DROP, at=ago(60))])
+    shown, ours, left_out = svc.espn_split(found)
+    assert ([t.id for t in shown], ours) == (["t-5"], 0)
+    assert left_out == {"WAIVER/CANCELED": 1, "WAIVER/PENDING": 1, "TRADE_ACCEPT/EXECUTED": 1, "ROSTER/EXECUTED": 1}
+    assert ids(log(espn=listed)) == ["x:t-5"]
+
+
+def test_espn_s_moves_are_merged_by_when_they_were_made_and_count_toward_the_cap():
+    rows = [write(1, "manual", at=ago(10)), write(2, "manual", at=ago(30))]
+    kept, more = svc.entries_of(svc.Found(writes=rows, espn=[espn("t-1", ADD_DROP, at=ago(20))]), now=NOW, limit=2)
+    assert (ids(kept), more) == (["w:1", "x:t-1"], True)
+
+
+# ------------------------------- ESPN's side, read ------------------------------- #
+
+TEAM = SimpleNamespace(team_id=7, user_id=42)
+# 2026-27: opening night is ESPN's day 1, so NOW (10 PM ET on Nov 19) is in day 31
+BOUNDS = SimpleNamespace(espn_year=2027, opening_night=date(2026, 10, 20), regular_season_end=date(2027, 4, 11))
+
+
+class Espn:
+    """A team whose league ESPN answers for: what the service asked, and what it gets back."""
+
+    def __init__(self, monkeypatch, *, league=None, listed=(), read=True, rows=None, raises=None):
+        from api import deps
+        from schemas.common import LeagueInfo
+        from services import espn_transactions, schedule_service
+
+        self.asked, self.named, self.hydrated = [], [], 0
+        league = {"league_id": 99, "team_name": "A team", "year": 2027, "espn_s2": "s2", "swid": "{me}",
+                  "espn_team_id": 4, **(league or {})}
+
+        async def load(team):
+            self.hydrated += 1
+            return LeagueInfo(**league)
+
+        async def read_days(league_info, periods, *, today):
+            self.asked.append((list(periods), today))
+            if raises:
+                raise raises
+            return list(listed), read
+
+        async def run_db(name, fn, *args, **kwargs):
+            return fn(*args, **kwargs)
+
+        def names(espn_ids):
+            self.named.append(list(espn_ids))
+            return {i: (1000 + i, f"Player {i}") for i in espn_ids}
+
+        monkeypatch.setattr(deps, "load_owned_league_info", load)
+        monkeypatch.setattr(espn_transactions, "read_days", read_days)
+        monkeypatch.setattr(schedule_service, "get_season_bounds", lambda season=None: BOUNDS)
+        monkeypatch.setattr(svc, "run_db", run_db)
+        monkeypatch.setattr(svc, "_read", lambda team_id, since: svc.Found(**(rows or {})))
+        monkeypatch.setattr(svc, "_names", names)
+
+    def log(self, *, now=NOW, **kwargs):
+        return asyncio.run(svc.TeamActivityService.for_team(TEAM, espn=True, now=now, **kwargs)).data
+
+
+def test_espn_s_days_are_read_from_the_window_s_first_through_the_days_ahead(monkeypatch):
+    theirs = espn("t-1", ADD_DROP, at=ago(20))
+    side = Espn(monkeypatch, listed=[theirs])
+
+    data = side.log()
+
+    assert side.asked == [(list(range(24, 31 + svc.AHEAD_DAYS + 1)), 31)]
+    assert (ids(data.entries), data.espn_read) == (["x:t-1"], True)
+    assert data.entries[0].nba_date == DAY
+    assert [m.name for m in data.entries[0].espn.moves] == ["Player 501", "Player 502"]
+
+
+def test_a_longer_window_reads_more_of_espn_s_days_and_never_one_before_the_season(monkeypatch):
+    side = Espn(monkeypatch)
+    side.log(days=14)
+    side.log(now=datetime(2026, 10, 22, 3, 0, tzinfo=timezone.utc))
+    assert [asked[0][0] for asked in side.asked] == [17, 1]
+
+
+def test_no_day_past_the_season_s_last_is_asked_for(monkeypatch):
+    side = Espn(monkeypatch)
+    side.log(now=datetime(2027, 4, 10, 3, 0, tzinfo=timezone.utc))            # 10 PM ET on Apr 9: day 172 of 174
+    assert side.asked == [(list(range(165, 175)), 172)]
+
+
+def test_only_the_team_s_own_moves_inside_the_window_are_taken(monkeypatch):
+    other = Transaction(id="t-2", team_id=5, at=ago(20), scoring_period_id=PERIOD, type="FREEAGENT",
+                        status="EXECUTED", items=tuple(ADD_DROP))
+    side = Espn(monkeypatch, listed=[
+        espn("t-1", ADD_DROP, at=ago(20)), other,
+        # set a fortnight ago for today: filed under a day in the window, made before it
+        espn("t-3", [item("lineup", 501, BE, UT)], type="FUTURE_ROSTER", at=ago(14 * 24 * 60)),
+        # made in the window's first minutes: a write of ours just before it isn't among the rows read
+        espn("t-4", ADD_DROP, at=NOW - timedelta(days=7) + timedelta(seconds=30)),
+    ])
+    assert ids(side.log().entries) == ["x:t-1"]
+
+
+def test_a_move_of_ours_on_espn_s_list_is_not_listed_twice(monkeypatch):
+    ours = write(1, "manual", kind="transaction", moves=OUR_ADD_DROP, at=ago(20))
+    side = Espn(monkeypatch, rows={"writes": [ours], "names": {501: (1501, "Ayo Dosunmu")}},
+                listed=[espn("t-1", ADD_DROP, at=ago(20) + timedelta(seconds=3)),
+                        espn("t-2", [item("drop", 503, BE, None)], type="ROSTER", at=ago(5))])
+
+    data = side.log()
+
+    assert ids(data.entries) == ["x:t-2", "w:1"]
+    assert side.named == [[502, 503]]              # only the players the team's own rows hadn't named
+
+
+def test_espn_s_side_is_read_only_when_asked_for(monkeypatch):
+    side = Espn(monkeypatch, listed=[espn("t-1", ADD_DROP)])
+    data = asyncio.run(svc.TeamActivityService.for_team(TEAM, now=NOW)).data
+    assert (data.entries, data.espn_read, side.hydrated, side.asked) == ([], None, 0, [])
+
+
+@pytest.mark.parametrize("league", [{"provider": "yahoo"}, {"year": 2026}])
+def test_a_team_with_no_espn_side_this_season_has_none_to_read(monkeypatch, league):
+    side = Espn(monkeypatch, league=league, listed=[espn("t-1", ADD_DROP)])
+    data = side.log()
+    assert (data.entries, data.espn_read, side.asked) == ([], None, [])
+
+
+def test_a_team_espn_s_id_is_not_known_for_yet_says_its_side_was_not_read(monkeypatch):
+    side = Espn(monkeypatch, league={"espn_team_id": None}, listed=[espn("t-1", ADD_DROP)])
+    data = side.log()
+    assert (data.entries, data.espn_read, side.asked) == ([], False, [])
+
+
+def test_a_failed_espn_read_costs_only_espn_s_side(monkeypatch):
+    ours = write(1, "manual", at=ago(20))
+    down = Espn(monkeypatch, rows={"writes": [ours]}, raises=RuntimeError("espn is down"))
+    data = down.log()
+    assert (ids(data.entries), data.espn_read) == (["w:1"], False)
+
+    partly = Espn(monkeypatch, rows={"writes": [ours]}, listed=[espn("t-1", ADD_DROP, at=ago(5))], read=False)
+    data = partly.log()
+    assert (ids(data.entries), data.espn_read) == (["x:t-1", "w:1"], False)
 
 
 # ------------------------------- order and cap ------------------------------- #

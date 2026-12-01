@@ -3,7 +3,8 @@ One team's activity log: what was done on the team, and by what, newest first (t
 desk's team page).
 
 Nothing here is stored for the log: every entry is a row Court Vision already keeps, read
-for one team and merged by time (services/team_activity_service.py).
+for one team and merged by time (services/team_activity_service.py), and, when the caller
+asks for ESPN's side, a move ESPN recorded that no row of ours explains.
 
   write    a roster write from usr.roster_moves: a lineup or an add/drop sent from the desk
            (`by` you), by auto-lineup, late scratches, daily actions or Dime
@@ -14,6 +15,9 @@ for one team and merged by time (services/team_activity_service.py).
   checkin  one of Dime's check-ins on the team, with its calls counted
   email    a lineup alert email that went out. Auto-lineup's summary email is not an entry:
            it marks that day's auto-lineup write `emailed`
+  espn     a move made on ESPN itself (its app or site): an add, a drop, a waiver claim that
+           went through or a lineup change, off ESPN's own transaction list. A move Court
+           Vision sent is on that list too and is not listed twice: it stays its `write`
 
 The entries are data, not sentences: the desk words them and prints their clocks in the
 viewer's zone. Only the emails the alerts pipeline logs (usr.notification_log) can appear;
@@ -33,8 +37,8 @@ from schemas.scheduled_pickup import ScheduledPickup
 from schemas.stream_lane import StreamLaneEvent
 
 ActivityBy = Literal["you", "auto_lineup", "late_scratch", "daily_actions", "scheduled_pickup",
-                     "stream_lane", "dime", "alerts"]
-ActivityKind = Literal["write", "pickup", "lane", "checkin", "email"]
+                     "stream_lane", "dime", "alerts", "espn"]
+ActivityKind = Literal["write", "pickup", "lane", "checkin", "email", "espn"]
 ActivityMoveAction = Literal["start", "bench", "shift", "add", "drop"]
 ActivityWriteStatus = Literal["applied", "applied_unverified", "rejected", "failed", "noop"]
 
@@ -78,8 +82,17 @@ class ActivityEmail(ApiModel):
     reason: Optional[str] = None
 
 
+class ActivityEspn(ApiModel):
+    transaction_id: str                          # ESPN's own id for it
+    # an add off the free agents, a waiver claim that went through, or a change to the roster as
+    # it was (a lineup move, a drop alone)
+    how: Literal["free_agent", "waiver", "roster"]
+    moves: list[ActivityMove] = []               # adds and drops, and lineup moves with their slots
+
+
 class ActivityEntry(ApiModel):
-    id: str                                      # stable across reads: "w:812", "p:44", "l:9", "c:31", "e:<uuid>"
+    # stable across reads: "w:812", "p:44", "l:9", "c:31", "e:<uuid>", "x:<ESPN's transaction id>"
+    id: str
     at: datetime                                 # when it happened (UTC)
     nba_date: Optional[date] = None              # the fantasy day it was for
     by: ActivityBy
@@ -92,6 +105,7 @@ class ActivityEntry(ApiModel):
     lane_event: Optional[StreamLaneEvent] = None
     checkin: Optional[ActivityCheckin] = None
     email: Optional[ActivityEmail] = None
+    espn: Optional[ActivityEspn] = None
 
 
 class TeamActivityData(ApiModel):
@@ -100,6 +114,10 @@ class TeamActivityData(ApiModel):
     since: datetime                              # the window's start
     entries: list[ActivityEntry] = []            # newest first
     more: bool = False                           # the window held more than `limit`
+    espn_read: Optional[bool] = Field(None, description=(
+        "ESPN's own list of the team's moves: true when all of the window was read, false when "
+        "some or all of it couldn't be (the log then holds Court Vision's rows and whatever was "
+        "read). Null when it wasn't asked for, or the team has no ESPN side to read"))
 
 
 class TeamActivityResp(BaseResponse):

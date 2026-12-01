@@ -21,6 +21,7 @@ from schemas.team_activity import (
     ActivityCheckin,
     ActivityEmail,
     ActivityEntry,
+    ActivityEspn,
     ActivityMove,
     ActivityWrite,
     TeamActivityData,
@@ -83,7 +84,7 @@ def test_the_log_is_read_for_the_owned_team_over_a_week(authed_client, owned, mo
     r = authed_client.get("/v1/internal/teams/7/activity")
 
     assert r.status_code == 200
-    assert calls == [(7, 42, {"days": svc.DEFAULT_DAYS, "limit": svc.DEFAULT_LIMIT})]
+    assert calls == [(7, 42, {"days": svc.DEFAULT_DAYS, "limit": svc.DEFAULT_LIMIT, "espn": False})]
     body = r.json()
     assert (body["status"], body["data"]["team_id"], body["data"]["more"]) == ("success", 7, False)
     assert [(e["id"], e["by"], e["kind"]) for e in body["data"]["entries"]] == [
@@ -93,13 +94,13 @@ def test_the_log_is_read_for_the_owned_team_over_a_week(authed_client, owned, mo
 
 
 @pytest.mark.api
-def test_every_entry_carries_all_five_slots_so_the_desk_reads_the_one_that_is_set(authed_client, owned, monkeypatch):
+def test_every_entry_carries_every_slot_so_the_desk_reads_the_one_that_is_set(authed_client, owned, monkeypatch):
     _stub(monkeypatch)
 
     entries = authed_client.get("/v1/internal/teams/7/activity").json()["data"]["entries"]
 
     for entry in entries:
-        slots = {k: entry[k] for k in ("write", "pickup", "lane_event", "checkin", "email")}
+        slots = {k: entry[k] for k in ("write", "pickup", "lane_event", "checkin", "email", "espn")}
         assert [k for k, v in slots.items() if v is not None] == [
             {"write": "write", "pickup": "pickup", "lane": "lane_event", "checkin": "checkin",
              "email": "email"}[entry["kind"]]]
@@ -117,15 +118,50 @@ def test_the_window_and_the_cap_are_the_caller_s_within_bounds(authed_client, ow
     calls = _stub(monkeypatch)
 
     assert authed_client.get("/v1/internal/teams/7/activity?days=14&limit=200").status_code == 200
-    assert calls == [(7, 42, {"days": 14, "limit": 200})]
-    for query in ("days=0", "days=15", "limit=0", "limit=201", "days=soon"):
+    assert calls == [(7, 42, {"days": 14, "limit": 200, "espn": False})]
+    for query in ("days=0", "days=15", "limit=0", "limit=201", "days=soon", "espn=perhaps"):
         assert authed_client.get(f"/v1/internal/teams/7/activity?{query}").status_code == 422
     assert len(calls) == 1
 
 
 @pytest.mark.api
+def test_espn_s_side_is_the_caller_s_to_ask_for(authed_client, owned, monkeypatch):
+    calls = _stub(monkeypatch)
+
+    assert authed_client.get("/v1/internal/teams/7/activity?espn=true").status_code == 200
+    assert calls == [(7, 42, {"days": svc.DEFAULT_DAYS, "limit": svc.DEFAULT_LIMIT, "espn": True})]
+
+
+@pytest.mark.api
+def test_a_move_made_on_espn_is_an_entry_of_its_own_kind(authed_client, owned, monkeypatch):
+    at = NOW - timedelta(hours=2)
+
+    async def fake(team, **kwargs):
+        log = _log()
+        log.data.espn_read = True
+        log.data.entries.append(ActivityEntry(
+            id="x:f63f2ee3", at=at, nba_date=DAY, by="espn", kind="espn", espn=ActivityEspn(
+                transaction_id="f63f2ee3", how="free_agent",
+                moves=[ActivityMove(player_id=501, nba_player_id=1501, name="Ayo Dosunmu", action="add", to_slot="BE"),
+                       ActivityMove(player_id=502, name="Kyle Anderson", action="drop", from_slot="UT")])))
+        return log
+    monkeypatch.setattr(svc.TeamActivityService, "for_team", staticmethod(fake))
+
+    data = authed_client.get("/v1/internal/teams/7/activity?espn=true").json()["data"]
+
+    assert data["espn_read"] is True
+    entry = data["entries"][-1]
+    assert (entry["id"], entry["by"], entry["kind"], entry["write"]) == ("x:f63f2ee3", "espn", "espn", None)
+    assert entry["espn"] == {"transaction_id": "f63f2ee3", "how": "free_agent", "moves": [
+        {"player_id": 501, "nba_player_id": 1501, "name": "Ayo Dosunmu", "action": "add", "from_slot": None,
+         "to_slot": "BE", "note": None},
+        {"player_id": 502, "nba_player_id": None, "name": "Kyle Anderson", "action": "drop", "from_slot": "UT",
+         "to_slot": None, "note": None}]}
+
+
+@pytest.mark.api
 def test_the_route_reads_stored_rows_only(authed_client, owned, monkeypatch):
-    """No provider read: the real service runs over an empty read and never loads credentials."""
+    """No provider read unless asked: the real service runs over an empty read and never loads credentials."""
     from api import deps
     seen = []
 
@@ -139,4 +175,4 @@ def test_the_route_reads_stored_rows_only(authed_client, owned, monkeypatch):
 
     assert r.status_code == 200
     assert seen == [7]
-    assert r.json()["data"]["entries"] == []
+    assert (r.json()["data"]["entries"], r.json()["data"]["espn_read"]) == ([], None)
