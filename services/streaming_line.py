@@ -37,7 +37,9 @@ his chance to play each game (the live projection's timeline, `league_projection
 Lineups are ESPN's active slots by id. Position limits aren't modeled. A protected
 player (`roster_protection`) is never moved into a lane; one on IR is not in the lineup.
 
-Pure: no database, no ESPN, no clock. `services.streaming_line_service` reads the inputs.
+Pure: no database, no ESPN, no clock. `services.streaming_line_service` reads the inputs, and asks
+the features service's Rust port of `matchup_line` for the same window in shadow
+(`services.optimizer_client.shadow_line`).
 """
 
 from __future__ import annotations
@@ -47,8 +49,8 @@ from datetime import date
 from typing import Mapping, Optional, Sequence
 
 from services import league_projection as lp
+from services import multi_stream_planner as msp
 from services.multi_stream_planner import MultiStreamPlan, Streamer
-from services.optimizer_client import plan_streams
 from services.stream_planner import EPS, DayPlayer, best_lineup_value
 
 # The most lanes tried for one matchup (the stream lanes allow four open at once)
@@ -149,6 +151,10 @@ def _streamers(players: Sequence[LinePlayer], days, first_day: date, *, holders:
     return out
 
 
+def _rest_by_day(rest: Sequence[LinePlayer], days) -> list[list[DayPlayer]]:
+    return [[DayPlayer(p.espn_id, day_value(p.proj, d, t), p.slots) for p in rest] for d, t in days]
+
+
 def _total(plan: MultiStreamPlan, rest: Sequence[LinePlayer], days, slots: Mapping[int, int]) -> float:
     base = sum(_lineup([DayPlayer(p.espn_id, day_value(p.proj, d, t), p.slots) for p in rest], slots)
                for d, t in days)
@@ -204,9 +210,8 @@ def matchup_line(players: Sequence[LinePlayer], free_agents: Sequence[LineFreeAg
     for k in range(1, count + 1):
         held = order[:k]
         rest = [p for p in active if p.espn_id not in {h.espn_id for h in held}]
-        plan = plan_streams(_streamers(held, days, first_day, holders=True), pool,
-                            [[DayPlayer(p.espn_id, day_value(p.proj, d, t), p.slots) for p in rest] for d, t in days],
-                            slots, adds=adds, rehold_after=rehold_after, context={"caller": "streaming_line"}, **kw)
+        plan = msp.plan_streams(_streamers(held, days, first_day, holders=True), pool, _rest_by_day(rest, days),
+                                slots, adds=adds, rehold_after=rehold_after, **kw)
         total = _total(plan, rest, days, slots)
         lanes.append(Lane(k, held[-1].espn_id, _r(total), _r(total - previous), plan.adds, plan.optimal))
         plans.append((plan, rest))
@@ -234,10 +239,9 @@ def matchup_line(players: Sequence[LinePlayer], free_agents: Sequence[LineFreeAg
                     gains[s.player_id] = gains.get(s.player_id, 0.0) + s.value
         taken = max(gains, key=gains.get) if gains else None
         thinner = [s for s in pool if s.player_id != taken]
-        low = plan_streams(_streamers(order[:at], days, first_day, holders=True), thinner,
-                           [[DayPlayer(p.espn_id, day_value(p.proj, d, t), p.slots) for p in rest] for d, t in days],
-                           slots, adds=max(plan.adds - 1, 0), rehold_after=rehold_after,
-                           context={"caller": "streaming_line"}, **kw)
+        low = msp.plan_streams(_streamers(order[:at], days, first_day, holders=True), thinner,
+                               _rest_by_day(rest, days), slots, adds=max(plan.adds - 1, 0),
+                               rehold_after=rehold_after, **kw)
         low_points, low_games = _pickups(low, fa_by_id, days)
         low_line = _per_game(low_points, low_games)
         line_low = min(line, low_line) if low_line is not None else None

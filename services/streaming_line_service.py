@@ -21,6 +21,7 @@ projection: the same 400 codes for anything else.
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -33,6 +34,7 @@ from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
 from services import league_values_service as lvs
+from services import optimizer_client as oc
 from services import streaming_line as sl
 from services.lineup_planner import ACTIVE_SLOT_IDS, IR_SLOT_ID
 
@@ -220,10 +222,8 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
                for e, p in zip(entries_mine, rosters[0].players, strict=True)]
     free_agents = free_agents_for(pool) if listed is not None else []
 
-    matchups, unplanned, asked_adds = [], [], 0
-    worth_by: dict[int, list[float]] = {p.espn_id: [] for p in players}
-    weights: list[tuple[Optional[float], float, Optional[float], float]] = []
-    streamed_in: dict[int, list[int]] = {}
+    unplanned, asked_adds = [], 0
+    window: list[tuple[int, list[tuple[date, frozenset[str]]], Optional[int]]] = []
     for m in range(first, last + 1):
         span = spans.get(m)
         days = [] if span is None else [
@@ -237,8 +237,24 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
         asked_adds += adds or 0
         if not days:
             unplanned.append(m)
-        result = await run_cpu("streaming_line.matchup", sl.matchup_line, players, free_agents, days, slots, adds,
-                               rehold_after=rehold_after)
+        window.append((m, days, adds))
+
+    # Python answers, matchup by matchup; the Rust service is asked the whole window in shadow
+    results: list[sl.MatchupLine] = []
+    started = time.perf_counter()
+    for _m, days, adds in window:
+        results.append(await run_cpu("streaming_line.matchup", sl.matchup_line, players, free_agents, days, slots,
+                                     adds, rehold_after=rehold_after))
+    oc.shadow_line(players, free_agents, [(days, adds) for _, days, adds in window], slots, results,
+                   (time.perf_counter() - started) * 1000, rehold_after=rehold_after,
+                   context={"caller": "streaming_line", "league_id": league_info.league_id,
+                            "window": f"{first}-{last}"})
+
+    matchups = []
+    worth_by: dict[int, list[float]] = {p.espn_id: [] for p in players}
+    weights: list[tuple[Optional[float], float, Optional[float], float]] = []
+    streamed_in: dict[int, list[int]] = {}
+    for (m, days, _adds), result in zip(window, results, strict=True):
         for p in players:
             worth_by[p.espn_id].append(result.worth.get(p.espn_id, 0.0))
         by_id = {p.espn_id: p.proj.name for p in players}
