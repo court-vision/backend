@@ -1,0 +1,27 @@
+"""
+A saved team's activity log: what was done on the team, and by what (the desk, auto-lineup,
+late scratches, daily actions, scheduled pickups, stream lanes, Dime, the alert emails),
+newest first. Clerk-authenticated; ownership via `get_owned_team`. It reads rows Court Vision
+already stores and never asks a provider (services/team_activity_service.py).
+"""
+
+from fastapi import APIRouter, Depends, Query
+
+from api.deps import OwnedTeamContext, get_owned_team
+from core.responses import respond
+from schemas.team_activity import TeamActivityResp
+from services.team_activity_service import DEFAULT_DAYS, DEFAULT_LIMIT, MAX_DAYS, MAX_LIMIT, TeamActivityService
+
+router = APIRouter(prefix="/teams", tags=["team activity"])
+
+
+@router.get("/{team_id}/activity", response_model=TeamActivityResp)
+async def team_activity(
+    days: int = Query(DEFAULT_DAYS, ge=1, le=MAX_DAYS, description="How far back to read"),
+    limit: int = Query(DEFAULT_LIMIT, ge=1, le=MAX_LIMIT, description="At most this many entries, the newest"),
+    team: OwnedTeamContext = Depends(get_owned_team),
+) -> TeamActivityResp:
+    """The team's log, newest first: each entry says what did it (`by`), what it is (`kind`)
+    and carries that row: a roster write with its moves, a settled pickup, a lane's event,
+    one of Dime's check-ins or a lineup alert email."""
+    return respond(await TeamActivityService.for_team(team, days=days, limit=limit))
