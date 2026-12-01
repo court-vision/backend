@@ -175,8 +175,10 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
                      "gets credit for a free agent you could add without it.")
     notes.append(f"Every trade listed gains both teams at least {lm.MIN_GAIN:g} point a week over the window, "
                  "each side valued as what its lineups gain after the free-agent moves it would gain from on "
-                 "its own. A side the trade leaves a player over drops its least worth over the rest of the "
-                 "season; one left a player short picks up the best free agent neither side took.")
+                 "its own. A partner's moves drop only a player the free agent beats per game and over the rest "
+                 "of the season, and leave your free agents alone. A side the trade leaves a player over drops "
+                 "its least worth over the rest of the season; one left a player short picks up the best free "
+                 "agent neither side took.")
     if not result["days"]:
         notes.append("The window has no days left once the move counts, so no trade can gain in it.")
     if kept_out:

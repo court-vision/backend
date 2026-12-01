@@ -259,6 +259,26 @@ def test_your_own_free_agent_move_comes_first_and_the_trades_count_from_it():
         assert "Spare" not in [p["name"] for p in t["give"]]
 
 
+def test_a_partner_keeps_a_star_its_lineup_can_spare_for_now():
+    # Star is out most games (a tenth of them), so his lineup loses nothing without him, but a
+    # manager keeps a 50-a-game player: Bricks adds Ace for Usher instead
+    hurt = player(61, "Star", "DEN", 50, chance=0.1)
+    lg = league([DEPTH[0], lp.Roster(2, "Bricks", (hurt, T, U)), *DEPTH[2:]], DEPTH_SLOTS)
+    out = lm.find_trades(lg, WEEKS, MON, [player(97, "Ace", "CHI", 25)], 2, 4)
+    bricks = [(m["add"]["name"], m["drop"]["name"]) for m in out["partner_free_agent_moves"]
+              if m["partner_name"] == "Bricks"]
+    assert bricks == [("Ace", "Usher")]
+
+
+def test_a_partner_never_takes_the_free_agent_your_move_takes():
+    # Fill would start for Bricks too (12 over Thin's 6), but he is your move
+    lg = league([lp.Roster(1, "Atlas", (A, player(54, "Weak", "BOS", 3), player(55, "Spare", "CHI", 2))),
+                 *DEPTH[1:]], DEPTH_SLOTS)
+    out = lm.find_trades(lg, WEEKS, MON, [player(95, "Fill", "CHI", 12)], 2, 4)
+    assert [m["add"]["name"] for m in out["free_agent_moves"]] == ["Fill"]
+    assert out["partner_free_agent_moves"] == []
+
+
 def week_three(*days):
     """The calendar with matchup 3's week played on `days` (the NBA teams of each), the rest of
     that week empty."""
