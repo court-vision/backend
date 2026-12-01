@@ -124,7 +124,8 @@ from services.scheduled_pickup_service import (
     et_at,
     rollover_at,
 )
-from services.multi_stream_planner import MultiStreamPlan, Streamer, plan_streams
+from services.multi_stream_planner import MultiStreamPlan, Streamer
+from services.optimizer_client import plan_streams
 from services.steering import NO_STEER, LaneSteer, holds_for, lane_steer
 from services.stream_planner import DayPlayer
 from utils.espn_helpers import POSITION_MAP, UTIL_SLOT_ID, normalize_nba_abbrev
@@ -414,7 +415,7 @@ def plan_lanes(board: LineupState, holder_ids: Sequence[int], pool: Sequence[Poo
         for pos, limit in limits.items():
             room[pos].append(max(0, limit - held[pos]))
     return plan_streams(holders, candidates, rest_by_day, slots, adds=budget.adds, day_limits=budget.day_limits,
-                        rehold_after=rehold_after, position_room=room)
+                        rehold_after=rehold_after, position_room=room, context={"caller": "stream_lanes"})
 
 
 def projections_of(plan: MultiStreamPlan, days: Sequence[LaneDay], players: Mapping[int, LanePlayer], *,
