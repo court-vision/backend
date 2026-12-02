@@ -98,7 +98,7 @@ def move_notes(result: dict[str, Any], read: lps.LeagueRead, free_agents_loaded:
     move = result["move"]
     if move["partner_drops"]:
         notes.append(f"{move['partner_name']} would be a player over, so the projection drops "
-                     f"{_names(move['partner_drops'])}, their fewest points a game.")
+                     f"{_names(move['partner_drops'])}, the least worth to them over the rest of the season.")
     if move["partner_adds"]:
         notes.append(f"{move['partner_name']} would have an open spot, so the projection picks up "
                      f"{_names(move['partner_adds'])}, the best free agent left.")
@@ -177,7 +177,7 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
                  "each side valued as what its lineups gain after the free-agent moves it would gain from on "
                  "its own. A partner's moves drop only a player the free agent beats per game and over the rest "
                  "of the season, and leave your free agents alone. A side the trade leaves a player over drops "
-                 "its weakest player per game; one left a player short picks up the best free "
+                 "its least worth over the rest of the season; one left a player short picks up the best free "
                  "agent neither side took.")
     if not result["days"]:
         notes.append("The window has no days left once the move counts, so no trade can gain in it.")

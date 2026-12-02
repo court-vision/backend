@@ -10,9 +10,8 @@ before it are played by the rosters as they are. The players received sit on the
 where ESPN puts them, until a lineup is set: the projection seats every roster each day
 anyway. Each roster must fit the league's spots (every lineup slot and the bench; IR
 holds its own). A move that leaves you over is refused, so you pick the drop. A partner
-left over drops their weakest player, the fewest points a game (as a manager cuts the last
-man on the bench, not a star the projection expects to miss games; a trade that leaves them
-nobody to drop is refused), and a partner left with a spot the trade opened
+left over drops the player worth least to them over the rest of the season (a trade that
+leaves them nobody to drop is refused), and a partner left with a spot the trade opened
 picks up the best free agent left (`worth`: points per game times expected games). That
 is a guess at what they'd do, and it is said so.
 
@@ -28,7 +27,8 @@ counts. A day's lineup is seated as the projection seats it (`draft_congestion.l
 greedy, optimal on the lineup matroid), recomputed only on the days a traded player plays
 and remembered by the set of players playing that day. A side that gives two fills its
 open spot with the best free agent neither side took on its own (below), and a side that
-gets two drops its weakest player (`_weakest`), never one of your protected players. Two for one only to consolidate: the one is
+gets two drops the player worth least to it over the rest of the season, never one of your
+protected players. Two for one only to consolidate: the one is
 worth more over the rest of the season than each of the two. Your protected players
 aren't offered.
 
@@ -146,19 +146,11 @@ def worth(players: Iterable[lp.ProjPlayer], days: Sequence[tuple[date, frozenset
     return out
 
 
-def _weakest(p: lp.ProjPlayer, value: Mapping[int, float]) -> tuple[float, float, str]:
-    """The order a roster cuts in when a trade leaves it a player over: fewest points a game
-    first, then least worth over the rest of the season. Not worth alone: a star expected to
-    miss a third of his games can be worth the least over the season, and no manager cuts him
-    for the last man on the bench, so a trade is valued with the drop he would make."""
-    return (p.value, value.get(p.espn_id, 0.0), p.name)
-
-
 def _fit(players: list[lp.ProjPlayer], before: int, limit: int, received: frozenset[int],
          keep: frozenset[int], pool: Sequence[lp.ProjPlayer], taken: set[int],
          value: Mapping[int, float]) -> tuple[list[lp.ProjPlayer], list[lp.ProjPlayer], list[lp.ProjPlayer]]:
     """A roster after a trade fitted to its spots: over them (and over what it held before),
-    it drops its weakest outside IR (`_weakest`), never a player it just received or one in `keep`;
+    it drops its least worth outside IR, never a player it just received or one in `keep`;
     left with a spot the trade opened, it picks up the best of `pool` not `taken`. Returns
     the roster, its drops and its adds."""
     drops: list[lp.ProjPlayer] = []
@@ -168,7 +160,7 @@ def _fit(players: list[lp.ProjPlayer], before: int, limit: int, received: frozen
         cands = [p for p in players if p.slot != "IR" and p.espn_id not in received and p.espn_id not in keep]
         if not cands:
             break
-        low = min(cands, key=lambda p: _weakest(p, value))
+        low = min(cands, key=lambda p: (value.get(p.espn_id, 0.0), p.name))
         players = [p for p in players if p is not low]
         drops.append(low)
     want = min(limit, before)
@@ -710,7 +702,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     def low_after(s: _Side, out: lp.ProjPlayer, keep: frozenset[int] = frozenset()) -> Optional[lp.ProjPlayer]:
         """The player a side drops when one more comes in for `out` than leaves."""
         left = [p for p in s.roster.players if p is not out and p.slot != "IR" and p.espn_id not in keep]
-        return min(left, key=lambda p: _weakest(p, value)) if left else None
+        return min(left, key=lambda p: (w(p), p.name)) if left else None
 
     def drop_loss(s: _Side, p: Optional[lp.ProjPlayer]) -> float:
         # nobody left to drop (all protected or on IR): the estimate leaves it out, and the

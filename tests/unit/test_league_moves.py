@@ -126,22 +126,11 @@ def test_a_trade_benches_what_comes_in_and_the_partner_fits_his_roster():
     assert set(mine) == {12, 21, 22} and mine[21].slot == "BE" and mine[22].slot == "BE"
     assert [p.espn_id for p in moved.partner_adds] == [91] and not moved.partner_drops
     assert {p.espn_id for p in moved.rosters[2].players} == {23, 11, 91}
-    # two for one: Bricks, a player over, drops his fewest points a game (never the one he got)
+    # two for one: Bricks, a player over, drops his least worth (never the one he got)
     moved = lm.apply_move(lg, FAS, lm.Move(give=(12, 13), get=(21,), partner=2), value_of(lg, FAS))
     assert [p.name for p in moved.partner_drops] == ["Centre Three"]
     assert {p.espn_id for p in moved.rosters[2].players} == {22, 12, 13}
     assert moved.open_spots == 1                          # yours, left open: you didn't add
-
-
-def test_a_partner_a_player_over_cuts_his_weakest_not_a_star_who_misses_games():
-    # Hurt scores 40 a game but plays a tenth of them, so he is worth less over the season
-    # than Centre Three (12 a game, every game); a manager still cuts Centre Three
-    hurt = player(24, "Hurt", "ATL", 40, ("C",), chance=0.1)
-    lg = league([FIT[0], lp.Roster(2, "Bricks", (PG2, hurt, C3)), *FIT[2:]], FIT_SLOTS)
-    value = value_of(lg, FAS)
-    assert value[24] < value[23]
-    moved = lm.apply_move(lg, FAS, lm.Move(give=(12, 13), get=(21,), partner=2), value)
-    assert [p.name for p in moved.partner_drops] == ["Centre Three"]
 
 
 def test_a_trade_the_partner_has_nobody_to_drop_for_is_refused():
