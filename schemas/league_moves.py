@@ -40,7 +40,7 @@ class MoveSummary(ApiModel):
     get: list[MovePlayer] = []
     add: list[MovePlayer] = []
     drop: list[MovePlayer] = []
-    partner_drops: list[MovePlayer] = []        # the partner, a player over, drops his least worth
+    partner_drops: list[MovePlayer] = []        # the partner, a player over, drops his fewest points a game
     partner_adds: list[MovePlayer] = []         # the partner, a spot open, picks up the best free agent left
     open_spots: int = 0                         # your roster spots the move leaves open
 

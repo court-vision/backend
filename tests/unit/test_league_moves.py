@@ -126,11 +126,22 @@ def test_a_trade_benches_what_comes_in_and_the_partner_fits_his_roster():
     assert set(mine) == {12, 21, 22} and mine[21].slot == "BE" and mine[22].slot == "BE"
     assert [p.espn_id for p in moved.partner_adds] == [91] and not moved.partner_drops
     assert {p.espn_id for p in moved.rosters[2].players} == {23, 11, 91}
-    # two for one: Bricks, a player over, drops his least worth (never the one he got)
+    # two for one: Bricks, a player over, drops his fewest points a game (never the one he got)
     moved = lm.apply_move(lg, FAS, lm.Move(give=(12, 13), get=(21,), partner=2), value_of(lg, FAS))
     assert [p.name for p in moved.partner_drops] == ["Centre Three"]
     assert {p.espn_id for p in moved.rosters[2].players} == {22, 12, 13}
     assert moved.open_spots == 1                          # yours, left open: you didn't add
+
+
+def test_a_partner_a_player_over_cuts_his_weakest_not_a_star_out_for_weeks():
+    # Hurt scores 40 a game but plays a tenth of them, so he is worth less over the season
+    # than Centre Three (12 a game, every game); a manager still cuts Centre Three
+    hurt = player(24, "Hurt", "ATL", 40, ("C",), chance=0.1)
+    lg = league([FIT[0], lp.Roster(2, "Bricks", (PG2, hurt, C3)), *FIT[2:]], FIT_SLOTS)
+    value = value_of(lg, FAS)
+    assert value[24] < value[23]
+    moved = lm.apply_move(lg, FAS, lm.Move(give=(12, 13), get=(21,), partner=2), value)
+    assert [p.name for p in moved.partner_drops] == ["Centre Three"]
 
 
 def test_a_trade_the_partner_has_nobody_to_drop_for_is_refused():
@@ -268,6 +279,17 @@ def test_a_partner_keeps_a_star_its_lineup_can_spare_for_now():
     bricks = [(m["add"]["name"], m["drop"]["name"]) for m in out["partner_free_agent_moves"]
               if m["partner_name"] == "Bricks"]
     assert bricks == [("Ace", "Usher")]
+
+
+def test_a_partner_doesn_t_drop_a_player_the_free_agent_only_ties_per_game():
+    # Twin and Thin both score 6 a game; Thin plays half his games, so Twin is worth more over
+    # the season, but not better per game: Bricks drops Usher (5 a game) for him instead
+    thin = player(62, "Thin", "ATL", 6, chance=0.5)
+    lg = league([DEPTH[0], lp.Roster(2, "Bricks", (S, thin, U)), *DEPTH[2:]], DEPTH_SLOTS)
+    out = lm.find_trades(lg, WEEKS, MON, [player(98, "Twin", "CHI", 6)], 2, 4)
+    bricks = [(m["add"]["name"], m["drop"]["name"]) for m in out["partner_free_agent_moves"]
+              if m["partner_name"] == "Bricks"]
+    assert bricks == [("Twin", "Usher")]
 
 
 def test_a_partner_never_takes_the_free_agent_your_move_takes():
