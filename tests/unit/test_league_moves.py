@@ -133,7 +133,7 @@ def test_a_trade_benches_what_comes_in_and_the_partner_fits_his_roster():
     assert moved.open_spots == 1                          # yours, left open: you didn't add
 
 
-def test_a_partner_a_player_over_cuts_his_weakest_not_a_star_out_for_weeks():
+def test_a_partner_a_player_over_cuts_his_weakest_not_a_star_who_misses_games():
     # Hurt scores 40 a game but plays a tenth of them, so he is worth less over the season
     # than Centre Three (12 a game, every game); a manager still cuts Centre Three
     hurt = player(24, "Hurt", "ATL", 40, ("C",), chance=0.1)

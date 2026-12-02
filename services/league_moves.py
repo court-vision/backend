@@ -11,8 +11,8 @@ where ESPN puts them, until a lineup is set: the projection seats every roster e
 anyway. Each roster must fit the league's spots (every lineup slot and the bench; IR
 holds its own). A move that leaves you over is refused, so you pick the drop. A partner
 left over drops their weakest player, the fewest points a game (as a manager cuts the last
-man on the bench, not a star out for weeks; a trade that leaves them nobody to drop is
-refused), and a partner left with a spot the trade opened
+man on the bench, not a star the projection expects to miss games; a trade that leaves them
+nobody to drop is refused), and a partner left with a spot the trade opened
 picks up the best free agent left (`worth`: points per game times expected games). That
 is a guess at what they'd do, and it is said so.
 
@@ -148,8 +148,9 @@ def worth(players: Iterable[lp.ProjPlayer], days: Sequence[tuple[date, frozenset
 
 def _weakest(p: lp.ProjPlayer, value: Mapping[int, float]) -> tuple[float, float, str]:
     """The order a roster cuts in when a trade leaves it a player over: fewest points a game
-    first, then least worth over the rest of the season. Not worth alone, which would cut a
-    star out for weeks before the last man on the bench."""
+    first, then least worth over the rest of the season. Not worth alone: a star expected to
+    miss a third of his games can be worth the least over the season, and no manager cuts him
+    for the last man on the bench, so a trade is valued with the drop he would make."""
     return (p.value, value.get(p.espn_id, 0.0), p.name)
 
 
