@@ -363,6 +363,22 @@ def test_a_request_after_another_processs_write_moves_this_epoch(shared_redis):
 
 
 @pytest.mark.unit
+def test_a_counter_redis_lost_still_fences_every_write_after(shared_redis):
+    """Evicted, or Redis restarted without persistence: the counter starts again below
+    what this process saw, and the next write elsewhere must still move this epoch."""
+    from core import shared_state
+
+    for _ in range(3):
+        _another_process_writes(shared_redis)
+    asyncio.run(inflight.observe_shared_writes())       # this process has seen 6
+    shared_redis.values.pop(shared_state.key(inflight.SHARED_WRITES))
+    before = write_epoch()
+    _another_process_writes(shared_redis)                # the counter is back at 2
+    asyncio.run(inflight.observe_shared_writes())
+    assert write_epoch() != before
+
+
+@pytest.mark.unit
 def test_a_write_here_moves_the_counter_every_process_reads(shared_redis):
     from core import shared_state
 

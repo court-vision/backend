@@ -81,9 +81,16 @@ def _bump_write_epoch() -> None:
 
 
 def _saw_shared(value: int) -> None:
-    """Count the writes another process made since this one last looked."""
+    """Count the writes another process made since this one last looked.
+
+    Any change counts, not only a rise: a counter Redis lost (evicted, restarted
+    without persistence, restored from an older snapshot) starts again below what
+    this process saw, and every write after that must still fence. The cost of
+    counting a change that was no write (two answers read out of order) is one
+    missed coalesce.
+    """
     global _shared_seen
-    if value > _shared_seen:
+    if value != _shared_seen:
         _shared_seen = value
         _bump_write_epoch()
 
