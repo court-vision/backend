@@ -1,33 +1,40 @@
 """
 The Rust optimizers on the features service (the "Rust stream planner and trade finder" plan,
-steps 1 and 2): the stream planner and the streaming line, called in shadow.
+steps 1 to 3): the stream planner, the streaming line and the trade finder, called in shadow.
 
-The features service runs Rust ports of `services.multi_stream_planner.plan_streams` and
-`services.streaming_line.matchup_line`, built to give the same answer for the same input (the same
-programs, solved by the same HiGHS release). Until they have shown that in production, Python
-answers every request and Rust is asked the same question on the side:
+The features service runs Rust ports of `services.multi_stream_planner.plan_streams`,
+`services.streaming_line.matchup_line` and `services.league_moves.find_trades`' search, built to
+give the same answer for the same input (the planners solve the same programs with the same HiGHS
+release; the trade finder adds up the same floats in the same order). Until they have shown that in
+production, Python answers every request and Rust is asked the same question on the side:
 
 - `plan_streams` here has the planner's signature. It runs the Python planner and returns its
   plan, then hands the same inputs to a background thread that asks the service and compares
   the two plans, logging `optimizer_parity` (endpoint `stream_plan`) with both timings.
 - `shadow_line` takes a window's lines as Python worked them out, matchup by matchup, and has
   the background thread ask the service for the whole window in one call (every matchup and lane
-  count solved at once), logging `optimizer_parity` (endpoint `stream_line`). The caller never
-  waits on either.
+  count solved at once), logging `optimizer_parity` (endpoint `stream_line`).
+- `shadow_trades` takes the trades Python found and has the background thread ask the service
+  for the same search, put its answer in the same rows (`league_moves.trades_response`) and
+  compare every row and count, logging `optimizer_parity` (endpoint `trades_find`). The caller
+  never waits on any of them.
 - Nothing is sent unless the service's address (`FEATURES_SERVER_ENDPOINT`) and the shared token
   (`FEATURES_TOKEN`) are both set; without the token this module is the Python planner alone.
 - A shadow call that can't run (the service down, slow or refusing) logs `optimizer_shadow_failed`
   and changes nothing. At most `SHADOW_QUEUE` comparisons wait at once; more are skipped.
 
-The wire format (`plan_request`, `line_request`) is the service's: mappings travel as lists of
-pairs in the dicts' own order, because that order sets the order of the model's rows.
+The wire format (`plan_request`, `line_request`, `trades_request`) is the service's: mappings
+travel as lists of pairs in the dicts' own order, because that order sets the order of the model's
+rows.
 """
 
 from __future__ import annotations
 
+import math
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Mapping, Optional, Sequence
 
@@ -35,6 +42,8 @@ import httpx
 
 from core.logging import get_logger
 from core.settings import settings
+from services import league_moves as lm
+from services import league_projection as lp
 from services import multi_stream_planner as msp
 from services.lineup_planner import ACTIVE_SLOT_IDS
 from services.stream_planner import DayPlayer, Stretch, best_lineup_value
@@ -44,10 +53,12 @@ log = get_logger("optimizer")
 
 PLAN_PATH = "/v1/stream/plan"
 LINE_PATH = "/v1/stream/line"
+TRADES_PATH = "/v1/trades/find"
 # The planner's own limit is 10 s; the service gets a little more, network included.
 PLAN_TIMEOUT = httpx.Timeout(15.0, connect=0.5)
 # A window's line is up to 4 matchups of up to 7 solves each, on the service's CPUs at once.
 LINE_TIMEOUT = httpx.Timeout(60.0, connect=0.5)
+TRADES_TIMEOUT = httpx.Timeout(30.0, connect=0.5)
 SHADOW_QUEUE = 4
 # Plans whose points differ by less than this are the same plan to the planner (it compares
 # points to the nearest UNIT); values recomputed from the same holders agree far closer.
@@ -275,6 +286,130 @@ def compare_line(python: Mapping[str, Any], rust: Mapping[str, Any]) -> tuple[st
     return ("mismatch", off) if off else ("same", [])
 
 
+@dataclass(frozen=True)
+class TradesCall:
+    """A trade search as the service takes it (`payload`), and what reading its answer back takes:
+    the request's players by index, the search's inputs and each player's points over the window
+    (`Lineups.raw`, by key) for the rows."""
+
+    payload: dict[str, Any]
+    players: list[lp.ProjPlayer]
+    inputs: lm.TradeInputs
+    raw: dict[int, float]
+
+
+def trades_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
+                   free_agents: Sequence[lp.ProjPlayer], first: int, last: int, *,
+                   protected: frozenset[int] = frozenset(), partner: Optional[int] = None,
+                   from_day: Optional[date] = None, kept: int = lm.TRADES_KEPT,
+                   valued: int = lm.VALUED) -> TradesCall:
+    """`find_trades`' arguments as the service takes them: every player once (named by index from
+    the rosters and the free agents), with the lineups `find_trades` gives him. The rosters are
+    yours and the ones searched, in the league's order."""
+    inputs = lm.trade_inputs(league, weeks, today, free_agents, first, last, from_day)
+    mine = next(r for r in league.rosters if r.league_team_id == league.mine)
+    searched = [r for r in league.rosters if r is mine
+                or (r.league_team_id != league.mine and (partner is None or r.league_team_id == partner))]
+    lu = lm.Lineups(inputs.window, inputs.slots)
+    # registered in the search's order, since players sharing a key share the first one's lineups
+    for p in (*lm.trade_pool(free_agents, inputs.value), *mine.players,
+              *(p for r in searched if r is not mine for p in r.players)):
+        lu.register(p)
+    players: list[lp.ProjPlayer] = []
+    index: dict[int, int] = {}
+
+    def ref(p: lp.ProjPlayer) -> int:
+        if id(p) not in index:
+            index[id(p)] = len(players)
+            players.append(p)
+        return index[id(p)]
+
+    rosters = [{"league_team_id": int(r.league_team_id), "players": [ref(p) for p in r.players]} for r in searched]
+    free = [ref(p) for p in free_agents if p.espn_id is not None]
+
+    def player(p: lp.ProjPlayer) -> dict[str, Any]:
+        k = lm._key(p)
+        return {"key": int(k), "espn_id": p.espn_id, "name": p.name, "value": float(p.value),
+                "worth": float(inputs.value.get(p.espn_id, 0.0)), "ir": p.slot == "IR",
+                "seats": [int(j) for j in lu.seats_of(k)], "ev": [[int(i), float(x)] for i, x in lu.ev[k].items()]}
+
+    payload = {
+        "days": len(lu.days),
+        "seats": len(inputs.slots),
+        "players": [player(p) for p in players],
+        "rosters": rosters,
+        "free_agents": free,
+        "mine": int(league.mine),
+        "partner": None if partner is None else int(partner),
+        "protected": sorted(int(i) for i in protected),
+        "limit": int(inputs.limit),
+        "min_total": None if math.isinf(inputs.min_total) else float(inputs.min_total),
+        "kept": int(kept),
+        "valued": int(valued),
+        "per_player": lm.PER_PLAYER,
+        "pickups": lm.PICKUPS,
+        # the finder's rules where they have changed: a partner's own moves are plain ones
+        "plain_partners": True,
+        "plain_strict": False,
+        "cut_weakest": False,
+    }
+    return TradesCall(payload, players, inputs, {k: lu.raw(k) for k in lu.ev})
+
+
+def search_from_json(answer: Mapping[str, Any], players: Sequence[lp.ProjPlayer]) -> lm.TradeSearch:
+    """The service's answer as the search's own, its players read back by index."""
+    def ps(ns: Sequence[int]) -> tuple[lp.ProjPlayer, ...]:
+        return tuple(players[n] for n in ns)
+
+    def move(m: Mapping[str, Any]) -> tuple:
+        return players[m["add"]], None if m["drop"] is None else players[m["drop"]], m["gain"]
+
+    theirs: dict[int, list[tuple]] = {}
+    for m in answer["partner_free_agent_moves"]:
+        theirs.setdefault(m["league_team_id"], []).append(move(m))
+    trades = [lm.Trade(t["partner"], ps(t["give"]), ps(t["get"]), add=ps(t["add"]), drop=ps(t["drop"]),
+                       partner_adds=ps(t["partner_adds"]), partner_drops=ps(t["partner_drops"]),
+                       you=t["you"], them=t["them"]) for t in answer["trades"]]
+    return lm.TradeSearch(trades, [move(m) for m in answer["free_agent_moves"]], theirs, answer["tried"],
+                          answer["valued"], answer["both_gain"], answer["complete"], answer["lineups_valued"])
+
+
+def search_to_json(search: lm.TradeSearch, call: TradesCall) -> dict[str, Any]:
+    """A search as the service answers one (the parity corpus' expected answers)."""
+    index = {id(p): n for n, p in enumerate(call.players)}
+
+    def ns(ps: Sequence[lp.ProjPlayer]) -> list[int]:
+        return [index[id(p)] for p in ps]
+
+    def move(tid: int, m: tuple) -> dict[str, Any]:
+        f, d, gain = m
+        return {"league_team_id": tid, "add": index[id(f)], "drop": None if d is None else index[id(d)], "gain": gain}
+
+    return {
+        "trades": [{"partner": c.partner, "give": ns(c.give), "get": ns(c.get), "add": ns(c.add), "drop": ns(c.drop),
+                    "partner_adds": ns(c.partner_adds), "partner_drops": ns(c.partner_drops),
+                    "you": c.you, "them": c.them} for c in search.trades],
+        "free_agent_moves": [move(call.payload["mine"], m) for m in search.my_moves],
+        "partner_free_agent_moves": [move(tid, m) for tid, mv in search.their_moves.items() for m in mv],
+        "tried": search.tried,
+        "valued": search.valued,
+        "both_gain": search.both_gain,
+        "complete": search.complete,
+        "lineups_valued": search.lineups_valued,
+    }
+
+
+TRADE_FIELDS = ("trades", "free_agent_moves", "partner_free_agent_moves", "tried", "valued", "both_gain",
+                "complete", "lineups_valued", "from_day", "start", "end", "days")
+
+
+def compare_trades(python: Mapping[str, Any], rust: Mapping[str, Any]) -> tuple[str, list[str]]:
+    """How two trade finder answers (`find_trades`' shape) compare: "same", or "mismatch" with the
+    fields that differ. Every row, rounded as the desk shows it, and every count must be equal."""
+    off = [k for k in TRADE_FIELDS if python.get(k) != rust.get(k)]
+    return ("mismatch", off) if off else ("same", [])
+
+
 # ------------------------------- the calls ------------------------------- #
 
 
@@ -297,6 +432,14 @@ def request_line(payload: Mapping[str, Any]) -> dict[str, Any]:
     """POST a window's line request to the service and return its answer (raises on any failure)."""
     response = _http().post(LINE_PATH, json=payload, headers={"Authorization": f"Bearer {_token()}"},
                             timeout=LINE_TIMEOUT)
+    response.raise_for_status()
+    return response.json()
+
+
+def request_trades(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """POST a trade search to the service and return its answer (raises on any failure)."""
+    response = _http().post(TRADES_PATH, json=payload, headers={"Authorization": f"Bearer {_token()}"},
+                            timeout=TRADES_TIMEOUT)
     response.raise_for_status()
     return response.json()
 
@@ -335,6 +478,23 @@ def _shadow_line(build: Callable[[], dict[str, Any]], python: list[dict[str, Any
            solves=rust.get("solves"), matchups=len(python), free_agents=len(payload["free_agents"]),
            days=len(payload["days"]), python_lines=[p["line"] for p in python],
            rust_lines=[r.get("line") for r in answers], **context)
+
+
+def _shadow_trades(league: lp.League, build: Callable[[], TradesCall], python: Mapping[str, Any],
+                   python_ms: float, context: dict[str, Any]) -> None:
+    call = build()
+    started = time.perf_counter()
+    answer = request_trades(call.payload)
+    rust_ms = (time.perf_counter() - started) * 1000
+    rust = lm.trades_response(league, call.inputs, call.raw, search_from_json(answer, call.players))
+    verdict, fields = compare_trades(python, rust)
+    log_fn = log.warning if verdict == "mismatch" else log.info
+    log_fn("optimizer_parity", endpoint="trades_find", verdict=verdict, fields=fields,
+           python_ms=round(python_ms, 1), rust_ms=round(rust_ms, 1), service_ms=round(answer.get("ms") or 0.0, 1),
+           rosters=len(call.payload["rosters"]), players=len(call.payload["players"]),
+           free_agents=len(call.payload["free_agents"]), days=call.payload["days"], tried=python["tried"],
+           lineups=python["lineups_valued"], python_trades=len(python["trades"]), rust_trades=len(rust["trades"]),
+           **context)
 
 
 def _run(work: Callable[[], None], endpoint: str, context: dict[str, Any]) -> None:
@@ -382,6 +542,21 @@ def shadow_line(players: Sequence[Any], free_agents: Sequence[Any],
     build = lambda: line_request(players, free_agents, matchups, slots, rehold_after=rehold_after)  # noqa: E731
     _submit("stream_line", dict(context or {}),
             lambda: lambda: _shadow_line(build, python, python_ms, dict(context or {})))
+
+
+def shadow_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
+                  free_agents: Sequence[lp.ProjPlayer], first: int, last: int, *, python: Mapping[str, Any],
+                  python_ms: float, protected: frozenset[int] = frozenset(), partner: Optional[int] = None,
+                  context: Optional[Mapping[str, Any]] = None) -> None:
+    """Ask the service for the trades `find_trades` found (`python`, its answer, taking
+    `python_ms`) in shadow. The request is built on the shadow thread, off the caller's (the inputs
+    are frozen dataclasses, and `python` is only read), and nothing is sent unless `enabled()`."""
+    if not enabled():
+        return
+    ctx = dict(context or {})
+    build = lambda: trades_request(league, weeks, today, free_agents, first, last,  # noqa: E731
+                                   protected=protected, partner=partner)
+    _submit("trades_find", ctx, lambda: lambda: _shadow_trades(league, build, python, python_ms, ctx))
 
 
 def plan_streams(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Streamer],
