@@ -1,19 +1,16 @@
 """
 Data Extractors
 
-Reusable components for fetching data from external sources.
+Backend fetches only the NBA CDN directly (the live scoreboard and game
+endpoints); data-platform owns every other extractor. Backend's copies of the
+ESPN, Yahoo and injuries extractors were imported by nothing and were deleted
+on 2026-12-02 (cv-core audit, step 4).
 """
 
 from pipelines.extractors.base import BaseExtractor
-from pipelines.extractors.espn import ESPNExtractor
 from pipelines.extractors.nba_api import NBAApiExtractor
-from pipelines.extractors.injuries import InjuriesExtractor
-from pipelines.extractors.yahoo import YahooExtractor
 
 __all__ = [
     "BaseExtractor",
-    "ESPNExtractor",
     "NBAApiExtractor",
-    "InjuriesExtractor",
-    "YahooExtractor",
 ]
