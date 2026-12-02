@@ -5,11 +5,17 @@ Season calendar generator.
 Turns the raw NBA schedule feed (``scheduleLeagueV2_1.json``) into the static
 files the app reads each season:
 
-* ``schedule{yy}-{yy}.json``       fantasy week map, read by backend, data-platform
-                                   and features/lineup-generation/v2 (Go)
+* ``schedule{yy}-{yy}.json``       fantasy week map, read by backend and
+                                   data-platform (through cv-core) and
+                                   features/lineup-generation/v2 (Go)
 * ``matchupsPerDay{yy}-{yy}.json``  home/away pairs per calendar date, read by
-                                   backend and data-platform
-* ``schedule{yy}-{yy}.meta.json``   how the files were built (backend copy only)
+                                   backend and data-platform (through cv-core)
+* ``schedule{yy}-{yy}.meta.json``   how the files were built (cv-core copy only)
+
+The files are written into the cv-core checkout next to this repo
+(``cv-core/cv_core/calendars/``, package data of ``cv_core.season_calendar``) and
+the features service. Both services take a new calendar by a cv-core release and
+a pin bump, not by copying files.
 
 Usage:
     python scripts/build_season_calendar.py --season 2026-27
@@ -18,7 +24,7 @@ Usage:
     python scripts/build_season_calendar.py --season 2026-27 --dry-run     # print the summary, write nothing
     python scripts/build_season_calendar.py --season 2026-27 --all-star-break 2027-02-19:2027-02-24
     python scripts/build_season_calendar.py --season 2026-27 --all-star-break none
-    python scripts/build_season_calendar.py --season 2026-27 --out-dir static --out-dir /elsewhere
+    python scripts/build_season_calendar.py --season 2026-27 --out-dir ../cv-core/cv_core/calendars --out-dir /elsewhere
 
 Rules (enforced by scripts/validate_calendar.py):
 - Regular season = gameId prefix "002"; a game's date is gameDateEst[:10].
@@ -78,9 +84,9 @@ PER_DAY_PREFIXES = frozenset({PRESEASON_PREFIX, REGULAR_SEASON_PREFIX, CUP_FINAL
 ALL_STAR_MIN_IDLE_DAYS = 4
 ALL_STAR_WINDOW = ((1, 15), (3, 15))  # (month, day) bounds in the season's second year
 
+CV_CORE_CALENDARS = REPO_ROOT / "cv-core" / "cv_core" / "calendars"
 DEFAULT_OUT_DIRS = (
-    BACKEND_ROOT / "static",
-    REPO_ROOT / "data-platform" / "static",
+    CV_CORE_CALENDARS,
     REPO_ROOT / "features" / "lineup-generation" / "v2" / "static",
 )
 
@@ -472,7 +478,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--out-dir",
         action="append",
         type=Path,
-        help="output directory (repeatable; default: backend, data-platform and features static dirs)",
+        help="output directory (repeatable; default: cv-core/cv_core/calendars and the features static dir)",
     )
     p.add_argument("--check", action="store_true", help="run validate_calendar on the written outputs")
     p.add_argument("--dry-run", action="store_true", help="print the summary without writing anything")
@@ -610,8 +616,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     # ---- write
     out_dirs = [d.resolve() for d in (args.out_dir or DEFAULT_OUT_DIRS)]
-    backend_static = (BACKEND_ROOT / "static").resolve()
-    meta_dir = backend_static if backend_static in out_dirs else out_dirs[0]
+    cv_core_calendars = CV_CORE_CALENDARS.resolve()
+    meta_dir = cv_core_calendars if cv_core_calendars in out_dirs else out_dirs[0]
     print("Wrote:")
     written: list[Path] = []
     for out_dir in out_dirs:

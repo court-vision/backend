@@ -8,7 +8,7 @@ from core import season as season_mod
 from core.settings import settings
 from services import schedule_service as ss
 
-STATIC = ss.STATIC_DIR
+STATIC = ss.CALENDAR_DIR
 HAS_26_27 = (STATIC / "schedule26-27.json").exists() and (STATIC / "matchupsPerDay26-27.json").exists()
 
 
