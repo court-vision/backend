@@ -4,6 +4,7 @@ few seconds so a Week desk on the 15 s beat does not ask ESPN on every poll,
 and the rules that keep an old lineup from being handed back.
 """
 
+import asyncio
 import pytest
 
 from core.inflight import provider_write
@@ -76,17 +77,23 @@ def test_the_15_second_beat_reads_the_provider_on_every_other_poll(clock) -> Non
     assert provider_reads == 2
 
 
+def write(during=lambda: None):
+    """One provider write, with what `during` returns while it runs."""
+    async def bracket():
+        async with provider_write():
+            return during()
+    return asyncio.run(bracket())
+
+
 def test_a_read_from_before_a_write_is_not_handed_back(clock) -> None:
     kept = keep()
-    with provider_write():
-        pass
+    write()
     assert matchup_hold.reusable(USER, TEAM, kept.read_ms) is None
 
 
 def test_a_read_that_began_during_a_write_is_not_handed_back(clock) -> None:
     """It may have reached ESPN before the write did."""
-    with provider_write():
-        epoch = matchup_hold.reading()
+    epoch = write(matchup_hold.reading)
     kept = matchup_hold.keep(USER, TEAM, READ, epoch)
     assert matchup_hold.reusable(USER, TEAM, kept.read_ms) is None
 

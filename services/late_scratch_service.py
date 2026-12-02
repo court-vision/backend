@@ -25,8 +25,8 @@ Every team's outcome comes back (applied, planned, noop, skipped with why, rejec
 failed), never raised, so data-platform can email the owner what happened and why: an
 error in one team's pass is that team's `failed` (`unexpected_error`), and one raised
 by the write itself is `write_uncertain`, since ESPN may have taken the lineup before
-it. One team's count-and-write runs at a time (`_team_locks`), so two changes answered
-at once can't both pass the daily cap or the once-per-player check.
+it. One team's count-and-write runs at a time (`_team_lock`, in every worker process),
+so two changes answered at once can't both pass the daily cap or the once-per-player check.
 It does not undo a swap when a benched player is upgraded again (tier A never
 displaces tier A, and the once-per-player index holds), touch IR, or add or drop.
 """
@@ -35,9 +35,11 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import date
 from typing import Optional
 
+from core import shared_state
 from core.errors import ProviderAuthError
 from core.logging import get_logger
 from core.settings import settings
@@ -61,9 +63,38 @@ log = get_logger("late_scratch")
 
 SOURCE = "availability"
 
-# One team's count-and-write at a time. This process is the only writer (serve.py runs one
-# uvicorn server), so a lock per team keeps two overlapping changes from both passing the cap.
+# One team's count-and-write at a time, so two overlapping changes can't both pass the cap.
+# This process's lock orders its own; the shared one (core/shared_state.py) orders every
+# worker's. Held at most LOCK_HOLD_S should its holder die (a write is bounded by the writer's
+# 30 s timeout and its verify read); a change waits LOCK_WAIT_S for another, then is skipped.
 _team_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+LOCK_HOLD_S = 120.0
+LOCK_WAIT_S = 60.0
+
+
+@asynccontextmanager
+async def _team_lock(team_id: int):
+    """The team's count-and-write lock: yields False when another worker held it past
+    LOCK_WAIT_S. When Redis can't be asked it is this process's alone: a swap is worth more
+    than the rare second change, in another process at that moment, passing the cap (the
+    once-per-player index holds either way)."""
+    async with _team_locks[team_id]:
+        name = f"late-scratch:team:{team_id}"
+        token = None
+        if shared_state.configured():
+            try:
+                token = await shared_state.take_lock(name, hold_s=LOCK_HOLD_S, wait_s=LOCK_WAIT_S)
+            except shared_state.LockBusy:
+                log.warning("late_scratch_lock_busy", team_id=team_id, waited_s=LOCK_WAIT_S)
+                yield False
+                return
+            except shared_state.SharedStateUnavailable:
+                log.warning("late_scratch_lock_local_only", team_id=team_id)
+        try:
+            yield True
+        finally:
+            if token is not None:
+                await shared_state.release_lock(name, token)
 
 
 # ------------------------------- DB (run in the executor) ------------------------------- #
@@ -210,7 +241,9 @@ class LateScratchService:
         if not state.can_write:
             return done("planned", reason=f"can_write:{state.write_blocked_reason}", moves=moves)
 
-        async with _team_locks[team_id]:
+        async with _team_lock(team_id) as held:
+            if not held:
+                return done("skipped", reason="busy", moves=moves)
             count, answered = await run_db("late_scratch.swaps_today", _swaps_today, team_id, req.game_date)
             if req.player_id in answered:
                 return done("skipped", reason="already_swapped", moves=moves)

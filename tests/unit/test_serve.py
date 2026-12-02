@@ -190,3 +190,150 @@ def test_main_exits_like_uvicorn_when_the_app_never_started(recorder):
     with pytest.raises(SystemExit) as exit_info:
         serve.main()
     assert exit_info.value.code == serve.STARTUP_FAILURE == 3
+
+
+# ---------------------------- several workers ---------------------------- #
+
+
+class _Supervisor:
+    """Stands in for uvicorn's Multiprocess: records what main() handed it."""
+
+    runs: list["_Supervisor"] = []
+
+    def __init__(self, config, target, sockets):
+        self.config, self.target, self.sockets = config, target, sockets
+
+    def run(self):
+        _Supervisor.runs.append(self)
+
+
+@pytest.fixture
+def several(recorder, monkeypatch):
+    """API_WORKERS=4, with the migrations and the supervisor recorded instead of run."""
+    from core import logging as core_logging
+    from core.settings import settings
+    from db import migrate
+
+    migrated: list[str] = []
+    monkeypatch.setattr(settings, "api_workers", 4)
+    monkeypatch.setattr(migrate, "apply_migrations", lambda url: migrated.append(url) or [])
+    monkeypatch.setattr(core_logging, "setup_logging", lambda **kw: None)
+    monkeypatch.setenv(migrate.MIGRATED_ENV, "0")      # put back as it was after the test
+    monkeypatch.setattr(serve, "Multiprocess", _Supervisor)
+    _Supervisor.runs = []
+    return migrated
+
+
+def test_several_workers_share_the_sockets_after_one_migration(several, recorder):
+    import os
+
+    from core.settings import settings
+    from db.migrate import MIGRATED_ENV
+
+    serve.main()
+    (supervisor,) = _Supervisor.runs
+    (server,) = recorder.instances
+    assert server.config.app == "main:app"
+    assert supervisor.config.workers == server.config.workers == 4
+    assert supervisor.target == server.run                # each worker runs the same server
+    assert supervisor.sockets[0].family == socket.AF_INET
+    assert server.sockets is None                         # the parent serves nothing itself
+    assert several == [settings.database_url]             # applied once, before the workers
+    assert os.environ[MIGRATED_ENV] == "1"                # and each worker is told
+
+
+def test_no_worker_starts_when_the_migrations_fail(several, monkeypatch):
+    from db import migrate
+
+    def broken(url):
+        raise RuntimeError("migration 0099 failed")
+
+    monkeypatch.setattr(migrate, "apply_migrations", broken)
+    with pytest.raises(SystemExit) as exit_info:
+        serve.main()
+    assert exit_info.value.code == serve.STARTUP_FAILURE
+    assert _Supervisor.runs == []
+
+
+def test_one_worker_is_the_single_server_it_always_was(recorder, monkeypatch):
+    monkeypatch.setattr(serve, "Multiprocess", _Supervisor)
+    _Supervisor.runs = []
+    serve.main()
+    (server,) = recorder.instances
+    assert server.config.workers == 1
+    assert server.sockets and _Supervisor.runs == []
+
+
+def test_a_worker_skips_the_migrations_the_launcher_applied(monkeypatch):
+    from db import base, migrate
+
+    def must_not_run(url):
+        raise AssertionError("migrations applied again")
+
+    monkeypatch.setattr(migrate, "apply_migrations", must_not_run)
+    monkeypatch.setenv(migrate.MIGRATED_ENV, "1")
+    base.init_db()
+
+
+_WORKERS = """
+import sys
+import uvicorn
+from uvicorn.supervisors import Multiprocess
+import serve
+
+sockets = serve.open_sockets(0)
+print(sockets[0].getsockname()[1], flush=True)
+config = uvicorn.Config("tests.unit.serve_workers_app:app", workers=2, log_level="warning", lifespan="off")
+Multiprocess(config, target=uvicorn.Server(config).run, sockets=sockets).run()
+"""
+
+
+def _get_retrying(host: str, port: int, deadline: float) -> tuple[int, bytes]:
+    while True:
+        try:
+            return _get(host, port)
+        except OSError:
+            if time.monotonic() > deadline:
+                raise
+            time.sleep(0.1)
+
+
+def test_two_worker_processes_answer_on_the_launchers_sockets():
+    """The sockets survive the trip to spawned workers, and a worker busy with one request
+    leaves the next to the other: what more than one core buys a page load's burst."""
+    import os
+    import signal
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(serve.__file__).resolve().parent
+    launcher = subprocess.Popen([sys.executable, "-c", _WORKERS], cwd=root, stdout=subprocess.PIPE, text=True)
+    try:
+        port = int(launcher.stdout.readline())
+        deadline = time.monotonic() + 20
+        _get_retrying("127.0.0.1", port, deadline)          # both workers have started by now, or soon
+
+        answers: list[bytes] = []
+
+        def ask():
+            answers.append(_get_retrying("127.0.0.1", port, deadline)[1])
+
+        first = threading.Thread(target=ask)
+        first.start()
+        time.sleep(0.1)                                      # the first worker is now busy for 0.2 s more
+        second = threading.Thread(target=ask)
+        second.start()
+        first.join(10)
+        second.join(10)
+        pids = {int(a) for a in answers}
+        assert len(answers) == 2 and len(pids) == 2
+        assert launcher.pid not in pids
+        assert all(pid != os.getpid() for pid in pids)
+    finally:
+        launcher.send_signal(signal.SIGTERM)
+        try:
+            launcher.wait(15)
+        except subprocess.TimeoutExpired:
+            launcher.kill()
+            launcher.wait()

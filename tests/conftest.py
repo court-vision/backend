@@ -321,6 +321,94 @@ def no_checkin_stagger(monkeypatch):
         module.reset_stagger()
 
 
+# ---- What the worker processes share (core/shared_state.py) ----
+
+class FakeRedis:
+    """The few Redis commands core/shared_state.py sends, in memory, with expiry on
+    `now` (monotonic seconds, set by the test). `fail` makes every command raise as
+    a lost connection would; `calls` counts the commands that reached it."""
+
+    def __init__(self):
+        self.now = 0.0
+        self.fail = False
+        self.calls = 0
+        self.values: dict[str, str] = {}
+        self.expires: dict[str, float] = {}
+
+    def _check(self):
+        self.calls += 1
+        if self.fail:
+            from redis.exceptions import ConnectionError
+            raise ConnectionError("redis down")
+
+    def _live(self, key):
+        at = self.expires.get(key)
+        if at is not None and self.now >= at:
+            self.values.pop(key, None)
+            self.expires.pop(key, None)
+        return self.values.get(key)
+
+    async def ping(self):
+        self._check()
+        return True
+
+    async def get(self, key):
+        self._check()
+        return self._live(key)
+
+    async def incr(self, key):
+        self._check()
+        value = int(self._live(key) or 0) + 1
+        self.values[key] = str(value)
+        return value
+
+    async def set(self, key, value, nx=False, px=None):
+        self._check()
+        if nx and self._live(key) is not None:
+            return None
+        self.values[key] = str(value)
+        if px is not None:
+            self.expires[key] = self.now + px / 1000
+        return True
+
+    async def eval(self, script, numkeys, *args):
+        from core import shared_state
+
+        self._check()
+        assert script == shared_state._RELEASE and numkeys == 1
+        key, token = args
+        if self._live(key) == token:
+            self.values.pop(key, None)
+            self.expires.pop(key, None)
+            return 1
+        return 0
+
+    async def aclose(self):
+        pass
+
+
+@pytest.fixture
+def shared_redis():
+    """A Redis every "process" in the test shares (core/shared_state.py)."""
+    from core import shared_state
+
+    fake = FakeRedis()
+    shared_state.use_client_for_tests(fake)
+    yield fake
+    shared_state.use_client_for_tests(None)
+
+
+@pytest.fixture(autouse=True)
+def no_shared_redis():
+    """No test reaches a real Redis, and none inherits another's fake."""
+    import sys
+
+    module = sys.modules.get("core.shared_state")
+    if module is not None:
+        module.use_client_for_tests(None)
+    yield
+
+
 # ---- The captured draft ----
 
 @pytest.fixture(scope="session")

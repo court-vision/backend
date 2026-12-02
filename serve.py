@@ -15,6 +15,11 @@ The IPv4 socket is the listener the container has always had. The IPv6 one is
 additional: where it cannot be opened (a host with no IPv6) the API starts
 without it and says so, rather than not starting.
 
+Several worker processes (API_WORKERS, core/settings.py) share those sockets
+under uvicorn's own supervisor, which restarts a worker that dies. The schema
+migrations are then applied once, here, before any worker starts; each worker
+skips them. One worker (the default) is the single server it always was.
+
 Local development is unchanged: `uvicorn main:app --reload --port 8000`.
 """
 
@@ -22,10 +27,12 @@ from __future__ import annotations
 
 import errno
 import logging
+import os
 import socket
 import sys
 
 import uvicorn
+from uvicorn.supervisors import Multiprocess
 
 PORT = 8080
 STARTUP_FAILURE = 3  # uvicorn's own exit code when the application fails to start
@@ -67,14 +74,38 @@ def open_sockets(port: int = PORT) -> list[socket.socket]:
     return sockets
 
 
+def migrate_once() -> None:
+    """Apply the schema migrations before the workers start, and tell them it is done."""
+    from core.logging import setup_logging
+    from core.settings import settings
+    from db.migrate import MIGRATED_ENV, apply_migrations
+
+    setup_logging(log_level=settings.log_level, json_format=settings.log_format == "json",
+                  service_name=settings.service_name, version=settings.version)
+    apply_migrations(settings.database_url)
+    os.environ[MIGRATED_ENV] = "1"   # the workers are spawned with this environment
+
+
 def main() -> None:
+    from core.settings import settings
+
+    workers = settings.api_workers
     # Config first: it sets up the logging the lines below are written with.
-    config = uvicorn.Config("main:app", access_log=False)
+    config = uvicorn.Config("main:app", access_log=False, workers=workers)
     server = uvicorn.Server(config)
     sockets = open_sockets()
     for sock in sockets:
         host, port = sock.getsockname()[:2]
         log.info("Uvicorn running on http://%s:%d", f"[{host}]" if ":" in host else host, port)
+    if workers > 1:
+        try:
+            migrate_once()
+        except Exception:
+            log.exception("Schema migrations failed; no worker started")
+            sys.exit(STARTUP_FAILURE)
+        log.info("Starting %d worker processes", workers)
+        Multiprocess(config, target=server.run, sockets=sockets).run()
+        return
     try:
         server.run(sockets=sockets)
     except KeyboardInterrupt:

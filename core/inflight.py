@@ -1,4 +1,4 @@
-"""Single-flight for identical in-flight reads, fenced by a process-wide write epoch.
+"""Single-flight for identical in-flight reads, fenced by a write epoch every process sees.
 
 One Week open fires about 11 ESPN reads at once. Three of them are the same full
 league read (/matchups/week, /live and /current each value the same matchup)
@@ -19,7 +19,7 @@ Rules:
   included. Callers put `write_epoch()` in the key, so a read joins only an
   execution that started in the same epoch: the verify re-read after a lineup
   move, and the board the client refetches after it, never receive a response
-  that began before the write finished (within one process: see Per process).
+  that began before the write finished (in any process: see Across processes).
 - **Shielded.** The shared execution runs in its own task. A caller that gives
   up (cancelled, timed out) leaves the others waiting on it; only when the last
   waiter has gone is the execution itself cancelled, which is what a lone
@@ -28,28 +28,31 @@ Rules:
   the call) and still answer the ones already waiting. The provider layer seals
   a read before retrying it, so a caller arriving after a failed attempt sends
   its own request with its own two attempts instead of inheriting the last one.
-- **Per process.** Each replica coalesces its own reads, and the fence covers
-  the writes made by this process. Today that is every write: the API is the
-  fantasy-writer's only client and runs as one process on one replica. With a
-  second replica (the audit's S7, `numReplicas=2`) the server's own verify
-  re-read stays fenced, because it runs in the process that wrote; but the
-  client's refetch after a lineup move can land on the other replica and join
-  an identical read there (same cookies: another tab, the live poll) that
-  began before the write, and show the board from before the move for that one
-  read (the window is one ESPN read, a few hundred milliseconds). Before adding
-  replicas, set PROVIDER_READ_COALESCING=false for the rollout or accept that
-  window.
+- **Across processes.** Each process coalesces its own reads, and the fence
+  reaches the others through Redis (core/shared_state.py): a write bumps a
+  shared counter as it starts and again before its response returns, and every
+  internal request reads that counter before it runs (`WriteFenceMiddleware`).
+  A process that sees the counter has moved bumps its own epoch, so a desk's
+  refetch after a move it sent through another process never joins, or is
+  handed (services/matchup_hold.py, the team overview's kept rows), a read that
+  began before the move. A request that began before the move may still share
+  one, as it would have in one process. When Redis can't be read, the request
+  counts as a write (nothing begun before it is shared). Without Redis (local
+  development, tests) the fence is this process's alone, as it always was.
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any, Awaitable, Callable, Hashable, Iterator, Optional, TypeVar
+from typing import Any, AsyncIterator, Awaitable, Callable, Hashable, Optional, TypeVar
 
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from core import shared_state
 from core.logging import get_logger
 
 log = get_logger("inflight")
@@ -59,6 +62,12 @@ T = TypeVar("T")
 Seal = Callable[[], None]
 
 _write_epoch = 0
+# The shared counter (core/shared_state.py) as this process last saw it.
+_shared_seen = 0
+SHARED_WRITES = "provider-writes"
+# The requests whose reads the fence covers: every user and job route. The public
+# routes read no league with a user's credentials.
+FENCED_PREFIX = "/v1/internal/"
 
 
 def write_epoch() -> int:
@@ -71,20 +80,70 @@ def _bump_write_epoch() -> None:
     _write_epoch += 1
 
 
-@contextmanager
-def provider_write() -> Iterator[None]:
-    """Bracket one provider write so no read can join across it.
+def _saw_shared(value: int) -> None:
+    """Count the writes another process made since this one last looked."""
+    global _shared_seen
+    if value > _shared_seen:
+        _shared_seen = value
+        _bump_write_epoch()
+
+
+async def observe_shared_writes() -> None:
+    """Catch this process's epoch up with every process's writes (before a request runs).
+
+    Redis that can't be read counts as a write: nothing begun before this request
+    is shared with it, at the cost of a coalesce or a kept read.
+    """
+    if not shared_state.configured():
+        return
+    try:
+        _saw_shared(await shared_state.read_counter(SHARED_WRITES))
+    except shared_state.SharedStateUnavailable:
+        _bump_write_epoch()
+
+
+async def _announce_write() -> None:
+    if not shared_state.configured():
+        return
+    try:
+        _saw_shared(await shared_state.bump_counter(SHARED_WRITES))
+    except shared_state.SharedStateUnavailable:
+        # Logged by shared_state. This process is fenced; another one learns of the
+        # write only from a later write, or a desk's own re-read after its move.
+        pass
+
+
+@asynccontextmanager
+async def provider_write() -> AsyncIterator[None]:
+    """Bracket one provider write so no read can join across it, in any process.
 
     The bump at the start keeps reads that begin during the write from joining
     one that began before it; the bump at the end (in `finally`, so a failed or
     cancelled write counts too) keeps every read issued after the write
-    returned from joining one that began while it was still running.
+    returned from joining one that began while it was still running. Each bump
+    is this process's at once, and every other process's once the shared
+    counter has moved (awaited here, so before the write's response returns).
     """
     _bump_write_epoch()
+    await _announce_write()
     try:
         yield
     finally:
         _bump_write_epoch()
+        # Shielded: a cancelled write still tells the other processes it happened.
+        await asyncio.shield(_announce_write())
+
+
+class WriteFenceMiddleware:
+    """Reads the shared write counter before each internal request runs (`observe_shared_writes`)."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path", "").startswith(FENCED_PREFIX):
+            await observe_shared_writes()
+        await self.app(scope, receive, send)
 
 
 @dataclass(eq=False)

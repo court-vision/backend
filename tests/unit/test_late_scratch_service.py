@@ -279,3 +279,67 @@ def test_two_changes_answered_at_once_keep_the_daily_cap(h, monkeypatch):
     assert first.outcome == "applied"
     assert (second.outcome, second.reason) == ("skipped", "daily_cap")
     assert len(h.writer_calls) == 1
+
+
+class _EveryAskItsOwnLock(dict):
+    """`_team_locks` as two worker processes see it: each has its own, so they exclude nothing."""
+
+    def __getitem__(self, team_id):
+        return asyncio.Lock()
+
+
+@pytest.mark.unit
+def test_two_workers_answering_at_once_keep_the_daily_cap(h, monkeypatch, shared_redis):
+    from core import shared_state
+
+    monkeypatch.setattr(late, "_team_locks", _EveryAskItsOwnLock())
+    monkeypatch.setattr(late.settings, "late_scratch_swaps_per_day", 1)
+    monkeypatch.setattr(late, "_swaps_today",
+                        lambda team_id, day: (sum(1 for _, status in h.updates if status == "applied"), set()))
+    monkeypatch.setattr(shared_state, "take_lock", _quick(shared_state.take_lock))
+    h.reads = [board(), board(), swapped()]
+
+    async def slow_apply(payload):
+        h.writer_calls.append(payload)
+        await asyncio.sleep(0.02)  # the other worker reads the count while this one is at ESPN
+        return WriterResult(True, 200, 200, "{}")
+
+    monkeypatch.setattr(fantasy_writer_client, "apply_lineup", slow_apply)
+
+    async def both():
+        return await asyncio.gather(late.LateScratchService.react(change()), late.LateScratchService.react(change()))
+
+    outcomes = sorted((r.data.teams[0].outcome, r.data.teams[0].reason) for r in asyncio.run(both()))
+    assert outcomes == [("applied", None), ("skipped", "daily_cap")]
+    assert len(h.writer_calls) == 1
+    assert shared_state.key("lock", "late-scratch:team:22") not in shared_redis.values   # released
+
+
+def _quick(take_lock):
+    """take_lock polling every 5 ms, so a test's wait is short."""
+    async def take(name, *, hold_s, wait_s, poll_s=0.1):
+        return await take_lock(name, hold_s=hold_s, wait_s=wait_s, poll_s=0.005)
+    return take
+
+
+@pytest.mark.unit
+def test_a_team_another_worker_holds_too_long_is_skipped(h, monkeypatch, shared_redis):
+    from core import shared_state
+
+    asyncio.run(shared_state.take_lock("late-scratch:team:22", hold_s=120, wait_s=0))
+    monkeypatch.setattr(late, "LOCK_WAIT_S", 0.02)
+    monkeypatch.setattr(shared_state, "take_lock", _quick(shared_state.take_lock))
+    h.reads = [board()]
+    team = react(change()).teams[0]
+    assert (team.outcome, team.reason) == ("skipped", "busy")
+    assert moves(team) == [(3, BE, UT, "start"), (2, UT, BE, "bench")]
+    assert h.writer_calls == []
+
+
+@pytest.mark.unit
+def test_with_redis_down_the_swap_still_goes_out(h, shared_redis):
+    shared_redis.fail = True
+    h.reads = [board(), swapped()]
+    team = react(change()).teams[0]
+    assert (team.outcome, team.verified) == ("applied", True)
+    assert len(h.writer_calls) == 1

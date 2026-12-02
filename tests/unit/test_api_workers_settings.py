@@ -1,0 +1,48 @@
+"""API_WORKERS: the limits on what every worker process shares are the service's totals,
+and each process takes its share; what each process has of its own stays as set."""
+
+import pytest
+from pydantic import ValidationError
+
+from core.settings import WORKER_SHARED_LIMITS, Settings
+
+pytestmark = pytest.mark.unit
+
+
+def test_one_worker_keeps_every_limit_as_set():
+    one, default = Settings(api_workers=1), Settings()
+    assert default.api_workers == 1
+    for name in WORKER_SHARED_LIMITS + ("cpu_max_in_flight",):
+        assert getattr(one, name) == getattr(default, name)
+
+
+def test_four_workers_share_the_service_wide_limits():
+    four = Settings(api_workers=4, db_pool_max_connections=20, db_max_in_flight=16, db_pool_warm_connections=8,
+                    espn_max_in_flight=8, yahoo_max_in_flight=8, nba_max_in_flight=4, features_max_in_flight=4,
+                    sqlmate_max_in_flight=4, email_max_in_flight=2, fantasy_writer_max_in_flight=2,
+                    cpu_max_in_flight=2)
+    assert (four.db_pool_max_connections, four.db_max_in_flight, four.db_pool_warm_connections) == (5, 4, 2)
+    assert (four.espn_max_in_flight, four.yahoo_max_in_flight, four.nba_max_in_flight) == (2, 2, 1)
+    assert (four.features_max_in_flight, four.sqlmate_max_in_flight) == (1, 1)
+    assert (four.email_max_in_flight, four.fantasy_writer_max_in_flight) == (1, 1)
+    assert four.cpu_max_in_flight == 2          # each process has its own GIL
+
+
+def test_a_share_rounds_up_and_the_pool_stays_bigger_than_its_use():
+    three = Settings(api_workers=3, db_pool_max_connections=10, db_max_in_flight=9, nba_max_in_flight=1)
+    assert three.db_max_in_flight == 3
+    assert three.db_pool_max_connections == 4   # ceil(10/3)
+    assert three.nba_max_in_flight == 1         # never 0
+
+    four = Settings(api_workers=4, db_pool_max_connections=10, db_max_in_flight=9)
+    assert four.db_max_in_flight == 3
+    assert four.db_pool_max_connections == 4    # ceil(10/4) is 3, the number in use: one more
+
+
+def test_a_warm_up_that_was_off_stays_off():
+    assert Settings(api_workers=4, db_pool_warm_connections=0).db_pool_warm_connections == 0
+
+
+def test_no_workers_is_refused():
+    with pytest.raises(ValidationError):
+        Settings(api_workers=0)

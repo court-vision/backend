@@ -471,7 +471,7 @@ async def provider_post(
     # it is fenced like a roster write anyway, because a POST is the shape the
     # next provider write would take and the fence costs nothing but one missed
     # coalesce.
-    with provider_write():
+    async with provider_write():
         return await _call(
             "POST", provider, url,
             expect_key=expect_key, timeout=timeout,

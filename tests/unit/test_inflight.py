@@ -278,11 +278,21 @@ def test_a_flight_stranded_on_another_loop_is_replaced_not_joined():
         old_loop.close()
 
 
+def _write(during=lambda: None, fail: Exception | None = None):
+    """One provider write, returning what `during` returns while it runs."""
+    async def bracket():
+        async with provider_write():
+            seen = during()
+            if fail is not None:
+                raise fail
+            return seen
+    return asyncio.run(bracket())
+
+
 @pytest.mark.unit
 def test_provider_write_bumps_the_epoch_when_it_starts_and_when_it_ends():
     before = write_epoch()
-    with provider_write():
-        during = write_epoch()
+    during = _write(write_epoch)
     assert during == before + 1
     assert write_epoch() == before + 2
 
@@ -291,8 +301,7 @@ def test_provider_write_bumps_the_epoch_when_it_starts_and_when_it_ends():
 def test_a_failed_write_still_closes_the_fence():
     before = write_epoch()
     with pytest.raises(RuntimeError):
-        with provider_write():
-            raise RuntimeError("writer down")
+        _write(fail=RuntimeError("writer down"))
     assert write_epoch() == before + 2
 
 
@@ -305,7 +314,7 @@ def test_epoch_is_process_wide():
         seen = []
 
         async def write():
-            with provider_write():
+            async with provider_write():
                 await asyncio.sleep(0)
 
         async def read():
@@ -317,3 +326,124 @@ def test_epoch_is_process_wide():
 
     before, seen = asyncio.run(scenario())
     assert seen == [before + 1]
+
+
+# ------------------------- across worker processes ------------------------- #
+
+
+def _another_process_writes(redis) -> None:
+    """What a write in another worker leaves in Redis: the counter moved at its start and end."""
+    async def bump():
+        from core import shared_state
+        await redis.incr(shared_state.key(inflight.SHARED_WRITES))
+        await redis.incr(shared_state.key(inflight.SHARED_WRITES))
+    asyncio.run(bump())
+
+
+@pytest.mark.unit
+def test_without_redis_a_request_changes_nothing():
+    before = write_epoch()
+    asyncio.run(inflight.observe_shared_writes())
+    assert write_epoch() == before
+
+
+@pytest.mark.unit
+def test_a_request_after_another_processs_write_moves_this_epoch(shared_redis):
+    asyncio.run(inflight.observe_shared_writes())       # this process catches up first
+    before = write_epoch()
+    asyncio.run(inflight.observe_shared_writes())
+    assert write_epoch() == before                      # nothing new: reads still join
+
+    _another_process_writes(shared_redis)
+    asyncio.run(inflight.observe_shared_writes())
+    after = write_epoch()
+    assert after != before                              # nothing begun before the write is shared
+    asyncio.run(inflight.observe_shared_writes())
+    assert write_epoch() == after                       # once per write seen, not per request
+
+
+@pytest.mark.unit
+def test_a_write_here_moves_the_counter_every_process_reads(shared_redis):
+    from core import shared_state
+
+    asyncio.run(inflight.observe_shared_writes())
+    counter = shared_state.key(inflight.SHARED_WRITES)
+    start = int(shared_redis.values.get(counter, 0))
+    during = _write(lambda: int(shared_redis.values[counter]))
+    assert during == start + 1                          # told before the write is sent
+    assert int(shared_redis.values[counter]) == start + 2   # and again before it answers
+    before = write_epoch()
+    asyncio.run(inflight.observe_shared_writes())
+    assert write_epoch() == before                      # its own write is not news here
+
+
+@pytest.mark.unit
+def test_a_cancelled_write_still_tells_the_other_processes(shared_redis):
+    from core import shared_state
+
+    counter = shared_state.key(inflight.SHARED_WRITES)
+
+    async def scenario():
+        started = asyncio.Event()
+
+        async def write():
+            async with provider_write():
+                started.set()
+                await asyncio.sleep(10)
+
+        task = asyncio.create_task(write())
+        await started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(scenario())
+    assert int(shared_redis.values[counter]) == 2
+
+
+@pytest.mark.unit
+def test_redis_down_counts_as_a_write(shared_redis):
+    """A request that can't learn of other processes' writes shares nothing begun before it."""
+    asyncio.run(inflight.observe_shared_writes())
+    shared_redis.fail = True
+    before = write_epoch()
+    asyncio.run(inflight.observe_shared_writes())
+    assert write_epoch() == before + 1
+    asyncio.run(inflight.observe_shared_writes())       # Redis left alone a while: still fresh
+    assert write_epoch() == before + 2
+
+
+@pytest.mark.unit
+def test_a_write_still_goes_out_with_redis_down(shared_redis):
+    shared_redis.fail = True
+    before = write_epoch()
+    assert _write(lambda: "sent") == "sent"
+    assert write_epoch() == before + 2
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("path, observed", [
+    ("/v1/internal/teams/overview", True),
+    ("/v1/internal/jobs/lineup/react", True),
+    ("/v1/rankings", False),
+    ("/ping", False),
+])
+def test_the_middleware_reads_the_counter_before_internal_routes_only(shared_redis, path, observed):
+    order = []
+
+    async def app(scope, receive, send):
+        order.append("route")
+
+    async def scenario():
+        async def observe():
+            order.append("observed")
+        original = inflight.observe_shared_writes
+        inflight.observe_shared_writes = observe
+        try:
+            await inflight.WriteFenceMiddleware(app)({"type": "http", "path": path}, None, None)
+            await inflight.WriteFenceMiddleware(app)({"type": "lifespan"}, None, None)
+        finally:
+            inflight.observe_shared_writes = original
+
+    asyncio.run(scenario())
+    assert order == (["observed", "route", "route"] if observed else ["route", "route"])

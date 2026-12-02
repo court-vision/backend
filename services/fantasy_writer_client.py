@@ -175,7 +175,7 @@ async def _post(path: str, payload: dict[str, Any], *, item_count: int, rejected
     # (core/inflight.py): from the moment the write is attempted until it has
     # answered or failed, no read may join one that began on the other side of
     # it -- the verify re-read always sees a response that started afterwards.
-    with provider_write():
+    async with provider_write():
         return await _send_write(path, payload, item_count=item_count, rejected_default=rejected_default,
                                  refused_default=refused_default)
 

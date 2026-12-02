@@ -13,6 +13,10 @@ from core.logging import get_logger
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
 
+# Set by serve.py in the parent of several worker processes once it has applied the
+# migrations, so no worker applies them again (db/base.py init_db).
+MIGRATED_ENV = "COURTVISION_MIGRATIONS_APPLIED"
+
 # Migrations whose end state already existed before the chain was introduced.
 # A database created by the old create_tables() path has these applied in
 # substance, so they are recorded as applied rather than executed.
