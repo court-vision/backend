@@ -132,7 +132,7 @@ backend/
 │   └── ...
 │
 ├── pipelines/               # Stub only — extractors used by live/games routes
-│   └── extractors/          # NBAApiExtractor, ESPNExtractor
+│   └── extractors/          # NBAApiExtractor (NBA CDN live data)
 │
 ├── static/                  # Static data files (NBA schedule JSON, etc.)
 ├── scripts/                 # One-off utility scripts
