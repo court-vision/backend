@@ -37,10 +37,10 @@ from on its own (`pickups`: the best add, for its least needed player, while one
 least `MIN_GAIN` a week, up to `PICKUPS`), and every trade is valued from there. Otherwise a
 trade that opens a spot would get the credit for a free agent that side could add without
 it. Your moves are returned for you to make; a partner's are only how its side is counted,
-so they hold to what any manager would do: a partner drops only a player the free agent
-beats both per game and over the rest of the season (never a star the lineup can spare for
-a while, like one out for weeks or deep on its bench), and never takes a free agent your
-moves take. Players picked up that way aren't traded, dropped or picked up again in a trade.
+so they hold to the price, not the window: a partner drops only a player the free agent
+beats over the rest of the season (never a star the lineup can spare for a while, like one
+out for weeks or deep on its bench, whose return the season still counts), and never takes a
+free agent your moves take. Players picked up that way aren't traded, dropped or picked up again in a trade.
 
 Kept: the trades where both sides gain at least `MIN_GAIN` a week, ranked by what you
 gain capped at twice what they do (a trade they barely gain from is one they'd turn down),
@@ -549,8 +549,8 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         """The roster after the free-agent moves it gains from alone: the best add (for the
         drop that costs least, none when it has an open spot), again while one gains at least
         `min_total`, up to `PICKUPS`. Never drops a player in `keep`, on IR or picked up by an
-        earlier move, nor adds one in `skip`. `plain`: a drop only for a free agent better per
-        game and over the rest of the season. Exact: a free agent adds no more than all his
+        earlier move, nor adds one in `skip`. `plain`: a drop only for a free agent worth more
+        over the rest of the season. Exact: a free agent adds no more than all his
         games (`raw`) nor, with a drop, more than added alone."""
         players: list[lp.ProjPlayer] = list(r.players)
         moves: list[tuple[lp.ProjPlayer, Optional[lp.ProjPlayer], float]] = []
@@ -583,7 +583,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                 evf = lu.ev[kf]
                 for d in drops:
                     kd = _key(d)
-                    if plain and (d.value >= f.value or value.get(d.espn_id, 0.0) >= value.get(f.espn_id, 0.0)):
+                    if plain and value.get(d.espn_id, 0.0) >= value.get(f.espn_id, 0.0):
                         continue
                     # dropping d frees f no more than d's own points on f's days, so the swap
                     # gains at most that over what d's loss costs
