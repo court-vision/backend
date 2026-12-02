@@ -1,5 +1,6 @@
 """
-services.optimizer_client: the stream planner asked of the Rust service in shadow.
+services.optimizer_client: the stream planner and the streaming line asked of the Rust service in
+shadow.
 
 The Python plan is always the answer; the service is asked only with its token set, off the
 caller's thread, and whatever it says (or fails to) only lands in a log line. The wire format keeps
@@ -7,13 +8,17 @@ the order of the dicts the model's rows are built from, and the comparison tells
 holders, equal on every level the planner ranks plans by) from a real difference.
 """
 
+from datetime import date, timedelta
+
 import httpx
 import pytest
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 
 from core.settings import settings
+from services import league_projection as lp
 from services import optimizer_client as oc
+from services import streaming_line as sl
 from services.multi_stream_planner import Streamer, plan_streams
 from services.stream_planner import DayPlayer
 
@@ -194,3 +199,122 @@ def test_a_stretch_worth_another_value_is_a_mismatch():
     off = {**plan, "stretches": [[{**r, "value": 999.0} for r in s] for s in plan["stretches"]]}
     assert oc.compare(plan, dict(plan), request) == ("same", [])
     assert oc.compare(plan, off, request) == ("mismatch", ["stretches"])
+
+
+# ------------------------------- the streaming line (step 2) ------------------------------- #
+
+MON = date(2026, 12, 7)
+
+
+def proj(team, value, chance=1.0):
+    return lp.ProjPlayer(name=f"P{value}", team=team, value=value, slots=frozenset({"UT"}), chance=chance)
+
+
+ROSTER = [sl.LinePlayer(1, proj("ATL", 40), frozenset({PG, UT})), sl.LinePlayer(2, proj("BOS", 8), frozenset({UT})),
+          sl.LinePlayer(3, proj("DEN", 30), frozenset({UT}), protected=True),
+          sl.LinePlayer(4, proj("ATL", 50), frozenset({UT}), on_ir=True)]
+FREE = [sl.LineFreeAgent(10, proj("DEN", 20, chance=0.75), frozenset({UT})),
+        sl.LineFreeAgent(11, proj("BOS", 25), frozenset({PG, UT}), available_on=MON + timedelta(days=3)),
+        sl.LineFreeAgent(12, proj(None, 30), frozenset({UT}))]
+WEEKS = [([(MON + timedelta(days=d), frozenset({"ATL", "DEN"} if d % 2 else {"BOS", "DEN"})) for d in range(3)], 1),
+         ([(MON + timedelta(days=d), frozenset({"ATL", "BOS"})) for d in range(3, 5)], 2)]
+LINE_SLOTS = {UT: 2, PG: 1}
+
+
+@pytest.mark.unit
+def test_a_line_request_carries_each_day_s_points_and_games():
+    req = oc.line_request(ROSTER, FREE, WEEKS, LINE_SLOTS, rehold_after=3)
+    assert req["days"] == [(MON + timedelta(days=d)).toordinal() for d in range(5)]
+    assert req["matchups"] == [{"start": 0, "end": 3, "adds": 1}, {"start": 3, "end": 5, "adds": 2}]
+    assert req["slot_counts"] == [[UT, 2], [PG, 1]]
+    assert (req["rehold_after"], req["max_lanes"], req["time_limit"]) == (3, sl.MAX_LANES, None)
+    one, _, locked, hurt = req["players"]
+    assert one == {"player_id": 1, "per_game": 40.0, "eligible": [PG, UT], "protected": False, "on_ir": False,
+                   "values": [0.0, 40.0, 0.0, 40.0, 40.0]}
+    assert locked["protected"] and hurt["on_ir"]
+    den, bos, no_team = req["free_agents"]
+    assert den["values"] == [15.0, 15.0, 15.0, 0.0, 0.0] and den["games"] == [0.75, 0.75, 0.75, 0.0, 0.0]
+    assert bos["available_on"] == (MON + timedelta(days=3)).toordinal() and bos["games"] == [1.0, 0.0, 1.0, 1.0, 1.0]
+    assert no_team["values"] == [0.0] * 5 and no_team["games"] == [0.0] * 5
+
+
+@pytest.mark.unit
+def test_lines_compare_as_same_or_mismatch():
+    line = oc.line_to_json(sl.matchup_line(ROSTER, FREE, *WEEKS[1][:1], LINE_SLOTS, WEEKS[1][1]))
+    assert line["lanes"] and line["worth"][0] == [1, line["worth"][0][1]]
+    assert oc.compare_line(line, dict(line)) == ("same", [])
+    assert oc.compare_line(line, {**line, "games": line["games"] + 1e-9}) == ("same", [])
+    assert oc.compare_line(line, {**line, "line": 0.1, "worth_running": 9}) == ("mismatch", ["worth_running", "line"])
+    assert oc.compare_line(line, {**line, "worth": [[1, -1.0]]}) == ("mismatch", ["worth"])
+
+
+def python_lines():
+    return [sl.matchup_line(ROSTER, FREE, days, LINE_SLOTS, adds) for days, adds in WEEKS]
+
+
+@pytest.mark.unit
+def test_the_whole_window_is_asked_once_and_each_matchup_compared(shadow):
+    asked = []
+
+    def service(payload):
+        asked.append(payload)
+        return {"matchups": [oc.line_to_json(x) for x in python_lines()], "solves": 9, "ms": 12.5}
+
+    shadow.setattr(oc, "request_line", service)
+    with capture_logs() as logs:
+        oc.shadow_line(ROSTER, FREE, WEEKS, LINE_SLOTS, python_lines(), 80.0, context={"caller": "test"})
+    assert asked == [oc.line_request(ROSTER, FREE, WEEKS, LINE_SLOTS)]
+    [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
+    assert (parity["endpoint"], parity["verdict"], parity["mismatched"], parity["log_level"]) == \
+        ("stream_line", "same", [], "info")
+    assert (parity["matchups"], parity["solves"], parity["service_ms"], parity["caller"]) == (2, 9, 12.5, "test")
+    assert oc._queued == 0
+
+
+@pytest.mark.unit
+def test_a_matchup_answered_otherwise_is_a_warning_naming_it(shadow):
+    def service(payload):
+        lines = [oc.line_to_json(x) for x in python_lines()]
+        return {"matchups": [lines[0], {**lines[1], "base": lines[1]["base"] + 0.1}]}
+
+    shadow.setattr(oc, "request_line", service)
+    with capture_logs() as logs:
+        oc.shadow_line(ROSTER, FREE, WEEKS, LINE_SLOTS, python_lines(), 80.0)
+    [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
+    assert (parity["verdict"], parity["mismatched"], parity["fields"], parity["log_level"]) == \
+        ("mismatch", [1], ["base"], "warning")
+
+
+@pytest.mark.unit
+def test_a_line_service_that_fails_or_a_missing_token_changes_nothing(shadow):
+    def down(payload):
+        raise httpx.ReadTimeout("too slow")
+
+    shadow.setattr(oc, "request_line", down)
+    with capture_logs() as logs:
+        oc.shadow_line(ROSTER, FREE, WEEKS, LINE_SLOTS, python_lines(), 80.0, context={"caller": "test"})
+    [failed] = [e for e in logs if e["event"] == "optimizer_shadow_failed"]
+    assert (failed["endpoint"], failed["error"], failed["caller"]) == ("stream_line", "ReadTimeout", "test")
+    assert oc._queued == 0
+    shadow.setattr(settings, "features_token", None)
+    shadow.setattr(oc, "request_line", lambda payload: pytest.fail("the service was asked"))
+    oc.shadow_line(ROSTER, FREE, WEEKS, LINE_SLOTS, python_lines(), 80.0)
+
+
+@pytest.mark.unit
+def test_the_line_request_carries_the_token_to_its_own_route():
+    sent = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json={"matchups": []})
+
+    client = httpx.Client(base_url="http://features.test:8080", transport=httpx.MockTransport(handler))
+    original, oc._client = oc._client, client
+    try:
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(settings, "features_token", SecretStr("t0ken"))
+            assert oc.request_line({"days": []}) == {"matchups": []}
+    finally:
+        oc._client = original
+    assert sent[0].url.path == oc.LINE_PATH and sent[0].headers["authorization"] == "Bearer t0ken"
