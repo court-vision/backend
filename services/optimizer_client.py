@@ -348,10 +348,10 @@ def trades_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date
         "valued": int(valued),
         "per_player": lm.PER_PLAYER,
         "pickups": lm.PICKUPS,
-        # the finder's rules where they have changed: a partner's own moves are plain ones
+        # the finder's rules where they have changed: a partner's own moves are plain ones, and
+        # (once backend#178 is in) plain on the rest-of-season price alone
         "plain_partners": True,
-        "plain_strict": False,
-        "cut_weakest": False,
+        "plain_worth_only": False,
     }
     return TradesCall(payload, players, inputs, {k: lu.raw(k) for k in lu.ev})
 
