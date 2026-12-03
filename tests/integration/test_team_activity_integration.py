@@ -3,7 +3,9 @@ Integration: one team's activity log (services/team_activity_service.py) against
 schema. Every kind of row it reads is written the way its own service writes it: roster
 writes of each source, a scheduled pickup with its two audit rows, a lane's events, one of
 Dime's check-ins with a call and a sent move, and the alert emails (whose table keeps naive
-UTC times). The log is one team's, inside its window, newest first.
+UTC times). The log is one team's, inside its window, newest first. ESPN's side is joined
+to those rows as they are stored (ESPN's answer is stood in for; its parse is
+tests/unit/test_espn_transactions.py).
 """
 
 import asyncio
@@ -43,8 +45,8 @@ def _user(n):
     return User.create(email=f"act{n}@courtvision.dev", clerk_user_id=f"user_act_{n}", created_at=ago(days=30))
 
 
-def _team(user, name="Mine"):
-    info = {"provider": "espn", "league_id": 1234, "team_name": name, "year": 2027}
+def _team(user, name="Mine", **more):
+    info = {"provider": "espn", "league_id": 1234, "team_name": name, "year": 2027, **more}
     return Team.create(user_id=user.user_id, team_identifier=f"1234{name}", league_info=json.dumps(info))
 
 
@@ -203,3 +205,52 @@ class TestTheLog:
         user = _user(5)
         data = _log(_team(user), user)
         assert (data.entries, data.more) == ([], False)
+
+    def test_espn_s_side_is_joined_to_the_rows_as_they_are_stored(self, integration_db, monkeypatch):
+        from types import SimpleNamespace
+
+        from services import espn_transactions, schedule_service
+        from services.espn_transactions import Item, Transaction
+
+        user = _user(5)
+        team = _team(user, espn_team_id=4)
+        Player.create(id=1501, espn_id=501, name="Ayo Dosunmu", name_normalized="ayo dosunmu")
+        Player.create(id=1502, espn_id=502, name="Kyle Anderson", name_normalized="kyle anderson")
+        swap = _write(team, user, "manual", ago(hours=1), kind="transaction",
+                      moves=[{"player_id": 501, "action": "add", "name": "Ayo Dosunmu"},
+                             {"player_id": 502, "action": "drop", "name": "Kyle Anderson"}])
+        seat = _write(team, user, "auto", ago(hours=5), moves=[_start(501)])
+
+        def filed(id, at, items, *, type="FREEAGENT", period=31, espn_team=4):
+            return Transaction(id=id, team_id=espn_team, at=at, scoring_period_id=period, type=type,
+                               status="EXECUTED", items=tuple(items))
+        listed = [
+            # ESPN's record of the two writes above, stamped seconds after each row
+            filed("t-swap", ago(hours=1) + timedelta(seconds=3),
+                  [Item("add", 501, None, BE), Item("drop", 502, UT, None)]),
+            filed("t-seat", ago(hours=5) + timedelta(seconds=2), [Item("lineup", 501, BE, UT)], type="ROSTER"),
+            # tomorrow's lineup set on ESPN itself, and another team's add
+            filed("t-espn", ago(hours=3), [Item("lineup", 502, UT, BE), Item("lineup", 777, BE, UT)],
+                  type="FUTURE_ROSTER", period=32),
+            filed("t-other", ago(hours=2), [Item("add", 502, None, BE)], espn_team=9),
+        ]
+        asked = []
+
+        async def read_days(league_info, periods, *, today):
+            periods = list(periods)
+            asked.append((league_info.league_id, league_info.espn_team_id, periods[0], periods[-1], today))
+            return listed, True
+        monkeypatch.setattr(espn_transactions, "read_days", read_days)
+        monkeypatch.setattr(schedule_service, "get_season_bounds", lambda season=None: SimpleNamespace(
+            espn_year=2027, opening_night=date(2026, 10, 20), regular_season_end=date(2027, 4, 11)))
+
+        data = _log(team, user, espn=True)
+
+        assert asked == [(1234, 4, 24, 37, 31)]
+        assert ([e.id for e in data.entries], data.espn_read) == ([f"w:{swap.id}", "x:t-espn", f"w:{seat.id}"], True)
+        made = data.entries[1]
+        assert (made.by, made.kind, made.at, made.nba_date, made.espn.how) == \
+            ("espn", "espn", ago(hours=3), DAY + timedelta(days=1), "roster")
+        assert [(m.name, m.nba_player_id, m.action, m.from_slot, m.to_slot) for m in made.espn.moves] == [
+            ("Kyle Anderson", 1502, "bench", "UT", "BE"), ("777", None, "start", "BE", "UT")]
+        assert _log(team, user).espn_read is None

@@ -2,9 +2,9 @@
 One team's activity log (schemas/team_activity.py): what was done on the team, and by what,
 newest first. The Home desk's team page reads it.
 
-Nothing is stored for it and nothing is asked of a provider: it is one pass over rows Court
-Vision already keeps for the team (`_read`), merged by time under a few rules (`entries_of`,
-pure, so the rules are tested without Postgres):
+Nothing is stored for it: it is one pass over rows Court Vision already keeps for the team
+(`_read`), merged by time under a few rules (`entries_of`, pure, so the rules are tested
+without Postgres):
 
   * usr.roster_moves is every roster write. Its `source` says what made it: the desk (you),
     auto-lineup, late scratches, daily actions, Dime. A scheduled pickup's own writes are
@@ -25,13 +25,40 @@ pure, so the rules are tested without Postgres):
     email is folded into that day's auto-lineup write.
   * A row the schema can't say (a status or a lane action added later) is left out and
     logged, so one such row never costs the team its whole log.
+
+**ESPN's side** (the union with ESPN, step 1), only when the caller asks (`espn`): the moves
+made on ESPN itself. ESPN keeps its own list of every roster move in the league
+(services/espn_transactions.py), ours among them, since ESPN can't tell a move Court Vision
+sent from one made in its app. So the team's part of that list is read for the window's days
+(`_espn_side`) and split (`espn_split`):
+
+  * A transaction is **ours** when roster writes of ours on the team, made within
+    `JOIN_WINDOW` of it, make every move in it: the same player added or dropped, the same
+    player moved to the same slot (and, for a lineup, on the same day). It is the record of
+    those writes and is not listed: the write is the line. The writer sends one ESPN
+    transaction per write, with the slots and the day as stored, so the two agree exactly;
+    the writes are still taken together, so a transaction ESPN might file for two of them
+    (a drop and the lineup move after it) is ours too. Only a write that went through
+    counts. One that failed claims nothing: if ESPN has the move all the same (the answer
+    was lost on the way back, or it was made again by hand), it is listed as ESPN's, next
+    to our failure, which is what happened.
+  * Anything else that went through (EXECUTED) is a move made on ESPN: one `espn` entry,
+    timed when it was made and dated the day it counts for. A claim withdrawn, one still
+    waiting, a trade and anything else not seen yet are left out, and counted in the read's
+    log line (`team_activity_espn`) so the first real leagues show what else ESPN files.
+
+Nothing of ESPN's is stored. ESPN's days are kept in memory for a while, the read has a
+deadline, and a failed read costs only ESPN's side: the log is still the team's own rows,
+with `espn_read` false. An ESPN move shows a lineup set ahead from the day it was made, so
+the days up to `AHEAD_DAYS` past today are read too.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, field, replace
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable, Mapping, Optional, Sequence
 
 from pydantic import ValidationError
@@ -44,11 +71,13 @@ from schemas.team_activity import (
     ActivityCheckin,
     ActivityEmail,
     ActivityEntry,
+    ActivityEspn,
     ActivityMove,
     ActivityWrite,
     TeamActivityData,
     TeamActivityResp,
 )
+from services.espn_transactions import Transaction
 from services.lineup_editor_service import _slot_name
 from services.scheduled_pickup_service import to_schema as pickup_schema
 from services.stream_lane_service import event_schema
@@ -76,6 +105,15 @@ APPLIED = ("applied", "applied_unverified")
 # Per-table read caps: far above a team's fortnight, there so one odd team can't read forever
 _ROWS = 400
 
+# ESPN's side. A transaction is ours when our writes within this of it make its moves: our
+# row is written just before the send and ESPN stamps the move when it lands, seconds later
+JOIN_WINDOW = timedelta(minutes=2)
+ESPN_HOW = {"FREEAGENT": "free_agent", "WAIVER": "waiver", "ROSTER": "roster", "FUTURE_ROSTER": "roster"}
+ESPN_DONE = "EXECUTED"
+# Days past today read for lineups set ahead on ESPN (they are filed under the day they are for)
+AHEAD_DAYS = 6
+BENCH_SLOT, IR_SLOT = 12, 13
+
 
 @dataclass(frozen=True)
 class Found:
@@ -90,6 +128,8 @@ class Found:
     names: Mapping[int, tuple[Optional[int], str]] = field(default_factory=dict)  # ESPN id -> (NBA id, name)
     triggers: Mapping[int, str] = field(default_factory=dict)                  # NBA id -> name
     lanes: Mapping[int, str] = field(default_factory=dict)                     # lane id -> whose spot it streams
+    espn: Sequence[Transaction] = ()             # ESPN's own list for the team over the window, when asked
+    espn_days: Mapping[int, date] = field(default_factory=dict)                # ESPN day -> its date
 
 
 def _aware(value: datetime) -> datetime:
@@ -150,9 +190,7 @@ def _read(team_id: int, since: datetime) -> Found:
             espn_ids.add(p.drop_player_id)
     for e in lane_events:
         espn_ids.update(i for i in (e.add_player_id, e.drop_player_id, e.projected_player_id) if i)
-    names = ({r.espn_id: (r.id, r.name)
-              for r in Player.select(Player.id, Player.espn_id, Player.name).where(Player.espn_id.in_(sorted(espn_ids)))}
-             if espn_ids else {})
+    names = _names(sorted(espn_ids))
     trigger_ids = sorted({w.trigger_player_id for w in writes if w.trigger_player_id})
     triggers = ({r.id: r.name for r in Player.select(Player.id, Player.name).where(Player.id.in_(trigger_ids))}
                 if trigger_ids else {})
@@ -166,6 +204,16 @@ def _read(team_id: int, since: datetime) -> Found:
     return Found(writes=writes, pickups=pickups, lane_events=lane_events, checkins=checkins, emails=emails,
                  tallies=_tallies([c.id for c in checkins]), conversations=conversations, names=names,
                  triggers=triggers, lanes=lanes)
+
+
+def _names(espn_ids: Sequence[int]) -> dict[int, tuple[Optional[int], str]]:
+    """ESPN id -> (NBA id, name), for the players nba.players knows."""
+    from db.models.nba.players import Player
+
+    if not espn_ids:
+        return {}
+    return {r.espn_id: (r.id, r.name)
+            for r in Player.select(Player.id, Player.espn_id, Player.name).where(Player.espn_id.in_(list(espn_ids)))}
 
 
 # ------------------------------- the rules (pure) ------------------------------- #
@@ -218,6 +266,68 @@ def _entry(row_id: str, build: Callable[[], ActivityEntry]) -> Optional[Activity
     except ValidationError as exc:
         log.warning("team_activity_row_skipped", row=row_id, errors=exc.error_count())
         return None
+
+
+def _made_by(write: Any) -> set[tuple]:
+    """What a write of ours did, as ESPN would record it: (add | drop, player), or
+    (lineup, player, the slot he took)."""
+    made: set[tuple] = set()
+    for m in write.moves or []:
+        if not isinstance(m, dict) or not isinstance(m.get("player_id"), int):
+            continue
+        if write.kind == "lineup":
+            made.add(("lineup", m["player_id"], m.get("to_slot_id")))
+        elif m.get("action") in ("add", "drop"):
+            made.add((m["action"], m["player_id"]))
+    return made
+
+
+def is_ours(t: Transaction, writes: Sequence[Any]) -> bool:
+    """Whether an ESPN transaction is the record of roster writes of ours (the module's rule)."""
+    moves = {("lineup", i.player_id, i.to_slot_id) if i.kind == "lineup" else (i.kind, i.player_id)
+             for i in t.items}
+    if not moves:
+        return False
+    made: set[tuple] = set()
+    for w in writes:
+        if w.status not in APPLIED or abs(_aware(w.created_at) - t.at) > JOIN_WINDOW:
+            continue
+        period = getattr(w, "scoring_period_id", None)
+        if w.kind == "lineup" and period is not None and period != t.scoring_period_id:
+            continue
+        made |= _made_by(w)
+    return moves <= made
+
+
+def espn_split(found: Found) -> tuple[list[Transaction], int, dict[str, int]]:
+    """ESPN's list for the team as: the moves made on ESPN itself (each gets a line), how many
+    were ours, and what was left out, counted by `TYPE/STATUS`."""
+    shown: list[Transaction] = []
+    ours, left_out = 0, {}
+    for t in found.espn:
+        if t.status != ESPN_DONE or t.type not in ESPN_HOW or not t.items:
+            key = f"{t.type or '?'}/{t.status or '?'}"
+            left_out[key] = left_out.get(key, 0) + 1
+        elif is_ours(t, found.writes):
+            ours += 1
+        else:
+            shown.append(t)
+    return shown, ours, left_out
+
+
+def _espn_move(item: Any, names: Mapping[int, tuple[Optional[int], str]]) -> ActivityMove:
+    known = names.get(item.player_id)
+    if item.kind == "lineup":
+        # Off the bench into a seat is a start, a seat to the bench a sit; IR and a trade of
+        # seats stay a shift, which the slots say
+        seats = (item.from_slot_id, item.to_slot_id)
+        action = ("shift" if None in seats or IR_SLOT in seats or BENCH_SLOT not in seats or seats[0] == seats[1]
+                  else "start" if seats[0] == BENCH_SLOT else "bench")
+    else:
+        action = item.kind
+    return ActivityMove(player_id=item.player_id, nba_player_id=known[0] if known else None,
+                        name=known[1] if known else str(item.player_id), action=action,
+                        from_slot=_slot(item.from_slot_id), to_slot=_slot(item.to_slot_id))
 
 
 def entries_of(found: Found, *, now: datetime, limit: int = DEFAULT_LIMIT) -> tuple[list[ActivityEntry], bool]:
@@ -287,9 +397,65 @@ def entries_of(found: Found, *, now: datetime, limit: int = DEFAULT_LIMIT) -> tu
             id=f"e:{n.id}", at=_aware(n.sent_at or n.created_at), nba_date=n.notification_date,
             by="auto_lineup" if n.notification_type == "auto_lineup" else "alerts", kind="email", email=_email(n))))
 
+    for t in espn_split(found)[0]:
+        out.append(_entry(f"x:{t.id}", lambda: ActivityEntry(
+            id=f"x:{t.id}", at=t.at, nba_date=found.espn_days.get(t.scoring_period_id), by="espn", kind="espn",
+            espn=ActivityEspn(transaction_id=t.id, how=ESPN_HOW[t.type],
+                              moves=[_espn_move(i, found.names) for i in t.items]))))
+
     entries = [entry for entry in out if entry is not None]
     entries.sort(key=lambda entry: (entry.at, entry.id), reverse=True)
     return entries[:limit], len(entries) > limit
+
+
+# ------------------------------- ESPN's side ------------------------------- #
+
+
+@dataclass(frozen=True)
+class EspnSide:
+    """ESPN's own list of the team's moves over the window, and whether all of it was read."""
+    transactions: Sequence[Transaction] = ()
+    days: Mapping[int, date] = field(default_factory=dict)
+    read: bool = True
+
+
+async def _espn_side(team: OwnedTeamContext, *, since: datetime, now: datetime) -> Optional[EspnSide]:
+    """The team's part of ESPN's transaction list for the window. None when the team has no
+    ESPN side to read (another provider's, another season's). Never raises: whatever goes
+    wrong costs ESPN's side only, and is said (`read` false)."""
+    from api.deps import load_owned_league_info
+    from core.nba_calendar import fantasy_day
+    from schemas.common import FantasyProvider
+    from services import espn_transactions, schedule_service
+
+    try:
+        league_info = await load_owned_league_info(team)
+        if league_info.provider != FantasyProvider.ESPN:
+            return None
+        bounds = schedule_service.get_season_bounds()
+        if int(league_info.year) != bounds.espn_year:
+            return None
+        if league_info.espn_team_id is None:
+            # Learned on the team's first roster read; until then its moves can't be told apart
+            log.info("team_activity_espn_no_team_id", team_id=team.team_id)
+            return EspnSide(read=False)
+
+        def period_of(stamp: datetime) -> int:
+            return (fantasy_day(stamp) - bounds.opening_night).days + 1
+
+        today = period_of(now)
+        last = (bounds.regular_season_end - bounds.opening_night).days + 1
+        periods = range(max(1, period_of(since)), min(today + AHEAD_DAYS, last) + 1)
+        listed, read = await espn_transactions.read_days(league_info, periods, today=today)
+        # A write just before the window's start isn't among the rows read, so a transaction in
+        # the window's first minutes can't be told from ours: left out
+        mine = [t for t in listed
+                if t.team_id == league_info.espn_team_id and since + JOIN_WINDOW <= t.at <= now + JOIN_WINDOW]
+        days = {p: bounds.opening_night + timedelta(days=p - 1) for p in {t.scoring_period_id for t in mine}}
+        return EspnSide(transactions=mine, days=days, read=read)
+    except Exception as exc:
+        log.warning("team_activity_espn_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
+        return EspnSide(read=False)
 
 
 # ------------------------------- service ------------------------------- #
@@ -299,13 +465,27 @@ class TeamActivityService:
 
     @staticmethod
     async def for_team(team: OwnedTeamContext, *, days: int = DEFAULT_DAYS, limit: int = DEFAULT_LIMIT,
-                       now: Optional[datetime] = None) -> TeamActivityResp:
+                       espn: bool = False, now: Optional[datetime] = None) -> TeamActivityResp:
         now = now or datetime.now(timezone.utc)
         since = now - timedelta(days=days)
-        found = await run_db("team_activity.read", _read, team.team_id, since)
+        rows = run_db("team_activity.read", _read, team.team_id, since)
+        side: Optional[EspnSide] = None
+        if espn:
+            found, side = await asyncio.gather(rows, _espn_side(team, since=since, now=now))
+        else:
+            found = await rows
+        if side is not None and side.transactions:
+            unnamed = sorted({i.player_id for t in side.transactions for i in t.items} - set(found.names))
+            names = await run_db("team_activity.espn_names", _names, unnamed) if unnamed else {}
+            found = replace(found, espn=side.transactions, espn_days=side.days, names={**found.names, **names})
+        if side is not None:
+            shown, ours, left_out = espn_split(found)
+            log.info("team_activity_espn", team_id=team.team_id, read=side.read, listed=len(side.transactions),
+                     ours=ours, made_on_espn=len(shown), left_out=left_out)
         entries, more = entries_of(found, now=now, limit=limit)
         return TeamActivityResp(
             status=ApiStatus.SUCCESS,
             message="Team activity retrieved",
-            data=TeamActivityData(team_id=team.team_id, as_of=now, since=since, entries=entries, more=more),
+            data=TeamActivityData(team_id=team.team_id, as_of=now, since=since, entries=entries, more=more,
+                                  espn_read=side.read if side is not None else None),
         )
