@@ -369,6 +369,10 @@ class Lineups:
         self.ev[k], self._seats[k] = ev, seats
         return k
 
+    def seats_of(self, k: int) -> tuple[int, ...]:
+        """The seats (indices into `slots`) he can fill."""
+        return self._seats[k]
+
     def raw(self, k: int) -> float:
         """His points over the days if every game counts: the most he can add to a lineup."""
         return sum(self.ev[k].values())
@@ -479,7 +483,7 @@ class _Side:
 
 
 @dataclass
-class _Trade:
+class Trade:
     partner: int
     give: tuple[lp.ProjPlayer, ...]
     get: tuple[lp.ProjPlayer, ...]
@@ -497,9 +501,9 @@ class _Trade:
         return min(self.you, 2 * self.them)
 
 
-def _chosen(found: Iterable[_Trade], kept: int) -> list[_Trade]:
+def _chosen(found: Iterable[Trade], kept: int) -> list[Trade]:
     """The trades kept: best score first, at most `PER_PLAYER` bringing you the same player."""
-    out: list[_Trade] = []
+    out: list[Trade] = []
     per: dict[int, int] = {}
     for c in sorted(found, key=lambda c: (-c.score, -c.you, c.partner,
                                           [p.espn_id for p in c.give], [p.espn_id for p in c.get])):
@@ -514,6 +518,58 @@ def _chosen(found: Iterable[_Trade], kept: int) -> list[_Trade]:
     return out
 
 
+@dataclass(frozen=True)
+class TradeInputs:
+    """What the trade finder searches from: the window's days from the day the move counts,
+    every player's worth over the rest of the season (`worth`), the least a side must gain over
+    the window, the roster spots and the lineup's seats."""
+
+    from_day: date
+    window: list[tuple[date, frozenset[str]]]
+    value: dict[int, float]
+    span: int                               # days from the window's first to its last
+    per_week: float
+    min_total: float                        # MIN_GAIN a week over the window; inf without days
+    limit: int
+    slots: tuple[str, ...]
+
+
+def trade_inputs(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
+                 free_agents: Sequence[lp.ProjPlayer], first: int, last: int,
+                 from_day: Optional[date] = None) -> TradeInputs:
+    """`TradeInputs` for matchups `first` to `last`, the move counting from `from_day`
+    (tomorrow by default)."""
+    from_day = max(from_day or today + timedelta(days=1), today)
+    _, window = lv.window_days(league.periods, weeks, first, last, from_day)
+    value = worth([*(p for r in league.rosters for p in r.players), *free_agents],
+                  season_days(league, weeks, from_day))
+    span = (window[-1][0] - window[0][0]).days + 1 if window else 0
+    per_week = 7.0 / span if span else 0.0
+    min_total = MIN_GAIN / per_week if per_week else float("inf")
+    return TradeInputs(from_day, window, value, span, per_week, min_total, roster_limit(league.roster_slots),
+                       active_slots(league.roster_slots))
+
+
+def trade_pool(free_agents: Sequence[lp.ProjPlayer], value: Mapping[int, float]) -> list[lp.ProjPlayer]:
+    """The free agents a side can pick up, the most worth first."""
+    return sorted((p for p in free_agents if p.espn_id is not None),
+                  key=lambda p: (-value.get(p.espn_id, 0.0), p.name))
+
+
+@dataclass
+class TradeSearch:
+    """The trade finder's search, before it is put in rows (`trades_response`)."""
+
+    trades: list[Trade]                     # the ones kept, best for you first
+    my_moves: list[tuple[lp.ProjPlayer, Optional[lp.ProjPlayer], float]]
+    their_moves: dict[int, list[tuple[lp.ProjPlayer, Optional[lp.ProjPlayer], float]]]
+    tried: int
+    valued: int
+    both_gain: int
+    complete: bool
+    lineups_valued: int
+
+
 def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                 free_agents: Sequence[lp.ProjPlayer], first: int, last: int, *,
                 protected: frozenset[int] = frozenset(), partner: Optional[int] = None,
@@ -526,18 +582,11 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         raise MoveError("LEAGUE_MOVE_NO_TEAM", "Court Vision could not tell which team in this league is yours")
     if partner is not None and (partner == mine or all(r.league_team_id != partner for r in league.rosters)):
         raise MoveError("LEAGUE_MOVE_BAD_PARTNER", "That team isn't another team in your league")
-    from_day = max(from_day or today + timedelta(days=1), today)
-    _, window = lv.window_days(league.periods, weeks, first, last, from_day)
-    value = worth([*(p for r in league.rosters for p in r.players), *free_agents],
-                  season_days(league, weeks, from_day))
-    span = (window[-1][0] - window[0][0]).days + 1 if window else 0
-    per_week = 7.0 / span if span else 0.0
-    min_total = MIN_GAIN / per_week if per_week else float("inf")
+    inputs = trade_inputs(league, weeks, today, free_agents, first, last, from_day)
+    value, min_total, limit = inputs.value, inputs.min_total, inputs.limit
 
-    limit = roster_limit(league.roster_slots)
-    lu = Lineups(window, active_slots(league.roster_slots))
-    pool = sorted((p for p in free_agents if p.espn_id is not None),
-                  key=lambda p: (-value.get(p.espn_id, 0.0), p.name))
+    lu = Lineups(inputs.window, inputs.slots)
+    pool = trade_pool(free_agents, value)
     for p in pool:
         lu.register(p)
 
@@ -625,7 +674,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     def theirs_of(tid: int) -> list[lp.ProjPlayer]:
         return [p for p in others[tid].roster.players if p.espn_id is not None and p.espn_id not in picked[tid]]
 
-    def fit(c: _Trade) -> bool:
+    def fit(c: Trade) -> bool:
         """The trade's drops and pickups on both sides; False when you'd have to drop a
         protected player, or either side has nobody left to drop."""
         t = others[c.partner]
@@ -644,7 +693,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         c.add, c.drop, c.partner_adds, c.partner_drops = tuple(add), tuple(drop), tuple(p_adds), tuple(p_drops)
         return True
 
-    def value_trade(c: _Trade) -> None:
+    def value_trade(c: Trade) -> None:
         if not fit(c):
             return
         t = others[c.partner]
@@ -652,8 +701,8 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         c.them = lu.change(t.base, [_key(p) for p in (*c.get, *c.partner_drops)],
                            [_key(p) for p in (*c.give, *c.partner_adds)])
 
-    found: list[_Trade] = []
-    cands: list[_Trade] = []
+    found: list[Trade] = []
+    cands: list[Trade] = []
     tried = 0
     # one for one, every pair valued: a swap each way, read off the day's lineup without the
     # player going out. A swap that moves someone to or from IR changes how many a roster holds,
@@ -668,7 +717,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                 you = lu.swap(me.base, me.loss[_key(g)], _key(g), _key(q))
                 them = lu.swap(t.base, t.loss[_key(q)], _key(q), _key(g))
                 swap_you[(g.espn_id, q.espn_id)], swap_them[(q.espn_id, g.espn_id)] = you, them
-                c = _Trade(tid, (g,), (q,))
+                c = Trade(tid, (g,), (q,))
                 if g.slot == "IR" or q.slot == "IR":
                     c.bound = c.estimate = min(you, 2 * them)
                     if you >= min_total and them >= min_total:
@@ -731,7 +780,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                     est_you = gained + (swap_you[(k1, kq)] - me.loss[_key(g2)]
                                         + swap_you[(k2, kq)] - me.loss[_key(g1)]) / 2
                     est_them = ub_them - drop_loss(t, low_after(t, q, picked[tid]))
-                    cands.append(_Trade(tid, (g1, g2), (q,), bound=min(ub_you, 2 * ub_them),
+                    cands.append(Trade(tid, (g1, g2), (q,), bound=min(ub_you, 2 * ub_them),
                                         estimate=min(est_you, 2 * est_them)))
         for g in offered:
             kg = g.espn_id
@@ -752,7 +801,7 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                     est_you = ub_you - drop_loss(me, low_after(me, g, keep_mine))
                     est_them = gained + (swap_them[(k1, kg)] - t.loss[_key(q2)]
                                          + swap_them[(k2, kg)] - t.loss[_key(q1)]) / 2
-                    cands.append(_Trade(tid, (g,), (q1, q2), bound=min(ub_you, 2 * ub_them),
+                    cands.append(Trade(tid, (g,), (q1, q2), bound=min(ub_you, 2 * ub_them),
                                         estimate=min(est_you, 2 * est_them)))
 
     # the rest valued in full, the most promising first, until no bound left can make the list
@@ -778,8 +827,16 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
             # (`PER_PLAYER`) and lower the cut, so a stale list could stop the search early
             top = _chosen(found, kept)
 
+    search = TradeSearch(top, my_moves, their_moves, tried, len(swap_you) + done, len(found), complete,
+                         lu.evaluated)
+    return trades_response(league, inputs, {k: lu.raw(k) for k in lu.ev}, search)
+
+
+def trades_response(league: lp.League, inputs: TradeInputs, raw: Mapping[int, float], search: TradeSearch) -> dict:
+    """The trade finder's answer: its search in rows. `raw` is each player's points over the
+    window if every game counts (`Lineups.raw`, by `_key`)."""
     names = {r.league_team_id: r.team_name for r in league.rosters}
-    raw = {k: lu.raw(k) for k in lu.ev}
+    value, per_week, window = inputs.value, inputs.per_week, inputs.window
 
     def rows(ps: Iterable[lp.ProjPlayer]) -> list[dict]:
         return [player_row(p, value, raw) for p in ps]
@@ -789,10 +846,10 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                 "gain": _r(gained), "gain_week": _r(gained * per_week)}
 
     return {
-        "from_day": from_day.isoformat(),
+        "from_day": inputs.from_day.isoformat(),
         "start": window[0][0].isoformat() if window else None,
         "end": window[-1][0].isoformat() if window else None,
-        "days": span,
+        "days": inputs.span,
         "trades": [{
             "kind": f"{len(c.give)}-for-{len(c.get)}",
             "partner_league_team_id": c.partner, "partner_name": names[c.partner],
@@ -800,13 +857,13 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
             "partner_adds": rows(c.partner_adds), "partner_drops": rows(c.partner_drops),
             "you_gain": _r(c.you), "them_gain": _r(c.them),
             "you_gain_week": _r(c.you * per_week), "them_gain_week": _r(c.them * per_week),
-        } for c in top],
-        "free_agent_moves": [pickup_row(*m) for m in my_moves],
+        } for c in search.trades],
+        "free_agent_moves": [pickup_row(*m) for m in search.my_moves],
         "partner_free_agent_moves": [{"partner_league_team_id": tid, "partner_name": names[tid], **pickup_row(*m)}
-                                     for tid, mv in their_moves.items() for m in mv],
-        "tried": tried,
-        "valued": len(swap_you) + done,
-        "both_gain": len(found),
-        "complete": complete,
-        "lineups_valued": lu.evaluated,
+                                     for tid, mv in search.their_moves.items() for m in mv],
+        "tried": search.tried,
+        "valued": search.valued,
+        "both_gain": search.both_gain,
+        "complete": search.complete,
+        "lineups_valued": search.lineups_valued,
     }

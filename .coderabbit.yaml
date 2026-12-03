@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+#
+# CodeRabbit's free plan allows about one review an hour across the org, and
+# every push to an open PR used to start another one. CodeRabbit now reviews a
+# PR once, when it opens or leaves draft, and not again on each push. After
+# pushing fixes, comment "@coderabbitai review" once the PR is ready for a
+# fresh pass.
+
+# Keep every setting made in the CodeRabbit app (profile, drafts, and the rest)
+# and change only what is set below.
+inheritance: true
+
+reviews:
+  auto_review:
+    enabled: true
+    auto_incremental_review: false

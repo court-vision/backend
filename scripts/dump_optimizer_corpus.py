@@ -1,26 +1,34 @@
 """
 Write the Rust optimizers' parity corpora: the inputs the features service must answer exactly as
-the backend's Python does (the "Rust stream planner and trade finder" plan, steps 1 and 2).
+the backend's Python does (the "Rust stream planner and trade finder" plan, steps 1 to 3).
 
-Two files, each a gzipped JSON-lines file of `{"name", "source", "test", "request", "expected", "error"}`:
+Three files, each a gzipped JSON-lines file of `{"name", "source", "test", "request", "expected", "error"}`:
 
 - `stream_plan.jsonl.gz`: every call to `services.multi_stream_planner.plan_streams`, its `request` as
   the service takes it (`services.optimizer_client.plan_request`), `expected` the plan the planner
   returned (`plan_to_json`) and `error` the message of the ValueError it raised instead.
 - `stream_line.jsonl.gz`: every call to `services.streaming_line.matchup_line`, as a window of one
   matchup (`line_request`), `expected` the matchup's line (`line_to_json`).
+- `trade_find.jsonl.gz`: every call to `services.league_moves.find_trades` (`trades_request`),
+  `expected` its search before it is put in rows (`search_to_json`: every float as Python added it
+  up), `error` the MoveError's message, and `python_ms` how long Python took.
 
-Three sources:
+Sources:
 
 - `tests`: the backend's own tests of the planner and its callers, recorded as they run;
 - `line`: seeded synthetic leagues run through `streaming_line.matchup_line`, the biggest inputs,
   with protected and injured players and waiver claims;
 - `lanes`: seeded direct calls with what the Week desk's lanes add (position limits, Dime's keeps
-  and blocks, waivers, per-day add limits, slots out of id order).
+  and blocks, waivers, per-day add limits, slots out of id order);
+- `window`: lines with protected and injured players, waiver claims and players with no team;
+- `trades`: seeded synthetic leagues of 4 to 12 teams through `find_trades`, with IR, protected
+  players, players without an ESPN id, tied values and names, free agents still listed though
+  rostered, one-partner searches, and windows from a day to the rest of the season.
 
     python scripts/dump_optimizer_corpus.py ../features/optimizer/tests/corpus/
 
-The features repo replays the files in `optimizer/tests/corpus.rs` and `optimizer/tests/line_corpus.rs`.
+The features repo replays the files in `optimizer/tests/corpus.rs`, `optimizer/tests/line_corpus.rs` and
+`optimizer/tests/trade_corpus.rs`.
 Re-run this when the planner or the line changes, and commit the new files with the Rust change that
 matches it.
 """
@@ -33,6 +41,7 @@ import json
 import os
 import random
 import sys
+import time
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
@@ -118,6 +127,50 @@ def _recording_line(players, free_agents, days, slots, adds, *, rehold_after=2, 
 
 sl.matchup_line = _recording_line
 
+# Callers reach the finder as `lm.find_trades`; its rows are built by `lm.trades_response`, which the
+# recorder catches for the search's raw floats.
+import services.league_moves as lm  # noqa: E402
+
+_original_trades = lm.find_trades
+_trades: list[dict[str, Any]] = []
+
+
+def _recording_trades(league, weeks, today, free_agents, first, last, *, protected=frozenset(), partner=None,
+                      from_day=None, kept=lm.TRADES_KEPT, valued=lm.VALUED):
+    from services.optimizer_client import search_to_json, trades_request
+
+    kw = dict(protected=protected, partner=partner, from_day=from_day, kept=kept, valued=valued)
+    try:
+        call = trades_request(league, weeks, today, free_agents, first, last, **kw)
+    except Exception:          # a test's stand-in the wire format can't carry: not a case
+        call = None
+    seen: list[Any] = []
+    rows = lm.trades_response
+
+    def capture(league_, inputs, raw, search):
+        seen.append(search)
+        return rows(league_, inputs, raw, search)
+
+    lm.trades_response = capture
+    started = time.perf_counter()
+    try:
+        out = _original_trades(league, weeks, today, free_agents, first, last, **kw)
+    except lm.MoveError as exc:
+        _record(call and call.payload, None, exc.message, _trades)
+        raise
+    finally:
+        lm.trades_response = rows
+    ms = (time.perf_counter() - started) * 1000
+    if call is not None:
+        before = len(_trades)
+        _record(call.payload, search_to_json(seen[0], call), None, _trades)
+        if len(_trades) > before:
+            _trades[-1]["python_ms"] = round(ms, 2)
+    return out
+
+
+lm.find_trades = _recording_trades
+
 
 # ------------------------------- the backend's tests ------------------------------- #
 
@@ -125,6 +178,7 @@ TESTS = [
     "tests/unit/test_multi_stream_planner.py",
     "tests/unit/test_stream_lane_service.py",
     "tests/unit/test_streaming_line.py",
+    "tests/unit/test_league_moves.py",
 ]
 
 
@@ -251,6 +305,74 @@ def record_lanes(seeds: range) -> None:
             pass
 
 
+POSITIONS = [("PG", "G", "UT"), ("SG", "G", "UT"), ("PG", "SG", "G", "UT"), ("SF", "F", "UT"), ("PF", "F", "UT"),
+             ("C", "UT"), ("PF", "C", "F", "UT"), ("SG", "SF", "G", "F", "UT")]
+ESPN_SLOTS = {"PG": 1, "SG": 1, "SF": 1, "PF": 1, "C": 1, "G": 1, "F": 1, "UT": 3, "BE": 3, "IR": 1}
+
+
+def record_trades(seeds: range) -> None:
+    """Seeded leagues through `find_trades`, small to a full 12-team league with 150 free agents."""
+    from services import league_projection as lp
+
+    for seed in seeds:
+        rng = random.Random(30_000 + seed)
+        teams = rng.choice([4, 6, 8, 10, 12, 12])
+        slots = dict(ESPN_SLOTS) if rng.random() < 0.75 else {"UT": rng.choice([2, 4, 6]), "C": 1, "BE": 2, "IR": 2}
+        limit = sum(n for s, n in slots.items() if s != "IR")
+        regular = rng.choice([8, 10])
+        playoff_teams = min(rng.choice([2, 4]), teams)
+        final = regular + lp.playoff_rounds(playoff_teams)
+        start = date(2026, 10, 19)                       # a Monday
+        weeks = [lp.DatedWeek(n, start + timedelta(7 * (n - 1)),
+                              tuple(frozenset(rng.sample(NBA, rng.choice([0, 6, 12, 18, 24]))) for _ in range(7)))
+                 for n in range(1, final + 3)]
+        # some leagues play a two-week matchup, so a window's days run past 8
+        periods = {}
+        if rng.random() < 0.3:
+            m = rng.randrange(1, regular)
+            periods = {k: (k,) for k in range(1, final + 1)}
+            periods.update({k: (k + 1,) for k in range(m + 1, final + 1)})
+            periods[m] = (m, m + 1)
+        current = rng.randrange(1, regular + 1)
+        today = weeks[lp.matchup_weeks(periods, current)[0] - 1].start + timedelta(days=rng.randrange(7))
+        first, last = rng.choice([(current, current), (current, min(current + 1, final)), (current, final),
+                                  (min(current + 1, final), min(current + 2, final))])
+        names: list[str] = []
+        next_id = [1000]
+
+        def proj(value: float, *, slot: str = "BE") -> lp.ProjPlayer:
+            next_id[0] += 1
+            espn = None if rng.random() < 0.02 else next_id[0]
+            name = rng.choice(names) if names and rng.random() < 0.04 else f"P{next_id[0]}"
+            names.append(name)
+            value = round(value, 1) if rng.random() < 0.4 else value
+            team = None if rng.random() < 0.03 else rng.choice(NBA)
+            chance = 1.0 if rng.random() < 0.75 else rng.choice([0.0, 0.3, 0.6, 0.9])
+            return lp.ProjPlayer(name=name, team=team, value=value, slots=frozenset(rng.choice(POSITIONS)),
+                                 chance=chance, espn_id=espn, slot=slot, player_id=espn)
+
+        rosters = []
+        for t in range(1, teams + 1):
+            held = limit - (1 if rng.random() < 0.2 else 0)
+            players = [proj(rng.uniform(8, 50)) for _ in range(held)]
+            players += [proj(rng.uniform(10, 45), slot="IR") for _ in range(rng.choice([0, 0, 1, 2]))]
+            rosters.append(lp.Roster(t, f"Team {t}", tuple(players)))
+        fas = [proj(max(0.5, rng.gauss(15, 6)), slot=None) for _ in range(rng.choice([0, 10, 40, 100, 150]))]
+        if fas and rng.random() < 0.15:          # listed, though rostered
+            p = rng.choice(rosters[rng.randrange(teams)].players)
+            fas.append(lp.ProjPlayer(name=p.name, team=p.team, value=p.value, slots=p.slots, espn_id=p.espn_id))
+        standings = tuple(lp.Standing(r.league_team_id, r.team_name, i + 1, 1, 0, 0, 100.0, 90.0)
+                          for i, r in enumerate(rosters))
+        mine = rng.randrange(1, teams + 1)
+        league = lp.League(rosters=tuple(rosters), standings=standings, schedule=(), periods=periods,
+                           current_matchup=current, regular_season_matchups=regular, playoff_teams=playoff_teams,
+                           roster_slots=slots, mine=mine)
+        mine_ids = [p.espn_id for p in rosters[mine - 1].players if p.espn_id is not None]
+        protected = frozenset(rng.sample(mine_ids, rng.choice([0, 0, 1, 3])))
+        partner = rng.choice([t for t in range(1, teams + 1) if t != mine]) if rng.random() < 0.2 else None
+        lm.find_trades(league, weeks, today, fas, first, last, protected=protected, partner=partner)
+
+
 # ------------------------------- writing ------------------------------- #
 
 
@@ -278,8 +400,11 @@ def main() -> None:
     record_lanes(range(60))
     _source[0] = "window"
     record_windows(range(40))
+    _source[0] = "trades"
+    record_trades(range(48))
     write(out / "stream_plan.jsonl.gz", _cases)
     write(out / "stream_line.jsonl.gz", _lines)
+    write(out / "trade_find.jsonl.gz", _trades)
 
 
 if __name__ == "__main__":

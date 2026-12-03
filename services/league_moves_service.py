@@ -9,12 +9,14 @@ games so far) and the values' free agents (`league_values_service`: ESPN's most-
 agents and waiver claims, valued the same way). The finder never offers or drops your
 protected players (`roster_protection`), and says when they couldn't be read; it lists your
 free-agent moves worth making before any trade, which every trade counts from. ESPN points
-leagues only, as the projection, with the same 400 codes for anything else.
+leagues only, as the projection, with the same 400 codes for anything else. The Rust trade
+finder on the features service is asked the same search in shadow (`optimizer_client`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import date
 from typing import Any, Optional, Sequence
 
@@ -24,6 +26,7 @@ from core.logging import get_logger
 from db.base import run_db
 from schemas.common import LeagueInfo
 from services import league_moves as lm
+from services import optimizer_client
 from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
@@ -137,6 +140,13 @@ async def move_test(league_info: LeagueInfo, move: lm.Move, *, today: Optional[d
     }
 
 
+def _timed_trades(*args: Any, **kwargs: Any) -> tuple[dict, float]:
+    """`league_moves.find_trades` and how long it took, in ms."""
+    started = time.perf_counter()
+    result = lm.find_trades(*args, **kwargs)
+    return result, (time.perf_counter() - started) * 1000
+
+
 async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional[str] = None,
                       first_matchup: Optional[int] = None, last_matchup: Optional[int] = None,
                       partner: Optional[int] = None, today: Optional[date] = None) -> dict[str, Any]:
@@ -156,10 +166,13 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
     except lv.WindowError as e:
         raise BadRequestError(e.code, e.message) from None
     try:
-        result = await run_cpu("league_moves.trades", lm.find_trades, league, read.weeks, today, free_agents,
-                               first, last, protected=protected, partner=partner)
+        result, python_ms = await run_cpu("league_moves.trades", _timed_trades, league, read.weeks, today,
+                                          free_agents, first, last, protected=protected, partner=partner)
     except lm.MoveError as e:
         raise BadRequestError(e.code, e.message) from None
+    optimizer_client.shadow_trades(league, read.weeks, today, free_agents, first, last, python=result,
+                                   python_ms=python_ms, protected=protected, partner=partner,
+                                   context={"league_id": league_info.league_id, "team_id": team_id})
 
     mine = next(r for r in league.rosters if r.league_team_id == league.mine)
     kept_out = [p.name for p in mine.players if p.espn_id in protected]
