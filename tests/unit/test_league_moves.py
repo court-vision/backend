@@ -3,6 +3,7 @@ the rosters it touches, the league projected with and without it, the trade find
 swaps and bounds, and the service's reads and notes around them."""
 
 import asyncio
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -14,6 +15,7 @@ from services import league_moves as lm
 from services import league_moves_service as lms
 from services import league_projection as lp
 from services import league_projection_service as lps
+from services.live_projection import Run
 
 pytestmark = pytest.mark.unit
 
@@ -260,14 +262,28 @@ def test_your_own_free_agent_move_comes_first_and_the_trades_count_from_it():
 
 
 def test_a_partner_keeps_a_star_its_lineup_can_spare_for_now():
-    # Star is out most games (a tenth of them), so his lineup loses nothing without him, but a
-    # manager keeps a 50-a-game player: Bricks adds Ace for Usher instead
-    hurt = player(61, "Star", "DEN", 50, chance=0.1)
+    # Star is out this matchup and back for the rest, so this window's lineup loses nothing
+    # without him; the rest of the season still counts his return (50 a game over two weeks,
+    # more than Ace's 25 over all three): Bricks adds Ace for Usher instead
+    back = MON + timedelta(7)
+    hurt = replace(S, timeline=(Run(MON, back - timedelta(1), 6, 0.0), Run(back, back + timedelta(13), 14, 1.0)))
+    lg = league([DEPTH[0], lp.Roster(2, "Bricks", (hurt, T, U)), *DEPTH[2:]], DEPTH_SLOTS)
+    ace = player(97, "Ace", "CHI", 25)
+    out = lm.find_trades(lg, WEEKS, MON, [ace], 2, 2)
+    bricks = [(m["add"]["name"], m["drop"]["name"]) for m in out["partner_free_agent_moves"]
+              if m["partner_name"] == "Bricks"]
+    assert bricks == [("Ace", "Usher")]
+
+
+def test_a_partner_drops_a_star_the_free_agent_beats_over_the_season():
+    # Star scores 50 a game but plays one in twenty, so Ace (25 a game, every game) is worth
+    # more over the rest of the season: the price says Star goes, whatever he scores a game
+    hurt = player(61, "Star", "DEN", 50, chance=0.05)
     lg = league([DEPTH[0], lp.Roster(2, "Bricks", (hurt, T, U)), *DEPTH[2:]], DEPTH_SLOTS)
     out = lm.find_trades(lg, WEEKS, MON, [player(97, "Ace", "CHI", 25)], 2, 4)
     bricks = [(m["add"]["name"], m["drop"]["name"]) for m in out["partner_free_agent_moves"]
               if m["partner_name"] == "Bricks"]
-    assert bricks == [("Ace", "Usher")]
+    assert bricks == [("Ace", "Star")]
 
 
 def test_a_partner_never_takes_the_free_agent_your_move_takes():
