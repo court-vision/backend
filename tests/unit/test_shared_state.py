@@ -2,6 +2,7 @@
 Redis that is missing, slow or down leaves every caller its own fallback."""
 
 import asyncio
+import time
 
 import pytest
 
@@ -9,6 +10,8 @@ from core import shared_state
 from core.settings import settings
 
 pytestmark = pytest.mark.unit
+
+_REAL_COUNTER_START = shared_state._counter_start     # the shared_redis fixture starts counters at 0
 
 
 def run(coro):
@@ -30,6 +33,17 @@ def test_counters(shared_redis):
     assert run(shared_state.bump_counter("writes")) == 1
     assert run(shared_state.bump_counter("writes")) == 2
     assert run(shared_state.read_counter("writes")) == 2
+
+
+def test_a_counter_made_again_starts_above_the_one_lost(shared_redis, monkeypatch):
+    """Redis lost the counter (evicted, restarted without persistence): the new one starts at
+    the clock, so it never comes back to a value the old one held."""
+    monkeypatch.setattr(shared_state, "_counter_start", _REAL_COUNTER_START)
+    first = run(shared_state.bump_counter("writes"))
+    shared_redis.values.clear()
+    time.sleep(0.002)
+    again = run(shared_state.bump_counter("writes"))
+    assert again > first + 1
 
 
 def test_a_failed_command_leaves_redis_alone_for_a_while(shared_redis, monkeypatch):

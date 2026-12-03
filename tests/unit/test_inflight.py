@@ -335,8 +335,8 @@ def _another_process_writes(redis) -> None:
     """What a write in another worker leaves in Redis: the counter moved at its start and end."""
     async def bump():
         from core import shared_state
-        await redis.incr(shared_state.key(inflight.SHARED_WRITES))
-        await redis.incr(shared_state.key(inflight.SHARED_WRITES))
+        await shared_state.bump_counter(inflight.SHARED_WRITES)
+        await shared_state.bump_counter(inflight.SHARED_WRITES)
     asyncio.run(bump())
 
 
@@ -374,6 +374,22 @@ def test_a_counter_redis_lost_still_fences_every_write_after(shared_redis):
     shared_redis.values.pop(shared_state.key(inflight.SHARED_WRITES))
     before = write_epoch()
     _another_process_writes(shared_redis)                # the counter is back at 2
+    asyncio.run(inflight.observe_shared_writes())
+    assert write_epoch() != before
+
+
+@pytest.mark.unit
+def test_a_counter_made_again_after_as_many_writes_still_fences(shared_redis, monkeypatch):
+    """This process saw 2; Redis lost the counter, and another worker's one write took the new
+    one to 2 writes as well. The new counter starts at the clock, not 0, so it reads as news."""
+    from core import shared_state
+
+    _another_process_writes(shared_redis)
+    asyncio.run(inflight.observe_shared_writes())       # this process has seen 2
+    shared_redis.values.pop(shared_state.key(inflight.SHARED_WRITES))
+    monkeypatch.setattr(shared_state, "_counter_start", lambda: 1_764_000_000_000_000)   # the clock, later
+    before = write_epoch()
+    _another_process_writes(shared_redis)
     asyncio.run(inflight.observe_shared_writes())
     assert write_epoch() != before
 

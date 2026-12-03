@@ -60,6 +60,17 @@ return 0
 """
 
 
+# Increments a counter, first creating a missing one at ARGV[1] (`_counter_start`): a counter
+# Redis lost and made again starts far from any value it held before, so a process comparing
+# what it reads with what it last saw (core/inflight.py) can't take the new one for the old.
+_BUMP = """
+if redis.call('EXISTS', KEYS[1]) == 0 then
+    redis.call('SET', KEYS[1], ARGV[1])
+end
+return redis.call('INCR', KEYS[1])
+"""
+
+
 class SharedStateUnavailable(Exception):
     """Redis is not configured, or could not be asked just now."""
 
@@ -155,8 +166,16 @@ async def read_counter(name: str) -> int:
     return int(value or 0)
 
 
+def _counter_start() -> int:
+    """Where a new counter starts: microseconds of wall clock, so each one made again starts
+    above the last (and far below the 64-bit limit of INCR)."""
+    return time.time_ns() // 1000
+
+
 async def bump_counter(name: str) -> int:
-    return int(await _run("INCR", lambda r: r.incr(key(name))))
+    """One more on the counter; a missing one is made at `_counter_start` first."""
+    start = _counter_start()
+    return int(await _run("INCR", lambda r: r.eval(_BUMP, 1, key(name), start)))
 
 
 # ---------------------------------- leader ---------------------------------- #

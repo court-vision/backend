@@ -312,22 +312,29 @@ def test_two_worker_processes_answer_on_the_launchers_sockets():
     try:
         port = int(launcher.stdout.readline())
         deadline = time.monotonic() + 20
-        _get_retrying("127.0.0.1", port, deadline)          # both workers have started by now, or soon
+        _get_retrying("127.0.0.1", port, deadline)          # one worker is up
 
-        answers: list[bytes] = []
+        def overlapping_pair() -> set[int]:
+            answers: list[bytes] = []
 
-        def ask():
-            answers.append(_get_retrying("127.0.0.1", port, deadline)[1])
+            def ask():
+                answers.append(_get_retrying("127.0.0.1", port, deadline)[1])
 
-        first = threading.Thread(target=ask)
-        first.start()
-        time.sleep(0.1)                                      # the first worker is now busy for 0.2 s more
-        second = threading.Thread(target=ask)
-        second.start()
-        first.join(10)
-        second.join(10)
-        pids = {int(a) for a in answers}
-        assert len(answers) == 2 and len(pids) == 2
+            first = threading.Thread(target=ask)
+            first.start()
+            time.sleep(0.1)                                  # the first worker is now busy for 0.2 s more
+            second = threading.Thread(target=ask)
+            second.start()
+            first.join(10)
+            second.join(10)
+            assert len(answers) == 2
+            return {int(a) for a in answers}
+
+        # Until the second worker has started, both of a pair queue on the first: ask again.
+        pids = overlapping_pair()
+        while len(pids) < 2 and time.monotonic() < deadline:
+            pids = overlapping_pair()
+        assert len(pids) == 2
         assert launcher.pid not in pids
         assert all(pid != os.getpid() for pid in pids)
     finally:

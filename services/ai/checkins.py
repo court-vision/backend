@@ -720,6 +720,7 @@ async def _run(turn: agent.Turn, header_line: str, checkin_id: int, team_id: int
     with the turn's outcome and cost, then the team kicked for any event that came in while it ran."""
     result: Optional[agent.TurnResult] = None
     began = False
+    wait = 0.0  # the log below reads it even when the wait itself was cancelled
     try:
         wait = await _prefix_wait()
         if wait > 0:

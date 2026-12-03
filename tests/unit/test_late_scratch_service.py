@@ -263,11 +263,12 @@ def test_two_changes_answered_at_once_keep_the_daily_cap(h, monkeypatch):
     monkeypatch.setattr(late.settings, "late_scratch_swaps_per_day", 1)
     monkeypatch.setattr(late, "_swaps_today",
                         lambda team_id, day: (sum(1 for _, status in h.updates if status == "applied"), set()))
-    h.reads = [board(), board(), swapped()]
+    # The first change's board and its verify read, then the second's: he is starting again by then.
+    h.reads = [board(), swapped(), board()]
 
     async def slow_apply(payload):
         h.writer_calls.append(payload)
-        await asyncio.sleep(0)  # the second change reads the count while the first is at ESPN
+        await asyncio.sleep(0)  # the second change is answered while the first is at ESPN
         return WriterResult(True, 200, 200, "{}")
 
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", slow_apply)
@@ -279,6 +280,40 @@ def test_two_changes_answered_at_once_keep_the_daily_cap(h, monkeypatch):
     assert first.outcome == "applied"
     assert (second.outcome, second.reason) == ("skipped", "daily_cap")
     assert len(h.writer_calls) == 1
+
+
+@pytest.mark.unit
+def test_a_change_that_waited_plans_from_the_board_the_first_one_left(h, monkeypatch):
+    """The second change reads the board after the first one's swap: he is benched already, so
+    nothing stale is written."""
+    h.reads = [board(), swapped(), swapped()]
+
+    async def slow_apply(payload):
+        h.writer_calls.append(payload)
+        await asyncio.sleep(0)
+        return WriterResult(True, 200, 200, "{}")
+
+    monkeypatch.setattr(fantasy_writer_client, "apply_lineup", slow_apply)
+
+    async def both():
+        return await asyncio.gather(late.LateScratchService.react(change()), late.LateScratchService.react(change()))
+
+    first, second = (r.data.teams[0] for r in asyncio.run(both()))
+    assert first.outcome == "applied"
+    assert (second.outcome, second.reason) == ("skipped", "not_starting")
+    assert len(h.writer_calls) == 1
+
+
+@pytest.mark.unit
+def test_a_team_at_notify_takes_no_lock(h, monkeypatch, shared_redis):
+    from core import shared_state
+
+    h.teams = [(22, 7, "notify")]
+    asyncio.run(shared_state.take_lock("late-scratch:team:22", hold_s=120, wait_s=0))   # another worker's act pass
+    monkeypatch.setattr(late, "LOCK_WAIT_S", 0.02)
+    h.reads = [board()]
+    team = react(change()).teams[0]
+    assert (team.outcome, team.reason) == ("planned", "notify")
 
 
 class _EveryAskItsOwnLock(dict):
@@ -297,11 +332,11 @@ def test_two_workers_answering_at_once_keep_the_daily_cap(h, monkeypatch, shared
     monkeypatch.setattr(late, "_swaps_today",
                         lambda team_id, day: (sum(1 for _, status in h.updates if status == "applied"), set()))
     monkeypatch.setattr(shared_state, "take_lock", _quick(shared_state.take_lock))
-    h.reads = [board(), board(), swapped()]
+    h.reads = [board(), swapped(), board()]
 
     async def slow_apply(payload):
         h.writer_calls.append(payload)
-        await asyncio.sleep(0.02)  # the other worker reads the count while this one is at ESPN
+        await asyncio.sleep(0.02)  # the other worker's change is answered while this one is at ESPN
         return WriterResult(True, 200, 200, "{}")
 
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", slow_apply)
@@ -329,11 +364,9 @@ def test_a_team_another_worker_holds_too_long_is_skipped(h, monkeypatch, shared_
     asyncio.run(shared_state.take_lock("late-scratch:team:22", hold_s=120, wait_s=0))
     monkeypatch.setattr(late, "LOCK_WAIT_S", 0.02)
     monkeypatch.setattr(shared_state, "take_lock", _quick(shared_state.take_lock))
-    h.reads = [board()]
     team = react(change()).teams[0]
     assert (team.outcome, team.reason) == ("skipped", "busy")
-    assert moves(team) == [(3, BE, UT, "start"), (2, UT, BE, "bench")]
-    assert h.writer_calls == []
+    assert h.writer_calls == []                 # nor was the board read (h.reads is empty)
 
 
 @pytest.mark.unit

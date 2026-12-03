@@ -356,12 +356,6 @@ class FakeRedis:
         self._check()
         return self._live(key)
 
-    async def incr(self, key):
-        self._check()
-        value = int(self._live(key) or 0) + 1
-        self.values[key] = str(value)
-        return value
-
     async def set(self, key, value, nx=False, px=None):
         self._check()
         if nx and self._live(key) is not None:
@@ -375,7 +369,12 @@ class FakeRedis:
         from core import shared_state
 
         self._check()
-        assert script == shared_state._RELEASE and numkeys == 1
+        assert numkeys == 1 and script in (shared_state._RELEASE, shared_state._BUMP)
+        if script == shared_state._BUMP:
+            key, start = args
+            value = int(self._live(key) or start) + 1
+            self.values[key] = str(value)
+            return value
         key, token = args
         if self._live(key) == token:
             self.values.pop(key, None)
@@ -388,11 +387,14 @@ class FakeRedis:
 
 
 @pytest.fixture
-def shared_redis():
-    """A Redis every "process" in the test shares (core/shared_state.py)."""
+def shared_redis(monkeypatch):
+    """A Redis every "process" in the test shares (core/shared_state.py). Its counters
+    start at 0 (`_counter_start`), so a test can count writes; one that loses a counter
+    sets where the new one starts."""
     from core import shared_state
 
     fake = FakeRedis()
+    monkeypatch.setattr(shared_state, "_counter_start", lambda: 0)
     shared_state.use_client_for_tests(fake)
     yield fake
     shared_state.use_client_for_tests(None)
