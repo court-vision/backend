@@ -1,4 +1,5 @@
 import asyncio
+import os
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, APIRouter
@@ -58,8 +59,9 @@ async def lifespan(app: FastAPI):
         version=settings.version,
     )
     log = get_logger()
+    # Once per worker process: with API_WORKERS > 1 each one logs its own pid here.
     log.info("application_starting", service=settings.service_name, version=settings.version,
-             environment=settings.environment, api_workers=settings.api_workers)
+             environment=settings.environment, api_workers=settings.api_workers, pid=os.getpid())
 
     watchdog = None
     retention = None
