@@ -18,7 +18,10 @@ Checks (PASS/FAIL each; exit code 1 on any FAIL):
                        week unless the meta file says no merge was done
  2. game coverage      every NBA-vs-NBA "002" game in the raw feed appears exactly
                        once in the week map (as two team-day entries); per-team
-                       totals are identical across all 30 teams and in {80, 82}
+                       totals are identical across all 30 teams and in {80, 82},
+                       except mid-Cup (see cup_knockout_pending): teams in a named
+                       knockout game may sit one short of 82 while the feed still
+                       has unnamed knockout games
  3. matchupsPerDay     first date <= preseason start, last date == regular-season
                        end, dates ascending, all tricodes NBA
  4. ESPN period span   (week 23 end - opening night).days + 1 == 167, ESPN's
@@ -44,8 +47,10 @@ from cv_core.season_calendar import CALENDAR_DIR  # noqa: E402
 
 from scripts.build_season_calendar import (  # noqa: E402
     NBA_TRICODES,
+    REGULAR_SEASON_PREFIX,
     Game,
     default_raw_path,
+    league_schedule,
     load_raw,
     matchups_filename,
     meta_filename,
@@ -59,6 +64,8 @@ ESPN_FINAL_SCORING_PERIOD = 167
 ESPN_FINAL_WEEK = 23
 MERGED_WEEK_SPAN = 14
 VALID_GAMES_PER_TEAM = {80, 82}
+FULL_SEASON_GAMES = 82
+CUP_KNOCKOUT_SUBTYPE = "in-season-knockout"
 ONE_DAY = timedelta(days=1)
 
 
@@ -179,6 +186,33 @@ def _team_days(week_map: dict) -> Counter:
     return found
 
 
+def cup_knockout_pending(feed: dict) -> frozenset[str]:
+    """
+    Teams that may sit one game short of 82 because the Cup knockout is underway.
+
+    Between the quarterfinals being named and the NBA naming the semifinals and
+    the quarterfinal losers' extra games, the feed holds the semifinals as
+    placeholders (no tricodes) and the losers' games not at all, so the eight
+    quarterfinalists read 81 while every other team reads 82. Empty once no
+    regular-season ("002") knockout game is a placeholder.
+    """
+    named: set[str] = set()
+    placeholders = 0
+    for game_date in league_schedule(feed).get("gameDates", []):
+        for g in game_date.get("games", []):
+            if not g.get("gameId", "").startswith(REGULAR_SEASON_PREFIX):
+                continue
+            if g.get("gameSubtype") != CUP_KNOCKOUT_SUBTYPE:
+                continue
+            home = (g.get("homeTeam") or {}).get("teamTricode") or ""
+            away = (g.get("awayTeam") or {}).get("teamTricode") or ""
+            if home in NBA_TRICODES and away in NBA_TRICODES:
+                named.update((home, away))
+            else:
+                placeholders += 1
+    return frozenset(named) if placeholders else frozenset()
+
+
 def check_game_coverage(week_map: dict, feed: dict) -> CheckResult:
     """Check 2: every regular-season game appears exactly once; per-team totals equal and in {80, 82}."""
     name = "game coverage"
@@ -207,18 +241,25 @@ def check_game_coverage(week_map: dict, feed: dict) -> CheckResult:
         per_team[g.home] += 1
         per_team[g.away] += 1
     totals = {per_team.get(t, 0) for t in NBA_TRICODES}
-    if len(totals) != 1:
+    pending = cup_knockout_pending(feed)
+    short = {t for t in NBA_TRICODES if per_team.get(t, 0) == FULL_SEASON_GAMES - 1}
+    mid_cup = bool(pending) and totals == {FULL_SEASON_GAMES - 1, FULL_SEASON_GAMES} and short <= pending
+    if mid_cup:
+        summary = (
+            f"{FULL_SEASON_GAMES} games per team, except {len(short)} Cup knockout teams at "
+            f"{FULL_SEASON_GAMES - 1} until the NBA names the rest of the knockout ({', '.join(sorted(short))})"
+        )
+    elif len(totals) != 1:
         problems.append(
             "per-team game totals differ: "
             + ", ".join(f"{t}={per_team.get(t, 0)}" for t in sorted(NBA_TRICODES) if per_team.get(t, 0) != max(totals))
         )
     elif not totals <= VALID_GAMES_PER_TEAM:
         problems.append(f"games per team is {totals.pop()}, expected one of {sorted(VALID_GAMES_PER_TEAM)}")
+    else:
+        summary = f"{next(iter(totals))} games per team for all 30 teams"
 
-    details = problems or [
-        f"{len(regular)} regular-season games -> {sum(found.values())} team-days; "
-        f"{next(iter(totals))} games per team for all 30 teams"
-    ]
+    details = problems or [f"{len(regular)} regular-season games -> {sum(found.values())} team-days; {summary}"]
     return CheckResult(name, not problems, details)
 
 
