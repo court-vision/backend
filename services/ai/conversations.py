@@ -110,14 +110,26 @@ def claim(conversation_id: int, user_id: int, hold: timedelta,
           pending: Optional[dict[str, Any]] = None) -> bool:
     """Take the conversation for one turn. False while another turn holds it.
     `pending` is the user's turn as it starts (`pending_turn`); a check-in's or a
-    draft note's turn shows none."""
+    draft note's turn shows none.
+
+    The pending turn also keeps `after`, the newest turn the conversation had when
+    the claim was taken: the running turn's own row is the first one after it
+    (`running`). It is read once the claim is held, so it counts every turn written
+    before the conversation was free, however late the request's clock was read."""
     now = _now()
-    return (AiConversation
-            .update(busy_until=now + hold, updated_at=now, pending=storable(pending))
-            .where(AiConversation.id == conversation_id,
-                   AiConversation.user_id == user_id,
-                   (AiConversation.busy_until.is_null()) | (AiConversation.busy_until < now))
-            .execute()) > 0
+    with db.atomic():
+        taken = (AiConversation
+                 .update(busy_until=now + hold, updated_at=now, pending=storable(pending))
+                 .where(AiConversation.id == conversation_id,
+                        AiConversation.user_id == user_id,
+                        (AiConversation.busy_until.is_null()) | (AiConversation.busy_until < now))
+                 .execute()) > 0
+        if taken and pending is not None:
+            after = (AiTurn.select(fn.MAX(AiTurn.id))
+                     .where(AiTurn.conversation_id == conversation_id).scalar())
+            (AiConversation.update(pending=AiConversation.pending.concat({"after": after or 0}))
+             .where(AiConversation.id == conversation_id).execute())
+    return taken
 
 
 @db_operation("ai.release_conversation")
@@ -135,28 +147,28 @@ def pending_turn(message: str, started_at: datetime, *, status: Optional[str] = 
 
 @db_operation("ai.turn_progress")
 def save_progress(conversation_id: int, pending: dict[str, Any]) -> None:
-    """The running turn as shown so far. Only while the claim holds: a write that
-    lands after the turn's row (which clears the claim) changes nothing."""
-    (AiConversation.update(pending=storable(pending))
+    """The running turn as shown so far. Only while the claim holds, and only over
+    this turn's own pending (the same `started_at`): a write that lands after the
+    turn's row (which clears the claim), or after the next turn took the
+    conversation, changes nothing. The claim's `after` is kept."""
+    (AiConversation.update(pending=AiConversation.pending.concat(storable(pending)))
      .where(AiConversation.id == conversation_id,
             AiConversation.busy_until.is_null(False),
-            AiConversation.busy_until > _now())
+            AiConversation.busy_until > _now(),
+            AiConversation.pending["started_at"] == pending["started_at"])
      .execute())
 
 
 def running(row: AiConversation, turns: list[AiTurn], now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
     """The conversation's running turn as last saved, or None: none was saved, the
     claim lapsed (its process died), or the turn is already among `turns` (written
-    between reading the conversation and reading its turns: a turn written after
-    the pending one started is that turn, since a conversation runs one at a time)."""
+    between reading the conversation and reading its turns: a turn after the
+    claim's `after` is that turn, since a conversation runs one at a time)."""
     pending = getattr(row, "pending", None)
     if not pending or row.busy_until is None or row.busy_until <= (now or _now()):
         return None
-    try:
-        started = datetime.fromisoformat(pending["started_at"])
-    except (KeyError, TypeError, ValueError):
-        return None
-    if any(t.created_at >= started for t in turns):
+    after = pending.get("after")
+    if not isinstance(after, int) or any(t.id > after for t in turns):
         return None
     return pending
 

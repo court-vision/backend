@@ -97,16 +97,53 @@ class TestConversations:
             row = AiConversation.get_by_id(conv.id)
             return conversations.running(row, list(AiTurn.select().where(AiTurn.conversation_id == conv.id)))
 
-        assert shown() == {"message": "q1", "started_at": started.isoformat(), "status": "Thinking", "parts": []}
+        assert shown() == {"message": "q1", "started_at": started.isoformat(), "status": "Thinking", "parts": [],
+                           "after": 0}
         so_far = conversations.pending_turn("q1", started, status=None, parts=[{"kind": "text", "text": "Dur\x00en"}])
         run(conversations.save_progress(conv.id, so_far))
         assert shown()["parts"] == [{"kind": "text", "text": "Duren"}] and shown()["status"] is None
+        assert shown()["after"] == 0
 
         # Written: the turn and the pending one's end land together, and a save that arrives late changes nothing
         run(conversations.record(conv.id, _turn(me, 1)))
         run(conversations.save_progress(conv.id, so_far))
         row = AiConversation.get_by_id(conv.id)
         assert row.pending is None and row.busy_until is None and shown() is None
+
+    def test_the_turn_before_is_never_taken_for_the_running_one(self, integration_db):
+        me = _user(1)
+        conv = run(conversations.create(me.user_id, None))
+        run(conversations.claim(conv.id, me.user_id, HOLD))
+        run(conversations.record(conv.id, _turn(me, 1)))
+        # The next request read its clock while the turn before was still being written
+        started = datetime.now(timezone.utc) - timedelta(seconds=1)
+        AiTurn.update(created_at=datetime.now(timezone.utc)).execute()
+        assert run(conversations.claim(conv.id, me.user_id, HOLD,
+                                       pending=conversations.pending_turn("q2", started))) is True
+
+        def shown():
+            row = AiConversation.get_by_id(conv.id)
+            return conversations.running(row, list(AiTurn.select().where(AiTurn.conversation_id == conv.id)))
+
+        assert shown()["message"] == "q2"
+        run(conversations.save_progress(conv.id, conversations.pending_turn("q2", started, status="Reading")))
+        assert shown()["status"] == "Reading"
+        run(conversations.record(conv.id, _turn(me, 2)))
+        assert shown() is None
+
+    def test_a_late_save_from_the_turn_before_leaves_the_next_one_alone(self, integration_db):
+        me = _user(1)
+        conv = run(conversations.create(me.user_id, None))
+        first = datetime.now(timezone.utc) - timedelta(seconds=30)
+        run(conversations.claim(conv.id, me.user_id, HOLD, pending=conversations.pending_turn("q1", first)))
+        run(conversations.record(conv.id, _turn(me, 1)))
+        second = datetime.now(timezone.utc)
+        run(conversations.claim(conv.id, me.user_id, HOLD, pending=conversations.pending_turn("q2", second)))
+
+        # The first turn's last save was still on its way to the database when the second took over
+        run(conversations.save_progress(conv.id, conversations.pending_turn("q1", first, status=None)))
+        row = AiConversation.get_by_id(conv.id)
+        assert row.pending["message"] == "q2" and row.pending["status"] == "Thinking"
 
     def test_a_released_or_lapsed_claim_shows_no_running_turn(self, integration_db):
         me = _user(1)

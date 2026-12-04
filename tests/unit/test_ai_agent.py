@@ -646,9 +646,11 @@ class TestRunningTurn:
         return SimpleNamespace(pending=pending, busy_until=busy)
 
     def test_shown_while_its_claim_holds_and_until_it_is_written(self):
-        pending = conversations.pending_turn("q", NOW - timedelta(seconds=5))
-        earlier = SimpleNamespace(created_at=NOW - timedelta(minutes=5))
-        written = SimpleNamespace(created_at=NOW)
+        pending = {**conversations.pending_turn("q", NOW - timedelta(seconds=5)), "after": 4}
+        # The turn before it may have been written after the request read its clock: the claim's
+        # boundary, not the clock, tells the two apart
+        earlier = SimpleNamespace(id=4, created_at=NOW)
+        written = SimpleNamespace(id=5, created_at=NOW)
 
         assert conversations.running(self._row(pending), [earlier], now=NOW) == pending
         assert conversations.running(self._row(None), [], now=NOW) is None
@@ -657,7 +659,8 @@ class TestRunningTurn:
         assert conversations.running(self._row(pending, -1), [], now=NOW) is None
         # Written between reading the conversation and its turns: shown once, as the stored turn
         assert conversations.running(self._row(pending), [earlier, written], now=NOW) is None
-        assert conversations.running(self._row({**pending, "started_at": "soon"}), [], now=NOW) is None
+        # A pending turn without its claim's boundary can't be told from its row
+        assert conversations.running(self._row({**pending, "after": None}), [], now=NOW) is None
 
     def test_parts_the_schema_refuses_cost_the_parts_only(self):
         pending = conversations.pending_turn("q", NOW, status="Reading your matchup",
