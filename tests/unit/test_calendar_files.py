@@ -189,3 +189,28 @@ def test_merge_disabled_only_renumbers():
     merged, info = bsc.merge_all_star_week(weeks, None)
     assert info is None
     assert [w.number for w in merged] == [1, 2]
+
+
+def _cup_game(game_id: str, day: date, home: str, away: str) -> dict:
+    return {**_game(game_id, day, home, away), "gameSubtype": "in-season-knockout"}
+
+
+def test_cup_knockout_pending_names_quarterfinalists_while_semifinals_are_placeholders():
+    qf = date(2026, 12, 4)
+    sf = date(2026, 12, 8)
+    feed = _feed({
+        qf: [_cup_game("0022601202", qf, "ATL", "PHI"), _game("0022600340", qf, "BOS", "LAL")],
+        sf: [_cup_game("0022601229", sf, "", "")],
+    })
+    assert vc.cup_knockout_pending(feed) == {"ATL", "PHI"}
+
+
+def test_cup_knockout_pending_is_empty_once_the_knockout_is_named():
+    qf = date(2026, 12, 4)
+    final = date(2026, 12, 11)
+    feed = _feed({
+        qf: [_cup_game("0022601202", qf, "ATL", "PHI")],
+        # The championship (006) is not a regular-season game; its placeholder doesn't count.
+        final: [_cup_game("0062600001", final, "", "")],
+    })
+    assert vc.cup_knockout_pending(feed) == frozenset()
