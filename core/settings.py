@@ -13,8 +13,35 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from core.season import espn_year_for, season_key, validate_season
 
 
+# The limits that guard something every worker process shares: Postgres's
+# connections, the providers' and our own services' capacity. With API_WORKERS
+# above 1 each is the service's total, and a process takes its share.
+WORKER_SHARED_LIMITS = (
+    "db_pool_max_connections",
+    "db_max_in_flight",
+    "db_pool_warm_connections",
+    "espn_max_in_flight",
+    "yahoo_max_in_flight",
+    "nba_max_in_flight",
+    "features_max_in_flight",
+    "sqlmate_max_in_flight",
+    "email_max_in_flight",
+    "fantasy_writer_max_in_flight",
+)
+
+
 class Settings(BaseSettings):
     """Application settings loaded from environment variables."""
+
+    # Worker processes serving the API (serve.py). 1 is one process, as it always
+    # was. With more, every limit in WORKER_SHARED_LIMITS below is the service's
+    # total and each process takes its share (`share_limits_across_workers`), so
+    # the API as a whole holds no more Postgres connections and sends ESPN,
+    # Yahoo, NBA and our own services no more calls at once than one process
+    # did. cpu_max_in_flight stays per process: each has its own GIL. What the
+    # processes must agree on (the write fence, the late-scratch lock, the
+    # check-in leader) goes through Redis: core/shared_state.py.
+    api_workers: int = 1
 
     # Database
     database_url: str
@@ -107,7 +134,7 @@ class Settings(BaseSettings):
     # a Week open fired 11 ESPN reads at once, and 3 of them repeated one in flight.
     # In flight only (nothing is cached), never across credentials, and never across
     # a roster write. False sends every read on its own again (kill switch). The
-    # write fence is per process: read core/inflight.py before adding a replica.
+    # write fence reaches other processes through Redis (core/inflight.py).
     provider_read_coalescing: bool = True
     features_max_in_flight: int = 4
     # The Rust optimizers on the same features service (services/optimizer_client.py) are
@@ -457,6 +484,25 @@ class Settings(BaseSettings):
             raise ValueError("rankings cache settings must not be negative")
         if self.category_value_cache_ttl_seconds < 0 or self.category_value_cache_max_entries < 0:
             raise ValueError("category value cache settings must not be negative")
+        return self
+
+    @model_validator(mode="after")
+    def share_limits_across_workers(self) -> "Settings":
+        """Each worker process's share of the service-wide limits (`api_workers`).
+
+        Rounded up, so a share is never 0 and the service's total can exceed the
+        setting by less than one per process. The pool keeps one connection more
+        than the process may use at once (validate_concurrency_limits), and the
+        warm-up stays off when it was off.
+        """
+        if self.api_workers < 1:
+            raise ValueError("api_workers must be at least 1")
+        workers = self.api_workers
+        if workers == 1:
+            return self
+        for name in WORKER_SHARED_LIMITS:
+            setattr(self, name, -(-getattr(self, name) // workers))
+        self.db_pool_max_connections = max(self.db_pool_max_connections, self.db_max_in_flight + 1)
         return self
 
     @model_validator(mode="after")

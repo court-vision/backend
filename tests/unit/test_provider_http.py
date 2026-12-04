@@ -704,7 +704,7 @@ async def test_reads_during_a_write_join_neither_side_of_it(gated):
 
     before = _league_read()
     await _until(lambda: len(gated.calls) == 1)
-    with provider_write():
+    async with provider_write():
         during = [_league_read() for _ in range(2)]
         await _until(lambda: len(gated.calls) == 2)
         await _settle()

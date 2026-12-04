@@ -29,6 +29,15 @@ from services.matchup_service import MatchupService
 from services.matchup_window import MatchupWindow
 from services.scoring.resolver import resolve_scoring
 
+
+def write() -> None:
+    """One provider write (a move sent from here), start to end."""
+    async def bracket():
+        async with provider_write():
+            pass
+    asyncio.run(bracket())
+
+
 pytestmark = pytest.mark.unit
 
 USER, TEAM = 7, 28
@@ -155,8 +164,7 @@ def test_a_move_sent_from_here_is_never_answered_from_a_read_before_it(desk) -> 
     """Dime or the auto-lineup moved a player: the next poll, stamp and all, reads ESPN."""
     first = desk.data()
     desk.slots = {GUARD: "BE", WING: "PG"}
-    with provider_write():
-        pass
+    write()
     after = desk.data(first.provider_read_ms)
     assert desk.provider_reads == 2
     assert {p.player_id: p.lineup_slot for p in after.your_team.roster} == {GUARD: "BE", WING: "PG"}
@@ -165,8 +173,7 @@ def test_a_move_sent_from_here_is_never_answered_from_a_read_before_it(desk) -> 
 
 def test_a_provider_read_that_failed_is_not_kept(desk) -> None:
     first = desk.data()
-    with provider_write():
-        pass
+    write()
     desk.provider_status = ApiStatus.ERROR
     assert desk.read(first.provider_read_ms).data is None
     desk.provider_status = ApiStatus.SUCCESS

@@ -53,11 +53,12 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from time import monotonic
+from time import monotonic, time as wall_clock
 from typing import Any, Optional, Sequence
 
 from peewee import fn
 
+from core import shared_state
 from core.errors import AppError, AuthorizationError, ConflictError, NotFoundError, ServiceUnavailableError
 from core.logging import get_logger
 from core.nba_calendar import fantasy_day
@@ -563,9 +564,11 @@ _RUNNING: set[asyncio.Task] = set()
 # read it only once the call that wrote it has begun to answer, so check-ins started together
 # (every team's slot comes due in the same tick) would each write it: $5 a million tokens where a
 # read is $0.20. The first check-in after a quiet spell leads and starts at once; one that starts
-# soon after waits until the stagger past the leader's start, when the prefix is cached.
+# soon after waits until the stagger past the leader's start, when the prefix is cached. The
+# leader is every worker process's (core/shared_state.py), else this process's (`_stagger`).
 _QUIET_S = 240.0  # this long after the leader's start, the prefix may be gone (the cache keeps 300)
 _leader_at = float("-inf")  # when the current leader started (monotonic seconds)
+_LEADER = "checkin-prefix-leader"
 
 
 def _stagger(now: float) -> float:
@@ -578,6 +581,19 @@ def _stagger(now: float) -> float:
         _leader_at = now
         return 0.0
     return max(_leader_at + stagger - now, 0.0)
+
+
+async def _prefix_wait() -> float:
+    """`_stagger` with the leader every worker process shares, when Redis can be asked."""
+    stagger = settings.autopilot_checkin_stagger_seconds
+    if stagger > 0 and shared_state.configured():
+        now = wall_clock()
+        try:
+            leader_at, leading = await shared_state.first_since(_LEADER, now, _QUIET_S)
+            return 0.0 if leading else max(leader_at + stagger - now, 0.0)
+        except shared_state.SharedStateUnavailable:
+            pass
+    return _stagger(monotonic())
 
 
 def reset_stagger() -> None:
@@ -704,8 +720,9 @@ async def _run(turn: agent.Turn, header_line: str, checkin_id: int, team_id: int
     with the turn's outcome and cost, then the team kicked for any event that came in while it ran."""
     result: Optional[agent.TurnResult] = None
     began = False
-    wait = _stagger(monotonic())
+    wait = 0.0  # the log below reads it even when the wait itself was cancelled
     try:
+        wait = await _prefix_wait()
         if wait > 0:
             await asyncio.sleep(wait)
         began = True

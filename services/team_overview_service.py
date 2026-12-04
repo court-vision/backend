@@ -521,7 +521,7 @@ class _Kept:
 
 
 class _Keep:
-    """A small TTL keep, dropped by any provider write this process makes when `fenced`."""
+    """A small TTL keep, dropped by any provider write when `fenced` (any process's: core/inflight.py)."""
 
     def __init__(self, *, fenced: bool):
         self.fenced = fenced
@@ -1020,7 +1020,7 @@ async def _build(user_id: int, now: datetime) -> TeamsOverviewData:
 
 async def overview(user_id: int, now: Optional[datetime] = None) -> TeamsOverviewData:
     """Every team of the account, each with its state. Kept OVERVIEW_TTL, and never across a
-    provider write this process made."""
+    provider write (the fence reaches every process: core/inflight.py)."""
     kept = _overviews.get(user_id)
     if kept is not None:
         return kept.value

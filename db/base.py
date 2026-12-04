@@ -1,5 +1,6 @@
 import asyncio
 import contextvars
+import os
 import threading
 import time
 import weakref
@@ -237,11 +238,13 @@ def init_db():
     """Apply pending schema migrations, then open the connection pool.
 
     Schema is owned by backend/migrations (see migrations/README.md); Peewee
-    models describe tables but never create them.
+    models describe tables but never create them. Under several workers the
+    launcher applies them once, before any worker starts (serve.py).
     """
-    from .migrate import apply_migrations
+    from .migrate import MIGRATED_ENV, apply_migrations
 
-    apply_migrations(DATABASE_URL)
+    if os.environ.get(MIGRATED_ENV) != "1":
+        apply_migrations(DATABASE_URL)
     # A pooled database has no separate "open pool" operation. Do not leave an
     # unused connection attached to the event-loop thread after startup.
     if not db.is_closed():

@@ -23,14 +23,13 @@ What keeps an old lineup off the screen:
   Once the epoch has moved it is not handed back, so a move Dime or the
   auto-lineup sent shows on the next poll's own provider read.
 - **Never older than the caller's.** A kept read made before the one the caller
-  holds is not handed back. That cannot happen in one process; it is for a
-  second replica, whose kept read could predate what the first one served.
+  holds is not handed back. That cannot happen in one process; it is for the
+  others, whose kept read could predate what this one served.
 
-Per process, like the write epoch and every other in-process cache here: a
-replica keeps its own reads and knows only the writes it sent. The API runs as
-one process on one replica today. With more, a move sent through another
-replica is not fenced here, and the desk's own re-reads after a move (which
-never reuse) are what cover it.
+Each worker process keeps its own reads. The write epoch it checks is fenced
+across processes (core/inflight.py): a move sent through another process moves
+this one's epoch before the next request runs here, so its kept reads are
+dropped then. And the desk's own re-reads after a move never reuse.
 
 The kept `MatchupResp` is shared between answers, so it is read-only: the live
 overlay builds new rows from it and changes nothing on it.

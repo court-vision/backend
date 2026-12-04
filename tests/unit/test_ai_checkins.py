@@ -499,6 +499,56 @@ class TestStagger:
         assert handed == [("reservation", 56), ("events", 8), ("conversation", 32)]
         assert settled[-1] == (8, "failed", "start_failed", None, 0)
 
+    def test_one_cancelled_while_asking_who_leads_still_raises_its_cancel(self, monkeypatch):
+        """A cancel during the shared leader's lookup (before any wait is known) is the cancel the
+        caller sees, not an error from the log of what it waited."""
+        from services.ai import events
+        settled = []
+
+        async def prefix_wait():
+            raise asyncio.CancelledError  # a shutdown, while Redis is asked
+
+        async def handed_back(*args):
+            pass
+
+        async def settle(checkin_id, st, reason, turn_id, cost, now):
+            settled.append((checkin_id, st, reason))
+
+        monkeypatch.setattr(checkins, "_prefix_wait", prefix_wait)
+        monkeypatch.setattr(spend, "cancel", handed_back)
+        monkeypatch.setattr(events, "release", handed_back)
+        monkeypatch.setattr(conversations, "release", handed_back)
+        monkeypatch.setattr(checkins, "_settle", settle)
+        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32)
+        with pytest.raises(asyncio.CancelledError):
+            run(checkins._run(turn, "[b]", 8, 24, "morning"))
+        assert settled == [(8, "failed", "start_failed")]
+
+    def test_the_leader_is_every_workers_when_redis_is_there(self, monkeypatch, shared_redis):
+        """Check-ins started in two worker processes wait on one leader, by the wall clock."""
+        def no_local_clock():
+            raise AssertionError("the process's own leader is not asked")
+
+        monkeypatch.setattr(checkins, "monotonic", no_local_clock)
+        clock = iter([1_000.0, 1_003.0, 1_000.0 + checkins._QUIET_S + 1])
+        monkeypatch.setattr(checkins, "wall_clock", lambda: next(clock))
+        assert run(checkins._prefix_wait()) == 0.0
+        assert run(checkins._prefix_wait()) == pytest.approx(12.0)
+        shared_redis.now += checkins._QUIET_S                     # the leader's mark expires
+        assert run(checkins._prefix_wait()) == 0.0
+
+    def test_with_redis_down_the_process_keeps_its_own_leader(self, monkeypatch, shared_redis):
+        shared_redis.fail = True
+        clock = iter([1_000.0, 1_003.0])
+        monkeypatch.setattr(checkins, "monotonic", lambda: next(clock))
+        assert run(checkins._prefix_wait()) == 0.0
+        assert run(checkins._prefix_wait()) == pytest.approx(12.0)
+
+    def test_zero_asks_no_one(self, monkeypatch, shared_redis):
+        monkeypatch.setattr(settings, "autopilot_checkin_stagger_seconds", 0.0)
+        assert run(checkins._prefix_wait()) == 0.0
+        assert shared_redis.calls == 0
+
     def test_the_conversation_is_held_through_the_wait(self, starting):
         # The turn's deadline (60 s here), its longest wait for the prefix, and the margin
         _start()

@@ -25,8 +25,9 @@ Every team's outcome comes back (applied, planned, noop, skipped with why, rejec
 failed), never raised, so data-platform can email the owner what happened and why: an
 error in one team's pass is that team's `failed` (`unexpected_error`), and one raised
 by the write itself is `write_uncertain`, since ESPN may have taken the lineup before
-it. One team's count-and-write runs at a time (`_team_locks`), so two changes answered
-at once can't both pass the daily cap or the once-per-player check.
+it. At act, one team's whole pass (read, plan, count, write) runs at a time (`_team_lock`,
+in every worker process): two changes answered at once can't both pass the daily cap or
+the once-per-player check, and the second plans from the board the first one left.
 It does not undo a swap when a benched player is upgraded again (tier A never
 displaces tier A, and the once-per-player index holds), touch IR, or add or drop.
 """
@@ -35,9 +36,11 @@ from __future__ import annotations
 
 import asyncio
 from collections import defaultdict
+from contextlib import asynccontextmanager
 from datetime import date
 from typing import Optional
 
+from core import shared_state
 from core.errors import ProviderAuthError
 from core.logging import get_logger
 from core.settings import settings
@@ -61,9 +64,40 @@ log = get_logger("late_scratch")
 
 SOURCE = "availability"
 
-# One team's count-and-write at a time. This process is the only writer (serve.py runs one
-# uvicorn server), so a lock per team keeps two overlapping changes from both passing the cap.
+# One team's act pass at a time, so two overlapping changes can't both pass the cap and the
+# second plans from the first one's board. This process's lock orders its own; the shared one
+# (core/shared_state.py) orders every worker's. Held at most LOCK_HOLD_S should its holder die:
+# well past a pass's worst case (the board read and the write, each bounded by its provider's
+# 30 s timeout, the write's verify read, and the database calls between). A change waits
+# LOCK_WAIT_S for another, then is skipped.
 _team_locks: defaultdict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+LOCK_HOLD_S = 300.0
+LOCK_WAIT_S = 60.0
+
+
+@asynccontextmanager
+async def _team_lock(team_id: int):
+    """The team's act-pass lock: yields False when another worker held it past
+    LOCK_WAIT_S. When Redis can't be asked it is this process's alone: a swap is worth more
+    than the rare second change, in another process at that moment, passing the cap (the
+    once-per-player index holds either way)."""
+    async with _team_locks[team_id]:
+        name = f"late-scratch:team:{team_id}"
+        token = None
+        if shared_state.configured():
+            try:
+                token = await shared_state.take_lock(name, hold_s=LOCK_HOLD_S, wait_s=LOCK_WAIT_S)
+            except shared_state.LockBusy:
+                log.warning("late_scratch_lock_busy", team_id=team_id, waited_s=LOCK_WAIT_S)
+                yield False
+                return
+            except shared_state.SharedStateUnavailable:
+                log.warning("late_scratch_lock_local_only", team_id=team_id)
+        try:
+            yield True
+        finally:
+            if token is not None:
+                await shared_state.release_lock(name, token)
 
 
 # ------------------------------- DB (run in the executor) ------------------------------- #
@@ -134,7 +168,7 @@ class LateScratchService:
         results: list[LineupReactTeam] = []
         for team_id, user_id, level in teams:
             try:
-                results.append(await LateScratchService._team(req, team_id, user_id, level))
+                results.append(await LateScratchService._team_locked(req, team_id, user_id, level))
             except Exception as exc:  # one team's failure must not cost the rest their results
                 log.error("late_scratch_team_failed", team_id=team_id, player_id=req.player_id, error=str(exc))
                 results.append(LineupReactTeam(team_id=team_id, user_id=user_id, level=level,
@@ -147,6 +181,17 @@ class LateScratchService:
             message=f"{swapped} of {len(results)} team(s) swapped",
             data=LineupReactData(player_id=req.player_id, verdict=req.verdict, teams=results),
         )
+
+    @staticmethod
+    async def _team_locked(req: LineupReactReq, team_id: int, user_id: int, level: str) -> LineupReactTeam:
+        """A team that may be written holds its lock over the whole pass, so a change that waited
+        for another reads the board that one left before it plans. Notify only plans: no lock."""
+        if level != autonomy.ACT or not settings.roster_writes_enabled:
+            return await LateScratchService._team(req, team_id, user_id, level)
+        async with _team_lock(team_id) as held:
+            if not held:
+                return LineupReactTeam(team_id=team_id, user_id=user_id, level=level, outcome="skipped", reason="busy")
+            return await LateScratchService._team(req, team_id, user_id, level)
 
     @staticmethod
     async def _team(req: LineupReactReq, team_id: int, user_id: int, level: str) -> LineupReactTeam:
@@ -210,26 +255,25 @@ class LateScratchService:
         if not state.can_write:
             return done("planned", reason=f"can_write:{state.write_blocked_reason}", moves=moves)
 
-        async with _team_locks[team_id]:
-            count, answered = await run_db("late_scratch.swaps_today", _swaps_today, team_id, req.game_date)
-            if req.player_id in answered:
-                return done("skipped", reason="already_swapped", moves=moves)
-            if count >= settings.late_scratch_swaps_per_day:
-                return done("skipped", reason="daily_cap", moves=moves)
+        count, answered = await run_db("late_scratch.swaps_today", _swaps_today, team_id, req.game_date)
+        if req.player_id in answered:
+            return done("skipped", reason="already_swapped", moves=moves)
+        if count >= settings.late_scratch_swaps_per_day:
+            return done("skipped", reason="daily_cap", moves=moves)
 
-            try:
-                fresh, verified, audit_id = await LineupEditorService._write(
-                    user_id=user_id, team_id=team_id, league_info=league_info, state=state,
-                    moves=list(plan.moves), source=SOURCE, fallback_slot_counts=roster_slots,
-                    trigger_player_id=req.player_id,
-                )
-            except RosterWriteRejected as exc:
-                return done("rejected", reason=exc.message, moves=moves)
-            except ProviderAuthError as exc:
-                return done("rejected", reason=f"PROVIDER_AUTH_EXPIRED: {exc.message}", moves=moves)
-            except RosterWriteUnavailable as exc:
-                return done("failed", reason=exc.message, moves=moves)
-            except Exception as exc:  # e.g. the audit update after ESPN took it: the swap may stand
-                log.error("late_scratch_write_uncertain", team_id=team_id, player_id=req.player_id, error=str(exc))
-                return done("failed", reason="write_uncertain", moves=moves)
+        try:
+            fresh, verified, audit_id = await LineupEditorService._write(
+                user_id=user_id, team_id=team_id, league_info=league_info, state=state,
+                moves=list(plan.moves), source=SOURCE, fallback_slot_counts=roster_slots,
+                trigger_player_id=req.player_id,
+            )
+        except RosterWriteRejected as exc:
+            return done("rejected", reason=exc.message, moves=moves)
+        except ProviderAuthError as exc:
+            return done("rejected", reason=f"PROVIDER_AUTH_EXPIRED: {exc.message}", moves=moves)
+        except RosterWriteUnavailable as exc:
+            return done("failed", reason=exc.message, moves=moves)
+        except Exception as exc:  # e.g. the audit update after ESPN took it: the swap may stand
+            log.error("late_scratch_write_uncertain", team_id=team_id, player_id=req.player_id, error=str(exc))
+            return done("failed", reason="write_uncertain", moves=moves)
         return done("applied", moves=moves, verified=verified, audit_id=audit_id, board=fresh)

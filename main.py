@@ -11,8 +11,10 @@ from core.compute import start_cpu_runtime, stop_cpu_runtime
 from core.middleware import setup_middleware
 from core.correlation_middleware import RequestContextMiddleware
 from core.health import health_response
+from core.inflight import WriteFenceMiddleware
 from core.logging import setup_logging, get_logger
 from core.settings import settings
+from core.shared_state import start_shared_state, stop_shared_state
 from core.telemetry import init_sentry
 from core.tracing import RequestSpanMiddleware, init_tracing
 from core.watchdog import start_loop_watchdog
@@ -57,7 +59,7 @@ async def lifespan(app: FastAPI):
     )
     log = get_logger()
     log.info("application_starting", service=settings.service_name, version=settings.version,
-             environment=settings.environment)
+             environment=settings.environment, api_workers=settings.api_workers)
 
     watchdog = None
     retention = None
@@ -74,6 +76,9 @@ async def lifespan(app: FastAPI):
         start_sqlmate_runtime()
         start_fantasy_writer_runtime()
         log.info("database_initialized")
+
+        # What the worker processes share (core/shared_state.py). Never fails startup.
+        await start_shared_state()
 
         # The season's fantasy calendar must ship in the pinned cv-core (cv_core/calendars/)
         assert_calendar_available()
@@ -114,6 +119,7 @@ async def lifespan(app: FastAPI):
         await stop_blocking_provider_runtime()
         await stop_cpu_runtime()
         await stop_db_runtime()
+        await stop_shared_state()
         close_db()
         log.info("application_stopped")
 
@@ -140,6 +146,7 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
 # Add middlewares (order matters - the last added is outermost)
+app.add_middleware(WriteFenceMiddleware)      # Innermost: other processes' writes, seen before the route runs
 app.add_middleware(RequestContextMiddleware)  # Correlation id + one http_request log line
 setup_middleware(app)                         # Exception handlers + CORS
 if settings.request_timings_enabled:
