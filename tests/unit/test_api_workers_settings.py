@@ -46,3 +46,31 @@ def test_a_warm_up_that_was_off_stays_off():
 def test_no_workers_is_refused():
     with pytest.raises(ValidationError):
         Settings(api_workers=0)
+
+
+def _dockerfile_env() -> dict[str, str]:
+    """The ENV the deployed image sets (Dockerfile), as KEY=VALUE pairs."""
+    import re
+    from pathlib import Path
+
+    text = (Path(__file__).resolve().parents[2] / "Dockerfile").read_text().replace("\\\n", " ")
+    env: dict[str, str] = {}
+    for line in text.splitlines():
+        if line.startswith("ENV "):
+            env.update(re.findall(r"([A-Z_]+)=(\S+)", line))
+    return env
+
+
+def test_the_deployed_image_gives_each_of_four_workers_room_for_a_page_load(monkeypatch):
+    """The Dockerfile's shape: four workers, each with 8 queries at once from a pool of 10
+    and 4 ESPN reads at once (a Week desk open sends about 8), and a total that stays well
+    inside Postgres's 500 connections."""
+    env = _dockerfile_env()
+    for name in ("API_WORKERS", "DB_MAX_IN_FLIGHT", "DB_POOL_MAX_CONNECTIONS", "DB_POOL_WARM_CONNECTIONS",
+                 "ESPN_MAX_IN_FLIGHT"):
+        monkeypatch.setenv(name, env[name])
+    each = Settings()
+    assert each.api_workers == 4
+    assert (each.db_max_in_flight, each.db_pool_max_connections, each.db_pool_warm_connections) == (8, 10, 4)
+    assert each.espn_max_in_flight == 4
+    assert each.db_pool_max_connections * each.api_workers <= 50

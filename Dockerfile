@@ -41,6 +41,21 @@ USER appuser
 
 EXPOSE 8080
 
+# The deployed API runs four worker processes on the same sockets (serve.py), so
+# one page load's requests stop queuing for one core. The limits below are
+# service totals that each worker takes a quarter of (core/settings.py,
+# share_limits_across_workers): Postgres has 500 connection slots, so each worker
+# runs up to 8 queries at once from a pool of 10, warming 4 at startup; and each
+# sends ESPN up to 4 reads at once, so a Week desk open's reads don't queue
+# inside one worker. Everything else keeps its one-process total, split four
+# ways. A Railway variable of the same name wins over these (API_WORKERS=1 is
+# one process again).
+ENV API_WORKERS=4 \
+    DB_MAX_IN_FLIGHT=32 \
+    DB_POOL_MAX_CONNECTIONS=40 \
+    DB_POOL_WARM_CONNECTIONS=16 \
+    ESPN_MAX_IN_FLIGHT=16
+
 # serve.py runs uvicorn on IPv4 (Railway's public proxy) and on IPv6 (its
 # private network, where data-platform calls the jobs routes).
 CMD ["python", "serve.py"]
