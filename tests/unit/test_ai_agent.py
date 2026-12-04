@@ -11,11 +11,14 @@ What is pinned here is the envelope, not answer quality:
 - every turn is written and priced, failed or not, and the stream always ends
   with `done`;
 - access, the claim and the monthly caps run before any model call, and a
-  refused turn releases its claim.
+  refused turn releases its claim;
+- a user's turn saves what it has shown on its conversation while it runs, and
+  stops before its row is written.
 """
 
 import asyncio
 import json
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -534,6 +537,137 @@ class TestTurn:
         assert [b["type"] for b in kept] == ["text", "thinking", "text"]
         # Priced at the model that served it
         assert recorded.rows[0]["model"] == "claude-opus-5"
+
+
+# ---- a running turn's progress (migration 0060) ----
+
+NOW = datetime(2026, 12, 4, 9, 40, tzinfo=timezone.utc)
+
+
+def _slow_tool(monkeypatch, seconds=0.1):
+    async def slow(name, raw, *, ctx=None, allowed=None):
+        await asyncio.sleep(seconds)
+        return ToolOutcome(json.dumps(MATCHUP), is_error=False)
+    monkeypatch.setattr(agent, "run_tool", slow)
+
+
+@pytest.fixture
+def progress_log(monkeypatch, recorded):
+    """Every progress save and the row, in the order they happened."""
+    log = []
+    written = conversations.record
+
+    async def save(conversation_id, pending):
+        log.append(("save", conversation_id, json.loads(json.dumps(pending))))
+
+    async def record(conversation_id, row, **kwargs):
+        log.append(("record", conversation_id, None))
+        return await written(conversation_id, row, **kwargs)
+
+    monkeypatch.setattr(conversations, "save_progress", save)
+    monkeypatch.setattr(conversations, "record", record)
+    monkeypatch.setattr(agent, "PROGRESS_SECONDS", 0.01)
+    return log
+
+
+@pytest.mark.unit
+class TestProgress:
+    def test_the_emitter_keeps_what_the_desk_would_show_now(self):
+        emit = agent.Emitter()
+        assert (emit.status, emit.sent) == ("Thinking", 0)
+        emit("status", {"text": "Reading your matchup", "kind": "tool", "tool": "get_matchup"})
+        emit("block", {"type": "table", "id": "t1"})
+        assert emit.status == "Reading your matchup"
+        emit("text", {"delta": "Duren"})
+        assert (emit.status, emit.sent) == (None, 3)
+
+    def test_a_user_s_turn_saves_what_it_has_shown_and_stops_before_its_row(self, agent_on, progress_log,
+                                                                             monkeypatch):
+        _slow_tool(monkeypatch)
+        _client(monkeypatch, [
+            msg("tool_use", text("Let me look."), tool_use("tu1", "get_matchup", {"team_id": 22})),
+            msg("end_turn", text("Duren.")),
+        ])
+        turn = _turn()
+        turn.pending_since = NOW
+
+        _run(turn)
+
+        saves = [entry[2] for entry in progress_log if entry[0] == "save"]
+        assert {entry[1] for entry in progress_log} == {7}
+        # While the lookup ran, the saved turn said so, with the text written before it
+        assert {"message": "Who should I stream for blocks?", "started_at": NOW.isoformat(),
+                "status": "Reading your matchup", "parts": [{"kind": "text", "text": "Let me look."}]} in saves
+        # Nothing is saved after the row: that would show a written turn as still running
+        assert progress_log[-1][0] == "record"
+
+    def test_a_turn_nobody_watches_saves_nothing(self, agent_on, progress_log, monkeypatch):
+        _slow_tool(monkeypatch, 0.05)
+        _client(monkeypatch, [
+            msg("tool_use", tool_use("tu1", "get_matchup", {"team_id": 22})),
+            msg("end_turn", text("Duren.")),
+        ])
+
+        _run(_turn())
+
+        assert [entry[0] for entry in progress_log] == ["record"]
+
+    def test_a_failed_save_is_tried_again(self, agent_on, recorded, monkeypatch):
+        tries = []
+
+        async def flaky(conversation_id, pending):
+            tries.append(pending["status"])
+            if len(tries) == 1:
+                raise RuntimeError("db away")
+        monkeypatch.setattr(conversations, "save_progress", flaky)
+        monkeypatch.setattr(agent, "PROGRESS_SECONDS", 0.01)
+
+        async def go():
+            emit = agent.Emitter()
+            turn = _turn()
+            turn.pending_since = NOW
+            task = asyncio.create_task(agent._keep_progress(turn, emit))
+            emit("status", {"text": "Reading your matchup", "kind": "tool"})
+            await asyncio.sleep(0.05)
+            emit("text", {"delta": "Duren"})
+            await asyncio.sleep(0.05)
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        asyncio.run(go())
+        # The failed save is made again on the next tick; after that, one save per change
+        assert tries == ["Reading your matchup", "Reading your matchup", None]
+
+
+@pytest.mark.unit
+class TestRunningTurn:
+    def _row(self, pending, busy_seconds=60):
+        busy = NOW + timedelta(seconds=busy_seconds) if busy_seconds is not None else None
+        return SimpleNamespace(pending=pending, busy_until=busy)
+
+    def test_shown_while_its_claim_holds_and_until_it_is_written(self):
+        pending = conversations.pending_turn("q", NOW - timedelta(seconds=5))
+        earlier = SimpleNamespace(created_at=NOW - timedelta(minutes=5))
+        written = SimpleNamespace(created_at=NOW)
+
+        assert conversations.running(self._row(pending), [earlier], now=NOW) == pending
+        assert conversations.running(self._row(None), [], now=NOW) is None
+        # Released, or lapsed with its process
+        assert conversations.running(self._row(pending, None), [], now=NOW) is None
+        assert conversations.running(self._row(pending, -1), [], now=NOW) is None
+        # Written between reading the conversation and its turns: shown once, as the stored turn
+        assert conversations.running(self._row(pending), [earlier, written], now=NOW) is None
+        assert conversations.running(self._row({**pending, "started_at": "soon"}), [], now=NOW) is None
+
+    def test_parts_the_schema_refuses_cost_the_parts_only(self):
+        pending = conversations.pending_turn("q", NOW, status="Reading your matchup",
+                                             parts=[{"kind": "block", "block": {"type": "nonsense"}}])
+        view = agent_service._pending_view(pending, 7)
+        assert (view.message, view.status, view.parts) == ("q", "Reading your matchup", [])
+        assert agent_service._pending_view(None, 7) is None
+        good = agent_service._pending_view(conversations.pending_turn("q", NOW, status=None,
+                                                                      parts=[{"kind": "text", "text": "Duren"}]), 7)
+        assert good.parts[0].text == "Duren" and good.started_at == NOW
 
 
 # ---- the header ----
@@ -1093,12 +1227,13 @@ class TestSpend:
 @pytest.fixture
 def service_stubs(agent_on, monkeypatch):
     state = SimpleNamespace(claimed=True, released=[], history=conversations.History(), started=[], budget_error=None,
-                            cancelled=[], header_error=None, kind="chat")
+                            cancelled=[], header_error=None, kind="chat", pending=[])
 
     async def get(conversation_id, user_id):
         return SimpleNamespace(id=conversation_id, team_id_id=22, kind=state.kind) if user_id == 42 else None
 
-    async def claim(conversation_id, user_id, hold):
+    async def claim(conversation_id, user_id, hold, pending=None):
+        state.pending.append(pending)
         return state.claimed
 
     async def release(conversation_id):
@@ -1147,6 +1282,10 @@ class TestStartTurn:
         assert (turn.conversation_id, turn.user_id, turn.message, line) == (7, 42, "hello", "[pinned 22 in 7]")
         assert turn.reservation_id == 77
         assert service_stubs.released == [] and service_stubs.cancelled == []
+        # The claim shows the turn from its start, and the turn keeps it up to date from the same moment
+        (pending,) = service_stubs.pending
+        assert (pending["message"], pending["status"], pending["parts"]) == ("hello", "Thinking", [])
+        assert datetime.fromisoformat(pending["started_at"]) == turn.pending_since
 
     def test_a_chat_has_the_desk_s_tools_and_a_check_in_s_conversation_keeps_its_own(self, service_stubs):
         _start()

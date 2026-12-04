@@ -176,6 +176,7 @@ async def list_conversations(user: UserContext = Depends(get_db_user)) -> AiConv
     "/conversations/{conversation_id}",
     response_model=AiConversationResp,
     summary="One conversation with every turn",
+    description="Its stored turns, and the user's turn running now as `pending` (null when none runs).",
     responses={**_AGENT_ERRORS, 404: {"description": "No such conversation for this caller"}},
 )
 async def get_conversation(
@@ -202,7 +203,8 @@ async def delete_conversation(
 
 async def _events(emit: Emitter) -> AsyncIterator[str]:
     """Server-sent events until the turn closes the stream. A client that goes
-    away only stops this generator; the turn finishes and is written anyway."""
+    away only stops this generator; the turn finishes and is written anyway, and
+    until then its conversation shows it as `pending`."""
     while True:
         try:
             item = await asyncio.wait_for(emit.queue.get(), KEEPALIVE_SECONDS)
@@ -230,7 +232,10 @@ async def _events(emit: Emitter) -> AsyncIterator[str]:
         "- `error` `{code, message}`: the turn failed (AI_DECLINED, AI_TIMEOUT, AI_INCOMPLETE, AI_BUSY, ...);\n"
         "- `done` `{turn_id, outcome, cost_usd, model_calls, duration_ms, spend}`: always last.\n\n"
         "Text and blocks arrive in the order the user should see them. Lines starting with `:` are "
-        "keepalives. Errors before the stream starts are ordinary JSON errors."
+        "keepalives. Errors before the stream starts are ordinary JSON errors.\n\n"
+        "The turn runs to the end and is written whether or not anyone still reads the stream. Until it "
+        "is written, the conversation (`GET /ai/conversations/{id}`) shows it as `pending`, as the stream "
+        "had it about a second ago: what a page that lost the stream shows in its place."
     ),
     responses={
         200: {"content": {"text/event-stream": {}}, "description": "The turn's events"},

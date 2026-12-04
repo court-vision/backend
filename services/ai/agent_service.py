@@ -10,11 +10,12 @@ after the claim releases it (and the reservation) before the error goes out.
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from api.deps import ensure_team_owned, load_owned_league_info
 from core.errors import AuthorizationError, ConflictError, NotFoundError
+from core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.ai import (
@@ -30,6 +31,7 @@ from schemas.ai import (
     AiDecisionVerdictData,
     AiFeatures,
     AiNote,
+    AiPendingTurn,
     AiProposalCheckData,
     AiProposalChip,
     AiTimelineData,
@@ -108,6 +110,21 @@ def _turn_view(row, parts) -> AiTurnView:
     )
 
 
+def _pending_view(pending: Optional[dict], conversation_id: int) -> Optional[AiPendingTurn]:
+    """The running turn as saved. A saved part the schema refuses costs its parts, never the
+    conversation: the message and what the agent is doing still show."""
+    if pending is None:
+        return None
+    try:
+        return AiPendingTurn.model_validate(pending)
+    except ValueError:
+        get_logger().warning("ai_pending_turn_unreadable", conversation_id=conversation_id)
+    try:
+        return AiPendingTurn.model_validate({**pending, "parts": []})
+    except ValueError:
+        return None
+
+
 async def _conversation(conversation_id: int, user_id: int):
     row = await conversations.get(conversation_id, user_id)
     if row is None:
@@ -149,6 +166,7 @@ class AgentService:
             full=history.full,
             history=[_turn_view(t, p) for t, p in zip(turns, parts)],
             checkin=checkin,
+            pending=_pending_view(conversations.running(row, turns), conversation_id),
         )
 
     @staticmethod
@@ -170,7 +188,10 @@ class AgentService:
             await draft.ensure_on(user_id)
         # Held a little past the turn's own deadline; the turn's row releases it sooner
         hold = timedelta(seconds=settings.ai_agent_turn_timeout_seconds + 30)
-        if not await conversations.claim(conversation_id, user_id, hold):
+        # The claim shows the turn at once (`pending`), so a page that loses the stream still finds it
+        started_at = datetime.now(timezone.utc)
+        if not await conversations.claim(conversation_id, user_id, hold,
+                                         pending=conversations.pending_turn(message, started_at)):
             raise ConflictError("AI_CONVERSATION_BUSY", "This conversation is still answering; wait for it to finish")
         reservation_id = None
         try:
@@ -196,7 +217,8 @@ class AgentService:
         allowed = (agent.CHECKIN_ALLOWED if checkin else agent.DRAFT_ALLOWED if kind == conversations.DRAFT
                    else agent.ALLOWED)
         turn = agent.Turn(conversation_id=conversation_id, user_id=user_id, message=message, history=history,
-                          reservation_id=reservation_id, build=build, tools=tools, allowed=allowed)
+                          reservation_id=reservation_id, build=build, tools=tools, allowed=allowed,
+                          pending_since=started_at)
         return agent.start(turn, header_line)
 
     @staticmethod
