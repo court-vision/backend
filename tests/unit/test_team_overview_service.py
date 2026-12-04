@@ -203,6 +203,56 @@ def test_optional_moves_are_the_users_call_unless_an_automation_makes_them():
     assert svc.judge(TO_IR, None, svc.Rules(can_write=False, daily_actions=autonomy.ACT), NOW) == ("your_call", None)
 
 
+OFF_IR = action("ir_out", 14, moves=[move(14, IR, BE, "shift")], tip="19:30")
+STUCK_ON_IR = action("ir_out", 14, blocked="roster_full", tip="19:30")
+
+
+def test_a_healthy_player_on_ir_who_plays_today_is_a_lineup_move_due_at_his_tip():
+    state = board([player(14, "Back", IR, tip="19:30")])
+    assert svc.sits_on_ir(OFF_IR) and svc.deadline_of(OFF_IR, state) == "19:30"
+    assert svc.judge(OFF_IR, TIP, WRITABLE, NOW) == ("needs_you", None)
+    assert svc.deadline_of(STUCK_ON_IR, state) == "19:30"                  # no move to read it off: the row's own tip
+    assert svc.judge(STUCK_ON_IR, TIP, WRITABLE, NOW) == ("needs_you", None)
+    # one with no game today loses nothing by sitting there: still an optional move, with no deadline
+    idle = action("ir_out", 14, moves=[move(14, IR, BE, "shift")])
+    assert not svc.sits_on_ir(idle)
+    assert svc.deadline_of(idle, board([player(14, "Back", IR, game=False)])) is None
+    assert svc.judge(idle, None, WRITABLE, NOW) == ("your_call", None)
+    assert not svc.sits_on_ir(action("ir_in", 8, moves=[move(8, UT, IR, "shift")], tip="19:30"))
+
+
+def test_daily_actions_covers_a_move_off_ir_only_until_its_pass_of_the_day():
+    act = svc.Rules(can_write=True, daily_actions=autonomy.ACT, actions_due_at=et(17, 30))
+    assert svc.judge(OFF_IR, TIP, act, NOW) == ("covered", "daily_actions")
+    assert svc.judge(OFF_IR, TIP, act, et(17, 30)) == ("needs_you", None)      # the pass has gone: what is left wasn't made
+    assert svc.judge(OFF_IR, TIP, replace(act, actions_due_at=None), NOW) == ("needs_you", None)
+    assert svc.judge(OFF_IR, TIP, replace(act, can_write=False), NOW) == ("needs_you", None)
+    assert svc.judge(OFF_IR, TIP, replace(act, daily_actions=autonomy.OFF), NOW) == ("needs_you", None)
+    assert svc.judge(STUCK_ON_IR, TIP, act, NOW) == ("needs_you", None)        # the pass leaves a full roster to the user
+    late = replace(act, actions_due_at=et(19, 25))
+    assert svc.judge(OFF_IR, TIP, late, et(19, 19)) == ("covered", "daily_actions")
+    assert svc.judge(OFF_IR, TIP, late, et(19, 20)) == ("needs_you", None)     # nothing covers a move this close to its lock
+
+
+def test_dime_covers_a_move_off_ir_only_with_a_check_in_before_his_tip():
+    dime = frozenset({autonomy.DAILY_ACTIONS})
+    before = svc.Rules(can_write=True, dime_acts=dime, next_checkin_at=et(18, 15))
+    assert svc.judge(OFF_IR, TIP, before, NOW) == ("covered", "dime")
+    assert svc.judge(STUCK_ON_IR, TIP, before, NOW) == ("needs_you", None)
+    assert svc.judge(OFF_IR, TIP, svc.Rules(can_write=True, dime_acts=dime), NOW) == ("needs_you", None)
+    after = svc.Rules(can_write=True, dime_acts=dime, next_checkin_at=et(20, 0))
+    assert svc.judge(OFF_IR, TIP, after, NOW) == ("needs_you", None)
+
+
+def test_a_move_off_ir_for_tonight_makes_the_team_need_the_user():
+    state = board([player(14, "Back", IR, tip="19:30"), player(12, "Idle", UT, game=False)])
+    data = DailyActionsData(lineup=state, nba_date=DAY.isoformat(), can_write=True, actions=[STREAM, OFF_IR])
+    items = svc.items_of(data, WRITABLE, NOW)
+    assert [(i.action.id, i.standing, i.deadline_et) for i in items] == [
+        ("ir_out:14", "needs_you", "19:30"), ("add_drop:900", "your_call", None)]
+    assert items[0].deadline_at == TIP and svc.state_of(items, autopilot=False) == "needs_you"
+
+
 def test_items_come_with_what_needs_the_user_first_and_the_soonest_lock_first():
     late = action("start", 12, moves=[move(12, BE, SG)], tip="22:00")
     state = board([player(8, "Out", UT, tip="19:30", status="OUT"), player(11, "Filler", BE, tip="19:30"),
@@ -496,6 +546,15 @@ def test_the_fill_counts_only_on_a_day_it_can_still_run():
     assert not _rules(acct, svc._Plan(), board_date="2026-11-18").fill_applies
     assert not _rules(account(prefs=_prefs(auto_lineup_enabled=False)), svc._Plan()).fill_applies
     assert _rules(account(prefs=_prefs(), tip=None), svc._Plan()).fill_closes_at is None
+
+
+def test_the_daily_actions_pass_is_due_as_the_pre_game_window_opens(monkeypatch):
+    monkeypatch.setattr(svc.settings, "lineup_alert_window_minutes", 150)
+    acct = account(prefs=_prefs())
+    assert _rules(acct, svc._Plan()).actions_due_at == et(16, 30)             # the first tip is 19:00
+    assert _rules(acct, None).actions_due_at == et(16, 30)                    # the clock needs no plan rows
+    assert _rules(account(prefs=_prefs(), tip=None), svc._Plan()).actions_due_at is None
+    assert _rules(acct, svc._Plan(), board_date="2026-11-18").actions_due_at is None
 
 
 def test_a_swap_that_failed_is_remembered_by_player_until_one_lands():

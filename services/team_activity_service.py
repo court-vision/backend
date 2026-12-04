@@ -42,10 +42,15 @@ sent from one made in its app. So the team's part of that list is read for the w
     counts. One that failed claims nothing: if ESPN has the move all the same (the answer
     was lost on the way back, or it was made again by hand), it is listed as ESPN's, next
     to our failure, which is what happened.
+  * ESPN's own **replay** of a lineup set ahead (`is_replay`) is nobody's move. When a day
+    begins (3 AM ET) ESPN files the lineup set for it once more, timed that moment and under
+    no day at all (day 0). The lineup is already in the log, as our write or as the ESPN
+    move it was when it was set, so the replay is left out and counted. Seen on every one
+    of the first real leagues read (2026-12-03): one a day on a team with lineups set ahead.
   * Anything else that went through (EXECUTED) is a move made on ESPN: one `espn` entry,
     timed when it was made and dated the day it counts for. A claim withdrawn, one still
     waiting, a trade and anything else not seen yet are left out, and counted in the read's
-    log line (`team_activity_espn`) so the first real leagues show what else ESPN files.
+    log line (`team_activity_espn`) so the next leagues show what else ESPN files.
 
 Nothing of ESPN's is stored. ESPN's days are kept in memory for a while, the read has a
 deadline, and a failed read costs only ESPN's side: the log is still the team's own rows,
@@ -299,14 +304,23 @@ def is_ours(t: Transaction, writes: Sequence[Any]) -> bool:
     return moves <= made
 
 
+def is_replay(t: Transaction) -> bool:
+    """ESPN's own replay of a lineup set ahead (the module's rule): filed as the day begins,
+    under no day of the season. Every move made by someone is filed under the day it counts for."""
+    return t.scoring_period_id < 1
+
+
 def espn_split(found: Found) -> tuple[list[Transaction], int, dict[str, int]]:
     """ESPN's list for the team as: the moves made on ESPN itself (each gets a line), how many
-    were ours, and what was left out, counted by `TYPE/STATUS`."""
+    were ours, and what was left out, counted by `TYPE/STATUS` (a replay as `TYPE/STATUS/replay`)."""
     shown: list[Transaction] = []
     ours, left_out = 0, {}
     for t in found.espn:
         if t.status != ESPN_DONE or t.type not in ESPN_HOW or not t.items:
             key = f"{t.type or '?'}/{t.status or '?'}"
+            left_out[key] = left_out.get(key, 0) + 1
+        elif is_replay(t):
+            key = f"{t.type}/{t.status}/replay"
             left_out[key] = left_out.get(key, 0) + 1
         elif is_ours(t, found.writes):
             ours += 1

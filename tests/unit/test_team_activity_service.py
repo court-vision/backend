@@ -425,6 +425,22 @@ def test_what_did_not_happen_or_is_not_known_yet_is_left_out_and_counted():
     assert ids(log(espn=listed)) == ["x:t-5"]
 
 
+def test_espn_s_own_replay_of_a_lineup_set_ahead_is_nobody_s_move():
+    """As a day begins ESPN files the lineup set for it again, under no day (0)."""
+    lineup = [item("lineup", 501, BE, UT), item("lineup", 502, UT, BE)]
+    set_ahead = espn("t-1", lineup, type="FUTURE_ROSTER", at=ago(600))
+    replay = espn("t-2", lineup, type="ROSTER", at=ago(60), period=0)
+    assert svc.is_replay(replay) and not svc.is_replay(set_ahead)
+    shown, ours, left_out = svc.espn_split(svc.Found(espn=[set_ahead, replay]))
+    assert ([t.id for t in shown], ours, left_out) == (["t-1"], 0, {"ROSTER/EXECUTED/replay": 1})
+    assert ids(log(espn=[set_ahead, replay])) == ["x:t-1"]
+    # the replay of a lineup of ours is left out too: the write, hours earlier, is the line
+    sent = write(1, "manual", moves=[{"player_id": 501, "to_slot_id": UT}, {"player_id": 502, "to_slot_id": BE}],
+                 at=ago(600))
+    made = svc.Found(writes=[sent], espn=[espn("t-1", lineup, type="FUTURE_ROSTER", at=ago(600)), replay])
+    assert svc.espn_split(made) == ([], 1, {"ROSTER/EXECUTED/replay": 1})
+
+
 def test_espn_s_moves_are_merged_by_when_they_were_made_and_count_toward_the_cap():
     rows = [write(1, "manual", at=ago(10)), write(2, "manual", at=ago(30))]
     kept, more = svc.entries_of(svc.Found(writes=rows, espn=[espn("t-1", ADD_DROP, at=ago(20))]), now=NOW, limit=2)

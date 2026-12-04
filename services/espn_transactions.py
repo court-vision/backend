@@ -3,9 +3,9 @@ ESPN's own record of a league's roster moves: the `mTransactions2` view of the l
 endpoint (the union with ESPN, step 1). Court Vision keeps every move it sends
 (usr.roster_moves); this is the other half, the moves made on ESPN itself.
 
-What ESPN gives, as read on a public points league of the 2025-26 season. A private
-league, this season, a trade and a waiver claim that lost have not been seen yet, so the
-parse keeps what it knows and drops the rest without failing:
+What ESPN gives, as read on a public points league of the 2025-26 season and, since
+2026-12-03, on private leagues of this one. A trade and a waiver claim that lost have not
+been seen yet, so the parse keeps what it knows and drops the rest without failing:
 
   * One call is one fantasy day (`scoringPeriodId`) for the whole league, a few kilobytes
     in 0.1 to 0.4 s. No call spans days and no filter widens it.
@@ -17,6 +17,10 @@ parse keeps what it knows and drops the rest without failing:
     EXECUTED, or CANCELED for a claim the manager withdrew.
   * `items` are ADD, DROP and LINEUP, each with the player and the lineup slots he left and
     took (-1 off the roster).
+  * On a league with daily lineups, a lineup set ahead comes back a second time: as its day
+    begins (08:00 UTC) ESPN files it again in that day's list, with `proposedDate` that
+    moment and `scoringPeriodId` 0. The parse keeps it as it came; the reader of the list
+    tells it from a move someone made (services/team_activity_service.py, `is_replay`).
 
 Nothing is stored. A day's list is kept in this process (`read_day`): a day ESPN has moved
 past for hours, since nothing is filed under it any more, today's for a minute, a day ahead

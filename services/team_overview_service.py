@@ -34,6 +34,11 @@ What keeps it honest and cheap:
   DIME_ANSWERS_WITHIN. After that only a scheduled check-in of Dime's before the lock
   does. Nothing covers a move once the lock is ESCALATE_BEFORE_LOCK away or the team
   can't be written. Otherwise it needs the user.
+- **A healthy player on IR who plays today is a lineup move too** (`sits_on_ir`): his night
+  is lost while he sits there, so taking him off IR is due at his tip and needs the user
+  unless Daily actions at Act has yet to make its one pass of the day, or a check-in of
+  Dime's comes before that tip. With the roster full nobody can send it, so it is the
+  user's. One who doesn't play today stays an optional move.
 - **Tonight's box scores are tonight's.** The live matchup lays one day of box scores over
   its stored baseline, and while that baseline lags ESPN's day it is an earlier day's
   (`LiveMatchupData.game_date`). They mark the seats and score today only when that day is
@@ -129,7 +134,7 @@ SEASON_RETRY = 120.0
 SEASON_BUDGET = 1.5
 MAX_KEPT = 512
 
-SCRATCH, START = "scratch", "start"
+SCRATCH, START, IR_OUT = "scratch", "start", "ir_out"
 LINEUP_KINDS = (SCRATCH, START)
 # What Court Vision makes of the list at daily_actions `act`: IR moves and open-spot adds, never a drop
 ACT_KINDS = ("ir_in", "ir_out", "add")
@@ -158,6 +163,9 @@ class Rules:
     can_write: bool = False                           # the board can be written at all
     late_scratch: str = autonomy.OFF                  # the levels the list's moves fall under
     daily_actions: str = autonomy.OFF
+    # when Daily actions at Act makes its one pass today (as the pre-game window opens); None on a
+    # day without games or a board on another day
+    actions_due_at: Optional[datetime] = None
     fill_applies: bool = False                        # auto-lineup writes this team's fill
     fill_ran: bool = False                            # and has today (applied, or nothing to move)
     fill_closes_at: Optional[datetime] = None         # its window's end; None on a day without games
@@ -182,10 +190,17 @@ def tip_at(nba_date: Optional[str], hhmm: Optional[str]) -> Optional[datetime]:
         return None
 
 
+def sits_on_ir(action: DailyAction) -> bool:
+    """A healthy player on IR whose game is today (the row carries his tip only then): his night
+    is lost while he sits there, so taking him off IR is a lineup move, due at that tip."""
+    return action.kind == IR_OUT and bool(action.game_time_et)
+
+
 def deadline_of(action: DailyAction, state: LineupState) -> Optional[str]:
     """The tip that takes a lineup move away: the earliest among the players it moves (a seat
-    locks when its holder's game starts). Other kinds have none."""
-    if action.kind not in LINEUP_KINDS:
+    locks when its holder's game starts), and his own for a healthy player on IR who plays
+    today. Other kinds have none."""
+    if action.kind not in LINEUP_KINDS and not sits_on_ir(action):
         return None
     by_id = {p.player_id: p for p in state.players}
     tips = [p.game_time_et for m in action.moves
@@ -217,6 +232,21 @@ def judge(action: DailyAction, deadline: Optional[datetime], rules: Rules, now: 
         elif (autonomy.LINEUP in rules.dime_acts and rules.next_checkin_at is not None
               and deadline is not None and rules.next_checkin_at < deadline):
             cover = "dime"                         # a scheduled check-in sets the lineup before the lock
+        if cover is not None and deadline is not None and now >= deadline - ESCALATE_BEFORE_LOCK:
+            cover = None
+        if cover is not None and rules.can_write:
+            return "covered", cover
+        return "needs_you", None
+    if sits_on_ir(action):
+        cover = None
+        if action.blocked_reason is None:          # with the roster full only the user can open a seat
+            if autonomy.DAILY_ACTIONS in rules.dime_acts:      # the team is Dime's: the pass skips it
+                if (rules.next_checkin_at is not None and deadline is not None
+                        and rules.next_checkin_at < deadline):
+                    cover = "dime"
+            elif (rules.daily_actions == autonomy.ACT and rules.actions_due_at is not None
+                  and now < rules.actions_due_at):
+                cover = "daily_actions"            # its one pass of the day is still to come
         if cover is not None and deadline is not None and now >= deadline - ESCALATE_BEFORE_LOCK:
             cover = None
         if cover is not None and rules.can_write:
@@ -666,6 +696,8 @@ def rules_of(team_id: int, acct: Account, plan: Optional[_Plan], view: Mapping[s
         can_write=can_write,
         late_scratch=view.get(autonomy.LATE_SCRATCH, autonomy.OFF),
         daily_actions=view.get(autonomy.DAILY_ACTIONS, autonomy.OFF),
+        actions_due_at=(acct.tip_at - timedelta(minutes=settings.lineup_alert_window_minutes)
+                        if acct.tip_at is not None and on_today else None),
         fill_applies=fill.applies and plan is not None and on_today,
         fill_ran=fill_ran,
         fill_closes_at=acct.tip_at - FILL_WINDOW_CLOSES if acct.tip_at is not None else None,
