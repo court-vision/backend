@@ -22,7 +22,7 @@ from core.watchdog import start_loop_watchdog
 from core.warmup import warm_request_path
 from core.rate_limit import limiter, rate_limit_exceeded_handler
 from db.base import db, init_db, close_db, start_db_runtime, stop_db_runtime
-from services import request_timings
+from services import optimizer_shadows, request_timings
 from services.ai import questions as ai_questions
 from services.features_client import start_features_runtime, stop_features_runtime
 from services.sqlmate_client import start_sqlmate_runtime, stop_sqlmate_runtime
@@ -66,6 +66,7 @@ async def lifespan(app: FastAPI):
     watchdog = None
     retention = None
     timings = None
+    shadows = None
     try:
         # Startup migrations are deliberately synchronous before the server
         # accepts traffic; init_db closes their connection when complete.
@@ -101,6 +102,8 @@ async def lifespan(app: FastAPI):
         retention = asyncio.create_task(ai_questions.keep_redacting())
         if settings.request_timings_enabled:
             timings = asyncio.create_task(request_timings.keep_writing())
+        # The Rust optimizer shadow's comparisons, for the same page (services/optimizer_shadows.py).
+        shadows = asyncio.create_task(optimizer_shadows.keep_writing())
         yield
     finally:
         if retention is not None:
@@ -111,6 +114,12 @@ async def lifespan(app: FastAPI):
                 await asyncio.wait_for(request_timings.flush(), 5)
             except Exception as exc:
                 log.warning("request_timings_final_flush_failed", error=type(exc).__name__)
+        if shadows is not None:
+            shadows.cancel()
+            try:
+                await asyncio.wait_for(optimizer_shadows.flush(), 5)
+            except Exception as exc:
+                log.warning("optimizer_shadows_final_flush_failed", error=type(exc).__name__)
         if watchdog is not None:
             watchdog.stop()
         # All lifecycle functions are idempotent, including partial-startup cleanup.
