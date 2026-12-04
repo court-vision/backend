@@ -29,6 +29,12 @@ RETRY_MAX_DELAY = 1
 DEFAULT_AUTH_STATUSES = (401, 403)
 
 _LABELS = {"espn": "ESPN", "yahoo": "Yahoo", "nba": "NBA"}
+# How long an idle connection to a provider stays open for the next call. httpx's
+# default is 5 s, past which the next read pays a new TCP and TLS handshake. One
+# process saw enough traffic to keep its ESPN connections warm; each of four
+# workers sees a quarter of it, and their ESPN time doubled on Dec 4 while our own
+# time fell. A connection the provider closed meanwhile is dropped at checkout.
+KEEPALIVE_S = 60.0
 _BODY_PREVIEW = 200
 
 
@@ -62,11 +68,13 @@ def _limit_for(provider: str) -> int:
     }.get(provider, settings.nba_max_in_flight)
 
 
-def _make_client(provider: str) -> httpx.AsyncClient:
+def _limits(provider: str) -> httpx.Limits:
     limit = _limit_for(provider)
-    transport = _NoCookiePersistenceTransport(
-        httpx.AsyncHTTPTransport(limits=httpx.Limits(max_connections=limit, max_keepalive_connections=limit))
-    )
+    return httpx.Limits(max_connections=limit, max_keepalive_connections=limit, keepalive_expiry=KEEPALIVE_S)
+
+
+def _make_client(provider: str) -> httpx.AsyncClient:
+    transport = _NoCookiePersistenceTransport(httpx.AsyncHTTPTransport(limits=_limits(provider)))
     return httpx.AsyncClient(
         transport=transport,
         timeout=httpx.Timeout(settings.http_timeout, connect=5.0, write=10.0, pool=2.0),

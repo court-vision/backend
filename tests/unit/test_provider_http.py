@@ -758,3 +758,12 @@ async def test_a_coalesced_read_is_logged_without_query_or_credentials(gated):
     assert event["joined"] == 3 and event["provider"] == "espn"
     assert event["url"] == URL                        # no query string
     assert "s2-a" not in repr(event) and "{A}" not in repr(event)
+
+
+@pytest.mark.unit
+def test_an_idle_provider_connection_is_kept_for_the_next_read():
+    """httpx closes an idle connection after 5 s by default; a worker that sees a quarter of
+    the traffic would then pay a new TLS handshake on most ESPN reads."""
+    limits = provider_http._limits("espn")
+    assert limits.keepalive_expiry == provider_http.KEEPALIVE_S == 60.0
+    assert limits.max_keepalive_connections == limits.max_connections == provider_http.settings.espn_max_in_flight
