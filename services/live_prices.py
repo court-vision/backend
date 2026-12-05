@@ -14,8 +14,14 @@ read the window it is about:
   counts only for the games it lasts.
 
 Every figure is in expected points under the league's scoring: his line in that
-game times the chance he plays it. So a questionable player's night is worth less
-than a healthy one's, and one who is out is worth nothing until his return date.
+game times the chance he plays it. So a player coming off missed games is worth
+less than a healthy one, and one who is out is worth nothing until his return date.
+
+The morning's chance knows the games he has missed and an OUT on his next game,
+not the day's injury tags. A verdict standing on a game when he is priced
+(questionable, doubtful, ...) caps that game's chance (`caps`, from
+`cv_core.availability`): the reader passes them in, so a downgrade made after the
+morning counts in tonight's price and in his season's.
 
 Pure: no database and no clock. `services.live_price_service` reads the snapshot
 and the calendar and calls `price`.
@@ -70,10 +76,11 @@ class LivePrice:
 
 
 def price(player: LivePlayer, score: Callable[[StatLine], float], game_days: Sequence[date],
-          reach: date) -> Optional[LivePrice]:
+          reach: date, caps: Optional[Mapping[date, float]] = None) -> Optional[LivePrice]:
     """`player` priced over `game_days`: his team's game days from the first day
     priced on, in order, to the end of the calendar. `score` is the league's
-    points for a line. Days through `reach` are priced one by one.
+    points for a line. Days through `reach` are priced one by one. `caps` limits
+    the chance he plays a game on a given day (a verdict standing on it).
 
     None when there is nothing to price him on: no timeline, or no game left.
 
@@ -88,7 +95,8 @@ def price(player: LivePlayer, score: Callable[[StatLine], float], game_days: Seq
     # answers for days before it
     starts = [0] + [bisect_left(game_days, run.first) for run in timeline[1:]]
     ends = starts[1:] + [len(game_days)]
-    worth = [run.chance * max(float(score(run_line(player, run))), 0.0) for run in timeline]
+    points = [max(float(score(run_line(player, run))), 0.0) for run in timeline]
+    worth = [run.chance * pts for run, pts in zip(timeline, points)]
 
     value = games = 0.0
     for run, start, end, each in zip(timeline, starts, ends, worth):
@@ -97,11 +105,28 @@ def price(player: LivePlayer, score: Callable[[StatLine], float], game_days: Seq
             games += n * run.chance
             value += n * each
 
-    days: dict[date, float] = {}
-    at = 0
-    for i in range(bisect_right(game_days, reach)):
-        while at + 1 < len(starts) and starts[at + 1] <= i:
-            at += 1
-        days[game_days[i]] = round(worth[at], DECIMALS)
+    # the run each game day falls in
+    run_of = [0] * len(game_days)
+    for k, (start, end) in enumerate(zip(starts, ends)):
+        for i in range(start, end):
+            run_of[i] = k
 
-    return LivePrice(days=days, season=Window(round(value, DECIMALS), round(games, DECIMALS), len(game_days)))
+    def chance(i: int) -> float:
+        base = timeline[run_of[i]].chance
+        cap = caps.get(game_days[i]) if caps else None
+        return base if cap is None else min(base, cap)
+
+    if caps:
+        # a capped game counts for the chance it is left with, in the season too
+        for i, day in enumerate(game_days):
+            if day in caps:
+                cut = timeline[run_of[i]].chance - chance(i)
+                games -= cut
+                value -= cut * points[run_of[i]]
+
+    days: dict[date, float] = {}
+    for i in range(bisect_right(game_days, reach)):
+        days[game_days[i]] = round(chance(i) * points[run_of[i]], DECIMALS)
+
+    return LivePrice(days=days, season=Window(round(max(value, 0.0), DECIMALS), round(max(games, 0.0), DECIMALS),
+                                              len(game_days)))

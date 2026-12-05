@@ -148,6 +148,32 @@ def test_the_price_is_the_sum_of_every_game_at_its_own_run(seed):
     assert found.days == {d: pytest.approx(v, abs=0.006) for d, v in each.items() if d <= reach}
 
 
+def test_a_verdict_caps_the_chance_of_the_game_it_stands_on_and_nothing_else():
+    p = player([["2026-11-16", "2026-12-31", 20, 0.95, 30.0, 1.0]])
+    per_game = 0.5 * 30 + 0.2 * 30
+    plain = price(p, score, days(0, 2, 4), reach=MON + timedelta(days=6))
+    found = price(p, score, days(0, 2, 4), reach=MON + timedelta(days=6), caps={MON: 0.15})
+    assert found.on(MON) == pytest.approx(0.15 * per_game, abs=0.01)
+    assert found.on(MON + timedelta(days=2)) == plain.on(MON + timedelta(days=2)) == pytest.approx(0.95 * per_game)
+    # his season loses what the cap took off that one game
+    assert found.season.games == pytest.approx(plain.season.games - 0.8, abs=0.01)
+    assert found.season.value == pytest.approx(plain.season.value - 0.8 * per_game, abs=0.01)
+
+
+def test_a_cap_never_raises_a_chance_and_a_cap_on_an_off_day_does_nothing():
+    p = player([["2026-11-16", "2026-11-17", 1, 0.1, 30.0, 1.0], ["2026-11-18", "2026-12-31", 19, 0.95, 30.0, 1.0]])
+    plain = price(p, score, days(0, 2), reach=MON + timedelta(days=6))
+    assert price(p, score, days(0, 2), reach=MON + timedelta(days=6), caps={MON: 0.9}) == plain
+    assert price(p, score, days(0, 2), reach=MON + timedelta(days=6), caps={MON + timedelta(days=1): 0.0}) == plain
+
+
+def test_an_out_cap_past_the_reach_still_comes_off_the_season():
+    p = player([["2026-11-16", "2026-12-31", 20, 1.0, 30.0, 1.0]])
+    found = price(p, score, days(0, 10), reach=MON + timedelta(days=6), caps={MON + timedelta(days=10): 0.0})
+    assert found.days == {MON: 21.0}
+    assert found.season == Window(21.0, 1.0, 2)
+
+
 # ---- the read ----------------------------------------------------------------------------
 
 
@@ -209,16 +235,73 @@ def test_the_days_inputs_are_read_once_and_kept(monkeypatch):
     assert calls == [MON, MON + timedelta(days=1)]
 
 
-def test_each_teams_game_days_come_off_the_season_calendar_from_today_on(monkeypatch):
+def test_the_calendars_game_days_run_from_today_on(monkeypatch):
     weeks = [
         {"start_date": MON, "game_span": 7, "games": {"DEN": {"0": True, "2": True, "9": True}, "BOS": {"1": True}}},
         {"start_date": MON + timedelta(days=7), "game_span": 7, "games": {"DEN": {"0": True}, "BOS": {}}},
     ]
     monkeypatch.setattr(service.schedule_service, "iter_weeks", lambda: iter(weeks))
 
-    found = service._game_days(MON + timedelta(days=1))
+    found = service._calendar_game_days(MON + timedelta(days=1))
 
     assert found == {"DEN": tuple(days(2, 7)), "BOS": tuple(days(1))}   # day 9 is past the week's span
+
+
+def test_a_verdict_standing_when_he_is_priced_caps_his_next_game(live_prices):
+    # The Caleb Martin night: questionable on an off day, priced that evening for the next game
+    thu, fri, sun = MON + timedelta(days=3), MON + timedelta(days=4), MON + timedelta(days=6)
+    live_prices([player(HEALTHY, pid=1, espn_id=9001, team="DAL"), player(HEALTHY, pid=2, espn_id=9002, team="DAL")],
+                {"DAL": [fri, sun]}, as_of=thu, verdicts={1: [(thu, "questionable")]})
+
+    found = service.prices(POINTS, espn_ids=[9001, 9002], today=thu)
+
+    per_game = 0.5 * 30 + 0.2 * 30
+    hurt, healthy = found.of_espn(9001), found.of_espn(9002)
+    assert hurt.on(fri) == pytest.approx(0.15 * per_game, abs=0.01)
+    assert hurt.on(sun) == healthy.on(sun) == healthy.on(fri) == per_game
+    assert hurt.season.games == pytest.approx(1.15) and healthy.season.games == 2.0
+
+
+def test_the_later_verdict_on_a_game_stands(live_prices):
+    thu, fri = MON + timedelta(days=3), MON + timedelta(days=4)
+    live_prices([player(HEALTHY, pid=1), player(HEALTHY, pid=2, espn_id=9002)], {"DEN": [fri]}, as_of=thu,
+                verdicts={1: [(thu, "questionable"), (fri, "available")], 2: [(thu, "questionable"), (fri, "doubtful")]})
+
+    found = service.prices(POINTS, [1, 2], today=fri)
+
+    assert found.get(1).on(fri) == 21.0                              # cleared on game day
+    assert found.get(2).on(fri) == pytest.approx(0.05 * 21.0, abs=0.01)
+
+
+def test_verdicts_are_kept_a_minute_and_a_failed_read_leaves_the_mornings_chances(live_prices, monkeypatch):
+    live_prices([player(HEALTHY)], {"DEN": days(0)}, as_of=MON)
+    calls = []
+
+    def load(today):
+        calls.append(today)
+        return {1: ((MON, "doubtful"),)}
+
+    monkeypatch.setattr(service, "_load_verdicts", load)
+    service.clear_cache()
+    for _ in range(3):
+        assert service.prices(POINTS, [1], today=MON).get(1).on(MON) == pytest.approx(0.05 * 21.0, abs=0.01)
+    assert calls == [MON]
+
+    def down(today):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(service, "_load_verdicts", down)
+    service.clear_cache()
+    assert service.prices(POINTS, [1], today=MON).get(1).on(MON) == 21.0
+
+
+def test_game_days_come_off_the_schedule_and_off_the_calendar_only_when_it_has_none(monkeypatch):
+    schedule = {"DAL": (MON,)}
+    monkeypatch.setattr(service, "_schedule_game_days", lambda today: schedule)
+    monkeypatch.setattr(service, "_calendar_game_days", lambda today: {"DAL": (MON + timedelta(days=1),)})
+    assert service._game_days(MON) == {"DAL": (MON,)}
+    schedule = {}
+    assert service._game_days(MON) == {"DAL": (MON + timedelta(days=1),)}
 
 
 def test_a_price_reads_as_nothing_special_when_empty():
