@@ -86,3 +86,64 @@ def test_a_morning_older_than_two_days_prices_nothing(morning):
     assert service.available(TODAY) and service.available(TODAY + timedelta(days=1))
     late = TODAY + timedelta(days=live_projection.FRESH_DAYS + 1)
     assert not service.available(late) and service.prices(POINTS, [STAR], today=late) is None
+
+
+# ---- the schedule and the verdicts the prices are read with ----
+
+
+def _game(game_id, day, home="DEN", away="UTA"):
+    from db.models.nba.games import Game
+    from db.models.nba.teams import NBATeam
+
+    for team in (home, away):
+        NBATeam.get_or_create(id=team, defaults={"name": team, "city": team, "conference": "West", "division": "Northwest"})
+    Game.create(game_id=game_id, game_date=day, season="2026-27", home_team=home, away_team=away, status="scheduled")
+
+
+def _verdict(player_id, day, verdict, final=False):
+    from db.models.nba.availability import PlayerAvailability
+
+    PlayerAvailability.create(player=player_id, game_date=day, verdict=verdict, final=final, decided_by="espn_fantasy")
+
+
+def test_the_schedules_games_date_the_prices_and_only_the_games_fantasy_counts(morning):
+    _game("0022600301", TODAY - timedelta(days=1))                  # played: behind today
+    _game("0022600302", TODAY + timedelta(days=1))                  # a Cup-window night the calendar may lack
+    _game("0012600303", TODAY + timedelta(days=2))                  # preseason id: not counted
+    _game("0062600001", TODAY + timedelta(days=3), home="UTA", away="BOS")   # the Cup final counts
+
+    found = service._schedule_game_days(TODAY)
+
+    assert found == {"DEN": (TODAY + timedelta(days=1),), "UTA": (TODAY + timedelta(days=1), TODAY + timedelta(days=3)),
+                     "BOS": (TODAY + timedelta(days=3),)}
+    assert service._game_days(TODAY) == found
+    service.clear_cache()
+    assert service.prices(POINTS, [STAR], today=TODAY).get(STAR).on(TODAY + timedelta(days=1)) is not None
+
+
+def test_a_verdict_standing_when_he_is_priced_caps_his_next_game(morning):
+    friday = TODAY + timedelta(days=2)
+    _game("0022600311", friday)
+    _game("0022600312", TODAY + timedelta(days=4))
+    _verdict(STAR, TODAY, "questionable")                            # tagged on his off day
+    _verdict(FILL_IN, TODAY - timedelta(days=1), "out", final=True)  # a game already played: the morning knew
+    _verdict(FILL_IN, TODAY, "probable")
+    service.clear_cache()
+
+    standing = service._load_verdicts(TODAY)
+    assert standing == {STAR: ((TODAY, "questionable"),), FILL_IN: ((TODAY, "probable"),)}
+
+    found = service.prices(POINTS, [STAR, FILL_IN], today=TODAY)
+    a_game = 0.6 * 34 + 1.2 * 0.2 * 34
+    assert found.get(STAR).on(friday) == pytest.approx(0.15 * a_game, abs=0.01)
+    assert found.get(STAR).on(TODAY + timedelta(days=4)) == pytest.approx(a_game, abs=0.01)
+    fill_in_line = 0.6 * 32 * 1.2 + 1.2 * 0.2 * 32
+    assert found.get(FILL_IN).on(friday) == pytest.approx(0.9 * fill_in_line, abs=0.01)
+
+
+def test_a_box_scores_out_before_the_tip_caps_tonight(morning):
+    _game("0022600321", TODAY)
+    _verdict(STAR, TODAY, "out", final=True)
+    service.clear_cache()
+
+    assert service.prices(POINTS, [STAR], today=TODAY).get(STAR).on(TODAY) == 0.0

@@ -33,8 +33,8 @@ from db.models.nba.players import Player
 
 REPORT_SOURCES = ("nba_boxscore", "nba_report", "espn_injuries", "espn_fantasy", "news_claim")
 # `inactive` / `active` only ever come from the box score.
-REPORT_STATUSES = ("out", "doubtful", "questionable", "probable", "available", "inactive", "active")
-VERDICTS = ("out", "doubtful", "questionable", "probable", "available", "unknown")
+REPORT_STATUSES = ("out", "doubtful", "questionable", "day_to_day", "probable", "available", "inactive", "active")
+VERDICTS = ("out", "doubtful", "questionable", "day_to_day", "probable", "available", "unknown")
 
 
 def _now() -> datetime:

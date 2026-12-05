@@ -120,8 +120,8 @@ def _slot_name(slot_id: int) -> str:
 
 # Our verdict (nba.player_availability) as the planner's status word; `unknown` keeps ESPN's
 VERDICT_STATUS: dict[str, str] = {
-    "out": "OUT", "doubtful": "DOUBTFUL", "questionable": "QUESTIONABLE", "probable": "PROBABLE",
-    "available": "ACTIVE",
+    "out": "OUT", "doubtful": "DOUBTFUL", "questionable": "QUESTIONABLE", "day_to_day": "DAY_TO_DAY",
+    "probable": "PROBABLE", "available": "ACTIVE",
 }
 
 

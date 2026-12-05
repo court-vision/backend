@@ -50,6 +50,12 @@ class TestSummaries:
         assert line == ("Jalen Brunson ruled out for Tue Nov 10, BOS @ NYK (7:30 PM ET tip), "
                         "per ESPN fantasy at 6:12 PM ET; was questionable. Left Knee")
 
+    def test_day_to_day_reads_as_words_now_and_before(self):
+        cleared = events.verdict_summary("Josh Hart", "available", "day_to_day", None, None, TUE, None, None, None)
+        assert cleared == "Josh Hart cleared to play for Tue Nov 10; was day-to-day"
+        listed = events.verdict_summary("Josh Hart", "day_to_day", None, None, None, TUE, None, None, None)
+        assert listed == "Josh Hart listed day-to-day for Tue Nov 10"
+
     def test_a_verdict_with_less_to_say_says_less(self):
         line = events.verdict_summary("Josh Hart", "available", None, None, None, TUE, None, None, None)
         assert line == "Josh Hart cleared to play for Tue Nov 10"

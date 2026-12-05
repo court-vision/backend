@@ -4,8 +4,8 @@ written by data-platform's availability pipeline; the news plan's steps 3b and 6
 
     GET /teams/{id}/availability  ->  AvailabilityService.for_team
 
-One row per player per game date: out, doubtful, questionable, probable or available,
-the source that decided it (`decided_by`), the reason and when it last changed. The
+One row per player per game date: out, doubtful, questionable, day_to_day, probable or
+available, the source that decided it (`decided_by`), the reason and when it last changed. The
 Week desk paints its cells from these, with ESPN's status string as the fallback for a
 player we hold no verdict on. Daily actions (services/daily_actions_service.py) and the
 late-scratch swap (services/late_scratch_service.py) put them in place of ESPN's status

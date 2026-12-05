@@ -79,6 +79,7 @@ VERDICT_WORDS = {
     "out": "ruled out",
     "doubtful": "listed doubtful",
     "questionable": "listed questionable",
+    "day_to_day": "listed day-to-day",
     "probable": "listed probable",
     "available": "cleared to play",
     "unknown": "status unknown",
@@ -159,7 +160,7 @@ def verdict_summary(name: str, verdict: str, previous: Optional[str], decided_by
         if changed_at is not None:
             line += f" at {_clock(changed_at)}"
     if previous and previous != verdict:
-        line += f"; was {previous}"
+        line += f"; was {previous.replace('_', '-')}"     # day_to_day reads day-to-day
     if reason:
         line += f". {reason}"
     return line[:400]

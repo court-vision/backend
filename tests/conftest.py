@@ -128,18 +128,20 @@ def no_live_prices(request, monkeypatch):
         from services import live_price_service
 
         monkeypatch.setattr(live_price_service, "_load", lambda today: live_price_service._Inputs(None, {}))
+        monkeypatch.setattr(live_price_service, "_load_verdicts", lambda today: {})
     yield
     clear()
 
 
 @pytest.fixture
 def live_prices(monkeypatch):
-    """`live_prices(players, game_days, as_of=...)` makes those the morning's projection for the
-    reads above: `players` are `live_projection.LivePlayer`s, `game_days` each NBA team's game
-    days ({"DEN": [date, ...]})."""
+    """`live_prices(players, game_days, as_of=..., verdicts=...)` makes those the morning's
+    projection for the reads above: `players` are `live_projection.LivePlayer`s, `game_days`
+    each NBA team's game days ({"DEN": [date, ...]}), `verdicts` the availability verdicts
+    standing on them ({nba_id: [(date, "questionable"), ...]})."""
     from services import live_price_service, live_projection
 
-    def apply(players, game_days, as_of=None):
+    def apply(players, game_days, as_of=None, verdicts=None):
         snapshot = live_projection.LiveSnapshot(
             as_of=as_of or date(2026, 11, 4), version="test", players={p.player_id: p for p in players})
         nba_of = {p.espn_id: p.player_id for p in players if p.espn_id is not None}
@@ -148,6 +150,8 @@ def live_prices(monkeypatch):
         monkeypatch.setattr(live_price_service, "_load",
                             lambda today: live_price_service._Inputs(snapshot, {
                                 t: tuple(d for d in ds if d >= today) for t, ds in days.items()}, nba_of))
+        standing = {pid: tuple(found) for pid, found in (verdicts or {}).items()}
+        monkeypatch.setattr(live_price_service, "_load_verdicts", lambda today: standing)
 
     return apply
 
