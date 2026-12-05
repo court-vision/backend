@@ -12,6 +12,11 @@ coalescing, gates. Three things are not, and ask Redis here:
 - **The check-in leader** (services/ai/checkins.py): check-ins started together
   wait for the first one to cache Dime's prompt prefix, across processes.
 
+One more is only cheaper shared, never wrong per process: **kept values**
+(`read_kept`, `keep`), such as a league projection one process made for the
+Home page (services/team_overview_service.py), so another doesn't spend a
+second making it again.
+
 It is the Redis the rate limits already share (REDIS_URL). Without one (local
 development, tests) nothing here is configured and each caller keeps its own
 process-local state, exactly as before.
@@ -217,6 +222,19 @@ async def release_lock(name: str, token: str) -> None:
         await _run("EVAL", lambda r: r.eval(_RELEASE, 1, key("lock", name), token))
     except SharedStateUnavailable:
         pass
+
+
+# -------------------------------- kept values -------------------------------- #
+
+
+async def read_kept(name: str) -> Optional[str]:
+    """What some process kept under `name`, or None (never kept, or expired)."""
+    return await _run("GET", lambda r: r.get(key("kept", name)))
+
+
+async def keep(name: str, value: str, *, ttl_s: float) -> None:
+    """Keep `value` under `name` for every process, for `ttl_s` seconds."""
+    await _run("SET", lambda r: r.set(key("kept", name), value, px=max(1, int(ttl_s * 1000))))
 
 
 def use_client_for_tests(client: Optional[Any]) -> None:

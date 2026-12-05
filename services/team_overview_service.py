@@ -43,14 +43,18 @@ What keeps it honest and cheap:
   its stored baseline, and while that baseline lags ESPN's day it is an earlier day's
   (`LiveMatchupData.game_date`). They mark the seats and score today only when that day is
   the board's.
-- **Bounded.** TEAMS_AT_ONCE teams are read at a time, so an account with many teams
-  can't take every ESPN slot; league projections run one at a time (the CPU pool has two
-  workers) and a read waits SEASON_BUDGET for one before answering without it
-  (`season_state: pending`), leaving it to finish for the next read. Each build logs how
-  long it and each team took (`teams_overview_built`).
+- **Bounded.** TEAMS_AT_ONCE teams are read at a time, so an account with more teams than
+  that waits for a seat. League projections are made side by side, each team's own: the
+  process's ESPN slots bound their reads and its CPU pool (two workers) their simulations.
+  A read waits SEASON_BUDGET for one before answering without it (`season_state:
+  pending`), leaving it to finish for the next read. Each build logs how long it and each
+  team took (`teams_overview_built`).
 - **Kept briefly.** The whole answer is kept OVERVIEW_TTL per user and each team's week
-  WEEK_TTL, both dropped by any provider write this process makes (core/inflight.py's
-  write epoch), so a move sent from a desk shows on the next read.
+  WEEK_TTL, both dropped by any provider write (core/inflight.py's write epoch), so a move
+  sent from a desk shows on the next read. A league projection is kept SEASON_TTL and
+  handed to the other worker processes through Redis (`_share_season`), so a reload that
+  lands on another process finds it instead of making it again; without Redis each process
+  keeps its own.
 
 Never writes, and spends nothing on AI.
 """
@@ -66,6 +70,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
 from api.deps import OwnedTeamContext, ensure_team_owned, load_owned_league_info
+from core import shared_state
 from core.errors import AppError
 from core.inflight import InFlight, write_epoch
 from core.logging import get_logger
@@ -109,10 +114,12 @@ from utils.espn_helpers import MAY_SIT_STATUSES
 
 log = get_logger("team_overview")
 
-# Teams read side by side. A team is three ESPN reads at once (board, free-agent pool, matchup) and
-# the process holds eight in flight for every user, a read failing after five seconds in the queue:
-# three teams ask for nine, so one waits a moment and nobody else's desk is starved
-TEAMS_AT_ONCE = 3
+# Teams read side by side, so an account of up to six reads its teams in one wave rather than
+# waiting on the first teams' league projections. A team is three ESPN reads at once (board,
+# free-agent pool, matchup) and each worker process holds eight in flight for every user, a read
+# failing after five seconds in the queue: six teams ask for eighteen, a few rounds of reads, so
+# another desk on the same process waits a moment at most (the other processes aren't touched)
+TEAMS_AT_ONCE = 6
 # An automation that hasn't made its lineup move this close to the lock isn't counted on
 ESCALATE_BEFORE_LOCK = timedelta(minutes=10)
 # A ruling is answered once, when our verdict changes (data-platform posts the change in the tick
@@ -586,7 +593,6 @@ _weeks = _Keep(fenced=True)
 _seasons = _Keep(fenced=False)
 _building = InFlight("teams_overview")
 _projecting: dict[int, asyncio.Task] = {}
-_gate: Optional[tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = None
 
 
 def clear() -> None:
@@ -595,14 +601,6 @@ def clear() -> None:
     _weeks.clear()
     _seasons.clear()
     _projecting.clear()
-
-
-def _one_at_a_time() -> asyncio.Lock:
-    global _gate
-    loop = asyncio.get_running_loop()
-    if _gate is None or _gate[0] is not loop:
-        _gate = (loop, asyncio.Lock())
-    return _gate[1]
 
 
 # ------------------------------- reads ------------------------------- #
@@ -789,21 +787,80 @@ async def _matchup(team: OwnedTeamContext) -> Optional[_MatchupRead]:
     return _MatchupRead(live=live.data, days=days, projected=projected)
 
 
+def _shared_key(team_id: int) -> str:
+    return f"teams-overview:season:{team_id}"
+
+
+def _numbers(value: Any) -> Any:
+    """A numpy number as Python's (the simulations' counts), for JSON."""
+    if hasattr(value, "item"):
+        return value.item()
+    raise TypeError(f"{type(value).__name__} is not JSON")
+
+
+def _shared_form(season: _Season, made: float) -> str:
+    """What another process needs of a projection to answer the overview (`season_of`): the
+    team's own line, the current matchup's rows and the league's counts, as JSON."""
+    p = season.projection
+    if p is not None:
+        p = {"teams_count": p.get("teams_count"), "playoff_teams": p.get("playoff_teams"),
+             "teams": [t for t in p.get("teams") or [] if _field(t, "mine")],
+             "matchups": [m for m in p.get("matchups") or [] if _field(m, "status") == "current"]}
+    return json.dumps({"made": made, "as_of": season.as_of.isoformat(), "projection": p}, default=_numbers)
+
+
+async def _share_season(team_id: int, season: _Season) -> None:
+    """Hand a projection just made to the other processes, for what is left of SEASON_TTL.
+    Never fails the read: a projection that isn't shared is only made again elsewhere."""
+    if not shared_state.configured():
+        return
+    try:
+        await shared_state.keep(_shared_key(team_id), _shared_form(season, clock.time()), ttl_s=SEASON_TTL)
+    except shared_state.SharedStateUnavailable:
+        pass                           # logged by shared_state
+    except Exception as exc:
+        log.warning("teams_overview_season_not_shared", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
+
+
+async def _shared_season(team_id: int) -> Optional[tuple[_Season, float]]:
+    """The projection another process made for the team while it is fresh: (it, seconds left)."""
+    if not shared_state.configured():
+        return None
+    try:
+        raw = await shared_state.read_kept(_shared_key(team_id))
+    except shared_state.SharedStateUnavailable:
+        return None
+    if raw is None:
+        return None
+    try:
+        row = json.loads(raw)
+        left = SEASON_TTL - (clock.time() - float(row["made"]))
+        season = _Season(row["projection"], datetime.fromisoformat(row["as_of"]))
+    except (ValueError, TypeError, KeyError) as exc:
+        log.warning("teams_overview_shared_season_unreadable", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
+        return None
+    return (season, left) if left > 0 else None
+
+
 async def _project(team_id: int, league_info: LeagueInfo) -> None:
     now = datetime.now(timezone.utc)
+    made: Optional[_Season] = None
     try:
-        async with _one_at_a_time():
-            projection = await league_projection(league_info)
-        _seasons.put(team_id, _Season(projection, datetime.now(timezone.utc)), SEASON_TTL)
-    except LeagueProjectionUnavailable:
-        _seasons.put(team_id, _Season(None, now), SEASON_TTL)
+        try:
+            made = _Season(await league_projection(league_info), datetime.now(timezone.utc))
+        except LeagueProjectionUnavailable:
+            made = _Season(None, now)
+        _seasons.put(team_id, made, SEASON_TTL)
     except Exception as exc:
         log.warning("teams_overview_projection_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
         old = _seasons.get(team_id, stale=True)
-        # the one it was replacing stands until the retry; with none, the league has none for now
+        # the one it was replacing stands until the retry; with none, the league has none for now.
+        # Neither is shared: another process makes its own on its next read
         _seasons.put(team_id, old.value if old is not None else _Season(None, now), SEASON_RETRY)
     finally:
         _projecting.pop(team_id, None)
+    if made is not None:
+        await _share_season(team_id, made)
 
 
 async def _season(team: OwnedTeamContext, league_info: LeagueInfo) -> tuple[str, Optional[_Season]]:
@@ -815,6 +872,11 @@ async def _season(team: OwnedTeamContext, league_info: LeagueInfo) -> tuple[str,
         return "unavailable", None
     team_id = team.team_id
     fresh = _seasons.get(team_id)
+    if fresh is None:
+        shared = await _shared_season(team_id)       # made by another process
+        if shared is not None:
+            _seasons.put(team_id, *shared)
+            fresh = _seasons.get(team_id)
     if fresh is None:
         task = _projecting.get(team_id)
         if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
