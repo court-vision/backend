@@ -11,7 +11,7 @@ from typing import Literal, Optional
 
 from schemas.common import ApiModel, BaseResponse
 
-VerdictWord = Literal["out", "doubtful", "questionable", "probable", "available"]
+VerdictWord = Literal["out", "doubtful", "questionable", "day_to_day", "probable", "available"]
 
 
 class Verdict(ApiModel):

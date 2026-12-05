@@ -79,6 +79,7 @@ VERDICT_WORDS = {
     "out": "ruled out",
     "doubtful": "listed doubtful",
     "questionable": "listed questionable",
+    "day_to_day": "listed day-to-day",
     "probable": "listed probable",
     "available": "cleared to play",
     "unknown": "status unknown",

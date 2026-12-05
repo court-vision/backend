@@ -1,5 +1,6 @@
 """
-Integration: migration 0035 (news items, availability, roster_moves reactions).
+Integration: migration 0035 (news items, availability, roster_moves reactions),
+and 0061 (day-to-day as its own verdict).
 
 The models round-trip against the real tables; the generated `search` column
 fills itself; one counted availability reaction per (team, day, trigger player)
@@ -133,6 +134,7 @@ def test_0035_rollback_applies_and_the_forward_file_restores_it(integration_db):
     rollback = (Path(MIGRATIONS_DIR) / "0035__news_and_availability.rollback.sql").read_text()
     acting_forward = (Path(MIGRATIONS_DIR) / "0044__dime_acting.sql").read_text()
     daily_forward = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.sql").read_text()
+    day_to_day_forward = (Path(MIGRATIONS_DIR) / "0061__day_to_day_verdict.sql").read_text()
     assert _tables() == set(NEW_TABLES) and _trigger_column()
     try:
         with db.atomic():
@@ -143,8 +145,33 @@ def test_0035_rollback_applies_and_the_forward_file_restores_it(integration_db):
             db.execute_sql(forward)                 # the chain's state is untouched
             db.execute_sql(acting_forward)          # 0044 widened the source CHECK after it ('autopilot')
             db.execute_sql(daily_forward)           # and 0057 after that ('daily_actions')
+            db.execute_sql(day_to_day_forward)      # and 0061 the verdict CHECKs ('day_to_day')
     assert _tables() == set(NEW_TABLES) and _trigger_column()
     with db.atomic():
         db.execute_sql(forward)                     # idempotent: a second apply is a no-op
         db.execute_sql(acting_forward)
         db.execute_sql(daily_forward)
+
+
+def test_0061_day_to_day_is_a_verdict_and_its_rollback_reads_it_as_questionable(player):
+    forward = (Path(MIGRATIONS_DIR) / "0061__day_to_day_verdict.sql").read_text()
+    rollback = (Path(MIGRATIONS_DIR) / "0061__day_to_day_verdict.rollback.sql").read_text()
+    with db.atomic():
+        db.execute_sql(forward)                     # idempotent; the 0035 test may have rebuilt the tables
+    AvailabilityReport.create(player=player.id, game_date=DAY, source="espn_injuries", status="day_to_day",
+                              observed_at=NOW, confidence=80)
+    PlayerAvailability.create(player=player.id, game_date=DAY, verdict="day_to_day",
+                              previous_verdict="day_to_day", changed_at=NOW, updated_at=NOW)
+    try:
+        with db.atomic():
+            db.execute_sql(rollback)
+        row = PlayerAvailability.get(PlayerAvailability.player == player.id)
+        assert (row.verdict, row.previous_verdict) == ("questionable", "questionable")
+        assert AvailabilityReport.get(AvailabilityReport.player == player.id).status == "questionable"
+        with pytest.raises(IntegrityError), db.atomic():
+            PlayerAvailability.update(verdict="day_to_day").execute()
+    finally:
+        with db.atomic():
+            db.execute_sql(forward)
+    PlayerAvailability.update(verdict="day_to_day").execute()
+    assert PlayerAvailability.get(PlayerAvailability.player == player.id).verdict == "day_to_day"

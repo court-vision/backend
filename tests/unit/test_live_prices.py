@@ -273,6 +273,13 @@ def test_the_later_verdict_on_a_game_stands(live_prices):
     assert found.get(2).on(fri) == pytest.approx(0.05 * 21.0, abs=0.01)
 
 
+def test_day_to_day_with_nothing_more_said_is_an_even_chance(live_prices):
+    thu, fri = MON + timedelta(days=3), MON + timedelta(days=4)
+    live_prices([player(HEALTHY, pid=1)], {"DEN": [fri]}, as_of=thu, verdicts={1: [(thu, "day_to_day")]})
+
+    assert service.prices(POINTS, [1], today=thu).get(1).on(fri) == pytest.approx(0.5 * 21.0, abs=0.01)
+
+
 def test_verdicts_are_kept_a_minute_and_a_failed_read_leaves_the_mornings_chances(live_prices, monkeypatch):
     live_prices([player(HEALTHY)], {"DEN": days(0)}, as_of=MON)
     calls = []

@@ -77,7 +77,7 @@ async def get_team_availability(
     team: OwnedTeamContext = Depends(get_owned_team),
 ):
     """Our verdict on each player for each game date in the range (out, doubtful, questionable,
-    probable, available), the source that decided it and when it changed. A player with no
+    day_to_day, probable, available), the source that decided it and when it changed. A player with no
     verdict that day has no row: ESPN's own status stands for him. Never reads ESPN."""
     if end < start or (end - start).days >= MAX_DAYS:
         raise AppError("AVAILABILITY_RANGE_INVALID",
