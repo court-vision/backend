@@ -12,6 +12,12 @@ Two rules hold everything else up:
   (`busy_until`) before it starts and releases it when its row is written. A
   claim that is never released (a crashed process) lapses on its own.
 
+While one of the user's own turns runs, the conversation's `pending` holds what
+it has shown so far (migration 0060): a page that lost the turn's stream (the
+user left the AI desk, reloaded, or a phone dropped the connection) reads it
+there until the turn's row is written, which clears it in the same transaction.
+It counts only while the claim holds.
+
 Every function scopes by `user_id`: another user's conversation reads as missing.
 
 A conversation's `kind` is `chat` (the user started it), `checkin` (one of
@@ -100,20 +106,71 @@ def delete(conversation_id: int, user_id: int) -> bool:
 
 
 @db_operation("ai.claim_conversation")
-def claim(conversation_id: int, user_id: int, hold: timedelta) -> bool:
-    """Take the conversation for one turn. False while another turn holds it."""
+def claim(conversation_id: int, user_id: int, hold: timedelta,
+          pending: Optional[dict[str, Any]] = None) -> bool:
+    """Take the conversation for one turn. False while another turn holds it.
+    `pending` is the user's turn as it starts (`pending_turn`); a check-in's or a
+    draft note's turn shows none.
+
+    The pending turn also keeps `after`, the newest turn the conversation had when
+    the claim was taken: the running turn's own row is the first one after it
+    (`running`). It is read once the claim is held, so it counts every turn written
+    before the conversation was free, however late the request's clock was read."""
     now = _now()
-    return (AiConversation
-            .update(busy_until=now + hold, updated_at=now)
-            .where(AiConversation.id == conversation_id,
-                   AiConversation.user_id == user_id,
-                   (AiConversation.busy_until.is_null()) | (AiConversation.busy_until < now))
-            .execute()) > 0
+    with db.atomic():
+        taken = (AiConversation
+                 .update(busy_until=now + hold, updated_at=now, pending=storable(pending))
+                 .where(AiConversation.id == conversation_id,
+                        AiConversation.user_id == user_id,
+                        (AiConversation.busy_until.is_null()) | (AiConversation.busy_until < now))
+                 .execute()) > 0
+        if taken and pending is not None:
+            after = (AiTurn.select(fn.MAX(AiTurn.id))
+                     .where(AiTurn.conversation_id == conversation_id).scalar())
+            (AiConversation.update(pending=AiConversation.pending.concat({"after": after or 0}))
+             .where(AiConversation.id == conversation_id).execute())
+    return taken
 
 
 @db_operation("ai.release_conversation")
 def release(conversation_id: int) -> None:
-    AiConversation.update(busy_until=None).where(AiConversation.id == conversation_id).execute()
+    AiConversation.update(busy_until=None, pending=None).where(AiConversation.id == conversation_id).execute()
+
+
+def pending_turn(message: str, started_at: datetime, *, status: Optional[str] = "Thinking",
+                 parts: Optional[list[dict[str, Any]]] = None) -> dict[str, Any]:
+    """The running turn as a page that lost its stream shows it: the user's message,
+    when it started, what the agent is doing (null while it writes) and the answer
+    so far, in the stream's own parts."""
+    return {"message": message, "started_at": started_at.isoformat(), "status": status, "parts": parts or []}
+
+
+@db_operation("ai.turn_progress")
+def save_progress(conversation_id: int, pending: dict[str, Any]) -> None:
+    """The running turn as shown so far. Only while the claim holds, and only over
+    this turn's own pending (the same `started_at`): a write that lands after the
+    turn's row (which clears the claim), or after the next turn took the
+    conversation, changes nothing. The claim's `after` is kept."""
+    (AiConversation.update(pending=AiConversation.pending.concat(storable(pending)))
+     .where(AiConversation.id == conversation_id,
+            AiConversation.busy_until.is_null(False),
+            AiConversation.busy_until > _now(),
+            AiConversation.pending["started_at"] == pending["started_at"])
+     .execute())
+
+
+def running(row: AiConversation, turns: list[AiTurn], now: Optional[datetime] = None) -> Optional[dict[str, Any]]:
+    """The conversation's running turn as last saved, or None: none was saved, the
+    claim lapsed (its process died), or the turn is already among `turns` (written
+    between reading the conversation and reading its turns: a turn after the
+    claim's `after` is that turn, since a conversation runs one at a time)."""
+    pending = getattr(row, "pending", None)
+    if not pending or row.busy_until is None or row.busy_until <= (now or _now()):
+        return None
+    after = pending.get("after")
+    if not isinstance(after, int) or any(t.id > after for t in turns):
+        return None
+    return pending
 
 
 @dataclass
@@ -161,7 +218,8 @@ def _insert(conversation_id: int, row: dict[str, Any], title: Optional[str], res
             (AiProposal.update(turn_id=turn_id)
              .where(AiProposal.id.in_(proposal_ids), AiProposal.conversation_id == conversation_id)
              .execute())
-        AiConversation.update(updated_at=_now(), busy_until=None).where(AiConversation.id == conversation_id).execute()
+        AiConversation.update(updated_at=_now(), busy_until=None, pending=None).where(
+            AiConversation.id == conversation_id).execute()
         if title:
             # The first message names the conversation; a later one never renames it
             (AiConversation.update(title=title)
@@ -173,8 +231,9 @@ def _insert(conversation_id: int, row: dict[str, Any], title: Optional[str], res
 async def record(conversation_id: int, row: dict[str, Any], *, title: Optional[str] = None,
                  reservation_id: Optional[int] = None, proposal_ids: Optional[list[int]] = None) -> int:
     """Write one turn, settle its spend reservation to its cost, tie the proposals
-    it made to it, and release the conversation, together: the next turn must not
-    start until this one's messages are part of the history."""
+    it made to it, and release the conversation (its `pending` with it), together:
+    the next turn must not start until this one's messages are part of the history,
+    and a reader sees either the running turn or the written one."""
     return await _insert(conversation_id, storable(row), title, reservation_id, proposal_ids)
 
 

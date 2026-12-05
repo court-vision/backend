@@ -1,8 +1,8 @@
 """
 Integration: the AI agent's conversations against the real schema (migration 0032).
 
-The claim that keeps two turns off one conversation, the history a new turn
-replays (finished turns only, in order, never edited), the spend ledger the
+The claim that keeps two turns off one conversation, the running turn it shows
+until the turn is written (migration 0060), the history a new turn replays (finished turns only, in order, never edited), the spend ledger the
 monthly caps read (reservations under a lock, settled with the turn, kept when
 a conversation is deleted), and the scoping: another user's conversation reads
 as missing.
@@ -11,9 +11,12 @@ as missing.
 import asyncio
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
+from db.base import db
+from db.migrate import MIGRATIONS_DIR
 from db.models.ai_conversations import AiConversation, AiSpend, AiTurn
 from db.models.teams import Team
 from db.models.users import User
@@ -82,6 +85,83 @@ class TestConversations:
         assert stored.busy_until is None
         assert stored.title == "first question"
         assert run(conversations.claim(conv.id, me.user_id, HOLD)) is True
+
+    def test_a_running_turn_shows_until_its_row_is_written(self, integration_db):
+        me = _user(1)
+        conv = run(conversations.create(me.user_id, None))
+        started = datetime.now(timezone.utc)
+        assert run(conversations.claim(conv.id, me.user_id, HOLD,
+                                       pending=conversations.pending_turn("q1", started))) is True
+
+        def shown():
+            row = AiConversation.get_by_id(conv.id)
+            return conversations.running(row, list(AiTurn.select().where(AiTurn.conversation_id == conv.id)))
+
+        assert shown() == {"message": "q1", "started_at": started.isoformat(), "status": "Thinking", "parts": [],
+                           "after": 0}
+        so_far = conversations.pending_turn("q1", started, status=None, parts=[{"kind": "text", "text": "Dur\x00en"}])
+        run(conversations.save_progress(conv.id, so_far))
+        assert shown()["parts"] == [{"kind": "text", "text": "Duren"}] and shown()["status"] is None
+        assert shown()["after"] == 0
+
+        # Written: the turn and the pending one's end land together, and a save that arrives late changes nothing
+        run(conversations.record(conv.id, _turn(me, 1)))
+        run(conversations.save_progress(conv.id, so_far))
+        row = AiConversation.get_by_id(conv.id)
+        assert row.pending is None and row.busy_until is None and shown() is None
+
+    def test_the_turn_before_is_never_taken_for_the_running_one(self, integration_db):
+        me = _user(1)
+        conv = run(conversations.create(me.user_id, None))
+        run(conversations.claim(conv.id, me.user_id, HOLD))
+        run(conversations.record(conv.id, _turn(me, 1)))
+        # The next request read its clock while the turn before was still being written
+        started = datetime.now(timezone.utc) - timedelta(seconds=1)
+        AiTurn.update(created_at=datetime.now(timezone.utc)).execute()
+        assert run(conversations.claim(conv.id, me.user_id, HOLD,
+                                       pending=conversations.pending_turn("q2", started))) is True
+
+        def shown():
+            row = AiConversation.get_by_id(conv.id)
+            return conversations.running(row, list(AiTurn.select().where(AiTurn.conversation_id == conv.id)))
+
+        assert shown()["message"] == "q2"
+        run(conversations.save_progress(conv.id, conversations.pending_turn("q2", started, status="Reading")))
+        assert shown()["status"] == "Reading"
+        run(conversations.record(conv.id, _turn(me, 2)))
+        assert shown() is None
+
+    def test_a_late_save_from_the_turn_before_leaves_the_next_one_alone(self, integration_db):
+        me = _user(1)
+        conv = run(conversations.create(me.user_id, None))
+        first = datetime.now(timezone.utc) - timedelta(seconds=30)
+        run(conversations.claim(conv.id, me.user_id, HOLD, pending=conversations.pending_turn("q1", first)))
+        run(conversations.record(conv.id, _turn(me, 1)))
+        second = datetime.now(timezone.utc)
+        run(conversations.claim(conv.id, me.user_id, HOLD, pending=conversations.pending_turn("q2", second)))
+
+        # The first turn's last save was still on its way to the database when the second took over
+        run(conversations.save_progress(conv.id, conversations.pending_turn("q1", first, status=None)))
+        row = AiConversation.get_by_id(conv.id)
+        assert row.pending["message"] == "q2" and row.pending["status"] == "Thinking"
+
+    def test_a_released_or_lapsed_claim_shows_no_running_turn(self, integration_db):
+        me = _user(1)
+        conv = run(conversations.create(me.user_id, None))
+        started = datetime.now(timezone.utc)
+        run(conversations.claim(conv.id, me.user_id, HOLD, pending=conversations.pending_turn("q1", started)))
+        run(conversations.release(conv.id))
+        assert AiConversation.get_by_id(conv.id).pending is None
+
+        # A process that died mid-turn: its pending stays until the next claim, but not past its claim
+        run(conversations.claim(conv.id, me.user_id, HOLD, pending=conversations.pending_turn("q2", started)))
+        AiConversation.update(busy_until=datetime.now(timezone.utc) - timedelta(seconds=1)).execute()
+        assert conversations.running(AiConversation.get_by_id(conv.id), []) is None
+        run(conversations.save_progress(conv.id, conversations.pending_turn("q2", started, status="Late")))
+        assert AiConversation.get_by_id(conv.id).pending["status"] == "Thinking"
+        # A check-in's claim shows none, and takes a dead turn's with it
+        run(conversations.claim(conv.id, me.user_id, HOLD))
+        assert AiConversation.get_by_id(conv.id).pending is None
 
     def test_history_is_the_finished_turns_in_order(self, integration_db):
         me = _user(1)
@@ -241,3 +321,24 @@ class TestSpendLedger:
 
         assert waited
         assert AiSpend.get_by_id(reservation).cost_micros == 1_000_000
+
+
+def _has_pending_column():
+    return db.execute_sql(
+        "SELECT 1 FROM information_schema.columns WHERE table_schema = 'usr' AND table_name = 'ai_conversations' "
+        "AND column_name = 'pending'").fetchone() is not None
+
+
+def test_0060_rollback_applies_and_the_forward_file_restores_it(integration_db):
+    forward = (Path(MIGRATIONS_DIR) / "0060__ai_turn_progress.sql").read_text()
+    rollback = (Path(MIGRATIONS_DIR) / "0060__ai_turn_progress.rollback.sql").read_text()
+    try:
+        db.execute_sql(rollback)
+        assert not _has_pending_column()
+    finally:
+        db.execute_sql(forward)
+    assert _has_pending_column()
+    me = _user(1)
+    conv = run(conversations.create(me.user_id, None))
+    assert run(conversations.claim(conv.id, me.user_id, HOLD,
+                                   pending=conversations.pending_turn("q", datetime.now(timezone.utc)))) is True

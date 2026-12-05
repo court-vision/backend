@@ -204,6 +204,10 @@ class Turn:
     live_chips: bool = False
     # The draft note this turn writes (usr.ai_draft_notes): only it may set the room's plan or pick
     draft_note_id: Optional[int] = None
+    # When the user's own turn started (its claim saved it as `pending`): while it runs, what it has
+    # shown so far is saved on its conversation, for a page that lost the stream. None for a
+    # check-in's or a draft note's turn, which nobody watches stream
+    pending_since: Optional[datetime] = None
     limits: Limits = field(default_factory=Limits.chat)
     run: _Run = field(default_factory=_Run)
     messages: list[dict[str, Any]] = field(default_factory=list)
@@ -238,12 +242,22 @@ class Turn:
 
 class Emitter:
     """Events for the stream. Never blocks the turn: an unbounded queue, and
-    nothing is lost if no one is listening any more."""
+    nothing is lost if no one is listening any more. It keeps what the stream's
+    reader would be showing now (`status`, as the AI desk reads it: a status
+    event sets it and the answer's text clears it) and how many events went out,
+    for the turn's saved progress."""
 
     def __init__(self) -> None:
         self.queue: asyncio.Queue[Optional[tuple[str, dict[str, Any]]]] = asyncio.Queue()
+        self.status: Optional[str] = "Thinking"
+        self.sent = 0
 
     def __call__(self, event: str, data: dict[str, Any]) -> None:
+        if event == "status":
+            self.status = data.get("text")
+        elif event == "text":
+            self.status = None
+        self.sent += 1
         self.queue.put_nowait((event, data))
 
     def close(self) -> None:
@@ -597,10 +611,39 @@ def ungrounded_places(text: str, app: list[Any], others: list[Any]) -> int:
 
 # ---- the turn ----
 
+# How often a running turn's progress is saved on its conversation, while anything changed
+PROGRESS_SECONDS = 1.0
+
+
+def _progress(turn: Turn, emit: Emitter) -> dict[str, Any]:
+    """The turn as shown so far, copied on the loop: the text part still being written
+    is a fresh dict, so the write in the DB executor reads a list nothing changes."""
+    return conversations.pending_turn(turn.message, turn.pending_since, status=emit.status,
+                                      parts=[dict(p) for p in turn.parts])
+
+
+async def _keep_progress(turn: Turn, emit: Emitter) -> None:
+    """Save what the turn has shown, every PROGRESS_SECONDS while anything changed,
+    until it is cancelled. A failed write is logged and tried again on the next tick."""
+    saved = 0
+    while True:
+        await asyncio.sleep(PROGRESS_SECONDS)
+        if emit.sent == saved:
+            continue
+        sent = emit.sent
+        try:
+            await conversations.save_progress(turn.conversation_id, _progress(turn, emit))
+        except Exception:
+            get_logger().warning("ai_turn_progress_failed", conversation_id=turn.conversation_id)
+            continue
+        saved = sent
+
+
 async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult:
     """Run one turn to the end, write it, and close the stream. Never raises:
     failures become an `error` event and the turn's outcome, which it returns."""
     started = time.monotonic()
+    progress = asyncio.create_task(_keep_progress(turn, emit)) if turn.pending_since is not None else None
     outcome = "INTERNAL_ERROR"
     turn_id: Optional[int] = None
     ungrounded: Optional[int] = None
@@ -677,6 +720,10 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
         emit("error", {"code": outcome, "message": "Something went wrong; try again"})
     finally:
         duration_ms = round((time.monotonic() - started) * 1000)
+        if progress is not None:
+            # A save still in the DB executor can land after the row: it finds the claim gone and changes nothing
+            progress.cancel()
+            await asyncio.gather(progress, return_exceptions=True)
         try:
             turn_id = await conversations.record(
                 turn.conversation_id,
