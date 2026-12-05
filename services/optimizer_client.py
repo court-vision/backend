@@ -22,6 +22,8 @@ production, Python answers every request and Rust is asked the same question on 
   (`FEATURES_TOKEN`) are both set; without the token this module is the Python planner alone.
 - A shadow call that can't run (the service down, slow or refusing) logs `optimizer_shadow_failed`
   and changes nothing. At most `SHADOW_QUEUE` comparisons wait at once; more are skipped.
+- Every comparison, failure and skip is also a row in ops.optimizer_shadows
+  (`services.optimizer_shadows`), for the data-platform dashboard's Latency page.
 
 The wire format (`plan_request`, `line_request`, `trades_request`) is the service's: mappings
 travel as lists of pairs in the dicts' own order, because that order sets the order of the model's
@@ -45,6 +47,7 @@ from core.settings import settings
 from services import league_moves as lm
 from services import league_projection as lp
 from services import multi_stream_planner as msp
+from services import optimizer_shadows as shadows
 from services.lineup_planner import ACTIVE_SLOT_IDS
 from services.stream_planner import DayPlayer, Stretch, best_lineup_value
 from utils.constants import FEATURES_SERVER_ENDPOINT
@@ -449,12 +452,13 @@ def _shadow_plan(payload: dict[str, Any], python: dict[str, Any], python_ms: flo
     rust = request_plan(payload)
     rust_ms = (time.perf_counter() - started) * 1000
     verdict, fields = compare(python, rust, payload)
+    detail = dict(spots=len(payload["holders"]), candidates=len(payload["candidates"]),
+                  days=len(payload["rest_by_day"]), python_value=python["value"], rust_value=rust["value"])
     log_fn = log.warning if verdict == "mismatch" else log.info
     log_fn("optimizer_parity", endpoint="stream_plan", verdict=verdict, fields=fields,
-           python_ms=round(python_ms, 1), rust_ms=round(rust_ms, 1),
-           spots=len(payload["holders"]), candidates=len(payload["candidates"]),
-           days=len(payload["rest_by_day"]), python_value=python["value"], rust_value=rust["value"],
-           **context)
+           python_ms=round(python_ms, 1), rust_ms=round(rust_ms, 1), **detail, **context)
+    shadows.record("stream_plan", verdict, fields=fields, python_ms=python_ms, rust_ms=rust_ms,
+                   context=context, detail=detail)
 
 
 def _shadow_line(build: Callable[[], dict[str, Any]], python: list[dict[str, Any]], python_ms: float,
@@ -471,13 +475,17 @@ def _shadow_line(build: Callable[[], dict[str, Any]], python: list[dict[str, Any
         verdict, fields = compare_line(p, r)
         if verdict != "same":
             off[i] = fields
+    verdict = "mismatch" if off else "same"
+    fields = sorted({f for fs in off.values() for f in fs})
+    detail = dict(mismatched=sorted(off), solves=rust.get("solves"), matchups=len(python),
+                  free_agents=len(payload["free_agents"]), days=len(payload["days"]),
+                  python_lines=[p["line"] for p in python], rust_lines=[r.get("line") for r in answers])
     log_fn = log.warning if off else log.info
-    log_fn("optimizer_parity", endpoint="stream_line", verdict="mismatch" if off else "same",
-           fields=sorted({f for fields in off.values() for f in fields}), mismatched=sorted(off),
+    log_fn("optimizer_parity", endpoint="stream_line", verdict=verdict, fields=fields,
            python_ms=round(python_ms, 1), rust_ms=round(rust_ms, 1), service_ms=round(rust.get("ms") or 0.0, 1),
-           solves=rust.get("solves"), matchups=len(python), free_agents=len(payload["free_agents"]),
-           days=len(payload["days"]), python_lines=[p["line"] for p in python],
-           rust_lines=[r.get("line") for r in answers], **context)
+           **detail, **context)
+    shadows.record("stream_line", verdict, fields=fields, python_ms=python_ms, rust_ms=rust_ms,
+                   service_ms=rust.get("ms"), context=context, detail=detail)
 
 
 def _shadow_trades(league: lp.League, build: Callable[[], TradesCall], python: Mapping[str, Any],
@@ -488,45 +496,57 @@ def _shadow_trades(league: lp.League, build: Callable[[], TradesCall], python: M
     rust_ms = (time.perf_counter() - started) * 1000
     rust = lm.trades_response(league, call.inputs, call.raw, search_from_json(answer, call.players))
     verdict, fields = compare_trades(python, rust)
+    detail = dict(rosters=len(call.payload["rosters"]), players=len(call.payload["players"]),
+                  free_agents=len(call.payload["free_agents"]), days=call.payload["days"], tried=python["tried"],
+                  lineups=python["lineups_valued"], python_trades=len(python["trades"]),
+                  rust_trades=len(rust["trades"]))
     log_fn = log.warning if verdict == "mismatch" else log.info
     log_fn("optimizer_parity", endpoint="trades_find", verdict=verdict, fields=fields,
            python_ms=round(python_ms, 1), rust_ms=round(rust_ms, 1), service_ms=round(answer.get("ms") or 0.0, 1),
-           rosters=len(call.payload["rosters"]), players=len(call.payload["players"]),
-           free_agents=len(call.payload["free_agents"]), days=call.payload["days"], tried=python["tried"],
-           lineups=python["lineups_valued"], python_trades=len(python["trades"]), rust_trades=len(rust["trades"]),
-           **context)
+           **detail, **context)
+    shadows.record("trades_find", verdict, fields=fields, python_ms=python_ms, rust_ms=rust_ms,
+                   service_ms=answer.get("ms"), context=context, detail=detail)
 
 
-def _run(work: Callable[[], None], endpoint: str, context: dict[str, Any]) -> None:
+def _failed(endpoint: str, exc: Exception, python_ms: Optional[float], context: dict[str, Any]) -> None:
+    log.warning("optimizer_shadow_failed", endpoint=endpoint, error=type(exc).__name__,
+                detail=str(exc)[:200], **context)
+    shadows.record(endpoint, "failed", python_ms=python_ms, error=type(exc).__name__, context=context,
+                   detail={"message": str(exc)[:200]})
+
+
+def _run(work: Callable[[], None], endpoint: str, context: dict[str, Any], python_ms: Optional[float] = None
+         ) -> None:
     global _queued
     try:
         work()
     except Exception as exc:   # a shadow call never touches the answer
-        log.warning("optimizer_shadow_failed", endpoint=endpoint, error=type(exc).__name__,
-                    detail=str(exc)[:200], **context)
+        _failed(endpoint, exc, python_ms, context)
     finally:
         with _lock:
             _queued -= 1
 
 
-def _submit(endpoint: str, context: dict[str, Any], build: Callable[[], Callable[[], None]]) -> None:
+def _submit(endpoint: str, context: dict[str, Any], build: Callable[[], Callable[[], None]],
+            python_ms: Optional[float] = None) -> None:
     """Queue one comparison, unless `SHADOW_QUEUE` already wait. `build` runs on the caller's thread
-    only once a place is held, and returns the work for the shadow thread."""
+    only once a place is held, and returns the work for the shadow thread. `python_ms` (Python's
+    time for the question) goes on the row of a comparison that is skipped or fails."""
     global _executor, _queued
     with _lock:
         if _queued >= SHADOW_QUEUE:
             log.info("optimizer_shadow_skipped", endpoint=endpoint, queued=_queued, **context)
+            shadows.record(endpoint, "skipped", python_ms=python_ms, context=context, detail={"queued": _queued})
             return
         if _executor is None:
             _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="optimizer-shadow")
         _queued += 1
     try:
-        _executor.submit(_run, build(), endpoint, context)
+        _executor.submit(_run, build(), endpoint, context, python_ms)
     except Exception as exc:
         with _lock:
             _queued -= 1
-        log.warning("optimizer_shadow_failed", endpoint=endpoint, error=type(exc).__name__,
-                    detail=str(exc)[:200], **context)
+        _failed(endpoint, exc, python_ms, context)
 
 
 def shadow_line(players: Sequence[Any], free_agents: Sequence[Any],
@@ -541,7 +561,7 @@ def shadow_line(players: Sequence[Any], free_agents: Sequence[Any],
     python = [line_to_json(line) for line in lines]
     build = lambda: line_request(players, free_agents, matchups, slots, rehold_after=rehold_after)  # noqa: E731
     _submit("stream_line", dict(context or {}),
-            lambda: lambda: _shadow_line(build, python, python_ms, dict(context or {})))
+            lambda: lambda: _shadow_line(build, python, python_ms, dict(context or {})), python_ms)
 
 
 def shadow_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
@@ -556,7 +576,7 @@ def shadow_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     ctx = dict(context or {})
     build = lambda: trades_request(league, weeks, today, free_agents, first, last,  # noqa: E731
                                    protected=protected, partner=partner)
-    _submit("trades_find", ctx, lambda: lambda: _shadow_trades(league, build, python, python_ms, ctx))
+    _submit("trades_find", ctx, lambda: lambda: _shadow_trades(league, build, python, python_ms, ctx), python_ms)
 
 
 def plan_streams(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Streamer],
@@ -580,5 +600,5 @@ def plan_streams(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Strea
             python = plan_to_json(plan)
             return lambda: _shadow_plan(payload, python, python_ms, ctx)
 
-        _submit("stream_plan", ctx, build)
+        _submit("stream_plan", ctx, build, python_ms)
     return plan

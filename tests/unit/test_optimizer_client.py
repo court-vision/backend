@@ -3,12 +3,14 @@ services.optimizer_client: the stream planner, the streaming line and the trade 
 Rust service in shadow.
 
 The Python plan is always the answer; the service is asked only with its token set, off the
-caller's thread, and whatever it says (or fails to) only lands in a log line. The wire format keeps
+caller's thread, and whatever it says (or fails to) only lands in a log line and a row for the
+dashboard (ops.optimizer_shadows, queued by services.optimizer_shadows). The wire format keeps
 the order of the dicts the model's rows are built from, and the comparison tells a tie (other
 holders, equal on every level the planner ranks plans by) from a real difference.
 """
 
 import asyncio
+from collections import deque
 from datetime import date, timedelta
 
 import httpx
@@ -21,6 +23,7 @@ from services import league_moves as lm
 from services import league_moves_service as lms
 from services import league_projection as lp
 from services import optimizer_client as oc
+from services import optimizer_shadows
 from services import streaming_line as sl
 from services.multi_stream_planner import Streamer, plan_streams
 from services.stream_planner import DayPlayer
@@ -65,7 +68,13 @@ def shadow(monkeypatch):
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(oc, "_executor", Inline())
     monkeypatch.setattr(oc, "_queued", 0)
+    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     return monkeypatch
+
+
+def rows():
+    """The dashboard rows the shadow queued, taken off the queue."""
+    return optimizer_shadows._take(100)
 
 
 @pytest.mark.unit
@@ -125,6 +134,10 @@ def test_the_service_is_asked_the_same_question_and_the_verdict_logged(shadow):
     [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
     assert parity["verdict"] == "same" and parity["caller"] == "test" and parity["spots"] == 2
     assert parity["log_level"] == "info" and oc._queued == 0
+    [row] = rows()
+    assert (row["endpoint"], row["outcome"], row["answered"], row["fields"]) == ("stream_plan", "same", "python", [])
+    assert row["context"] == {"caller": "test"} and row["detail"]["spots"] == 2 and row["service_ms"] is None
+    assert row["python_ms"] == parity["python_ms"] and row["rust_ms"] == parity["rust_ms"]
 
 
 @pytest.mark.unit
@@ -138,6 +151,9 @@ def test_a_different_answer_is_a_warning_and_changes_nothing(shadow):
     assert plan.adds > 0
     [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
     assert (parity["verdict"], parity["fields"], parity["log_level"]) == ("mismatch", ["adds"], "warning")
+    [row] = rows()
+    assert (row["outcome"], row["fields"]) == ("mismatch", ["adds"])
+    assert row["detail"]["python_value"] == parity["python_value"]
 
 
 @pytest.mark.unit
@@ -151,6 +167,10 @@ def test_a_service_that_fails_changes_nothing(shadow):
     assert plan == plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
     [failed] = [e for e in logs if e["event"] == "optimizer_shadow_failed"]
     assert failed["error"] == "ConnectError" and failed["caller"] == "test" and oc._queued == 0
+    [row] = rows()
+    assert (row["endpoint"], row["outcome"], row["error"], row["rust_ms"]) == \
+        ("stream_plan", "failed", "ConnectError", None)
+    assert row["detail"] == {"message": "no route to features"} and row["python_ms"] is not None
 
 
 @pytest.mark.unit
@@ -160,6 +180,9 @@ def test_comparisons_past_the_queue_are_skipped(shadow):
     with capture_logs() as logs:
         oc.plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
     assert [e["event"] for e in logs] == ["optimizer_shadow_skipped"]
+    [row] = rows()
+    assert (row["endpoint"], row["outcome"], row["detail"]) == ("stream_plan", "skipped", {"queued": oc.SHADOW_QUEUE})
+    assert row["python_ms"] is not None and row["rust_ms"] is None
 
 
 @pytest.mark.unit
@@ -282,6 +305,9 @@ def test_the_whole_window_is_asked_once_and_each_matchup_compared(shadow):
         ("stream_line", "same", [], "info")
     assert (parity["matchups"], parity["solves"], parity["service_ms"], parity["caller"]) == (2, 9, 12.5, "test")
     assert oc._queued == 0
+    [row] = rows()
+    assert (row["endpoint"], row["outcome"], row["python_ms"], row["service_ms"]) == ("stream_line", "same", 80.0, 12.5)
+    assert row["detail"]["matchups"] == 2 and row["detail"]["python_lines"] == parity["python_lines"]
 
 
 @pytest.mark.unit
@@ -296,6 +322,9 @@ def test_a_matchup_answered_otherwise_is_a_warning_naming_it(shadow):
     [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
     assert (parity["verdict"], parity["mismatched"], parity["fields"], parity["log_level"]) == \
         ("mismatch", [1], ["base"], "warning")
+    [row] = rows()
+    assert (row["outcome"], row["fields"], row["detail"]["mismatched"], row["service_ms"]) == \
+        ("mismatch", ["base"], [1], None)
 
 
 @pytest.mark.unit
@@ -309,6 +338,9 @@ def test_a_line_service_that_fails_or_a_missing_token_changes_nothing(shadow):
     [failed] = [e for e in logs if e["event"] == "optimizer_shadow_failed"]
     assert (failed["endpoint"], failed["error"], failed["caller"]) == ("stream_line", "ReadTimeout", "test")
     assert oc._queued == 0
+    [row] = rows()
+    assert (row["endpoint"], row["outcome"], row["error"], row["python_ms"]) == \
+        ("stream_line", "failed", "ReadTimeout", 80.0)
     shadow.setattr(settings, "features_token", None)
     shadow.setattr(oc, "request_line", lambda payload: pytest.fail("the service was asked"))
     oc.shadow_line(ROSTER, FREE, WEEKS, LINE_SLOTS, python_lines(), 80.0)
@@ -408,6 +440,10 @@ def test_the_trade_search_is_asked_in_shadow_and_compared(shadow):
         ("trades_find", "same", [], "info")
     assert (parity["service_ms"], parity["team_id"], parity["rosters"]) == (3.5, 7, 4)
     assert parity["python_trades"] == parity["rust_trades"] == len(out["trades"]) and oc._queued == 0
+    [row] = rows()
+    assert (row["endpoint"], row["outcome"], row["service_ms"], row["context"]["team_id"]) == \
+        ("trades_find", "same", 3.5, 7)
+    assert row["detail"]["rosters"] == 4 and row["python_ms"] == parity["python_ms"]
 
 
 @pytest.mark.unit
@@ -426,6 +462,8 @@ def test_trades_found_otherwise_are_a_warning_naming_what_differs(shadow):
     [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
     assert (parity["verdict"], parity["fields"], parity["log_level"]) == \
         ("mismatch", ["trades", "lineups_valued"], "warning")
+    [row] = rows()
+    assert (row["endpoint"], row["outcome"], row["fields"]) == ("trades_find", "mismatch", ["trades", "lineups_valued"])
 
 
 @pytest.mark.unit
@@ -443,6 +481,9 @@ def test_a_trade_service_that_fails_or_a_missing_token_changes_nothing(shadow):
     [failed] = [e for e in logs if e["event"] == "optimizer_shadow_failed"]
     assert (failed["endpoint"], failed["error"], failed["team_id"]) == ("trades_find", "ReadTimeout", 7)
     assert oc._queued == 0
+    [row] = rows()
+    assert (row["endpoint"], row["outcome"], row["error"], row["context"]["team_id"]) == \
+        ("trades_find", "failed", "ReadTimeout", 7)
     shadow.setattr(settings, "features_token", None)
     shadow.setattr(oc, "request_trades", lambda payload: pytest.fail("the service was asked"))
     asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))
