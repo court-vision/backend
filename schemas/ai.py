@@ -736,12 +736,26 @@ class AiConversationSummary(ApiModel):
     turns: int
 
 
+class AiPendingTurn(ApiModel):
+    """The user's turn running now, as its stream had shown it about a second ago: what a page
+    that lost the stream (left the desk, reloaded, dropped the connection) shows until the
+    turn is written and joins `history`."""
+
+    message: str = Field(..., description="The user's message")
+    started_at: datetime
+    status: Optional[str] = Field(None, description="What the agent is doing, as the stream's last `status` said; "
+                                                    "null while it writes the answer")
+    parts: list[AiPart] = Field(default_factory=list, description="The answer so far: text and blocks, in order")
+
+
 class AiConversationDetail(AiConversationSummary):
     full: bool = Field(..., description="True when the conversation takes no more turns: start a new one")
     history: list[AiTurnView] = Field(..., description="Every turn, oldest first, failed ones included")
     checkin: Optional[AiCheckinSummary] = Field(None, description="The check-in that started it, for a check-in's "
                                                                  "conversation: its first turn's message is the "
                                                                  "server's brief, not the user's")
+    pending: Optional[AiPendingTurn] = Field(None, description="The user's turn running now, until it is written: "
+                                                               "read this again every few seconds while it is set")
 
 
 class AiConversationResp(BaseResponse):

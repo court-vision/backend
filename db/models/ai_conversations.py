@@ -7,7 +7,8 @@ Migration 0042 adds a conversation's `kind` (a chat, or the conversation a check
 started), the `shadow` proposal state and the spend `line` (services/ai/checkins.py).
 Migration 0043 adds the steering chips (`kind` steer, lane, cancel_pickup) and their `action`
 (services/ai/steering.py). Migration 0054 adds usr.ai_caps, the monthly caps set from the
-dashboard that replace the environment's (services/ai/spend.py).
+dashboard that replace the environment's (services/ai/spend.py). Migration 0060 adds a
+conversation's `pending`, the user's turn running now as shown so far (services/ai/conversations.py).
 
 A turn's `messages` are replayed verbatim by every later turn of its
 conversation, so they are written once and never edited; a failed turn has
@@ -42,6 +43,8 @@ class AiConversation(BaseModel):
     created_at = DateTimeField(default=_now)
     updated_at = DateTimeField(default=_now)
     busy_until = DateTimeField(null=True)
+    # The user's turn running now, as shown so far; null when none runs (migration 0060)
+    pending = BinaryJSONField(null=True)
 
     class Meta:
         table_name = "ai_conversations"

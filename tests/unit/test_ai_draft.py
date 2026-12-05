@@ -407,7 +407,9 @@ class TestRoomChat:
         async def get(conversation_id, user_id):
             return row
 
-        async def claim(*a):
+        async def claim(*a, pending=None):
+            # A room's chat is the user's own turn: it shows while it runs, like the AI desk's
+            seen["pending"] = pending
             return True
 
         async def history(*a):
@@ -443,6 +445,7 @@ class TestRoomChat:
         assert seen["header"] == "[Today]\n[room of chat 5]"
         assert seen["turn"].tools is agent.TOOLS and seen["turn"].allowed is agent.ALLOWED
         assert seen["turn"].draft_note_id is None
+        assert seen["pending"]["message"] == "Plan my draft" and seen["turn"].pending_since is not None
 
 
 # ------------------------------- the switch ------------------------------- #
