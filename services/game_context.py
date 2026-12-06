@@ -60,20 +60,25 @@ class GameContext:
                     by_date_team.setdefault((game.game_date, team_id), []).append(game)
         return cls(by_date_team, by_id)
 
+    def _game(self, row):
+        """The row's game, or None when unresolvable."""
+        game = self._by_id.get(getattr(row, "game_id", None))
+        if game is not None:
+            return game
+        # No stored id: fall back to the inference, which refuses to guess
+        # when the schedule offers more than one candidate.
+        candidates = self._by_date_team.get((row.game_date, row.team_id), [])
+        return candidates[0] if len(candidates) == 1 else None
+
     def of(self, row) -> dict:
         """`{game_id, home, opponent}` for one row, or `{}` when unresolvable.
 
         Returned as a dict so callers can splat it into a `GameLog(...)` and let
         the model's own defaults stand in when the fixture is unknown.
         """
-        game = self._by_id.get(getattr(row, "game_id", None))
+        game = self._game(row)
         if game is None:
-            # No stored id: fall back to the inference, which refuses to guess
-            # when the schedule offers more than one candidate.
-            candidates = self._by_date_team.get((row.game_date, row.team_id), [])
-            if len(candidates) != 1:
-                return {}
-            game = candidates[0]
+            return {}
         home = game.home_team_id == row.team_id
         return {
             "game_id": game.game_id,
@@ -81,3 +86,21 @@ class GameContext:
             "opponent": game.away_team_id if home else game.home_team_id,
         }
 
+    def score(self, row) -> dict:
+        """`{team_score, opp_score}` for one row once its game is final, else `{}`.
+
+        The row's own team first. Only a final game answers: a score stored
+        while the game runs is not the result yet, and a game the row cannot be
+        tied to has no result to show. Like `of`, splat it into a `GameLog(...)`.
+        """
+        game = self._game(row)
+        if game is None or game.status != "final" or game.home_score is None or game.away_score is None:
+            return {}
+        # A row without a team (or with neither side's) can't say whose score is whose.
+        if row.team_id not in (game.home_team_id, game.away_team_id):
+            return {}
+        home = game.home_team_id == row.team_id
+        return {
+            "team_score": game.home_score if home else game.away_score,
+            "opp_score": game.away_score if home else game.home_score,
+        }

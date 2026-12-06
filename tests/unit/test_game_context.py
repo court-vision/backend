@@ -175,3 +175,48 @@ def test_for_rows_does_not_load_the_fallback_for_a_fully_resolved_log(monkeypatc
     GameContext.for_rows([row_with_game("0022600001")])
 
     assert stub.queries == 1, "a second query means the date fallback ran anyway"
+
+
+# ---- the final score, for the summary's box scores -------------------------
+
+
+def scored(game_id, home, away, home_score, away_score, status="final", day=1):
+    g = game(game_id, home, away, day)
+    g.home_score, g.away_score, g.status = home_score, away_score, status
+    return g
+
+
+def test_a_final_game_gives_each_side_its_own_score_first():
+    g = scored("0022600001", "LAL", "BOS", 112, 104)
+    ctx = GameContext({}, {g.game_id: g})
+    assert ctx.score(row_with_game("0022600001", "LAL")) == {"team_score": 112, "opp_score": 104}
+    assert ctx.score(row_with_game("0022600001", "BOS")) == {"team_score": 104, "opp_score": 112}
+
+
+def test_a_game_still_running_has_no_score_yet():
+    # The score written while a game runs is not its result.
+    g = scored("0022600001", "LAL", "BOS", 61, 58, status="in_progress")
+    assert GameContext({}, {g.game_id: g}).score(row_with_game("0022600001")) == {}
+
+
+def test_a_final_game_missing_a_score_has_none():
+    g = scored("0022600001", "LAL", "BOS", 112, None)
+    assert GameContext({}, {g.game_id: g}).score(row_with_game("0022600001")) == {}
+
+
+def test_the_score_falls_back_to_the_date_like_the_fixture_does():
+    g = scored("0022600001", "LAL", "BOS", 99, 101)
+    by_date = {(g.game_date, "LAL"): [g]}
+    assert GameContext(by_date, {}).score(row("LAL")) == {"team_score": 99, "opp_score": 101}
+
+
+def test_an_unresolvable_row_has_no_score():
+    two = [scored("0022600001", "LAL", "BOS", 1, 2), scored("0022600002", "LAL", "NYK", 3, 4)]
+    by_date = {(two[0].game_date, "LAL"): two}
+    assert GameContext(by_date, {}).score(row("LAL")) == {}
+
+
+def test_a_row_without_a_team_has_no_score():
+    # Its stored game id finds the game, but not which side he played for.
+    g = scored("0022600001", "LAL", "BOS", 112, 104)
+    assert GameContext({}, {g.game_id: g}).score(row_with_game("0022600001", None)) == {}

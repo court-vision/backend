@@ -336,6 +336,7 @@ class PlayerService:
             GameLog(
                 date=str(g.game_date),
                 **fixtures.of(g),
+                **fixtures.score(g),
                 fpts=g.fpts,
                 pts=g.pts,
                 reb=g.reb,
