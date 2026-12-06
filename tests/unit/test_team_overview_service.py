@@ -1071,7 +1071,9 @@ def test_a_first_projection_that_fails_is_unavailable_until_the_retry(monkeypatc
     assert svc._seasons._rows[23].ttl == svc.SEASON_RETRY
 
 
-def test_projections_run_one_league_at_a_time(monkeypatch):
+def test_projections_of_several_leagues_are_made_side_by_side(monkeypatch):
+    """One after another, an account's fourth league waited on the three before it (2.5 s Home
+    loads); the CPU pool and the ESPN slots bound them now."""
     running, peak = 0, 0
 
     async def project(league_info):
@@ -1087,7 +1089,164 @@ def test_projections_run_one_league_at_a_time(monkeypatch):
     async def scenario():
         return await asyncio.gather(*(svc._season(team_ctx(n), ESPN) for n in (21, 23, 24)))
 
-    assert [s for s, _ in asyncio.run(scenario())] == ["ready"] * 3 and peak == 1
+    assert [s for s, _ in asyncio.run(scenario())] == ["ready"] * 3 and peak == 3
+
+
+def test_an_account_of_five_teams_is_read_in_one_wave(monkeypatch):
+    teams = [team_ctx(n) for n in (21, 23, 24, 25, 30)]
+    h = Harness(monkeypatch, teams, account())
+    running, peak = 0, 0
+    inner = svc.team_overview
+
+    async def counted(team, acct):
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        await asyncio.sleep(0.01)
+        running -= 1
+        return await inner(team, acct)
+
+    monkeypatch.setattr(svc, "team_overview", counted)
+    h.boards = {t.team_id: _actions() for t in teams}
+    assert len(h.overview().teams) == 5 and peak == 5
+
+
+# ------------------------------- shared across processes ------------------------------- #
+
+
+def _another_process():
+    """What a second worker process has of its own: nothing kept, nothing being made."""
+    svc._seasons.clear()
+    svc._projecting.clear()
+
+
+def test_a_projection_one_process_made_answers_another(monkeypatch, shared_redis):
+    calls = []
+
+    async def project(league_info):
+        calls.append(league_info.league_id)
+        return PROJECTION
+
+    monkeypatch.setattr(svc, "league_projection", project)
+
+    async def scenario():
+        first = await svc._season(team_ctx(23), ESPN)
+        _another_process()
+        return first, await svc._season(team_ctx(23), ESPN)
+
+    (state, held), (again, shared) = asyncio.run(scenario())
+    assert state == again == "ready" and calls == [1]
+    # the shared copy is the overview's part of it, and answers exactly as the whole one does
+    assert svc.season_of(shared.projection, shared.as_of, 5) == svc.season_of(PROJECTION, held.as_of, 5)
+    assert shared.as_of == held.as_of
+    assert [t["mine"] for t in shared.projection["teams"]] == [True]
+
+
+def test_a_shared_projection_is_kept_no_longer_than_the_one_it_was(monkeypatch, shared_redis):
+    calls = []
+
+    async def project(league_info):
+        calls.append(league_info.league_id)
+        return PROJECTION
+
+    monkeypatch.setattr(svc, "league_projection", project)
+    wall = [1_000_000.0]
+    monkeypatch.setattr(svc.clock, "time", lambda: wall[0])
+
+    async def scenario():
+        await svc._season(team_ctx(23), ESPN)
+        _another_process()
+        wall[0] += svc.SEASON_TTL - 60          # a minute left: taken, kept for that minute
+        await svc._season(team_ctx(23), ESPN)
+        left = svc._seasons._rows[23].ttl
+        _another_process()
+        wall[0] += 61                           # past it: made again
+        await svc._season(team_ctx(23), ESPN)
+        return left
+
+    left = asyncio.run(scenario())
+    assert 59 < left <= 60 and calls == [1, 1]
+    assert shared_redis.expires[next(iter(shared_redis.expires))] == svc.SEASON_TTL   # Redis drops it too
+
+
+def test_a_league_without_a_projection_is_shared_but_a_failed_read_is_not(monkeypatch, shared_redis):
+    async def unavailable(league_info):
+        raise LeagueProjectionUnavailable("LEAGUE_PROJECTION_POINTS_ONLY", "points only")
+
+    async def broken(league_info):
+        raise RuntimeError("espn fell over")
+
+    monkeypatch.setattr(svc, "league_projection", unavailable)
+    assert asyncio.run(svc._season(team_ctx(23), ESPN)) == ("unavailable", None)
+    monkeypatch.setattr(svc, "league_projection", broken)
+    assert asyncio.run(svc._season(team_ctx(24), ESPN)) == ("unavailable", None)
+    kept = {k.rsplit(":", 1)[1] for k in shared_redis.values}
+    assert kept == {"23"}
+    _another_process()
+    asked = []
+
+    async def project(league_info):
+        asked.append(1)
+        return PROJECTION
+
+    monkeypatch.setattr(svc, "league_projection", project)
+    assert asyncio.run(svc._season(team_ctx(23), ESPN)) == ("unavailable", None) and asked == []
+    assert asyncio.run(svc._season(team_ctx(24), ESPN))[0] == "ready" and asked == [1]
+
+
+def test_without_redis_each_process_makes_its_own(monkeypatch, shared_redis):
+    calls = []
+
+    async def project(league_info):
+        calls.append(league_info.league_id)
+        return PROJECTION
+
+    monkeypatch.setattr(svc, "league_projection", project)
+    shared_redis.fail = True
+
+    async def scenario():
+        first = await svc._season(team_ctx(23), ESPN)
+        _another_process()
+        return first, await svc._season(team_ctx(23), ESPN)
+
+    first, second = asyncio.run(scenario())
+    assert first[0] == second[0] == "ready" and calls == [1, 1]
+
+
+def test_numpy_numbers_in_a_projection_are_shared_as_numbers(monkeypatch, shared_redis):
+    import numpy as np
+
+    projection = {**PROJECTION, "teams_count": np.int64(10),
+                  "teams": [{"mine": True, "wins": np.int64(3), "losses": 2, "ties": 0, "standing": np.int64(4),
+                             "playoff_odds": np.float64(0.81)}]}
+
+    async def project(league_info):
+        return projection
+
+    monkeypatch.setattr(svc, "league_projection", project)
+
+    async def scenario():
+        await svc._season(team_ctx(23), ESPN)
+        _another_process()
+        return await svc._season(team_ctx(23), ESPN)
+
+    state, held = asyncio.run(scenario())
+    season, win = svc.season_of(held.projection, held.as_of, 5)
+    assert state == "ready" and (season.wins, season.standing, season.teams, season.playoff_odds) == (3, 4, 10, 0.81)
+    assert win == 0.64
+
+
+def test_an_unreadable_shared_projection_is_made_again(monkeypatch, shared_redis):
+    calls = []
+
+    async def project(league_info):
+        calls.append(1)
+        return PROJECTION
+
+    monkeypatch.setattr(svc, "league_projection", project)
+    from core import shared_state
+    shared_redis.values[shared_state.key("kept", svc._shared_key(23))] = "{not json"
+    assert asyncio.run(svc._season(team_ctx(23), ESPN))[0] == "ready" and calls == [1]
 
 
 # ------------------------------- the real shapes ------------------------------- #
