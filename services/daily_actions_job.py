@@ -135,20 +135,26 @@ def tipped(state: LineupState, now: datetime) -> bool:
 def next_step(data: DailyActionsData, pending: Pending, *, adds_left: bool = True) -> Step:
     """The list's next move of the kinds the pass makes. IR first: a healthy player back from IR
     takes an open spot before a free agent does, and an injured one into IR opens one. Then the
-    pickup for an open spot, unless the league's adds are used up or a scheduled add-only pickup
-    needs the spot. `adds_left` False: the pass can make no more writes for a pickup."""
+    pickup for an open spot, unless the league's adds are used up (the list then offers none and
+    says why, `adds_blocked`; `budget_block` checks again) or a scheduled add-only pickup needs the
+    spot. `adds_left` False: the pass can make no more writes for a pickup."""
     ir = tuple(a for a in data.actions if a.kind in IR_KINDS and a.moves and a.blocked_reason is None)
     if ir:
         return Step("ir", ir)
     add = next((a for a in data.actions if a.kind == "add" and a.transaction is not None), None)
     state = data.lineup
-    unread = (add is None and state is not None and open_spots(state) > 0
+    spot = state is not None and open_spots(state) > 0
+    # The list offers no pickup because the league's adds are used up: the spot is held, not unread
+    spent = add is None and spot and bool(data.adds_blocked)
+    unread = (add is None and spot and not spent
               and bool(data.streamers_error) and data.streamers_error not in POOL_FOR_GOOD)
-    if add is None and not unread:
+    if add is None and not unread and not spent:
         return Step("done")
     if state is not None and pending.add_only and open_spots(state) <= len(pending.add_only):
         name, day = min(pending.add_only, key=lambda p: p[1])
         return Step("held", why=f"The open spot is kept for the pickup you scheduled: {name} on {_day(day)}")
+    if spent:
+        return Step("held", why=f"An open spot stays open: {data.adds_blocked}")
     if state is not None and state.nba_date:
         blocked = budget_block(state.acquisitions, date.fromisoformat(state.nba_date), pending=pending.days)
         if blocked is not None:
