@@ -54,6 +54,7 @@ def clean_tables(integration_db):
             usr.users,
             nba.player_availability,
             nba.availability_reports,
+            nba.news_claims,
             nba.news_item_players,
             nba.news_item_teams,
             nba.news_items,

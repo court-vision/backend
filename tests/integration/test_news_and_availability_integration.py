@@ -1,6 +1,7 @@
 """
 Integration: migration 0035 (news items, availability, roster_moves reactions),
-and 0061 (day-to-day as its own verdict).
+0061 (day-to-day as its own verdict) and 0062 (what a decision model read a
+news item as saying about a player's next game).
 
 The models round-trip against the real tables; the generated `search` column
 fills itself; one counted availability reaction per (team, day, trigger player)
@@ -20,6 +21,7 @@ from db.migrate import MIGRATIONS_DIR
 from db.models.nba import (
     AvailabilityReport,
     NBATeam,
+    NewsClaim,
     NewsItem,
     NewsItemPlayer,
     NewsItemTeam,
@@ -135,9 +137,12 @@ def test_0035_rollback_applies_and_the_forward_file_restores_it(integration_db):
     acting_forward = (Path(MIGRATIONS_DIR) / "0044__dime_acting.sql").read_text()
     daily_forward = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.sql").read_text()
     day_to_day_forward = (Path(MIGRATIONS_DIR) / "0061__day_to_day_verdict.sql").read_text()
+    claims_forward = (Path(MIGRATIONS_DIR) / "0062__news_claims.sql").read_text()
+    claims_rollback = (Path(MIGRATIONS_DIR) / "0062__news_claims.rollback.sql").read_text()
     assert _tables() == set(NEW_TABLES) and _trigger_column()
     try:
         with db.atomic():
+            db.execute_sql(claims_rollback)         # 0062's table references the items: it goes first
             db.execute_sql(rollback)
         assert _tables() == set() and not _trigger_column()
     finally:
@@ -146,6 +151,7 @@ def test_0035_rollback_applies_and_the_forward_file_restores_it(integration_db):
             db.execute_sql(acting_forward)          # 0044 widened the source CHECK after it ('autopilot')
             db.execute_sql(daily_forward)           # and 0057 after that ('daily_actions')
             db.execute_sql(day_to_day_forward)      # and 0061 the verdict CHECKs ('day_to_day')
+            db.execute_sql(claims_forward)          # and 0062 the claims read from the items
     assert _tables() == set(NEW_TABLES) and _trigger_column()
     with db.atomic():
         db.execute_sql(forward)                     # idempotent: a second apply is a no-op
@@ -175,3 +181,58 @@ def test_0061_day_to_day_is_a_verdict_and_its_rollback_reads_it_as_questionable(
             db.execute_sql(forward)
     PlayerAvailability.update(verdict="day_to_day").execute()
     assert PlayerAvailability.get(PlayerAvailability.player == player.id).verdict == "day_to_day"
+
+
+def _claims_table() -> bool:
+    return db.execute_sql("SELECT to_regclass('nba.news_claims') IS NOT NULL").fetchone()[0]
+
+
+def test_0062_a_claim_is_kept_once_per_item_and_player_and_goes_with_its_item(player):
+    item = NewsItem.create(source="rotowire_rss", source_item_id="rw-2", published_at=NOW,
+                           headline="Gilgeous-Alexander: Questionable for Wednesday",
+                           body="Gilgeous-Alexander (knee) is questionable for Wednesday's game against Denver.",
+                           kind="availability")
+    claim = NewsClaim.create(news_item=item, player=player, game_date=date(2026, 10, 21), game_id="0022600017",
+                             claimed_at=NOW, states_status=0.97, status="questionable", confidence=0.86,
+                             probabilities={"out": 0.01, "doubtful": 0.04, "questionable": 0.89,
+                                            "probable": 0.05, "available": 0.01},
+                             blurb_status="questionable", model="typesafe/jev-1.14-20261014",
+                             input_tokens=412, cost_usd=0.000017304)
+    stored = NewsClaim.get_by_id(claim.id)
+    assert (stored.status, stored.blurb_status, stored.probabilities["questionable"]) == (
+        "questionable", "questionable", 0.89)
+    assert stored.cost_usd == pytest.approx(0.000017304) and stored.created_at is not None
+
+    # A question the model refused leaves its columns empty; the row still says the item was read.
+    other = Player.create(id=203999, espn_id=3112335, name="Nikola Jokić", name_normalized="nikola jokić",
+                          created_at=datetime.utcnow(), updated_at=datetime.utcnow())
+    refused = NewsClaim.create(news_item=item, player=other, game_date=date(2026, 10, 21), game_id="0022600017",
+                               claimed_at=NOW, model="typesafe/jev-1.14-20261014")
+    assert (refused.states_status, refused.status, refused.input_tokens, refused.cost_usd) == (None, None, 0, 0)
+
+    with pytest.raises(IntegrityError), db.atomic():   # one reading per item and player
+        NewsClaim.create(news_item=item, player=player, game_date=date(2026, 10, 21), game_id="0022600017",
+                         claimed_at=NOW, model="typesafe/jev-1.14")
+    with pytest.raises(IntegrityError), db.atomic():   # day-to-day is ESPN's word, never a claim's
+        NewsClaim.update(status="day_to_day").where(NewsClaim.id == claim.id).execute()
+    with pytest.raises(IntegrityError), db.atomic():   # a probability, not a percentage
+        NewsClaim.update(states_status=97).where(NewsClaim.id == claim.id).execute()
+
+    item.delete_instance()
+    assert NewsClaim.select().count() == 0
+
+
+def test_0062_rollback_applies_and_the_forward_file_restores_it(integration_db):
+    forward = (Path(MIGRATIONS_DIR) / "0062__news_claims.sql").read_text()
+    rollback = (Path(MIGRATIONS_DIR) / "0062__news_claims.rollback.sql").read_text()
+    assert _claims_table()
+    try:
+        with db.atomic():
+            db.execute_sql(rollback)
+        assert not _claims_table()
+    finally:
+        with db.atomic():
+            db.execute_sql(forward)
+    assert _claims_table()
+    with db.atomic():
+        db.execute_sql(forward)                     # idempotent: a second apply is a no-op
