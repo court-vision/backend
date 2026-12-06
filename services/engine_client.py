@@ -96,10 +96,13 @@ def python_nights(player: live.LivePlayer, game_days: Sequence[date], reach: dat
 
 
 def _off(a: Any, b: Any) -> float:
+    """How far apart two numbers are; inf when either is missing or not a finite number (a NaN
+    compares as nothing, so it must never read as the same)."""
     try:
-        return abs(float(a) - float(b))
+        off = abs(float(a) - float(b))
     except (TypeError, ValueError):
         return math.inf
+    return off if math.isfinite(off) else math.inf
 
 
 def compare_player(python: Sequence[Mapping[str, Any]], team: Optional[str],

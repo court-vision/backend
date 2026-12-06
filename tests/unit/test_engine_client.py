@@ -135,6 +135,8 @@ def test_missing_nights_a_moved_team_or_a_player_left_out_differ():
     assert ec.compare_player(ours, "SAS", {"team": "SAS", "nights": ours[:2]})[0] == ["nights"]
     assert ec.compare_player(ours, "SAS", {"team": "OKC", "nights": ours}) == (["team"], 0.0)
     assert ec.compare_player(ours, "SAS", {"player_id": 1, "absent": "no projection"})[0] == ["absent"]
+    nan = [{**n, "chance": float("nan")} for n in ours]
+    assert ec.compare_player(ours, "SAS", {"team": "SAS", "nights": nan}) == (["chance"], math.inf)
     within = [{**n, "chance": n["chance"] + 1e-12} for n in ours]
     assert ec.compare_player(ours, "SAS", {"team": "SAS", "nights": within})[0] == []
 
