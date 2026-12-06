@@ -99,6 +99,9 @@ class LiveSnapshot:
     as_of: date
     version: Optional[str]                  # the coefficients that built it
     players: dict[int, LivePlayer]
+    # The data platform's run that stored it (`pipeline_run_id`): a rebuild the same morning
+    # is another run. The pricing engine's shadow reads it to compare the same snapshot.
+    run_id: Optional[str] = None
 
 
 def parse_timeline(raw: object) -> tuple[Run, ...]:
@@ -308,6 +311,7 @@ def load(season: str, day: date, fresh_days: int = FRESH_DAYS, source: str = SOU
         return None
     players: dict[int, LivePlayer] = {}
     version: Optional[str] = None
+    run_id: Optional[str] = None
     records = (
         PlayerProjection.select(PlayerProjection, Player)
         .join(Player)
@@ -316,6 +320,7 @@ def load(season: str, day: date, fresh_days: int = FRESH_DAYS, source: str = SOU
     for rec in records:
         raw: Mapping = rec.raw if isinstance(rec.raw, Mapping) else {}
         version = version or (str(raw["version"]) if raw.get("version") else None)
+        run_id = run_id or (str(rec.pipeline_run_id) if rec.pipeline_run_id else None)
         try:
             games = float(raw.get("games"))
         except (TypeError, ValueError):
@@ -330,4 +335,4 @@ def load(season: str, day: date, fresh_days: int = FRESH_DAYS, source: str = SOU
         )
     if not players:
         return None
-    return LiveSnapshot(as_of=latest, version=version, players=players)
+    return LiveSnapshot(as_of=latest, version=version, players=players, run_id=run_id)
