@@ -14,6 +14,8 @@ class GameLog(ApiModel):
     game_id: Optional[str] = Field(None, description="NBA game ID when the stored schedule identifies a unique matchup")
     opponent: Optional[str] = Field(None, description="Opponent team abbreviation")
     home: Optional[bool] = Field(None, description="Whether this was a home game")
+    team_score: Optional[int] = Field(None, description="His team's final score; null until the game is final or when the game is unknown")
+    opp_score: Optional[int] = Field(None, description="The opponent's final score; null until the game is final or when the game is unknown")
     fpts: int = Field(..., description="Fantasy points scored")
     pts: int = Field(..., description="Points")
     reb: int = Field(..., description="Rebounds")

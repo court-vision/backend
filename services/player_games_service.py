@@ -57,6 +57,7 @@ class PlayerGamesService:
                 GameLog(
                     date=g.game_date.isoformat(),
                     **fixtures.of(g),
+                    **fixtures.score(g),
                     fpts=g.fpts,
                     pts=g.pts,
                     reb=g.reb,
