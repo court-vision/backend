@@ -214,3 +214,9 @@ def test_an_unresolvable_row_has_no_score():
     two = [scored("0022600001", "LAL", "BOS", 1, 2), scored("0022600002", "LAL", "NYK", 3, 4)]
     by_date = {(two[0].game_date, "LAL"): two}
     assert GameContext(by_date, {}).score(row("LAL")) == {}
+
+
+def test_a_row_without_a_team_has_no_score():
+    # Its stored game id finds the game, but not which side he played for.
+    g = scored("0022600001", "LAL", "BOS", 112, 104)
+    assert GameContext({}, {g.game_id: g}).score(row_with_game("0022600001", None)) == {}

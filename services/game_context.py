@@ -96,6 +96,9 @@ class GameContext:
         game = self._game(row)
         if game is None or game.status != "final" or game.home_score is None or game.away_score is None:
             return {}
+        # A row without a team (or with neither side's) can't say whose score is whose.
+        if row.team_id not in (game.home_team_id, game.away_team_id):
+            return {}
         home = game.home_team_id == row.team_id
         return {
             "team_score": game.home_score if home else game.away_score,
