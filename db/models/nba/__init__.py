@@ -22,6 +22,7 @@ from db.models.nba.games import Game
 from db.models.nba.player_injuries import PlayerInjury
 from db.models.nba.news import NewsItem, NewsItemPlayer, NewsItemTeam
 from db.models.nba.availability import AvailabilityReport, PlayerAvailability
+from db.models.nba.news_claims import NewsClaim
 from db.models.nba.live_player_stats import LivePlayerStats
 from db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
 from db.models.nba.player_rolling_stats import PlayerRollingStats
@@ -60,6 +61,7 @@ __all__ = [
     "NewsItemTeam",
     "AvailabilityReport",
     "PlayerAvailability",
+    "NewsClaim",
     # Live data
     "LivePlayerStats",
     "LiveGameScoreSnapshot",
