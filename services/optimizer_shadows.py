@@ -1,11 +1,14 @@
 """
 Writes each Rust optimizer shadow comparison to ops.optimizer_shadows.
 
-services/optimizer_client.py asks the features service, in shadow, each question Python
-answers, and logs what came of it: the verdict (`optimizer_parity`), a call that failed
-(`optimizer_shadow_failed`) or one skipped for a full queue (`optimizer_shadow_skipped`). Each
-of those is also handed to `record`, which only puts a row on a bounded queue: it runs on the
-shadow thread, or for a skip on the request's own, and must never wait on the database.
+services/optimizer_client.py asks the features service, in shadow, the stream planner's
+questions Python answers, and logs what came of it: the verdict (`optimizer_parity`), a call
+that failed (`optimizer_shadow_failed`) or one skipped for a full queue
+(`optimizer_shadow_skipped`). Where Rust answers (the streaming line and the trade finder), a
+call that fails, for Python to answer instead, is a `failed` row too
+(`optimizer_answer_failed`). Each of those is handed to `record`, which only puts a row on a
+bounded queue: it runs on the shadow thread or the request's own, and must never wait on the
+database.
 `keep_writing()` (started by main.py's lifespan) inserts what is queued every FLUSH_SECONDS
 through the DB runtime, and once an hour deletes rows older than RETENTION_DAYS. The
 data-platform dashboard's Latency page reads the table.
@@ -31,7 +34,7 @@ from db.base import db_operation
 from db.models.optimizer_shadow import OptimizerShadow
 
 OUTCOMES = frozenset({"same", "tie", "mismatch", "failed", "skipped"})
-# Whose answer the user got. Python answers every question until the plan's step 4.
+# Whose answer the user got: Python's on every row, a shadow's or a failed Rust answer's.
 PYTHON, RUST = "python", "rust"
 
 FLUSH_SECONDS = 10.0

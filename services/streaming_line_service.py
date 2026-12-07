@@ -13,15 +13,16 @@ the same read). Each matchup gets its own adds: the current one what's left of i
 the pickups scheduled in it, a later one its whole allowance, and none more than the
 season cap leaves.
 
-Each matchup's plans take up to a second, so a window is at most `MAX_MATCHUPS` long;
-the rest of the season needs an overnight run. ESPN points leagues only, as the league
+Each matchup's plans take up to a second in Python, so a window is at most `MAX_MATCHUPS`
+long; the rest of the season needs an overnight run. The features service's Rust port
+answers the whole window in one call, its matchups solved side by side, and Python works
+it out matchup by matchup when the service can't (`optimizer_client.answer_line`). ESPN points leagues only, as the league
 projection: the same 400 codes for anything else.
 """
 
 from __future__ import annotations
 
 import asyncio
-import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -239,16 +240,18 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
             unplanned.append(m)
         window.append((m, days, adds))
 
-    # Python answers, matchup by matchup; the Rust service is asked the whole window in shadow
-    results: list[sl.MatchupLine] = []
-    started = time.perf_counter()
-    for _m, days, adds in window:
-        results.append(await run_cpu("streaming_line.matchup", sl.matchup_line, players, free_agents, days, slots,
-                                     adds, rehold_after=rehold_after))
-    oc.shadow_line(players, free_agents, [(days, adds) for _, days, adds in window], slots, results,
-                   (time.perf_counter() - started) * 1000, rehold_after=rehold_after,
-                   context={"caller": "streaming_line", "league_id": league_info.league_id,
-                            "window": f"{first}-{last}"})
+    # The Rust service answers the whole window in one call; Python works it out matchup by matchup
+    # when the service can't
+    answered = await asyncio.to_thread(oc.answer_line, players, free_agents,
+                                       [(days, adds) for _, days, adds in window], slots,
+                                       rehold_after=rehold_after,
+                                       context={"caller": "streaming_line", "league_id": league_info.league_id,
+                                                "window": f"{first}-{last}"})
+    results: list[sl.MatchupLine] = list(answered or [])
+    if answered is None:
+        for _m, days, adds in window:
+            results.append(await run_cpu("streaming_line.matchup", sl.matchup_line, players, free_agents, days,
+                                         slots, adds, rehold_after=rehold_after))
 
     matchups = []
     worth_by: dict[int, list[float]] = {p.espn_id: [] for p in players}
