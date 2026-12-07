@@ -288,23 +288,53 @@ def line_to_json(line: Any) -> dict[str, Any]:
     }
 
 
+def _number(value: Any, name: str) -> float:
+    """A finite number from an answer, or ValueError: serde_json writes a NaN or an infinity as
+    null, and a null kept in a line would fail later, outside the fallback."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"{name} is not a finite number: {value!r}")
+    return value
+
+
+def _count(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ValueError(f"{name} is not a whole number: {value!r}")
+    return value
+
+
+def _maybe(read: Callable[[Any, str], Any], value: Any, name: str) -> Any:
+    return None if value is None else read(value, name)
+
+
+def _service_ms(answer: Mapping[str, Any]) -> Optional[float]:
+    """The service's own time from an answer, for the log only: anything else than a finite
+    number reads as None, so it never fails an answer."""
+    ms = answer.get("ms")
+    if isinstance(ms, bool) or not isinstance(ms, (int, float)) or not math.isfinite(ms):
+        return None
+    return round(float(ms), 1)
+
+
 def line_from_json(d: Mapping[str, Any]) -> Any:
-    """The service's answer for one matchup as the `MatchupLine` Python would have worked out."""
+    """The service's answer for one matchup as the `MatchupLine` Python would have worked out.
+    ValueError when a number in it isn't one (the caller then answers in Python)."""
     from services import streaming_line as sl
 
     return sl.MatchupLine(
-        days=d["days"],
-        adds=d["adds"],
-        base=d["base"],
-        lanes=tuple(sl.Lane(ln["lane"], ln["holder"], ln["total"], ln["gain"], ln["adds"], ln["optimal"])
+        days=_count(d["days"], "days"),
+        adds=_maybe(_count, d["adds"], "adds"),
+        base=_number(d["base"], "base"),
+        lanes=tuple(sl.Lane(_count(ln["lane"], "lane"), _count(ln["holder"], "holder"),
+                            _number(ln["total"], "total"), _number(ln["gain"], "gain"),
+                            _count(ln["adds"], "lane adds"), bool(ln["optimal"]))
                     for ln in d["lanes"]),
-        worth_running=d["worth_running"],
-        line=d["line"],
-        line_low=d["line_low"],
-        games=d["games"],
-        low_games=d["low_games"],
-        streamed=tuple(d["streamed"]),
-        worth={int(k): v for k, v in d["worth"]},
+        worth_running=_count(d["worth_running"], "worth_running"),
+        line=_maybe(_number, d["line"], "line"),
+        line_low=_maybe(_number, d["line_low"], "line_low"),
+        games=_number(d["games"], "games"),
+        low_games=_number(d["low_games"], "low_games"),
+        streamed=tuple(_count(k, "streamed") for k in d["streamed"]),
+        worth={int(k): _number(v, "worth") for k, v in d["worth"]},
     )
 
 
@@ -539,11 +569,12 @@ def answer_line(players: Sequence[Any], free_agents: Sequence[Any],
         lines = [line_from_json(m) for m in answer["matchups"]]
         if len(lines) != len(matchups):
             raise ValueError(f"{len(lines)} lines for {len(matchups)} matchups")
+        service_ms = _service_ms(answer)
     except Exception as exc:
         _answer_failed("stream_line", exc, ctx)
         return None
     log.info("optimizer_answered", endpoint="stream_line", rust_ms=round(rust_ms, 1),
-             service_ms=round(answer.get("ms") or 0.0, 1), solves=answer.get("solves"), matchups=len(lines),
+             service_ms=service_ms, solves=answer.get("solves"), matchups=len(lines),
              free_agents=len(payload["free_agents"]), days=len(payload["days"]), **ctx)
     return lines
 
@@ -567,11 +598,12 @@ def answer_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         answer = request_trades(call.payload, timeout=TRADES_ANSWER_TIMEOUT)
         rust_ms = (time.perf_counter() - sent) * 1000
         result = lm.trades_response(league, call.inputs, call.raw, search_from_json(answer, call.players))
+        service_ms = _service_ms(answer)
     except Exception as exc:
         _answer_failed("trades_find", exc, ctx)
         return None
     log.info("optimizer_answered", endpoint="trades_find", build_ms=round((sent - started) * 1000, 1),
-             rust_ms=round(rust_ms, 1), service_ms=round(answer.get("ms") or 0.0, 1),
+             rust_ms=round(rust_ms, 1), service_ms=service_ms,
              rosters=len(call.payload["rosters"]), players=len(call.payload["players"]),
              free_agents=len(call.payload["free_agents"]), days=call.payload["days"], tried=result["tried"],
              valued=result["valued"], complete=result["complete"], trades=len(result["trades"]), **ctx)
