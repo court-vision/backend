@@ -13,6 +13,9 @@ read every minute) cap the chance he plays each one (`cv_core.availability`):
 the morning's projection knows his missed games and an OUT on his next game,
 not the questionable or doubtful tag put on him since.
 
+The pricing engine on the features service is asked the same now and then, in
+shadow (`services.engine_client`); nothing it answers reaches a price yet.
+
 None means "decide as before": a league scored by categories (a stream there is
 worth what the matchup's open categories make it, which no single number knows),
 a league that scores double-doubles (the projection carries no such line), no
@@ -25,6 +28,7 @@ Sync: call through `run_db`.
 
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Iterable, Mapping, Optional
@@ -34,7 +38,7 @@ from cv_core.availability import game_caps
 from core.logging import get_logger
 from core.settings import settings
 from core.sync_cache import SyncTTLCache
-from services import live_projection, schedule_service
+from services import engine_client, live_projection, schedule_service
 from services.live_prices import LivePrice, price
 from utils.espn_helpers import normalize_nba_abbrev
 
@@ -204,6 +208,7 @@ def prices(scoring: "ResolvedScoring", nba_ids: Iterable[Optional[int]] = (), *,
     reach = today + timedelta(days=REACH_DAYS)
     score = scoring.points.score
     standing = _verdicts(today)
+    started = time.perf_counter()
     out: dict[int, LivePrice] = {}
     for nba_id in {i for i in nba_ids if i is not None} | set(nba_of.values()):
         player = snapshot.players.get(nba_id)
@@ -214,6 +219,9 @@ def prices(scoring: "ResolvedScoring", nba_ids: Iterable[Optional[int]] = (), *,
         found = price(player, score, game_days, reach, caps)
         if found is not None:
             out[nba_id] = found
+    # the pricing engine asked the same in shadow, now and then (its plan's step 2)
+    engine_client.shadow_lines(snapshot, inputs.game_days, today, reach, out,
+                               (time.perf_counter() - started) * 1000)
     return LivePrices(as_of=snapshot.as_of, today=today, by_id=out, nba_of=nba_of)
 
 
