@@ -330,6 +330,36 @@ def test_a_line_service_that_fails_leaves_python_to_answer(shadow, answer, error
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("field", ["games", "low_games", "base", "worth"])
+def test_a_line_answer_with_a_null_number_leaves_python_to_answer(shadow, field):
+    # serde_json writes a NaN or an infinity as null: such a line fails here, not later in the route
+    wire = [oc.line_to_json(x) for x in python_lines()]
+    if field == "worth":
+        wire[1]["worth"][0][1] = None
+    else:
+        wire[1][field] = None
+    shadow.setattr(oc, "request_line", lambda payload, **_: {"matchups": wire, "solves": 9, "ms": 1.0})
+    assert oc.answer_line(ROSTER, FREE, WEEKS, LINE_SLOTS) is None
+    [row] = rows()
+    assert (row["endpoint"], row["outcome"], row["answered"], row["error"]) == \
+        ("stream_line", "failed", "python", "ValueError")
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("ms", ["12.5", float("nan"), "absent"])
+def test_an_odd_service_time_never_fails_a_line(shadow, ms):
+    answer = {"matchups": [oc.line_to_json(x) for x in python_lines()], "solves": 9}
+    if ms != "absent":
+        answer["ms"] = ms
+    shadow.setattr(oc, "request_line", lambda payload, **_: answer)
+    with capture_logs() as logs:
+        assert oc.answer_line(ROSTER, FREE, WEEKS, LINE_SLOTS) == python_lines()
+    [answered] = [e for e in logs if e["event"] == "optimizer_answered"]
+    assert answered["service_ms"] is None
+    assert rows() == []
+
+
+@pytest.mark.unit
 def test_without_the_token_or_off_the_list_python_answers_lines(shadow):
     shadow.setattr(oc, "request_line", lambda payload, **_: pytest.fail("the service was asked"))
     shadow.setattr(oc, "RUST_ANSWERS", frozenset({"trades_find"}))
@@ -456,6 +486,23 @@ def test_a_trade_service_that_fails_leaves_python_to_search(shadow, failure, err
     [row] = rows()
     assert (row["endpoint"], row["outcome"], row["answered"], row["error"], row["context"]["team_id"]) == \
         ("trades_find", "failed", "python", error, 7)
+
+
+@pytest.mark.unit
+def test_an_odd_service_time_never_fails_a_trade_search(shadow):
+    lg = fit_league()
+    _patch(shadow, lg, FAS)
+    with shadow.context() as mp:
+        mp.setattr(oc, "RUST_ANSWERS", frozenset())
+        python = asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))
+    answer = {**rust_answer(lg, FAS), "ms": "3.5"}
+    shadow.setattr(oc, "request_trades", lambda payload, **_: answer)
+    shadow.setattr(lm, "find_trades", lambda *a, **k: pytest.fail("Python searched"))
+    with capture_logs() as logs:
+        assert asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON)) == python
+    [answered] = [e for e in logs if e["event"] == "optimizer_answered"]
+    assert answered["service_ms"] is None
+    assert rows() == []
 
 
 @pytest.mark.unit
