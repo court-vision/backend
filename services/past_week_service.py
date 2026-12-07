@@ -170,8 +170,9 @@ def week_span(period: int, stored: Iterable[date], matchup_periods: Optional[dic
 
 
 def stored_weeks(own: list[TeamDay], matchup_periods: Optional[dict]) -> list[StoredWeek]:
-    """The team's stored days grouped into weeks, oldest first. The opponent is the one
-    most of the week's days name; a day stored without a week joins the week its date is in."""
+    """The team's stored days grouped into weeks, oldest first. A day joins the week it is
+    tagged with; a day stored without a week joins the week its date is in. The opponent
+    is the one most of the week's days name, those untagged days included."""
     tagged: dict[int, list[TeamDay]] = {}
     for d in own:
         if d.period is not None:
@@ -181,15 +182,17 @@ def stored_weeks(own: list[TeamDay], matchup_periods: Optional[dict]) -> list[St
         span = week_span(period, (d.day for d in tagged[period]), matchup_periods)
         if span is None:
             continue
-        opponents = Counter(d.opponent for d in tagged[period] if d.opponent is not None)
-        weeks.append(StoredWeek(
-            period=period, start=span[0], end=span[1], on_calendar=span[2],
-            opponent=opponents.most_common(1)[0][0] if opponents else None,
-        ))
+        week = StoredWeek(period=period, start=span[0], end=span[1], on_calendar=span[2])
+        week.own.update({d.day: d for d in tagged[period]})
+        weeks.append(week)
     for d in own:
-        week = next((w for w in weeks if w.start <= d.day <= w.end), None)
-        if week is not None and (d.period is None or d.period == week.period):
-            week.own[d.day] = d
+        if d.period is None:
+            week = next((w for w in weeks if w.start <= d.day <= w.end and d.day not in w.own), None)
+            if week is not None:
+                week.own[d.day] = d
+    for week in weeks:
+        opponents = Counter(d.opponent for d in week.own.values() if d.opponent is not None)
+        week.opponent = opponents.most_common(1)[0][0] if opponents else None
     return weeks
 
 
@@ -263,7 +266,7 @@ def build_week(team_id: int, ref: LeagueRef, own_id: int, week: StoredWeek, toda
     """A finished week, every day past, both sides on the lineups stored for each day.
 
     A day with no stored lineup for a side (rare: the nightly capture heals its
-    own gaps) lists that side's nearest stored roster of the week, marked
+    own gaps) lists that side's stored roster nearest that day, marked
     `current` like any day with no record, so every player on it counts.
     """
     dates = week.dates
@@ -273,8 +276,17 @@ def build_week(team_id: int, ref: LeagueRef, own_id: int, week: StoredWeek, toda
     def side(team: Optional[int], day: date) -> RosterSide:
         snap = snaps.get((team, day)) if team is not None else None
         if snap is None:
-            return RosterSide()
+            return nearest(team, day)
         return RosterSide(players=list(snap.players), source=snap.source, captured_at=snap.captured_at)
+
+    def nearest(team: Optional[int], day: date) -> RosterSide:
+        """A day with no stored lineup: the side's stored roster nearest that day (the earlier
+        one on a tie), marked `current` so every player on it counts."""
+        stored = [d for d in dates if team is not None and (team, d) in snaps]
+        if not stored:
+            return RosterSide()
+        near = min(stored, key=lambda d: (abs((d - day).days), d))
+        return RosterSide(players=list(snaps[(team, near)].players), source="current")
 
     def stand_in(team: Optional[int]) -> list:
         stored = [snaps[(team, d)] for d in dates if team is not None and (team, d) in snaps]

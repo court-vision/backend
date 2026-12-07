@@ -10,6 +10,8 @@ from services.past_week_service import StoredWeek, TeamDay
 from services.scoring import CategoryDef, CategoryScoring, DEFAULT_POINT_WEIGHTS
 from services.scoring.resolver import ResolvedScoring
 
+pytestmark = pytest.mark.unit
+
 POINTS = ResolvedScoring("points", None, False, dict(DEFAULT_POINT_WEIGHTS))
 CATS = ResolvedScoring("categories", None, True, dict(DEFAULT_POINT_WEIGHTS),
                        CategoryScoring([CategoryDef.for_key(k) for k in ("pts", "reb", "fg_pct")]))
@@ -40,6 +42,20 @@ def test_a_day_stored_without_its_week_joins_the_week_its_date_is_in(calendar):
     own = [_day(MON), _day(TUE, period=None), _day(WED)]
     (week,) = pw.stored_weeks(own, {})
     assert sorted(week.own) == [MON, TUE, WED]
+
+
+def test_the_opponent_counts_the_untagged_days_too(calendar):
+    own = [_day(MON, opponent=6), _day(TUE, period=None, opponent=9), _day(WED, period=None, opponent=9)]
+    (week,) = pw.stored_weeks(own, {})
+    assert week.opponent == 9 and sorted(week.own) == [MON, TUE, WED]
+
+
+def test_a_tagged_day_stays_with_its_own_week_where_spans_overlap(calendar):
+    # Week 7 is Mon-Wed on the calendar; week 8 is off it, spanned by its own Wed and Thu.
+    own = [_day(MON), _day(TUE), _day(WED, period=8, opponent=4), _day(THU, period=8, opponent=4)]
+    seven, eight = pw.stored_weeks(own, {})
+    assert sorted(seven.own) == [MON, TUE] and sorted(eight.own) == [WED, THU]
+    assert eight.opponent == 4
 
 
 def test_the_stored_days_span_the_week_when_the_calendar_does_not_hold_them(calendar):
@@ -121,3 +137,18 @@ def test_a_category_final_counts_the_active_spots_and_rates_from_makes():
     assert items["fg_pct"] == (round(5 / 18, 4), 0.55, "opp")
     assert (final.your_score, final.opponent_score, final.result) == (1.0, 2.0, "loss")
     assert (final.scoring_format, final.score_source) == ("categories", "box_scores")
+
+
+def test_a_days_stat_line_counts_its_double_double_and_triple_double():
+    from services.matchup_days import player_stat_line
+
+    def player(**stats):
+        base = dict(player_id=1, name="Victor Wembanyama", team="SAS", position="C", had_game=True, fpts=50.0,
+                    pts=0, reb=0, ast=0, stl=0, blk=0, tov=0, min=34, fgm=0, fga=0, fg3m=0, fg3a=0, ftm=0, fta=0)
+        return DailyMatchupPlayerStats(**{**base, **stats})
+
+    line = player_stat_line(player(pts=24, reb=12, blk=10))
+    assert (line.dd, line.td) == (1.0, 1.0)
+    line = player_stat_line(player(pts=24, reb=12, blk=4))
+    assert (line.dd, line.td) == (1.0, 0.0)
+    assert player_stat_line(player(pts=30, reb=8)).dd == 0.0

@@ -52,11 +52,14 @@ class StatLine:
     @classmethod
     def from_game_row(cls, row: Any) -> "StatLine":
         """Game-grain row: also derives double-double / triple-double flags."""
-        line = cls.from_row(row, gp=1.0)
-        tens = sum(1 for v in (line.pts, line.reb, line.ast, line.stl, line.blk) if v >= 10)
-        line.dd = 1.0 if tens >= 2 else 0.0
-        line.td = 1.0 if tens >= 3 else 0.0
-        return line
+        return cls.from_row(row, gp=1.0).with_game_flags()
+
+    def with_game_flags(self) -> "StatLine":
+        """Set the double-double / triple-double flags of a one-game line (in place)."""
+        tens = sum(1 for v in (self.pts, self.reb, self.ast, self.stl, self.blk) if v >= 10)
+        self.dd = 1.0 if tens >= 2 else 0.0
+        self.td = 1.0 if tens >= 3 else 0.0
+        return self
 
     @classmethod
     def from_dict(cls, d: Mapping[str, Any]) -> "StatLine":

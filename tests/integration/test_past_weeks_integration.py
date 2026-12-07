@@ -98,6 +98,17 @@ def test_a_missing_day_lists_the_weeks_nearest_stored_roster_and_counts_everyone
     assert week.final.score_source == "box_scores" and week.final.opponent_score == 140.0
 
 
+def test_a_missing_day_takes_the_stored_roster_nearest_it(week_two):
+    # The opponent's Tuesday is missing and Wednesday's roster has lost 201: Monday and
+    # Wednesday are both a day away, and the earlier one stands in.
+    LineupSnapshot.delete().where((LineupSnapshot.provider_team_id == 6) & (LineupSnapshot.nba_date == TUE)).execute()
+    wed = LineupSnapshot.get((LineupSnapshot.provider_team_id == 6) & (LineupSnapshot.nba_date == WED))
+    LineupSnapshotPlayer.delete().where((LineupSnapshotPlayer.snapshot == wed) & (LineupSnapshotPlayer.player_id == 201)).execute()
+    tue = pw._finished_week(7, REF, INFO, PERIODS, 2, date(2026, 11, 2)).days[1]
+    assert tue.opponent_team.roster_source == "current"
+    assert sorted(p.player_id for p in tue.opponent_team.roster) == [201, 202]
+
+
 def test_the_season_lists_finished_weeks_only(week_two):
     data = pw._season(7, REF, INFO, PERIODS, date(2026, 10, 29))        # Thursday: week 3 under way
     assert [w.matchup_period for w in data.weeks] == [2]
