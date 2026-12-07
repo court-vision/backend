@@ -93,9 +93,9 @@ def swap(pid, drop):
 FULL = [player(1, PG), player(2, UT), player(3, BE), player(4, BE)]
 
 
-def listing(players, actions, **kw):
+def listing(players, actions, *, adds_blocked=None, streamers_error=None, **kw):
     return DailyActionsData(lineup=board(players, **kw), can_write=True, nba_date=kw.get("nba_date", "2026-11-24"),
-                            actions=actions)
+                            actions=actions, adds_blocked=adds_blocked, streamers_error=streamers_error)
 
 
 @pytest.fixture
@@ -230,6 +230,25 @@ def test_the_leagues_add_limit_keeps_a_spot_open(h):
 
     assert h.txn_writes == [] and out.outcome == "noop"
     assert out.held == "An open spot stays open: Every add this matchup allows is used (2 of 2)"
+
+
+@pytest.mark.unit
+def test_a_list_that_offers_no_pickup_for_want_of_adds_holds_the_spot(h):
+    # The list leaves the pickup out once the adds are used up and says why: the spot is held, even
+    # with the free-agent pool unread (no retry: no pickup could count today)
+    why = "Every add this matchup allows is used (6 of 7), with 1 more scheduled"
+    h.reads = [listing(FULL[:3], [], adds_blocked=why, streamers_error="provider_error")]
+    out = run()
+
+    assert h.txn_writes == [] and out.outcome == "noop"
+    assert out.held == f"An open spot stays open: {why}"
+
+
+@pytest.mark.unit
+def test_a_full_roster_with_no_adds_left_is_done(h):
+    out = job.next_step(listing(FULL, [], adds_blocked="Every add this matchup allows is used (7 of 7)"),
+                        job.Pending())
+    assert out.kind == "done"
 
 
 @pytest.mark.unit

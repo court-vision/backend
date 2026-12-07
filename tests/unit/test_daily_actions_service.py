@@ -19,7 +19,7 @@ from types import SimpleNamespace
 import pytest
 
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
-from schemas.lineup_editor import LineupPlayer, LineupState
+from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, StreamerResp
 from services import daily_actions_service as svc
 from services.lineup_editor_service import _slot_name
@@ -63,12 +63,13 @@ def full_board(overrides=None):
     return list(base.values())
 
 
-def state(players, *, nba_date="2026-10-20", can_write=True, reason=None, version="v1", limits=None):
+def state(players, *, nba_date="2026-10-20", can_write=True, reason=None, version="v1", limits=None,
+          acquisitions=None):
     return LineupState(
         provider=FantasyProvider.ESPN, team_name="GloatingSoap369", espn_team_id=1, nba_date=nba_date,
         scoring_period_id=1, scoring_period_source="provider", first_game_time_et="19:00", slot_counts=COUNTS,
         slots=[], lock_type="INDIVIDUAL_GAME", players=players, can_write=can_write, write_blocked_reason=reason,
-        roster_version=version, fetched_at="now", position_limits=limits or {},
+        roster_version=version, fetched_at="now", position_limits=limits or {}, acquisitions=acquisitions,
     )
 
 
@@ -101,7 +102,7 @@ LAL_HOME = SimpleNamespace(home_team_id="LAL", away_team_id="BOS", start_time_et
 def harness(monkeypatch):
     h = SimpleNamespace(board=None, pool=NO_POOL, find_calls=[], games=[], game_days={},
                         sample={}, projected={}, season={}, evidence_calls=[], evidence_error=None,
-                        verdicts=[], verdicts_error=None, verdict_calls=[])
+                        verdicts=[], verdicts_error=None, verdict_calls=[], pending=[], pending_error=None)
 
     async def fake_today(nba_ids, game_date):
         h.verdict_calls.append((sorted(nba_ids), game_date))
@@ -123,6 +124,11 @@ def harness(monkeypatch):
     async def direct_run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
+    def fake_pending(team_id):
+        if h.pending_error is not None:
+            raise h.pending_error
+        return list(h.pending)
+
     def fake_evidence(league_info, espn_ids):
         h.evidence_calls.append(list(espn_ids))
         if h.evidence_error is not None:
@@ -136,6 +142,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(svc, "_games_on", lambda nba_date: h.games)
     monkeypatch.setattr(svc, "_drop_evidence", fake_evidence)
+    monkeypatch.setattr(svc, "_pending_days", fake_pending)
     monkeypatch.setattr(svc.AvailabilityService, "today", staticmethod(fake_today))
     monkeypatch.setattr(svc.schedule_service, "get_remaining_game_days",
                         lambda team, current_date=None: h.game_days.get(team, []))
@@ -402,6 +409,80 @@ def test_the_swap_needs_one_value_scale(harness):
     harness.pool = pool(pick(99, "Kawhi"), value_kind="cat_value")
     resp = read()
     assert rows(resp) == [] and resp.data.streamers_error == "value_kind_mismatch"
+
+
+# ---- the league's adds ---------------------------------------------------------------------------
+
+MATCHUP = dict(per="game_day", per_game_day=1, game_days=7, limit=7, matchup_start=OPENING,
+               matchup_end=OPENING + timedelta(days=6))
+
+
+def adds(**kw):
+    return AcquisitionState(**{**MATCHUP, **kw})
+
+
+def swap_board(acq):
+    return state(full_board({12: player(12, "P12", BE, game=False, value=18.0, team="MIA")}), acquisitions=acq)
+
+
+@pytest.mark.unit
+def test_no_pickup_is_offered_once_the_matchups_adds_are_used(harness):
+    harness.board = swap_board(adds(matchup_used=7))
+    harness.pool = pool(pick(99, "Kawhi", value=20.0))
+    resp = read()
+    assert rows(resp) == [] and resp.data.adds_blocked == "Every add this matchup allows is used (7 of 7)"
+    assert harness.evidence_calls == []                     # no drop weighed for a pickup that can't count
+    assert resp.message == "All set for today"
+
+
+@pytest.mark.unit
+def test_an_open_seat_gets_no_pickup_with_no_adds_left_and_the_lineup_rows_stay(harness):
+    players = [p for p in full_board({8: player(8, "P8", UT, game=False)}) if p.player_id != 12]
+    harness.board = state(players, acquisitions=adds(matchup_used=7))
+    harness.pool = pool(pick(99, "Kawhi", value=5.0))
+    resp = read()
+    assert rows(resp) == [("start", 11, 8)] and resp.data.adds_blocked is not None
+
+
+@pytest.mark.unit
+def test_pickups_still_to_be_made_this_matchup_take_the_last_adds(harness):
+    harness.board = swap_board(adds(matchup_used=6))
+    harness.pool = pool(pick(99, "Kawhi", value=20.0))
+    harness.pending = [OPENING + timedelta(days=2)]
+    resp = read()
+    assert rows(resp) == []
+    assert resp.data.adds_blocked == "Every add this matchup allows is used (6 of 7), with 1 more scheduled"
+
+    harness.pending = [OPENING + timedelta(days=9)]          # next matchup's: draws on its own adds
+    resp = read()
+    assert rows(resp) == [("add_drop", 99, 12)] and resp.data.adds_blocked is None
+
+
+@pytest.mark.unit
+def test_a_used_up_season_cap_blocks_the_pickup_too(harness):
+    harness.board = swap_board(adds(matchup_used=1, season_limit=40, season_used=40))
+    harness.pool = pool(pick(99, "Kawhi", value=20.0))
+    resp = read()
+    assert rows(resp) == [] and resp.data.adds_blocked.startswith("Every add the league allows this season is used")
+
+
+@pytest.mark.unit
+def test_adds_left_or_no_total_known_keep_the_pickup(harness):
+    harness.pool = pool(pick(99, "Kawhi", value=20.0))
+    for acq in (adds(matchup_used=6), adds(matchup_used=9, limit=None, game_days=None), None):
+        harness.board = swap_board(acq)
+        resp = read()
+        assert rows(resp) == [("add_drop", 99, 12)] and resp.data.adds_blocked is None
+
+
+@pytest.mark.unit
+def test_unreadable_pending_pickups_leave_the_counter_to_decide(harness):
+    harness.pool = pool(pick(99, "Kawhi", value=20.0))
+    harness.pending_error = RuntimeError("db down")
+    harness.board = swap_board(adds(matchup_used=6))
+    assert rows(read()) == [("add_drop", 99, 12)]
+    harness.board = swap_board(adds(matchup_used=7))
+    assert read().data.adds_blocked == "Every add this matchup allows is used (7 of 7)"
 
 
 # ---- a drop candidate with no games behind his average ---------------------------------------------

@@ -28,6 +28,11 @@ free agent, and the value comparison only checks that the two are comparable.
 Two clocks say "today" — ESPN's scoring period for the board, the 3 AM ET rule
 for the streamer pool — so the swap is offered only when both agree on the date.
 
+No pickup is offered once the league's adds are used up (`acquisitions.budget_block`
+for the board's day): the matchup's, counting the team's pickups still to be made in it
+(a stream lane's, a scheduled one, Dime's), or the season's. The list says why
+(`adds_blocked`) in place of the row, and the Act pass keeps an open spot open on it.
+
 Each side is priced on the window its decision is about (the Live rankings plan,
 step 8; `services.live_prices`). A drop cannot be taken back, so the player given up
 is weighed at his rest-of-season price: a slow fortnight or a week on the injury
@@ -65,6 +70,7 @@ from schemas.availability import Verdict
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from services import live_price_service, roster_protection, schedule_service, steering
+from services.acquisitions import budget_block
 from services.availability_service import SITS, SOURCE_WORDS, AvailabilityService, planner_verdicts
 from services.espn_service import EspnService
 from services.lineup_editor_service import (
@@ -490,6 +496,22 @@ def _next_game_label(team: str, pool: StreamerData, streamer_day: date) -> Optio
     return f"next plays {(pool.start_date + timedelta(days=min(later))).strftime('%a')}"
 
 
+def _pending_days(team_id: int) -> list[date]:
+    from db.models.scheduled_pickups import ScheduledPickup as Row
+    return [r.nba_date for r in Row.select(Row.nba_date)
+            .where((Row.team == team_id) & (Row.status == "pending"))]
+
+
+async def _pending_pickup_days(team_id: int) -> list[date]:
+    """The days of the team's pickups still to be made (each takes one of the league's adds on its
+    day); none when they can't be read, so the counter alone decides."""
+    try:
+        return await run_db("daily_actions.pending_pickups", _pending_days, team_id)
+    except Exception as exc:
+        log.warning("daily_actions_pending_pickups_failed", team_id=team_id, error=str(exc))
+        return []
+
+
 async def _answer(value):
     """An awaitable of `value`, for a lookup a read skips inside an `asyncio.gather`."""
     return value
@@ -509,12 +531,13 @@ class DailyActionsService:
                                     message=unavailable_message("daily_actions", league_info.provider),
                                     data=DailyActionsData(can_write=False, write_blocked_reason="provider_not_supported"))
 
-        board, pool = await asyncio.gather(
+        board, pool, pending = await asyncio.gather(
             adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team)),
             StreamerService.find_streamers(
                 league_info, fa_count=fa_count, exclude_injured=True, b2b_only=False,
                 mode=StreamerMode.DAILY, target_day=None, avg_days=7, team_id=team.team_id,
             ),
+            _pending_pickup_days(team.team_id),
             return_exceptions=True,
         )
         if isinstance(board, BaseException):
@@ -533,8 +556,12 @@ class DailyActionsService:
         counts = slot_counts_of(state)
         today = date.fromisoformat(state.nba_date) if state.nba_date else None
         value_kind = state.players[0].value_kind if state.players else "fpts"
+        # No adds left for tonight (the matchup's or the season's, the pickups still to be made
+        # counted): no pickup row, whatever the pool holds
+        adds_blocked = (budget_block(state.acquisitions, today, pending=pending if isinstance(pending, list) else [])
+                        if today is not None else None)
 
-        # The pool suggests a move only when it is for the board's day and in its value kind
+        # The pool suggests a move only when it is for the board's day and in its value kind, and an add can count
         board_day = today
         pool_fits = False
         if pool_data is not None:
@@ -546,7 +573,7 @@ class DailyActionsService:
             elif pool_data.value_kind != value_kind:
                 streamers_error = "value_kind_mismatch"
             else:
-                pool_fits = True
+                pool_fits = adds_blocked is None
 
         # Three independent lookups, none of which raises (each logs a failure and answers
         # empty): read them together rather than one after another
@@ -586,5 +613,5 @@ class DailyActionsService:
             lineup=state, roster_version=state.roster_version, scoring_period_id=state.scoring_period_id,
             nba_date=state.nba_date, can_write=state.can_write, write_blocked_reason=state.write_blocked_reason,
             value_kind=value_kind, unfilled=unfilled_results(fill), actions=actions,
-            streamers_error=streamers_error,
+            streamers_error=streamers_error, adds_blocked=adds_blocked,
         ))
