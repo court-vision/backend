@@ -570,6 +570,15 @@ class TradeSearch:
     lineups_valued: int
 
 
+def check_search(league: lp.League, partner: Optional[int] = None) -> None:
+    """Raise the `MoveError` a trade search of `league` (one team's only, with `partner`) can't
+    start for, whichever finder answers it."""
+    if league.mine is None:
+        raise MoveError("LEAGUE_MOVE_NO_TEAM", "Court Vision could not tell which team in this league is yours")
+    if partner is not None and (partner == league.mine or all(r.league_team_id != partner for r in league.rosters)):
+        raise MoveError("LEAGUE_MOVE_BAD_PARTNER", "That team isn't another team in your league")
+
+
 def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
                 free_agents: Sequence[lp.ProjPlayer], first: int, last: int, *,
                 protected: frozenset[int] = frozenset(), partner: Optional[int] = None,
@@ -577,11 +586,8 @@ def find_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     """The trades both sides gain from over matchups `first` to `last` (see the module
     docstring), best for you first. `protected`: your players by ESPN id, never offered or
     dropped. `partner`: search one team only."""
+    check_search(league, partner)
     mine = league.mine
-    if mine is None:
-        raise MoveError("LEAGUE_MOVE_NO_TEAM", "Court Vision could not tell which team in this league is yours")
-    if partner is not None and (partner == mine or all(r.league_team_id != partner for r in league.rosters)):
-        raise MoveError("LEAGUE_MOVE_BAD_PARTNER", "That team isn't another team in your league")
     inputs = trade_inputs(league, weeks, today, free_agents, first, last, from_day)
     value, min_total, limit = inputs.value, inputs.min_total, inputs.limit
 

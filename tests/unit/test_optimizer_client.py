@@ -1,12 +1,14 @@
 """
-services.optimizer_client: the stream planner, the streaming line and the trade finder asked of the
-Rust service in shadow.
+services.optimizer_client: the streaming line and the trade finder answered by the Rust service
+with Python as the fallback, and the stream planner asked of it in shadow.
 
-The Python plan is always the answer; the service is asked only with its token set, off the
-caller's thread, and whatever it says (or fails to) only lands in a log line and a row for the
-dashboard (ops.optimizer_shadows, queued by services.optimizer_shadows). The wire format keeps
-the order of the dicts the model's rows are built from, and the comparison tells a tie (other
-holders, equal on every level the planner ranks plans by) from a real difference.
+The service is asked only with its token set. For the line and the trade finder its answer is the
+answer, read back into Python's own shapes; a call that fails is a log line and a row for the
+dashboard (ops.optimizer_shadows, queued by services.optimizer_shadows), and Python answers. For
+the stream planner the Python plan is always the answer, the service is asked off the caller's
+thread, and whatever it says (or fails to) only lands in a log line and a row. The wire format
+keeps the order of the dicts the model's rows are built from, and the planner's comparison tells a
+tie (other holders, equal on every level the planner ranks plans by) from a real difference.
 """
 
 import asyncio
@@ -274,95 +276,68 @@ def test_a_line_request_carries_each_day_s_points_and_games():
     assert no_team["values"] == [0.0] * 5 and no_team["games"] == [0.0] * 5
 
 
-@pytest.mark.unit
-def test_lines_compare_as_same_or_mismatch():
-    line = oc.line_to_json(sl.matchup_line(ROSTER, FREE, *WEEKS[1][:1], LINE_SLOTS, WEEKS[1][1]))
-    assert line["lanes"] and line["worth"][0] == [1, line["worth"][0][1]]
-    assert oc.compare_line(line, dict(line)) == ("same", [])
-    assert oc.compare_line(line, {**line, "games": line["games"] + 1e-9}) == ("same", [])
-    assert oc.compare_line(line, {**line, "line": 0.1, "worth_running": 9}) == ("mismatch", ["worth_running", "line"])
-    assert oc.compare_line(line, {**line, "worth": [[1, -1.0]]}) == ("mismatch", ["worth"])
-
-
 def python_lines():
     return [sl.matchup_line(ROSTER, FREE, days, LINE_SLOTS, adds) for days, adds in WEEKS]
 
 
 @pytest.mark.unit
-def test_the_whole_window_is_asked_once_and_each_matchup_compared(shadow):
+def test_a_line_comes_back_from_the_wire_as_python_s_own():
+    lines = python_lines()
+    assert lines[1].lanes and lines[1].worth
+    assert [oc.line_from_json(oc.line_to_json(x)) for x in lines] == lines
+
+
+@pytest.mark.unit
+def test_rust_answers_the_whole_window_in_one_call(shadow):
     asked = []
 
-    def service(payload):
+    def service(payload, **_):
         asked.append(payload)
         return {"matchups": [oc.line_to_json(x) for x in python_lines()], "solves": 9, "ms": 12.5}
 
     shadow.setattr(oc, "request_line", service)
     with capture_logs() as logs:
-        oc.shadow_line(ROSTER, FREE, WEEKS, LINE_SLOTS, python_lines(), 80.0, context={"caller": "test"})
+        lines = oc.answer_line(ROSTER, FREE, WEEKS, LINE_SLOTS, context={"caller": "test"})
+    assert lines == python_lines()
     assert asked == [oc.line_request(ROSTER, FREE, WEEKS, LINE_SLOTS)]
-    [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
-    assert (parity["endpoint"], parity["verdict"], parity["mismatched"], parity["log_level"]) == \
-        ("stream_line", "same", [], "info")
-    assert (parity["matchups"], parity["solves"], parity["service_ms"], parity["caller"]) == (2, 9, 12.5, "test")
-    assert oc._queued == 0
-    [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["python_ms"], row["service_ms"]) == ("stream_line", "same", 80.0, 12.5)
-    assert row["detail"]["matchups"] == 2 and row["detail"]["python_lines"] == parity["python_lines"]
+    [answered] = [e for e in logs if e["event"] == "optimizer_answered"]
+    assert (answered["endpoint"], answered["matchups"], answered["solves"], answered["service_ms"],
+            answered["caller"]) == ("stream_line", 2, 9, 12.5, "test")
+    assert rows() == []
 
 
 @pytest.mark.unit
-def test_a_matchup_answered_otherwise_is_a_warning_naming_it(shadow):
-    def service(payload):
-        lines = [oc.line_to_json(x) for x in python_lines()]
-        return {"matchups": [lines[0], {**lines[1], "base": lines[1]["base"] + 0.1}]}
+@pytest.mark.parametrize("answer, error", [
+    (httpx.ReadTimeout("too slow"), "ReadTimeout"),
+    ({"matchups": []}, "ValueError"),                  # a line short
+    ({"matchups": [{"days": 3}, {"days": 2}]}, "KeyError"),
+])
+def test_a_line_service_that_fails_leaves_python_to_answer(shadow, answer, error):
+    def service(payload, **_):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     shadow.setattr(oc, "request_line", service)
     with capture_logs() as logs:
-        oc.shadow_line(ROSTER, FREE, WEEKS, LINE_SLOTS, python_lines(), 80.0)
-    [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
-    assert (parity["verdict"], parity["mismatched"], parity["fields"], parity["log_level"]) == \
-        ("mismatch", [1], ["base"], "warning")
+        assert oc.answer_line(ROSTER, FREE, WEEKS, LINE_SLOTS, context={"caller": "test"}) is None
+    [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
+    assert (failed["endpoint"], failed["error"], failed["caller"], failed["log_level"]) == \
+        ("stream_line", error, "test", "warning")
     [row] = rows()
-    assert (row["outcome"], row["fields"], row["detail"]["mismatched"], row["service_ms"]) == \
-        ("mismatch", ["base"], [1], None)
+    assert (row["endpoint"], row["outcome"], row["answered"], row["error"], row["detail"]["fallback"]) == \
+        ("stream_line", "failed", "python", error, "python")
 
 
 @pytest.mark.unit
-def test_a_line_service_that_fails_or_a_missing_token_changes_nothing(shadow):
-    def down(payload):
-        raise httpx.ReadTimeout("too slow")
-
-    shadow.setattr(oc, "request_line", down)
-    with capture_logs() as logs:
-        oc.shadow_line(ROSTER, FREE, WEEKS, LINE_SLOTS, python_lines(), 80.0, context={"caller": "test"})
-    [failed] = [e for e in logs if e["event"] == "optimizer_shadow_failed"]
-    assert (failed["endpoint"], failed["error"], failed["caller"]) == ("stream_line", "ReadTimeout", "test")
-    assert oc._queued == 0
-    [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["error"], row["python_ms"]) == \
-        ("stream_line", "failed", "ReadTimeout", 80.0)
+def test_without_the_token_or_off_the_list_python_answers_lines(shadow):
+    shadow.setattr(oc, "request_line", lambda payload, **_: pytest.fail("the service was asked"))
+    shadow.setattr(oc, "RUST_ANSWERS", frozenset({"trades_find"}))
+    assert oc.answer_line(ROSTER, FREE, WEEKS, LINE_SLOTS) is None
+    shadow.setattr(oc, "RUST_ANSWERS", frozenset({"stream_line"}))
     shadow.setattr(settings, "features_token", None)
-    shadow.setattr(oc, "request_line", lambda payload: pytest.fail("the service was asked"))
-    oc.shadow_line(ROSTER, FREE, WEEKS, LINE_SLOTS, python_lines(), 80.0)
-
-
-@pytest.mark.unit
-def test_the_line_request_carries_the_token_to_its_own_route():
-    sent = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        sent.append(request)
-        return httpx.Response(200, json={"matchups": []})
-
-    client = httpx.Client(base_url="http://features.test:8080", transport=httpx.MockTransport(handler))
-    original, oc._client = oc._client, client
-    try:
-        with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(settings, "features_token", SecretStr("t0ken"))
-            assert oc.request_line({"days": []}) == {"matchups": []}
-    finally:
-        oc._client = original
-    assert sent[0].url.path == oc.LINE_PATH and sent[0].headers["authorization"] == "Bearer t0ken"
+    assert oc.answer_line(ROSTER, FREE, WEEKS, LINE_SLOTS) is None
+    assert rows() == []
 
 
 # ------------------------------- the trade finder ------------------------------- #
@@ -421,72 +396,92 @@ def rust_answer(lg, fas, **kw):
 
 
 @pytest.mark.unit
-def test_the_trade_search_is_asked_in_shadow_and_compared(shadow):
+def test_rust_answers_the_trade_search(shadow):
     lg = fit_league()
     _patch(shadow, lg, FAS)
-    asked = []
+    with shadow.context() as mp:
+        mp.setattr(oc, "RUST_ANSWERS", frozenset())
+        python = asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))
+    answer, asked = {**rust_answer(lg, FAS), "ms": 3.5}, []
 
-    def service(payload):
+    def service(payload, **_):
         asked.append(payload)
-        return {**rust_answer(lg, FAS), "ms": 3.5}
+        return answer
 
     shadow.setattr(oc, "request_trades", service)
+    shadow.setattr(lm, "find_trades", lambda *a, **k: pytest.fail("Python searched"))
     with capture_logs() as logs:
         out = asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))
-    assert out["trades"]
-    assert asked == [oc.trades_request(lg, TRADE_WEEKS, TRADE_MON, FAS, 2, 4).payload]
-    [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
-    assert (parity["endpoint"], parity["verdict"], parity["fields"], parity["log_level"]) == \
-        ("trades_find", "same", [], "info")
-    assert (parity["service_ms"], parity["team_id"], parity["rosters"]) == (3.5, 7, 4)
-    assert parity["python_trades"] == parity["rust_trades"] == len(out["trades"]) and oc._queued == 0
-    [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["service_ms"], row["context"]["team_id"]) == \
-        ("trades_find", "same", 3.5, 7)
-    assert row["detail"]["rosters"] == 4 and row["python_ms"] == parity["python_ms"]
+    assert out == python and out["trades"]
+    # the same question, with every two-player trade up to RUST_VALUED valued in full
+    expected = oc.trades_request(lg, TRADE_WEEKS, TRADE_MON, FAS, 2, 4, valued=oc.RUST_VALUED).payload
+    assert asked == [expected] and expected["valued"] == oc.RUST_VALUED
+    [answered] = [e for e in logs if e["event"] == "optimizer_answered"]
+    assert (answered["endpoint"], answered["service_ms"], answered["team_id"], answered["rosters"]) == \
+        ("trades_find", 3.5, 7, 4)
+    assert answered["trades"] == len(out["trades"])
+    [found] = [e for e in logs if e["event"] == "league_trades_found"]
+    assert found["engine"] == "rust"
+    assert rows() == []
 
 
 @pytest.mark.unit
-def test_trades_found_otherwise_are_a_warning_naming_what_differs(shadow):
+@pytest.mark.parametrize("failure, error", [
+    (httpx.ReadTimeout("too slow"), "ReadTimeout"),
+    (httpx.HTTPStatusError("400", request=httpx.Request("POST", "http://f"),
+                           response=httpx.Response(400)), "HTTPStatusError"),
+    ({"trades": [{"partner": 2}]}, "KeyError"),            # an answer that can't be read back
+])
+def test_a_trade_service_that_fails_leaves_python_to_search(shadow, failure, error):
     lg = fit_league()
     _patch(shadow, lg, FAS)
 
-    def service(payload):
-        answer = rust_answer(lg, FAS)
-        answer["trades"][0]["you"] += 0.5
-        return {**answer, "lineups_valued": answer["lineups_valued"] + 1}
+    def service(payload, **_):
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
 
+    with shadow.context() as mp:
+        mp.setattr(oc, "RUST_ANSWERS", frozenset())
+        python = asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))
     shadow.setattr(oc, "request_trades", service)
     with capture_logs() as logs:
-        asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))
-    [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
-    assert (parity["verdict"], parity["fields"], parity["log_level"]) == \
-        ("mismatch", ["trades", "lineups_valued"], "warning")
+        out = asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))
+    assert out == python and out["trades"]
+    [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
+    assert (failed["endpoint"], failed["error"], failed["team_id"], failed["log_level"]) == \
+        ("trades_find", error, 7, "warning")
+    [found] = [e for e in logs if e["event"] == "league_trades_found"]
+    assert found["engine"] == "python"
     [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["fields"]) == ("trades_find", "mismatch", ["trades", "lineups_valued"])
+    assert (row["endpoint"], row["outcome"], row["answered"], row["error"], row["context"]["team_id"]) == \
+        ("trades_find", "failed", "python", error, 7)
 
 
 @pytest.mark.unit
-def test_a_trade_service_that_fails_or_a_missing_token_changes_nothing(shadow):
+def test_without_the_token_or_off_the_list_python_searches(shadow):
     lg = fit_league()
     _patch(shadow, lg, FAS)
-
-    def down(payload):
-        raise httpx.ReadTimeout("too slow")
-
-    shadow.setattr(oc, "request_trades", down)
-    with capture_logs() as logs:
-        out = asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))
-    assert out["trades"]
-    [failed] = [e for e in logs if e["event"] == "optimizer_shadow_failed"]
-    assert (failed["endpoint"], failed["error"], failed["team_id"]) == ("trades_find", "ReadTimeout", 7)
-    assert oc._queued == 0
-    [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["error"], row["context"]["team_id"]) == \
-        ("trades_find", "failed", "ReadTimeout", 7)
+    shadow.setattr(oc, "request_trades", lambda payload, **_: pytest.fail("the service was asked"))
+    shadow.setattr(oc, "RUST_ANSWERS", frozenset({"stream_line"}))
+    assert asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))["trades"]
+    shadow.setattr(oc, "RUST_ANSWERS", frozenset({"trades_find"}))
     shadow.setattr(settings, "features_token", None)
-    shadow.setattr(oc, "request_trades", lambda payload: pytest.fail("the service was asked"))
-    asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))
+    assert asyncio.run(lms.find_trades(7, _league_info(), today=TRADE_MON))["trades"]
+    assert rows() == []
+
+
+@pytest.mark.unit
+def test_a_search_neither_finder_can_start_is_refused_before_asking(shadow):
+    from core.errors import BadRequestError
+
+    lg = fit_league()
+    _patch(shadow, lg, FAS)
+    shadow.setattr(oc, "request_trades", lambda payload, **_: pytest.fail("the service was asked"))
+    with pytest.raises(BadRequestError) as e:
+        asyncio.run(lms.find_trades(7, _league_info(), partner=1, today=TRADE_MON))
+    assert e.value.error_code == "LEAGUE_MOVE_BAD_PARTNER"
+    assert rows() == []
 
 
 @pytest.mark.unit

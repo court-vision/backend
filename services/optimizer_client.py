@@ -1,25 +1,29 @@
 """
-The Rust optimizers on the features service (the "Rust stream planner and trade finder" plan,
-steps 1 to 3): the stream planner, the streaming line and the trade finder, called in shadow.
+The Rust optimizers on the features service (the "Rust stream planner and trade finder" plan):
+the stream planner, the streaming line and the trade finder.
 
 The features service runs Rust ports of `services.multi_stream_planner.plan_streams`,
 `services.streaming_line.matchup_line` and `services.league_moves.find_trades`' search, built to
 give the same answer for the same input (the planners solve the same programs with the same HiGHS
-release; the trade finder adds up the same floats in the same order). Until they have shown that in
-production, Python answers every request and Rust is asked the same question on the side:
+release; the trade finder adds up the same floats in the same order). Each ran in shadow first, and
+matched Python on every comparison. Rust now answers where it is faster (the plan's step 4), with
+Python as the fallback:
 
-- `plan_streams` here has the planner's signature. It runs the Python planner and returns its
-  plan, then hands the same inputs to a background thread that asks the service and compares
-  the two plans, logging `optimizer_parity` (endpoint `stream_plan`) with both timings.
-- `shadow_line` takes a window's lines as Python worked them out, matchup by matchup, and has
-  the background thread ask the service for the whole window in one call (every matchup and lane
-  count solved at once), logging `optimizer_parity` (endpoint `stream_line`).
-- `shadow_trades` takes the trades Python found and has the background thread ask the service
-  for the same search, put its answer in the same rows (`league_moves.trades_response`) and
-  compare every row and count, logging `optimizer_parity` (endpoint `trades_find`). The caller
-  never waits on any of them.
+- `answer_line` asks the service for a window's lines in one call (every matchup and lane count
+  solved at once, on the service's CPUs). Rust's median was 1.3 s against Python's 3.3 s.
+- `answer_trades` asks the service for a trade search and puts its answer in the finder's rows
+  (`league_moves.trades_response`). The service values up to `RUST_VALUED` two-player trades in
+  full, ten times Python's `VALUED`, which finished every recorded league's search in well under
+  a second.
+- Each returns None when the service isn't set up or the call fails (logged
+  `optimizer_answer_failed`, and a `failed` row on the dashboard), and the caller works the
+  answer out in Python. A route goes back to Python alone by leaving `RUST_ANSWERS`.
+- `plan_streams` here has the planner's signature and stays in shadow: Python answers, and a
+  background thread asks the service the same question and compares the two plans, logging
+  `optimizer_parity` (endpoint `stream_plan`) with both timings. A plan is a small program solved
+  in about 45 ms, less than the trip to the service and back, so Rust doesn't answer it.
 - Nothing is sent unless the service's address (`FEATURES_SERVER_ENDPOINT`) and the shared token
-  (`FEATURES_TOKEN`) are both set; without the token this module is the Python planner alone.
+  (`FEATURES_TOKEN`) are both set; without the token this module is Python alone.
 - A shadow call that can't run (the service down, slow or refusing) logs `optimizer_shadow_failed`
   and changes nothing. At most `SHADOW_QUEUE` comparisons wait at once; more are skipped.
 - Every comparison, failure and skip is also a row in ops.optimizer_shadows
@@ -62,6 +66,13 @@ PLAN_TIMEOUT = httpx.Timeout(15.0, connect=0.5)
 # A window's line is up to 4 matchups of up to 7 solves each, on the service's CPUs at once.
 LINE_TIMEOUT = httpx.Timeout(60.0, connect=0.5)
 TRADES_TIMEOUT = httpx.Timeout(30.0, connect=0.5)
+# A user waits on these, and Python works the answer out after a call that fails.
+LINE_ANSWER_TIMEOUT = httpx.Timeout(20.0, connect=0.5)
+TRADES_ANSWER_TIMEOUT = httpx.Timeout(10.0, connect=0.5)
+# The questions Rust answers (step 4); the stream planner's stays in shadow.
+RUST_ANSWERS = frozenset({"stream_line", "trades_find"})
+# The two-player trades the service values in full in one search.
+RUST_VALUED = 4000
 SHADOW_QUEUE = 4
 # Plans whose points differ by less than this are the same plan to the planner (it compares
 # points to the nearest UNIT); values recomputed from the same holders agree far closer.
@@ -277,16 +288,24 @@ def line_to_json(line: Any) -> dict[str, Any]:
     }
 
 
-def compare_line(python: Mapping[str, Any], rust: Mapping[str, Any]) -> tuple[str, list[str]]:
-    """How two matchup lines (`line_to_json`'s shape) compare: "same", or "mismatch" with the fields
-    that differ. Every number the desk shows is rounded to a tenth on both sides and must be equal;
-    the pickups' games, kept unrounded, need only be close."""
-    off = [k for k in ("days", "adds", "base", "lanes", "worth_running", "line", "line_low", "streamed")
-           if python[k] != rust[k]]
-    off += [k for k in ("games", "low_games") if not _close([python[k]], [rust[k]])]
-    if [list(w) for w in python["worth"]] != [list(w) for w in rust["worth"]]:
-        off.append("worth")
-    return ("mismatch", off) if off else ("same", [])
+def line_from_json(d: Mapping[str, Any]) -> Any:
+    """The service's answer for one matchup as the `MatchupLine` Python would have worked out."""
+    from services import streaming_line as sl
+
+    return sl.MatchupLine(
+        days=d["days"],
+        adds=d["adds"],
+        base=d["base"],
+        lanes=tuple(sl.Lane(ln["lane"], ln["holder"], ln["total"], ln["gain"], ln["adds"], ln["optimal"])
+                    for ln in d["lanes"]),
+        worth_running=d["worth_running"],
+        line=d["line"],
+        line_low=d["line_low"],
+        games=d["games"],
+        low_games=d["low_games"],
+        streamed=tuple(d["streamed"]),
+        worth={int(k): v for k, v in d["worth"]},
+    )
 
 
 @dataclass(frozen=True)
@@ -402,17 +421,6 @@ def search_to_json(search: lm.TradeSearch, call: TradesCall) -> dict[str, Any]:
     }
 
 
-TRADE_FIELDS = ("trades", "free_agent_moves", "partner_free_agent_moves", "tried", "valued", "both_gain",
-                "complete", "lineups_valued", "from_day", "start", "end", "days")
-
-
-def compare_trades(python: Mapping[str, Any], rust: Mapping[str, Any]) -> tuple[str, list[str]]:
-    """How two trade finder answers (`find_trades`' shape) compare: "same", or "mismatch" with the
-    fields that differ. Every row, rounded as the desk shows it, and every count must be equal."""
-    off = [k for k in TRADE_FIELDS if python.get(k) != rust.get(k)]
-    return ("mismatch", off) if off else ("same", [])
-
-
 # ------------------------------- the calls ------------------------------- #
 
 
@@ -431,18 +439,18 @@ def request_plan(payload: Mapping[str, Any]) -> dict[str, Any]:
     return response.json()
 
 
-def request_line(payload: Mapping[str, Any]) -> dict[str, Any]:
+def request_line(payload: Mapping[str, Any], timeout: httpx.Timeout = LINE_TIMEOUT) -> dict[str, Any]:
     """POST a window's line request to the service and return its answer (raises on any failure)."""
     response = _http().post(LINE_PATH, json=payload, headers={"Authorization": f"Bearer {_token()}"},
-                            timeout=LINE_TIMEOUT)
+                            timeout=timeout)
     response.raise_for_status()
     return response.json()
 
 
-def request_trades(payload: Mapping[str, Any]) -> dict[str, Any]:
+def request_trades(payload: Mapping[str, Any], timeout: httpx.Timeout = TRADES_TIMEOUT) -> dict[str, Any]:
     """POST a trade search to the service and return its answer (raises on any failure)."""
     response = _http().post(TRADES_PATH, json=payload, headers={"Authorization": f"Bearer {_token()}"},
-                            timeout=TRADES_TIMEOUT)
+                            timeout=timeout)
     response.raise_for_status()
     return response.json()
 
@@ -459,53 +467,6 @@ def _shadow_plan(payload: dict[str, Any], python: dict[str, Any], python_ms: flo
            python_ms=round(python_ms, 1), rust_ms=round(rust_ms, 1), **detail, **context)
     shadows.record("stream_plan", verdict, fields=fields, python_ms=python_ms, rust_ms=rust_ms,
                    context=context, detail=detail)
-
-
-def _shadow_line(build: Callable[[], dict[str, Any]], python: list[dict[str, Any]], python_ms: float,
-                 context: dict[str, Any]) -> None:
-    payload = build()
-    started = time.perf_counter()
-    rust = request_line(payload)
-    rust_ms = (time.perf_counter() - started) * 1000
-    answers = rust["matchups"]
-    off: dict[int, list[str]] = {}
-    if len(answers) != len(python):
-        off[-1] = ["matchups"]
-    for i, (p, r) in enumerate(zip(python, answers)):
-        verdict, fields = compare_line(p, r)
-        if verdict != "same":
-            off[i] = fields
-    verdict = "mismatch" if off else "same"
-    fields = sorted({f for fs in off.values() for f in fs})
-    detail = dict(mismatched=sorted(off), solves=rust.get("solves"), matchups=len(python),
-                  free_agents=len(payload["free_agents"]), days=len(payload["days"]),
-                  python_lines=[p["line"] for p in python], rust_lines=[r.get("line") for r in answers])
-    log_fn = log.warning if off else log.info
-    log_fn("optimizer_parity", endpoint="stream_line", verdict=verdict, fields=fields,
-           python_ms=round(python_ms, 1), rust_ms=round(rust_ms, 1), service_ms=round(rust.get("ms") or 0.0, 1),
-           **detail, **context)
-    shadows.record("stream_line", verdict, fields=fields, python_ms=python_ms, rust_ms=rust_ms,
-                   service_ms=rust.get("ms"), context=context, detail=detail)
-
-
-def _shadow_trades(league: lp.League, build: Callable[[], TradesCall], python: Mapping[str, Any],
-                   python_ms: float, context: dict[str, Any]) -> None:
-    call = build()
-    started = time.perf_counter()
-    answer = request_trades(call.payload)
-    rust_ms = (time.perf_counter() - started) * 1000
-    rust = lm.trades_response(league, call.inputs, call.raw, search_from_json(answer, call.players))
-    verdict, fields = compare_trades(python, rust)
-    detail = dict(rosters=len(call.payload["rosters"]), players=len(call.payload["players"]),
-                  free_agents=len(call.payload["free_agents"]), days=call.payload["days"], tried=python["tried"],
-                  lineups=python["lineups_valued"], python_trades=len(python["trades"]),
-                  rust_trades=len(rust["trades"]))
-    log_fn = log.warning if verdict == "mismatch" else log.info
-    log_fn("optimizer_parity", endpoint="trades_find", verdict=verdict, fields=fields,
-           python_ms=round(python_ms, 1), rust_ms=round(rust_ms, 1), service_ms=round(answer.get("ms") or 0.0, 1),
-           **detail, **context)
-    shadows.record("trades_find", verdict, fields=fields, python_ms=python_ms, rust_ms=rust_ms,
-                   service_ms=answer.get("ms"), context=context, detail=detail)
 
 
 def _failed(endpoint: str, exc: Exception, python_ms: Optional[float], context: dict[str, Any]) -> None:
@@ -549,34 +510,75 @@ def _submit(endpoint: str, context: dict[str, Any], build: Callable[[], Callable
         _failed(endpoint, exc, python_ms, context)
 
 
-def shadow_line(players: Sequence[Any], free_agents: Sequence[Any],
+# ------------------------------- Rust answers ------------------------------- #
+
+
+def _answer_failed(endpoint: str, exc: Exception, context: dict[str, Any]) -> None:
+    log.warning("optimizer_answer_failed", endpoint=endpoint, error=type(exc).__name__,
+                detail=str(exc)[:200], **context)
+    shadows.record(endpoint, "failed", error=type(exc).__name__, context=context,
+                   detail={"message": str(exc)[:200], "fallback": "python"})
+
+
+def answer_line(players: Sequence[Any], free_agents: Sequence[Any],
                 matchups: Sequence[tuple[Sequence[tuple[date, frozenset[str]]], Optional[int]]],
-                slots: Mapping[int, int], lines: Sequence[Any], python_ms: float, *, rehold_after: int = 2,
-                context: Optional[Mapping[str, Any]] = None) -> None:
-    """Ask the service for a window's lines in shadow: `lines` are the `MatchupLine`s Python answered
-    for `matchups`, taking `python_ms`. The request is built on the shadow thread, off the caller's
-    (the inputs are frozen dataclasses), and nothing is sent unless `enabled()`."""
-    if not enabled():
-        return
-    python = [line_to_json(line) for line in lines]
-    build = lambda: line_request(players, free_agents, matchups, slots, rehold_after=rehold_after)  # noqa: E731
-    _submit("stream_line", dict(context or {}),
-            lambda: lambda: _shadow_line(build, python, python_ms, dict(context or {})), python_ms)
-
-
-def shadow_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
-                  free_agents: Sequence[lp.ProjPlayer], first: int, last: int, *, python: Mapping[str, Any],
-                  python_ms: float, protected: frozenset[int] = frozenset(), partner: Optional[int] = None,
-                  context: Optional[Mapping[str, Any]] = None) -> None:
-    """Ask the service for the trades `find_trades` found (`python`, its answer, taking
-    `python_ms`) in shadow. The request is built on the shadow thread, off the caller's (the inputs
-    are frozen dataclasses, and `python` is only read), and nothing is sent unless `enabled()`."""
-    if not enabled():
-        return
+                slots: Mapping[int, int], *, rehold_after: int = 2,
+                context: Optional[Mapping[str, Any]] = None) -> Optional[list[Any]]:
+    """A window's lines from the service, one `MatchupLine` per matchup of `matchups` (each its
+    days and adds), as `streaming_line.matchup_line` would give them. None when Rust doesn't answer
+    lines, the service isn't set up, or the call fails (logged and recorded): the caller then works
+    them out in Python. Blocks on the network: call it off the event loop."""
+    if "stream_line" not in RUST_ANSWERS or not enabled():
+        return None
     ctx = dict(context or {})
-    build = lambda: trades_request(league, weeks, today, free_agents, first, last,  # noqa: E731
-                                   protected=protected, partner=partner)
-    _submit("trades_find", ctx, lambda: lambda: _shadow_trades(league, build, python, python_ms, ctx), python_ms)
+    try:
+        payload = line_request(players, free_agents, matchups, slots, rehold_after=rehold_after)
+        started = time.perf_counter()
+        answer = request_line(payload, timeout=LINE_ANSWER_TIMEOUT)
+        rust_ms = (time.perf_counter() - started) * 1000
+        lines = [line_from_json(m) for m in answer["matchups"]]
+        if len(lines) != len(matchups):
+            raise ValueError(f"{len(lines)} lines for {len(matchups)} matchups")
+    except Exception as exc:
+        _answer_failed("stream_line", exc, ctx)
+        return None
+    log.info("optimizer_answered", endpoint="stream_line", rust_ms=round(rust_ms, 1),
+             service_ms=round(answer.get("ms") or 0.0, 1), solves=answer.get("solves"), matchups=len(lines),
+             free_agents=len(payload["free_agents"]), days=len(payload["days"]), **ctx)
+    return lines
+
+
+def answer_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
+                  free_agents: Sequence[lp.ProjPlayer], first: int, last: int, *,
+                  protected: frozenset[int] = frozenset(), partner: Optional[int] = None,
+                  context: Optional[Mapping[str, Any]] = None) -> Optional[dict[str, Any]]:
+    """`league_moves.find_trades`' answer from the service, valuing up to `RUST_VALUED` two-player
+    trades in full. The search must be one `league_moves.check_search` allows. None when Rust
+    doesn't answer trades, the service isn't set up, or the call fails (logged and recorded): the
+    caller then searches in Python. Blocks on the network: call it off the event loop."""
+    if "trades_find" not in RUST_ANSWERS or not enabled():
+        return None
+    ctx = dict(context or {})
+    try:
+        started = time.perf_counter()
+        call = trades_request(league, weeks, today, free_agents, first, last, protected=protected,
+                              partner=partner, valued=RUST_VALUED)
+        sent = time.perf_counter()
+        answer = request_trades(call.payload, timeout=TRADES_ANSWER_TIMEOUT)
+        rust_ms = (time.perf_counter() - sent) * 1000
+        result = lm.trades_response(league, call.inputs, call.raw, search_from_json(answer, call.players))
+    except Exception as exc:
+        _answer_failed("trades_find", exc, ctx)
+        return None
+    log.info("optimizer_answered", endpoint="trades_find", build_ms=round((sent - started) * 1000, 1),
+             rust_ms=round(rust_ms, 1), service_ms=round(answer.get("ms") or 0.0, 1),
+             rosters=len(call.payload["rosters"]), players=len(call.payload["players"]),
+             free_agents=len(call.payload["free_agents"]), days=call.payload["days"], tried=result["tried"],
+             valued=result["valued"], complete=result["complete"], trades=len(result["trades"]), **ctx)
+    return result
+
+
+# ------------------------------- the stream planner, in shadow ------------------------------- #
 
 
 def plan_streams(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Streamer],

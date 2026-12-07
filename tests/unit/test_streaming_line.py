@@ -247,6 +247,22 @@ def test_the_service_works_out_the_line_matchup_by_matchup(monkeypatch):
     assert [(m["matchup"], m["playoffs"], m["adds"], m["days"]) for m in final["matchups"]] == [(10, True, 7, 7)]
 
 
+def test_the_rust_service_s_lines_are_the_answer_when_it_gives_them(monkeypatch):
+    _fake(monkeypatch, [_fa(901, "Streamer", "DEN", 20.0)])
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    python = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
+    real, asked = sl.matchup_line, []
+
+    def rust(players, free_agents, matchups, slots, *, rehold_after, context):
+        asked.append((len(matchups), context["caller"], context["window"]))
+        return [real(players, free_agents, days, slots, adds, rehold_after=rehold_after) for days, adds in matchups]
+
+    monkeypatch.setattr(sls.oc, "answer_line", rust)
+    monkeypatch.setattr(sl, "matchup_line", lambda *a, **k: pytest.fail("Python worked a matchup out"))
+    assert asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now)) == python
+    assert asked == [(4, "streaming_line", "6-9")]
+
+
 def test_the_service_refuses_a_long_window_and_a_league_it_can_t_read(monkeypatch):
     _fake(monkeypatch, [_fa(901, "Streamer", "DEN", 20.0)])
     with pytest.raises(BadRequestError) as err:

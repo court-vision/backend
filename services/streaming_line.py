@@ -37,9 +37,9 @@ his chance to play each game (the live projection's timeline, `league_projection
 Lineups are ESPN's active slots by id. Position limits aren't modeled. A protected
 player (`roster_protection`) is never moved into a lane; one on IR is not in the lineup.
 
-Pure: no database, no ESPN, no clock. `services.streaming_line_service` reads the inputs, and asks
-the features service's Rust port of `matchup_line` for the same window in shadow
-(`services.optimizer_client.shadow_line`).
+Pure: no database, no ESPN, no clock. `services.streaming_line_service` reads the inputs, and has
+the features service's Rust port of `matchup_line` answer the whole window, with this as the
+fallback (`services.optimizer_client.answer_line`).
 """
 
 from __future__ import annotations
