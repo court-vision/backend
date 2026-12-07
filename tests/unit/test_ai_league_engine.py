@@ -309,6 +309,11 @@ def test_the_matchup_carries_both_rosters_rest_of_season_prices_and_a_win_chance
     assert "ros_per_game" not in body["opponent_roster"][1]
     assert 0.5 < body["win_chance"] < 1                                            # ahead and projected ahead
 
+    for side in (md.your_team, md.opponent_team):                                 # nothing to guess from
+        side.current_score = side.projected_score = 0.0
+    body = json.loads(run(tools.run_tool("get_matchup", {"team_id": 22}, ctx=tools.ToolContext(user_id=42))).content)
+    assert "win_chance" not in body
+
 
 def test_no_prices_leave_the_rows_as_they_were_and_a_bad_matchup_read_has_no_chance():
     row = ai_prices.priced({"player_id": 1}, ros_per_game=None, expected_on_day=None)
