@@ -1301,9 +1301,11 @@ class TestStartTurn:
         # the user's own turn: no check-in id, so it logs no decisions and its chips are ordinary
         assert follow_up.tools is agent.CHECKIN_TOOLS and follow_up.allowed == agent.CHECKIN_ALLOWED
         assert follow_up.checkin_id is None and follow_up.limits == agent.Limits.chat()
-        # Every list keeps the prefix it had: the desk's and the check-in's add the asks at their end
+        # Every list keeps the prefix it had: the desk's and the check-in's add the asks at their end, and the
+        # desk's alone the league engine's reads after them (a check-in's list stays the size it was)
         base = [t["name"] for t in agent._BASE]
-        assert [t["name"] for t in agent.TOOLS] == [*base, "schedule_ask", "cancel_ask"]
+        assert [t["name"] for t in agent.TOOLS] == [*base, "schedule_ask", "cancel_ask",
+                                                     "get_league_outlook", "test_move", "find_trades"]
         assert [t["name"] for t in agent.CHECKIN_TOOLS] == [*base, "log_decision", "schedule_ask", "cancel_ask"]
         assert "log_decision" not in agent.ALLOWED and {"schedule_ask", "cancel_ask"} <= agent.CHECKIN_ALLOWED
 

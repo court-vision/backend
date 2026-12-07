@@ -71,6 +71,7 @@ from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from services import roster_protection, schedule_service, steering
 from services.acquisitions import budget_block
+from services.ai import prices as ai_prices
 from services.ai.fantasy import MoveInput, ProjectMatchupInput, _first_open_day, _identities, project_matchup
 from services.availability_service import AvailabilityService, planner_verdicts
 from services.daily_actions_service import has_open_seat
@@ -213,7 +214,10 @@ GET_LINEUP: dict[str, Any] = {
         "avg_value; the league's slot counts; and `fill`, the moves the server itself would make to "
         "start every bench player with a game over one without (the Week desk's own planner). Read it "
         "before any lineup question or proposal: it is the only view of eligibility and locks. "
-        "Players carry NBA player_ids."
+        "Players carry NBA player_ids. In a points league, where the live projection prices a player, "
+        "expected_on_day is his expected points in that day's game (his line times his chance to play, "
+        "a questionable or doubtful tag on the game counted) and ros_per_game his rest-of-season price, "
+        "the measure a drop is weighed at."
     ),
     "input_schema": {
         "type": "object",
@@ -795,7 +799,8 @@ TO_IR_NOTE = (
 
 
 def lineup_view(board: _DayBoard, team_id: int, holds: Sequence[steering.Hold] = (),
-                protected: Collection[int] = (), playing: Optional[Collection[int]] = None) -> dict[str, Any]:
+                protected: Collection[int] = (), playing: Optional[Collection[int]] = None,
+                prices: Any = None) -> dict[str, Any]:
     """The model's view of a day's board (NBA ids only): slots, every player's slot, eligibility,
     game, lock and value, and the server's own fill for the day, as auto-lineup would make it
     with the team's holds (a pinned player marked `pinned`). A player the user protected (ESPN ids
@@ -803,7 +808,9 @@ def lineup_view(board: _DayBoard, team_id: int, holds: Sequence[steering.Hold] =
     desk's IR moves for the day (`plan_ir`): injured players who sit, into IR's open seats, where
     `playing` (who plays that day by our availability verdicts, `playing_on`) keeps a player we
     cleared before ESPN off IR, as the Week desk does. IR wins over a start, which the note says,
-    since auto-lineup's fill never moves anyone to IR and may start one of them."""
+    since auto-lineup's fill never moves anyone to IR and may start one of them. `prices` (the live
+    projection's, `services.ai.prices.roster_prices`) give each player his expected points on the
+    board's day; his rest-of-season price is the board's own (`live_season`)."""
     state = board.state
     planners = {pp.player_id: pp for pp in planner_players(state)}
     plan = steering.fill_with(list(planners.values()), slot_counts_of(state), holds, board.nba_date)
@@ -817,14 +824,15 @@ def lineup_view(board: _DayBoard, team_id: int, holds: Sequence[steering.Hold] =
         eligible = [_slot_name(sid) for sid in sorted(p.eligible_slot_ids) if sid in ACTIVE_SLOT_IDS] + ["BE"]
         if pp.ir_eligible:
             eligible.append("IR")
-        players.append({
+        players.append(ai_prices.priced({
             "player_id": p.nba_player_id, "name": p.name, "team": p.team or None, "slot": p.lineup_slot,
             "eligible_slots": eligible, "game": pp.game_note if p.has_game_today else None,
             "locked": p.locked, "injury": p.injury_status if (p.injured or p.injury_status) else None,
             "avg_value": p.avg_points, "value_kind": p.value_kind,
             **({"pinned": True} if p.player_id in pinned else {}),
             **({"protected": True} if p.player_id in protected else {}),
-        })
+        }, expected_on_day=(ai_prices.on_day(prices, p.nba_player_id, board.nba_date) if p.has_game_today else None),
+            ros_per_game=getattr(p, "live_season", None)))
     slots = [{"slot": sd.slot, "count": sd.count} for sd in state.slots] or \
         [{"slot": _slot_name(sid), "count": n} for sid, n in sorted(slot_counts_of(state).items())]
     return {
@@ -864,8 +872,10 @@ async def playing_on(board: _DayBoard) -> Optional[frozenset[int]]:
 
 async def get_lineup(team: Any, league_info: LeagueInfo, args: GetLineupInput) -> dict[str, Any]:
     board = await _day_board(team, league_info, args.day)
+    prices = await ai_prices.roster_prices(league_info, team.team_id,
+                                           [p.nba_player_id for p in board.state.players])
     return lineup_view(board, team.team_id, await steering.holds_for(team.team_id),
-                       await roster_protection.ids_soft(team.team_id), await playing_on(board))
+                       await roster_protection.ids_soft(team.team_id), await playing_on(board), prices)
 
 
 def _resolve_moves(state: LineupState, wanted: Sequence[LineupMoveInput]) -> list[Move]:

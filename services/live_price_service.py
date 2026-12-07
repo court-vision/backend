@@ -187,6 +187,12 @@ def available(today: Optional[date] = None) -> bool:
     return _inputs(today or schedule_service.get_nba_today()).snapshot is not None
 
 
+def snapshot(today: Optional[date] = None) -> Optional[live_projection.LiveSnapshot]:
+    """The morning's live projection the prices read (kept a few minutes per process), or None
+    when none is fresh enough. Sync: call through `run_db`."""
+    return _inputs(today or schedule_service.get_nba_today()).snapshot
+
+
 def supported(scoring: "ResolvedScoring") -> bool:
     """Whether a league's decisions can read the live prices (see the module docstring)."""
     return not scoring.is_categories and not scoring.points.uses_game_only_stats
