@@ -55,6 +55,22 @@ def test_the_calendar_span_gives_way_when_a_stored_day_falls_outside_it(calendar
     assert (week.start, week.end) == (TUE, THU)
 
 
+def test_a_calendar_week_is_over_once_its_last_day_has_passed(calendar):
+    (week,) = pw.stored_weeks([_day(MON), _day(TUE)], {})
+    assert week.on_calendar and week.end == WED
+    assert pw.finished_weeks([week], WED) == [] and pw.finished_weeks([week], THU) == [week]
+
+
+def test_a_week_off_the_calendar_is_over_only_once_a_later_week_is_stored(calendar):
+    # Week 8 is off the calendar: its last stored day (Wednesday) may not be its last day.
+    own = [_day(TUE, period=8), _day(WED, period=8)]
+    (week,) = pw.stored_weeks(own, {})
+    assert not week.on_calendar
+    assert pw.finished_weeks([week], date(2026, 12, 10)) == []
+    later = pw.stored_weeks(own + [_day(THU, period=9)], {})
+    assert [w.period for w in pw.finished_weeks(later, date(2026, 12, 10))] == [8]
+
+
 def test_provider_points_need_every_day_of_both_sides():
     week = StoredWeek(period=7, start=MON, end=TUE, opponent=6)
     applied = {(1, MON): 157.0, (1, TUE): 252.0, (6, MON): 220.0, (6, TUE): 201.0}

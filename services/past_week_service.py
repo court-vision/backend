@@ -86,6 +86,7 @@ class StoredWeek:
     end: date
     own: dict[date, TeamDay] = field(default_factory=dict)   # the team's stored days in the week
     opponent: Optional[int] = None
+    on_calendar: bool = True     # spanned by the league's own week; False = by its stored days alone
 
     @property
     def dates(self) -> list[date]:
@@ -154,16 +155,18 @@ def _own_id(ref: LeagueRef, info: LeagueInfo) -> Optional[int]:
 # ------------------------------- weeks from stored days ------------------------------- #
 
 
-def week_span(period: int, stored: Iterable[date], matchup_periods: Optional[dict]) -> Optional[tuple[date, date]]:
-    """A week's first and last day: the league's own matchup period mapped onto the
-    calendar, as long as it holds every day stored under that week; else the stored days' span."""
+def week_span(period: int, stored: Iterable[date], matchup_periods: Optional[dict]
+              ) -> Optional[tuple[date, date, bool]]:
+    """A week's first and last day, and whether they are the calendar's: the league's own
+    matchup period mapped onto the calendar, as long as it holds every day stored under that
+    week; else the stored days' span."""
     days = sorted(stored)
     span = schedule_service.get_dates_for_scoring_periods(
         schedule_service.espn_scoring_periods(matchup_periods or {}, period)
     )
-    if span and all(span[0] <= d <= span[1] for d in days):
-        return span
-    return (days[0], days[-1]) if days else span
+    if span and (not days or all(span[0] <= d <= span[1] for d in days)):
+        return span[0], span[1], True
+    return (days[0], days[-1], False) if days else None
 
 
 def stored_weeks(own: list[TeamDay], matchup_periods: Optional[dict]) -> list[StoredWeek]:
@@ -180,7 +183,7 @@ def stored_weeks(own: list[TeamDay], matchup_periods: Optional[dict]) -> list[St
             continue
         opponents = Counter(d.opponent for d in tagged[period] if d.opponent is not None)
         weeks.append(StoredWeek(
-            period=period, start=span[0], end=span[1],
+            period=period, start=span[0], end=span[1], on_calendar=span[2],
             opponent=opponents.most_common(1)[0][0] if opponents else None,
         ))
     for d in own:
@@ -188,6 +191,14 @@ def stored_weeks(own: list[TeamDay], matchup_periods: Optional[dict]) -> list[St
         if week is not None and (d.period is None or d.period == week.period):
             week.own[d.day] = d
     return weeks
+
+
+def finished_weeks(weeks: list[StoredWeek], today: date) -> list[StoredWeek]:
+    """The weeks that are over. A calendar week is over once its last day has passed. A week
+    spanned by its stored days alone needs a later week stored too: only finished days are
+    stored, so a week still under way also ends before today."""
+    latest = max((w.period for w in weeks), default=None)
+    return [w for w in weeks if w.end < today and (w.on_calendar or w.period != latest)]
 
 
 def provider_points(week: StoredWeek, applied: dict[tuple[int, date], Optional[float]], own_id: int
@@ -295,10 +306,11 @@ def _finished_week(team_id: int, ref: LeagueRef, info: LeagueInfo, matchup_perio
     own_id = _own_id(ref, info)
     if own_id is None:
         raise NotFoundError(NOT_STORED, "No lineup of this team is stored yet")
-    week = next((w for w in stored_weeks(_team_days(ref, [own_id]), matchup_periods) if w.period == period), None)
+    weeks = stored_weeks(_team_days(ref, [own_id]), matchup_periods)
+    week = next((w for w in weeks if w.period == period), None)
     if week is None:
         raise NotFoundError(NOT_STORED, f"Week {period}'s lineups aren't stored")
-    if week.end >= today:
+    if period not in {w.period for w in finished_weeks(weeks, today)}:
         raise BadRequestError(NOT_FINISHED, f"Week {period} isn't over yet")
     return build_week(team_id, ref, own_id, week, today)
 
@@ -307,7 +319,7 @@ def _season(team_id: int, ref: LeagueRef, info: LeagueInfo, matchup_periods: dic
     own_id = _own_id(ref, info)
     if own_id is None:
         return PastWeeksData(team_id=team_id, weeks=[])
-    weeks = [w for w in stored_weeks(_team_days(ref, [own_id]), matchup_periods) if w.end < today]
+    weeks = finished_weeks(stored_weeks(_team_days(ref, [own_id]), matchup_periods), today)
     opponents = {w.opponent for w in weeks if w.opponent is not None}
     their_days = _team_days(ref, opponents, [d for w in weeks for d in w.dates]) if opponents else []
     scoring = resolve_scoring_for_team(team_id)
