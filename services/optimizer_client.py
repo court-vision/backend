@@ -5,29 +5,25 @@ the stream planner, the streaming line and the trade finder.
 The features service runs Rust ports of `services.multi_stream_planner.plan_streams`,
 `services.streaming_line.matchup_line` and `services.league_moves.find_trades`' search, built to
 give the same answer for the same input (the planners solve the same programs with the same HiGHS
-release; the trade finder adds up the same floats in the same order). Each ran in shadow first, and
-matched Python on every comparison. Rust now answers where it is faster (the plan's step 4), with
-Python as the fallback:
+release; the trade finder adds up the same floats in the same order). Each ran in shadow first and
+matched Python. Rust now answers all three, with Python as the fallback:
 
+- `plan_streams` has the planner's signature and asks the service for the plan (a lane's plan,
+  Dime's plan_streams). Python plans it when the call fails.
 - `answer_line` asks the service for a window's lines in one call (every matchup and lane count
   solved at once, on the service's CPUs). Rust's median was 1.3 s against Python's 3.3 s.
 - `answer_trades` asks the service for a trade search and puts its answer in the finder's rows
   (`league_moves.trades_response`). The service values up to `RUST_VALUED` two-player trades in
   full, ten times Python's `VALUED`, which finished every recorded league's search in well under
   a second.
-- Each returns None when the service isn't set up or the call fails (logged
-  `optimizer_answer_failed`, and a `failed` row on the dashboard), and the caller works the
-  answer out in Python. A route goes back to Python alone by leaving `RUST_ANSWERS`.
-- `plan_streams` here has the planner's signature and stays in shadow: Python answers, and a
-  background thread asks the service the same question and compares the two plans, logging
-  `optimizer_parity` (endpoint `stream_plan`) with both timings. A plan is a small program solved
-  in about 45 ms, less than the trip to the service and back, so Rust doesn't answer it.
+- A call that fails, or an answer that doesn't read back, is logged `optimizer_answer_failed` and
+  recorded as a `failed` row in ops.optimizer_shadows (`services.optimizer_shadows`, the
+  data-platform dashboard's Latency page), and the caller works the answer out in Python. A
+  question goes back to Python alone by leaving `RUST_ANSWERS`.
 - Nothing is sent unless the service's address (`FEATURES_SERVER_ENDPOINT`) and the shared token
   (`FEATURES_TOKEN`) are both set; without the token this module is Python alone.
-- A shadow call that can't run (the service down, slow or refusing) logs `optimizer_shadow_failed`
-  and changes nothing. At most `SHADOW_QUEUE` comparisons wait at once; more are skipped.
-- Every comparison, failure and skip is also a row in ops.optimizer_shadows
-  (`services.optimizer_shadows`), for the data-platform dashboard's Latency page.
+- Every call is a `features` span (`core.tracing.timed`), so the Latency page counts the service's
+  time as features, not as our own code.
 
 The wire format (`plan_request`, `line_request`, `trades_request`) is the service's: mappings
 travel as lists of pairs in the dicts' own order, because that order sets the order of the model's
@@ -39,7 +35,6 @@ from __future__ import annotations
 import math
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Mapping, Optional, Sequence
@@ -48,12 +43,12 @@ import httpx
 
 from core.logging import get_logger
 from core.settings import settings
+from core.tracing import timed
 from services import league_moves as lm
 from services import league_projection as lp
 from services import multi_stream_planner as msp
 from services import optimizer_shadows as shadows
-from services.lineup_planner import ACTIVE_SLOT_IDS
-from services.stream_planner import DayPlayer, Stretch, best_lineup_value
+from services.stream_planner import DayPlayer, Stretch
 from utils.constants import FEATURES_SERVER_ENDPOINT
 
 log = get_logger("optimizer")
@@ -61,28 +56,22 @@ log = get_logger("optimizer")
 PLAN_PATH = "/v1/stream/plan"
 LINE_PATH = "/v1/stream/line"
 TRADES_PATH = "/v1/trades/find"
-# The planner's own limit is 10 s; the service gets a little more, network included.
-PLAN_TIMEOUT = httpx.Timeout(15.0, connect=0.5)
+# A plan solves in well under a second; one at the planner's time limit (10 s) still comes back,
+# so the wait is the limit plus the trip.
+PLAN_MARGIN_S = 5.0
 # A window's line is up to 4 matchups of up to 7 solves each, on the service's CPUs at once.
 LINE_TIMEOUT = httpx.Timeout(60.0, connect=0.5)
 TRADES_TIMEOUT = httpx.Timeout(30.0, connect=0.5)
 # A user waits on these, and Python works the answer out after a call that fails.
 LINE_ANSWER_TIMEOUT = httpx.Timeout(20.0, connect=0.5)
 TRADES_ANSWER_TIMEOUT = httpx.Timeout(10.0, connect=0.5)
-# The questions Rust answers (step 4); the stream planner's stays in shadow.
-RUST_ANSWERS = frozenset({"stream_line", "trades_find"})
+# The questions Rust answers.
+RUST_ANSWERS = frozenset({"stream_plan", "stream_line", "trades_find"})
 # The two-player trades the service values in full in one search.
 RUST_VALUED = 4000
-SHADOW_QUEUE = 4
-# Plans whose points differ by less than this are the same plan to the planner (it compares
-# points to the nearest UNIT); values recomputed from the same holders agree far closer.
-TIE = msp.UNIT / 2
-CLOSE = 1e-6
 
-_executor: Optional[ThreadPoolExecutor] = None
 _client: Optional[httpx.Client] = None
 _lock = threading.Lock()
-_queued = 0
 
 
 def _token() -> Optional[str]:
@@ -151,82 +140,28 @@ def plan_to_json(plan: msp.MultiStreamPlan) -> dict[str, Any]:
 
 
 def plan_from_json(d: Mapping[str, Any]) -> msp.MultiStreamPlan:
-    """The service's plan as the planner's own."""
+    """The service's plan as the planner's own. ValueError when a number in it isn't one (serde_json
+    writes a NaN as null), so the caller plans in Python instead."""
+    num = lambda xs, name: tuple(_number(x, name) for x in xs)    # noqa: E731
     return msp.MultiStreamPlan(
-        holder_ids=tuple(d["holder_ids"]),
-        spots=tuple(tuple(s) for s in d["spots"]),
-        stretches=tuple(tuple(Stretch(r["player_id"], r["start"], r["end"], r["value"]) for r in spot)
+        holder_ids=tuple(_count(x, "holder_ids") for x in d["holder_ids"]),
+        spots=tuple(tuple(_count(x, "spots") for x in s) for s in d["spots"]),
+        stretches=tuple(tuple(Stretch(_count(r["player_id"], "player_id"), _count(r["start"], "start"),
+                                      _count(r["end"], "end"), _number(r["value"], "stretch value"))
+                              for r in spot)
                         for spot in d["stretches"]),
-        day_values=tuple(d["day_values"]),
-        value=d["value"],
-        hold_value=d["hold_value"],
-        adds=d["adds"],
-        switches=tuple(msp.Switch(s["day"], s["spot"], s["drop_id"], s["add_id"]) for s in d["switches"]),
-        optimal=d["optimal"],
-        marginals=tuple(tuple(m) for m in d["marginals"]),
-        hold_values=tuple(d["hold_values"]),
-        considered=frozenset(d["considered"]),
+        day_values=num(d["day_values"], "day_values"),
+        value=_number(d["value"], "value"),
+        hold_value=_number(d["hold_value"], "hold_value"),
+        adds=_count(d["adds"], "adds"),
+        switches=tuple(msp.Switch(_count(s["day"], "day"), _count(s["spot"], "spot"),
+                                  _count(s["drop_id"], "drop_id"), _count(s["add_id"], "add_id"))
+                       for s in d["switches"]),
+        optimal=bool(d["optimal"]),
+        marginals=tuple(num(m, "marginals") for m in d["marginals"]),
+        hold_values=num(d["hold_values"], "hold_values"),
+        considered=frozenset(_count(x, "considered") for x in d["considered"]),
     )
-
-
-def _close(a: Sequence[float], b: Sequence[float]) -> bool:
-    return len(a) == len(b) and all(abs(x - y) <= CLOSE * max(1.0, abs(x)) for x, y in zip(a, b))
-
-
-def points(plan: Mapping[str, Any], request: Mapping[str, Any]) -> int:
-    """A plan's first objective level as the planner scores it, in UNITs: each day's best lineup of
-    the rest of the roster and the spots' players, every value rounded to the nearest UNIT first
-    (`multi_stream_planner`'s `seat`), so plans the planner ranks equal score equal."""
-    seats = {int(s): int(n) for s, n in request["slot_counts"] if s in ACTIVE_SLOT_IDS and int(n or 0) > 0}
-    players = {p["player_id"]: p for p in [*request["holders"], *request["candidates"]]}
-
-    def units(pid: int, value: float, eligible: Sequence[int]) -> DayPlayer:
-        return DayPlayer(pid, float(round(value / msp.UNIT)), frozenset(eligible))
-
-    total = 0
-    for d, rest in enumerate(request["rest_by_day"]):
-        day = [units(r["player_id"], r["value"], r["eligible"]) for r in rest]
-        held = [s[d] for s in plan["spots"]]
-        day += [units(pid, players[pid]["values"][d], players[pid]["eligible"]) for pid in held]
-        total += round(best_lineup_value(day, seats))
-    return total
-
-
-def compare(python: Mapping[str, Any], rust: Mapping[str, Any],
-            request: Optional[Mapping[str, Any]] = None) -> tuple[str, list[str]]:
-    """How two plans (`plan_to_json`'s shape) compare: "same" (the same holders every day and the
-    same values), "tie" (other holders, equal on every level the planner ranks plans by: points to
-    the nearest UNIT, adds, switches today, and both proven or not), or "mismatch", with the fields
-    that differ. With the `request` both answered, points are scored exactly as the planner scores
-    them (`points`); without it, plans whose values are within half a UNIT count as equal."""
-    today = lambda p: sum(1 for s in p["switches"] if s["day"] == 0)       # noqa: E731
-    if request is not None:
-        same_points = points(python, request) == points(rust, request)
-    else:
-        same_points = abs(python["value"] - rust["value"]) < TIE
-    level = [k for k, same in (
-        ("value", same_points),
-        ("adds", python["adds"] == rust["adds"]),
-        ("switches_today", today(python) == today(rust)),
-        ("optimal", python["optimal"] == rust["optimal"]),
-        ("considered", list(python["considered"]) == list(rust["considered"])),
-    ) if not same]
-    if level:
-        return "mismatch", level
-    if [list(s) for s in python["spots"]] != [list(s) for s in rust["spots"]]:
-        return "tie", ["spots"]
-    off = [k for k in ("day_values", "hold_values") if not _close(python[k], rust[k])]
-    off += [k for k in ("value", "hold_value") if not _close([python[k]], [rust[k]])]
-    if len(python["marginals"]) != len(rust["marginals"]) or \
-            any(not _close(a, b) for a, b in zip(python["marginals"], rust["marginals"])):
-        off.append("marginals")
-    runs = lambda p: [[(r["player_id"], r["start"], r["end"]) for r in s] for s in p["stretches"]]  # noqa: E731
-    worth = lambda p: [r["value"] for s in p["stretches"] for r in s]                                # noqa: E731
-    if runs(python) != runs(rust) or not _close(worth(python), worth(rust)):
-        off.append("stretches")
-    if python["switches"] != rust["switches"]:
-        off.append("switches")
-    return ("mismatch", off) if off else ("same", [])
 
 
 # ------------------------------- the streaming line ------------------------------- #
@@ -458,86 +393,33 @@ def _http() -> httpx.Client:
     global _client
     with _lock:
         if _client is None:
-            _client = httpx.Client(base_url=FEATURES_SERVER_ENDPOINT, timeout=PLAN_TIMEOUT)
+            _client = httpx.Client(base_url=FEATURES_SERVER_ENDPOINT, timeout=LINE_TIMEOUT)
         return _client
 
 
-def request_plan(payload: Mapping[str, Any]) -> dict[str, Any]:
+def post(path: str, payload: Mapping[str, Any], timeout: httpx.Timeout) -> dict[str, Any]:
+    """POST `payload` to the service's `path` and return its answer (raises on any failure). The
+    call is a `features` span, so a request's time on the service shows as features."""
+    with timed("features", f"POST features {path}"):
+        response = _http().post(path, json=payload, headers={"Authorization": f"Bearer {_token()}"},
+                                timeout=timeout)
+        response.raise_for_status()
+        return response.json()
+
+
+def request_plan(payload: Mapping[str, Any], timeout: httpx.Timeout) -> dict[str, Any]:
     """POST a plan request to the service and return its plan (raises on any failure)."""
-    response = _http().post(PLAN_PATH, json=payload, headers={"Authorization": f"Bearer {_token()}"})
-    response.raise_for_status()
-    return response.json()
+    return post(PLAN_PATH, payload, timeout)
 
 
 def request_line(payload: Mapping[str, Any], timeout: httpx.Timeout = LINE_TIMEOUT) -> dict[str, Any]:
     """POST a window's line request to the service and return its answer (raises on any failure)."""
-    response = _http().post(LINE_PATH, json=payload, headers={"Authorization": f"Bearer {_token()}"},
-                            timeout=timeout)
-    response.raise_for_status()
-    return response.json()
+    return post(LINE_PATH, payload, timeout)
 
 
 def request_trades(payload: Mapping[str, Any], timeout: httpx.Timeout = TRADES_TIMEOUT) -> dict[str, Any]:
     """POST a trade search to the service and return its answer (raises on any failure)."""
-    response = _http().post(TRADES_PATH, json=payload, headers={"Authorization": f"Bearer {_token()}"},
-                            timeout=timeout)
-    response.raise_for_status()
-    return response.json()
-
-
-def _shadow_plan(payload: dict[str, Any], python: dict[str, Any], python_ms: float, context: dict[str, Any]) -> None:
-    started = time.perf_counter()
-    rust = request_plan(payload)
-    rust_ms = (time.perf_counter() - started) * 1000
-    verdict, fields = compare(python, rust, payload)
-    detail = dict(spots=len(payload["holders"]), candidates=len(payload["candidates"]),
-                  days=len(payload["rest_by_day"]), python_value=python["value"], rust_value=rust["value"])
-    log_fn = log.warning if verdict == "mismatch" else log.info
-    log_fn("optimizer_parity", endpoint="stream_plan", verdict=verdict, fields=fields,
-           python_ms=round(python_ms, 1), rust_ms=round(rust_ms, 1), **detail, **context)
-    shadows.record("stream_plan", verdict, fields=fields, python_ms=python_ms, rust_ms=rust_ms,
-                   context=context, detail=detail)
-
-
-def _failed(endpoint: str, exc: Exception, python_ms: Optional[float], context: dict[str, Any]) -> None:
-    log.warning("optimizer_shadow_failed", endpoint=endpoint, error=type(exc).__name__,
-                detail=str(exc)[:200], **context)
-    shadows.record(endpoint, "failed", python_ms=python_ms, error=type(exc).__name__, context=context,
-                   detail={"message": str(exc)[:200]})
-
-
-def _run(work: Callable[[], None], endpoint: str, context: dict[str, Any], python_ms: Optional[float] = None
-         ) -> None:
-    global _queued
-    try:
-        work()
-    except Exception as exc:   # a shadow call never touches the answer
-        _failed(endpoint, exc, python_ms, context)
-    finally:
-        with _lock:
-            _queued -= 1
-
-
-def _submit(endpoint: str, context: dict[str, Any], build: Callable[[], Callable[[], None]],
-            python_ms: Optional[float] = None) -> None:
-    """Queue one comparison, unless `SHADOW_QUEUE` already wait. `build` runs on the caller's thread
-    only once a place is held, and returns the work for the shadow thread. `python_ms` (Python's
-    time for the question) goes on the row of a comparison that is skipped or fails."""
-    global _executor, _queued
-    with _lock:
-        if _queued >= SHADOW_QUEUE:
-            log.info("optimizer_shadow_skipped", endpoint=endpoint, queued=_queued, **context)
-            shadows.record(endpoint, "skipped", python_ms=python_ms, context=context, detail={"queued": _queued})
-            return
-        if _executor is None:
-            _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="optimizer-shadow")
-        _queued += 1
-    try:
-        _executor.submit(_run, build(), endpoint, context, python_ms)
-    except Exception as exc:
-        with _lock:
-            _queued -= 1
-        _failed(endpoint, exc, python_ms, context)
+    return post(TRADES_PATH, payload, timeout)
 
 
 # ------------------------------- Rust answers ------------------------------- #
@@ -610,7 +492,7 @@ def answer_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
     return result
 
 
-# ------------------------------- the stream planner, in shadow ------------------------------- #
+# ------------------------------- the stream planner ------------------------------- #
 
 
 def plan_streams(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Streamer],
@@ -619,20 +501,26 @@ def plan_streams(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Strea
                  rehold_after: int = 2, position_room: Optional[Mapping[int, Sequence[int]]] = None,
                  time_limit: float = msp.TIME_LIMIT_S, context: Optional[Mapping[str, Any]] = None
                  ) -> msp.MultiStreamPlan:
-    """`multi_stream_planner.plan_streams`, with the Rust planner asked the same question in shadow
-    (see the module docstring). `context` is logged with the comparison (e.g. which caller)."""
-    started = time.perf_counter()
-    plan = msp.plan_streams(holders, candidates, rest_by_day, slot_counts, adds=adds, day_limits=day_limits,
-                            rehold_after=rehold_after, position_room=position_room, time_limit=time_limit)
-    python_ms = (time.perf_counter() - started) * 1000
-    if enabled():
+    """`multi_stream_planner.plan_streams`' plan, from the service. Python plans it when Rust
+    doesn't answer plans, the service isn't set up, or the call fails (logged and recorded with
+    `context`, e.g. which caller). Blocks on the network: call it off the event loop."""
+    kw = dict(adds=adds, day_limits=day_limits, rehold_after=rehold_after, position_room=position_room,
+              time_limit=time_limit)
+    if "stream_plan" in RUST_ANSWERS and enabled():
         ctx = dict(context or {})
-
-        def build() -> Callable[[], None]:
-            payload = plan_request(holders, candidates, rest_by_day, slot_counts, adds=adds, day_limits=day_limits,
-                                   rehold_after=rehold_after, position_room=position_room, time_limit=time_limit)
-            python = plan_to_json(plan)
-            return lambda: _shadow_plan(payload, python, python_ms, ctx)
-
-        _submit("stream_plan", ctx, build, python_ms)
-    return plan
+        try:
+            payload = plan_request(holders, candidates, rest_by_day, slot_counts, **kw)
+            started = time.perf_counter()
+            answer = request_plan(payload, httpx.Timeout(time_limit + PLAN_MARGIN_S, connect=0.5))
+            rust_ms = (time.perf_counter() - started) * 1000
+            plan = plan_from_json(answer)
+            if len(plan.spots) != len(holders):
+                raise ValueError(f"{len(plan.spots)} spots for {len(holders)} holders")
+        except Exception as exc:
+            _answer_failed("stream_plan", exc, ctx)
+        else:
+            log.info("optimizer_answered", endpoint="stream_plan", rust_ms=round(rust_ms, 1),
+                     spots=len(holders), candidates=len(candidates), days=len(rest_by_day),
+                     optimal=plan.optimal, adds=plan.adds, **ctx)
+            return plan
+    return msp.plan_streams(holders, candidates, rest_by_day, slot_counts, **kw)

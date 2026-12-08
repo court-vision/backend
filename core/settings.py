@@ -23,7 +23,6 @@ WORKER_SHARED_LIMITS = (
     "espn_max_in_flight",
     "yahoo_max_in_flight",
     "nba_max_in_flight",
-    "features_max_in_flight",
     "sqlmate_max_in_flight",
     "email_max_in_flight",
     "fantasy_writer_max_in_flight",
@@ -136,7 +135,6 @@ class Settings(BaseSettings):
     # a roster write. False sends every read on its own again (kill switch). The
     # write fence reaches other processes through Redis (core/inflight.py).
     provider_read_coalescing: bool = True
-    features_max_in_flight: int = 4
     # The Rust optimizers on the same features service (services/optimizer_client.py) are
     # called only with this shared token (FEATURES_TOKEN, set on both services). Unset, the
     # backend never calls them and its own Python planners answer, as before.
@@ -453,7 +451,6 @@ class Settings(BaseSettings):
             "espn_max_in_flight": self.espn_max_in_flight,
             "yahoo_max_in_flight": self.yahoo_max_in_flight,
             "nba_max_in_flight": self.nba_max_in_flight,
-            "features_max_in_flight": self.features_max_in_flight,
             "sqlmate_max_in_flight": self.sqlmate_max_in_flight,
             "email_max_in_flight": self.email_max_in_flight,
             "fantasy_writer_max_in_flight": self.fantasy_writer_max_in_flight,

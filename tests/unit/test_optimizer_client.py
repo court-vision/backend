@@ -1,14 +1,12 @@
 """
-services.optimizer_client: the streaming line and the trade finder answered by the Rust service
-with Python as the fallback, and the stream planner asked of it in shadow.
+services.optimizer_client: the stream planner, the streaming line and the trade finder answered by
+the Rust service, with Python as the fallback.
 
-The service is asked only with its token set. For the line and the trade finder its answer is the
-answer, read back into Python's own shapes; a call that fails is a log line and a row for the
-dashboard (ops.optimizer_shadows, queued by services.optimizer_shadows), and Python answers. For
-the stream planner the Python plan is always the answer, the service is asked off the caller's
-thread, and whatever it says (or fails to) only lands in a log line and a row. The wire format
-keeps the order of the dicts the model's rows are built from, and the planner's comparison tells a
-tie (other holders, equal on every level the planner ranks plans by) from a real difference.
+The service is asked only with its token set. Its answer is the answer, read back into Python's
+own shapes; a call that fails, or an answer that doesn't read back, is a log line and a row for the
+dashboard (ops.optimizer_shadows, queued by services.optimizer_shadows), and Python answers. The
+wire format keeps the order of the dicts the model's rows are built from. Every call is a
+`features` span, so the Latency page counts the service's time apart from our own code.
 """
 
 import asyncio
@@ -17,9 +15,13 @@ from datetime import date, timedelta
 
 import httpx
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 
+from core.request_timing import BUCKET_ATTR
 from core.settings import settings
 from services import league_moves as lm
 from services import league_moves_service as lms
@@ -57,26 +59,22 @@ ROOM = {5: [1, 1, 0], 1: [2, 2, 2]}
 KW = dict(adds=2, day_limits=[1, None, 1], rehold_after=2, position_room=ROOM)
 
 
-class Inline:
-    """An executor that runs the shadow call at once, on the caller's thread."""
-
-    def submit(self, fn, *args):
-        fn(*args)
-
-
 @pytest.fixture
 def shadow(monkeypatch):
+    """The service set up (its address and token), and an empty dashboard queue."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(oc, "_executor", Inline())
-    monkeypatch.setattr(oc, "_queued", 0)
     monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     return monkeypatch
 
 
 def rows():
-    """The dashboard rows the shadow queued, taken off the queue."""
+    """The dashboard rows queued, taken off the queue."""
     return optimizer_shadows._take(100)
+
+
+def python_plan():
+    return plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
 
 
 @pytest.mark.unit
@@ -94,101 +92,102 @@ def test_the_request_keeps_the_order_the_model_is_built_in():
 
 @pytest.mark.unit
 def test_a_plan_goes_over_the_wire_and_back_unchanged():
-    plan = plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
+    plan = python_plan()
     assert plan.adds > 0
     assert oc.plan_from_json(oc.plan_to_json(plan)) == plan
 
 
 @pytest.mark.unit
-def test_plans_compare_as_same_tie_or_mismatch():
-    plan = oc.plan_to_json(plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW))
-    assert oc.compare(plan, dict(plan)) == ("same", [])
-    assert oc.compare(plan, {**plan, "value": plan["value"] + 1e-9}) == ("same", [])
-    assert oc.compare(plan, {**plan, "spots": [list(reversed(s)) for s in plan["spots"]]}) == ("tie", ["spots"])
-    assert oc.compare(plan, {**plan, "value": plan["value"] + 1, "optimal": False}) == \
-        ("mismatch", ["value", "optimal"])
-    assert oc.compare(plan, {**plan, "hold_values": [v + 1 for v in plan["hold_values"]]}) == \
-        ("mismatch", ["hold_values"])
-
-
-@pytest.mark.unit
-def test_without_the_token_only_python_answers(monkeypatch):
-    monkeypatch.setattr(settings, "features_token", None)
-    monkeypatch.setattr(oc, "request_plan", lambda payload: pytest.fail("the service was asked"))
+def test_without_the_token_or_off_the_list_python_plans(shadow):
+    shadow.setattr(oc, "request_plan", lambda payload, timeout: pytest.fail("the service was asked"))
+    shadow.setattr(oc, "RUST_ANSWERS", frozenset({"stream_line", "trades_find"}))
+    assert oc.plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW) == python_plan()
+    shadow.setattr(oc, "RUST_ANSWERS", frozenset({"stream_plan"}))
+    shadow.setattr(settings, "features_token", None)
     assert not oc.enabled()
-    assert oc.plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW) == plan_streams(HOLDERS, CANDIDATES, REST, SLOTS,
-                                                                                    **KW)
+    assert oc.plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW) == python_plan()
+    assert rows() == []
 
 
 @pytest.mark.unit
-def test_the_service_is_asked_the_same_question_and_the_verdict_logged(shadow):
+def test_rust_answers_the_plan(shadow):
     asked = []
+    # a plan Python would not make (no adds), so the answer is plainly the service's
+    theirs = {**oc.plan_to_json(python_plan()), "adds": 0}
 
-    def service(payload):
-        asked.append(payload)
-        return oc.plan_to_json(plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW))
+    def service(payload, timeout):
+        asked.append((payload, timeout))
+        return theirs
 
     shadow.setattr(oc, "request_plan", service)
     with capture_logs() as logs:
         plan = oc.plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW, context={"caller": "test"})
-    assert plan == plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
-    assert asked == [oc.plan_request(HOLDERS, CANDIDATES, REST, SLOTS, **KW)]
-    [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
-    assert parity["verdict"] == "same" and parity["caller"] == "test" and parity["spots"] == 2
-    assert parity["log_level"] == "info" and oc._queued == 0
-    [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["answered"], row["fields"]) == ("stream_plan", "same", "python", [])
-    assert row["context"] == {"caller": "test"} and row["detail"]["spots"] == 2 and row["service_ms"] is None
-    assert row["python_ms"] == parity["python_ms"] and row["rust_ms"] == parity["rust_ms"]
+    assert plan == oc.plan_from_json(theirs) and plan.adds == 0
+    [(payload, timeout)] = asked
+    assert payload == oc.plan_request(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
+    # a plan at the planner's time limit still comes back
+    assert timeout.read == 10.0 + oc.PLAN_MARGIN_S and timeout.connect == 0.5
+    [answered] = [e for e in logs if e["event"] == "optimizer_answered"]
+    assert (answered["endpoint"], answered["spots"], answered["candidates"], answered["days"],
+            answered["caller"]) == ("stream_plan", 2, 2, 3, "test")
+    assert rows() == []
+
+
+def _null_value(plan):
+    plan["value"] = None
+    return plan
+
+
+def _null_marginal(plan):
+    plan["marginals"][0][0] = None
+    return plan
 
 
 @pytest.mark.unit
-def test_a_different_answer_is_a_warning_and_changes_nothing(shadow):
-    def service(payload):
-        return {**oc.plan_to_json(plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW)), "adds": 0}
+@pytest.mark.parametrize("answer, error", [
+    (httpx.ConnectError("no route to features"), "ConnectError"),
+    (httpx.ReadTimeout("too slow"), "ReadTimeout"),
+    (lambda plan: {**plan, "spots": plan["spots"][:1]}, "ValueError"),     # a spot short
+    (lambda plan: {k: v for k, v in plan.items() if k != "switches"}, "KeyError"),
+    (_null_value, "ValueError"),           # serde_json writes a NaN as null
+    (_null_marginal, "ValueError"),
+])
+def test_a_plan_the_service_cannot_give_is_planned_in_python(shadow, answer, error):
+    def service(payload, timeout):
+        if isinstance(answer, Exception):
+            raise answer
+        return answer(oc.plan_to_json(python_plan()))
 
     shadow.setattr(oc, "request_plan", service)
     with capture_logs() as logs:
-        plan = oc.plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
-    assert plan.adds > 0
-    [parity] = [e for e in logs if e["event"] == "optimizer_parity"]
-    assert (parity["verdict"], parity["fields"], parity["log_level"]) == ("mismatch", ["adds"], "warning")
-    [row] = rows()
-    assert (row["outcome"], row["fields"]) == ("mismatch", ["adds"])
-    assert row["detail"]["python_value"] == parity["python_value"]
-
-
-@pytest.mark.unit
-def test_a_service_that_fails_changes_nothing(shadow):
-    def down(payload):
-        raise httpx.ConnectError("no route to features")
-
-    shadow.setattr(oc, "request_plan", down)
-    with capture_logs() as logs:
         plan = oc.plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW, context={"caller": "test"})
-    assert plan == plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
-    [failed] = [e for e in logs if e["event"] == "optimizer_shadow_failed"]
-    assert failed["error"] == "ConnectError" and failed["caller"] == "test" and oc._queued == 0
+    assert plan == python_plan()
+    [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
+    assert (failed["endpoint"], failed["error"], failed["caller"], failed["log_level"]) == \
+        ("stream_plan", error, "test", "warning")
     [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["error"], row["rust_ms"]) == \
-        ("stream_plan", "failed", "ConnectError", None)
-    assert row["detail"] == {"message": "no route to features"} and row["python_ms"] is not None
+    assert (row["endpoint"], row["outcome"], row["answered"], row["error"], row["detail"]["fallback"]) == \
+        ("stream_plan", "failed", "python", error, "python")
+
+
+@pytest.fixture
+def spans(monkeypatch):
+    """The spans the calls start, kept in memory."""
+    from core import tracing
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    monkeypatch.setattr(tracing, "tracer", provider.get_tracer("test"))
+    return exporter
 
 
 @pytest.mark.unit
-def test_comparisons_past_the_queue_are_skipped(shadow):
-    shadow.setattr(oc, "_queued", oc.SHADOW_QUEUE)
-    shadow.setattr(oc, "request_plan", lambda payload: pytest.fail("the service was asked"))
-    with capture_logs() as logs:
-        oc.plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
-    assert [e["event"] for e in logs] == ["optimizer_shadow_skipped"]
-    [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["detail"]) == ("stream_plan", "skipped", {"queued": oc.SHADOW_QUEUE})
-    assert row["python_ms"] is not None and row["rust_ms"] is None
-
-
-@pytest.mark.unit
-def test_the_request_carries_the_token():
+@pytest.mark.parametrize("call, path", [
+    (lambda: oc.request_plan({"holders": []}, oc.LINE_TIMEOUT), oc.PLAN_PATH),
+    (lambda: oc.request_line({"days": []}), oc.LINE_PATH),
+    (lambda: oc.request_trades({"days": 0}), oc.TRADES_PATH),
+])
+def test_every_call_carries_the_token_and_is_a_features_span(spans, call, path):
     sent = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -200,43 +199,26 @@ def test_the_request_carries_the_token():
     try:
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(settings, "features_token", SecretStr("t0ken"))
-            assert oc.request_plan({"holders": []}) == {"ok": True}
+            assert call() == {"ok": True}
     finally:
         oc._client = original
-    assert sent[0].url.path == oc.PLAN_PATH and sent[0].headers["authorization"] == "Bearer t0ken"
-
-
-def _other_holder(plan: dict, request: dict) -> dict:
-    """`plan` with the one spot's added player swapped for the other candidate, as another solver
-    path might pick."""
-    [day0] = plan["spots"][0]
-    other = next(c for c in request["candidates"] if c["player_id"] != day0)
-    return {**plan, "spots": [[other["player_id"]]], "value": other["values"][0],
-            "switches": [{**sw, "add_id": other["player_id"]} for sw in plan["switches"]]}
+    assert sent[0].url.path == path and sent[0].headers["authorization"] == "Bearer t0ken"
+    [span] = spans.get_finished_spans()
+    assert span.name == f"POST features {path}" and span.attributes[BUCKET_ATTR] == "features"
 
 
 @pytest.mark.unit
-def test_a_tie_is_scored_the_way_the_planner_ranks_plans():
-    """Points count to the nearest UNIT per player and day, as in the planner's objective: 10.004
-    and 9.996 are the same 1,000 UNITs (a tie, though 0.008 apart), 10.004 and 10.006 are not (a
-    mismatch, though 0.002 apart)."""
-    for values, verdict in (((9.996, 10.004), ("tie", ["spots"])), ((10.004, 10.006), ("mismatch", ["value"]))):
-        args = ([s(1, 0)], [s(2, values[0]), s(3, values[1])], [[]], {UT: 1})
-        request = oc.plan_request(*args, adds=1)
-        python = oc.plan_to_json(plan_streams(*args, adds=1))
-        assert python["adds"] == 1 and python["considered"] == [2, 3]
-        assert oc.compare(python, _other_holder(python, request), request) == verdict
-    # without the request, half a UNIT of the plans' values is all it can go on
-    assert oc.compare(python, _other_holder(python, request)) == ("tie", ["spots"])
-
-
-@pytest.mark.unit
-def test_a_stretch_worth_another_value_is_a_mismatch():
-    request = oc.plan_request(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
-    plan = oc.plan_to_json(plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW))
-    off = {**plan, "stretches": [[{**r, "value": 999.0} for r in s] for s in plan["stretches"]]}
-    assert oc.compare(plan, dict(plan), request) == ("same", [])
-    assert oc.compare(plan, off, request) == ("mismatch", ["stretches"])
+def test_a_refused_call_is_still_a_features_span(spans):
+    client = httpx.Client(base_url="http://features.test:8080",
+                          transport=httpx.MockTransport(lambda request: httpx.Response(503, json={})))
+    original, oc._client = oc._client, client
+    try:
+        with pytest.raises(httpx.HTTPStatusError):
+            oc.request_line({"days": []})
+    finally:
+        oc._client = original
+    [span] = spans.get_finished_spans()
+    assert span.attributes[BUCKET_ATTR] == "features"
 
 
 # ------------------------------- the streaming line (step 2) ------------------------------- #
@@ -529,22 +511,3 @@ def test_a_search_neither_finder_can_start_is_refused_before_asking(shadow):
         asyncio.run(lms.find_trades(7, _league_info(), partner=1, today=TRADE_MON))
     assert e.value.error_code == "LEAGUE_MOVE_BAD_PARTNER"
     assert rows() == []
-
-
-@pytest.mark.unit
-def test_the_trades_request_carries_the_token_to_its_own_route():
-    sent = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        sent.append(request)
-        return httpx.Response(200, json={"trades": []})
-
-    client = httpx.Client(base_url="http://features.test:8080", transport=httpx.MockTransport(handler))
-    original, oc._client = oc._client, client
-    try:
-        with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(settings, "features_token", SecretStr("t0ken"))
-            assert oc.request_trades({"days": 0}) == {"trades": []}
-    finally:
-        oc._client = original
-    assert sent[0].url.path == oc.TRADES_PATH and sent[0].headers["authorization"] == "Bearer t0ken"

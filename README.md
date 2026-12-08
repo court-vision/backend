@@ -1,6 +1,6 @@
 # Court Vision — Backend API
 
-FastAPI REST API for [Court Vision](https://courtvision.dev), a fantasy basketball analytics platform. This service handles all user-facing API routes, reads from PostgreSQL, integrates with Clerk for authentication, and proxies requests to the features service for lineup generation.
+FastAPI REST API for [Court Vision](https://courtvision.dev), a fantasy basketball analytics platform. This service handles all user-facing API routes, reads from PostgreSQL, integrates with Clerk for authentication, and asks the features service (Rust) for the stream planner, the streaming line, the trade finder and the pricing engine.
 
 Runs on port **8000** locally (port **8080** in Docker/Railway).
 
@@ -116,7 +116,6 @@ backend/
 │   ├── yahoo_service.py
 │   ├── notification_service.py
 │   ├── lineup_check_service.py
-│   ├── optimize_service.py
 │   ├── trends_service.py
 │   ├── user_service.py
 │   ├── user_sync_service.py
@@ -297,7 +296,6 @@ These routes live under `/v1/analytics/` and require an `X-API-Key` header with 
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/v1/analytics/generate-lineup` | Generate optimized lineup using stored team credentials |
 | `GET` | `/v1/analytics/breakout-streamers` | Breakout streamer candidates (injury-driven opportunity players) |
 
 ---
@@ -332,7 +330,6 @@ Require a valid **Clerk JWT** in the `Authorization: Bearer <token>` header.
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/v1/internal/lineups/generate` | Generate optimized lineup via the features service |
 | `GET` | `/v1/internal/lineups` | Get saved lineups for a team |
 | `PUT` | `/v1/internal/lineups/save` | Save a lineup |
 | `DELETE` | `/v1/internal/lineups/remove` | Delete a saved lineup |
@@ -545,7 +542,7 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
 - **cron-runner** triggers ETL jobs in **data-platform** on schedule
 - **data-platform** fetches from NBA API / ESPN and writes to PostgreSQL
 - **backend** reads from PostgreSQL and serves user-facing API routes
-- For lineup generation, backend proxies to the **features** service (Go, port 8080)
+- The stream planner, the streaming line, the trade finder and the pricing engine run on the **features** service (Rust); `services/optimizer_client.py` asks it, with Python as the fallback
 
 The backend has no pipeline or ETL code — it is a pure read API. The `pipelines/extractors/` stub exists only for the live scoreboard and games endpoints that need direct NBA CDN access without going through the data-platform pipeline.
 

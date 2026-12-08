@@ -20,9 +20,9 @@ import main
 from services.ai import questions
 
 _STARTUP = ("setup_logging", "init_db", "start_db_runtime", "start_cpu_runtime", "start_provider_runtime",
-            "start_blocking_provider_runtime", "start_features_runtime", "start_sqlmate_runtime",
+            "start_blocking_provider_runtime", "start_sqlmate_runtime",
             "start_fantasy_writer_runtime", "assert_calendar_available")
-_SHUTDOWN = ("stop_features_runtime", "stop_sqlmate_runtime", "stop_fantasy_writer_runtime", "stop_provider_runtime",
+_SHUTDOWN = ("stop_sqlmate_runtime", "stop_fantasy_writer_runtime", "stop_provider_runtime",
              "stop_blocking_provider_runtime", "stop_cpu_runtime", "stop_db_runtime")
 _ASYNC_STARTUP = ("warm_request_path",)
 

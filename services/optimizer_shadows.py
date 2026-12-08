@@ -1,14 +1,13 @@
 """
-Writes each Rust optimizer shadow comparison to ops.optimizer_shadows.
+Writes what came of each call to the Rust service that is a row for the dashboard to
+ops.optimizer_shadows.
 
-services/optimizer_client.py asks the features service, in shadow, the stream planner's
-questions Python answers, and logs what came of it: the verdict (`optimizer_parity`), a call
-that failed (`optimizer_shadow_failed`) or one skipped for a full queue
-(`optimizer_shadow_skipped`). Where Rust answers (the streaming line and the trade finder), a
-call that fails, for Python to answer instead, is a `failed` row too
-(`optimizer_answer_failed`). Each of those is handed to `record`, which only puts a row on a
-bounded queue: it runs on the shadow thread or the request's own, and must never wait on the
-database.
+Rust answers the stream planner, the streaming line and the trade finder
+(services/optimizer_client.py): a call that fails, for Python to answer instead, is a `failed`
+row (`optimizer_answer_failed`). The pricing engine is still asked in shadow
+(services/engine_client.py): each comparison is a row with its verdict. Each of those is handed to
+`record`, which only puts a row on a bounded queue: it runs on the shadow thread or the request's
+own, and must never wait on the database.
 `keep_writing()` (started by main.py's lifespan) inserts what is queued every FLUSH_SECONDS
 through the DB runtime, and once an hour deletes rows older than RETENTION_DAYS. The
 data-platform dashboard's Latency page reads the table.
