@@ -15,6 +15,7 @@ from opentelemetry.trace import NonRecordingSpan, SpanContext, SpanKind, TraceFl
 from core.request_timing import (
     BUCKET_ATTR,
     MAX_SPANS_PER_REQUEST,
+    PHASE_ATTR,
     REQUEST_ATTR,
     RequestQueue,
     RequestRollup,
@@ -45,12 +46,20 @@ def _server(start: float = 0, end: float = 100, *, route="/v1/things/{thing_id}"
 
 
 def _span(span_id: int, start: float, end: float, *, bucket=None, parent: int = 1,
-          kind=SpanKind.CLIENT) -> ReadableSpan:
+          kind=SpanKind.CLIENT, phase=None) -> ReadableSpan:
+    attributes = {BUCKET_ATTR: bucket} if bucket else {}
+    if phase:
+        attributes[PHASE_ATTR] = phase
     return ReadableSpan(
         name=f"span {span_id}", context=_context(span_id), parent=_context(parent), kind=kind,
-        attributes={BUCKET_ATTR: bucket} if bucket else {},
+        attributes=attributes,
         start_time=T0 + int(start * MS), end_time=T0 + int(end * MS),
     )
+
+
+def _phase(span_id: int, start: float, end: float, phase: str, *, parent: int) -> ReadableSpan:
+    """A phase of the call `parent`, as core/http_phases.py opens it: no bucket of its own."""
+    return _span(span_id, start, end, parent=parent, kind=SpanKind.INTERNAL, phase=phase)
 
 
 def _row(server, spans, *, keep_trace_id=False):
@@ -140,6 +149,91 @@ def test_a_row_has_only_the_table_columns():
     row = _row(_server(), [_span(2, 10, 60, bucket="espn")])
 
     assert set(row) <= set(RequestTiming._meta.fields) - {"id"}
+
+
+# ---- a call's phases on the wire ----
+
+@pytest.mark.unit
+def test_a_new_connections_phases_split_its_calls_part():
+    row = _row(_server(), [
+        _span(2, 10, 60, bucket="espn"),
+        _phase(3, 10, 20, "connect", parent=2),
+        _phase(4, 20, 30, "tls", parent=2),
+        _phase(5, 30, 31, "send", parent=2),
+        _phase(6, 31, 51, "reply", parent=2),
+        _phase(7, 51, 58, "receive", parent=2),
+    ])
+
+    # The parts are what they were without phases; 58-60 is in the call but no phase.
+    assert row["parts"] == {"espn": 50.0, "app": 50.0}
+    assert row["network"] == {"espn.connect": 10.0, "espn.tls": 10.0, "espn.send": 1.0,
+                              "espn.reply": 20.0, "espn.receive": 7.0, "espn.other": 2.0}
+    assert row["new_connections"] == {"espn": 1}
+    assert row["calls"] == {"espn": 1}  # phases are not calls
+
+
+@pytest.mark.unit
+def test_a_kept_alive_call_has_no_connect_and_a_retrys_pause_is_no_phase():
+    row = _row(_server(), [
+        _span(2, 0, 50, bucket="espn"),
+        _phase(3, 0, 20, "reply", parent=2),
+        # 20-30: the retry's pause
+        _phase(4, 30, 50, "reply", parent=2),
+    ])
+
+    assert row["parts"] == {"espn": 50.0, "app": 50.0}
+    assert row["network"] == {"espn.reply": 40.0, "espn.other": 10.0}
+    assert row["new_connections"] == {}
+
+
+@pytest.mark.unit
+def test_overlapping_calls_share_their_buckets_moment_among_their_phases():
+    row = _row(_server(), [
+        _span(2, 0, 40, bucket="espn"),
+        _phase(3, 0, 40, "reply", parent=2),
+        _span(4, 20, 60, bucket="espn"),
+        _phase(5, 20, 60, "receive", parent=4),
+        _span(6, 20, 40, bucket="postgres"),
+    ])
+
+    # 0-20 ESPN replying; 20-40 ESPN and Postgres (10 each), ESPN's 10 split 5/5; 40-60 ESPN receiving
+    assert row["parts"] == {"espn": 50.0, "postgres": 10.0, "app": 40.0}
+    assert row["network"] == {"espn.reply": 25.0, "espn.receive": 25.0}
+    assert sum(row["parts"].values()) == pytest.approx(row["duration_ms"])
+
+
+@pytest.mark.unit
+def test_a_read_that_joined_one_in_flight_is_shared_time():
+    first, joiner = _span(2, 0, 50, bucket="espn"), _span(3, 5, 50, bucket="espn", phase="shared")
+    row = _row(_server(), [first, _phase(4, 0, 30, "reply", parent=2), _phase(5, 30, 45, "receive", parent=2),
+                           joiner])
+
+    # 0-5 the first call alone; 5-50 both, ESPN's moment split between the first's phase (or none) and shared
+    assert row["parts"] == {"espn": 50.0, "app": 50.0}
+    assert row["network"] == {"espn.reply": 17.5, "espn.receive": 7.5, "espn.shared": 22.5, "espn.other": 2.5}
+    assert row["calls"] == {"espn": 2}
+
+
+@pytest.mark.unit
+def test_a_buckets_phases_add_up_to_its_part_and_a_bucket_without_any_is_left_out():
+    row = _row(_server(), [
+        _span(2, 0, 40, bucket="espn"),
+        _phase(3, 5, 35, "reply", parent=2),
+        _span(4, 20, 60, bucket="postgres"),
+    ])
+
+    espn = {key: ms for key, ms in row["network"].items() if key.startswith("espn.")}
+    assert sum(espn.values()) == pytest.approx(row["parts"]["espn"])
+    assert set(row["network"]) == {"espn.reply", "espn.other"}  # Postgres has no phases
+
+
+@pytest.mark.unit
+def test_phases_outside_an_outside_call_are_left_out():
+    # An SDK call nobody wrapped in timed(): its phases are our own code's time, not a bucket's.
+    row = _row(_server(), [_phase(2, 10, 30, "reply", parent=1), _phase(3, 30, 40, "connect", parent=1)])
+
+    assert row["parts"] == {"app": 100.0}
+    assert row["network"] == {} and row["new_connections"] == {}
 
 
 # ---- the rollup and the sampler, on a provider of their own ----
