@@ -41,10 +41,10 @@ from services.lineup_read_service import slot_counts_from_names
 from services.lineup_snapshot_service import LeagueRef, league_ref, public_league_info, slot_name
 from services.past_week_service import NOT_KEPT, NOT_STORED, TeamDay, _league, _own_id, stored_weeks
 from services.providers.identity import nba_ids_by_espn_id
-from services.scoring.resolver import resolve_scoring_for_team
 from services.stream_planner import EPS, DayPlayer, best_lineup
 
 CATEGORIES = "BENCH_POINTS_CATEGORIES"
+POINTS_ONLY = "Points left on the bench is for points leagues only: ESPN stores no points for a player's day in this league"
 
 
 @dataclass(frozen=True)
@@ -179,14 +179,29 @@ class BenchSeason:
     slots_from_settings: bool
 
 
+def _league_scores_points(team_id: int) -> bool:
+    """Whether the team's league itself is a points league. Its stored format, never the team's
+    scoring preview: a preview changes how Court Vision shows the team, not what ESPN stores, and
+    ESPN stores no points for a player's day in a categories or roto league. A league whose
+    settings never synced is taken at its word below (the stored days must carry points)."""
+    from db.models.teams import Team
+
+    team = Team.get_or_none(Team.team_id == team_id)
+    league = team.league if (team is not None and team.league_id is not None) else None
+    return league is None or league.scoring_type not in ("categories", "roto")
+
+
 def _season(team_id: int, ref: LeagueRef, info: LeagueInfo, roster_slots: Optional[Mapping[str, int]],
             matchup_periods: Optional[dict]) -> BenchSeason:
-    if resolve_scoring_for_team(team_id).is_categories:
-        raise BadRequestError(CATEGORIES, "Points left on the bench is for points leagues only")
+    if not _league_scores_points(team_id):
+        raise BadRequestError(CATEGORIES, POINTS_ONLY)
     own_id = _own_id(ref, info)
     if own_id is None:
         raise NotFoundError(NOT_STORED, "No lineup of this team is stored yet")
     team_days, seats, nba_ids = _stored_days(ref, own_id)
+    if seats and all(s.points is None for day in seats.values() for s in day):
+        # Not one stored line with points: ESPN keeps none for this league, whatever its settings say
+        raise BadRequestError(CATEGORIES, POINTS_ONLY)
     named = slot_counts_from_names(roster_slots)
     counts = named or inferred_slot_counts(seats.values())
     return BenchSeason(weeks=weeks_of(seats, team_days, counts, matchup_periods), nba_ids=nba_ids,

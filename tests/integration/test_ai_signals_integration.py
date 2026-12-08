@@ -10,10 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import NotFoundError
+from core.errors import BadRequestError, NotFoundError
+from db.models.leagues import League
 from db.models.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
 from db.models.nba.player_ownership import PlayerOwnership
 from db.models.nba.players import Player
+from db.models.teams import Team
+from db.models.users import User
 from services import bench_points as bp
 from services.lineup_snapshot_service import league_ref, public_league_info
 from services.ownership_service import roster_pcts
@@ -114,4 +117,23 @@ def test_without_settings_the_slots_are_the_most_each_held(two_weeks):
 
 def test_a_team_with_nothing_stored(integration_db):
     with pytest.raises(NotFoundError):
+        bp._season(7, REF, INFO, {"PG": 1}, None)
+
+
+def test_a_categories_league_is_refused_even_previewed_as_points(two_weeks):
+    # The team's scoring preview changes how Court Vision shows it, not what ESPN stores
+    user = User.create(email="wemby@example.com", clerk_user_id="user_wemby", created_at=datetime.utcnow())
+    league = League.create(provider="espn", provider_league_id="1001", season=2027, scoring_type="categories")
+    info = {"provider": "espn", "league_id": 1001, "team_name": "Goblins", "year": 2027, "scoring_preview": "points"}
+    team = Team.create(user_id=user.user_id, team_identifier="1001Goblins", league_info=json.dumps(info), league=league)
+    with pytest.raises(BadRequestError):
+        bp._season(team.team_id, REF, INFO, {"PG": 1}, None)
+    league.scoring_type = "points"
+    league.save()
+    assert bp._season(team.team_id, REF, INFO, {"PG": 1}, None).weeks
+
+
+def test_stored_days_without_a_single_point_are_refused(two_weeks):
+    LineupSnapshotPlayer.update(applied_total=None).execute()
+    with pytest.raises(BadRequestError):
         bp._season(7, REF, INFO, {"PG": 1}, None)
