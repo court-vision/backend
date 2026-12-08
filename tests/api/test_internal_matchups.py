@@ -84,3 +84,61 @@ def test_the_live_matchup_hands_the_callers_stamp_to_the_service(authed_client, 
     assert authed_client.get("/v1/internal/matchups/live/7?reuse_from=soon").status_code == 422
     assert authed_client.get("/v1/internal/matchups/live/7?reuse_from=-1").status_code == 422
     assert len(asked) == 2
+
+
+@pytest.mark.api
+def test_a_week_number_reads_the_finished_week_and_none_reads_the_current(authed_client, owned, monkeypatch):
+    from schemas.matchup import WeekFinal, WeeklyMatchupData, WeeklyMatchupResp
+    from services import matchup_service, past_week_service
+    asked = []
+
+    async def past(team, period):
+        asked.append(("past", team.team_id, period))
+        final = WeekFinal(your_team_name="You", opponent_team_name="Opp", your_score=1040.0, opponent_score=1072.0,
+                          result="loss", score_source="provider")
+        return WeeklyMatchupResp(status=ApiStatus.SUCCESS, message="ok",
+                                 data=WeeklyMatchupData(matchup_period=period, days=[], final=final))
+
+    async def current(user_id, team_id):
+        asked.append(("current", team_id))
+        return WeeklyMatchupResp(status=ApiStatus.SUCCESS, message="ok", data=WeeklyMatchupData(matchup_period=8, days=[]))
+
+    monkeypatch.setattr(past_week_service.PastWeekService, "week", staticmethod(past))
+    monkeypatch.setattr(matchup_service.MatchupService, "get_weekly_matchup", staticmethod(current))
+    body = authed_client.get("/v1/internal/matchups/week/7?matchup_period=7").json()
+    assert body["data"]["final"] == {
+        "your_team_name": "You", "opponent_team_name": "Opp", "your_score": 1040.0, "opponent_score": 1072.0,
+        "result": "loss", "scoring_format": "points", "category_comparison": None, "score_source": "provider",
+    }
+    assert authed_client.get("/v1/internal/matchups/week/7").json()["data"]["final"] is None
+    assert asked == [("past", 7, 7), ("current", 7)]
+    assert authed_client.get("/v1/internal/matchups/week/7?matchup_period=0").status_code == 422
+
+
+@pytest.mark.api
+def test_a_week_not_stored_is_a_404(authed_client, owned, monkeypatch):
+    from core.errors import NotFoundError
+    from services import past_week_service
+
+    async def past(team, period):
+        raise NotFoundError("WEEK_NOT_STORED", "Week 1's lineups aren't stored")
+
+    monkeypatch.setattr(past_week_service.PastWeekService, "week", staticmethod(past))
+    res = authed_client.get("/v1/internal/matchups/week/7?matchup_period=1")
+    assert res.status_code == 404 and res.headers.get("X-Error-Code") == "WEEK_NOT_STORED"
+
+
+@pytest.mark.api
+def test_past_weeks_lists_the_season(authed_client, owned, monkeypatch):
+    from schemas.matchup import PastWeek, PastWeeksData, PastWeeksResp
+    from services import past_week_service
+
+    async def weeks(team):
+        return PastWeeksResp(status=ApiStatus.SUCCESS, message="ok", data=PastWeeksData(team_id=team.team_id, weeks=[
+            PastWeek(matchup_period=1, start_date="2026-10-20", end_date="2026-10-25", opponent_team_name="Opp",
+                     days=6, stored_days=6),
+        ]))
+
+    monkeypatch.setattr(past_week_service.PastWeekService, "weeks", staticmethod(weeks))
+    body = authed_client.get("/v1/internal/matchups/past-weeks/7").json()
+    assert body["data"]["team_id"] == 7 and body["data"]["weeks"][0]["matchup_period"] == 1

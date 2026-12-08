@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, Query
 from services.matchup_service import MatchupService
-from schemas.matchup import MatchupReq, MatchupResp, MatchupScoreHistoryResp, LiveMatchupResp, DailyMatchupResp, WeeklyMatchupResp, SeasonSummaryResp
+from schemas.matchup import MatchupReq, MatchupResp, MatchupScoreHistoryResp, LiveMatchupResp, DailyMatchupResp, WeeklyMatchupResp, SeasonSummaryResp, PastWeeksResp
+from services.past_week_service import PastWeekService
 from core.clerk_auth import get_current_user
 from core.responses import respond
 from api.deps import OwnedTeamContext, get_owned_team
@@ -93,21 +94,44 @@ async def get_matchup_score_history(
 
 @router.get('/week/{team_id}', response_model=WeeklyMatchupResp)
 async def get_weekly_matchup(
+    matchup_period: int | None = Query(
+        default=None,
+        ge=1,
+        description="A finished matchup period (week number) to read from the stored lineups. "
+                    "Omitted: the current week."
+    ),
     team: OwnedTeamContext = Depends(get_owned_team)
 ) -> WeeklyMatchupResp:
     """
-    Get all days in the current matchup period in a single request.
+    Get all days in a matchup period in a single request.
 
-    Makes one ESPN/Yahoo API call and returns per-day player data for every
-    day in the matchup period. Use this instead of N parallel getDailyMatchup
-    calls when rendering the matchup bar chart.
+    The current week (no `matchup_period`): one ESPN/Yahoo API call returns
+    per-day player data for every day in the matchup period. Today is ESPN's
+    own current day (the team's lineup board's), so the day ESPN rolled past at
+    3 AM ET is past at once. Past days carry both sides' lineups as they stood
+    (stored nightly; ESPN's history read live for last night when it isn't
+    stored yet), and their totals count the active slots.
 
-    Today is ESPN's own current day (the team's lineup board's), so the day
-    ESPN rolled past at 3 AM ET is past at once. Past days carry both sides'
-    lineups as they stood (stored nightly; ESPN's history read live for last
-    night when it isn't stored yet), and their totals count the active slots.
+    A finished week (`matchup_period`, ESPN teams): built from the stored
+    lineups and box scores with no provider read, every day past, plus `final`.
+    404 WEEK_NOT_STORED when none of its lineups are stored, 400
+    WEEK_NOT_FINISHED for a week not over yet.
     """
+    if matchup_period is not None:
+        return respond(await PastWeekService.week(team, matchup_period))
     return await MatchupService.get_weekly_matchup(team.user_id, team.team_id)
+
+
+@router.get('/past-weeks/{team_id}', response_model=PastWeeksResp)
+async def get_past_weeks(
+    team: OwnedTeamContext = Depends(get_owned_team)
+) -> PastWeeksResp:
+    """
+    Every finished week of the team's season (ESPN teams), oldest first: its
+    dates, opponent and final, from the stored lineups. The Week desk's week
+    picker. No provider read.
+    """
+    return respond(await PastWeekService.weeks(team))
 
 
 @router.get('/season-summary/{team_id}', response_model=SeasonSummaryResp)

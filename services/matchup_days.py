@@ -206,9 +206,10 @@ def build_future_roster(roster: Iterable[Any], team_game_map: dict[str, Any],
 
 
 def player_stat_line(p: DailyMatchupPlayerStats) -> Optional[StatLine]:
+    """One player's line for one day: one game, so its double-double and triple-double count too."""
     if p.fpts is None:
         return None
-    return StatLine.from_dict({k: getattr(p, k) or 0 for k in STAT_FIELDS})
+    return StatLine.from_dict({k: getattr(p, k) or 0 for k in STAT_FIELDS}).with_game_flags()
 
 
 def team_day_totals(roster: list[DailyMatchupPlayerStats], scoring: ResolvedScoring, *,

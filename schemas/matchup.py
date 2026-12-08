@@ -287,15 +287,59 @@ class DailyMatchupResp(BaseResponse):
 
 # ------------------------------- Weekly Matchup Models ------------------------------- #
 
+WeekResultKind = Literal["win", "loss", "tie"]
+
+
+class WeekFinal(ApiModel):
+    """How a finished week ended (a past week read by number; never the current week).
+
+    Points leagues: each side's points. Category leagues: categories won and
+    lost (`your_score` / `opponent_score`), with the comparison behind them.
+    `score_source` says whose numbers: "provider" is ESPN's own day totals
+    summed (every day of both sides on record), "box_scores" our box scores
+    scored with the league's settings.
+    """
+    your_team_name: str
+    opponent_team_name: str
+    your_score: float
+    opponent_score: float
+    result: WeekResultKind
+    scoring_format: ScoringFormat = "points"
+    category_comparison: Optional[CategoryComparison] = None
+    score_source: Literal["provider", "box_scores"] = "box_scores"
+
+
 class WeeklyMatchupData(ApiModel):
-    """All days in the current matchup period, computed in a single ESPN call."""
+    """Every day of a matchup period: the current one (one provider read), or a
+    finished one by number (stored lineups only, every day past, with `final`)."""
     matchup_period: int
     days: list[DailyMatchupData]
+    final: Optional[WeekFinal] = None
 
 
 class WeeklyMatchupResp(BaseResponse):
-    """Response containing all days for the current matchup period."""
+    """Response containing all days for a matchup period."""
     data: Optional[WeeklyMatchupData] = None
+
+
+class PastWeek(ApiModel):
+    """One finished week of the team's season, for the Week desk's week picker."""
+    matchup_period: int
+    start_date: str                            # YYYY-MM-DD
+    end_date: str
+    opponent_team_name: Optional[str] = None
+    days: int                                  # days in the week
+    stored_days: int                           # of those, days with the team's lineup on record
+    final: Optional[WeekFinal] = None          # None when no lineup of the week is on record
+
+
+class PastWeeksData(ApiModel):
+    team_id: int
+    weeks: list[PastWeek]                      # oldest first; finished weeks only
+
+
+class PastWeeksResp(BaseResponse):
+    data: Optional[PastWeeksData] = None
 
 
 # ------------------------------- Season Summary Models ------------------------------- #
