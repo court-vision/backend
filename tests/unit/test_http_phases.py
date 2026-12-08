@@ -28,6 +28,14 @@ class _Answer(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"  # kept alive, so a second call reuses the connection
 
     def do_GET(self):
+        if self.path == "/moved":
+            # Closing this connection makes the next hop open its own.
+            self.send_response(302)
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            return
         body = b'{"ok": true}'
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -75,6 +83,19 @@ def _app(url: str) -> FastAPI:
                     (await client.get(url)).raise_for_status()
         return {}
 
+    @app.get("/v1/espn-redirected")
+    async def espn_redirected():
+        seen: list[str] = []
+
+        async def callers_own(name: str, info: dict) -> None:
+            seen.append(name)
+
+        async with httpx.AsyncClient(event_hooks=phase_hooks(), follow_redirects=True) as client:
+            with timed("espn", "GET espn"):
+                response = await client.get(url + "moved", extensions={"trace": callers_own})
+                response.raise_for_status()
+        return {"hops": len(response.history) + 1, "connects": seen.count("connection.connect_tcp.started")}
+
     @app.get("/v1/features-off-the-loop")
     async def features_off_the_loop():
         def call():
@@ -110,6 +131,19 @@ def test_a_new_connection_then_a_kept_alive_one(server, rows):
         "connect", "send", "reply", "receive", "other"}
     assert sum(_phases(row, "espn").values()) == pytest.approx(row["parts"]["espn"], abs=0.5)
     assert sum(row["parts"].values()) == pytest.approx(row["duration_ms"], abs=0.5)
+
+
+@pytest.mark.unit
+def test_a_redirect_times_each_hop_once(server, rows):
+    # httpx runs the request hooks again for the next hop, on a request carrying the first hop's
+    # extensions: the hook must wrap the caller's own callback again, not its own wrapper.
+    answer = TestClient(_app(server)).get("/v1/espn-redirected").json()
+    assert answer == {"hops": 2, "connects": 2}
+
+    [row] = rows()
+    assert row["calls"] == {"espn": 1}
+    assert row["new_connections"] == {"espn": 2}
+    assert sum(_phases(row, "espn").values()) == pytest.approx(row["parts"]["espn"], abs=0.5)
 
 
 @pytest.mark.unit

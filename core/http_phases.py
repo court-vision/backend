@@ -29,7 +29,7 @@ hook: their calls keep their bucket, with no phases.
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from opentelemetry import trace
 from opentelemetry.trace import SpanKind, Status, StatusCode
@@ -85,6 +85,14 @@ def _recording() -> bool:
     return trace.get_current_span().is_recording()
 
 
+def _callers(request: Any) -> Optional[Callable[..., Any]]:
+    """The trace callback the caller put on the request, if any. A redirect runs the hooks again on a
+    request carrying the first hop's extensions, so the callback found there may be this module's own:
+    take the one it wraps, or every event of the next hop would be timed twice."""
+    found = request.extensions.get("trace")
+    return getattr(found, "_cv_wraps", found)
+
+
 def phase_hooks() -> dict[str, list[Callable[..., Any]]]:
     """`event_hooks` for an `httpx.AsyncClient` (or httpx2's) whose calls' phases are timed."""
 
@@ -92,13 +100,14 @@ def phase_hooks() -> dict[str, list[Callable[..., Any]]]:
         if not _recording():
             return
         phases = _Phases()
-        previous = request.extensions.get("trace")
+        previous = _callers(request)
 
         async def on_event(name: str, info: dict) -> None:
             phases.event(name)
             if previous is not None:
                 await previous(name, info)
 
+        on_event._cv_wraps = previous  # type: ignore[attr-defined]
         request.extensions["trace"] = on_event
 
     return {"request": [on_request]}
@@ -111,13 +120,14 @@ def sync_phase_hooks() -> dict[str, list[Callable[..., Any]]]:
         if not _recording():
             return
         phases = _Phases()
-        previous = request.extensions.get("trace")
+        previous = _callers(request)
 
         def on_event(name: str, info: dict) -> None:
             phases.event(name)
             if previous is not None:
                 previous(name, info)
 
+        on_event._cv_wraps = previous  # type: ignore[attr-defined]
         request.extensions["trace"] = on_event
 
     return {"request": [on_request]}
