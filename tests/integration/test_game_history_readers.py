@@ -4,10 +4,13 @@ this season and last, regular season and the Cup final. Name lookups see only
 today's players."""
 
 from datetime import date
+from pathlib import Path
 
 import pytest
 
 from core.settings import settings
+from db.base import db
+from db.migrate import MIGRATIONS_DIR
 from db.models.nba.games import Game
 from db.models.nba.player_game_stats import PlayerGameStats
 from db.models.nba.player_profiles import PlayerProfile
@@ -109,3 +112,47 @@ def test_stats_by_name_never_guess_between_current_namesakes():
     PlayerProfile.create(player=1)
     with pytest.raises(NotFoundError):
         lookup(name="Shai Gilgeous-Alexander")                          # two current players: no guess
+
+
+# ---------------------------------------------------------------------------
+# Migration 0063: the game log's number, noted on a line that follows the box score
+# ---------------------------------------------------------------------------
+
+
+def _has_game_log_says() -> bool:
+    return db.execute_sql(
+        "SELECT 1 FROM information_schema.columns WHERE table_schema = 'nba' "
+        "AND table_name = 'player_game_stats' AND column_name = 'game_log_says'").fetchone() is not None
+
+
+def test_a_line_keeps_the_note_of_what_the_game_log_says():
+    this_season = date(2026, 3, 1)
+    assert PlayerGameStats.get(PlayerGameStats.game == "0022500010").game_log_says is None
+
+    # The data platform's settlement writes the box score's number and the note together.
+    PlayerGameStats.upsert_game_stats(
+        SGA, this_season, {"fpts": 29, "pts": 30, "tov": 3, "game_log_says": {"tov": 2}},
+        team_id="OKC", game_id="0022500010")
+    assert PlayerGameStats.get(PlayerGameStats.game == "0022500010").game_log_says == {"tov": 2}
+
+    # A writer that knows nothing of notes leaves one as it is; one that sends None clears it.
+    PlayerGameStats.upsert_game_stats(SGA, this_season, {"fpts": 29, "pts": 30, "tov": 3},
+                                      team_id="OKC", game_id="0022500010")
+    assert PlayerGameStats.get(PlayerGameStats.game == "0022500010").game_log_says == {"tov": 2}
+    PlayerGameStats.upsert_game_stats(SGA, this_season, {"fpts": 30, "pts": 30, "tov": 2, "game_log_says": None},
+                                      team_id="OKC", game_id="0022500010")
+    assert PlayerGameStats.get(PlayerGameStats.game == "0022500010").game_log_says is None
+
+
+def test_0063_rollback_applies_and_the_forward_file_restores_it(integration_db):
+    forward = (Path(MIGRATIONS_DIR) / "0063__game_log_says.sql").read_text()
+    rollback = (Path(MIGRATIONS_DIR) / "0063__game_log_says.rollback.sql").read_text()
+    lines = PlayerGameStats.select().count()
+    try:
+        db.execute_sql(rollback)
+        assert not _has_game_log_says()
+    finally:
+        db.execute_sql(forward)
+        db.execute_sql(forward)  # and again: a column that is there is left alone
+    assert _has_game_log_says()
+    assert PlayerGameStats.select().count() == lines

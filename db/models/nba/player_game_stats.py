@@ -20,6 +20,7 @@ from peewee import (
     UUIDField,
     ForeignKeyField,
 )
+from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel, db
 from db.models.nba.games import FANTASY_SEASON_TYPES, Game, season_for, season_type_for
@@ -46,6 +47,9 @@ class PlayerGameStats(BaseModel):
         min: Minutes played
         fgm, fga, fg3m, fg3a, ftm, fta: Shooting stats
         oreb, dreb, pf, plus_minus: NULL on rows written before migration 0031
+        game_log_says: The NBA game log's number for each stat this line takes
+            from the game's box score instead, {"tov": 2} (migration 0063).
+            NULL on a line that is the game log's throughout.
         pipeline_run_id: Reference to the pipeline run that created/updated this record
         created_at: When this record was first created
         updated_at: When this record was last modified
@@ -110,6 +114,12 @@ class PlayerGameStats(BaseModel):
     dreb = SmallIntegerField(null=True)
     pf = SmallIntegerField(null=True)
     plus_minus = SmallIntegerField(null=True)
+
+    # The lines are the NBA's game log, held to it every night. Where the log
+    # and the season totals disagree and the game's box score sides with the
+    # totals, the data platform stores the box score's number and notes the
+    # log's here (pipelines/box_score_settlement.py there). Since migration 0063.
+    game_log_says = BinaryJSONField(null=True)
 
     # Audit columns
     pipeline_run_id = UUIDField(null=True, index=True)
@@ -195,7 +205,7 @@ class PlayerGameStats(BaseModel):
         }
         # Only when the source sent them: a caller that never knew these must
         # not blank what an earlier run stored.
-        for key in ("oreb", "dreb", "pf", "plus_minus"):
+        for key in ("oreb", "dreb", "pf", "plus_minus", "game_log_says"):
             if key in stats:
                 defaults[key] = stats[key]
 
