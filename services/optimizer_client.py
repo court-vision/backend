@@ -8,8 +8,9 @@ give the same answer for the same input (the planners solve the same programs wi
 release; the trade finder adds up the same floats in the same order). Each ran in shadow first and
 matched Python. Rust now answers all three, with Python as the fallback:
 
-- `plan_streams` has the planner's signature and asks the service for the plan (a lane's plan,
-  Dime's plan_streams). Python plans it when the call fails.
+- `answer_plan` asks the service for the stream planner's plan (a lane's plan, Dime's
+  plan_streams), waited for off the CPU pool so a slow service holds no CPU slot; `plan_streams`
+  is the same with Python's plan when the service has none, for a caller with nothing to wait on.
 - `answer_line` asks the service for a window's lines in one call (every matchup and lane count
   solved at once, on the service's CPUs). Rust's median was 1.3 s against Python's 3.3 s.
 - `answer_trades` asks the service for a trade search and puts its answer in the finder's rows
@@ -495,32 +496,46 @@ def answer_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
 # ------------------------------- the stream planner ------------------------------- #
 
 
+def answer_plan(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Streamer],
+                rest_by_day: Sequence[Sequence[DayPlayer]], slot_counts: Mapping[int, int], *,
+                adds: Optional[int], day_limits: Optional[Sequence[Optional[int]]] = None,
+                rehold_after: int = 2, position_room: Optional[Mapping[int, Sequence[int]]] = None,
+                time_limit: float = msp.TIME_LIMIT_S, context: Optional[Mapping[str, Any]] = None
+                ) -> Optional[msp.MultiStreamPlan]:
+    """`multi_stream_planner.plan_streams`' plan, from the service. None when Rust doesn't answer
+    plans, the service isn't set up, or the call fails (logged and recorded with `context`, e.g.
+    which caller): the caller then plans in Python. Blocks on the network: call it off the event
+    loop, and off the CPU pool (`asyncio.to_thread`), so a slow service holds no CPU slot."""
+    if "stream_plan" not in RUST_ANSWERS or not enabled():
+        return None
+    ctx = dict(context or {})
+    try:
+        payload = plan_request(holders, candidates, rest_by_day, slot_counts, adds=adds, day_limits=day_limits,
+                               rehold_after=rehold_after, position_room=position_room, time_limit=time_limit)
+        started = time.perf_counter()
+        answer = request_plan(payload, httpx.Timeout(time_limit + PLAN_MARGIN_S, connect=0.5))
+        rust_ms = (time.perf_counter() - started) * 1000
+        plan = plan_from_json(answer)
+        if len(plan.spots) != len(holders):
+            raise ValueError(f"{len(plan.spots)} spots for {len(holders)} holders")
+    except Exception as exc:
+        _answer_failed("stream_plan", exc, ctx)
+        return None
+    log.info("optimizer_answered", endpoint="stream_plan", rust_ms=round(rust_ms, 1), spots=len(holders),
+             candidates=len(candidates), days=len(rest_by_day), optimal=plan.optimal, adds=plan.adds, **ctx)
+    return plan
+
+
 def plan_streams(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Streamer],
                  rest_by_day: Sequence[Sequence[DayPlayer]], slot_counts: Mapping[int, int], *,
                  adds: Optional[int], day_limits: Optional[Sequence[Optional[int]]] = None,
                  rehold_after: int = 2, position_room: Optional[Mapping[int, Sequence[int]]] = None,
                  time_limit: float = msp.TIME_LIMIT_S, context: Optional[Mapping[str, Any]] = None
                  ) -> msp.MultiStreamPlan:
-    """`multi_stream_planner.plan_streams`' plan, from the service. Python plans it when Rust
-    doesn't answer plans, the service isn't set up, or the call fails (logged and recorded with
-    `context`, e.g. which caller). Blocks on the network: call it off the event loop."""
+    """`answer_plan`'s plan, or Python's when the service has none: one call for a caller with
+    nothing to wait on. Where a request waits, ask `answer_plan` off the CPU pool and plan in
+    Python on it (`stream_lane_service.solve_lanes`)."""
     kw = dict(adds=adds, day_limits=day_limits, rehold_after=rehold_after, position_room=position_room,
               time_limit=time_limit)
-    if "stream_plan" in RUST_ANSWERS and enabled():
-        ctx = dict(context or {})
-        try:
-            payload = plan_request(holders, candidates, rest_by_day, slot_counts, **kw)
-            started = time.perf_counter()
-            answer = request_plan(payload, httpx.Timeout(time_limit + PLAN_MARGIN_S, connect=0.5))
-            rust_ms = (time.perf_counter() - started) * 1000
-            plan = plan_from_json(answer)
-            if len(plan.spots) != len(holders):
-                raise ValueError(f"{len(plan.spots)} spots for {len(holders)} holders")
-        except Exception as exc:
-            _answer_failed("stream_plan", exc, ctx)
-        else:
-            log.info("optimizer_answered", endpoint="stream_plan", rust_ms=round(rust_ms, 1),
-                     spots=len(holders), candidates=len(candidates), days=len(rest_by_day),
-                     optimal=plan.optimal, adds=plan.adds, **ctx)
-            return plan
-    return msp.plan_streams(holders, candidates, rest_by_day, slot_counts, **kw)
+    plan = answer_plan(holders, candidates, rest_by_day, slot_counts, **kw, context=context)
+    return plan if plan is not None else msp.plan_streams(holders, candidates, rest_by_day, slot_counts, **kw)

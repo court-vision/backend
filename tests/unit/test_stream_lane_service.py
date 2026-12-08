@@ -297,13 +297,13 @@ def test_a_paused_lanes_holder_a_pickup_brings_back_is_the_rosters_from_its_day(
     values there, and still can't take him."""
     h.open_lanes = [lane(), lane(id=8, status="paused", holder_player_id=FA, holder_name="Free Agent")]
     h.pending = [svc.PendingPickup(90, 29, TUE, FA, GUARD)]
-    pools, real = [], svc.plan_lanes
+    pools, real = [], svc.lane_problem
 
-    def plan_lanes(board_, holder_ids, pool, *args):
+    def lane_problem(board_, holder_ids, pool, *args):
         pools.append({f.player_id for f in pool})
         return real(board_, holder_ids, pool, *args)
 
-    monkeypatch.setattr(svc, "plan_lanes", plan_lanes)
+    monkeypatch.setattr(svc, "lane_problem", lane_problem)
     decide(h, lane(), tuesday(h))
     assert pools == [{FA}]
     (rec,) = h.recorded
@@ -835,3 +835,38 @@ def test_a_stop_for_a_protection_says_why(h, monkeypatch):
     _team_lane(h, monkeypatch, lane())
     run(svc.StreamLaneService.stop(TEAM, 7, why=dict(reason="stopped_for_protected", detail=None)))
     assert (h.steps[0].fields["status"], h.steps[0].fields["reason"]) == ("ended", "stopped_for_protected")
+
+
+def _problem():
+    from services.multi_stream_planner import Streamer
+    from services.stream_planner import DayPlayer
+    ut = 11
+    return svc.LaneProblem([Streamer(1, (5.0, 0.0), frozenset({ut}))],
+                           [Streamer(10, (20.0, 20.0), frozenset({ut}))],
+                           [[DayPlayer(99, 30.0, frozenset({ut}))] for _ in range(2)], {ut: 2}, 1, (None, None), 2, {})
+
+
+@pytest.mark.unit
+def test_rusts_plan_is_waited_for_off_the_cpu_pool(monkeypatch):
+    """A slow service must not hold a CPU slot: the call goes to a plain thread, and the CPU pool
+    is asked only for Python's plan when the service has none."""
+    from services import multi_stream_planner as msp
+    problem, rust = _problem(), object()
+    asked, cpu = [], []
+
+    def answer_plan(*args, context, **kw):
+        asked.append((args, kw, context))
+        return rust
+
+    async def run_cpu(name, fn, *args, **kw):
+        cpu.append(name)
+        return fn(*args, **kw)
+
+    monkeypatch.setattr(svc.optimizer_client, "answer_plan", answer_plan)
+    monkeypatch.setattr(svc, "run_cpu", run_cpu)
+    assert asyncio.run(svc.solve_lanes("lane.plan", problem, {"caller": "test"})) is rust
+    assert cpu == [] and asked == [(problem.args(), problem.kwargs(), {"caller": "test"})]
+
+    monkeypatch.setattr(svc.optimizer_client, "answer_plan", lambda *a, **k: None)
+    plan = asyncio.run(svc.solve_lanes("lane.plan", problem, {"caller": "test"}))
+    assert cpu == ["lane.plan"] and plan == msp.plan_streams(*problem.args(), **problem.kwargs())

@@ -65,11 +65,12 @@ either one cancels the pickup the lane has scheduled (refused while it is being
 made); the executor makes a lane's pickup only while the lane is active.
 
 The rules (`first_open_period`, `rehold_after_for`, `lane_budget`, `active_slots`,
-`plan_lanes`, `projections_of`, `compare_to_projection`) are pure and table-tested.
+`lane_problem`, `plan_lanes`, `projections_of`, `compare_to_projection`) are pure and table-tested.
 """
 
 from __future__ import annotations
 
+import asyncio
 import math
 from collections import Counter
 from dataclasses import dataclass, field
@@ -124,8 +125,9 @@ from services.scheduled_pickup_service import (
     et_at,
     rollover_at,
 )
+from services import multi_stream_planner as msp
+from services import optimizer_client
 from services.multi_stream_planner import MultiStreamPlan, Streamer
-from services.optimizer_client import plan_streams
 from services.steering import NO_STEER, LaneSteer, holds_for, lane_steer
 from services.stream_planner import DayPlayer
 from utils.espn_helpers import POSITION_MAP, UTIL_SLOT_ID, normalize_nba_abbrev
@@ -315,7 +317,7 @@ def pool_night(f: PoolPlayer, i: int, days: Sequence[LaneDay], values: Optional[
                day_values: Optional[DayValues] = None, steer: LaneSteer = NO_STEER) -> float:
     """What a free agent is worth to a plan on `days[i]`: nothing when his team is off; that night's
     price off the live projection where `day_values` answers (never over a value function), else
-    his value per game; at his share of it under Dime's holds. `plan_lanes` counts a stream's night
+    his value per game; at his share of it under Dime's holds. `lane_problem` counts a stream's night
     this way, and a cut of the pool made before the plan ranks on the same number."""
     if not f.team or normalize_nba_abbrev(f.team) not in days[i].teams:
         return 0.0
@@ -325,11 +327,53 @@ def pool_night(f: PoolPlayer, i: int, days: Sequence[LaneDay], values: Optional[
     return base * steer.share(f.player_id, i)
 
 
+@dataclass(frozen=True)
+class LaneProblem:
+    """The stream planner's question for some lanes (`lane_problem`): its arguments, as
+    `multi_stream_planner.plan_streams` takes them."""
+
+    holders: list[Streamer]
+    candidates: list[Streamer]
+    rest_by_day: list[list[DayPlayer]]
+    slots: dict[int, int]
+    adds: Optional[int]
+    day_limits: tuple[Optional[int], ...]
+    rehold_after: int
+    position_room: dict[int, list[int]]
+
+    def args(self) -> tuple:
+        return self.holders, self.candidates, self.rest_by_day, self.slots
+
+    def kwargs(self) -> dict[str, Any]:
+        return dict(adds=self.adds, day_limits=self.day_limits, rehold_after=self.rehold_after,
+                    position_room=self.position_room)
+
+
 def plan_lanes(board: LineupState, holder_ids: Sequence[int], pool: Sequence[PoolPlayer], days: Sequence[LaneDay],
                pending: Sequence[PendingPickup], budget: Budget, rehold_after: int,
                values: Optional[Mapping[int, float]] = None, steer: LaneSteer = NO_STEER,
                day_values: Optional[DayValues] = None) -> MultiStreamPlan:
-    """The plan for the spots `holder_ids` hold over `days`, together: they share the adds and
+    """`lane_problem`'s plan, from the Rust service or else Python, in one call. Where a request
+    waits, use `lane_problem` on the CPU pool and `solve_lanes` instead."""
+    problem = lane_problem(board, holder_ids, pool, days, pending, budget, rehold_after, values, steer, day_values)
+    return optimizer_client.plan_streams(*problem.args(), **problem.kwargs(), context={"caller": "stream_lanes"})
+
+
+async def solve_lanes(operation: str, problem: LaneProblem, context: Mapping[str, Any]) -> MultiStreamPlan:
+    """The plan for `problem`: the Rust service's, waited for off the CPU pool (a slow service
+    holds no CPU slot), or Python's on it (`run_cpu`, as `operation`) when the service has none."""
+    plan = await asyncio.to_thread(optimizer_client.answer_plan, *problem.args(), **problem.kwargs(),
+                                   context=context)
+    if plan is None:
+        plan = await run_cpu(operation, msp.plan_streams, *problem.args(), **problem.kwargs())
+    return plan
+
+
+def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[PoolPlayer], days: Sequence[LaneDay],
+                 pending: Sequence[PendingPickup], budget: Budget, rehold_after: int,
+                 values: Optional[Mapping[int, float]] = None, steer: LaneSteer = NO_STEER,
+                 day_values: Optional[DayValues] = None) -> LaneProblem:
+    """The question for the spots `holder_ids` hold over `days`, together: they share the adds and
     the lineup's seats. The rest of the roster is the board's (IR aside) with the pending pickups
     made on their days; a free agent on the roster or already scheduled is not a candidate. ESPN's
     position limits are counted each day the same way (IR included): the spots' players at a
@@ -414,8 +458,8 @@ def plan_lanes(board: LineupState, holder_ids: Sequence[int], pool: Sequence[Poo
         held = Counter(position.get(pid) for pid in ids)
         for pos, limit in limits.items():
             room[pos].append(max(0, limit - held[pos]))
-    return plan_streams(holders, candidates, rest_by_day, slots, adds=budget.adds, day_limits=budget.day_limits,
-                        rehold_after=rehold_after, position_room=room, context={"caller": "stream_lanes"})
+    return LaneProblem(holders, candidates, rest_by_day, dict(slots), budget.adds, tuple(budget.day_limits),
+                       rehold_after, room)
 
 
 def projections_of(plan: MultiStreamPlan, days: Sequence[LaneDay], players: Mapping[int, LanePlayer], *,
@@ -858,8 +902,9 @@ class StreamLaneService:
         day_values = await lane_day_values_soft(
             league_info, [p.player_id for p in board.players] + [f.player_id for f in pool],
             [d.nba_date for d in days])
-        plan = await run_cpu("lane.plan", plan_lanes, board, [h.player_id for h in holders], pool, days, pending,
-                             budget, rehold_after, None, steer, day_values)
+        problem = await run_cpu("lane.problem", lane_problem, board, [h.player_id for h in holders], pool, days,
+                                pending, budget, rehold_after, None, steer, day_values)
+        plan = await solve_lanes("lane.plan", problem, {"caller": "stream_lanes", "team_id": team_id})
         held = {pid for spot in plan.spots for pid in spot} | set(plan.holder_ids)
         nba_ids = await run_db("lane.nba_ids", nba_ids_by_espn_id, sorted(held))
         players = {p.player_id: _lane_player(p.player_id, p.name, p.team, nba_ids) for p in board.players

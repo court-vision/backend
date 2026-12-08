@@ -170,6 +170,20 @@ def test_a_plan_the_service_cannot_give_is_planned_in_python(shadow, answer, err
         ("stream_plan", "failed", "python", error, "python")
 
 
+@pytest.mark.unit
+def test_answer_plan_leaves_pythons_plan_to_the_caller(shadow):
+    """`answer_plan` plans nothing itself: None on a failed call (the caller plans in Python, on
+    the CPU pool), the service's plan otherwise."""
+    shadow.setattr(oc, "request_plan", lambda payload, timeout: (_ for _ in ()).throw(httpx.ReadTimeout("slow")))
+    shadow.setattr(oc.msp, "plan_streams", lambda *a, **k: pytest.fail("answer_plan planned in Python"))
+    assert oc.answer_plan(HOLDERS, CANDIDATES, REST, SLOTS, **KW) is None
+    [row] = rows()
+    assert (row["endpoint"], row["outcome"], row["error"]) == ("stream_plan", "failed", "ReadTimeout")
+    theirs = oc.plan_to_json(plan_streams(HOLDERS, CANDIDATES, REST, SLOTS, **KW))
+    shadow.setattr(oc, "request_plan", lambda payload, timeout: theirs)
+    assert oc.answer_plan(HOLDERS, CANDIDATES, REST, SLOTS, **KW) == oc.plan_from_json(theirs)
+
+
 @pytest.fixture
 def spans(monkeypatch):
     """The spans the calls start, kept in memory."""
