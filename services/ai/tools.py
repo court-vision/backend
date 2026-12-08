@@ -55,7 +55,7 @@ from services import move_ledger, roster_protection
 from services import news_service
 from services.ai import (
     adds, app_map, asks, automations, decisions, draft as ai_draft, league, league_engine, memory, news as ai_news,
-    prices as ai_prices, steering as ai_steering,
+    prices as ai_prices, signals, steering as ai_steering,
 )
 from services.ai.fantasy import (
     AGENT_FANTASY_TOOLS,
@@ -259,7 +259,10 @@ TOOLS: list[dict[str, Any]] = [
             "of the last three days (get_player_news for more). projection_note, when present, is "
             "what Court Vision's projection read about him on its morning (as_of): an absence and "
             "its expected return, or a note in force on his role (a teammate out, a new job), "
-            "written by hand or by the morning analyst from the news; his rank and value move on it."
+            "written by hand or by the morning analyst from the news; his rank and value move on it. "
+            "roster_pct is the share of ESPN leagues that roster him (all of ESPN, not the user's league, "
+            "from last night's snapshot) and roster_pct_change its change in points over the past week, "
+            "when ESPN reports him."
         ),
         "input_schema": {
             "type": "object",
@@ -340,6 +343,8 @@ async def _get_player_status(args: PlayerStatusInput, ctx: ToolContext | None) -
     note = await ai_prices.projection_note(args.player_id)
     if note is not None:
         out["projection_note"] = note
+    # ESPN's roster % across all its leagues, and its change over the week (the audit's row 5): soft
+    out.update(signals.roster_fields(await signals.roster_pcts([args.player_id]), args.player_id))
     return out
 
 
@@ -507,6 +512,8 @@ async def _get_free_agents(args: FreeAgentsInput, ctx: ToolContext | None) -> di
     data = resp.data
     if data is None:
         return {"team_id": args.team_id, "players": [], "note": resp.message or "No matchup on the calendar"}
+    shown = data.streamers[: args.limit]
+    pcts = await signals.roster_pcts([p.nba_player_id for p in shown])
     return {
         "team_id": args.team_id,
         "matchup": data.matchup_number,
@@ -538,8 +545,9 @@ async def _get_free_agents(args: FreeAgentsInput, ctx: ToolContext | None) -> di
                 "injury": _injury(p.injured, p.injury_status),
                 "acquisition": getattr(p.acquisition_status, "value", p.acquisition_status),
                 "waivers_until": p.waivers_until,
+                **signals.roster_fields(pcts, p.nba_player_id),
             }
-            for p in data.streamers[: args.limit]
+            for p in shown
         ],
     }
 
@@ -921,7 +929,9 @@ AGENT_READ_TOOLS: list[dict[str, Any]] = [
             "immediate or a waiver claim. Ranked from the 150 most-owned free agents. Where a "
             "row has them, expected_on_day and expected_rest_of_matchup are the live projection's "
             "expected value on that day and over his games left in the matchup, his role those "
-            "nights and his chance of playing counted: weigh a pickup on them, not on the averages."
+            "nights and his chance of playing counted: weigh a pickup on them, not on the averages. "
+            "roster_pct and roster_pct_change are his roster share across all of ESPN and its change "
+            "over the past week, as on get_player_status."
         ),
         "input_schema": {
             "type": "object",
@@ -1499,6 +1509,19 @@ async def _find_trades(args: league_engine.FindTradesInput, ctx: ToolContext | N
     return await league_engine.find_trades(team.team_id, league_info, args)
 
 
+async def _get_ownership_trends(args: signals.OwnershipTrendsInput, ctx: ToolContext | None) -> dict[str, Any]:
+    return await signals.get_ownership_trends(args)
+
+
+async def _get_injury_beneficiaries(args: signals.InjuryBeneficiariesInput, ctx: ToolContext | None) -> dict[str, Any]:
+    return await signals.get_injury_beneficiaries(args)
+
+
+async def _get_bench_points(args: signals.BenchPointsInput, ctx: ToolContext | None) -> dict[str, Any]:
+    team, _ = await _owned(ctx, args.team_id)
+    return await signals.get_bench_points(team, args)
+
+
 # Stats and status (step 0), name lookup, the user's teams, their leagues, the
 # stats query, the fantasy logic (step 4), then the proposals (step 5: the add /
 # drop, then the lineup board and its moves), then the app map, then Dime's
@@ -1524,6 +1547,9 @@ DIME_ASK_TOOL_NAMES = asks.ASK_TOOL_NAMES
 # The league engine's reads (services/ai/league_engine.py), at the very end of the AI desk's own list (agent.py)
 LEAGUE_ENGINE_TOOLS: list[dict[str, Any]] = league_engine.LEAGUE_ENGINE_TOOLS
 LEAGUE_ENGINE_TOOL_NAMES = league_engine.LEAGUE_ENGINE_TOOL_NAMES
+
+SIGNAL_TOOLS: list[dict[str, Any]] = signals.SIGNAL_TOOLS
+SIGNAL_TOOL_NAMES = signals.SIGNAL_TOOL_NAMES
 # A draft note's conversation gets these after the agent's (services/ai/draft.py)
 DRAFT_ONLY_TOOLS: list[dict[str, Any]] = ai_draft.DRAFT_ONLY_TOOLS
 DRAFT_TOOL_NAMES = AGENT_TOOL_NAMES | ai_draft.DRAFT_ONLY_TOOL_NAMES
@@ -1588,9 +1614,12 @@ _REGISTRY: dict[str, _Tool] = {
     league_engine.GET_LEAGUE_OUTLOOK_NAME: _Tool(league_engine.LeagueOutlookInput, _get_league_outlook),
     league_engine.TEST_MOVE_NAME: _Tool(league_engine.TestMoveInput, _test_move),
     league_engine.FIND_TRADES_NAME: _Tool(league_engine.FindTradesInput, _find_trades),
+    signals.GET_OWNERSHIP_TRENDS_NAME: _Tool(signals.OwnershipTrendsInput, _get_ownership_trends),
+    signals.GET_INJURY_BENEFICIARIES_NAME: _Tool(signals.InjuryBeneficiariesInput, _get_injury_beneficiaries),
+    signals.GET_BENCH_POINTS_NAME: _Tool(signals.BenchPointsInput, _get_bench_points),
 }
 assert ASK_TOOL_NAMES | ROUTER_TOOL_NAMES | CHECKIN_TOOL_NAMES | STEERING_TOOL_NAMES | DRAFT_TOOL_NAMES \
-    | DIME_ASK_TOOL_NAMES | LEAGUE_ENGINE_TOOL_NAMES == set(_REGISTRY), "every defined tool needs a handler, and vice versa"
+    | DIME_ASK_TOOL_NAMES | LEAGUE_ENGINE_TOOL_NAMES | SIGNAL_TOOL_NAMES == set(_REGISTRY), "every defined tool needs a handler, and vice versa"
 
 
 @dataclass(frozen=True)

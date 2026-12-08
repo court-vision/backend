@@ -64,7 +64,8 @@ from services.ai.proposals import CHIP_KEY
 from services.ai.service import FALLBACK_BETA, _names_in, _Run, _season_line, _served_content, map_sdk_error
 from services.ai.tools import (
     AGENT_TOOL_NAMES, AGENT_TOOLS, CHECKIN_ONLY_TOOLS, CHECKIN_TOOL_NAMES, DRAFT_ONLY_TOOLS, DRAFT_TOOL_NAMES,
-    LEAGUE_ENGINE_TOOL_NAMES, LEAGUE_ENGINE_TOOLS, STEERING_TOOLS, ToolContext, in_eastern, list_my_teams, run_tool,
+    LEAGUE_ENGINE_TOOL_NAMES, LEAGUE_ENGINE_TOOLS, SIGNAL_TOOL_NAMES, SIGNAL_TOOLS, STEERING_TOOLS, ToolContext,
+    in_eastern, list_my_teams, run_tool,
 )
 
 # Progress notes between tool calls come back as `thinking` blocks on Opus 5.5;
@@ -84,9 +85,10 @@ _BASE: list[dict[str, Any]] = [*AGENT_TOOLS, SHOW_TABLE, SHOW_CHART, SHOW_PLACE,
 # The user's asks (schedule_ask, cancel_ask; services/ai/asks.py) come after those in the AI desk's list and
 # a check-in conversation's, so every list keeps the prefix it had before them. The Team desk's league engine
 # (get_league_outlook, test_move, find_trades; services/ai/league_engine.py) comes last, in the AI desk's list
-# only: a check-in's list, written fresh on every run, stays the size it was
-TOOLS: list[dict[str, Any]] = [*_BASE, *ASK_TOOLS, *LEAGUE_ENGINE_TOOLS]
-ALLOWED = AGENT_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES | LEAGUE_ENGINE_TOOL_NAMES
+# only: a check-in's list, written fresh on every run, stays the size it was. The audit's next three reads
+# (get_ownership_trends, get_injury_beneficiaries, get_bench_points; services/ai/signals.py) follow, the same way
+TOOLS: list[dict[str, Any]] = [*_BASE, *ASK_TOOLS, *LEAGUE_ENGINE_TOOLS, *SIGNAL_TOOLS]
+ALLOWED = AGENT_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES | LEAGUE_ENGINE_TOOL_NAMES | SIGNAL_TOOL_NAMES
 # A check-in's conversation: the same tools, then the check-in's own, appended so the
 # rest of the prefix is the AI desk's
 CHECKIN_TOOLS: list[dict[str, Any]] = [*_BASE, *CHECKIN_ONLY_TOOLS, *ASK_TOOLS]
@@ -129,6 +131,9 @@ STATUS: dict[str, str] = {
     "get_league_outlook": "Projecting the league",
     "test_move": "Testing the move against the league",
     "find_trades": "Looking for trades",
+    "get_ownership_trends": "Reading who managers are adding",
+    "get_injury_beneficiaries": "Reading who gains from injuries",
+    "get_bench_points": "Reading your past lineups",
     "get_draft_board": "Reading the draft board",
     "get_automations": "Reading what the automations will do",
     "get_decisions": "Reading its earlier calls",
