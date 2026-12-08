@@ -49,7 +49,6 @@ import httpx
 from core.http_phases import sync_phase_hooks
 from core.logging import get_logger
 from core.settings import settings
-from core.tracing import timed
 from services import league_moves as lm
 from services import league_projection as lp
 from services import multi_stream_planner as msp
@@ -465,29 +464,27 @@ def _http() -> httpx.Client:
         return _client
 
 
-def _post(path: str, payload: Mapping[str, Any], **kwargs: Any) -> httpx.Response:
-    """POST to the service (raises on any failure). Inside a request (a Rust answer, run through
-    `asyncio.to_thread` with the request's context) its time is the request's features time; the
-    shadow thread runs outside any request, so a shadow call is timed nowhere."""
-    with timed("features", f"POST features {path}"):
-        response = _http().post(path, json=payload, headers={"Authorization": f"Bearer {_token()}"}, **kwargs)
-    response.raise_for_status()
-    return response
-
-
 def request_plan(payload: Mapping[str, Any]) -> dict[str, Any]:
     """POST a plan request to the service and return its plan (raises on any failure)."""
-    return _post(PLAN_PATH, payload).json()
+    response = _http().post(PLAN_PATH, json=payload, headers={"Authorization": f"Bearer {_token()}"})
+    response.raise_for_status()
+    return response.json()
 
 
 def request_line(payload: Mapping[str, Any], timeout: httpx.Timeout = LINE_TIMEOUT) -> dict[str, Any]:
     """POST a window's line request to the service and return its answer (raises on any failure)."""
-    return _post(LINE_PATH, payload, timeout=timeout).json()
+    response = _http().post(LINE_PATH, json=payload, headers={"Authorization": f"Bearer {_token()}"},
+                            timeout=timeout)
+    response.raise_for_status()
+    return response.json()
 
 
 def request_trades(payload: Mapping[str, Any], timeout: httpx.Timeout = TRADES_TIMEOUT) -> dict[str, Any]:
     """POST a trade search to the service and return its answer (raises on any failure)."""
-    return _post(TRADES_PATH, payload, timeout=timeout).json()
+    response = _http().post(TRADES_PATH, json=payload, headers={"Authorization": f"Bearer {_token()}"},
+                            timeout=timeout)
+    response.raise_for_status()
+    return response.json()
 
 
 def _shadow_plan(payload: dict[str, Any], python: dict[str, Any], python_ms: float, context: dict[str, Any]) -> None:

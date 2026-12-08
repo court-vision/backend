@@ -19,7 +19,6 @@ from typing import Any, Callable, Optional
 
 import httpx
 
-from core.http_phases import phase_hooks
 from core.logging import get_correlation_id, get_logger
 from core.settings import settings
 from core.tracing import timed, trace_headers, waiting
@@ -65,7 +64,6 @@ def make_client() -> httpx.AsyncClient:
         base_url=FEATURES_URL,
         timeout=FEATURES_TIMEOUT,
         limits=httpx.Limits(max_connections=limit, max_keepalive_connections=limit),
-        event_hooks=phase_hooks(),
     )
 
 
