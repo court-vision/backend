@@ -159,11 +159,17 @@ def _stored_days(ref: LeagueRef, own_id: int) -> tuple[list[TeamDay], dict[date,
                 applied=float(h.applied_stat_total) if h.applied_stat_total is not None else None)
         for h in headers
     ]
-    day_of = {h.id: h.nba_date for h in headers}
     seats: dict[date, list[Seat]] = {h.nba_date: [] for h in headers}
     if headers:
-        for row in SnapshotPlayerRow.select().where(SnapshotPlayerRow.snapshot.in_(list(day_of))):
-            seats[day_of[row.snapshot_id]].append(Seat(
+        # One statement, joined on the header, so a day recaptured (delete, insert) between the two
+        # reads still comes back whole: rows are keyed by date, never by the header ids read above.
+        rows = (
+            SnapshotPlayerRow.select(SnapshotPlayerRow, SnapshotRow.nba_date)
+            .join(SnapshotRow)
+            .where(_league(ref) & (SnapshotRow.provider_team_id == own_id))
+        )
+        for row in rows:
+            seats.setdefault(row.snapshot.nba_date, []).append(Seat(
                 espn_id=int(row.player_id), name=row.player_name, slot_id=int(row.lineup_slot_id),
                 eligible=frozenset(int(s) for s in (row.eligible_slot_ids or []) if int(s) in ACTIVE_SLOT_IDS),
                 points=float(row.applied_total) if row.applied_total is not None else None,
