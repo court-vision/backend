@@ -10,7 +10,7 @@ run on a real tracer provider of their own, never the process-wide one.
 import pytest
 from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
-from opentelemetry.trace import NonRecordingSpan, SpanContext, SpanKind, TraceFlags
+from opentelemetry.trace import NonRecordingSpan, SpanContext, SpanKind, Status, StatusCode, TraceFlags
 
 from core.request_timing import (
     BUCKET_ATTR,
@@ -46,7 +46,7 @@ def _server(start: float = 0, end: float = 100, *, route="/v1/things/{thing_id}"
 
 
 def _span(span_id: int, start: float, end: float, *, bucket=None, parent: int = 1,
-          kind=SpanKind.CLIENT, phase=None) -> ReadableSpan:
+          kind=SpanKind.CLIENT, phase=None, failed: bool = False) -> ReadableSpan:
     attributes = {BUCKET_ATTR: bucket} if bucket else {}
     if phase:
         attributes[PHASE_ATTR] = phase
@@ -54,12 +54,14 @@ def _span(span_id: int, start: float, end: float, *, bucket=None, parent: int = 
         name=f"span {span_id}", context=_context(span_id), parent=_context(parent), kind=kind,
         attributes=attributes,
         start_time=T0 + int(start * MS), end_time=T0 + int(end * MS),
+        status=Status(StatusCode.ERROR) if failed else Status(StatusCode.UNSET),
     )
 
 
-def _phase(span_id: int, start: float, end: float, phase: str, *, parent: int) -> ReadableSpan:
+def _phase(span_id: int, start: float, end: float, phase: str, *, parent: int, failed: bool = False
+           ) -> ReadableSpan:
     """A phase of the call `parent`, as core/http_phases.py opens it: no bucket of its own."""
-    return _span(span_id, start, end, parent=parent, kind=SpanKind.INTERNAL, phase=phase)
+    return _span(span_id, start, end, parent=parent, kind=SpanKind.INTERNAL, phase=phase, failed=failed)
 
 
 def _row(server, spans, *, keep_trace_id=False):
@@ -170,6 +172,19 @@ def test_a_new_connections_phases_split_its_calls_part():
                               "espn.reply": 20.0, "espn.receive": 7.0, "espn.other": 2.0}
     assert row["new_connections"] == {"espn": 1}
     assert row["calls"] == {"espn": 1}  # phases are not calls
+
+
+@pytest.mark.unit
+def test_a_failed_connect_keeps_its_time_but_opened_no_connection():
+    row = _row(_server(), [
+        _span(2, 10, 60, bucket="espn"),
+        _phase(3, 10, 20, "connect", parent=2, failed=True),
+        _phase(4, 20, 25, "connect", parent=2),
+        _phase(5, 25, 60, "reply", parent=2),
+    ])
+
+    assert row["network"] == {"espn.connect": 15.0, "espn.reply": 35.0}
+    assert row["new_connections"] == {"espn": 1}
 
 
 @pytest.mark.unit

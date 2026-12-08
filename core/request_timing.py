@@ -39,7 +39,7 @@ from datetime import datetime, timezone
 from typing import Callable, Optional, Sequence
 
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import SpanKind, StatusCode
 
 # Span attribute naming a span's bucket.
 BUCKET_ATTR = "cv.bucket"
@@ -188,7 +188,8 @@ def summarize(
     new_connections: dict[str, int] = {}
     calls: dict[str, int] = {}
     for i, span in enumerate(spans):
-        if phases[i] == CONNECT and buckets[i] not in _NO_PHASES:
+        # A connect that failed opened nothing; its time stays in `network`.
+        if phases[i] == CONNECT and buckets[i] not in _NO_PHASES and span.status.status_code is not StatusCode.ERROR:
             new_connections[buckets[i]] = new_connections.get(buckets[i], 0) + 1
         # A call is the outermost client span of its bucket: a provider call's
         # retries, or the HTTP request inside a traced client call, are one call.
