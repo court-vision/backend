@@ -54,8 +54,8 @@ from services.schedule_service import get_matchup_by_number, get_streaming_match
 from services import move_ledger, roster_protection
 from services import news_service
 from services.ai import (
-    adds, app_map, asks, automations, decisions, draft as ai_draft, league, memory, news as ai_news,
-    steering as ai_steering,
+    adds, app_map, asks, automations, decisions, draft as ai_draft, league, league_engine, memory, news as ai_news,
+    prices as ai_prices, steering as ai_steering,
 )
 from services.ai.fantasy import (
     AGENT_FANTASY_TOOLS,
@@ -256,7 +256,10 @@ TOOLS: list[dict[str, Any]] = [
             "final (the box score has spoken), decided_by (the source that won), reason, "
             "detail (the source's words), expected_return, previous_verdict and changed_at. "
             "It is newer than injury when they differ. latest_news is his newest news item "
-            "of the last three days (get_player_news for more)."
+            "of the last three days (get_player_news for more). projection_note, when present, is "
+            "what Court Vision's projection read about him on its morning (as_of): an absence and "
+            "its expected return, or a note in force on his role (a teammate out, a new job), "
+            "written by hand or by the morning analyst from the news; his rank and value move on it."
         ),
         "input_schema": {
             "type": "object",
@@ -333,6 +336,10 @@ async def _get_player_status(args: PlayerStatusInput, ctx: ToolContext | None) -
         out["latest_news"] = latest.view(body_chars=news_service.BODY_CHARS) if latest is not None else None
     except Exception:
         get_logger().exception("ai_player_status_news_failed", player_id=args.player_id)
+    # What the morning's projection read about him (the "Dime's new tools and data" audit): soft, as above
+    note = await ai_prices.projection_note(args.player_id)
+    if note is not None:
+        out["projection_note"] = note
     return out
 
 
@@ -413,9 +420,10 @@ def _injury(injured: bool, status: Optional[str]) -> Optional[str]:
     return status or ("injured" if injured else None)
 
 
-def _roster_row(p: Any, protected: Collection[int] = ()) -> dict[str, Any]:
-    """A roster player for the model; `protected` (ESPN ids) marks the ones the user protected."""
-    return {
+def _roster_row(p: Any, protected: Collection[int] = (), prices: Any = None) -> dict[str, Any]:
+    """A roster player for the model; `protected` (ESPN ids) marks the ones the user protected,
+    and `prices` (the live projection's, `services.ai.prices`) gives his rest-of-season price."""
+    return ai_prices.priced({
         "player_id": p.nba_player_id,
         "name": p.name,
         "team": p.team,
@@ -425,7 +433,7 @@ def _roster_row(p: Any, protected: Collection[int] = ()) -> dict[str, Any]:
         "games_left": p.games_remaining,
         "injury": _injury(p.injured, p.injury_status),
         **({"protected": True} if p.player_id in protected else {}),
-    }
+    }, ros_per_game=ai_prices.ros_per_game(prices, p.nba_player_id))
 
 
 def _categories(md: Any) -> Optional[list[dict[str, Any]]]:
@@ -461,7 +469,9 @@ async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str,
     # Protections are keyed by ESPN id, which an ESPN roster's player_id is
     protected = (await roster_protection.ids_soft(args.team_id)
                  if league_info.provider == FantasyProvider.ESPN else frozenset())
-    mine = [_roster_row(p, protected) for p in md.your_team.roster]
+    prices = await ai_prices.roster_prices(
+        league_info, args.team_id, [p.nba_player_id for p in [*md.your_team.roster, *md.opponent_team.roster]])
+    mine = [_roster_row(p, protected, prices) for p in md.your_team.roster]
     return {
         "team_id": args.team_id,
         "matchup_period": md.matchup_period,
@@ -474,9 +484,10 @@ async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str,
         "opponent": {"team_name": md.opponent_team.team_name, "score": md.opponent_team.current_score,
                      "projected": md.opponent_team.projected_score},
         "projected_margin": md.projected_margin,
+        **({"win_chance": chance} if (chance := ai_prices.win_chance(md)) is not None else {}),
         "categories": _categories(md),
         "your_roster": mine,
-        "opponent_roster": [_roster_row(p) for p in md.opponent_team.roster],
+        "opponent_roster": [_roster_row(p, prices=prices) for p in md.opponent_team.roster],
         **({"notes": [roster_protection.DIME_NOTE]} if any(r.get("protected") for r in mine) else {}),
     }
 
@@ -878,11 +889,16 @@ AGENT_READ_TOOLS: list[dict[str, Any]] = [
         "name": "get_matchup",
         "description": (
             "The team's current head-to-head matchup: dates, both teams' scores and projected "
-            "finals, and both rosters (slot, games left this matchup, injury, avg_value over the "
-            "window). In a categories league, `categories` gives each category's current and "
-            "projected totals for both sides and who leads; `score` and `projected` are then "
-            "categories won. avg_value is fantasy points in a points league and a category value "
-            "score in a categories league."
+            "finals, win_chance (the chance, from zero to one, that the user wins it, guessed from the "
+            "score so far and both projections, as the Home desk shows it), and both rosters (slot, "
+            "games left this matchup, injury, avg_value over the window). In a points league a player "
+            "also carries ros_per_game where the live projection prices him: expected points a game "
+            "over the rest of the season on his team's schedule, games he is likely to miss counted "
+            "against him. It is the price a drop is weighed at, in the same units as get_free_agents' "
+            "expected figures, so weigh a pickup against a drop on those, not on avg_value. In a "
+            "categories league, `categories` gives each category's current and projected totals for "
+            "both sides and who leads; `score` and `projected` are then categories won. avg_value is "
+            "fantasy points in a points league and a category value score in a categories league."
         ),
         "input_schema": {
             "type": "object",
@@ -1465,6 +1481,24 @@ async def _cancel_ask(args: asks.CancelAskInput, ctx: ToolContext | None) -> dic
     return await asks.cancel_from_chat(ctx.user_id, ctx.checkin_id, team.team_id, args)
 
 
+# The Team desk's league engine (the "Dime's new tools and data" audit, 2026-12-07): its odds, move tester
+# and trade finder, in the AI desk's chats only (agent.py)
+
+async def _get_league_outlook(args: league_engine.LeagueOutlookInput, ctx: ToolContext | None) -> dict[str, Any]:
+    team, league_info = await _owned(ctx, args.team_id)
+    return await league_engine.get_league_outlook(team.team_id, league_info)
+
+
+async def _test_move(args: league_engine.TestMoveInput, ctx: ToolContext | None) -> dict[str, Any]:
+    team, league_info = await _owned(ctx, args.team_id)
+    return await league_engine.test_move(team.team_id, league_info, args)
+
+
+async def _find_trades(args: league_engine.FindTradesInput, ctx: ToolContext | None) -> dict[str, Any]:
+    team, league_info = await _owned(ctx, args.team_id)
+    return await league_engine.find_trades(team.team_id, league_info, args)
+
+
 # Stats and status (step 0), name lookup, the user's teams, their leagues, the
 # stats query, the fantasy logic (step 4), then the proposals (step 5: the add /
 # drop, then the lineup board and its moves), then the app map, then Dime's
@@ -1487,6 +1521,9 @@ STEERING_TOOL_NAMES = ai_steering.STEERING_TOOL_NAMES
 # The user's asks (services/ai/asks.py), after the steering tools (agent.py)
 DIME_ASK_TOOLS: list[dict[str, Any]] = asks.ASK_TOOLS
 DIME_ASK_TOOL_NAMES = asks.ASK_TOOL_NAMES
+# The league engine's reads (services/ai/league_engine.py), at the very end of the AI desk's own list (agent.py)
+LEAGUE_ENGINE_TOOLS: list[dict[str, Any]] = league_engine.LEAGUE_ENGINE_TOOLS
+LEAGUE_ENGINE_TOOL_NAMES = league_engine.LEAGUE_ENGINE_TOOL_NAMES
 # A draft note's conversation gets these after the agent's (services/ai/draft.py)
 DRAFT_ONLY_TOOLS: list[dict[str, Any]] = ai_draft.DRAFT_ONLY_TOOLS
 DRAFT_TOOL_NAMES = AGENT_TOOL_NAMES | ai_draft.DRAFT_ONLY_TOOL_NAMES
@@ -1548,9 +1585,12 @@ _REGISTRY: dict[str, _Tool] = {
     adds.GET_ADD_LIMITS_NAME: _Tool(adds.GetAddLimitsInput, _get_add_limits),
     asks.SCHEDULE_ASK_NAME: _Tool(asks.ScheduleAskInput, _schedule_ask),
     asks.CANCEL_ASK_NAME: _Tool(asks.CancelAskInput, _cancel_ask),
+    league_engine.GET_LEAGUE_OUTLOOK_NAME: _Tool(league_engine.LeagueOutlookInput, _get_league_outlook),
+    league_engine.TEST_MOVE_NAME: _Tool(league_engine.TestMoveInput, _test_move),
+    league_engine.FIND_TRADES_NAME: _Tool(league_engine.FindTradesInput, _find_trades),
 }
 assert ASK_TOOL_NAMES | ROUTER_TOOL_NAMES | CHECKIN_TOOL_NAMES | STEERING_TOOL_NAMES | DRAFT_TOOL_NAMES \
-    | DIME_ASK_TOOL_NAMES == set(_REGISTRY), "every defined tool needs a handler, and vice versa"
+    | DIME_ASK_TOOL_NAMES | LEAGUE_ENGINE_TOOL_NAMES == set(_REGISTRY), "every defined tool needs a handler, and vice versa"
 
 
 @dataclass(frozen=True)
