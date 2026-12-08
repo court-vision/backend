@@ -518,6 +518,8 @@ def answer_plan(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Stream
         plan = plan_from_json(answer)
         if len(plan.spots) != len(holders):
             raise ValueError(f"{len(plan.spots)} spots for {len(holders)} holders")
+        if any(len(row) != len(rest_by_day) for row in plan.spots):
+            raise ValueError(f"spot rows do not cover {len(rest_by_day)} days")
     except Exception as exc:
         _answer_failed("stream_plan", exc, ctx)
         return None

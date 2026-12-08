@@ -850,11 +850,15 @@ def _problem():
 def test_rusts_plan_is_waited_for_off_the_cpu_pool(monkeypatch):
     """A slow service must not hold a CPU slot: the call goes to a plain thread, and the CPU pool
     is asked only for Python's plan when the service has none."""
+    import threading
+
     from services import multi_stream_planner as msp
     problem, rust = _problem(), object()
     asked, cpu = [], []
+    loop_thread = threading.get_ident()     # asyncio.run drives the loop on this thread
 
     def answer_plan(*args, context, **kw):
+        assert threading.get_ident() != loop_thread, "the service call ran on the event loop"
         asked.append((args, kw, context))
         return rust
 

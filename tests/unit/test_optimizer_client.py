@@ -148,6 +148,7 @@ def _null_marginal(plan):
     (httpx.ConnectError("no route to features"), "ConnectError"),
     (httpx.ReadTimeout("too slow"), "ReadTimeout"),
     (lambda plan: {**plan, "spots": plan["spots"][:1]}, "ValueError"),     # a spot short
+    (lambda plan: {**plan, "spots": [row[:1] for row in plan["spots"]]}, "ValueError"),  # days short
     (lambda plan: {k: v for k, v in plan.items() if k != "switches"}, "KeyError"),
     (_null_value, "ValueError"),           # serde_json writes a NaN as null
     (_null_marginal, "ValueError"),
