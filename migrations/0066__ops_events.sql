@@ -24,8 +24,19 @@
 -- or a lost notify, cron-runner sends each job what it has not handled; it does
 -- the same on a 10-minute backstop tick, and deletes events past 14 days.
 --
--- The first trigger: a post-game (or pre-game) batch that was dispatched and has
--- now finished. The morning build runs on it instead of trying every hour.
+-- The triggers here:
+-- - post_game.finished / pre_game.finished {dates, batches}: a dispatched batch
+--   finished. The morning build runs on it instead of trying every hour.
+-- - The pricing engine's inputs, so it reruns when they change instead of polling
+--   (James 2026-12-09: the engine, live breakouts and the runner merge together):
+--   verdict.changed {players, dates}, note.changed {players},
+--   schedule.changed {dates, teams, games}, player_team.changed {players, teams},
+--   projections.stored {sources, dates, runs}.
+-- Each fires only on a real change to what a reader reads: the availability job
+-- rewriting the same verdict every two minutes, or a live score on nba.games, is
+-- not an event. Keys are sorted distinct arrays. One transaction that writes the
+-- same kind and keys in several statements (a snapshot stored in batches) is one
+-- event.
 
 CREATE SCHEMA IF NOT EXISTS ops;
 
@@ -58,7 +69,14 @@ SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     new_id bigint;
+    tag    text := md5(p_kind || ' ' || COALESCE(p_keys, '{}'::jsonb)::text);
+    seen   text := COALESCE(current_setting('cv_events.emitted', true), '');
 BEGIN
+    -- The same kind and keys already recorded in this transaction: once is enough.
+    IF strpos(seen, tag) > 0 THEN
+        RETURN NULL;
+    END IF;
+    PERFORM set_config('cv_events.emitted', seen || tag || ' ', true);
     INSERT INTO ops.events (kind, keys)
     VALUES (p_kind, COALESCE(p_keys, '{}'::jsonb))
     RETURNING id INTO new_id;
@@ -101,3 +119,241 @@ CREATE TRIGGER pipeline_batches_finished
     REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
     FOR EACH STATEMENT
     EXECUTE FUNCTION ops.pipeline_batches_finished();
+
+-- The pricing engine's inputs. Triggers with transition tables take one operation
+-- each, so a table has one function and a trigger per operation; ON CONFLICT DO
+-- UPDATE fires both, with the inserted and the updated rows apart.
+
+-- nba.player_availability: a verdict the engine (and later Dime's events and the
+-- late-scratch swap) reads. A date's first row is a change when its verdict differs
+-- from the one at the player's previous game (previous_verdict, else 'available'),
+-- as the data platform's next_row decides; after that, when the verdict or the
+-- expected return moves. Reason or detail alone is not a change.
+CREATE OR REPLACE FUNCTION ops.player_availability_changed()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    players jsonb;
+    dates   jsonb;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        SELECT jsonb_agg(DISTINCT n.player_id), jsonb_agg(DISTINCT n.game_date)
+        INTO players, dates
+        FROM new_rows n
+        WHERE n.verdict IS DISTINCT FROM COALESCE(n.previous_verdict, 'available');
+    ELSE
+        SELECT jsonb_agg(DISTINCT n.player_id), jsonb_agg(DISTINCT n.game_date)
+        INTO players, dates
+        FROM new_rows n
+        JOIN old_rows o ON o.player_id = n.player_id AND o.game_date = n.game_date
+        WHERE n.verdict IS DISTINCT FROM o.verdict
+           OR n.expected_return IS DISTINCT FROM o.expected_return;
+    END IF;
+    IF players IS NOT NULL THEN
+        PERFORM ops.emit_event('verdict.changed', jsonb_build_object('players', players, 'dates', dates));
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS player_availability_inserted ON nba.player_availability;
+CREATE TRIGGER player_availability_inserted
+    AFTER INSERT ON nba.player_availability
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.player_availability_changed();
+
+DROP TRIGGER IF EXISTS player_availability_updated ON nba.player_availability;
+CREATE TRIGGER player_availability_updated
+    AFTER UPDATE ON nba.player_availability
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.player_availability_changed();
+
+-- nba.projection_adjustments: a note written, replaced (superseded_by) or retired.
+-- Every write to a note is one a reader of notes sees.
+CREATE OR REPLACE FUNCTION ops.projection_adjustments_changed()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    players jsonb;
+BEGIN
+    SELECT jsonb_agg(DISTINCT n.player_id) INTO players FROM new_rows n;
+    IF players IS NOT NULL THEN
+        PERFORM ops.emit_event('note.changed', jsonb_build_object('players', players));
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS projection_adjustments_inserted ON nba.projection_adjustments;
+CREATE TRIGGER projection_adjustments_inserted
+    AFTER INSERT ON nba.projection_adjustments
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.projection_adjustments_changed();
+
+DROP TRIGGER IF EXISTS projection_adjustments_updated ON nba.projection_adjustments;
+CREATE TRIGGER projection_adjustments_updated
+    AFTER UPDATE ON nba.projection_adjustments
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.projection_adjustments_changed();
+
+-- nba.games: a game added or removed, or moved (date, teams, tip time). Scores and
+-- status, written every minute during games, are not schedule changes. A moved
+-- game names both its days and every team on either side of the move.
+CREATE OR REPLACE FUNCTION ops.games_changed()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    r record;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        SELECT jsonb_agg(DISTINCT g.game_date) AS dates,
+               (SELECT jsonb_agg(DISTINCT t) FROM (SELECT home_team_id FROM new_rows
+                                                   UNION SELECT away_team_id FROM new_rows) x(t)) AS teams,
+               jsonb_agg(DISTINCT g.game_id) AS games
+        INTO r FROM new_rows g;
+    ELSIF TG_OP = 'DELETE' THEN
+        SELECT jsonb_agg(DISTINCT g.game_date) AS dates,
+               (SELECT jsonb_agg(DISTINCT t) FROM (SELECT home_team_id FROM old_rows
+                                                   UNION SELECT away_team_id FROM old_rows) x(t)) AS teams,
+               jsonb_agg(DISTINCT g.game_id) AS games
+        INTO r FROM old_rows g;
+    ELSE
+        WITH moved AS (
+            SELECT o.game_id, o.game_date AS old_date, n.game_date AS new_date,
+                   o.home_team_id AS old_home, o.away_team_id AS old_away,
+                   n.home_team_id AS new_home, n.away_team_id AS new_away
+            FROM new_rows n
+            JOIN old_rows o ON o.game_id = n.game_id
+            WHERE n.game_date IS DISTINCT FROM o.game_date
+               OR n.home_team_id IS DISTINCT FROM o.home_team_id
+               OR n.away_team_id IS DISTINCT FROM o.away_team_id
+               OR n.start_time_et IS DISTINCT FROM o.start_time_et
+        )
+        SELECT (SELECT jsonb_agg(DISTINCT d) FROM (SELECT old_date FROM moved UNION SELECT new_date FROM moved) x(d)) AS dates,
+               (SELECT jsonb_agg(DISTINCT t) FROM (SELECT old_home FROM moved UNION SELECT old_away FROM moved
+                                                   UNION SELECT new_home FROM moved UNION SELECT new_away FROM moved) x(t)) AS teams,
+               (SELECT jsonb_agg(DISTINCT game_id) FROM moved) AS games
+        INTO r;
+    END IF;
+    IF r.games IS NOT NULL THEN
+        PERFORM ops.emit_event('schedule.changed',
+                               jsonb_build_object('dates', r.dates, 'teams', r.teams, 'games', r.games));
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS games_inserted ON nba.games;
+CREATE TRIGGER games_inserted
+    AFTER INSERT ON nba.games
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.games_changed();
+
+DROP TRIGGER IF EXISTS games_updated ON nba.games;
+CREATE TRIGGER games_updated
+    AFTER UPDATE ON nba.games
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.games_changed();
+
+DROP TRIGGER IF EXISTS games_deleted ON nba.games;
+CREATE TRIGGER games_deleted
+    AFTER DELETE ON nba.games
+    REFERENCING OLD TABLE AS old_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.games_changed();
+
+-- nba.player_profiles: a player's team set or changed (a trade, a signing). The
+-- teams are both sides of a move.
+CREATE OR REPLACE FUNCTION ops.player_profiles_team_changed()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    players jsonb;
+    teams   jsonb;
+BEGIN
+    IF TG_OP = 'INSERT' THEN
+        SELECT jsonb_agg(DISTINCT n.player_id),
+               jsonb_agg(DISTINCT n.team_id) FILTER (WHERE n.team_id IS NOT NULL)
+        INTO players, teams
+        FROM new_rows n
+        WHERE n.team_id IS NOT NULL;
+    ELSE
+        WITH moved AS (
+            SELECT n.player_id, o.team_id AS old_team, n.team_id AS new_team
+            FROM new_rows n
+            JOIN old_rows o ON o.player_id = n.player_id
+            WHERE n.team_id IS DISTINCT FROM o.team_id
+        )
+        SELECT (SELECT jsonb_agg(DISTINCT player_id) FROM moved),
+               (SELECT jsonb_agg(DISTINCT t) FROM (SELECT old_team FROM moved UNION SELECT new_team FROM moved) x(t)
+                WHERE t IS NOT NULL)
+        INTO players, teams;
+    END IF;
+    IF players IS NOT NULL THEN
+        PERFORM ops.emit_event('player_team.changed',
+                               jsonb_build_object('players', players, 'teams', COALESCE(teams, '[]'::jsonb)));
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS player_profiles_team_inserted ON nba.player_profiles;
+CREATE TRIGGER player_profiles_team_inserted
+    AFTER INSERT ON nba.player_profiles
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.player_profiles_team_changed();
+
+DROP TRIGGER IF EXISTS player_profiles_team_updated ON nba.player_profiles;
+CREATE TRIGGER player_profiles_team_updated
+    AFTER UPDATE ON nba.player_profiles
+    REFERENCING OLD TABLE AS old_rows NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.player_profiles_team_changed();
+
+-- nba.player_projections: a snapshot stored (the morning build, or a rebuild after
+-- a note or the analyst's run). The data platform stores one in batches inside one
+-- transaction, so it is one event; its stale rows are deleted first and are not one.
+CREATE OR REPLACE FUNCTION ops.player_projections_stored()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+    r record;
+BEGIN
+    SELECT jsonb_agg(DISTINCT n.source) AS sources,
+           jsonb_agg(DISTINCT n.as_of_date) AS dates,
+           COALESCE(jsonb_agg(DISTINCT n.pipeline_run_id::text) FILTER (WHERE n.pipeline_run_id IS NOT NULL),
+                    '[]'::jsonb) AS runs
+    INTO r FROM new_rows n;
+    IF r.sources IS NOT NULL THEN
+        PERFORM ops.emit_event('projections.stored',
+                               jsonb_build_object('sources', r.sources, 'dates', r.dates, 'runs', r.runs));
+    END IF;
+    RETURN NULL;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS player_projections_inserted ON nba.player_projections;
+CREATE TRIGGER player_projections_inserted
+    AFTER INSERT ON nba.player_projections
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.player_projections_stored();
+
+DROP TRIGGER IF EXISTS player_projections_updated ON nba.player_projections;
+CREATE TRIGGER player_projections_updated
+    AFTER UPDATE ON nba.player_projections
+    REFERENCING NEW TABLE AS new_rows
+    FOR EACH STATEMENT
+    EXECUTE FUNCTION ops.player_projections_stored();

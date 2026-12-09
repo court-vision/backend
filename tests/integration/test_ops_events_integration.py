@@ -7,9 +7,12 @@ import json
 import select
 import uuid
 from datetime import date, datetime, timezone
+from pathlib import Path
 
 import psycopg2
 import pytest
+
+from db.migrate import MIGRATIONS_DIR
 
 pytestmark = pytest.mark.integration
 
@@ -114,3 +117,175 @@ def test_handled_is_per_job_and_goes_with_the_event(events):
     events.execute_sql("DELETE FROM ops.events WHERE id = %s", (event_id,))
 
     assert events.execute_sql("SELECT count(*) FROM ops.events_handled").fetchone()[0] == 0
+
+
+# --- The pricing engine's inputs -------------------------------------------------------------
+
+P1, P2 = 990001, 990002  # test players, deleted after each test with what references them
+
+
+@pytest.fixture
+def inputs(integration_db):
+    db = integration_db
+
+    def clear():
+        db.execute_sql("DELETE FROM nba.games WHERE game_id LIKE 'T%%'")
+        db.execute_sql("DELETE FROM nba.player_profiles WHERE player_id IN (%s, %s)", (P1, P2))
+        db.execute_sql("DELETE FROM nba.players WHERE id IN (%s, %s)", (P1, P2))
+        db.execute_sql("DELETE FROM nba.teams WHERE id IN ('ZZA', 'ZZB', 'ZZC')")
+        db.execute_sql("TRUNCATE ops.events, ops.events_handled RESTART IDENTITY")
+
+    # Other files roll a migration back and forward again (0035 recreates nba.player_availability),
+    # which drops this migration's triggers on that table: put them back (the file is idempotent).
+    db.execute_sql((Path(MIGRATIONS_DIR) / "0066__ops_events.sql").read_text())
+    clear()
+    for team in ("ZZA", "ZZB", "ZZC"):
+        db.execute_sql(
+            "INSERT INTO nba.teams (id, name, conference, division, created_at, updated_at)"
+            " VALUES (%s, %s, 'West', 'Southwest', now(), now())",
+            (team, f"Test {team}"),
+        )
+    for pid in (P1, P2):
+        db.execute_sql(
+            "INSERT INTO nba.players (id, name, name_normalized, created_at, updated_at)"
+            " VALUES (%s, %s, %s, now(), now())",
+            (pid, f"Test {pid}", f"test {pid}"),
+        )
+    db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")
+    yield db
+    clear()
+
+
+def _verdict(db, pid: int, day: date, verdict: str, previous=None, expected_return=None, reason="x") -> None:
+    """The availability job's write: an upsert of the whole row."""
+    db.execute_sql(
+        "INSERT INTO nba.player_availability (player_id, game_date, verdict, previous_verdict, expected_return,"
+        " reason, changed_at, updated_at) VALUES (%s, %s, %s, %s, %s, %s, now(), now())"
+        " ON CONFLICT (player_id, game_date) DO UPDATE SET verdict = EXCLUDED.verdict,"
+        " previous_verdict = EXCLUDED.previous_verdict, expected_return = EXCLUDED.expected_return,"
+        " reason = EXCLUDED.reason, updated_at = now()",
+        (pid, day, verdict, previous, expected_return, reason),
+    )
+
+
+def test_a_verdict_is_an_event_only_when_it_changes(inputs):
+    day = date(2026, 12, 9)
+    _verdict(inputs, P1, day, "available")  # nothing listed him: not news
+    _verdict(inputs, P2, day, "out", previous="out")  # out all week, the date's first row: not news
+    assert _events(inputs) == []
+
+    _verdict(inputs, P1, day, "available", reason="rewritten")  # the same verdict two minutes later
+    assert _events(inputs) == []
+
+    _verdict(inputs, P1, day, "questionable", previous="available")
+    _verdict(inputs, P2, day, "out", previous="out", expected_return=date(2026, 12, 15))
+    _verdict(inputs, P1, date(2026, 12, 10), "out", previous="questionable")  # a new date, a new verdict
+
+    assert _events(inputs) == [
+        ("verdict.changed", {"players": [P1], "dates": ["2026-12-09"]}),
+        ("verdict.changed", {"players": [P2], "dates": ["2026-12-09"]}),
+        ("verdict.changed", {"players": [P1], "dates": ["2026-12-10"]}),
+    ]
+
+
+def test_one_pass_of_verdicts_is_one_event(inputs):
+    day = date(2026, 12, 9)
+    inputs.execute_sql(
+        "INSERT INTO nba.player_availability (player_id, game_date, verdict, previous_verdict)"
+        " VALUES (%s, %s, 'out', NULL), (%s, %s, 'doubtful', NULL)",
+        (P1, day, P2, day),
+    )
+    assert _events(inputs) == [("verdict.changed", {"players": [P1, P2], "dates": ["2026-12-09"]})]
+
+
+def test_a_note_written_or_replaced_is_an_event(inputs):
+    cur = inputs.execute_sql(
+        "INSERT INTO nba.projection_adjustments (player_id, season, kind, scope, minutes, note, author, review_date)"
+        " VALUES (%s, '2026-27', 'role', 'season', 32, 'starts while the starter is out', 'test', %s) RETURNING id",
+        (P1, date(2026, 12, 12)),
+    )
+    note_id = cur.fetchone()[0]
+    inputs.execute_sql("UPDATE nba.projection_adjustments SET retired_at = now() WHERE id = %s", (note_id,))
+
+    assert _events(inputs) == [
+        ("note.changed", {"players": [P1]}),
+        ("note.changed", {"players": [P1]}),
+    ]
+
+
+def _game(db, game_id: str, day: date, home: str, away: str) -> None:
+    db.execute_sql(
+        "INSERT INTO nba.games (game_id, game_date, season, home_team_id, away_team_id, status, updated_at,"
+        " start_time_et) VALUES (%s, %s, '2026-27', %s, %s, 'scheduled', now(), '19:30')",
+        (game_id, day, home, away),
+    )
+
+
+def test_the_schedule_changes_but_scores_are_not_events(inputs):
+    _game(inputs, "T001", date(2026, 12, 9), "ZZA", "ZZB")
+    assert _events(inputs) == [
+        ("schedule.changed", {"dates": ["2026-12-09"], "teams": ["ZZA", "ZZB"], "games": ["T001"]}),
+    ]
+
+    inputs.execute_sql(
+        "UPDATE nba.games SET home_score = 54, away_score = 50, status = 'live', updated_at = now()"
+        " WHERE game_id = 'T001'"
+    )
+    assert len(_events(inputs)) == 1  # a live score is not a schedule change
+
+    inputs.execute_sql("UPDATE nba.games SET start_time_et = '20:00' WHERE game_id = 'T001'")
+    inputs.execute_sql("UPDATE nba.games SET game_date = '2026-12-11' WHERE game_id = 'T001'")  # postponed
+    inputs.execute_sql("DELETE FROM nba.games WHERE game_id = 'T001'")
+
+    assert _events(inputs)[1:] == [
+        ("schedule.changed", {"dates": ["2026-12-09"], "teams": ["ZZA", "ZZB"], "games": ["T001"]}),
+        ("schedule.changed", {"dates": ["2026-12-09", "2026-12-11"], "teams": ["ZZA", "ZZB"], "games": ["T001"]}),
+        ("schedule.changed", {"dates": ["2026-12-11"], "teams": ["ZZA", "ZZB"], "games": ["T001"]}),
+    ]
+
+
+def test_a_player_changing_teams_is_an_event(inputs):
+    inputs.execute_sql(
+        "INSERT INTO nba.player_profiles (player_id, team_id, updated_at) VALUES (%s, 'ZZA', now()), (%s, NULL, now())",
+        (P1, P2),
+    )
+    inputs.execute_sql("UPDATE nba.player_profiles SET updated_at = now() WHERE player_id IN (%s, %s)", (P1, P2))
+    inputs.execute_sql("UPDATE nba.player_profiles SET team_id = 'ZZC' WHERE player_id = %s", (P1,))
+
+    assert _events(inputs) == [
+        ("player_team.changed", {"players": [P1], "teams": ["ZZA"]}),
+        ("player_team.changed", {"players": [P1], "teams": ["ZZA", "ZZC"]}),
+    ]
+
+
+def test_a_snapshot_stored_in_batches_is_one_event(inputs):
+    """The data platform's live_projection.store: stale rows deleted, then batched upserts, in one
+    transaction. Storing it again the same day (after a note) updates the rows: one more event."""
+    run = str(uuid.uuid4())
+    upsert = (
+        "INSERT INTO nba.player_projections (player_id, season, source, as_of_date, min, pipeline_run_id)"
+        " VALUES (%s, '2026-27', 'cv_live', '2026-12-09', 30, %s)"
+        " ON CONFLICT (player_id, season, source, as_of_date) DO UPDATE SET min = EXCLUDED.min,"
+        " pipeline_run_id = EXCLUDED.pipeline_run_id"
+    )
+
+    def store(run_id: str) -> None:
+        with inputs.atomic():
+            inputs.execute_sql(
+                "DELETE FROM nba.player_projections WHERE source = 'cv_live' AND as_of_date = '2026-12-09'"
+                " AND player_id NOT IN (%s, %s)",
+                (P1, P2),
+            )
+            inputs.execute_sql(upsert, (P1, run_id))
+            inputs.execute_sql(upsert, (P2, run_id))
+
+    store(run)
+    assert _events(inputs) == [
+        ("projections.stored", {"sources": ["cv_live"], "dates": ["2026-12-09"], "runs": [run]}),
+    ]
+
+    again = str(uuid.uuid4())
+    store(again)
+    assert _events(inputs)[1:] == [
+        ("projections.stored", {"sources": ["cv_live"], "dates": ["2026-12-09"], "runs": [again]}),
+    ]
