@@ -17,6 +17,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from core import tracing
+from services import browser_timings
 from core.logging import get_logger
 from core.request_timing import RequestQueue, summarize
 from core.settings import settings
@@ -73,8 +74,10 @@ async def flush() -> int:
 
 
 async def prune() -> int:
+    """Delete rows past retention, and the browser's timings of them (services/browser_timings.py)."""
     cutoff = datetime.now(timezone.utc) - timedelta(days=settings.request_timings_retention_days)
-    return await _prune(cutoff)
+    deleted = await _prune(cutoff)
+    return deleted + await browser_timings.prune(cutoff)
 
 
 async def keep_writing() -> None:

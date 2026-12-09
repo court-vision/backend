@@ -17,8 +17,11 @@ from core.request_timing import (
     MAX_SPANS_PER_REQUEST,
     PHASE_ATTR,
     REQUEST_ATTR,
+    SERVICE_MS_ATTR,
     RequestQueue,
     RequestRollup,
+    round_trips,
+    set_round_trip,
     summarize,
 )
 from core.tracing import _RequestSampler
@@ -46,10 +49,12 @@ def _server(start: float = 0, end: float = 100, *, route="/v1/things/{thing_id}"
 
 
 def _span(span_id: int, start: float, end: float, *, bucket=None, parent: int = 1,
-          kind=SpanKind.CLIENT, phase=None, failed: bool = False) -> ReadableSpan:
+          kind=SpanKind.CLIENT, phase=None, failed: bool = False, own_ms=None) -> ReadableSpan:
     attributes = {BUCKET_ATTR: bucket} if bucket else {}
     if phase:
         attributes[PHASE_ATTR] = phase
+    if own_ms is not None:
+        attributes[SERVICE_MS_ATTR] = own_ms
     return ReadableSpan(
         name=f"span {span_id}", context=_context(span_id), parent=_context(parent), kind=kind,
         attributes=attributes,
@@ -64,8 +69,9 @@ def _phase(span_id: int, start: float, end: float, phase: str, *, parent: int, f
     return _span(span_id, start, end, parent=parent, kind=SpanKind.INTERNAL, phase=phase, failed=failed)
 
 
-def _row(server, spans, *, keep_trace_id=False):
-    return summarize(server, spans, service="api", version="abc123", keep_trace_id=keep_trace_id)
+def _row(server, spans, *, keep_trace_id=False, trips=None):
+    return summarize(server, spans, service="api", version="abc123", keep_trace_id=keep_trace_id,
+                     trips=trips or {})
 
 
 @pytest.mark.unit
@@ -249,6 +255,101 @@ def test_phases_outside_an_outside_call_are_left_out():
 
     assert row["parts"] == {"app": 100.0}
     assert row["network"] == {} and row["new_connections"] == {}
+
+
+# ---- time on our own wire ----
+
+@pytest.mark.unit
+def test_each_query_and_command_is_on_the_wire_for_one_round_trip():
+    row = _row(_server(), [
+        # One DB operation (checkout to last row) with two queries in it.
+        _span(2, 10, 30, bucket="postgres", kind=SpanKind.INTERNAL),
+        _span(3, 12, 16, bucket="postgres", parent=2),
+        _span(4, 20, 24, bucket="postgres", parent=2),
+        _span(5, 40, 42, bucket="redis"),
+        # A command quicker than the measured round trip is all wire, never more.
+        _span(6, 50, 50.5, bucket="redis"),
+    ], trips={"postgres": 1.0, "redis": 0.8})
+
+    assert row["parts"] == {"postgres": 20.0, "redis": 2.5, "app": 77.5}
+    assert row["wire"] == {"postgres": 2.0, "redis": 1.3}
+    assert row["request_key"] == "0000000000000001"
+
+
+@pytest.mark.unit
+def test_without_a_measured_round_trip_nothing_is_counted_on_the_wire():
+    row = _row(_server(), [_span(2, 10, 20, bucket="postgres"), _span(3, 30, 32, bucket="redis")])
+
+    assert row["wire"] == {}
+
+
+@pytest.mark.unit
+def test_a_service_call_is_on_the_wire_beyond_the_time_the_service_reports():
+    row = _row(_server(), [
+        _span(2, 10, 60, bucket="features", own_ms=30.0),
+        _phase(3, 10, 12, "connect", parent=2),
+        _phase(4, 12, 13, "send", parent=2),
+        _phase(5, 13, 55, "reply", parent=2),
+        _phase(6, 55, 58, "receive", parent=2),
+        # 58-60: the client's own Python, not the wire
+    ])
+
+    # Connect 2 + send 1 + the reply's 42 less the service's 30 + receive 3.
+    assert row["wire"] == {"features": 18.0}
+    assert row["parts"]["features"] == 50.0
+
+
+@pytest.mark.unit
+def test_a_call_with_no_phases_is_on_the_wire_beyond_the_services_own_time():
+    row = _row(_server(), [_span(2, 10, 60, bucket="features", own_ms=40.0)])
+
+    assert row["wire"] == {"features": 10.0}
+
+
+@pytest.mark.unit
+def test_a_service_that_reports_no_time_has_only_its_transfers_on_the_wire():
+    row = _row(_server(), [
+        _span(2, 10, 60, bucket="sqlmate"),
+        _phase(3, 10, 12, "connect", parent=2),
+        _phase(4, 12, 55, "reply", parent=2),
+        _phase(5, 55, 58, "receive", parent=2),
+    ])
+
+    assert row["wire"] == {"sqlmate": 5.0}
+
+
+@pytest.mark.unit
+def test_outside_calls_are_never_on_our_own_wire():
+    row = _row(_server(), [
+        _span(2, 10, 60, bucket="espn"),
+        _phase(3, 10, 30, "connect", parent=2),
+        _phase(4, 30, 60, "reply", parent=2),
+        _span(5, 60, 70, bucket="clerk"),
+    ], trips={"postgres": 1.0, "espn": 5.0})
+
+    assert row["wire"] == {}
+
+
+@pytest.mark.unit
+def test_a_query_beside_an_outside_call_puts_only_its_share_on_the_wire():
+    # 10-20: Postgres and ESPN at once, so Postgres has 5 ms of it; a fifth of the query is a trip.
+    row = _row(_server(), [_span(2, 10, 20, bucket="postgres"), _span(3, 10, 20, bucket="espn")],
+               trips={"postgres": 2.0})
+
+    assert row["parts"]["postgres"] == 5.0
+    assert row["wire"] == {"postgres": 1.0}
+
+
+@pytest.mark.unit
+def test_the_process_round_trip_is_used_by_default():
+    before = round_trips()
+    set_round_trip("postgres", 3.0)
+    try:
+        row = summarize(_server(), [_span(2, 10, 20, bucket="postgres")], service="api",
+                        version=None, keep_trace_id=False)
+    finally:
+        set_round_trip("postgres", before.get("postgres"))
+    assert row["wire"] == {"postgres": 3.0}
 
 
 # ---- the rollup and the sampler, on a provider of their own ----

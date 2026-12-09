@@ -218,6 +218,17 @@ def extra_origins() -> list[str]:
     return origins
 
 
+_allowed_origins: Optional[frozenset[str]] = None
+
+
+def cors_allows(origin: str) -> bool:
+    """Whether CORS lets `origin` read this API's answers (the list, extras and previews below)."""
+    global _allowed_origins
+    if _allowed_origins is None:
+        _allowed_origins = frozenset([*ALLOWED_ORIGINS, *extra_origins()])
+    return origin in _allowed_origins or re.fullmatch(PREVIEW_ORIGIN_REGEX, origin) is not None
+
+
 def setup_middleware(app: FastAPI) -> None:
     """Register the exception handlers and CORS."""
     for exc_class in (AppError, StarletteHTTPException, RequestValidationError, OperationalError, InterfaceError, Exception):

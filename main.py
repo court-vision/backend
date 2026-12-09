@@ -22,7 +22,7 @@ from core.watchdog import start_loop_watchdog
 from core.warmup import warm_request_path
 from core.rate_limit import limiter, rate_limit_exceeded_handler
 from db.base import db, init_db, close_db, start_db_runtime, stop_db_runtime
-from services import optimizer_shadows, request_timings
+from services import optimizer_shadows, request_timings, round_trips
 from services.ai import questions as ai_questions
 from services.sqlmate_client import start_sqlmate_runtime, stop_sqlmate_runtime
 from services.fantasy_writer_client import start_fantasy_writer_runtime, stop_fantasy_writer_runtime
@@ -35,7 +35,8 @@ from api.v1.internal import (users, teams, lineups, yahoo, matchups, streamers, 
                              scheduled_pickups, stream_lanes, holds, protections,
                              connections, ai, lineup_snapshots, app_map, move_outcomes, team_activity)
 from api.v1.public import (rankings, players, games, teams as public_teams, ownership, analytics,
-                           schedule, live as live_public, playoffs, sqlmate as public_sqlmate, news as public_news)
+                           schedule, live as live_public, playoffs, sqlmate as public_sqlmate, news as public_news,
+                           timings as public_timings)
 
 # Sentry must be initialised before the app exists so its ASGI integration wraps it.
 # No SENTRY_DSN (dev, tests) -> nothing happens.
@@ -65,6 +66,7 @@ async def lifespan(app: FastAPI):
     watchdog = None
     retention = None
     timings = None
+    trips = None
     shadows = None
     try:
         # Startup migrations are deliberately synchronous before the server
@@ -100,12 +102,16 @@ async def lifespan(app: FastAPI):
         retention = asyncio.create_task(ai_questions.keep_redacting())
         if settings.request_timings_enabled:
             timings = asyncio.create_task(request_timings.keep_writing())
+            # Each worker's round trip to Postgres and Redis, for the timings' wire estimate.
+            trips = asyncio.create_task(round_trips.keep_measuring())
         # The Rust optimizer shadow's comparisons, for the same page (services/optimizer_shadows.py).
         shadows = asyncio.create_task(optimizer_shadows.keep_writing())
         yield
     finally:
         if retention is not None:
             retention.cancel()
+        if trips is not None:
+            trips.cancel()
         if timings is not None:
             timings.cancel()
             try:  # the last few seconds of requests, while the DB runtime is still up
@@ -173,6 +179,7 @@ api_v1_public.include_router(live_public.router)
 api_v1_public.include_router(playoffs.router)
 api_v1_public.include_router(public_sqlmate.router)
 api_v1_public.include_router(public_news.router)
+api_v1_public.include_router(public_timings.router)
 
 app.include_router(api_v1_public)
 

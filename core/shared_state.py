@@ -155,6 +155,16 @@ async def _run(command: str, call: Callable[[Any], Awaitable[T]]) -> T:
     raise SharedStateUnavailable(command) from failed
 
 
+async def ping_ms() -> float:
+    """One PING's round trip in ms (services/round_trips.py). Raises SharedStateUnavailable."""
+    async def ping(client: Any) -> float:
+        started = time.perf_counter()
+        await client.ping()
+        return (time.perf_counter() - started) * 1000
+
+    return await _run("PING", ping)
+
+
 def _is_redis_error(exc: BaseException) -> bool:
     try:
         from redis.exceptions import RedisError

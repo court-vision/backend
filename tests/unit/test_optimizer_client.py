@@ -21,7 +21,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanE
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 
-from core.request_timing import BUCKET_ATTR
+from core.request_timing import BUCKET_ATTR, SERVICE_MS_ATTR
 from core.settings import settings
 from services import league_moves as lm
 from services import league_moves_service as lms
@@ -220,6 +220,25 @@ def test_every_call_carries_the_token_and_is_a_features_span(spans, call, path):
     assert sent[0].url.path == path and sent[0].headers["authorization"] == "Bearer t0ken"
     [span] = spans.get_finished_spans()
     assert span.name == f"POST features {path}" and span.attributes[BUCKET_ATTR] == "features"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("answer, own", [
+    ({"matchups": [], "ms": 12.34}, 12.3),
+    ({"trades": [], "ms": 20.0, "waited_ms": 5.5}, 25.5),  # a wait for a CPU is the service's own
+    ({"holders": []}, None),  # a plan says no time: the call is not split
+    ({"ms": "soon"}, None),
+])
+def test_a_call_carries_the_time_the_service_reports_for_itself(spans, answer, own):
+    client = httpx.Client(base_url="http://features.test:8080",
+                          transport=httpx.MockTransport(lambda request: httpx.Response(200, json=answer)))
+    original, oc._client = oc._client, client
+    try:
+        assert oc.request_line({"days": []}) == answer
+    finally:
+        oc._client = original
+    [span] = spans.get_finished_spans()
+    assert span.attributes.get(SERVICE_MS_ATTR) == own
 
 
 @pytest.mark.unit

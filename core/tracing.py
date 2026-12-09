@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from typing import Any, Optional
 
 from opentelemetry import propagate, trace
@@ -43,6 +44,7 @@ from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from core.correlation_middleware import QUIET_PATHS, route_template
+from core.middleware import cors_allows
 from core.request_timing import BUCKET_ATTR, REQUEST_ATTR, RequestRollup, RequestSink
 
 tracer = trace.get_tracer("court-vision.api")
@@ -193,13 +195,28 @@ def _trace_redis() -> None:
     redis.Redis.execute_command = traced_execute_command
 
 
+def timing_headers(headers: list, key: str, app_ms: float, origin: Optional[str]) -> list:
+    """`headers` plus `Server-Timing` with the request's key and our own time so far, and
+    `Timing-Allow-Origin` for an origin CORS allows, so its page can read both (the
+    browser's half of the request, services/browser_timings.py). A stream's answer gets
+    neither: its time to the first byte is not its time."""
+    for name, value in headers:
+        if name.lower() == b"content-type" and value.lower().startswith(b"text/event-stream"):
+            return headers
+    out = [*headers, (b"server-timing", f'cv;desc="{key}", app;dur={app_ms:.1f}'.encode("latin-1"))]
+    if origin and cors_allows(origin):
+        out.append((b"timing-allow-origin", origin.encode("latin-1")))
+    return out
+
+
 class RequestSpanMiddleware:
     """Opens each request's server span; the outermost of the app's middlewares.
 
     Continues the trace Railway's edge started when the request carries a
     `traceparent`. The route template (`/v1/players/{player_id}/stats`) and the
     status are set when the response is done. Liveness and health polls and
-    CORS preflights get no span.
+    CORS preflights get no span. Each answer says its key and our time to its
+    first byte in `Server-Timing` (`timing_headers`).
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -217,11 +234,17 @@ class RequestSpanMiddleware:
         }
         method = scope.get("method") or "GET"
         status: Optional[int] = None
+        started = time.perf_counter()
+        key = ""
 
         async def send_noting_status(message: Message) -> None:
             nonlocal status
             if message["type"] == "http.response.start":
                 status = message["status"]
+                if key:
+                    app_ms = (time.perf_counter() - started) * 1000
+                    message = {**message, "headers": timing_headers(
+                        list(message.get("headers") or []), key, app_ms, headers.get("origin"))}
             await send(message)
 
         with tracer.start_as_current_span(
@@ -231,6 +254,8 @@ class RequestSpanMiddleware:
             attributes={REQUEST_ATTR: True, "http.request.method": method, "url.path": scope.get("path") or ""},
             record_exception=False,
         ) as span:
+            if span.is_recording():
+                key = f"{span.get_span_context().span_id:016x}"
             try:
                 await self.app(scope, receive, send_noting_status)
             except asyncio.CancelledError:
