@@ -182,8 +182,8 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
                                    window={"key": key, "first": first, "last": last})
     if answer is not None:
         try:
+            as_of = answer["engine"]["as_of"]           # before the rosters and pool are replaced
             result, rosters, pool = from_rust(answer, rosters, pool)
-            as_of = answer["engine"]["as_of"]
         except (KeyError, TypeError, ValueError) as exc:
             optimizer_client.answer_failed("league_values", exc, {"league_id": league_info.league_id})
             answer = None

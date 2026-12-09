@@ -126,6 +126,10 @@ def answer(kind: str, body: Mapping[str, Any], context: Optional[Mapping[str, An
         result = optimizer_client.post(PATHS[kind], body, TIMEOUT)
         if not isinstance(result, dict) or not isinstance(result.get("engine"), dict):
             raise ValueError("an answer without its engine state")
+        as_of = result["engine"].get("as_of")
+        if not isinstance(as_of, str):
+            raise ValueError("an answer without its engine morning")
+        date.fromisoformat(as_of)                     # the callers stamp the answer with it
     except httpx.HTTPStatusError as exc:
         refused = _refused(exc.response)
         if refused is not None:
@@ -150,6 +154,8 @@ def _refused(response: httpx.Response) -> Optional[tuple[str, str]]:
     try:
         body = response.json()
     except ValueError:
+        return None
+    if not isinstance(body, dict):
         return None
     code, message = body.get("code"), body.get("error")
     if not isinstance(code, str) or not isinstance(message, str):

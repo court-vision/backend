@@ -161,6 +161,10 @@ def test_a_move_the_league_can_t_take_is_refused_with_python_s_code(service):
     (_status(400, {"error": "no stat named fpts", "code": "LEAGUE_BAD_REQUEST"}), "HTTPStatusError"),
     (httpx.ConnectError("refused"), "ConnectError"),
     ({"teams": []}, "ValueError"),                                   # no engine state named
+    ({"teams": [], "engine": {}}, "ValueError"),                     # no morning
+    ({"teams": [], "engine": {"as_of": "yesterday"}}, "ValueError"),  # not a date
+    (_status(422, None), "HTTPStatusError"),                         # a refusal that isn't one
+    (_status(422, ["LEAGUE_MOVE_NOT_YOURS"]), "HTTPStatusError"),
 ])
 def test_a_question_the_service_can_t_answer_goes_to_python(service, failure, error):
     def post(path, payload, timeout):
