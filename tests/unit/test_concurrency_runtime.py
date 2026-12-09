@@ -16,7 +16,6 @@ from core.errors import DatabaseUnavailableError
 from core.logging import get_correlation_id, set_correlation_id
 from core.settings import settings
 from db import base as db_base
-from services import features_client
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -127,38 +126,3 @@ async def test_ping_remains_responsive_while_db_workers_are_blocked(monkeypatch)
     p95 = ordered[int(len(ordered) * 0.95) - 1]
     assert p95 < 0.1
     assert max(latencies) < 0.25
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_features_client_is_reused_and_capacity_is_bounded(monkeypatch):
-    await features_client.stop_features_runtime()
-    monkeypatch.setattr(features_client, "client_factory", None)
-    monkeypatch.setattr(settings, "features_max_in_flight", 2)
-    active = maximum = calls = 0
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal active, maximum, calls
-        calls += 1
-        active += 1
-        maximum = max(maximum, active)
-        try:
-            await asyncio.sleep(0.01)
-            return httpx.Response(200, json={"status": "ok"})
-        finally:
-            active -= 1
-
-    client = httpx.AsyncClient(
-        base_url="http://features.test",
-        transport=httpx.MockTransport(handler),
-    )
-    monkeypatch.setattr(features_client, "make_client", lambda: client)
-    features_client.start_features_runtime()
-    try:
-        results = await asyncio.gather(*(features_client.get_healthz() for _ in range(8)))
-        assert all(result == {"status": "ok"} for result in results)
-        assert calls == 8 and maximum == 2
-        assert features_client._client is client
-    finally:
-        await features_client.stop_features_runtime()
-    assert client.is_closed

@@ -18,7 +18,6 @@ from fastapi.responses import JSONResponse
 from core.errors import BadRequestError, NotFoundError, ProviderAuthError, ProviderError, ProviderTimeout
 from core.responses import http_status_for, respond
 from schemas.common import ApiStatus, BaseResponse
-from schemas.lineup import GenerateLineupResp
 from schemas.matchup import MatchupResp
 from schemas.rankings import RankingsResp
 from schemas.streamer import StreamerResp
@@ -62,8 +61,6 @@ def _stub(monkeypatch, target, name, outcome):
     (ApiStatus.RATE_LIMITED, None, 429),
     (ApiStatus.SERVER_ERROR, None, 500),
     (ApiStatus.ERROR, None, 500),
-    (ApiStatus.ERROR, "LINEUP_SERVICE_UNAVAILABLE", 503),
-    (ApiStatus.ERROR, "LINEUP_SERVICE_REJECTED", 422),
     (ApiStatus.ERROR, "PROVIDER_UNAVAILABLE", 502),
     (ApiStatus.ERROR, "PROVIDER_BAD_RESPONSE", 502),
     (ApiStatus.ERROR, "PROVIDER_TIMEOUT", 504),
@@ -80,7 +77,7 @@ def _stub(monkeypatch, target, name, outcome):
     (ApiStatus.ERROR, "ROSTER_WRITE_REJECTED", 409),
     (ApiStatus.ERROR, "ROSTER_WRITE_UNAVAILABLE", 503),
     (ApiStatus.ERROR, "ROSTER_TRANSACTION_INVALID", 422),
-    (ApiStatus.SUCCESS, "LINEUP_SERVICE_UNAVAILABLE", 200),      # SUCCESS is 200 whatever the code says
+    (ApiStatus.SUCCESS, "ROSTER_WRITE_UNAVAILABLE", 200),        # SUCCESS is 200 whatever the code says
 ])
 def test_envelope_status_map(status, error_code, expected):
     resp = BaseResponse(status=status, message="m", data=None, error_code=error_code)
@@ -188,31 +185,6 @@ def test_team_routes_404_and_400(authed_client, owned, monkeypatch):
                       error_code="LEAGUE_VALIDATION_FAILED", team_id=None, already_exists=False))
     res = authed_client.post("/v1/internal/teams/add", json={"league_info": LEAGUE_INFO})
     assert res.status_code == 400 and res.json()["already_exists"] is False
-
-
-@pytest.mark.api
-def test_lineup_service_codes_pin_the_status(authed_client, owned, monkeypatch):
-    from api.v1.internal import lineups
-    from services import lineup_service
-    monkeypatch.setattr(lineups, "get_matchup_by_number", lambda n: {"matchup_number": n})
-    body = {"team_id": 7, "streaming_slots": 2, "week": 3, "avg_mode": "season"}
-
-    _stub(monkeypatch, lineup_service.LineupService, "generate_lineup",
-          GenerateLineupResp(status=ApiStatus.ERROR, message="Lineup service unavailable, try again in a minute",
-                             data=None, error_code="LINEUP_SERVICE_UNAVAILABLE"))
-    res = authed_client.post("/v1/internal/lineups/generate", json=body)
-    assert res.status_code == 503
-    assert res.json()["error_code"] == "LINEUP_SERVICE_UNAVAILABLE" and res.headers["X-Error-Code"] == "LINEUP_SERVICE_UNAVAILABLE"
-    assert "try again" in res.json()["message"]
-
-    _stub(monkeypatch, lineup_service.LineupService, "generate_lineup",
-          GenerateLineupResp(status=ApiStatus.ERROR, message="unknown week 99 (calendar has 24 weeks)",
-                             data=None, error_code="LINEUP_SERVICE_REJECTED"))
-    res = authed_client.post("/v1/internal/lineups/generate", json=body)
-    assert res.status_code == 422 and res.json()["error_code"] == "LINEUP_SERVICE_REJECTED"
-
-    _stub(monkeypatch, lineup_service.LineupService, "generate_lineup", NotFoundError("TEAM_NOT_FOUND", "Team not found"))
-    assert authed_client.post("/v1/internal/lineups/generate", json=body).status_code == 404
 
 
 @pytest.mark.api

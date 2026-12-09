@@ -138,11 +138,7 @@ def compare_player(python: Sequence[Mapping[str, Any]], team: Optional[str],
 
 def request_lines(payload: Mapping[str, Any]) -> dict[str, Any]:
     """POST a lines request to the engine and return its answer (raises on any failure)."""
-    response = optimizer_client._http().post(
-        LINES_PATH, json=payload, headers={"Authorization": f"Bearer {optimizer_client._token()}"},
-        timeout=TIMEOUT)
-    response.raise_for_status()
-    return response.json()
+    return optimizer_client.post(LINES_PATH, payload, TIMEOUT)
 
 
 def _compare(snapshot: live.LiveSnapshot, game_days: Mapping[str, Sequence[date]], today: date, reach: date,

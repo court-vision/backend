@@ -1,145 +1,15 @@
 import hashlib
 import json
-from typing import Literal, Optional
 
-from core.errors import BadRequestError, NotFoundError
 from core.logging import get_logger
 from schemas.lineup import LineupInfo, SlimGene, SlimPlayer
-from schemas.espn import PlayerResp
-from schemas.lineup import GetLineupsResp, SaveLineupResp, DeleteLineupResp, GenerateLineupResp
-from schemas.common import ApiStatus, FantasyProvider
-from services import features_client
-from services.features_client import FeaturesRejected, FeaturesUnavailable
-from services.providers import get_provider_adapter
-from services.player_service import PlayerService, _normalize_name
-from services.player_value_service import PlayerValueService
-from services.team_service import TeamService
-from db.base import db_operation, run_db
+from schemas.lineup import GetLineupsResp, SaveLineupResp, DeleteLineupResp
+from schemas.common import ApiStatus
+from db.base import db_operation
 from db.models import Lineup, Team
-from utils.constants import NUM_FREE_AGENTS
-
-ScoringPreview = Literal["points", "categories"]
 
 
 class LineupService:
-
-    @staticmethod
-    def _owned_team(user_id: int, team_id: int) -> Team:
-        """The team row, scoped to its owner. Raises Team.DoesNotExist otherwise."""
-        return Team.select().where(Team.user_id == user_id).where(Team.team_id == team_id).get()
-
-    @staticmethod
-    def _owned_league_info(user_id: int, team_id: int):
-        """Materialize provider configuration, including encrypted credentials, in the DB worker."""
-        team = LineupService._owned_team(user_id, team_id)
-        return TeamService.deserialize_league_info(json.loads(team.league_info), team)
-
-    @staticmethod
-    async def fetch_roster_and_fas(
-        user_id: int, team_id: int, use_recent_stats: bool = False,
-        scoring_preview: Optional[ScoringPreview] = None,
-    ) -> tuple[list[PlayerResp], list[PlayerResp]]:
-        """
-        Fetch roster and free agents for a team with optional recent-stats override.
-        `scoring_preview` renders the team under that format for this call only
-        (rehearsals, what-if views); None uses the team's own stored setting.
-        Raises Team.DoesNotExist if the team is not found for this user (implicit ownership check).
-        Raises ValueError when a provider answered with a non-success envelope; provider
-        failures themselves (403/400/502/504 AppErrors) propagate untouched.
-        """
-        league_info = await run_db(
-            "lineups.load_owned_team", LineupService._owned_league_info, user_id, team_id
-        )
-        if scoring_preview is not None:
-            league_info.scoring_preview = scoring_preview
-
-        adapter = get_provider_adapter(league_info.provider)
-        team_resp = await adapter.get_team(league_info, team_id=team_id)
-        fa_resp = await adapter.get_free_agents(league_info, NUM_FREE_AGENTS, team_id=team_id)
-
-        if team_resp.status != ApiStatus.SUCCESS or fa_resp.status != ApiStatus.SUCCESS:
-            raise ValueError("Failed to fetch roster or free agent data from provider")
-
-        roster, fas = team_resp.data, fa_resp.data
-
-        if use_recent_stats:
-            # Re-value everyone on recent form under the league's scoring (decay-weighted
-            # fpts for points leagues, the shortest-window category value for category
-            # leagues); players we know nothing about keep the provider's number.
-            all_players = roster + fas
-            # An in-process preview must win over the team's stored setting, so
-            # resolve from league_info (not the team row) when one was given.
-            scoring = await run_db(
-                "lineups.resolve_scoring",
-                PlayerValueService.scoring_for,
-                league_info,
-                None if scoring_preview else team_id,
-            )
-            value_kind = PlayerValueService.value_kind_for(scoring)
-            identity = adapter.identity_kind
-            values = await run_db(
-                f"lineups.recent_values_by_{identity}", PlayerValueService.avg_points_for, scoring,
-                **adapter.player_value_keys(all_players), days=14, recent=True,
-            )
-            keyed = [(player, adapter.player_value_key(player)) for player in all_players]
-            for player, key in keyed:
-                valued = values.get(key)
-                if valued is not None and valued.value is not None:
-                    player.avg_points = valued.value
-                    player.value_source = valued.source
-                    player.value_kind = value_kind
-
-        return roster, fas
-
-    @staticmethod
-    async def generate_lineup(user_id: int, team_id: int, streaming_slots: int, week: int, avg_mode: str = "season"):
-        """Fetch the team's roster + free agents and ask the features service for a plan.
-
-        Raises NotFoundError (404 TEAM_NOT_FOUND) for a team the user doesn't own and
-        BadRequestError (400) when a provider envelope came back unusable; provider
-        failures (403/400/502/504) propagate from the provider services, and anything
-        unexpected reaches the 500 handler (and Sentry) instead of an error envelope.
-        """
-        try:
-            roster_data, free_agent_data = await LineupService.fetch_roster_and_fas(
-                user_id, team_id, use_recent_stats=(avg_mode == "recent")
-            )
-        except Team.DoesNotExist:
-            raise NotFoundError("TEAM_NOT_FOUND", "Team not found")
-        except ValueError as e:
-            raise BadRequestError("PROVIDER_DATA_UNAVAILABLE", str(e)) from e
-        return await LineupService.generate_lineup_v2(roster_data, free_agent_data, streaming_slots, week)
-
-    @staticmethod
-    def build_features_payload(roster_data: list[PlayerResp], free_agent_data: list[PlayerResp],
-                               streaming_slots: int, week: int) -> dict:
-        """The `POST /generate-lineup` body the features service expects."""
-        return {
-            "roster_data": [p.model_dump() for p in roster_data],
-            "free_agent_data": [p.model_dump() for p in free_agent_data],
-            "streaming_slots": streaming_slots,
-            "week": week,
-        }
-
-    @staticmethod
-    async def generate_lineup_v2(roster_data: list[PlayerResp], free_agent_data: list[PlayerResp], streaming_slots: int, week: int) -> GenerateLineupResp:
-        """Ask the features service for a streaming plan.
-
-        A request the service rejects (e.g. a week outside its calendar) comes back
-        as an ERROR carrying the service's own reason (LINEUP_SERVICE_REJECTED -> 422
-        through core.responses.respond); an unreachable or failing service as an
-        ERROR asking the user to retry (LINEUP_SERVICE_UNAVAILABLE -> 503).
-        """
-        payload = LineupService.build_features_payload(roster_data, free_agent_data, streaming_slots, week)
-        try:
-            result = await features_client.request_lineup(payload, caller="lineup_service")
-            return GenerateLineupResp(status=ApiStatus.SUCCESS, message="Lineup generated successfully", data=result)
-        except FeaturesRejected as e:
-            return GenerateLineupResp(status=ApiStatus.ERROR, message=e.message, data=None,
-                                      error_code="LINEUP_SERVICE_REJECTED")
-        except FeaturesUnavailable as e:
-            return GenerateLineupResp(status=ApiStatus.ERROR, message=e.message, data=None,
-                                      error_code="LINEUP_SERVICE_UNAVAILABLE")
 
     @staticmethod
     def serialize_lineup_info(lineup_info) -> str:

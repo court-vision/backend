@@ -18,12 +18,12 @@ def test_one_worker_keeps_every_limit_as_set():
 
 def test_four_workers_share_the_service_wide_limits():
     four = Settings(api_workers=4, db_pool_max_connections=20, db_max_in_flight=16, db_pool_warm_connections=8,
-                    espn_max_in_flight=8, yahoo_max_in_flight=8, nba_max_in_flight=4, features_max_in_flight=4,
+                    espn_max_in_flight=8, yahoo_max_in_flight=8, nba_max_in_flight=4,
                     sqlmate_max_in_flight=4, email_max_in_flight=2, fantasy_writer_max_in_flight=2,
                     cpu_max_in_flight=2)
     assert (four.db_pool_max_connections, four.db_max_in_flight, four.db_pool_warm_connections) == (5, 4, 2)
     assert (four.espn_max_in_flight, four.yahoo_max_in_flight, four.nba_max_in_flight) == (2, 2, 1)
-    assert (four.features_max_in_flight, four.sqlmate_max_in_flight) == (1, 1)
+    assert four.sqlmate_max_in_flight == 1
     assert (four.email_max_in_flight, four.fantasy_writer_max_in_flight) == (1, 1)
     assert four.cpu_max_in_flight == 2          # each process has its own GIL
 
