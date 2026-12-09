@@ -129,6 +129,14 @@ def no_live_prices(request, monkeypatch):
 
         monkeypatch.setattr(live_price_service, "_load", lambda today: live_price_service._Inputs(None, {}))
         monkeypatch.setattr(live_price_service, "_load_verdicts", lambda today: {})
+
+        # and prices never look for the pricing engine's rows over the network
+        from services import engine_client
+
+        def unreachable():
+            raise ConnectionError("no pricing engine in the unit suite")
+
+        monkeypatch.setattr(engine_client, "request_state", unreachable)
     yield
     clear()
 

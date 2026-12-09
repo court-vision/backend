@@ -1,28 +1,34 @@
 """
-The pricing engine on the features service (the "Pricing engine service" plan, step 2), asked in
-shadow.
+The pricing engine on the features service (the "Pricing engine service" plan, steps 2 to 4).
 
-The engine (the features repo's `engine/`) builds each morning's projection beside the data
-platform, checks every row against the one stored, and prices a player's nights from its own rows
-the way `services.live_projection` prices the stored snapshot: the run a night falls in gives the
-chance he plays, his per-minute rates over the run's minutes (the ball stats scaled by its usage)
-give his line. Until it has shown that in production the backend prices every read itself, and a
-sample of the reads is asked of the engine on the side:
+The engine (the features repo's `engine/`) builds each morning beside the data platform, checks
+every row against the one stored, and reruns the morning during the day when cron-runner tells it a
+verdict, a note, the schedule or a player's team changed. Every state it answers from says whether
+it is the morning or a rerun, and whether the morning it stands on matched the stored snapshot in
+full (`morning.matched`).
+
+Prices read it (`served`, step 3): on such a matched morning `live_price_service` prices from the
+engine's rows (`GET /v1/rows`) in place of the stored snapshot, so a rerun reaches every price; the
+scoring and the verdict caps stay the backend's own, laid on top. The engine's state is looked at
+once every `STATE_SECONDS` per process and its rows fetched once per state. With the engine
+unreachable, on another morning, on a morning that did not match, or with `ENGINE_PRICES` off, the
+stored snapshot is read as before. So every morning is its own gate: nothing waits on a run of clean
+days, and a morning that fails one falls back by itself.
+
+Its own pricing of a night is still compared, from the rows it serves (`shadow_lines`):
 
 - `shadow_lines` is called by `live_price_service.prices` once it has priced. At most one read
-  every `SAMPLE_SECONDS` per process is compared (prices are read on every board, and a morning
-  answers the same all day); the request is sent and compared on a background thread, so the
-  caller never waits.
+  every `SAMPLE_SECONDS` per process is compared, on a background thread, so the caller never
+  waits. The first compared read of each morning (and of each engine state served) is a sweep:
+  every player of the snapshot, not only the ones the read asked for.
 - The comparison is per player and per game day through the reach: the nights' dates, his team,
-  the chance he plays and his minutes and line that night. That is the estimate alone: the
-  verdict caps and the league's scoring stay the backend's own and are laid on top of it, so they
-  are not compared. A number is the same within `CLOSE`.
-- A read answered from another morning than the snapshot priced (the engine not caught up with a
-  rebuild yet, or this process's snapshot older than the engine's) is `skipped`, both named.
+  the chance he plays and his minutes and line that night, before the caps and the scoring. A
+  number is the same within `CLOSE`.
+- A read answered from another state than the snapshot priced is `skipped`, named: another
+  morning, another engine state than the rows served, or a rerun beside the stored snapshot (which
+  differs from it by design).
 - Each comparison logs `engine_parity` and is a row in ops.optimizer_shadows (endpoint
-  `engine_lines`) for the dashboard's Latency tab, beside the optimizer's shadows. A call that
-  fails (the service down, slow, or answering 503 because it has no database or no state yet) logs
-  `engine_shadow_failed` and changes nothing.
+  `engine_lines`) for the dashboard's Latency tab. A call that fails logs `engine_shadow_failed`.
 - Nothing is sent unless the service's address and the shared token are set
   (`optimizer_client.enabled`).
 """
@@ -39,14 +45,22 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 import httpx
 
 from core.logging import get_logger
+from core.settings import settings
 from services import live_projection as live
 from services import optimizer_client
 from services import optimizer_shadows as shadows
+from services.scoring.models import StatLine
 from utils.espn_helpers import normalize_nba_abbrev
 
 log = get_logger("engine")
 
 LINES_PATH = "/v1/lines"
+STATE_PATH = "/v1/state"
+ROWS_PATH = "/v1/rows"
+# How long one look at the engine's state answers for: a rerun reaches prices within it
+STATE_SECONDS = 10.0
+STATE_TIMEOUT = httpx.Timeout(2.0, connect=0.5)
+ROWS_TIMEOUT = httpx.Timeout(10.0, connect=0.5)
 ENDPOINT = "engine_lines"
 TIMEOUT = httpx.Timeout(10.0, connect=0.5)
 SAMPLE_SECONDS = 60.0
@@ -59,6 +73,15 @@ _lock = threading.Lock()
 _executor: Optional[ThreadPoolExecutor] = None
 _busy = False
 _last = -math.inf
+# The mornings (and engine states) already swept: (as_of, run_id, engine version or None)
+_swept: set[tuple[str, Optional[str], Optional[int]]] = set()
+
+# What prices read: the last look at the engine's state, the snapshot built from its rows, and
+# why the stored one was read instead (logged when it changes)
+_served_lock = threading.Lock()
+_look: tuple[float, Optional[dict[str, Any]]] = (-math.inf, None)
+_kept: Optional[live.LiveSnapshot] = None
+_off_reason: Optional[str] = None
 
 
 def _due() -> bool:
@@ -77,6 +100,136 @@ def _done() -> None:
     global _busy
     with _lock:
         _busy = False
+
+
+# ------------------------------- what prices read ------------------------------- #
+
+
+def request_state() -> dict[str, Any]:
+    """GET the engine's state (raises on any failure)."""
+    return optimizer_client.get(STATE_PATH, STATE_TIMEOUT)
+
+
+def request_rows() -> dict[str, Any]:
+    """GET every player's row from the engine's state, with that state (raises on any failure)."""
+    return optimizer_client.get(ROWS_PATH, ROWS_TIMEOUT)
+
+
+def forget() -> None:
+    """Drop the look at the engine and the rows kept (tests, and `live_price_service.clear_cache`)."""
+    global _look, _kept, _off_reason
+    with _served_lock:
+        _look, _kept, _off_reason = (-math.inf, None), None, None
+    _swept.clear()
+
+
+def _look_at_state() -> Optional[dict[str, Any]]:
+    """The engine's state, looked at once every `STATE_SECONDS`; None when it can't be read."""
+    global _look
+    with _served_lock:
+        at, found = _look
+    if time.monotonic() - at < STATE_SECONDS:
+        return found
+    try:
+        found = request_state().get("state")
+    except Exception as exc:
+        log.warning("engine_state_unavailable", error=type(exc).__name__, detail=str(exc)[:200])
+        found = None
+    with _served_lock:
+        _look = (time.monotonic(), found)
+    return found
+
+
+def why_not(state: Optional[Mapping[str, Any]], stored: live.LiveSnapshot) -> Optional[str]:
+    """Why prices may not read the engine's `state` beside the `stored` snapshot; None when they may:
+    the same morning, built beside the same stored run, and every row of it matched."""
+    if not state:
+        return "engine unreachable"
+    if state.get("as_of") != stored.as_of.isoformat():
+        return "another morning"
+    morning = state.get("morning") or {}
+    if stored.run_id is not None and morning.get("stored_run") != stored.run_id:
+        return "another stored run"
+    if not morning.get("matched"):
+        return "the morning did not match"
+    return None
+
+
+def _fall_back(why: str, state: Optional[Mapping[str, Any]]) -> None:
+    """Prices read the stored snapshot for `why` (logged when the reason changes)."""
+    global _off_reason
+    with _served_lock:
+        changed, _off_reason = _off_reason != why, why
+    if changed:
+        log.info("engine_prices", source="stored", reason=why, engine_version=(state or {}).get("version"))
+
+
+def snapshot_of(answer: Mapping[str, Any], stored: live.LiveSnapshot) -> Optional[live.LiveSnapshot]:
+    """A snapshot from the engine's rows (`GET /v1/rows`), each player as the stored snapshot names
+    him (a row for a player the stored snapshot lacks is left out). None when the answer's own state
+    may not be read beside `stored`."""
+    state = answer.get("state") or {}
+    if why_not(state, stored) is not None:
+        return None
+    players: dict[int, live.LivePlayer] = {}
+    version: Optional[str] = None
+    for row in answer.get("rows") or []:
+        pid = row.get("player")
+        known = stored.players.get(pid)
+        raw = row.get("raw") if isinstance(row.get("raw"), Mapping) else {}
+        if known is None:
+            continue
+        version = version or (str(raw["version"]) if raw.get("version") else None)
+        try:
+            games = float(raw.get("games"))
+        except (TypeError, ValueError):
+            games = float(row.get("projected_gp") or 0)
+        players[pid] = live.LivePlayer(
+            player_id=pid, name=known.name, espn_id=known.espn_id, name_normalized=known.name_normalized,
+            team=str(raw["team"]) if raw.get("team") else None,
+            line=StatLine(**{k: float(row.get(k) or 0) for k in StatLine.ROW_KEYS}, gp=1.0), games=games,
+            timeline=live.parse_timeline(raw.get("timeline")),
+            parts=raw["parts"] if isinstance(raw.get("parts"), Mapping) else {},
+            rates=live._rates(raw.get("rates")),
+        )
+    if not players:
+        return None
+    return live.LiveSnapshot(as_of=stored.as_of, version=version or stored.version, players=players,
+                             run_id=stored.run_id, engine_version=int(state["version"]))
+
+
+def served(stored: live.LiveSnapshot) -> live.LiveSnapshot:
+    """The snapshot prices read beside the `stored` one: the engine's rows when `why_not` says they
+    may be read, else `stored`. Never raises."""
+    global _kept, _off_reason
+    try:
+        if not settings.engine_prices or not optimizer_client.enabled():
+            return stored
+        state = _look_at_state()
+        why = why_not(state, stored)
+        if why is not None:
+            _fall_back(why, state)
+            return stored
+        version = int(state["version"])
+        with _served_lock:
+            kept = _kept
+        if kept is not None and kept.engine_version == version and kept.as_of == stored.as_of \
+                and kept.run_id == stored.run_id:
+            return kept
+        answer = request_rows()
+        snapshot = snapshot_of(answer, stored)
+        if snapshot is None:
+            _fall_back("the rows answered from another state", answer.get("state"))
+            return stored
+        with _served_lock:
+            _kept, _off_reason = snapshot, None
+        log.info("engine_prices", source="engine", engine_version=snapshot.engine_version,
+                 basis=(answer.get("state") or {}).get("basis"), players=len(snapshot.players),
+                 as_of=stored.as_of.isoformat())
+        return snapshot
+    except Exception as exc:
+        _fall_back(f"read failed: {type(exc).__name__}", None)
+        return stored
 
 
 # ------------------------------- the backend's side ------------------------------- #
@@ -141,8 +294,26 @@ def request_lines(payload: Mapping[str, Any]) -> dict[str, Any]:
     return optimizer_client.post(LINES_PATH, payload, TIMEOUT)
 
 
+def _sweep_key(snapshot: live.LiveSnapshot) -> tuple[str, Optional[str], Optional[int]]:
+    return snapshot.as_of.isoformat(), snapshot.run_id, snapshot.engine_version
+
+
+def _skip_reason(snapshot: live.LiveSnapshot, state: Mapping[str, Any]) -> Optional[str]:
+    """Why the engine's answer can't be compared with `snapshot`'s nights, or None."""
+    if state.get("as_of") != snapshot.as_of.isoformat() or (
+            snapshot.run_id is not None and state.get("stored_run") is not None
+            and state.get("stored_run") != snapshot.run_id):
+        return "another morning"
+    if snapshot.engine_version is not None:
+        if state.get("version") != snapshot.engine_version:
+            return "another engine state"
+    elif state.get("basis") == "rerun":
+        return "a rerun beside the stored snapshot"
+    return None
+
+
 def _compare(snapshot: live.LiveSnapshot, game_days: Mapping[str, Sequence[date]], today: date, reach: date,
-             players: Sequence[int], python_ms: float, context: dict[str, Any]) -> None:
+             players: Sequence[int], python_ms: float, context: dict[str, Any], sweep: bool = False) -> None:
     payload = {"players": list(players), "start": today.isoformat(), "end": reach.isoformat()}
     started = time.perf_counter()
     answer = request_lines(payload)
@@ -150,15 +321,16 @@ def _compare(snapshot: live.LiveSnapshot, game_days: Mapping[str, Sequence[date]
     state = answer.get("state") or {}
     detail: dict[str, Any] = dict(players=len(players), as_of=snapshot.as_of.isoformat(), run_id=snapshot.run_id,
                                   engine_as_of=state.get("as_of"), engine_run=state.get("stored_run"),
-                                  engine_version=state.get("version"))
-    other_morning = state.get("as_of") != snapshot.as_of.isoformat() or (
-        snapshot.run_id is not None and state.get("stored_run") is not None
-        and state.get("stored_run") != snapshot.run_id)
-    if other_morning:
-        log.info("engine_parity", endpoint=ENDPOINT, verdict="skipped", reason="another morning", **detail, **context)
+                                  engine_version=state.get("version"), engine_basis=state.get("basis"),
+                                  served=snapshot.engine_version, sweep=sweep)
+    skip = _skip_reason(snapshot, state)
+    if skip is not None:
+        log.info("engine_parity", endpoint=ENDPOINT, verdict="skipped", reason=skip, **detail, **context)
         shadows.record(ENDPOINT, "skipped", python_ms=python_ms, rust_ms=rust_ms, context=context,
-                       detail={**detail, "reason": "another morning"})
+                       detail={**detail, "reason": skip})
         return
+    if sweep:
+        _swept.add(_sweep_key(snapshot))
     by_id = {p.get("player_id"): p for p in answer.get("players") or []}
     fields: set[str] = set()
     examples: list[str] = []
@@ -186,9 +358,9 @@ def _compare(snapshot: live.LiveSnapshot, game_days: Mapping[str, Sequence[date]
 
 
 def _run(snapshot: live.LiveSnapshot, game_days: Mapping[str, Sequence[date]], today: date, reach: date,
-         players: Sequence[int], python_ms: float, context: dict[str, Any]) -> None:
+         players: Sequence[int], python_ms: float, context: dict[str, Any], sweep: bool = False) -> None:
     try:
-        _compare(snapshot, game_days, today, reach, players, python_ms, context)
+        _compare(snapshot, game_days, today, reach, players, python_ms, context, sweep)
     except Exception as exc:   # a shadow call never touches the answer
         log.warning("engine_shadow_failed", endpoint=ENDPOINT, error=type(exc).__name__,
                     detail=str(exc)[:200], **context)
@@ -200,9 +372,9 @@ def _run(snapshot: live.LiveSnapshot, game_days: Mapping[str, Sequence[date]], t
 
 def shadow_lines(snapshot: live.LiveSnapshot, game_days: Mapping[str, Sequence[date]], today: date, reach: date,
                  players: Iterable[int], python_ms: float) -> None:
-    """Ask the engine, in shadow, for the nights of `players` (NBA ids the backend just priced off
-    `snapshot`, taking `python_ms`) from `today` through `reach`, and compare. Returns at once;
-    never raises."""
+    """Ask the engine for the nights of `players` (NBA ids the backend just priced off `snapshot`,
+    taking `python_ms`) from `today` through `reach`, and compare: every player of the snapshot on
+    the first compared read of its morning (a sweep). Returns at once; never raises."""
     global _executor
     try:
         if not optimizer_client.enabled():
@@ -210,13 +382,17 @@ def shadow_lines(snapshot: live.LiveSnapshot, game_days: Mapping[str, Sequence[d
         ids = sorted({int(p) for p in players if p in snapshot.players})
         if not ids or not _due():
             return
+        # the first compared read of a morning (or of an engine state served) takes every player
+        sweep = _sweep_key(snapshot) not in _swept
+        if sweep:
+            ids = sorted(int(p) for p in snapshot.players if snapshot.players[p].team)
         context = {"today": today.isoformat()}
         try:
             with _lock:
                 if _executor is None:
                     _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="engine-shadow")
                 executor = _executor
-            executor.submit(_run, snapshot, game_days, today, reach, ids, python_ms, context)
+            executor.submit(_run, snapshot, game_days, today, reach, ids, python_ms, context, sweep)
         except Exception:
             _done()
             raise

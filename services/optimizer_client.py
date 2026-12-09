@@ -410,6 +410,14 @@ def post(path: str, payload: Mapping[str, Any], timeout: httpx.Timeout) -> dict[
         return response.json()
 
 
+def get(path: str, timeout: httpx.Timeout) -> dict[str, Any]:
+    """GET the service's `path` and return its answer (raises on any failure), a `features` span."""
+    with timed("features", f"GET features {path}"):
+        response = _http().get(path, headers={"Authorization": f"Bearer {_token()}"}, timeout=timeout)
+        response.raise_for_status()
+        return response.json()
+
+
 def request_plan(payload: Mapping[str, Any], timeout: httpx.Timeout) -> dict[str, Any]:
     """POST a plan request to the service and return its plan (raises on any failure)."""
     return post(PLAN_PATH, payload, timeout)

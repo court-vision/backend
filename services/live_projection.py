@@ -102,6 +102,9 @@ class LiveSnapshot:
     # The data platform's run that stored it (`pipeline_run_id`): a rebuild the same morning
     # is another run. The pricing engine's shadow reads it to compare the same snapshot.
     run_id: Optional[str] = None
+    # Built from the pricing engine's rows: the engine's state (`services.engine_client.served`).
+    # None for the stored snapshot.
+    engine_version: Optional[int] = None
 
 
 def parse_timeline(raw: object) -> tuple[Run, ...]:

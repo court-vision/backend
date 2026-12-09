@@ -139,6 +139,10 @@ class Settings(BaseSettings):
     # called only with this shared token (FEATURES_TOKEN, set on both services). Unset, the
     # backend never calls them and its own Python planners answer, as before.
     features_token: Optional[SecretStr] = None
+    # Prices read the pricing engine's rows (services/engine_client.served) on a morning the
+    # engine matched in full, reruns during the day included; the stored snapshot otherwise.
+    # False keeps every price on the stored snapshot (the off switch, ENGINE_PRICES).
+    engine_prices: bool = True
     # SQLMate is reached only over Railway private networking in deployed
     # environments. The browser talks to the public/internal proxy routes on
     # this API instead of connecting to SQLMate directly.
