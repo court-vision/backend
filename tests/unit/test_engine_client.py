@@ -358,3 +358,40 @@ def test_a_rerun_beside_the_stored_snapshot_or_another_engine_state_is_skipped(s
     assert (first["outcome"], first["detail"]["reason"]) == ("skipped", "a rerun beside the stored snapshot")
     assert (second["outcome"], second["detail"]["reason"]) == ("skipped", "another engine state")
     assert (third["outcome"], third["detail"]["served"]) == ("same", 4)
+
+
+def test_a_failed_rows_read_is_not_tried_again_for_a_while(shadow):
+    stored = snapshot(player(1))
+    asked = engine_answers(shadow, state(), TimeoutError("rows took too long"))
+    assert ec.served(stored) is stored
+    assert ec.served(stored) is stored                         # within the wait: straight to the stored
+    assert asked == {"state": 1, "rows": 1}
+    shadow.setattr(ec, "ROWS_RETRY_SECONDS", 0.0)
+    ec.forget()
+    asked = engine_answers(shadow, state(), TimeoutError("rows took too long"))
+    ec.served(stored)
+    asked_after = engine_answers(shadow, state(), rows_answer(player(1)))
+    assert ec.served(stored).engine_version == 4               # tried again once the wait is over
+    assert asked == {"state": 1, "rows": 1} and asked_after == {"state": 0, "rows": 1}
+
+
+def test_while_one_read_asks_the_engine_the_others_answer_from_what_is_kept(shadow):
+    stored = snapshot(player(1))
+    asked = engine_answers(shadow, state(), rows_answer(player(1)))
+    with ec._refresh_lock:                                     # another read is asking
+        assert ec.served(stored) is stored
+    assert asked == {"state": 0, "rows": 0}
+    assert ec.served(stored).engine_version == 4
+    shadow.setattr(ec, "STATE_SECONDS", 0.0)                   # the look has run out ...
+    with ec._refresh_lock:                                     # ... and another read is renewing it
+        assert ec.served(stored).engine_version == 4
+    assert asked == {"state": 1, "rows": 1}
+
+
+def test_rows_from_a_newer_state_than_the_look_are_kept_once(shadow):
+    stored = snapshot(player(1))
+    # a rerun lands between the look (version 4) and the rows (version 5)
+    asked = engine_answers(shadow, state(version=4), rows_answer(player(1), version=5, basis="rerun"))
+    assert ec.served(stored).engine_version == 5
+    assert ec.served(stored).engine_version == 5
+    assert asked == {"state": 1, "rows": 1}

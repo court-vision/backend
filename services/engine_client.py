@@ -10,7 +10,9 @@ full (`morning.matched`).
 Prices read it (`served`, step 3): on such a matched morning `live_price_service` prices from the
 engine's rows (`GET /v1/rows`) in place of the stored snapshot, so a rerun reaches every price; the
 scoring and the verdict caps stay the backend's own, laid on top. The engine's state is looked at
-once every `STATE_SECONDS` per process and its rows fetched once per state. With the engine
+once every `STATE_SECONDS` per process and its rows fetched once per state, by one read at a time
+(the others answer from what is kept meanwhile); a failed rows read is not tried again for
+`ROWS_RETRY_SECONDS`. With the engine
 unreachable, on another morning, on a morning that did not match, or with `ENGINE_PRICES` off, the
 stored snapshot is read as before. So every morning is its own gate: nothing waits on a run of clean
 days, and a morning that fails one falls back by itself.
@@ -59,6 +61,8 @@ STATE_PATH = "/v1/state"
 ROWS_PATH = "/v1/rows"
 # How long one look at the engine's state answers for: a rerun reaches prices within it
 STATE_SECONDS = 10.0
+# How long prices stay on the stored snapshot after a rows read failed, before it is tried again
+ROWS_RETRY_SECONDS = 30.0
 STATE_TIMEOUT = httpx.Timeout(2.0, connect=0.5)
 ROWS_TIMEOUT = httpx.Timeout(10.0, connect=0.5)
 ENDPOINT = "engine_lines"
@@ -82,6 +86,10 @@ _served_lock = threading.Lock()
 _look: tuple[float, Optional[dict[str, Any]]] = (-math.inf, None)
 _kept: Optional[live.LiveSnapshot] = None
 _off_reason: Optional[str] = None
+# After a rows read that failed, prices read the stored snapshot until then (monotonic seconds)
+_retry_at = -math.inf
+# One read asks the engine at a time; the others answer from what is kept meanwhile
+_refresh_lock = threading.Lock()
 
 
 def _due() -> bool:
@@ -117,9 +125,9 @@ def request_rows() -> dict[str, Any]:
 
 def forget() -> None:
     """Drop the look at the engine and the rows kept (tests, and `live_price_service.clear_cache`)."""
-    global _look, _kept, _off_reason
+    global _look, _kept, _off_reason, _retry_at
     with _served_lock:
-        _look, _kept, _off_reason = (-math.inf, None), None, None
+        _look, _kept, _off_reason, _retry_at = (-math.inf, None), None, None, -math.inf
     _swept.clear()
 
 
@@ -198,35 +206,78 @@ def snapshot_of(answer: Mapping[str, Any], stored: live.LiveSnapshot) -> Optiona
                              run_id=stored.run_id, engine_version=int(state["version"]))
 
 
+def _from_kept(stored: live.LiveSnapshot) -> Optional[live.LiveSnapshot]:
+    """The rows kept, when the last look at the engine says they may be read beside `stored` and
+    they are that look's state; None otherwise. Asks nothing."""
+    with _served_lock:
+        (_, state), kept = _look, _kept
+    if why_not(state, stored) is not None or kept is None:
+        return None
+    if kept.engine_version != int(state["version"]) or kept.as_of != stored.as_of or kept.run_id != stored.run_id:
+        return None
+    return kept
+
+
+def _stale(stored: live.LiveSnapshot) -> bool:
+    """Whether the engine must be asked again: the look has run out, or it names a state whose
+    rows are not kept yet (and no failed read is being waited out)."""
+    with _served_lock:
+        (at, state), retry_at = _look, _retry_at
+    now = time.monotonic()
+    if now - at >= STATE_SECONDS:
+        return True
+    return why_not(state, stored) is None and _from_kept(stored) is None and now >= retry_at
+
+
+def _refresh(stored: live.LiveSnapshot) -> None:
+    """Look at the engine's state and fetch its rows when they may be read and are not kept.
+    Called by one read at a time (`_refresh_lock`)."""
+    global _look, _kept, _off_reason, _retry_at
+    state = _look_at_state()
+    why = why_not(state, stored)
+    if why is not None:
+        _fall_back(why, state)
+        return
+    if _from_kept(stored) is not None:
+        return
+    with _served_lock:
+        if time.monotonic() < _retry_at:
+            return
+    try:
+        answer = request_rows()
+        snapshot = snapshot_of(answer, stored)
+    except Exception as exc:
+        answer, snapshot = None, None
+        why = f"rows read failed: {type(exc).__name__}"
+    else:
+        why = "the rows answered from another state" if snapshot is None else None
+    if snapshot is None:
+        with _served_lock:
+            _retry_at = time.monotonic() + ROWS_RETRY_SECONDS
+        _fall_back(why, (answer or {}).get("state") or state)
+        return
+    with _served_lock:
+        # the rows may stand on a newer state than the look (a rerun between the two calls)
+        _look = (_look[0], answer["state"])
+        _kept, _off_reason, _retry_at = snapshot, None, -math.inf
+    log.info("engine_prices", source="engine", engine_version=snapshot.engine_version,
+             basis=answer["state"].get("basis"), players=len(snapshot.players), as_of=stored.as_of.isoformat())
+
+
 def served(stored: live.LiveSnapshot) -> live.LiveSnapshot:
     """The snapshot prices read beside the `stored` one: the engine's rows when `why_not` says they
-    may be read, else `stored`. Never raises."""
-    global _kept, _off_reason
+    may be read, else `stored`. One read at a time asks the engine (its state at most every
+    `STATE_SECONDS`, its rows once per state, a failed rows read not again for `ROWS_RETRY_SECONDS`);
+    the others answer at once from what is kept. Never raises."""
     try:
         if not settings.engine_prices or not optimizer_client.enabled():
             return stored
-        state = _look_at_state()
-        why = why_not(state, stored)
-        if why is not None:
-            _fall_back(why, state)
-            return stored
-        version = int(state["version"])
-        with _served_lock:
-            kept = _kept
-        if kept is not None and kept.engine_version == version and kept.as_of == stored.as_of \
-                and kept.run_id == stored.run_id:
-            return kept
-        answer = request_rows()
-        snapshot = snapshot_of(answer, stored)
-        if snapshot is None:
-            _fall_back("the rows answered from another state", answer.get("state"))
-            return stored
-        with _served_lock:
-            _kept, _off_reason = snapshot, None
-        log.info("engine_prices", source="engine", engine_version=snapshot.engine_version,
-                 basis=(answer.get("state") or {}).get("basis"), players=len(snapshot.players),
-                 as_of=stored.as_of.isoformat())
-        return snapshot
+        if _stale(stored) and _refresh_lock.acquire(blocking=False):
+            try:
+                _refresh(stored)
+            finally:
+                _refresh_lock.release()
+        return _from_kept(stored) or stored
     except Exception as exc:
         _fall_back(f"read failed: {type(exc).__name__}", None)
         return stored
