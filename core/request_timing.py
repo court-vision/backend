@@ -29,6 +29,23 @@ but in no phase (the pool, the client's own Python, a retry's pause) is the
 bucket's "other", so a bucket with any phase has phases that add up to its
 part. A bucket with none (Postgres, Redis, a call no hook times) is not in
 `network`. `new_connections` counts each bucket's connect phases.
+
+Time on our own wire (`wire`, keyed by bucket): the part of each of our own
+pieces' share (Postgres, Redis, features, sqlmate, fantasy-writer) that the
+data spent in transit rather than being worked on. Each span of such a call
+gets the fraction of its time that was wire, and each moment a bucket is given
+is counted as wire by the mean fraction of its innermost spans:
+- a connect, TLS, send or receive phase is all wire;
+- a reply phase, and a call with no phases, is wire for its time beyond the
+  service's own (`cv.service_ms`, which the service reports), and not at all
+  when the service reports none;
+- a Postgres query or Redis command is wire for one round trip
+  (`set_round_trip`, measured by services/round_trips.py), at most all of it.
+  An estimate: neither server says when its packets arrived, and a large
+  result's transfer beyond the first round trip is not counted.
+`wire` is a share of `parts`, never added to it. `request_key` (the server
+span's id) is what the api sends the browser in `Server-Timing`, and what the
+browser's own timing of the call comes back with (ops.browser_timings).
 """
 
 from __future__ import annotations
@@ -36,7 +53,7 @@ from __future__ import annotations
 import threading
 from collections import deque
 from datetime import datetime, timezone
-from typing import Callable, Optional, Sequence
+from typing import Callable, Mapping, Optional, Sequence
 
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
 from opentelemetry.trace import SpanKind, StatusCode
@@ -52,6 +69,10 @@ SHARED = "shared"
 CONNECT = "connect"
 # A bucket's time in none of its phases.
 OTHER = "other"
+# The phase from a request sent to its reply's first byte: the far end's work and the trip.
+REPLY = "reply"
+# Set on a call to one of our own services: the service's own time on it (ms), as it reported it.
+SERVICE_MS_ATTR = "cv.service_ms"
 
 APP = "app"
 WAIT = "wait"
@@ -63,6 +84,27 @@ BUCKETS = (
 )
 # Buckets that are never an outside call, so their time has no phases.
 _NO_PHASES = frozenset({APP, WAIT})
+# Our own pieces: the time their calls spend in transit is time on our own wire.
+OURS = frozenset({"postgres", "redis", "features", "sqlmate", "fantasy_writer"})
+# Phases that are nothing but bytes in transit.
+_WIRE_PHASES = frozenset({CONNECT, "tls", "send", "receive"})
+# Buckets whose calls are one round trip each, so their wire is estimated from a ping.
+ROUND_TRIP_BUCKETS = ("postgres", "redis")
+
+# This process's latest round trip to each of ROUND_TRIP_BUCKETS, in ms.
+_round_trips: dict[str, float] = {}
+
+
+def set_round_trip(bucket: str, ms: Optional[float]) -> None:
+    """Record this process's round trip to `bucket` (None forgets it: no estimate)."""
+    if ms is None:
+        _round_trips.pop(bucket, None)
+    else:
+        _round_trips[bucket] = ms
+
+
+def round_trips() -> dict[str, float]:
+    return dict(_round_trips)
 
 # A request with more spans than this (thousands of queries) keeps its first
 # ones; the rest of its time reads as our own code.
@@ -164,9 +206,12 @@ def summarize(
     service: str,
     version: Optional[str],
     keep_trace_id: bool,
+    trips: Optional[Mapping[str, float]] = None,
 ) -> Optional[dict]:
     """The ops.request_timings row for one request, or None for a request no
-    route matched (scanners' 404s would only bury the real routes)."""
+    route matched (scanners' 404s would only bury the real routes). `trips`
+    is the round trip per bucket (ms) to estimate wire with; this process's
+    latest by default."""
     attributes = server.attributes or {}
     route = attributes.get("http.route")
     if not route or server.start_time is None or server.end_time is None:
@@ -182,8 +227,10 @@ def summarize(
     ancestors = [_ancestors(i, parent_of) for i in range(len(spans))]
     buckets = [_bucket(i, spans, parent_of) for i in range(len(spans))]
     phases = [(s.attributes or {}).get(PHASE_ATTR) for s in spans]
+    wire_of = _wire_fractions(spans, parent_of, ancestors, buckets, phases,
+                              _round_trips if trips is None else trips)
 
-    parts, network = _split(start, end, spans, ancestors, buckets, phases)
+    parts, network, wire = _split(start, end, spans, ancestors, buckets, phases, wire_of)
     _add_other(parts, network)
     new_connections: dict[str, int] = {}
     calls: dict[str, int] = {}
@@ -211,6 +258,8 @@ def summarize(
         "calls": calls,
         "network": {key: round(ns / 1e6, 1) for key, ns in network.items() if ns > 0},
         "new_connections": new_connections,
+        "wire": {bucket: round(ns / 1e6, 1) for bucket, ns in wire.items() if ns > 0},
+        "request_key": f"{context.span_id:016x}",
         "trace_id": f"{context.trace_id:032x}" if keep_trace_id and context.trace_flags.sampled else None,
         "version": version,
     }
@@ -250,6 +299,57 @@ def _bucket(i: int, spans: Sequence[ReadableSpan], parent_of: list[Optional[int]
     return OTHER_HTTP if spans[i].kind is SpanKind.CLIENT else APP
 
 
+def _wire_fractions(
+    spans: Sequence[ReadableSpan],
+    parent_of: list[Optional[int]],
+    ancestors: list[frozenset[int]],
+    buckets: list[str],
+    phases: list[Optional[str]],
+    trips: Mapping[str, float],
+) -> list[float]:
+    """Each span's fraction of its own time that was on our own wire (module docstring)."""
+    phased = {j for i, phase in enumerate(phases) if phase for j in ancestors[i]}
+    fractions: list[float] = []
+    for i, span in enumerate(spans):
+        bucket, phase = buckets[i], phases[i]
+        width = (span.end_time - span.start_time) / 1e6
+        if bucket not in OURS or width <= 0:
+            fractions.append(0.0)
+        elif phase in _WIRE_PHASES:
+            fractions.append(1.0)
+        elif phase == REPLY:
+            fractions.append(_beyond(width, _service_ms(parent_of[i], spans, parent_of)))
+        elif phase or span.kind is not SpanKind.CLIENT or i in phased:
+            # Another phase (a shared read), our own work in a call, or a call whose
+            # moments on the wire are its phases'.
+            fractions.append(0.0)
+        elif bucket in trips:
+            fractions.append(min(1.0, max(0.0, trips[bucket]) / width))
+        else:
+            fractions.append(_beyond(width, _service_ms(i, spans, parent_of)))
+    return fractions
+
+
+def _service_ms(i: Optional[int], spans: Sequence[ReadableSpan], parent_of: list[Optional[int]]
+                ) -> Optional[float]:
+    """The service's own time reported on span `i` or the nearest span around it."""
+    steps = 0
+    while i is not None and steps <= len(spans):
+        own = (spans[i].attributes or {}).get(SERVICE_MS_ATTR)
+        if isinstance(own, (int, float)) and not isinstance(own, bool):
+            return float(own)
+        i = parent_of[i]
+        steps += 1
+    return None
+
+
+def _beyond(width: float, own: Optional[float]) -> float:
+    """The fraction of `width` beyond the service's own time; 0 when it reported none."""
+    if own is None:
+        return 0.0
+    return min(1.0, max(0.0, (width - own) / width))
+
+
 def _split(
     start: int,
     end: int,
@@ -257,8 +357,10 @@ def _split(
     ancestors: list[frozenset[int]],
     buckets: list[str],
     phases: list[Optional[str]],
-) -> tuple[dict[str, float], dict[str, float]]:
-    """Nanoseconds per bucket over [start, end], and per "bucket.phase"; see the module docstring."""
+    wire_of: Sequence[float],
+) -> tuple[dict[str, float], dict[str, float], dict[str, float]]:
+    """Nanoseconds per bucket over [start, end], per "bucket.phase", and per bucket on
+    our own wire; see the module docstring."""
     events: list[tuple[int, int, int]] = []
     for i, span in enumerate(spans):
         lo, hi = max(span.start_time, start), min(span.end_time, end)
@@ -269,42 +371,49 @@ def _split(
 
     parts: dict[str, float] = {}
     network: dict[str, float] = {}
+    wire: dict[str, float] = {}
     active: set[int] = set()
     cursor = start
     for at, starts, i in events:
         if at > cursor:
-            _share(parts, network, at - cursor, active, ancestors, buckets, phases)
+            _share(parts, network, wire, at - cursor, active, ancestors, buckets, phases, wire_of)
             cursor = at
         if starts:
             active.add(i)
         else:
             active.discard(i)
     if end > cursor:
-        _share(parts, network, end - cursor, active, ancestors, buckets, phases)
-    return parts, network
+        _share(parts, network, wire, end - cursor, active, ancestors, buckets, phases, wire_of)
+    return parts, network, wire
 
 
 def _share(
     parts: dict[str, float],
     network: dict[str, float],
+    wire: dict[str, float],
     width: int,
     active: set[int],
     ancestors: list[frozenset[int]],
     buckets: list[str],
     phases: list[Optional[str]],
+    wire_of: Sequence[float],
 ) -> None:
-    innermost: dict[str, set[Optional[str]]] = {}
+    innermost: dict[str, list[int]] = {}
     for i in active:
         if not any(i in ancestors[j] for j in active if j != i):
-            innermost.setdefault(buckets[i], set()).add(phases[i])
+            innermost.setdefault(buckets[i], []).append(i)
     if not innermost:
         parts[APP] = parts.get(APP, 0.0) + width
         return
     each = width / len(innermost)
-    for bucket, bucket_phases in innermost.items():
+    for bucket, members in innermost.items():
         parts[bucket] = parts.get(bucket, 0.0) + each
         if bucket in _NO_PHASES:
             continue
+        on_wire = sum(wire_of[i] for i in members) / len(members)
+        if on_wire > 0:
+            wire[bucket] = wire.get(bucket, 0.0) + each * on_wire
+        bucket_phases = {phases[i] for i in members}
         # Moments in no phase (None) take their share, which `_add_other` gives back.
         share = each / len(bucket_phases)
         for phase in bucket_phases:

@@ -44,6 +44,7 @@ import httpx
 
 from core.http_phases import sync_phase_hooks
 from core.logging import get_logger
+from core.request_timing import SERVICE_MS_ATTR
 from core.settings import settings
 from core.tracing import timed
 from services import league_moves as lm
@@ -402,12 +403,30 @@ def _http() -> httpx.Client:
 
 def post(path: str, payload: Mapping[str, Any], timeout: httpx.Timeout) -> dict[str, Any]:
     """POST `payload` to the service's `path` and return its answer (raises on any failure). The
-    call is a `features` span, so a request's time on the service shows as features."""
-    with timed("features", f"POST features {path}"):
+    call is a `features` span, so a request's time on the service shows as features. The
+    service's own time (`ms` in its answer) goes on the span, so the rest of the call reads as
+    time on our own wire (core/request_timing.py)."""
+    with timed("features", f"POST features {path}") as span:
         response = _http().post(path, json=payload, headers={"Authorization": f"Bearer {_token()}"},
                                 timeout=timeout)
         response.raise_for_status()
-        return response.json()
+        answer = response.json()
+        own = _own_ms(answer)
+        if own is not None:
+            span.set_attribute(SERVICE_MS_ATTR, own)
+        return answer
+
+
+def _own_ms(answer: Any) -> Optional[float]:
+    """The service's own time on a call: its work (`ms`) plus any wait for a CPU it reports
+    (`waited_ms`); None when it reports no work time (a plan answer)."""
+    if not isinstance(answer, Mapping):
+        return None
+    ms = _service_ms(answer)
+    if ms is None:
+        return None
+    waited = _service_ms({"ms": answer.get("waited_ms")})
+    return round(ms + (waited or 0.0), 1)
 
 
 def request_plan(payload: Mapping[str, Any], timeout: httpx.Timeout) -> dict[str, Any]:

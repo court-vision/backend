@@ -13,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
 from core import tracing
@@ -66,6 +67,12 @@ def _app() -> FastAPI:
     async def health():
         return {"ok": True}
 
+    @app.get("/v1/stream")
+    async def stream():
+        async def events():
+            yield "data: 1\n\n"
+        return StreamingResponse(events(), media_type="text/event-stream")
+
     app.state.seen = seen
     return app
 
@@ -89,6 +96,34 @@ def test_a_request_becomes_one_row_with_its_route_and_buckets(finished):
     # Our own services get the request's trace; a provider never does.
     assert app.state.seen["headers"]["X-Correlation-ID"] == "abc"
     assert app.state.seen["headers"]["traceparent"].startswith("00-")
+
+
+@pytest.mark.unit
+def test_each_answer_tells_an_allowed_page_its_key_and_our_time(finished):
+    client = TestClient(_app())
+    allowed = client.get("/v1/things/7", headers={"Origin": "https://www.courtvision.dev"})
+    elsewhere = client.get("/v1/things/8", headers={"Origin": "https://example.com"})
+
+    [first, second] = _rows(finished())
+    timing = allowed.headers["server-timing"]
+    assert timing.startswith(f'cv;desc="{first["request_key"]}", app;dur=')
+    # Our time to the first byte: the ESPN call's 40 ms at least, never more than the whole request.
+    assert 35 <= float(timing.rsplit("dur=", 1)[1]) <= first["duration_ms"]
+    assert allowed.headers["timing-allow-origin"] == "https://www.courtvision.dev"
+    # Another site's page gets the header, but its browser keeps the timing from it.
+    assert f'desc="{second["request_key"]}"' in elsewhere.headers["server-timing"]
+    assert "timing-allow-origin" not in elsewhere.headers
+
+
+@pytest.mark.unit
+def test_a_stream_and_a_preflight_carry_no_timing(finished):
+    client = TestClient(_app())
+    streamed = client.get("/v1/stream", headers={"Origin": "https://courtvision.dev"})
+    preflight = client.options("/v1/things/7", headers={"Origin": "https://courtvision.dev",
+                                                         "Access-Control-Request-Method": "GET"})
+
+    assert streamed.status_code == 200 and "server-timing" not in streamed.headers
+    assert "server-timing" not in preflight.headers
 
 
 @pytest.mark.unit
@@ -224,8 +259,14 @@ async def test_prune_deletes_rows_past_the_retention(monkeypatch):
         cutoffs.append(cutoff)
         return 3
 
-    monkeypatch.setattr(request_timings, "_prune", fake_prune)
+    async def fake_browser_prune(cutoff):
+        cutoffs.append(cutoff)
+        return 2
 
-    assert await request_timings.prune() == 3
+    monkeypatch.setattr(request_timings, "_prune", fake_prune)
+    monkeypatch.setattr(request_timings.browser_timings, "prune", fake_browser_prune)
+
+    assert await request_timings.prune() == 5
+    assert cutoffs[0] == cutoffs[1]
     expected = datetime.now(timezone.utc) - timedelta(days=settings.request_timings_retention_days)
     assert abs(cutoffs[0] - expected) < timedelta(seconds=5)
