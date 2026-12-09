@@ -204,14 +204,14 @@ class LiveReads:
 
 
 def reads(today: Optional[date] = None) -> Optional[LiveReads]:
-    """The morning's projection, each team's game days and the standing verdicts, exactly as
-    `prices` reads them (and kept as long), or None when no projection is fresh enough.
-    Sync: call through `run_db`."""
+    """The projection the prices read (`snapshot`, so the same rows whichever those are), each
+    team's game days and the standing verdicts, kept as long as `prices` keeps them, or None
+    when no projection is fresh enough. Sync: call through `run_db`."""
     today = today or schedule_service.get_nba_today()
-    inputs = _inputs(today)
-    if inputs.snapshot is None:
+    rows = snapshot(today)
+    if rows is None:
         return None
-    return LiveReads(today=today, snapshot=inputs.snapshot, game_days=inputs.game_days, verdicts=_verdicts(today))
+    return LiveReads(today=today, snapshot=rows, game_days=_inputs(today).game_days, verdicts=_verdicts(today))
 
 
 def supported(scoring: "ResolvedScoring") -> bool:
