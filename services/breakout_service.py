@@ -1,17 +1,38 @@
 """
 Breakout Streamer Service
 
-Reads breakout candidates from nba.breakout_candidates (populated by the
-BreakoutDetectionPipeline) and enriches them with current schedule data.
+Who is expected to gain minutes while a regular is out (`services.breakouts`):
+the players expected to play, on a team with a prominent regular out, whose
+minutes in their next game are above their season's. The Week desk's Breakouts
+view, the public Analytics route and Dime's injury beneficiaries tool all read
+this one function.
 
-This is a pure read service — no computation, just DB read + schedule enrichment.
+Each player's next game (the chance he plays it and his minutes in it) is the
+pricing engine's when it answers (one `lines` call for the league, kept a
+minute), so the list moves as soon as the engine has rerun on a verdict, and
+carries the engine's split of his minutes by absent teammate once it serves
+one. When the engine is not set up, slow, down or on an older morning, the
+morning's stored snapshot is read instead, as the live prices read it
+(`live_price_service.reads`): the same numbers until the engine reruns during
+the day. Either way the backend's own verdict caps are laid on top, so a
+player ruled out since the morning leaves the list, and counts as absent,
+within a minute.
+
+Until 2026-12 it read nba.breakout_candidates, which the data platform's
+breakout detection still writes; nothing here reads that table any more.
 """
 
-from datetime import date
+from datetime import date, timedelta
+from typing import Any, Mapping, Optional
 
-from core.nba_calendar import nba_date_et
+import httpx
+from cv_core.availability import chance_cap, game_caps, verdict_game
+
+from core.logging import get_logger
+from core.settings import settings
+from core.sync_cache import SyncTTLCache
 from db.base import db_operation
-from db.models.nba import BreakoutCandidate, Player
+from db.models.nba import PlayerSeasonStats
 from schemas.breakout import (
     BreakoutData,
     BreakoutResp,
@@ -21,10 +42,124 @@ from schemas.breakout import (
     BreakoutSignals,
 )
 from schemas.common import ApiStatus
+from services import breakouts, engine_client, live_price_service, optimizer_client, schedule_service
 from services.schedule_service import (
     get_remaining_games,
     has_remaining_b2b,
 )
+from utils.espn_helpers import normalize_nba_abbrev
+
+log = get_logger("breakouts")
+
+MAX_CANDIDATES = 50
+# How far ahead the engine is asked for a next game (the All-Star break is the longest gap)
+ENGINE_REACH_DAYS = 10
+# A list is read on a click, so the engine gets far less time than its shadow's 10 s
+ENGINE_TIMEOUT = httpx.Timeout(2.0, connect=0.5)
+# The engine's answer, or its failure, kept this long per process: every open of the list
+# within it reads the same nights, and a slow engine is waited on once, not on every open
+ENGINE_TTL_SECONDS = 60.0
+_ENGINE = SyncTTLCache("breakout_engine_nights", ttl_seconds=ENGINE_TTL_SECONDS, max_entries=4)
+
+
+def _ask_engine(reads: live_price_service.LiveReads) -> Optional[dict[int, Mapping[str, Any]]]:
+    """Each snapshot player's next night as the pricing engine has it now, by NBA id, or None
+    when the snapshot should be read instead: the engine is not set up, did not answer in
+    time, or answers from a morning before the snapshot's."""
+    if not optimizer_client.enabled():
+        return None
+    ids = sorted(pid for pid, p in reads.snapshot.players.items() if p.team)
+    payload = {"players": ids, "start": reads.today.isoformat(),
+               "end": (reads.today + timedelta(days=ENGINE_REACH_DAYS)).isoformat(),
+               # the split of each night's minutes by absent teammate (the engine's step 4a);
+               # an engine that does not know the field leaves it out
+               "owed": True}
+    try:
+        answer = optimizer_client.post(engine_client.LINES_PATH, payload, ENGINE_TIMEOUT)
+        state = answer.get("state") or {}
+        as_of = date.fromisoformat(str(state.get("as_of")))
+        out: dict[int, Mapping[str, Any]] = {}
+        for row in answer.get("players") or []:
+            nights = row.get("nights")
+            if row.get("absent") or not nights:
+                continue
+            out[int(row["player_id"])] = nights[0]
+    except Exception as exc:
+        log.warning("breakout_engine_unavailable", error=type(exc).__name__, detail=str(exc)[:200])
+        return None
+    if as_of < reads.snapshot.as_of:
+        log.info("breakout_engine_behind", engine_as_of=as_of.isoformat(), as_of=reads.snapshot.as_of.isoformat())
+        return None
+    # `basis` says whether the engine has rerun since the morning ("rerun") or not ("morning")
+    log.info("breakout_engine_read", players=len(out), engine_version=state.get("version"),
+             basis=state.get("basis"), as_of=as_of.isoformat())
+    return out
+
+
+def _engine_nights(reads: live_price_service.LiveReads) -> Optional[dict[int, Mapping[str, Any]]]:
+    key = (reads.today, reads.snapshot.as_of, reads.snapshot.run_id)
+    return _ENGINE.get_or_build(key, lambda: _ask_engine(reads))
+
+
+def _engine_next(night: Mapping[str, Any], caps: Mapping[date, float]) -> Optional[breakouts.Next]:
+    """A night of the engine's answer as a `Next`, under the backend's verdict caps; None when
+    it cannot be read (the snapshot's then stands for him)."""
+    try:
+        day = date.fromisoformat(str(night["date"]))
+        chance, minutes = float(night["chance"]), float(night["minutes"])
+        owed = tuple((int(o["player_id"]), float(o["minutes"])) for o in night.get("owed") or ())
+    except (KeyError, TypeError, ValueError):
+        return None
+    if not (0.0 <= chance <= 1.0) or not minutes >= 0.0:
+        return None
+    return breakouts.Next(day=day, chance=min(chance, caps.get(day, 1.0)), minutes=minutes, owed=owed)
+
+
+def _nexts(reads: live_price_service.LiveReads) -> tuple[dict[int, breakouts.Next], str]:
+    """Every snapshot player's next game under the verdicts standing on it, and where it was
+    read from ("engine" or "snapshot"). A player whose engine night is missing, unreadable or
+    on another date than his team's next game here keeps his snapshot night."""
+    engine = _engine_nights(reads)
+    out: dict[int, breakouts.Next] = {}
+    for pid, player in reads.snapshot.players.items():
+        if not player.team:
+            continue
+        days = reads.game_days.get(normalize_nba_abbrev(player.team), ())
+        caps = game_caps(reads.verdicts.get(pid, ()), days, reads.today)
+        night = engine.get(pid) if engine is not None else None
+        found = _engine_next(night, caps) if night is not None else None
+        # The engine's night stands only when it is the game this schedule says is next: the
+        # verdict caps are read off these game days, so a night on another date would go uncapped
+        if found is not None and (not days or found.day != days[0]):
+            found = None
+        out[pid] = found or breakouts.next_game(player, days, reads.today, caps)
+    return out, "engine" if engine is not None else "snapshot"
+
+
+def clear_cache() -> None:
+    _ENGINE.clear()
+
+
+def _status(verdicts, nxt: breakouts.Next, game_days, today: date) -> str:
+    """How the absent player is listed: Doubtful when that is the verdict standing on his
+    next game (the later-dated one where two speak for it), Out otherwise."""
+    standing: Optional[tuple[date, str]] = None
+    for when, verdict in verdicts:
+        if nxt.day is None or verdict_game(when, game_days, today) != nxt.day or chance_cap(verdict) is None:
+            continue
+        if standing is None or when >= standing[0]:
+            standing = (when, verdict)
+    return "Doubtful" if standing is not None and standing[1].strip().lower() == "doubtful" else "Out"
+
+
+def _season_rows(player_ids: list[int]) -> Mapping[int, tuple[float, str]]:
+    """Each player's fantasy points a game this season (Court Vision's default points) and
+    his position, from his newest season row."""
+    if not player_ids:
+        return {}
+    rows = (PlayerSeasonStats.latest_per_player(settings.nba_season)
+            .where(PlayerSeasonStats.player.in_(player_ids)))
+    return {row.player_id: (row.fpts_per_game, row.player.position or "") for row in rows}
 
 
 class BreakoutService:
@@ -37,101 +172,77 @@ class BreakoutService:
         team_filter: str | None = None,
     ) -> BreakoutResp:
         """
-        Return the latest breakout candidates, enriched with schedule data.
+        Return the morning's breakout candidates, enriched with schedule data.
 
         Args:
             limit: Maximum number of candidates to return (default 20, max 50)
             team_filter: Optional NBA team abbreviation to filter by (e.g. "LAL")
 
         Returns:
-            BreakoutResp with candidates sorted by breakout_score descending
+            BreakoutResp with candidates sorted by minutes gained, most first
         """
-        def _query():
-            return BreakoutCandidate.get_latest_candidates(
-                limit=min(limit, 50),
-                team_id=team_filter,
-            )
-
-        rows = _query()
-
-        if not rows:
+        reads = live_price_service.reads()
+        if reads is None:
             return BreakoutResp(
                 status=ApiStatus.SUCCESS,
-                message="No breakout candidates found. Run the breakout-detection pipeline first.",
-                data=BreakoutData(
-                    as_of_date=nba_date_et(),
-                    candidates=[],
-                ),
+                message="No breakout candidates: no live projection has been built in the last two days.",
+                data=BreakoutData(as_of_date=schedule_service.get_nba_today(), candidates=[]),
             )
 
-        as_of_date = rows[0].as_of_date
-
-        # Fetch injured player names in bulk (not eager-loaded in get_latest_candidates)
-        def _fetch_injured_players(ids: list[int]):
-            return {
-                p.id: p
-                for p in Player.select().where(Player.id.in_(ids))
-            }
-
-        injured_ids = list({row.injured_player_id for row in rows})
-        injured_players = _fetch_injured_players(injured_ids)
+        nexts, source = _nexts(reads)
+        wanted = normalize_nba_abbrev(team_filter) if team_filter else None
+        team = next((p.team for p in reads.snapshot.players.values()
+                     if p.team and normalize_nba_abbrev(p.team) == wanted), wanted) if wanted else None
+        picked = breakouts.pick(reads.snapshot, nexts, reads.today, min(limit, MAX_CANDIDATES), team=team)
+        season = _season_rows([c.player.player_id for c in picked])
 
         candidates = []
-        for row in rows:
-            team_abbrev = row.team_id or ""
-            beneficiary_player = row.beneficiary  # eager-loaded in get_latest_candidates
-
-            # Schedule enrichment for beneficiary's team
-            games_remaining = get_remaining_games(team_abbrev)
-            b2b = has_remaining_b2b(team_abbrev)
-
-            injured = injured_players.get(row.injured_player_id)
-
+        for c in picked:
+            abbrev = normalize_nba_abbrev(c.team)
+            hurt = c.absent.player
+            avg_fpts, position = season.get(c.player.player_id, (0.0, ""))
             candidates.append(
                 BreakoutCandidateResp(
                     beneficiary=BreakoutBeneficiary(
-                        player_id=beneficiary_player.espn_id or beneficiary_player.id,
-                        nba_player_id=beneficiary_player.id,
-                        name=beneficiary_player.name,
-                        team=team_abbrev,
-                        position=beneficiary_player.position or "",
-                        depth_rank=row.depth_rank,
-                        avg_min=float(row.beneficiary_avg_min),
-                        avg_fpts=float(row.beneficiary_avg_fpts),
-                        games_remaining=games_remaining,
-                        has_b2b=b2b,
+                        player_id=c.player.espn_id or c.player.player_id,
+                        nba_player_id=c.player.player_id,
+                        name=c.player.name,
+                        team=c.team,
+                        position=position,
+                        depth_rank=c.rank,
+                        avg_min=round(c.season_minutes, 1),
+                        avg_fpts=avg_fpts,
+                        games_remaining=get_remaining_games(abbrev),
+                        has_b2b=has_remaining_b2b(abbrev),
                     ),
                     injured_player=BreakoutInjuredPlayer(
-                        player_id=row.injured_player_id,
-                        name=injured.name if injured else "Unknown",
-                        avg_min=float(row.injured_avg_min),
-                        status=row.injury_status,
-                        expected_return=row.expected_return,
+                        player_id=hurt.player_id,
+                        name=hurt.name,
+                        avg_min=round(c.absent.season_minutes, 1),
+                        status=_status(reads.verdicts.get(hurt.player_id, ()), nexts[hurt.player_id],
+                                       reads.game_days.get(abbrev, ()), reads.today),
+                        expected_return=c.absent.return_date,
                     ),
                     signals=BreakoutSignals(
-                        depth_rank=row.depth_rank,
-                        projected_min_boost=float(row.projected_min_boost),
-                        opp_min_avg=(
-                            float(row.opp_min_avg)
-                            if row.opp_min_avg is not None
-                            else None
-                        ),
-                        opp_fpts_avg=(
-                            float(row.opp_fpts_avg)
-                            if row.opp_fpts_avg is not None
-                            else None
-                        ),
-                        opp_game_count=row.opp_game_count or 0,
-                        breakout_score=float(row.breakout_score),
+                        depth_rank=c.rank,
+                        projected_min_boost=round(c.gain, 1),
+                        # his games without the absent player are no longer read: the old list
+                        # chose them by how he played, which made every one a good night
+                        opp_min_avg=None,
+                        opp_fpts_avg=None,
+                        opp_game_count=0,
+                        breakout_score=round(c.gain, 1),
                     ),
                 )
             )
 
+        log.info("breakout_candidates", source=source, candidates=len(candidates), as_of=reads.snapshot.as_of.isoformat(),
+                 team=team_filter)
         return BreakoutResp(
             status=ApiStatus.SUCCESS,
             message=f"Found {len(candidates)} breakout candidates",
             data=BreakoutData(
-                as_of_date=as_of_date,
+                as_of_date=reads.snapshot.as_of,
                 candidates=candidates,
             ),
         )

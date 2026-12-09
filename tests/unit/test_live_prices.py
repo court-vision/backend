@@ -302,6 +302,21 @@ def test_verdicts_are_kept_a_minute_and_a_failed_read_leaves_the_mornings_chance
     assert service.prices(POINTS, [1], today=MON).get(1).on(MON) == 21.0
 
 
+def test_a_reader_that_prices_nothing_gets_the_rows_the_prices_read(live_prices, monkeypatch):
+    live_prices([player(HEALTHY)], {"DEN": days(0, 2)}, as_of=MON, verdicts={1: [(MON, "doubtful")]})
+
+    found = service.reads(today=MON)
+    assert found.today == MON and found.snapshot is service.snapshot(MON)
+    assert found.game_days == {"DEN": tuple(days(0, 2))} and found.verdicts == {1: ((MON, "doubtful"),)}
+
+    # whichever rows `snapshot` hands the prices are the rows it hands this reader
+    other = live.LiveSnapshot(as_of=MON, version="other", players={})
+    monkeypatch.setattr(service, "snapshot", lambda today=None: other)
+    assert service.reads(today=MON).snapshot is other
+    monkeypatch.setattr(service, "snapshot", lambda today=None: None)
+    assert service.reads(today=MON) is None
+
+
 def test_game_days_come_off_the_schedule_and_off_the_calendar_only_when_it_has_none(monkeypatch):
     schedule = {"DAL": (MON,)}
     monkeypatch.setattr(service, "_schedule_game_days", lambda today: schedule)
