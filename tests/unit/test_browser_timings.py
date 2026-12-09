@@ -111,6 +111,21 @@ def test_the_beacon_refuses_a_body_over_its_size_before_reading_it(beacon):
 
 
 @pytest.mark.unit
+def test_the_beacon_stops_reading_a_chunked_body_once_it_passes_the_size(beacon):
+    client, saved = beacon
+
+    def chunks():
+        for _ in range(100):
+            yield b"x" * 4096
+
+    response = client.post("/v1/timings/browser", content=chunks(),
+                           headers={"Content-Type": "text/plain"})
+
+    assert response.status_code == 413 and saved == []
+    assert "content-length" not in response.request.headers
+
+
+@pytest.mark.unit
 def test_the_beacon_is_left_out_of_the_public_docs(beacon):
     client, _ = beacon
     assert "/v1/timings/browser" not in client.get("/openapi.json").json()["paths"]
