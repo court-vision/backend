@@ -1,8 +1,13 @@
 """
-The pricing engine asked in shadow on a price read (the "Pricing engine service" plan, step 2):
-the nights the backend prices off the stored snapshot, compared with the engine's answer, one read
-a minute, every outcome a row for the Latency tab. The engine's answers here are written by hand
-in its wire format (the features repo's `engine/src/contract.rs`).
+The pricing engine beside the price reads (the "Pricing engine service" plan, steps 2 and 3).
+
+- Step 2: the nights the backend prices, compared with the engine's answer, one read a minute,
+  every outcome a row for the Latency tab; the first compared read of a morning sweeps every player.
+- Step 3: on a morning the engine matched in full, prices read the engine's rows (its reruns
+  included) in place of the stored snapshot; on any other, the stored snapshot.
+
+The engine's answers here are written by hand in its wire format (the features repo's
+`engine/src/contract.rs` and `engine/src/snapshot.rs`).
 """
 
 import math
@@ -50,7 +55,14 @@ def stats(**line):
     return {k: line.get(k, 0.0) for k in ec.STATS}
 
 
-def answer(snap, players, as_of=MON, stored_run=RUN):
+def state(version=4, as_of=MON, stored_run=RUN, basis="morning", matched=True):
+    """The engine's state as its answers carry it (`StateRef`), on a morning built beside `stored_run`."""
+    return {"version": version, "as_of": as_of.isoformat(), "built_at": "2026-12-07T08:05:00",
+            "stored_run": stored_run, "basis": basis,
+            "morning": {"version": 4, "as_of": as_of.isoformat(), "stored_run": stored_run, "matched": matched}}
+
+
+def answer(snap, players, as_of=MON, stored_run=RUN, version=4, basis="morning"):
     """The engine's answer: its nights for each player, here the backend's own unless given."""
     out = []
     for pid, nights in players.items():
@@ -59,8 +71,22 @@ def answer(snap, players, as_of=MON, stored_run=RUN):
             nights = ec.python_nights(p, GAME_DAYS[p.team], REACH)
         out.append({"player_id": pid, "team": p.team, "nights": [{**n, "opponent": "OKC", "status": None}
                                                                  for n in nights], "window": {}})
-    return {"state": {"version": 4, "as_of": as_of.isoformat(), "built_at": "2026-12-07T08:05:00",
-                      "stored_run": stored_run}, "players": out}
+    return {"state": state(version, as_of, stored_run, basis), "players": out}
+
+
+def engine_row(p: live.LivePlayer, **line) -> dict:
+    """His row as the engine serves it (`GET /v1/rows`): the stored row's columns, `raw` beside them."""
+    stats_ = {k: line.get(k, float(getattr(p.line, k))) for k in StatLine.ROW_KEYS}
+    timeline = [[r.first.isoformat(), r.last.isoformat(), r.games, r.chance, r.minutes, r.usage]
+                for r in p.timeline]
+    return {"player": p.player_id, "season": "2025-26", "source": "cv_live", "as_of_date": MON.isoformat(),
+            **stats_, "projected_gp": round(p.games),
+            "raw": {"version": "v", "games": p.games, "team": p.team, "rates": dict(p.rates),
+                    "timeline": timeline, "parts": dict(p.parts), "prior": None}}
+
+
+def rows_answer(*players, **at):
+    return {"state": state(**at), "rows": [engine_row(p) if isinstance(p, live.LivePlayer) else p for p in players]}
 
 
 class Inline:
@@ -72,16 +98,20 @@ class Inline:
 
 @pytest.fixture
 def shadow(monkeypatch):
+    """The engine's address and token set; nothing asked of it until a test says what it answers."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(ec, "_executor", Inline())
     monkeypatch.setattr(ec, "_busy", False)
     monkeypatch.setattr(ec, "_last", -math.inf)
     monkeypatch.setattr(optimizer_shadows, "_rows", deque())
-    return monkeypatch
+    monkeypatch.setattr(settings, "engine_prices", True)
+    ec.forget()
+    yield monkeypatch
+    ec.forget()
 
 
-def rows():
+def shadow_rows():
     return optimizer_shadows._take(100)
 
 
@@ -105,7 +135,7 @@ def test_the_same_nights_are_a_same_row(shadow):
     shadow.setattr(ec, "request_lines", lambda payload: sent.append(payload) or answer(snap, {1: None, 2: None}))
     ask(snap, ids={2, 1, 77})
     assert sent == [{"players": [1, 2], "start": "2026-12-07", "end": REACH.isoformat()}]
-    [row] = rows()
+    [row] = shadow_rows()
     assert (row["endpoint"], row["outcome"], row["fields"], row["python_ms"]) == ("engine_lines", "same", [], 2.0)
     assert row["detail"]["nights"] == 4 and row["detail"]["mismatched"] == 0 and row["detail"]["max_diff"] == 0.0
     assert row["detail"]["run_id"] == RUN and row["context"] == {"today": "2026-12-07"}
@@ -125,7 +155,7 @@ def test_a_different_chance_or_line_is_a_mismatch_named(shadow):
     theirs[1] = {**theirs[1], "chance": 0.5, "line": {**theirs[1]["line"], "reb": 99.0}}
     shadow.setattr(ec, "request_lines", lambda payload: answer(snap, {1: theirs, 2: None}))
     ask(snap, ids=[1, 2])
-    [row] = rows()
+    [row] = shadow_rows()
     assert (row["outcome"], row["fields"]) == ("mismatch", ["chance", "line"])
     assert row["detail"]["mismatched"] == 1 and row["detail"]["examples"] == ["1: chance, line"]
 
@@ -148,7 +178,7 @@ def test_an_answer_from_another_morning_is_skipped(shadow):
     shadow.setattr(ec, "_last", -math.inf)
     shadow.setattr(ec, "request_lines", lambda payload: answer(snap, {1: None}, as_of=MON - timedelta(days=1)))
     ask(snap)
-    first, second = rows()
+    first, second = shadow_rows()
     assert (first["outcome"], first["detail"]["reason"], first["detail"]["engine_run"]) == \
         ("skipped", "another morning", "another-run")
     assert (second["outcome"], second["detail"]["engine_as_of"]) == ("skipped", "2026-12-06")
@@ -166,7 +196,7 @@ def test_one_read_a_minute_is_asked_and_a_failure_frees_the_next(shadow):
     ask(snap)
     ask(snap)                                              # within the minute: not asked
     assert len(sent) == 1
-    [row] = rows()
+    [row] = shadow_rows()
     assert (row["outcome"], row["error"]) == ("failed", "RuntimeError")
     assert ec._busy is False
     shadow.setattr(ec, "_last", -math.inf)
@@ -180,7 +210,7 @@ def test_without_the_token_or_anyone_priced_nothing_is_asked(shadow):
     ask(snap, ids=[77])
     shadow.setattr(settings, "features_token", None)
     ask(snap)
-    assert rows() == []
+    assert shadow_rows() == []
 
 
 def test_a_price_read_asks_the_engine_and_its_answer_changes_nothing(shadow, live_prices):
@@ -198,5 +228,170 @@ def test_a_price_read_asks_the_engine_and_its_answer_changes_nothing(shadow, liv
     found = service.prices(points, [1], today=MON)
     assert asked and asked[0]["players"] == [1]
     assert found.get(1).on(MON) == round(0.9 * (0.5 * 30.0 * 1.1 + 0.2 * 30.0), 2)   # the backend's own
-    [row] = rows()
+    [row] = shadow_rows()
     assert (row["outcome"], row["fields"]) == ("mismatch", ["chance"])
+
+
+# ------------------------------- step 3: what prices read ------------------------------- #
+
+
+def engine_answers(shadow, state_=None, rows_=None):
+    """The engine answers its state and its rows with these; returns the count of each asked."""
+    asked = {"state": 0, "rows": 0}
+
+    def get_state():
+        asked["state"] += 1
+        if isinstance(state_, Exception):
+            raise state_
+        return {"state": state_, "shadow": None, "problem": None}
+
+    def get_rows():
+        asked["rows"] += 1
+        if isinstance(rows_, Exception):
+            raise rows_
+        return rows_
+
+    shadow.setattr(ec, "request_state", get_state)
+    shadow.setattr(ec, "request_rows", get_rows)
+    return asked
+
+
+def test_a_row_the_engine_serves_reads_as_the_stored_player_it_matched():
+    stored = snapshot(player(1), player(2, team="OKC"))
+    stranger = engine_row(player(99))
+    found = ec.snapshot_of(rows_answer(*stored.players.values(), stranger, version=7), stored)
+    assert found.players == stored.players                    # names from the stored row; 99 left out
+    assert (found.as_of, found.run_id, found.engine_version) == (MON, RUN, 7)
+
+
+@pytest.mark.parametrize("state_, why", [
+    (None, "engine unreachable"),
+    (state(as_of=MON - timedelta(days=1)), "another morning"),
+    (state(stored_run="a-rebuild"), "another stored run"),
+    (state(matched=False), "the morning did not match"),
+    (state(), None),
+    (state(version=9, basis="rerun"), None),                  # a rerun on a matched morning is read too
+])
+def test_prices_read_the_engine_only_on_the_morning_it_matched(state_, why):
+    assert ec.why_not(state_, snapshot(player(1))) == why
+
+
+def test_a_matched_morning_prices_from_the_engines_rows_reruns_included(shadow, live_prices):
+    p = player(1)
+    live_prices([p], {"SAS": GAME_DAYS["SAS"]}, as_of=MON)
+    shadow.setattr(ec, "request_lines", lambda payload: {"state": {}, "players": []})
+    stored = service.snapshot(MON)
+    # the rerun moved his line: 20 points a game where the morning stored 15
+    asked = engine_answers(shadow, state(version=8, basis="rerun", stored_run=None),
+                           rows_answer(engine_row(p, pts=20.0), version=8, basis="rerun", stored_run=None))
+    ec.forget()                                                # the look that found no engine
+    assert stored.engine_version is None
+    served = service.snapshot(MON)
+    assert served.engine_version == 8 and served.players[1].line.pts == 20.0
+    assert served.players[1].timeline == p.timeline and served.players[1].name == "P1"
+    points = ResolvedScoring("points", None, True, {"pts": 1.0, "reb": 1.0})
+    assert service.prices(points, [1], today=MON).get(1) is not None
+    assert asked == {"state": 1, "rows": 1}                    # one look, the rows fetched once per state
+
+
+def test_any_other_morning_prices_from_the_stored_snapshot(shadow, live_prices):
+    p = player(1)
+    live_prices([p], {"SAS": GAME_DAYS["SAS"]}, as_of=MON)
+    asked = engine_answers(shadow, state(matched=False, stored_run=None), rows_answer(p))
+    assert service.snapshot(MON).engine_version is None
+    assert asked == {"state": 1, "rows": 0}
+    ec.forget()
+    asked = engine_answers(shadow, ConnectionError("down"), rows_answer(p))
+    assert service.snapshot(MON).engine_version is None
+    ec.forget()
+    asked = engine_answers(shadow, state(stored_run=None), RuntimeError("500"))
+    assert service.snapshot(MON).engine_version is None and asked == {"state": 1, "rows": 1}
+    ec.forget()
+    shadow.setattr(settings, "engine_prices", False)           # the off switch: the engine not even looked at
+    asked = engine_answers(shadow, state(stored_run=None), rows_answer(p))
+    assert service.snapshot(MON).engine_version is None and asked == {"state": 0, "rows": 0}
+
+
+def test_a_new_engine_state_fetches_its_rows_once(shadow):
+    stored = snapshot(player(1))
+    asked = engine_answers(shadow, state(version=4), rows_answer(player(1), version=4))
+    assert ec.served(stored).engine_version == 4
+    assert ec.served(stored).engine_version == 4               # within the look: nothing asked
+    shadow.setattr(ec, "STATE_SECONDS", 0.0)
+    assert ec.served(stored).engine_version == 4               # looked again: the same state, rows kept
+    assert asked == {"state": 2, "rows": 1}
+    asked = engine_answers(shadow, state(version=5, basis="rerun"),
+                           rows_answer(player(1), version=5, basis="rerun"))
+    assert ec.served(stored).engine_version == 5 and asked == {"state": 1, "rows": 1}
+    # rows answered from a state that may not be read (the morning moved on between the two calls)
+    asked = engine_answers(shadow, state(version=6), rows_answer(player(1), version=6, as_of=MON + timedelta(days=1)))
+    assert ec.served(stored) is stored
+
+
+# ------------------------------- the sweep and what is skipped ------------------------------- #
+
+
+def test_the_first_compared_read_of_a_morning_sweeps_every_player(shadow):
+    snap = snapshot(player(1), player(2, team="OKC"), player(3, team=None))
+    sent = []
+    shadow.setattr(ec, "request_lines", lambda payload: sent.append(payload["players"])
+                   or answer(snap, {1: None, 2: None}))
+    ask(snap, ids=[1])
+    shadow.setattr(ec, "_last", -math.inf)
+    ask(snap, ids=[1])
+    assert sent == [[1, 2], [1]]                                # every player with a team, then the read's own
+    first, second = shadow_rows()
+    assert (first["detail"]["sweep"], second["detail"]["sweep"]) == (True, False)
+
+
+def test_a_rerun_beside_the_stored_snapshot_or_another_engine_state_is_skipped(shadow):
+    stored = snapshot(player(1))
+    shadow.setattr(ec, "request_lines", lambda payload: answer(stored, {1: None}, version=5, basis="rerun"))
+    ask(stored)
+    served = live.LiveSnapshot(as_of=MON, version="v", players=stored.players, run_id=RUN, engine_version=4)
+    shadow.setattr(ec, "_last", -math.inf)
+    ask(served)
+    shadow.setattr(ec, "_last", -math.inf)
+    shadow.setattr(ec, "request_lines", lambda payload: answer(stored, {1: None}, version=4, basis="rerun"))
+    ask(served)
+    first, second, third = shadow_rows()
+    assert (first["outcome"], first["detail"]["reason"]) == ("skipped", "a rerun beside the stored snapshot")
+    assert (second["outcome"], second["detail"]["reason"]) == ("skipped", "another engine state")
+    assert (third["outcome"], third["detail"]["served"]) == ("same", 4)
+
+
+def test_a_failed_rows_read_is_not_tried_again_for_a_while(shadow):
+    stored = snapshot(player(1))
+    asked = engine_answers(shadow, state(), TimeoutError("rows took too long"))
+    assert ec.served(stored) is stored
+    assert ec.served(stored) is stored                         # within the wait: straight to the stored
+    assert asked == {"state": 1, "rows": 1}
+    shadow.setattr(ec, "ROWS_RETRY_SECONDS", 0.0)
+    ec.forget()
+    asked = engine_answers(shadow, state(), TimeoutError("rows took too long"))
+    ec.served(stored)
+    asked_after = engine_answers(shadow, state(), rows_answer(player(1)))
+    assert ec.served(stored).engine_version == 4               # tried again once the wait is over
+    assert asked == {"state": 1, "rows": 1} and asked_after == {"state": 0, "rows": 1}
+
+
+def test_while_one_read_asks_the_engine_the_others_answer_from_what_is_kept(shadow):
+    stored = snapshot(player(1))
+    asked = engine_answers(shadow, state(), rows_answer(player(1)))
+    with ec._refresh_lock:                                     # another read is asking
+        assert ec.served(stored) is stored
+    assert asked == {"state": 0, "rows": 0}
+    assert ec.served(stored).engine_version == 4
+    shadow.setattr(ec, "STATE_SECONDS", 0.0)                   # the look has run out ...
+    with ec._refresh_lock:                                     # ... and another read is renewing it
+        assert ec.served(stored).engine_version == 4
+    assert asked == {"state": 1, "rows": 1}
+
+
+def test_rows_from_a_newer_state_than_the_look_are_kept_once(shadow):
+    stored = snapshot(player(1))
+    # a rerun lands between the look (version 4) and the rows (version 5)
+    asked = engine_answers(shadow, state(version=4), rows_answer(player(1), version=5, basis="rerun"))
+    assert ec.served(stored).engine_version == 5
+    assert ec.served(stored).engine_version == 5
+    assert asked == {"state": 1, "rows": 1}

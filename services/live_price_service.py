@@ -13,8 +13,13 @@ read every minute) cap the chance he plays each one (`cv_core.availability`):
 the morning's projection knows his missed games and an OUT on his next game,
 not the questionable or doubtful tag put on him since.
 
-The pricing engine on the features service is asked the same now and then, in
-shadow (`services.engine_client`); nothing it answers reaches a price yet.
+The pricing engine on the features service builds the same morning beside the stored
+one and reruns it during the day when a verdict, a note or the schedule changes. On a
+morning whose every row matched the stored one, prices read the engine's rows in place
+of the stored snapshot, reruns included (`engine_client.served`); on any other morning,
+with the engine unreachable, or with `ENGINE_PRICES` off, they read the stored snapshot.
+The scoring and the verdict caps stay the backend's own either way. A sample of the
+reads is still compared with the engine's own pricing of its nights (`shadow_lines`).
 
 None means "decide as before": a league scored by categories (a stream there is
 worth what the matchup's open categories make it, which no single number knows),
@@ -181,6 +186,15 @@ def _verdicts(today: date) -> Standing:
         return {}
 
 
+def _served(inputs: _Inputs) -> _Inputs:
+    """`inputs` with the engine's rows in place of the stored snapshot when prices may read them
+    (`engine_client.served`), the stored snapshot's ESPN ids kept (the same players)."""
+    if inputs.snapshot is None:
+        return inputs
+    snapshot = engine_client.served(inputs.snapshot)
+    return inputs if snapshot is inputs.snapshot else _Inputs(snapshot, inputs.game_days, inputs.nba_of)
+
+
 def available(today: Optional[date] = None) -> bool:
     """Whether there is a projection fresh enough to price on. A caller that has yet to
     resolve the league's scoring asks this first, and reads nothing more when there is none."""
@@ -188,9 +202,10 @@ def available(today: Optional[date] = None) -> bool:
 
 
 def snapshot(today: Optional[date] = None) -> Optional[live_projection.LiveSnapshot]:
-    """The morning's live projection the prices read (kept a few minutes per process), or None
-    when none is fresh enough. Sync: call through `run_db`."""
-    return _inputs(today or schedule_service.get_nba_today()).snapshot
+    """The morning's live projection the prices read (kept a few minutes per process; the
+    engine's rows on a matched morning), or None when none is fresh enough. Sync: call through
+    `run_db`."""
+    return _served(_inputs(today or schedule_service.get_nba_today())).snapshot
 
 
 def supported(scoring: "ResolvedScoring") -> bool:
@@ -206,7 +221,7 @@ def prices(scoring: "ResolvedScoring", nba_ids: Iterable[Optional[int]] = (), *,
     if not supported(scoring):
         return None
     today = today or schedule_service.get_nba_today()
-    inputs = _inputs(today)
+    inputs = _served(_inputs(today))
     snapshot = inputs.snapshot
     if snapshot is None:
         return None
@@ -225,7 +240,7 @@ def prices(scoring: "ResolvedScoring", nba_ids: Iterable[Optional[int]] = (), *,
         found = price(player, score, game_days, reach, caps)
         if found is not None:
             out[nba_id] = found
-    # the pricing engine asked the same in shadow, now and then (its plan's step 2)
+    # the engine's own pricing of the same nights compared, now and then
     engine_client.shadow_lines(snapshot, inputs.game_days, today, reach, out,
                                (time.perf_counter() - started) * 1000)
     return LivePrices(as_of=snapshot.as_of, today=today, by_id=out, nba_of=nba_of)
@@ -244,3 +259,4 @@ def prices_soft(scoring: "ResolvedScoring", nba_ids: Iterable[Optional[int]] = (
 def clear_cache() -> None:
     _CACHE.clear()
     _VERDICTS.clear()
+    engine_client.forget()
