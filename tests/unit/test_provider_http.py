@@ -463,6 +463,20 @@ async def test_concurrent_identical_reads_share_one_request(gated):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_a_read_that_joins_one_in_flight_is_marked_shared(gated, monkeypatch):
+    """Its time on the Latency page is the first read's wire, not a phase of its own."""
+    marked = []
+    monkeypatch.setattr(provider_http, "mark_shared", lambda: marked.append(1))
+    tasks = [_league_read() for _ in range(3)]
+    await _until(lambda: len(gated.calls) == 1)
+    await _settle()
+    gated.release.set()
+    await asyncio.gather(*tasks)
+    assert len(marked) == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_each_caller_gets_its_own_copy_of_the_payload(gated):
     """Callers build objects from the dict (the league sync reuses the
     validation payload); one caller's edits must never reach another's."""

@@ -42,6 +42,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 import httpx
 
+from core.http_phases import sync_phase_hooks
 from core.logging import get_logger
 from core.settings import settings
 from core.tracing import timed
@@ -394,7 +395,8 @@ def _http() -> httpx.Client:
     global _client
     with _lock:
         if _client is None:
-            _client = httpx.Client(base_url=FEATURES_SERVER_ENDPOINT, timeout=LINE_TIMEOUT)
+            _client = httpx.Client(base_url=FEATURES_SERVER_ENDPOINT, timeout=LINE_TIMEOUT,
+                                   event_hooks=sync_phase_hooks())
         return _client
 
 

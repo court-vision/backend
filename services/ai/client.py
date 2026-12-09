@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Optional
 
-from anthropic import AsyncAnthropic
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 
 from core.errors import ServiceUnavailableError
+from core.http_phases import phase_hooks
 from core.settings import settings
 
 _client: Optional[AsyncAnthropic] = None
@@ -23,5 +24,8 @@ def get_client() -> AsyncAnthropic:
             api_key=settings.anthropic_api_key.get_secret_value(),
             timeout=60.0,
             max_retries=1,
+            # The SDK's own client and defaults, with each call's phases on the wire
+            # timed for the Latency page (a streamed reply's receive is Claude writing).
+            http_client=DefaultAsyncHttpxClient(event_hooks=phase_hooks()),
         )
     return _client

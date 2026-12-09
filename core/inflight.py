@@ -186,7 +186,10 @@ class InFlight:
         call: Callable[[Seal], Awaitable[T]],
         *,
         log_fields: Optional[dict[str, Any]] = None,
+        on_join: Optional[Callable[[], None]] = None,
     ) -> T:
+        """`call`'s result, or that of an equal call already running. `on_join`
+        runs, in the caller's context, when this caller joins one."""
         flight = self._flights.get(key)
         # A flight stranded on another event loop (a finished test's) can never
         # finish on this one; it is replaced, never joined.
@@ -195,6 +198,8 @@ class InFlight:
             flight.joined += 1
             self.coalesced += 1
             task = flight.task
+            if on_join is not None:
+                on_join()
         else:
             flight = _Flight()
             self._flights[key] = flight

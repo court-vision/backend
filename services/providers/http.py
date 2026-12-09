@@ -13,6 +13,7 @@ import orjson
 import sentry_sdk
 
 from core.errors import AppError, BadRequestError, ProviderAuthError, ProviderError, ProviderTimeout
+from core.http_phases import mark_shared, phase_hooks
 from core.inflight import InFlight, provider_write, write_epoch
 from core.logging import get_logger
 from core.resilience import ClientError, NetworkError, RateLimitError, ServerError
@@ -79,6 +80,8 @@ def _make_client(provider: str) -> httpx.AsyncClient:
         transport=transport,
         timeout=httpx.Timeout(settings.http_timeout, connect=5.0, write=10.0, pool=2.0),
         follow_redirects=True,
+        # Each call's connect, TLS, send, reply and receive, for the Latency page.
+        event_hooks=phase_hooks(),
     )
 
 
@@ -333,6 +336,8 @@ async def _dispatch(
         key,
         lambda seal: _send(method, provider, url, timeout=timeout, before_retry=seal, **kwargs),
         log_fields={"provider": provider, "url": _redacted_url(url)},
+        # A joiner's wire is the first caller's: its call is marked as shared.
+        on_join=mark_shared,
     )
 
 

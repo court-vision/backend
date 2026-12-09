@@ -11,7 +11,9 @@ command, Clerk, or a queue for a free DB, CPU or provider slot ("wait").
 `RequestRollup` holds each request's spans until its server span ends, then
 hands the request to a sink (`RequestQueue`, drained by
 services/request_timings.py). `summarize` turns one request into its
-ops.request_timings row: the total, and the total split into buckets.
+ops.request_timings row: the total, the total split into buckets, and each
+outside HTTP call's share split again into phases on the wire
+(core/http_phases.py).
 
 Splitting the total: calls overlap (one route reads the lineup and the free
 agents at once), so each moment of the request is shared equally among the
@@ -19,6 +21,14 @@ buckets busy at that moment, and a moment with nothing outstanding is our own
 code ("app"). The parts therefore always add up to the total. When spans nest
 (the wait for a provider slot inside that provider's call), the innermost busy
 span decides the bucket.
+
+Splitting a bucket into phases (`network`, keyed "espn.reply"): a call's phase
+spans are its innermost spans, so each moment a bucket is given is shared
+again equally among the phases its innermost spans are in. A moment in a call
+but in no phase (the pool, the client's own Python, a retry's pause) is the
+bucket's "other", so a bucket with any phase has phases that add up to its
+part. A bucket with none (Postgres, Redis, a call no hook times) is not in
+`network`. `new_connections` counts each bucket's connect phases.
 """
 
 from __future__ import annotations
@@ -29,20 +39,30 @@ from datetime import datetime, timezone
 from typing import Callable, Optional, Sequence
 
 from opentelemetry.sdk.trace import ReadableSpan, Span, SpanProcessor
-from opentelemetry.trace import SpanKind
+from opentelemetry.trace import SpanKind, StatusCode
 
 # Span attribute naming a span's bucket.
 BUCKET_ATTR = "cv.bucket"
 # Set on the server span core/tracing.py opens for each request.
 REQUEST_ATTR = "cv.request"
+# A span's phase of an outside HTTP call (core/http_phases.py lists them).
+PHASE_ATTR = "cv.phase"
+# The phase of a GET that joined an identical one already in flight.
+SHARED = "shared"
+CONNECT = "connect"
+# A bucket's time in none of its phases.
+OTHER = "other"
 
 APP = "app"
+WAIT = "wait"
 OTHER_HTTP = "other_http"
 BUCKETS = (
     "espn", "yahoo", "nba", "claude", "clerk", OTHER_HTTP,
     "features", "sqlmate", "fantasy_writer",
-    "postgres", "redis", "wait", APP,
+    "postgres", "redis", WAIT, APP,
 )
+# Buckets that are never an outside call, so their time has no phases.
+_NO_PHASES = frozenset({APP, WAIT})
 
 # A request with more spans than this (thousands of queries) keeps its first
 # ones; the rest of its time reads as our own code.
@@ -161,10 +181,16 @@ def summarize(
     ]
     ancestors = [_ancestors(i, parent_of) for i in range(len(spans))]
     buckets = [_bucket(i, spans, parent_of) for i in range(len(spans))]
+    phases = [(s.attributes or {}).get(PHASE_ATTR) for s in spans]
 
-    parts = _split(start, end, spans, ancestors, buckets)
+    parts, network = _split(start, end, spans, ancestors, buckets, phases)
+    _add_other(parts, network)
+    new_connections: dict[str, int] = {}
     calls: dict[str, int] = {}
     for i, span in enumerate(spans):
+        # A connect that failed opened nothing; its time stays in `network`.
+        if phases[i] == CONNECT and buckets[i] not in _NO_PHASES and span.status.status_code is not StatusCode.ERROR:
+            new_connections[buckets[i]] = new_connections.get(buckets[i], 0) + 1
         # A call is the outermost client span of its bucket: a provider call's
         # retries, or the HTTP request inside a traced client call, are one call.
         if span.kind is not SpanKind.CLIENT:
@@ -183,9 +209,23 @@ def summarize(
         "duration_ms": round((end - start) / 1e6, 1),
         "parts": {bucket: round(ns / 1e6, 1) for bucket, ns in parts.items() if ns > 0},
         "calls": calls,
+        "network": {key: round(ns / 1e6, 1) for key, ns in network.items() if ns > 0},
+        "new_connections": new_connections,
         "trace_id": f"{context.trace_id:032x}" if keep_trace_id and context.trace_flags.sampled else None,
         "version": version,
     }
+
+
+def _add_other(parts: dict[str, float], network: dict[str, float]) -> None:
+    """Each bucket with a phase gets "other", its part's rest, so its phases add up to its part."""
+    phased: dict[str, float] = {}
+    for key, ns in network.items():
+        bucket = key.split(".", 1)[0]
+        phased[bucket] = phased.get(bucket, 0.0) + ns
+    for bucket, ns in phased.items():
+        rest = parts.get(bucket, 0.0) - ns
+        if rest > 1_000:  # a microsecond: below it, the float sums' own noise
+            network[f"{bucket}.{OTHER}"] = rest
 
 
 def _ancestors(i: int, parent_of: list[Optional[int]]) -> frozenset[int]:
@@ -216,8 +256,9 @@ def _split(
     spans: Sequence[ReadableSpan],
     ancestors: list[frozenset[int]],
     buckets: list[str],
-) -> dict[str, float]:
-    """Nanoseconds per bucket over [start, end]; see the module docstring."""
+    phases: list[Optional[str]],
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Nanoseconds per bucket over [start, end], and per "bucket.phase"; see the module docstring."""
     events: list[tuple[int, int, int]] = []
     for i, span in enumerate(spans):
         lo, hi = max(span.start_time, start), min(span.end_time, end)
@@ -227,35 +268,46 @@ def _split(
     events.sort()  # at one instant, ends (0) before starts (1)
 
     parts: dict[str, float] = {}
+    network: dict[str, float] = {}
     active: set[int] = set()
     cursor = start
     for at, starts, i in events:
         if at > cursor:
-            _share(parts, at - cursor, active, ancestors, buckets)
+            _share(parts, network, at - cursor, active, ancestors, buckets, phases)
             cursor = at
         if starts:
             active.add(i)
         else:
             active.discard(i)
     if end > cursor:
-        _share(parts, end - cursor, active, ancestors, buckets)
-    return parts
+        _share(parts, network, end - cursor, active, ancestors, buckets, phases)
+    return parts, network
 
 
 def _share(
     parts: dict[str, float],
+    network: dict[str, float],
     width: int,
     active: set[int],
     ancestors: list[frozenset[int]],
     buckets: list[str],
+    phases: list[Optional[str]],
 ) -> None:
-    innermost = {
-        buckets[i] for i in active
-        if not any(i in ancestors[j] for j in active if j != i)
-    }
+    innermost: dict[str, set[Optional[str]]] = {}
+    for i in active:
+        if not any(i in ancestors[j] for j in active if j != i):
+            innermost.setdefault(buckets[i], set()).add(phases[i])
     if not innermost:
         parts[APP] = parts.get(APP, 0.0) + width
         return
     each = width / len(innermost)
-    for bucket in innermost:
+    for bucket, bucket_phases in innermost.items():
         parts[bucket] = parts.get(bucket, 0.0) + each
+        if bucket in _NO_PHASES:
+            continue
+        # Moments in no phase (None) take their share, which `_add_other` gives back.
+        share = each / len(bucket_phases)
+        for phase in bucket_phases:
+            if phase:
+                key = f"{bucket}.{phase}"
+                network[key] = network.get(key, 0.0) + share
