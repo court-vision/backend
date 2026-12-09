@@ -6,8 +6,8 @@ tools and data" audit, rows 5, 6 and 9; James picked them 2026-12-08):
   leagues, from the nightly roster % snapshots (nba.player_ownership,
   `OwnershipService.get_trending`, Scout's market). A player's own roster % and its change
   also ride on get_player_status and get_free_agents (`roster_pct`, `roster_pct_change`).
-- `get_injury_beneficiaries`: who absorbs a starter's minutes while he is out, from every
-  pre-game run of the breakout detection (nba.breakout_candidates, `BreakoutService`).
+- `get_injury_beneficiaries`: who gains minutes while a regular is out, from the morning's
+  live projection (`BreakoutService`, `services.breakouts`).
 - `get_bench_points`: points the team left on its bench, by day and by week, from the
   stored lineups and ESPN's own points (`services.bench_points`).
 
@@ -88,13 +88,14 @@ GET_OWNERSHIP_TRENDS: dict[str, Any] = {
 GET_INJURY_BENEFICIARIES: dict[str, Any] = {
     "name": GET_INJURY_BENEFICIARIES_NAME,
     "description": (
-        "Who picks up minutes while a prominent teammate is out or doubtful, from Court Vision's "
-        "breakout detection, run before every slate (as_of): the beneficiary (depth_rank among his "
-        "position group, season avg_min and avg_fpts, games_left and back_to_back in the current "
-        "matchup week), fills_in_for (the absent player: status, expected_return, his avg_min), "
-        "minutes_boost (the minutes he is expected to absorb), when_he_sat (his minutes and fpts in "
-        "past games his position group was short that way, and how many), and score (higher is the "
-        "stronger case), strongest first. fpts here is Court Vision's default points, not the "
+        "Who is projected to gain minutes while a prominent teammate is out or doubtful, from Court "
+        "Vision's live projection, built every morning (as_of): the beneficiary (rotation_rank: his "
+        "place by season minutes among his team's players expected to play; season avg_min and "
+        "avg_fpts; games_left and back_to_back in the current matchup week), minutes_boost (his "
+        "projected_min in his next game above avg_min), and fills_in_for (the absent regular most of "
+        "it is owed to: status, expected_return, his avg_min), most minutes gained first. Only players "
+        "expected to play are listed. A teammate ruled out since the morning counts as absent at once, "
+        "but each boost is the morning's. fpts here is Court Vision's default points, not the "
         "league's scoring. Filter by NBA team (its abbreviation) or by player_id, which matches "
         "either the beneficiary or the absent player. It names candidates, not free agents: check "
         "get_free_agents for who the user can add."
@@ -156,19 +157,16 @@ def trends(data: Any, direction: str, as_of: Any) -> dict[str, Any]:
 
 def _beneficiary_row(c: Any) -> dict[str, Any]:
     b, hurt, sig = c.beneficiary, c.injured_player, c.signals
-    row: dict[str, Any] = {
+    return {
         "player_id": b.nba_player_id, "name": b.name, "team": b.team, "position": b.position,
-        "depth_rank": b.depth_rank, "avg_min": b.avg_min, "avg_fpts": b.avg_fpts,
+        "rotation_rank": b.depth_rank, "avg_min": b.avg_min, "avg_fpts": b.avg_fpts,
         "games_left": b.games_remaining, "back_to_back": b.has_b2b,
+        "minutes_boost": sig.projected_min_boost,
+        "projected_min": round(b.avg_min + sig.projected_min_boost, 1),
         "fills_in_for": {"player_id": hurt.player_id, "name": hurt.name, "status": hurt.status,
                          "expected_return": hurt.expected_return.isoformat() if hurt.expected_return else None,
                          "avg_min": hurt.avg_min},
-        "minutes_boost": sig.projected_min_boost,
-        "score": sig.breakout_score,
     }
-    if sig.opp_game_count:
-        row["when_he_sat"] = {"games": sig.opp_game_count, "avg_min": sig.opp_min_avg, "avg_fpts": sig.opp_fpts_avg}
-    return row
 
 
 def beneficiaries(data: Any, player_id: Optional[int], limit: int) -> dict[str, Any]:

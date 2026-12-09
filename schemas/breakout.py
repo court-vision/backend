@@ -13,7 +13,7 @@ class BreakoutBeneficiary(ApiModel):
     name: str
     team: str
     position: str
-    depth_rank: int          # Position-group depth chart rank (2 = first backup, etc.)
+    depth_rank: int          # His place by season minutes among his team's players expected to play
     avg_min: float
     avg_fpts: float
     games_remaining: int
@@ -32,12 +32,12 @@ class BreakoutInjuredPlayer(ApiModel):
 class BreakoutSignals(ApiModel):
     """Evidence supporting this breakout recommendation."""
     depth_rank: int
-    projected_min_boost: float
-    # Position-validated opportunity game stats (null when insufficient data)
+    projected_min_boost: float   # projected minutes in his next game above his season's
+    # His games without the absent player: null until the pricing engine returns them
     opp_min_avg: Optional[float] = None
     opp_fpts_avg: Optional[float] = None
     opp_game_count: int = 0
-    breakout_score: float
+    breakout_score: float        # what the list is ordered by: the minutes boost
 
 
 class BreakoutCandidateResp(ApiModel):

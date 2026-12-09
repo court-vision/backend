@@ -193,6 +193,27 @@ def snapshot(today: Optional[date] = None) -> Optional[live_projection.LiveSnaps
     return _inputs(today or schedule_service.get_nba_today()).snapshot
 
 
+@dataclass(frozen=True)
+class LiveReads:
+    """What the prices are read from, for a reader that prices nothing itself (the breakout list)."""
+
+    today: date
+    snapshot: live_projection.LiveSnapshot
+    game_days: Mapping[str, tuple[date, ...]]      # each NBA team's game days from `today` on
+    verdicts: Standing
+
+
+def reads(today: Optional[date] = None) -> Optional[LiveReads]:
+    """The morning's projection, each team's game days and the standing verdicts, exactly as
+    `prices` reads them (and kept as long), or None when no projection is fresh enough.
+    Sync: call through `run_db`."""
+    today = today or schedule_service.get_nba_today()
+    inputs = _inputs(today)
+    if inputs.snapshot is None:
+        return None
+    return LiveReads(today=today, snapshot=inputs.snapshot, game_days=inputs.game_days, verdicts=_verdicts(today))
+
+
 def supported(scoring: "ResolvedScoring") -> bool:
     """Whether a league's decisions can read the live prices (see the module docstring)."""
     return not scoring.is_categories and not scoring.points.uses_game_only_stats

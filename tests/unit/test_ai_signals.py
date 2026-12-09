@@ -167,8 +167,8 @@ def test_beneficiaries_name_who_they_fill_in_for_and_filter_by_either_player():
     assert first["player_id"] == 10 and "9010" not in json.dumps(out)              # no ESPN id
     assert first["fills_in_for"] == {"player_id": 1641705, "name": "Hurt 1641705", "status": "Out",
                                      "expected_return": "2026-12-12", "avg_min": 32.0}
-    assert first["when_he_sat"] == {"games": 3, "avg_min": 30.0, "avg_fpts": 36.0}
-    assert "when_he_sat" not in out["candidates"][1]                                # no games of the kind
+    assert (first["rotation_rank"], first["avg_min"], first["minutes_boost"], first["projected_min"]) == (2, 22.0, 9.5, 31.5)
+    assert "score" not in first and "when_he_sat" not in first                      # one number says how strong
     assert [c["player_id"] for c in signals.beneficiaries(data, 1641705, 10)["candidates"]] == [10]   # the absent one
     assert [c["player_id"] for c in signals.beneficiaries(data, 11, 10)["candidates"]] == [11]        # the beneficiary
     assert len(signals.beneficiaries(data, None, 1)["candidates"]) == 1
