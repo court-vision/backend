@@ -144,7 +144,8 @@ def pick(
         parts = player.parts if isinstance(player.parts, Mapping) else {}
         season, games = _number(parts.get("season_minutes")), _number(parts.get("games_played"))
         nxt = nexts.get(player.player_id)
-        if season is None or nxt is None:
+        # no game ahead (a finished schedule): there is no night to gain minutes on or to miss
+        if season is None or nxt is None or nxt.day is None:
             continue
         by_team.setdefault(player.team, []).append(_Member(player, nxt, season, int(games or 0)))
 

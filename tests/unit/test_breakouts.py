@@ -113,6 +113,15 @@ def test_a_candidate_is_expected_to_play_and_has_played_enough():
     assert breakouts.pick(snap, nexts(snap, p6=breakouts.Next(WED, 0.0, 17.0)), TUE, 10) == []
 
 
+def test_a_team_with_no_game_ahead_lists_no_one():
+    snap = spurs()
+    done = {pid: breakouts.next_game(p, (), TUE) for pid, p in snap.players.items()}
+    assert done[3] == breakouts.Next(day=None, chance=0.97, minutes=24.5)      # today's run, no night
+    assert breakouts.pick(snap, done, TUE, 10) == []
+    # nor is a regular with no game ahead the absence the others fill in for
+    assert breakouts.pick(snap, nexts(snap, **{f"p{WEMBY}": done[WEMBY]}), TUE, 10) == []
+
+
 def test_the_absent_regular_named_is_the_one_whose_minutes_the_averages_do_not_hold_yet():
     long_out = player(10, 35.0, 35.0, chance=0.0, games=5, name="Out since October")
     fresh = player(11, 30.0, 30.0, chance=0.02, games=24, name="Ruled out yesterday",
