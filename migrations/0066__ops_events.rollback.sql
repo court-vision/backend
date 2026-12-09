@@ -1,0 +1,16 @@
+DROP TRIGGER IF EXISTS player_projections_updated ON nba.player_projections;
+DROP TRIGGER IF EXISTS player_projections_inserted ON nba.player_projections;
+DROP FUNCTION IF EXISTS ops.player_projections_stored();
+DROP TRIGGER IF EXISTS player_profiles_team_updated ON nba.player_profiles;
+DROP TRIGGER IF EXISTS player_profiles_team_inserted ON nba.player_profiles;
+DROP FUNCTION IF EXISTS ops.player_profiles_team_changed();
+DROP TRIGGER IF EXISTS games_deleted ON nba.games;
+DROP TRIGGER IF EXISTS games_updated ON nba.games;
+DROP TRIGGER IF EXISTS games_inserted ON nba.games;
+DROP FUNCTION IF EXISTS ops.games_changed();
+DROP TRIGGER IF EXISTS projection_adjustments_updated ON nba.projection_adjustments;
+DROP TRIGGER IF EXISTS projection_adjustments_inserted ON nba.projection_adjustments;
+DROP FUNCTION IF EXISTS ops.projection_adjustments_changed();
+DROP TRIGGER IF EXISTS player_availability_updated ON nba.player_availability;
+DROP TRIGGER IF EXISTS player_availability_inserted ON nba.player_availability;
+DROP FUNCTION IF EXISTS ops.player_availability_changed();
