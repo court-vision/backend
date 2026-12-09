@@ -283,6 +283,19 @@ def test_the_values_read_back_as_python_s(service):
     [row] = rows()
     assert (row["endpoint"], row["error"]) == ("league_values", "ValueError")
 
+    # so is one whose prices aren't numbers (a null rank would only fail later, in the sort)
+    def null_rank(kind, body, context):
+        good = answer(kind, body, context)
+        good["free_agents"][0]["window_rank"] = None
+        return good
+
+    service.setattr(fc, "answer", null_rank)
+    with capture_logs() as logs:
+        again = asyncio.run(lvs.league_values(_league_info(), window="next_4", today=MON + timedelta(1)))
+    assert again["players"] == python["players"]
+    [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
+    assert failed["detail"] == "the service's window_rank is None"
+
 
 def test_a_move_is_tested_on_the_engine_s_prices_or_refused_with_its_code(service):
     from tests.unit.test_league_moves import FAS, _league_info, _patch, fit_league

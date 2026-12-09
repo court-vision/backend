@@ -231,6 +231,18 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
 
 
 PRICE_FIELDS = tuple(f.name for f in dataclasses.fields(lv.Price))
+COUNT_FIELDS = frozenset({"team_games", "window_rank", "season_rank"})
+
+
+def _price_field(row: dict[str, Any], key: str) -> Any:
+    """One field of a service price, checked as `lv.Price` types it (a dataclass checks nothing): a
+    number, an integer for counts and ranks, None only for a free agent's `started`."""
+    value = row[key]
+    if key == "started" and value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int if key in COUNT_FIELDS else (int, float)):
+        raise ValueError(f"the service's {key} is {value!r}")
+    return value
 
 
 def from_rust(answer: dict[str, Any], rosters: Sequence[lp.Roster], pool: Sequence[tuple]
@@ -243,7 +255,7 @@ def from_rust(answer: dict[str, Any], rosters: Sequence[lp.Roster], pool: Sequen
                                    team=row.get("team") or p.team)
 
     def price(row: dict[str, Any]) -> lv.Price:
-        return lv.Price(**{k: row[k] for k in PRICE_FIELDS})
+        return lv.Price(**{k: _price_field(row, k) for k in PRICE_FIELDS})
 
     rostered = answer["rostered"]
     if len(rostered) != len(rosters) or len(answer["free_agents"]) != len(pool):
