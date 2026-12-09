@@ -44,9 +44,17 @@ def test_a_well_formed_entry_is_kept_rounded():
     {"setup_ms": "12"},
     {"queued_ms": True},
     {"queued_ms": None},
+    {"setup_ms": 10 ** 400},  # too large for a float: must not raise
 ])
 def test_an_entry_with_a_bad_key_or_number_is_dropped(changes):
     assert browser_timings.parse(_body(_entry(**changes))) == []
+
+
+@pytest.mark.unit
+def test_a_huge_number_drops_only_its_own_entry():
+    other = "11f1a2b3c4d5e6f7"
+    rows = browser_timings.parse(_body(_entry(setup_ms=10 ** 400), _entry(key=other)))
+    assert [row["request_key"] for row in rows] == [other]
 
 
 @pytest.mark.unit
@@ -56,7 +64,10 @@ def test_an_odd_protocol_is_dropped_but_the_timing_kept():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("body", [b"", b"not json", b"[]", b'{"timings": {}}', b'{"timings": [1, "x"]}'])
+@pytest.mark.parametrize("body", [
+    b"", b"not json", b"[]", b'{"timings": {}}', b'{"timings": [1, "x"]}',
+    pytest.param(b"[" * 15_000 + b"]" * 15_000, id="nested-past-the-decoders-depth"),  # under the size cap
+])
 def test_a_body_that_is_not_a_list_of_timings_keeps_nothing(body):
     assert browser_timings.parse(body) == []
 

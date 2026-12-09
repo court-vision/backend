@@ -41,7 +41,7 @@ def parse(body: bytes) -> list[dict[str, Any]]:
         return []
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):  # RecursionError: arrays nested past the decoder's depth
         return []
     items = data.get("timings") if isinstance(data, dict) else None
     if not isinstance(items, list):
@@ -72,7 +72,8 @@ def _row(item: Any) -> Optional[dict[str, Any]]:
 def _ms(value: Any) -> Optional[float]:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    if not math.isfinite(value) or value < 0 or value > MAX_MS:
+    # Bounds first: math.isfinite raises OverflowError on an int too large for a float.
+    if value < 0 or value > MAX_MS or not math.isfinite(value):
         return None
     return round(float(value), 1)
 
