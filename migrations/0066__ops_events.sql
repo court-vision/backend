@@ -85,12 +85,19 @@ BEGIN
 END;
 $$;
 
+-- Each trigger function below runs as the migration's owner too (SECURITY DEFINER,
+-- search path pinned): it runs inside the writer's statement, and a writer whose
+-- role has no USAGE on schema ops could not even look up ops.emit_event, so its
+-- write would fail. A trigger must never be why a write fails.
+
 -- nba.pipeline_batches: a dispatched batch's row gets completed_at when its
 -- pipelines are done (PipelineBatch.close in the data platform). Batches that
 -- were skipped are written already complete and are not events.
 CREATE OR REPLACE FUNCTION ops.pipeline_batches_finished()
 RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     r record;
@@ -132,6 +139,8 @@ CREATE TRIGGER pipeline_batches_finished
 CREATE OR REPLACE FUNCTION ops.player_availability_changed()
 RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     players jsonb;
@@ -176,6 +185,8 @@ CREATE TRIGGER player_availability_updated
 CREATE OR REPLACE FUNCTION ops.projection_adjustments_changed()
 RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     players jsonb;
@@ -208,6 +219,8 @@ CREATE TRIGGER projection_adjustments_updated
 CREATE OR REPLACE FUNCTION ops.games_changed()
 RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     r record;
@@ -276,6 +289,8 @@ CREATE TRIGGER games_deleted
 CREATE OR REPLACE FUNCTION ops.player_profiles_team_changed()
 RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     players jsonb;
@@ -327,6 +342,8 @@ CREATE TRIGGER player_profiles_team_updated
 CREATE OR REPLACE FUNCTION ops.player_projections_stored()
 RETURNS trigger
 LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = pg_catalog, pg_temp
 AS $$
 DECLARE
     r record;

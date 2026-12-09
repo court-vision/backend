@@ -289,3 +289,28 @@ def test_a_snapshot_stored_in_batches_is_one_event(inputs):
     assert _events(inputs)[1:] == [
         ("projections.stored", {"sources": ["cv_live"], "dates": ["2026-12-09"], "runs": [again]}),
     ]
+
+
+def test_a_writer_without_access_to_ops_still_writes_and_its_event_is_recorded(events):
+    """The trigger runs inside the writer's statement: a role that may write the table but has no
+    USAGE on schema ops must not have its write refused (Codex review on backend#203)."""
+    batch = _open(events, "post_game", date(2026, 12, 8))
+    try:
+        events.execute_sql("DROP ROLE IF EXISTS cv_events_test_writer")
+        events.execute_sql("CREATE ROLE cv_events_test_writer")
+    except Exception as exc:  # a test database whose user may not create roles
+        pytest.skip(f"cannot create a role here: {exc}")
+    try:
+        events.execute_sql("GRANT USAGE ON SCHEMA nba TO cv_events_test_writer")
+        events.execute_sql("GRANT SELECT, UPDATE ON nba.pipeline_batches TO cv_events_test_writer")
+        with events.atomic():
+            events.execute_sql("SET LOCAL ROLE cv_events_test_writer")
+            with pytest.raises(Exception):  # it really can't read ops itself
+                with events.atomic():
+                    events.execute_sql("SELECT count(*) FROM ops.events")
+            _close(events, batch)
+        assert _events(events) == [("post_game.finished", {"dates": ["2026-12-08"], "batches": [batch]})]
+    finally:
+        events.execute_sql("REVOKE ALL ON nba.pipeline_batches FROM cv_events_test_writer")
+        events.execute_sql("REVOKE ALL ON SCHEMA nba FROM cv_events_test_writer")
+        events.execute_sql("DROP ROLE IF EXISTS cv_events_test_writer")
