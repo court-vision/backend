@@ -447,7 +447,7 @@ def request_trades(payload: Mapping[str, Any], timeout: httpx.Timeout = TRADES_T
 # ------------------------------- Rust answers ------------------------------- #
 
 
-def _answer_failed(endpoint: str, exc: Exception, context: dict[str, Any]) -> None:
+def answer_failed(endpoint: str, exc: Exception, context: dict[str, Any]) -> None:
     log.warning("optimizer_answer_failed", endpoint=endpoint, error=type(exc).__name__,
                 detail=str(exc)[:200], **context)
     shadows.record(endpoint, "failed", error=type(exc).__name__, context=context,
@@ -475,7 +475,7 @@ def answer_line(players: Sequence[Any], free_agents: Sequence[Any],
             raise ValueError(f"{len(lines)} lines for {len(matchups)} matchups")
         service_ms = _service_ms(answer)
     except Exception as exc:
-        _answer_failed("stream_line", exc, ctx)
+        answer_failed("stream_line", exc, ctx)
         return None
     log.info("optimizer_answered", endpoint="stream_line", rust_ms=round(rust_ms, 1),
              service_ms=service_ms, solves=answer.get("solves"), matchups=len(lines),
@@ -504,7 +504,7 @@ def answer_trades(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date,
         result = lm.trades_response(league, call.inputs, call.raw, search_from_json(answer, call.players))
         service_ms = _service_ms(answer)
     except Exception as exc:
-        _answer_failed("trades_find", exc, ctx)
+        answer_failed("trades_find", exc, ctx)
         return None
     log.info("optimizer_answered", endpoint="trades_find", build_ms=round((sent - started) * 1000, 1),
              rust_ms=round(rust_ms, 1), service_ms=service_ms,
@@ -542,7 +542,7 @@ def answer_plan(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Stream
         if any(len(row) != len(rest_by_day) for row in plan.spots):
             raise ValueError(f"spot rows do not cover {len(rest_by_day)} days")
     except Exception as exc:
-        _answer_failed("stream_plan", exc, ctx)
+        answer_failed("stream_plan", exc, ctx)
         return None
     log.info("optimizer_answered", endpoint="stream_plan", rust_ms=round(rust_ms, 1), spots=len(holders),
              candidates=len(candidates), days=len(rest_by_day), optimal=plan.optimal, adds=plan.adds, **ctx)

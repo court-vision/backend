@@ -1,0 +1,157 @@
+"""
+The league math on the features service ("Facts in Python, processing in Rust", step 2): the
+Team desk's league projection (and Home's odds through it), values over a window and the move
+tester, priced by the pricing engine in process (the features repo's `fantasy/` crate).
+
+The backend reads the league as it did (ESPN with every roster, the calendar's weeks, today's games
+so far, the morning's stored snapshot to know who it carries) and sends it as one league request
+(`league_request`). The service prices every player from the engine's newest state: each of his
+team's nights from `nba.games` at the engine's line under the league's weights, and its chance he
+plays (Python priced a snapshot player at one line for every night). A player the stored snapshot
+doesn't carry goes with the value Python gives him off stored stats, as a `fallback`. The answers
+carry the Python functions' own fields (`league_projection.project`, `league_values.price_league`,
+`league_moves.move_test`), so the desks read them the same.
+
+- `answer(kind, body)` asks the service. None when Rust doesn't answer that kind (`RUST_ANSWERS`),
+  the service isn't set up (`optimizer_client.enabled`), it has no engine state (503) or the call
+  fails: logged `optimizer_answer_failed` and a `failed` row in ops.optimizer_shadows, and the
+  caller works it out in Python. A move the league can't take comes back 422 with Python's own code
+  and message, raised as the same `BadRequestError`.
+- Blocks on the network: call it off the event loop (`asyncio.to_thread`).
+- The Python twins stay as the fallback until they are deleted (the plan's step 7).
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import date
+from typing import Any, Mapping, Optional, Sequence
+
+import httpx
+
+from core.errors import BadRequestError
+from core.logging import get_logger
+from services import league_projection as lp
+from services import optimizer_client
+from utils.espn_helpers import normalize_nba_abbrev
+
+log = get_logger("optimizer")
+
+PATHS = {
+    "league_projection": "/v1/league/projection",
+    "league_values": "/v1/league/values",
+    "league_move": "/v1/league/move",
+}
+# The questions Rust answers; one left out goes back to Python alone.
+RUST_ANSWERS = frozenset(PATHS)
+# A projection plays 10,000 runs in tens of milliseconds; a move plays two. A user waits on these.
+TIMEOUT = httpx.Timeout(10.0, connect=0.5)
+# The engine's stat keys, and minutes: the only stats its line carries.
+ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min")
+
+
+def league_weights(league_info: Any) -> dict[str, float]:
+    """The league's own points per stat (never the team's display preview), kept to what the
+    engine's line carries: a weight on any other stat scores nothing in Python either, whose
+    snapshot lines carry the same stats. Sync: runs through run_db."""
+    from services.player_value_service import PlayerValueService
+
+    scoring = PlayerValueService.scoring_for(league_info.model_copy(update={"scoring_preview": None}))
+    return {k: float(w) for k, w in scoring.points.weights.items() if k in ENGINE_STATS and w}
+
+
+def _team(team: Optional[str]) -> Optional[str]:
+    return normalize_nba_abbrev(team) if team else None
+
+
+def player_in(p: lp.ProjPlayer) -> dict[str, Any]:
+    """A player as the league request names him; one the stored snapshot doesn't carry goes with
+    the value Python gives him."""
+    out: dict[str, Any] = {
+        "name": p.name, "espn_id": p.espn_id, "player_id": p.player_id, "team": _team(p.team),
+        "slots": sorted(p.slots), "slot": p.slot,
+    }
+    if not p.projected:
+        out["fallback"] = {"value": float(p.value), "chance": float(p.chance), "unplayed": bool(p.unplayed)}
+    return out
+
+
+def league_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date, weights: Mapping[str, float],
+                   *, seed: int = 0, runs: int = lp.SIMULATIONS,
+                   free_agents: Sequence[lp.ProjPlayer] = ()) -> dict[str, Any]:
+    """One league as the service takes it (`fantasy::request::LeagueRequest`)."""
+    left = None
+    if league.today_left is not None:
+        left = {}
+        for team, share in league.today_left.items():
+            code = _team(team)
+            if code:
+                left[code] = min(left.get(code, 1.0), float(share))
+    return {
+        "today": today.isoformat(),
+        "weights": dict(weights),
+        "weeks": [{"number": int(w.number), "start": w.start.isoformat(), "days": len(w.days)} for w in weeks],
+        "periods": {str(m): [int(w) for w in ws] for m, ws in league.periods.items()},
+        "current_matchup": int(league.current_matchup),
+        "regular_season_matchups": int(league.regular_season_matchups),
+        "playoff_teams": int(league.playoff_teams),
+        "reseed": bool(league.reseed),
+        "mine": league.mine,
+        "roster_slots": {k: int(v) for k, v in league.roster_slots.items()},
+        "today_left": left,
+        "standings": [{"league_team_id": s.league_team_id, "team_name": s.team_name, "rank": s.rank,
+                       "wins": s.wins, "losses": s.losses, "ties": s.ties,
+                       "points_for": float(s.points_for or 0.0), "points_against": float(s.points_against or 0.0)}
+                      for s in league.standings],
+        "schedule": [{"matchup": p.matchup, "home": p.home, "away": p.away, "home_score": p.home_score,
+                      "away_score": p.away_score, "winner": p.winner} for p in league.schedule],
+        "rosters": [{"league_team_id": r.league_team_id, "team_name": r.team_name,
+                     "players": [player_in(p) for p in r.players]} for r in league.rosters],
+        "free_agents": [player_in(p) for p in free_agents],
+        "seed": int(seed),
+        "runs": int(runs),
+    }
+
+
+def answer(kind: str, body: Mapping[str, Any], context: Optional[Mapping[str, Any]] = None
+           ) -> Optional[dict[str, Any]]:
+    """The service's answer to `kind` (`PATHS`), with `engine` (the state it priced from) and
+    `ms`; None when Python should answer instead (see the module docstring). Raises
+    `BadRequestError` with the league's own code when the service refuses the question (422)."""
+    if kind not in RUST_ANSWERS or not optimizer_client.enabled():
+        return None
+    ctx = dict(context or {})
+    started = time.perf_counter()
+    try:
+        result = optimizer_client.post(PATHS[kind], body, TIMEOUT)
+        if not isinstance(result, dict) or not isinstance(result.get("engine"), dict):
+            raise ValueError("an answer without its engine state")
+    except httpx.HTTPStatusError as exc:
+        refused = _refused(exc.response)
+        if refused is not None:
+            raise BadRequestError(*refused) from None
+        optimizer_client.answer_failed(kind, exc, ctx)
+        return None
+    except Exception as exc:
+        optimizer_client.answer_failed(kind, exc, ctx)
+        return None
+    rust_ms = (time.perf_counter() - started) * 1000
+    league = body.get("league", body)
+    log.info("optimizer_answered", endpoint=kind, rust_ms=round(rust_ms, 1), service_ms=result.get("ms"),
+             teams=len(league.get("rosters") or ()), free_agents=len(league.get("free_agents") or ()),
+             engine_as_of=result["engine"].get("as_of"), engine_version=result["engine"].get("version"), **ctx)
+    return result
+
+
+def _refused(response: httpx.Response) -> Optional[tuple[str, str]]:
+    """(code, message) of a question the league can't take: a 422 with its code."""
+    if response.status_code != 422:
+        return None
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    code, message = body.get("code"), body.get("error")
+    if not isinstance(code, str) or not isinstance(message, str):
+        return None
+    return code, message
