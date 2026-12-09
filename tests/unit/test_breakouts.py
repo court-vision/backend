@@ -263,6 +263,17 @@ def test_a_player_the_engine_leaves_out_or_answers_oddly_keeps_his_snapshot_nigh
         (3, 6.5), (4, 3.0)]
 
 
+def test_an_engine_night_on_another_date_than_his_next_game_here_is_not_read(wired):
+    # the two schedules disagree on the backup's next game: the engine's night would carry no cap
+    thu = (WED + timedelta(days=1)).isoformat()
+    wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: {**night(0.97, 40.0), "date": thu}, 4: night(0.97, 15.0)})
+    assert [(c.beneficiary.nba_player_id, c.signals.projected_min_boost) for c in read().data.candidates] == [
+        (3, 6.5), (4, 3.0)]
+    # so a verdict on his next game here still takes him off the list
+    wired.verdicts = {3: ((TUE, "out"),)}
+    assert [c.beneficiary.nba_player_id for c in read().data.candidates] == [4]
+
+
 def test_no_fresh_projection_is_an_empty_list(wired, monkeypatch):
     monkeypatch.setattr(service.live_price_service, "reads", lambda: None)
     monkeypatch.setattr(service.schedule_service, "get_nba_today", lambda: TUE)

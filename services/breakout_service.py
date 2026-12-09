@@ -117,7 +117,8 @@ def _engine_next(night: Mapping[str, Any], caps: Mapping[date, float]) -> Option
 
 def _nexts(reads: live_price_service.LiveReads) -> tuple[dict[int, breakouts.Next], str]:
     """Every snapshot player's next game under the verdicts standing on it, and where it was
-    read from ("engine" or "snapshot")."""
+    read from ("engine" or "snapshot"). A player whose engine night is missing, unreadable or
+    on another date than his team's next game here keeps his snapshot night."""
     engine = _engine_nights(reads)
     out: dict[int, breakouts.Next] = {}
     for pid, player in reads.snapshot.players.items():
@@ -127,6 +128,10 @@ def _nexts(reads: live_price_service.LiveReads) -> tuple[dict[int, breakouts.Nex
         caps = game_caps(reads.verdicts.get(pid, ()), days, reads.today)
         night = engine.get(pid) if engine is not None else None
         found = _engine_next(night, caps) if night is not None else None
+        # The engine's night stands only when it is the game this schedule says is next: the
+        # verdict caps are read off these game days, so a night on another date would go uncapped
+        if found is not None and (not days or found.day != days[0]):
+            found = None
         out[pid] = found or breakouts.next_game(player, days, reads.today, caps)
     return out, "engine" if engine is not None else "snapshot"
 

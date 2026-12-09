@@ -94,11 +94,12 @@ GET_INJURY_BENEFICIARIES: dict[str, Any] = {
         "avg_fpts; games_left and back_to_back in the current matchup week), minutes_boost (his "
         "projected_min in his next game above avg_min), and fills_in_for (the absent regular most of "
         "it is owed to: status, expected_return, his avg_min), most minutes gained first. Only players "
-        "expected to play are listed. A teammate ruled out since the morning counts as absent at once, "
-        "but each boost is the morning's. fpts here is Court Vision's default points, not the "
-        "league's scoring. Filter by NBA team (its abbreviation) or by player_id, which matches "
-        "either the beneficiary or the absent player. It names candidates, not free agents: check "
-        "get_free_agents for who the user can add."
+        "expected to play are listed. A teammate ruled out since the morning counts as absent at once. "
+        "Each boost is the projection's newest run: the morning's, or a rerun after an injury change "
+        "once there has been one, so a boost can trail a fresh ruling by a few minutes. fpts here is "
+        "Court Vision's default points, not the league's scoring. Filter by NBA team (its "
+        "abbreviation) or by player_id, which matches either the beneficiary or the absent player. "
+        "It names candidates, not free agents: check get_free_agents for who the user can add."
     ),
     "input_schema": {
         "type": "object",
