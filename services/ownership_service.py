@@ -2,7 +2,8 @@
 Service for ownership trend operations.
 """
 
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from typing import Optional
 import pytz
 
 from core.logging import get_logger
@@ -49,6 +50,57 @@ def _baseline_fill(player_ids: list[int], baseline_date) -> dict[int, float]:
         .order_by(PlayerOwnership.player, PlayerOwnership.snapshot_date.desc())
     )
     return {row.player_id: float(row.rost_pct) for row in rows}
+
+
+def newest_snapshot_date():
+    """The newest ownership snapshot that exists (the pipeline lands overnight; see `get_trending`)."""
+    return (
+        PlayerOwnership.select(PlayerOwnership.snapshot_date)
+        .order_by(PlayerOwnership.snapshot_date.desc())
+        .limit(1)
+        .scalar()
+    )
+
+
+def roster_pcts(player_ids: list[int], days: int = 7) -> tuple[Optional[date], dict[int, tuple[float, Optional[float]]]]:
+    """ESPN's roster % for these players on the newest snapshot, and each one's change over the
+    `days` before it, by the same rules as `get_trending`: the baseline is the newest snapshot at
+    or before the window's start, a player it lacks falls back to his own reading in the week
+    before (`_baseline_fill`), and a player with no baseline has no change (unknown, not 0).
+
+    Returns (the snapshot's date, {player_id: (roster %, change in points or None)}). A player
+    the newest snapshot lacks (outside the few hundred ESPN reports) is left out. Sync: call
+    through run_db."""
+    ids = sorted({int(p) for p in player_ids if p})
+    current_date = newest_snapshot_date()
+    if not ids or current_date is None:
+        return current_date, {}
+    now = {
+        row.player_id: float(row.rost_pct)
+        for row in PlayerOwnership.select(PlayerOwnership.player, PlayerOwnership.rost_pct).where(
+            (PlayerOwnership.snapshot_date == current_date) & PlayerOwnership.player.in_(ids)
+        )
+    }
+    past_date = (
+        PlayerOwnership.select(PlayerOwnership.snapshot_date)
+        .where(PlayerOwnership.snapshot_date <= current_date - timedelta(days=days))
+        .order_by(PlayerOwnership.snapshot_date.desc())
+        .limit(1)
+        .scalar()
+    )
+    past: dict[int, float] = {}
+    if past_date is not None and now:
+        past = {
+            row.player_id: float(row.rost_pct)
+            for row in PlayerOwnership.select(PlayerOwnership.player, PlayerOwnership.rost_pct).where(
+                (PlayerOwnership.snapshot_date == past_date) & PlayerOwnership.player.in_(list(now))
+            )
+        }
+        past.update(_baseline_fill([pid for pid in now if pid not in past], past_date))
+    return current_date, {
+        pid: (round(pct, 1), round(pct - past[pid], 1) if pid in past else None)
+        for pid, pct in now.items()
+    }
 
 
 class OwnershipService:

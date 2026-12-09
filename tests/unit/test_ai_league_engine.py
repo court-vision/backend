@@ -48,9 +48,10 @@ def test_the_definitions_match_their_inputs_and_carry_no_digits(tool, model):
     assert tool["name"] in agent.STATUS
 
 
-def test_the_engine_comes_last_in_the_ai_desk_s_list_and_nowhere_else():
+def test_the_engine_comes_after_the_asks_in_the_ai_desk_s_list_and_nowhere_else():
     names = [t["name"] for t in agent.TOOLS]
-    assert names[-3:] == ["get_league_outlook", "test_move", "find_trades"]
+    at = names.index("get_league_outlook")
+    assert names[at - 1] == "cancel_ask" and names[at:at + 3] == ["get_league_outlook", "test_move", "find_trades"]
     assert agent.TOOLS[:len(agent._BASE)] == agent._BASE              # the cached prefix is unchanged
     assert le.LEAGUE_ENGINE_TOOL_NAMES <= agent.ALLOWED
     # a check-in's list (written fresh each run) and a draft note's stay the size they were

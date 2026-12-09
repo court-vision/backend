@@ -33,7 +33,7 @@ costs nothing: a later switch commits less, and the lane re-plans every day.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping, Optional, Sequence
+from typing import Collection, Mapping, Optional, Sequence
 
 from services.lineup_planner import ACTIVE_SLOT_IDS
 
@@ -57,12 +57,20 @@ class DayPlayer:
 
 
 def best_lineup_value(players: Sequence[DayPlayer], slot_counts: Mapping[int, int]) -> float:
-    """The most a day's starters can score. Players are seated highest value first, each through
-    an augmenting path that keeps everyone already seated: with the value on players alone, this
-    greedy is exact (the seated sets form a matroid)."""
+    """The most a day's starters can score (`best_lineup`'s total)."""
+    return best_lineup(players, slot_counts)[0]
+
+
+def best_lineup(players: Sequence[DayPlayer], slot_counts: Mapping[int, int],
+                prefer: Collection[int] = ()) -> tuple[float, frozenset[int]]:
+    """The most a day's starters can score, and who scores it. Players are seated highest value
+    first, each through an augmenting path that keeps everyone already seated: with the value on
+    players alone, this greedy is exact (the seated sets form a matroid). Between players of equal
+    value, those in `prefer` are seated first, so a lineup that was already best stays as it was."""
     seats = [slot for slot, count in sorted(slot_counts.items()) if slot in ACTIVE_SLOT_IDS
              for _ in range(max(0, int(count or 0)))]
     owner: list[Optional[int]] = [None] * len(seats)
+    preferred = frozenset(prefer)
 
     def seat(i: int, seen: set[int]) -> bool:
         for j, slot in enumerate(seats):
@@ -76,10 +84,12 @@ def best_lineup_value(players: Sequence[DayPlayer], slot_counts: Mapping[int, in
         return False
 
     total = 0.0
-    for i in sorted(range(len(players)), key=lambda i: (-players[i].value, players[i].player_id)):
+    order = sorted(range(len(players)),
+                   key=lambda i: (-players[i].value, players[i].player_id not in preferred, players[i].player_id))
+    for i in order:
         if players[i].value > EPS and seat(i, set()):
             total += players[i].value
-    return total
+    return total, frozenset(players[i].player_id for i in owner if i is not None)
 
 
 def spot_values(
