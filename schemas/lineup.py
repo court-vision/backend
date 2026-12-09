@@ -1,5 +1,5 @@
 from pydantic import BaseModel, Field
-from typing import Literal, Optional
+from typing import Optional
 from .common import ApiModel, BaseRequest, BaseResponse, LineupResponse
 
 # ------------------------------- Lineup Models ------------------------------- #
@@ -27,21 +27,11 @@ class LineupInfo(ApiModel):
 
 #                          ------- Incoming -------                           #
 
-class GenerateLineupReq(BaseRequest):
-    team_id: int = Field(ge=1, description="Team ID must be positive")
-    streaming_slots: int = Field(ge=1, le=10, description="Number of roster spots to use for streaming")
-    week: int = Field(ge=1, le=30, description="Fantasy week (1-based); must exist in the season calendar")
-    avg_mode: Literal["season", "recent"] = Field(default="season", description="FPTS averaging mode: season avg or decay-weighted last-14-day avg")
-
 class SaveLineupReq(BaseRequest):
     team_id: int = Field(ge=0, description="Team ID must be non-negative")
     lineup_info: LineupInfo
 
 #                          ------- Outgoing -------                           #
-
-class GenerateLineupResp(BaseResponse):
-    """Generate lineup response"""
-    data: Optional[LineupInfo] = None
 
 class GetLineupsResp(BaseResponse):
     """Get user lineups response"""

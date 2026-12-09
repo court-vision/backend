@@ -613,14 +613,14 @@ def test_a_scheduled_pickups_player_listed_out_is_worth_nothing_under_any_value(
     lanes.pending = [PendingPickup(1, 29, date(2026, 11, 17), 50, BIG)]
     lanes.scheduled_pool = ([fa(50, "LAL", value=0.0, positions=("C",), pos=5)], {50})
     lanes.category_values = {HOLDER: 0.5, GUARD: 0.1, BIG: 2.0, 10: 3.0, 11: 0.0, 50: 9.0}
-    seen, original = {}, fantasy.plan_lanes
+    seen, original = {}, fantasy.lane_problem
 
-    def plan_lanes(board, holder_ids, pool, days, pending, budget, rehold, values=None, steer=None, day_values=None):
+    def lane_problem(board, holder_ids, pool, days, pending, budget, rehold, values=None, steer=None, day_values=None):
         seen["pool"] = {f.player_id: f.value for f in pool}
         seen["values"] = values
         seen["day_values"] = day_values
         return original(board, holder_ids, pool, days, pending, budget, rehold, values, steer, day_values)
-    monkeypatch.setattr(fantasy, "plan_lanes", plan_lanes)
+    monkeypatch.setattr(fantasy, "lane_problem", lane_problem)
     plan(value="blk")
     assert seen["pool"][50] == 0.0 and seen["values"][50] == 0.0 and seen["values"][10] == 3.0
     plan()
@@ -679,12 +679,12 @@ def test_a_provider_without_transactions_is_refused(lanes):
 @pytest.mark.unit
 def test_the_pool_is_capped_to_the_best_under_the_value_plus_the_named(lanes, monkeypatch):
     lanes.pool = [fa(100 + i, "LAL", value=float(200 - i)) for i in range(100)]
-    seen, original = {}, fantasy.plan_lanes
+    seen, original = {}, fantasy.lane_problem
 
-    def plan_lanes(board, holder_ids, pool, *rest):
+    def lane_problem(board, holder_ids, pool, *rest):
         seen["pool"] = [f.player_id for f in pool]
         return original(board, holder_ids, pool[:3], *rest)
-    monkeypatch.setattr(fantasy, "plan_lanes", plan_lanes)
+    monkeypatch.setattr(fantasy, "lane_problem", lane_problem)
     plan(candidates=[1199])
     assert len(seen["pool"]) == fantasy.POOL_CAP + 1 and seen["pool"][-1] == 199 and seen["pool"][0] == 100
     # A player a scheduled pickup brings in stays in the pool too: the plan's roster-to-be needs his games.
@@ -702,12 +702,12 @@ def test_a_priced_pool_is_cut_on_the_best_night_ahead_not_on_the_average(lanes, 
     idle = fa(301, "NYK", value=500.0)                                               # no game left to play
     waived = PoolPlayer(302, "FA 302", "LAL", slots, 5.0, 1, date(2026, 11, 18))     # his big night is before his waivers clear
     lanes.pool = [fa(100 + i, "LAL", value=float(200 - i)) for i in range(100)] + [starter, idle, waived]
-    seen, original = {}, fantasy.plan_lanes
+    seen, original = {}, fantasy.lane_problem
 
-    def plan_lanes(board, holder_ids, pool, *rest):
+    def lane_problem(board, holder_ids, pool, *rest):
         seen["pool"] = [f.player_id for f in pool]
         return original(board, holder_ids, pool[:3], *rest)
-    monkeypatch.setattr(fantasy, "plan_lanes", plan_lanes)
+    monkeypatch.setattr(fantasy, "lane_problem", lane_problem)
 
     lanes.day_values = {300: (None, 250.0, 4.0), 302: (None, 240.0, 3.0)}
     out = plan()

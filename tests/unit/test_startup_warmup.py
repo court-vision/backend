@@ -159,10 +159,10 @@ def test_lifespan_warms_the_request_path_before_serving(monkeypatch):
     async def stopped():
         return None
     for name in ("setup_logging", "init_db", "start_db_runtime", "start_cpu_runtime", "start_provider_runtime",
-                 "start_blocking_provider_runtime", "start_features_runtime", "start_sqlmate_runtime",
+                 "start_blocking_provider_runtime", "start_sqlmate_runtime",
                  "start_fantasy_writer_runtime", "assert_calendar_available", "close_db"):
         monkeypatch.setattr(main, name, lambda *args, **kwargs: None)
-    for name in ("stop_features_runtime", "stop_sqlmate_runtime", "stop_fantasy_writer_runtime",
+    for name in ("stop_sqlmate_runtime", "stop_fantasy_writer_runtime",
                  "stop_provider_runtime", "stop_blocking_provider_runtime", "stop_cpu_runtime", "stop_db_runtime"):
         monkeypatch.setattr(main, name, stopped)
     monkeypatch.setattr(main, "start_loop_watchdog", lambda loop, stall: SimpleNamespace(stop=lambda: None))

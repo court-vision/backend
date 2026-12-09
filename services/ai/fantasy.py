@@ -78,8 +78,9 @@ from services.stream_lane_service import (
     first_open_period,
     lane_budget,
     lane_day_values_soft,
-    plan_lanes,
+    lane_problem,
     pool_night,
+    solve_lanes,
 )
 from services.stream_value import (
     LEAGUE,
@@ -768,7 +769,7 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
 
     on_board = {p.player_id: p for p in board.players}
     in_pool = {f.player_id: f for f in pool}
-    # A player a scheduled pickup brings in is on the roster-to-be from his day (`plan_lanes` seats
+    # A player a scheduled pickup brings in is on the roster-to-be from his day (`lane_problem` seats
     # him and counts his position); one outside the market's read is read by his id.
     scheduled = sorted({pk.add_player_id for pk in pending} - on_board.keys() - in_pool.keys())
     scheduled_out: set[int] = set()
@@ -915,8 +916,9 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
     # The pool the planner sees: the best under the value, plus the candidates named and the players
     # scheduled pickups bring in (the plan's roster-to-be needs their games and positions).
     kept = _pool_cut(pool, days, named | {pk.add_player_id for pk in pending}, values, day_values, steer)
-    plan = await run_cpu("ai.plan_lanes", plan_lanes, board, holder_ids, kept, days, pending, budget, rehold, values,
-                         steer, day_values)
+    problem = await run_cpu("ai.lane_problem", lane_problem, board, holder_ids, kept, days, pending, budget, rehold,
+                            values, steer, day_values)
+    plan = await solve_lanes("ai.plan_lanes", problem, {"caller": "ai_plan_streams"})
 
     def who(eid: int) -> dict[str, Any]:
         p = on_board.get(eid) or in_pool.get(eid)

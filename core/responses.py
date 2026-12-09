@@ -15,7 +15,7 @@ Rule: an empty state is a SUCCESS envelope with `data: null` / `[]` and a
 failures get 4xx/5xx. A failure the service can name should be *raised* as a
 `core.errors.AppError` (the handlers log it and stamp the correlation id);
 `respond` covers envelopes that still carry their status themselves, such as
-the lineup service's `LINEUP_SERVICE_*` codes and rankings' BAD_REQUEST.
+the roster writes' `ROSTER_*` codes and rankings' BAD_REQUEST.
 
 `POST /teams/{id}/league/sync` is the one documented exception: it returns an
 ERROR envelope *with data* as a soft warning ("provider settings unavailable,
@@ -49,8 +49,6 @@ STATUS_MAP: dict[ApiStatus, int] = {
 
 # An error_code pins the HTTP status regardless of the envelope's `status`
 ERROR_CODE_STATUS: dict[str, int] = {
-    "LINEUP_SERVICE_UNAVAILABLE": 503,
-    "LINEUP_SERVICE_REJECTED": 422,
     "PROVIDER_UNAVAILABLE": 502,
     "PROVIDER_BAD_RESPONSE": 502,
     "PROVIDER_TIMEOUT": 504,

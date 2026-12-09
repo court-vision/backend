@@ -24,7 +24,6 @@ from core.rate_limit import limiter, rate_limit_exceeded_handler
 from db.base import db, init_db, close_db, start_db_runtime, stop_db_runtime
 from services import optimizer_shadows, request_timings
 from services.ai import questions as ai_questions
-from services.features_client import start_features_runtime, stop_features_runtime
 from services.sqlmate_client import start_sqlmate_runtime, stop_sqlmate_runtime
 from services.fantasy_writer_client import start_fantasy_writer_runtime, stop_fantasy_writer_runtime
 from services.providers.http import start_provider_runtime, stop_provider_runtime
@@ -75,7 +74,6 @@ async def lifespan(app: FastAPI):
         start_cpu_runtime()
         start_provider_runtime()
         start_blocking_provider_runtime()
-        start_features_runtime()
         start_sqlmate_runtime()
         start_fantasy_writer_runtime()
         log.info("database_initialized")
@@ -123,7 +121,6 @@ async def lifespan(app: FastAPI):
         if watchdog is not None:
             watchdog.stop()
         # All lifecycle functions are idempotent, including partial-startup cleanup.
-        await stop_features_runtime()
         await stop_sqlmate_runtime()
         await stop_fantasy_writer_runtime()
         await stop_provider_runtime()
