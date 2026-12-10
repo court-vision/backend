@@ -320,7 +320,8 @@ def test_the_engine_prices_the_line_when_the_service_answers(monkeypatch):
 
     _service_on(monkeypatch)
     asked = []
-    engine = {"version": 7, "as_of": "2026-12-01", "built_at": "2026-12-01T10:00:00", "stored_run": "r"}
+    # another morning than the stored snapshot's, so the rows show which prices they read
+    engine = {"version": 7, "as_of": "2026-11-30", "built_at": "2026-11-30T10:00:00", "stored_run": "r"}
     shown = [{"espn_id": 101, "player_id": None, "nba_team": "ATL", "per_game": 30.0, "projected": True},
              {"espn_id": 102, "player_id": None, "nba_team": "BOS", "per_game": 9.04, "projected": True},
              {"espn_id": 103, "player_id": None, "nba_team": "DEN", "per_game": 25.0, "projected": True}]
@@ -345,7 +346,8 @@ def test_the_engine_prices_the_line_when_the_service_answers(monkeypatch):
     assert line["matchups"][0]["adds"] == 6 and line["rehold_after"] == python_rehold(python)
     # the rows read the engine's prices; the lines are the service's
     rows = {r["name"]: r for r in rust["players"]}
-    assert rows["Depth"]["per_game"] == 9.0 and rust["projection_as_of"] == "2026-12-01"
+    assert rows["Depth"]["per_game"] == 9.0 and rust["projection_as_of"] == "2026-11-30"
+    assert python["projection_as_of"] != "2026-11-30"
     assert rust["matchups"] == python["matchups"] and rust["line"] == python["line"]
 
     # an answer that names other players: logged, and the window goes on Python's prices
@@ -355,7 +357,7 @@ def test_the_engine_prices_the_line_when_the_service_answers(monkeypatch):
     assert [p for p, _, _ in asked[1:]] == ["/v1/league/line", sls.oc.LINE_PATH]
     failed = [e for e in logs if e["event"] == "optimizer_answer_failed"]
     assert failed[0]["endpoint"] == "league_line" and "roster" in failed[0]["detail"]
-    assert again["players"] == python["players"] or again["projection_as_of"] == python["projection_as_of"]
+    assert again["players"] == python["players"] and again["projection_as_of"] == python["projection_as_of"]
 
 
 def python_rehold(out):

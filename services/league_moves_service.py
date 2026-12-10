@@ -27,6 +27,7 @@ from core.errors import BadRequestError
 from core.logging import get_logger
 from db.base import run_db
 from schemas.common import LeagueInfo
+from schemas.league_moves import FoundTrade, FreeAgentMove, PartnerFreeAgentMove
 from services import league_moves as lm
 from services import optimizer_client
 from services import league_projection as lp
@@ -157,26 +158,29 @@ _TRADE_FIELDS = {"from_day": str, "days": int, "trades": list, "free_agent_moves
 
 
 def check_trades(answer: Mapping[str, Any]) -> None:
-    """The service's trade search as `find_trades` answers one, or ValueError: the service reads
-    its fields and the notes add up each free-agent move's gain a week."""
+    """The service's trade search as `find_trades` answers one, or ValueError: the fields the service
+    reads are there, and each trade and free-agent move reads as the response's own model (the old
+    path built them in `trades_response`; this one passes the service's rows through)."""
     for key, kind in _TRADE_FIELDS.items():
         value = answer.get(key)
         if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
             raise ValueError(f"the trade search's {key} is {value!r}")
     date.fromisoformat(answer["from_day"])            # the notes name the day
-    for key in ("start", "end"):
-        if answer.get(key) is not None and not isinstance(answer[key], str):
+    for key in ("start", "end"):                      # None when the window has no days left
+        if key not in answer:
+            raise ValueError(f"the trade search has no {key}")
+        if answer[key] is not None and not isinstance(answer[key], str):
             raise ValueError(f"the trade search's {key} is {answer[key]!r}")
-
-    def named(p: Any) -> bool:
-        return isinstance(p, dict) and isinstance(p.get("name"), str)
-
     for m in answer["free_agent_moves"]:
-        if not isinstance(m, dict) or not named(m.get("add")) or not (m.get("drop") is None or named(m["drop"])):
-            raise ValueError("a free-agent move without the players it moves")
-        gain = m.get("gain_week")
-        if gain is not None and (isinstance(gain, bool) or not isinstance(gain, (int, float))):
-            raise ValueError(f"a free-agent move's gain a week is {gain!r}")
+        if not isinstance(m, dict) or "gain_week" not in m:
+            raise ValueError("a free-agent move without its gain a week")   # the notes add them up
+    # a ValidationError is a ValueError
+    for t in answer["trades"]:
+        FoundTrade.model_validate(t)
+    for m in answer["free_agent_moves"]:
+        FreeAgentMove.model_validate(m)
+    for m in answer["partner_free_agent_moves"]:
+        PartnerFreeAgentMove.model_validate(m)
 
 
 def move_body(move: lm.Move) -> dict[str, Any]:

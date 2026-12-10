@@ -392,3 +392,15 @@ def test_trades_are_found_on_the_engine_s_prices_then_python_s(service):
     failed = [e for e in logs if e["event"] == "optimizer_answer_failed"]
     assert [e["endpoint"] for e in failed] == ["league_trades", "trades_find"]
     assert "tried" in failed[0]["detail"]
+
+    # a trade or move the response can't carry, or a field find_trades reads gone: the same
+    move = found["free_agent_moves"][0] if found["free_agent_moves"] else {"add": {"name": "X"}}
+    no_gain = {k: v for k, v in move.items() if k != "gain_week"}
+    no_start = {k: v for k, v in found.items() if k != "start"}
+    for answer in ({**found, "trades": [{}]}, {**found, "partner_free_agent_moves": [{"add": {"name": "X"}}]},
+                   {**found, "free_agent_moves": [no_gain]}, no_start):
+        answer = {**answer, "engine": ENGINE}
+        _post_answers(service, {fc.PATHS["league_trades"]: answer, oc.TRADES_PATH: down})
+        with capture_logs() as logs:
+            assert asyncio.run(lms.find_trades(7, _league_info(), today=MON)) == python
+        assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"][0] == "league_trades"
