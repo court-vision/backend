@@ -23,6 +23,7 @@ from structlog.testing import capture_logs
 
 from core.request_timing import BUCKET_ATTR, SERVICE_MS_ATTR
 from core.settings import settings
+from services import fantasy_client
 from services import league_moves as lm
 from services import league_moves_service as lms
 from services import league_projection as lp
@@ -61,8 +62,11 @@ KW = dict(adds=2, day_limits=[1, None, 1], rehold_after=2, position_room=ROOM)
 
 @pytest.fixture
 def shadow(monkeypatch):
-    """The service set up (its address and token), and an empty dashboard queue."""
+    """The service set up (its address and token), and an empty dashboard queue. The league routes
+    (engine prices, `services.fantasy_client`) are switched off: these tests are the step after them,
+    Rust on Python's prices."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
+    monkeypatch.setattr(fantasy_client, "RUST_ANSWERS", frozenset())
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     return monkeypatch
