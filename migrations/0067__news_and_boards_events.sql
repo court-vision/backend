@@ -16,13 +16,15 @@
 -- A third kind, verdict.reaction {players, dates, changes}, has no trigger: which verdict changes a
 -- late scratch answers is the availability run's decision (out, doubtful or available, game not
 -- tipped, and a verdict written the evening before counts on its game's own day), so the run
--- records the event itself with ops.emit_event, in the transaction that wrote the verdicts. It
--- needs to look the function up, hence USAGE on the schema for every role; the tables stay private.
+-- records the event itself with ops.emit_event, right after it writes the verdicts. It needs to
+-- look the function up, hence USAGE on the schema for every role; the tables stay private.
 --
 -- ops.event_answers: an event job that acts once per item of an event (the late-scratch swap, one
--- verdict change at a time) records each item it answered, so an event sent to it twice (a retry
--- after a timeout, a restart before cron-runner marked it handled) does not swap or email twice.
--- It goes with its event when cron-runner deletes events past 14 days.
+-- verdict change at a time) claims each item before it acts (claimed_at) and marks it answered
+-- after (answered_at), so an event sent to it twice (a retry after a timeout, a restart before
+-- cron-runner marked it handled) does not swap or email twice. A claim never answered (the process
+-- died mid-answer) is taken again after the job's lease (services/event_jobs.py). It goes with its
+-- event when cron-runner deletes events past 14 days.
 
 GRANT USAGE ON SCHEMA ops TO PUBLIC;
 
@@ -30,7 +32,8 @@ CREATE TABLE IF NOT EXISTS ops.event_answers (
     event_id     bigint                   NOT NULL REFERENCES ops.events (id) ON DELETE CASCADE,
     job          text                     NOT NULL,
     item         text                     NOT NULL,
-    answered_at  timestamp with time zone NOT NULL DEFAULT now(),
+    claimed_at   timestamp with time zone NOT NULL DEFAULT now(),
+    answered_at  timestamp with time zone,
     PRIMARY KEY (event_id, job, item)
 );
 

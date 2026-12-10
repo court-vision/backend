@@ -97,11 +97,22 @@ def test_a_role_without_ops_access_can_record_its_own_event(bus):
 
 def test_an_item_is_claimed_once_per_event_and_job_and_goes_with_its_event(bus):
     event_id = bus.execute_sql("SELECT ops.emit_event('verdict.reaction', '{}'::jsonb)").fetchone()[0]
+    item = f"{P}:2026-12-10"
 
-    assert event_jobs.claim(event_id, f"{P}:2026-12-10") is True
-    assert event_jobs.claim(event_id, f"{P}:2026-12-10") is False  # sent again: already answered
-    event_jobs.release(event_id, f"{P}:2026-12-10")  # its answer raised: free to answer again
-    assert event_jobs.claim(event_id, f"{P}:2026-12-10") is True
+    assert event_jobs.claim(event_id, item) == "claimed"
+    assert event_jobs.claim(event_id, item) == "busy"     # still being answered: not counted answered
+    event_jobs.release(event_id, item)                    # its answer raised: free to answer again
+    assert event_jobs.claim(event_id, item) == "claimed"
+    event_jobs.answered(event_id, item)
+    assert event_jobs.claim(event_id, item) == "done"     # sent again after: already answered
+
+    # A claim its process never answered is taken again once the lease has run out
+    other = f"{P}:2026-12-11"
+    assert event_jobs.claim(event_id, other) == "claimed"
+    bus.execute_sql("UPDATE ops.event_answers SET claimed_at = now() - interval '16 minutes' WHERE item = %s",
+                    (other,))
+    assert event_jobs.claim(event_id, other) == "claimed"
+    assert event_jobs.claim(event_id, other) == "busy"
 
     bus.execute_sql("DELETE FROM ops.events WHERE id = %s", (event_id,))
     assert bus.execute_sql("SELECT count(*) FROM ops.event_answers").fetchone()[0] == 0

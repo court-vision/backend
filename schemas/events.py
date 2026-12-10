@@ -57,6 +57,8 @@ class LateScratchEventsData(ApiModel):
     changes: int                                 # verdict changes the events carried
     answered: list[LateScratchAnswer]
     already_answered: int                        # sent before (a retry): not answered again
+    superseded: int = 0                          # the verdict has moved on since: the newer change answers
+    busy: int = 0                                # another call holds the claim: sent again later
     unreadable: int                              # a change the swap can't take (a verdict it does not answer)
 
 

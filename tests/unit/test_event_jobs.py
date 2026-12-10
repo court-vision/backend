@@ -62,20 +62,28 @@ def test_dime_hears_the_verdicts_and_the_news(monkeypatch):
 @pytest.fixture
 def swap(monkeypatch):
     """The swap, the claims and the emails, stubbed: what was answered, claimed and mailed."""
-    state = {"claimed": set(), "released": [], "reacted": [], "mailed": [], "teams": None, "raise": set()}
+    state = {"claims": {}, "released": [], "reacted": [], "mailed": [], "teams": None, "raise": set(),
+             "stored": {}}
 
     async def run_db(_name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
     def claim(event_id, item):
-        if (event_id, item) in state["claimed"]:
-            return False
-        state["claimed"].add((event_id, item))
-        return True
+        held = state["claims"].get((event_id, item))
+        if held is None:
+            state["claims"][(event_id, item)] = "claimed"
+            return "claimed"
+        return "done" if held == "answered" else "busy"
+
+    def answered(event_id, item):
+        state["claims"][(event_id, item)] = "answered"
 
     def release(event_id, item):
-        state["claimed"].discard((event_id, item))
+        state["claims"].pop((event_id, item), None)
         state["released"].append((event_id, item))
+
+    def stored_verdict(player_id, game_date):
+        return state["stored"].get(player_id, "out")
 
     async def react(req):
         if req.player_id in state["raise"]:
@@ -85,13 +93,15 @@ def swap(monkeypatch):
         return LineupReactResp(status=ApiStatus.SUCCESS, message="ok",
                                data=LineupReactData(player_id=req.player_id, verdict=req.verdict, teams=teams))
 
-    def send(req, team):
+    async def send(req, team):
         state["mailed"].append((req.player_id, team.team_id))
         return True
 
     monkeypatch.setattr(event_jobs, "run_db", run_db)
     monkeypatch.setattr(event_jobs, "claim", claim)
+    monkeypatch.setattr(event_jobs, "answered", answered)
     monkeypatch.setattr(event_jobs, "release", release)
+    monkeypatch.setattr(event_jobs, "stored_verdict", stored_verdict)
     monkeypatch.setattr(late.LateScratchService, "react", staticmethod(react))
     monkeypatch.setattr(event_jobs, "_send", send)
     return state
@@ -145,6 +155,31 @@ def test_a_change_whose_answer_raised_is_released_and_the_call_asks_to_be_sent_a
     assert [a.player_id for a in retry.data.answered] == [7] and retry.data.already_answered == 1
 
 
+def test_a_change_the_verdict_has_moved_past_is_not_answered(swap):
+    """Out, then back to available before a retry reached the first: the stored verdict is the
+    newer one, so the out change benches no one and its claim is closed; the newer change answers."""
+    swap["stored"] = {WEMBY: "available"}
+    out = change(at="2026-12-10T22:40:00+00:00")
+    back = change(verdict="available", previous_verdict="out", at="2026-12-10T22:55:00+00:00")
+    req = EventsReq(events=[reaction(1, out), reaction(2, back)])
+
+    resp = asyncio.run(event_jobs.late_scratch(req))
+
+    assert resp.status == ApiStatus.SUCCESS and resp.data.superseded == 1
+    assert [(r.player_id, r.verdict) for r in swap["reacted"]] == [(WEMBY, "available")]
+    assert swap["claims"][(1, f"{WEMBY}:2026-12-10")] == "answered"
+
+
+def test_a_change_another_call_still_holds_is_sent_again_not_counted_answered(swap):
+    swap["claims"][(1, f"{WEMBY}:2026-12-10")] = "claimed"   # mid-answer elsewhere, lease not run out
+    req = EventsReq(events=[reaction(1, change(), change(pid=7))])
+
+    resp = asyncio.run(event_jobs.late_scratch(req))
+
+    assert resp.status == ApiStatus.SERVER_ERROR and resp.data.busy == 1
+    assert [r.player_id for r in swap["reacted"]] == [7]
+
+
 def test_a_change_the_swap_does_not_answer_is_counted_not_sent(swap):
     req = EventsReq(events=[reaction(1, change(verdict="questionable")), news(2, 5)])
 
@@ -162,13 +197,17 @@ def test_the_email_says_what_the_swap_did(monkeypatch):
             sent.append((user, team, result, prefs))
             return NotificationResult(success=True)
 
+    async def run_db(_name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(event_jobs, "run_db", run_db)
     monkeypatch.setattr(event_jobs, "recipient", lambda user_id, team_id: ("user", "team", "prefs"))
     monkeypatch.setattr(event_jobs, "NotificationService", Notifier)
     req = event_jobs._request(change())
     team = LineupReactTeam(team_id=21, user_id=11, level="notify", outcome="planned", moves=[MOVE],
                            player_name="Victor Wembanyama", reason="tier_a_bench")
 
-    assert event_jobs._send(req, team) is True
+    assert asyncio.run(event_jobs._send(req, team)) is True
     [(_, _, body, prefs)] = sent
     assert prefs == "prefs"
     assert body["outcome"] == "planned" and body["level"] == "notify" and body["verdict"] == "out"
@@ -177,6 +216,14 @@ def test_the_email_says_what_the_swap_did(monkeypatch):
 
 
 def test_an_owner_who_is_gone_is_not_emailed(monkeypatch):
+    seen = []
+
+    async def run_db(name, fn, *args, **kwargs):
+        seen.append(name)   # the recipient's queries go through the pooled-connection runner
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(event_jobs, "run_db", run_db)
     monkeypatch.setattr(event_jobs, "recipient", lambda user_id, team_id: None)
     team = LineupReactTeam(team_id=21, user_id=11, level="act", outcome="applied", moves=[MOVE])
-    assert event_jobs._send(event_jobs._request(change()), team) is False
+    assert asyncio.run(event_jobs._send(event_jobs._request(change()), team)) is False
+    assert seen == ["event_jobs.recipient"]
