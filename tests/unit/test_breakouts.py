@@ -7,6 +7,7 @@ The data platform writes the snapshot rows and the engine answers the nights; th
 shapes, built by hand.
 """
 
+from dataclasses import replace
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -227,6 +228,21 @@ def test_the_engines_nights_are_read_when_it_answers_and_kept_a_minute(wired):
     assert (asked["start"], asked["end"]) == ("2026-12-08", "2026-12-18")
     read(limit=20)
     assert len(wired.asked) == 1                                   # the same answer for a minute
+
+
+def test_a_rerun_the_prices_have_picked_up_is_read_at_once(wired):
+    # the morning's state: the backup's boost is the morning's
+    wired.snapshot = replace(spurs(), engine_version=7)
+    wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: night(0.97, 24.5), 4: night(0.97, 12.5)})
+    assert [(c.beneficiary.nba_player_id, c.signals.projected_min_boost) for c in read().data.candidates] == [(3, 6.5)]
+    # the engine reruns on a ruling and the prices read its new state: the list asks again
+    # within the minute and shows the rerun's minutes
+    wired.snapshot = replace(spurs(), engine_version=8)
+    wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: night(0.97, 27.0), 4: night(0.97, 12.5)})
+    assert [(c.beneficiary.nba_player_id, c.signals.projected_min_boost) for c in read().data.candidates] == [(3, 9.0)]
+    assert len(wired.asked) == 2
+    read()
+    assert len(wired.asked) == 2                                   # and that answer is kept in turn
 
 
 def test_a_verdict_since_the_morning_caps_the_engines_chance_too(wired):
