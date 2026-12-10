@@ -15,11 +15,16 @@ display preview.
 
 A free agent list that doesn't load prices the rosters alone, and says so. ESPN points
 leagues only, as the league projection: the same 400 codes for anything else.
+
+The features service prices the window (`league_projection_service.rust_answer`): every player's
+nights from the pricing engine's newest state, those the snapshot doesn't carry at the values
+above. `services.league_values.price_league` is the fallback.
 """
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from datetime import date
 from typing import Any, Optional, Sequence
 
@@ -31,6 +36,7 @@ from schemas.common import LeagueInfo
 from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
+from services import optimizer_client
 
 log = get_logger("league_values")
 
@@ -170,8 +176,21 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         current_matchup=current, regular_season_matchups=regular, playoff_teams=playoff_teams,
         roster_slots=lps.roster_slots(payload), mine=mine, today_left=await lps.games_left_today(today),
     )
-    result = await run_cpu("league_values.price", lv.price_league, league, [p for _, p in pool], weeks, today,
-                           first, last, key)
+    # Rust prices the league from the engine; Python prices the stored snapshot when it can't
+    answer = await lps.rust_answer("league_values", league, weeks, today, league_info,
+                                   free_agents=tuple(p for _, p in pool),
+                                   window={"key": key, "first": first, "last": last})
+    if answer is not None:
+        try:
+            as_of = answer["engine"]["as_of"]           # before the rosters and pool are replaced
+            result, rosters, pool = from_rust(answer, rosters, pool)
+        except (KeyError, TypeError, ValueError) as exc:
+            optimizer_client.answer_failed("league_values", exc, {"league_id": league_info.league_id})
+            answer = None
+    if answer is None:
+        result = await run_cpu("league_values.price", lv.price_league, league, [p for _, p in pool], weeks, today,
+                               first, last, key)
+        as_of = snapshot.as_of.isoformat() if snapshot else None
 
     players = []
     for (tid, team_name, es), roster in zip(entries, rosters):
@@ -190,14 +209,13 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
     unplayed = [p.name for p in priced if p.unplayed]
     unprojected = sum(1 for p in priced if not p.projected and not p.unplayed)
     log.info("league_values_built", league_id=league_info.league_id, window=f"{first}-{last}",
-             rostered=sum(len(r.players) for r in rosters), free_agents=len(pool),
-             live_as_of=str(snapshot.as_of) if snapshot else None,
-             today_read_live=league.today_left is not None)
+             rostered=sum(len(r.players) for r in rosters), free_agents=len(pool), live_as_of=as_of,
+             today_read_live=league.today_left is not None, engine="rust" if answer is not None else "python")
     return {
         "league_name": (payload.get("settings") or {}).get("name"),
         "format": "points",
         "today": today.isoformat(),
-        "projection_as_of": snapshot.as_of.isoformat() if snapshot else None,
+        "projection_as_of": as_of,
         "current_matchup": current,
         "regular_season_matchups": regular,
         "final_matchup": result["final_matchup"],
@@ -207,6 +225,48 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         "free_agents_read": len(pool) if listed is not None else None,
         "ranked_players": len(result["free_agents"]) + sum(len(r.players) for r in rosters),
         "tiers": result["tiers"],
-        "notes": notes_for(result, snapshot.as_of if snapshot else None, unprojected,
+        "notes": notes_for(result, date.fromisoformat(as_of) if as_of else None, unprojected,
                            len(pool) if listed is not None else None, mine, unplayed),
     }
+
+
+PRICE_FIELDS = tuple(f.name for f in dataclasses.fields(lv.Price))
+COUNT_FIELDS = frozenset({"team_games", "window_rank", "season_rank"})
+
+
+def _price_field(row: dict[str, Any], key: str) -> Any:
+    """One field of a service price, checked as `lv.Price` types it (a dataclass checks nothing): a
+    number, an integer for counts and ranks, None only for a free agent's `started`."""
+    value = row[key]
+    if key == "started" and value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int if key in COUNT_FIELDS else (int, float)):
+        raise ValueError(f"the service's {key} is {value!r}")
+    return value
+
+
+def from_rust(answer: dict[str, Any], rosters: Sequence[lp.Roster], pool: Sequence[tuple]
+              ) -> tuple[dict[str, Any], tuple, list]:
+    """The service's answer in `price_league`'s shape (rostered prices by league team id), and the
+    rosters and free agents as it priced them: projected, unplayed and NBA team as the engine has
+    them."""
+    def priced(p: lp.ProjPlayer, row: dict[str, Any]) -> lp.ProjPlayer:
+        return dataclasses.replace(p, projected=bool(row["projected"]), unplayed=bool(row["unplayed"]),
+                                   team=row.get("team") or p.team)
+
+    def price(row: dict[str, Any]) -> lv.Price:
+        return lv.Price(**{k: _price_field(row, k) for k in PRICE_FIELDS})
+
+    rostered = answer["rostered"]
+    if len(rostered) != len(rosters) or len(answer["free_agents"]) != len(pool):
+        raise ValueError("the service priced another league")
+    result = dict(answer, rostered={}, free_agents=[price(row) for row in answer["free_agents"]])
+    out_rosters = []
+    for roster, rows in zip(rosters, rostered):
+        if len(rows) != len(roster.players):
+            raise ValueError(f"{len(rows)} prices for {len(roster.players)} players")
+        result["rostered"][roster.league_team_id] = [price(row) for row in rows]
+        out_rosters.append(dataclasses.replace(
+            roster, players=tuple(priced(p, row) for p, row in zip(roster.players, rows))))
+    out_pool = [(f, priced(p, row)) for (f, p), row in zip(pool, answer["free_agents"])]
+    return result, tuple(out_rosters), out_pool

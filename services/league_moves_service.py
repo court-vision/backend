@@ -11,7 +11,9 @@ protected players (`roster_protection`), and says when they couldn't be read; it
 free-agent moves worth making before any trade, which every trade counts from. ESPN points
 leagues only, as the projection, with the same 400 codes for anything else. The Rust trade
 finder on the features service answers the search, with Python's as the fallback
-(`optimizer_client.answer_trades`).
+(`optimizer_client.answer_trades`), and the move tester there tests a move on the pricing
+engine's prices (`league_projection_service.rust_answer`), with `league_moves.move_test` as the
+fallback.
 """
 
 from __future__ import annotations
@@ -123,21 +125,36 @@ async def move_test(league_info: LeagueInfo, move: lm.Move, *, today: Optional[d
 
     today = today or fantasy_today()
     read, free_agents, loaded = await _read(league_info, today)
-    try:
-        result = await run_cpu("league_moves.test", lm.move_test, read.league, read.weeks, today, free_agents, move,
-                               runs=runs, seed=read.seed)
-    except lm.MoveError as e:
-        raise BadRequestError(e.code, e.message) from None
+    # Rust prices the league from the engine (a move it can't take is refused with Python's own
+    # code); Python tests it on the stored snapshot when the service can't answer
+    result = await lps.rust_answer("league_move", read.league, read.weeks, today, league_info, seed=read.seed,
+                                   runs=runs, free_agents=tuple(free_agents), move=move_body(move))
+    if result is not None:
+        as_of = result.pop("engine")["as_of"]
+        result.pop("ms", None)
+    else:
+        try:
+            result = await run_cpu("league_moves.test", lm.move_test, read.league, read.weeks, today, free_agents,
+                                   move, runs=runs, seed=read.seed)
+        except lm.MoveError as e:
+            raise BadRequestError(e.code, e.message) from None
+        as_of = read.snapshot.as_of.isoformat() if read.snapshot else None
     log.info("league_move_tested", league_id=league_info.league_id, give=len(move.give), get=len(move.get),
-             add=len(move.add), drop=len(move.drop), partner=move.partner)
+             add=len(move.add), drop=len(move.drop), partner=move.partner, live_as_of=as_of)
     return {
         "league_name": (read.payload.get("settings") or {}).get("name"),
         "format": "points",
         "today": today.isoformat(),
-        "projection_as_of": read.snapshot.as_of.isoformat() if read.snapshot else None,
+        "projection_as_of": as_of,
         **result,
         "notes": move_notes(result, read, loaded),
     }
+
+
+def move_body(move: lm.Move) -> dict[str, Any]:
+    """A move as the service takes it (`fantasy::moves::MoveIn`), by ESPN ids."""
+    return {"give": list(move.give), "get": list(move.get), "add": list(move.add), "drop": list(move.drop),
+            "partner": move.partner}
 
 
 async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional[str] = None,

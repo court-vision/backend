@@ -1,7 +1,9 @@
 """
 League projections for one owned team (the Analysis desk plan, step 1): one ESPN
 league read with every roster, the morning's live projection, the season calendar,
-then `services.league_projection.project` on the CPU pool.
+then the features service's league projection, priced by the pricing engine there
+(`rust_answer`, `services.fantasy_client`), with `services.league_projection.project`
+on the CPU pool as the fallback.
 
 The read is the same one Dime's get_league makes with all rosters. Each rostered
 player is valued under the league's own point weights: his live-projection line per
@@ -26,6 +28,7 @@ server, so both answer 400 with a code the desk can show.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import zlib
 from dataclasses import dataclass
@@ -40,7 +43,7 @@ from core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
-from services import league_overview, live_projection, schedule_service
+from services import fantasy_client, league_overview, live_projection, optimizer_client, schedule_service
 from services import league_projection as lp
 from services.draft_congestion import NON_STARTING_SLOTS, week_from_calendar
 from utils.espn_helpers import POSITION_MAP
@@ -491,22 +494,43 @@ async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = 
     league, snapshot, rosters = read.league, read.snapshot, read.league.rosters
     left, mine, tiebreaker = league.today_left, league.mine, read.tiebreaker
     playoff_teams = league.playoff_teams
-    result = await run_cpu("league_projection.project", lp.project, league, read.weeks, today, runs=runs,
-                           seed=read.seed)
+    # Rust prices the league from the engine; Python projects the stored snapshot when it can't
+    result = await rust_answer("league_projection", league, read.weeks, today, league_info, seed=read.seed, runs=runs)
+    engine = "rust" if result is not None else "python"
+    if result is not None:
+        as_of = result.pop("engine")["as_of"]
+        result.pop("ms", None)
+    else:
+        result = await run_cpu("league_projection.project", lp.project, league, read.weeks, today, runs=runs,
+                               seed=read.seed)
+        as_of = snapshot.as_of.isoformat() if snapshot else None
 
     log.info("league_projection_built", league_id=league_info.league_id, teams=len(rosters),
-             runs=result["simulations"], live_as_of=str(snapshot.as_of) if snapshot else None,
-             live_score=left is not None)
+             runs=result["simulations"], live_as_of=as_of, live_score=left is not None, engine=engine)
     return {
         "league_name": (payload.get("settings") or {}).get("name"),
         "format": "points",
         "today": today.isoformat(),
-        "projection_as_of": snapshot.as_of.isoformat() if snapshot else None,
+        "projection_as_of": as_of,
         "teams_count": len(rosters),
         "playoff_teams": playoff_teams,
         "seed_tiebreaker": tiebreaker,
         "lineup_slots": {k: v for k, v in league.roster_slots.items() if k not in ("BE", "IR")},
         **result,
-        "notes": notes_for(result, snapshot.as_of if snapshot else None, mine,
+        "notes": notes_for(result, date.fromisoformat(as_of) if as_of else None, mine,
                            divisions=read.divisions, tiebreaker=tiebreaker),
     }
+
+
+async def rust_answer(kind: str, league: lp.League, weeks: Any, today: date, league_info: LeagueInfo, *,
+                      seed: int = 0, runs: int = lp.SIMULATIONS, free_agents: tuple = (),
+                      **extra: Any) -> Optional[dict[str, Any]]:
+    """The league math from the features service (`services.fantasy_client`), or None when Python
+    should work it out. `extra` goes in the body beside the league (a values window, a move)."""
+    if kind not in fantasy_client.RUST_ANSWERS or not optimizer_client.enabled():
+        return None
+    weights = await run_db("league_projection.weights", fantasy_client.league_weights, league_info)
+    request = fantasy_client.league_request(league, weeks, today, weights, seed=seed, runs=runs,
+                                            free_agents=free_agents)
+    body = {"league": request, **extra} if extra else request
+    return await asyncio.to_thread(fantasy_client.answer, kind, body, {"league_id": league_info.league_id})
