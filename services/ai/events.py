@@ -5,10 +5,11 @@ step 6).
 The scheduled check-ins (services/ai/checkins.py) run on a clock. This is what
 starts one when something happens instead: a player's availability verdict
 changes before his game, or the news feed stores an item about his health, role
-or roster spot. data-platform posts both (POST /v1/internal/jobs/checkins/events):
-the availability pipeline every 2-minute tick that resolved a verdict change for
-a game not yet tipped (its late-scratch events), the news feed every 5 minutes
-for the items it stored. They carry keys only; the facts are read here from the
+or roster spot. Both are events on the trigger runner's bus: the availability
+pipeline's verdict.reaction (a verdict change for a game not yet tipped, its
+late-scratch events) and news.stored (each item the news feed stored), which
+cron-runner's dime-events job sends to POST /v1/internal/jobs/events/dime
+(services/event_jobs.py). They carry keys only; the facts are read here from the
 tables the pipelines wrote.
 
 For each team Dime runs (live, allowlisted) whose Late scratches row is at AI
@@ -385,8 +386,8 @@ def forget_roster(team_id: int) -> None:
 
 async def receive(availability: Sequence[tuple[int, date]], news: Sequence[int],
                   now: Optional[datetime] = None) -> dict[str, Any]:
-    """What data-platform posted: record each fact as an event on every team Dime runs that rosters
-    the player, then kick each team that got a new one."""
+    """What came in (the dime-events job, or a hand call): record each fact as an event on every
+    team Dime runs that rosters the player, then kick each team that got a new one."""
     from services.ai import checkins
     now = now or _now()
     out: dict[str, Any] = {"off": False, "teams": 0, "facts": 0, "recorded": 0, "started": []}

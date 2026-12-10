@@ -19,9 +19,9 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def events(integration_db):
-    integration_db.execute_sql("TRUNCATE ops.events, ops.events_handled, nba.pipeline_batches RESTART IDENTITY")
+    integration_db.execute_sql("TRUNCATE ops.events, ops.events_handled, nba.pipeline_batches RESTART IDENTITY CASCADE")
     yield integration_db
-    integration_db.execute_sql("TRUNCATE ops.events, ops.events_handled, nba.pipeline_batches RESTART IDENTITY")
+    integration_db.execute_sql("TRUNCATE ops.events, ops.events_handled, nba.pipeline_batches RESTART IDENTITY CASCADE")
 
 
 def _open(db, category: str, nba_date: date, decision: str = "dispatched") -> str:
@@ -133,7 +133,7 @@ def inputs(integration_db):
         db.execute_sql("DELETE FROM nba.player_profiles WHERE player_id IN (%s, %s)", (P1, P2))
         db.execute_sql("DELETE FROM nba.players WHERE id IN (%s, %s)", (P1, P2))
         db.execute_sql("DELETE FROM nba.teams WHERE id IN ('ZZA', 'ZZB', 'ZZC')")
-        db.execute_sql("TRUNCATE ops.events, ops.events_handled RESTART IDENTITY")
+        db.execute_sql("TRUNCATE ops.events, ops.events_handled RESTART IDENTITY CASCADE")
 
     # Other files roll a migration back and forward again (0035 recreates nba.player_availability),
     # which drops this migration's triggers on that table: put them back (the file is idempotent).
