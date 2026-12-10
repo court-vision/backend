@@ -189,7 +189,17 @@ async def dime_events(req: EventsReq):
     return respond(await event_jobs.dime(req))
 
 
-@router.post("/events/late-scratch", response_model=LateScratchEventsResp)
+@router.post(
+    "/events/late-scratch",
+    response_model=LateScratchEventsResp,
+    responses={
+        500: {
+            "model": LateScratchEventsResp,
+            "description": "A change's answer raised, or another call still holds it (INTERNAL_ERROR); "
+                           "send the events again. The counts in `data` are still filled.",
+        },
+    },
+)
 async def late_scratch_events(req: EventsReq):
     """cron-runner's late-scratch job: each change a verdict.reaction event carries is answered on every
     team at notify or act, in the order the verdicts changed, and the owner emailed what it did or
