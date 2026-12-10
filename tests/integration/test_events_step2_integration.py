@@ -114,6 +114,16 @@ def test_an_item_is_claimed_once_per_event_and_job_and_goes_with_its_event(bus):
     assert event_jobs.claim(event_id, other) == "claimed"
     assert event_jobs.claim(event_id, other) == "busy"
 
+    # Each team's answer to a change is its own row: a release of the change keeps them
+    assert event_jobs.answered_teams(event_id, other) == frozenset()
+    event_jobs.team_answered(event_id, other, 21)
+    event_jobs.team_answered(event_id, other, 22)
+    event_jobs.team_answered(event_id, other, 22)        # recorded twice: still one row
+    event_jobs.team_answered(event_id, item, 23)          # another change's team
+    event_jobs.release(event_id, other)
+    assert event_jobs.answered_teams(event_id, other) == frozenset({21, 22})
+    assert event_jobs.claim(event_id, other) == "claimed"
+
     bus.execute_sql("DELETE FROM ops.events WHERE id = %s", (event_id,))
     assert bus.execute_sql("SELECT count(*) FROM ops.event_answers").fetchone()[0] == 0
 

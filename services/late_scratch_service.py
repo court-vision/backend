@@ -164,10 +164,14 @@ def _swaps_today(team_id: int, nba_date: date) -> tuple[int, set[int]]:
 class LateScratchService:
 
     @staticmethod
-    async def react(req: LineupReactReq) -> LineupReactResp:
+    async def react(req: LineupReactReq, skip: frozenset[int] = frozenset()) -> LineupReactResp:
+        """Answer the change on every team at notify or act, except the teams in `skip` (those an
+        earlier pass over the same change already answered: services/event_jobs.py)."""
         teams = await run_db("late_scratch.teams", _teams)
         results: list[LineupReactTeam] = []
         for team_id, user_id, level in teams:
+            if team_id in skip:
+                continue
             try:
                 results.append(await LateScratchService._team_locked(req, team_id, user_id, level))
             except Exception as exc:  # one team's failure must not cost the rest their results

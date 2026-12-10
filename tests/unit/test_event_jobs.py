@@ -62,8 +62,8 @@ def test_dime_hears_the_verdicts_and_the_news(monkeypatch):
 @pytest.fixture
 def swap(monkeypatch):
     """The swap, the claims and the emails, stubbed: what was answered, claimed and mailed."""
-    state = {"claims": {}, "released": [], "reacted": [], "mailed": [], "teams": None, "raise": set(),
-             "stored": {}}
+    state = {"claims": {}, "released": [], "reacted": [], "skipped": [], "mailed": [], "teams": None,
+             "raise": set(), "stored": {}, "team_rows": set(), "today": date(2026, 12, 10)}
 
     async def run_db(_name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
@@ -85,11 +85,18 @@ def swap(monkeypatch):
     def stored_verdict(player_id, game_date):
         return state["stored"].get(player_id, "out")
 
-    async def react(req):
+    def answered_teams(event_id, item):
+        return frozenset(t for (e, i, t) in state["team_rows"] if (e, i) == (event_id, item))
+
+    def team_answered(event_id, item, team_id):
+        state["team_rows"].add((event_id, item, team_id))
+
+    async def react(req, skip=frozenset()):
         if req.player_id in state["raise"]:
             raise RuntimeError("board read blew up")
         state["reacted"].append(req)
-        teams = state["teams"] or []
+        state["skipped"].append(skip)
+        teams = [t for t in state["teams"] or [] if t.team_id not in skip]
         return LineupReactResp(status=ApiStatus.SUCCESS, message="ok",
                                data=LineupReactData(player_id=req.player_id, verdict=req.verdict, teams=teams))
 
@@ -102,6 +109,9 @@ def swap(monkeypatch):
     monkeypatch.setattr(event_jobs, "answered", answered)
     monkeypatch.setattr(event_jobs, "release", release)
     monkeypatch.setattr(event_jobs, "stored_verdict", stored_verdict)
+    monkeypatch.setattr(event_jobs, "answered_teams", answered_teams)
+    monkeypatch.setattr(event_jobs, "team_answered", team_answered)
+    monkeypatch.setattr(event_jobs, "nba_date_et", lambda: state["today"])
     monkeypatch.setattr(late.LateScratchService, "react", staticmethod(react))
     monkeypatch.setattr(event_jobs, "_send", send)
     return state
@@ -178,6 +188,42 @@ def test_a_change_another_call_still_holds_is_sent_again_not_counted_answered(sw
 
     assert resp.status == ApiStatus.SERVER_ERROR and resp.data.busy == 1
     assert [r.player_id for r in swap["reacted"]] == [7]
+
+
+def test_a_team_whose_board_could_not_be_read_is_answered_on_the_next_pass_alone(swap):
+    """ESPN failed one team's read: the teams answered keep their answers (no second swap or email),
+    the change is sent again, and the next pass answers only the team that failed."""
+    swap["teams"] = [
+        LineupReactTeam(team_id=21, user_id=11, level="act", outcome="applied", moves=[MOVE]),
+        LineupReactTeam(team_id=22, user_id=12, level="notify", outcome="planned", moves=[MOVE]),
+        LineupReactTeam(team_id=23, user_id=13, level="act", outcome="failed", reason="read_failed"),
+    ]
+    req = EventsReq(events=[reaction(1, change())])
+
+    first = asyncio.run(event_jobs.late_scratch(req))
+
+    assert first.status == ApiStatus.SERVER_ERROR and first.data.answered == []
+    assert swap["mailed"] == [(WEMBY, 21), (WEMBY, 22)]
+    assert swap["released"] == [(1, f"{WEMBY}:2026-12-10")]
+
+    swap["teams"][2] = LineupReactTeam(team_id=23, user_id=13, level="act", outcome="applied", moves=[MOVE])
+    second = asyncio.run(event_jobs.late_scratch(req))
+
+    assert second.status == ApiStatus.SUCCESS
+    assert swap["skipped"][1] == frozenset({21, 22})
+    assert swap["mailed"] == [(WEMBY, 21), (WEMBY, 22), (WEMBY, 23)]
+    assert [(a.teams, a.applied, a.emailed) for a in second.data.answered] == [(1, 1, 1)]
+    assert swap["claims"][(1, f"{WEMBY}:2026-12-10")] == "answered"
+
+
+def test_a_failed_read_is_final_once_the_game_day_is_over(swap):
+    swap["today"] = date(2026, 12, 11)
+    swap["teams"] = [LineupReactTeam(team_id=23, user_id=13, level="act", outcome="failed", reason="read_failed")]
+
+    resp = asyncio.run(event_jobs.late_scratch(EventsReq(events=[reaction(1, change())])))
+
+    assert resp.status == ApiStatus.SUCCESS and [a.teams for a in resp.data.answered] == [1]
+    assert swap["released"] == []
 
 
 def test_a_change_the_swap_does_not_answer_is_counted_not_sent(swap):

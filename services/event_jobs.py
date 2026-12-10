@@ -12,10 +12,12 @@ writes are events (migration 0067) and cron-runner sends them here:
 - `late_scratch`: verdict.reaction {changes}, each answered on every team at notify or act
   (LateScratchService.react) in the order the verdicts changed, and the owner emailed what it did
   or suggests. Each change is claimed in ops.event_answers before it is answered and marked answered
-  after its emails, so an event sent twice (a retry after a timeout) neither swaps nor emails
-  twice. A change whose answer raised is released, and one another call is still answering is left
-  to it; either way the call answers 500 and cron-runner sends the event again, while the others
-  stay answered. A claim never marked answered (the process died mid-answer) can be taken again
+  after its emails, and each team's answer to it has its own row, recorded before its email, so an
+  event sent twice (a retry after a timeout) neither swaps nor emails twice. A change whose answer
+  raised is released, one another call is still answering is left to it, and one with a team that
+  may do better on a later pass (RETRIED: its board could not be read, say) is released for those
+  teams only; in each case the call answers 500 and cron-runner sends the event again, while the
+  others stay answered. A claim never marked answered (the process died mid-answer) can be taken again
   after CLAIM_LEASE. A change the verdict has since moved past (the stored verdict is no longer
   the change's) is not answered: the newer change has its own event, so a late retry never benches
   a player who is back.
@@ -33,6 +35,7 @@ from typing import Any, Iterable, Literal
 from pydantic import ValidationError
 
 from core.logging import get_logger
+from core.nba_calendar import nba_date_et
 from db.base import db, run_db
 from db.models.nba.availability import PlayerAvailability
 from db.models.notifications import NotificationPreference, NotificationTeamPreference
@@ -60,6 +63,11 @@ EMAILED_OUTCOMES = ("applied", "planned", "rejected", "failed")
 # timeout, so a call still answering is never overtaken, and a claim whose process died is taken
 # again by a later delivery.
 CLAIM_LEASE_MINUTES = 15
+# A team's answer that a later pass may get right: its board could not be read, an unexpected
+# error before any write, or another change held its lock. Such a team is answered again (the
+# change is sent again) while its game day lasts; every other outcome is final, a write that may
+# have landed above all.
+RETRIED = frozenset({("failed", "read_failed"), ("failed", "unexpected_error"), ("skipped", "busy")})
 
 
 def _of(events: Iterable[EventIn], kind: str) -> list[EventIn]:
@@ -153,6 +161,36 @@ def answered(event_id: int, item: str) -> None:
 def release(event_id: int, item: str) -> None:
     db.execute_sql("DELETE FROM ops.event_answers WHERE event_id = %s AND job = %s AND item = %s",
                    (event_id, LATE_SCRATCH_JOB, item))
+
+
+def _team_prefix(item: str) -> str:
+    return f"{item}:team:"
+
+
+def answered_teams(event_id: int, item: str) -> frozenset[int]:
+    """The teams an earlier pass over this change already answered (each one's own row)."""
+    prefix = _team_prefix(item)
+    rows = db.execute_sql(
+        "SELECT item FROM ops.event_answers WHERE event_id = %s AND job = %s AND answered_at IS NOT NULL"
+        " AND left(item, length(%s)) = %s",
+        (event_id, LATE_SCRATCH_JOB, prefix, prefix),
+    ).fetchall()
+    return frozenset(int(r[0][len(prefix):]) for r in rows)
+
+
+def team_answered(event_id: int, item: str, team_id: int) -> None:
+    """Record one team's answer to the change: a later pass skips the team, so it is never swapped
+    or emailed twice for the change. Recorded before its email is sent: a process that dies between
+    the two loses that email (as a failed send does) rather than sending it twice."""
+    db.execute_sql(
+        "INSERT INTO ops.event_answers (event_id, job, item, answered_at) VALUES (%s, %s, %s, now())"
+        " ON CONFLICT (event_id, job, item) DO UPDATE SET answered_at = now()",
+        (event_id, LATE_SCRATCH_JOB, f"{_team_prefix(item)}{team_id}"),
+    )
+
+
+def retries(team: LineupReactTeam) -> bool:
+    return (team.outcome, team.reason) in RETRIED
 
 
 def stored_verdict(player_id: int, game_date: date) -> str:
@@ -271,18 +309,32 @@ async def late_scratch(req: EventsReq) -> LateScratchEventsResp:
                              verdict=react.verdict, stored=now)
                     await run_db("event_jobs.answered", answered, event.id, item)
                     continue
-                resp = await LateScratchService.react(react)
+                done = await run_db("event_jobs.answered_teams", answered_teams, event.id, item)
+                resp = await LateScratchService.react(react, skip=done)
+                teams = resp.data.teams if resp.data else []
+                # While the game day lasts, a team that may do better later is left for the next pass.
+                again = [t for t in teams if retries(t)] if react.game_date >= nba_date_et() else []
+                mailed = 0
+                later = {t.team_id for t in again}
+                for team in teams:
+                    if team.team_id in later:
+                        continue
+                    await run_db("event_jobs.team_answered", team_answered, event.id, item, team.team_id)
+                    if emails(team):
+                        mailed += await _send(react, team)
             except Exception as exc:
                 await _release(event.id, item)
                 raised.append(item)
                 log.error("late_scratch_change_failed", event_id=event.id, player_id=react.player_id,
                           error=f"{type(exc).__name__}: {exc}")
                 continue
-            teams = resp.data.teams if resp.data else []
-            mailed = 0
-            for team in teams:
-                if emails(team):
-                    mailed += await _send(react, team)
+            if again:
+                # The teams answered keep their rows; the change is sent again for the rest.
+                await _release(event.id, item)
+                raised.append(item)
+                log.warning("late_scratch_change_retry", event_id=event.id, player_id=react.player_id,
+                            teams=[t.team_id for t in again], reasons=[t.reason for t in again])
+                continue
             try:
                 await run_db("event_jobs.answered", answered, event.id, item)
             except Exception as exc:  # the swap and emails are done: the lease, not a retry, ends the claim
