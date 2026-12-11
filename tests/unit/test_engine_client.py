@@ -366,6 +366,16 @@ def test_a_rerun_beside_the_stored_snapshot_or_another_engine_state_is_skipped(s
     assert (third["outcome"], third["detail"]["served"]) == ("same", 4)
 
 
+def test_rows_served_from_the_engine_are_compared_whatever_morning_it_was_built_beside(shadow):
+    stored = snapshot(player(1))
+    served = live.LiveSnapshot(as_of=MON, version="v", players=stored.players, run_id=RUN, engine_version=4)
+    shadow.setattr(ec, "request_lines", lambda payload: answer(stored, {1: None}, version=4, basis="rerun",
+                                                               stored_run="a-newer-run"))
+    ask(served)
+    [row] = shadow_rows()
+    assert (row["outcome"], row["detail"]["engine_run"]) == ("same", "a-newer-run")
+
+
 def test_a_failed_rows_read_is_not_tried_again_for_a_while(shadow):
     stored = snapshot(player(1))
     asked = engine_answers(shadow, state(), TimeoutError("rows took too long"))

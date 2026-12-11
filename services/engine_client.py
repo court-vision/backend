@@ -358,15 +358,16 @@ def _sweep_key(snapshot: live.LiveSnapshot) -> tuple[str, Optional[str], Optiona
 
 
 def _skip_reason(snapshot: live.LiveSnapshot, state: Mapping[str, Any]) -> Optional[str]:
-    """Why the engine's answer can't be compared with `snapshot`'s nights, or None."""
+    """Why the engine's answer can't be compared with `snapshot`'s nights, or None. Rows served from
+    the engine are compared with the state that built them, named by its version alone: the morning
+    it was built beside says nothing about them."""
+    if snapshot.engine_version is not None:
+        return None if state.get("version") == snapshot.engine_version else "another engine state"
     if state.get("as_of") != snapshot.as_of.isoformat() or (
             snapshot.run_id is not None and state.get("stored_run") is not None
             and state.get("stored_run") != snapshot.run_id):
         return "another morning"
-    if snapshot.engine_version is not None:
-        if state.get("version") != snapshot.engine_version:
-            return "another engine state"
-    elif state.get("basis") == "rerun":
+    if state.get("basis") == "rerun":
         return "a rerun beside the stored snapshot"
     return None
 
