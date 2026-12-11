@@ -143,3 +143,18 @@ class PickupExecuteData(ApiModel):
 
 class PickupExecuteResp(BaseResponse):
     data: Optional[PickupExecuteData] = None
+
+
+class PickupRunData(ApiModel):
+    """cron-runner's scheduled-pickups tick (POST /jobs/pickups/run): whether anything was due, and if
+    so the run's results and lane notices, as /pickups/execute answers them, and the emails sent."""
+    ran: bool                                    # a pickup or a lane decision was due, so the run was made
+    due: int = 0                                 # due rows the run took
+    results: list[PickupResult] = []
+    lanes: list[LaneNotice] = []
+    emailed: int = 0                             # owners emailed (settled pickups, lane notices)
+    email_failed: int = 0                        # emails not sent: no recipient, or the send failed
+
+
+class PickupRunResp(BaseResponse):
+    data: Optional[PickupRunData] = None
