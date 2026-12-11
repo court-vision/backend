@@ -57,7 +57,8 @@ ENGINE_REACH_DAYS = 10
 # A list is read on a click, so the engine gets far less time than its shadow's 10 s
 ENGINE_TIMEOUT = httpx.Timeout(2.0, connect=0.5)
 # The engine's answer, or its failure, kept this long per process: every open of the list
-# within it reads the same nights, and a slow engine is waited on once, not on every open
+# within it reads the same nights, and a slow engine is waited on once, not on every open.
+# A rerun the prices have picked up ends the wait early (`_engine_nights`)
 ENGINE_TTL_SECONDS = 60.0
 _ENGINE = SyncTTLCache("breakout_engine_nights", ttl_seconds=ENGINE_TTL_SECONDS, max_entries=4)
 
@@ -97,7 +98,10 @@ def _ask_engine(reads: live_price_service.LiveReads) -> Optional[dict[int, Mappi
 
 
 def _engine_nights(reads: live_price_service.LiveReads) -> Optional[dict[int, Mapping[str, Any]]]:
-    key = (reads.today, reads.snapshot.as_of, reads.snapshot.run_id)
+    # `engine_version` is the engine state the prices read (None on a morning they read the
+    # stored rows): a rerun moves it, so the list asks again with the prices and does not wait
+    # out the minute behind them
+    key = (reads.today, reads.snapshot.as_of, reads.snapshot.run_id, reads.snapshot.engine_version)
     return _ENGINE.get_or_build(key, lambda: _ask_engine(reads))
 
 
