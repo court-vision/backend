@@ -13,11 +13,12 @@ read every minute) cap the chance he plays each one (`cv_core.availability`):
 the morning's projection knows his missed games and an OUT on his next game,
 not the questionable or doubtful tag put on him since.
 
-The pricing engine on the features service builds the same morning beside the stored
-one and reruns it during the day when a verdict, a note or the schedule changes. On a
-morning whose every row matched the stored one, prices read the engine's rows in place
-of the stored snapshot, reruns included (`engine_client.served`); on any other morning,
-with the engine unreachable, or with `ENGINE_PRICES` off, they read the stored snapshot.
+The pricing engine on the features service prices from what the tables hold now (a game
+counts as played the moment its box score is final) and rebuilds when a verdict, a note,
+the schedule or a box score changes, and as the day turns. Prices read the engine's rows
+in place of the stored snapshot whenever it answers on the stored snapshot's day or a
+later one (`engine_client.served`); with the engine unreachable, behind the stored
+snapshot, or with `ENGINE_PRICES` off, they read the stored snapshot.
 The scoring and the verdict caps stay the backend's own either way. A sample of the
 reads is still compared with the engine's own pricing of its nights (`shadow_lines`).
 
@@ -202,8 +203,8 @@ def available(today: Optional[date] = None) -> bool:
 
 
 def snapshot(today: Optional[date] = None) -> Optional[live_projection.LiveSnapshot]:
-    """The morning's live projection the prices read (kept a few minutes per process; the
-    engine's rows on a matched morning), or None when none is fresh enough. Sync: call through
+    """The live projection the prices read (kept a few minutes per process; the engine's rows
+    whenever prices may read them), or None when none is fresh enough. Sync: call through
     `run_db`."""
     return _served(_inputs(today or schedule_service.get_nba_today())).snapshot
 
