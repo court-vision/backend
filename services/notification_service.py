@@ -42,7 +42,7 @@ VERDICT_SOURCES = {
     "nba_boxscore": "the NBA box score",
     "espn_injuries": "ESPN's injury list",
     "espn_fantasy": "ESPN fantasy",
-    "news": "the news",
+    "news_claim": "a news report",
 }
 
 

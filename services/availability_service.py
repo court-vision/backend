@@ -31,7 +31,7 @@ SOURCE_WORDS = {
     "nba_boxscore": "the NBA box score",
     "espn_injuries": "ESPN's injury list",
     "espn_fantasy": "ESPN fantasy",
-    "news": "the news",
+    "news_claim": "a news report",
 }
 
 # How many players and days one read may name (both rosters of a matchup, a week of days)
