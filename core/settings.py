@@ -114,10 +114,6 @@ class Settings(BaseSettings):
     # ESPN Configuration
     espn_league_id: int = 993431466
 
-    # BALLDONTLIE API (for injury data)
-    # Get a free key at https://app.balldontlie.io
-    balldontlie_api_key: Optional[SecretStr] = None
-
     # Resilience
     retry_max_attempts: int = 3
     retry_base_delay: float = 2.0

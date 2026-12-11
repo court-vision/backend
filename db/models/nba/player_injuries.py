@@ -21,10 +21,13 @@ from core.nba_calendar import nba_date_et
 from db.base import BaseModel
 from db.models.nba.players import Player
 
-# data-platform writes injury status once per NBA date *with games* (the
-# pre-game batch), so a report stops being refreshed the day games stop. The
-# longest in-season gap is the All-Star break (7 days); every offseason leaves
-# April's reports behind. Anything older is history, not a current status.
+# data-platform's availability pipeline copies each date's verdicts here: every
+# hurt player again on a date's first run, days without games and the offseason
+# included, so a current status is a day old at most. (Until 2026-12 a pre-game
+# pipeline, espn_injury_status, also wrote it, once per NBA date with games.) The
+# window is from that pipeline's days, when the All-Star break (7 days) was the
+# longest gap between reports, and it still bounds what a copy that stopped would
+# leave behind. Anything older is history, not a current status.
 CURRENT_REPORT_MAX_AGE_DAYS = 7
 
 

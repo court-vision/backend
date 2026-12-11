@@ -233,7 +233,6 @@ refused.
 | `ESPN_YEAR` | No | derived (season end year, e.g. `2027`) | ESPN fantasy season year; set to pin |
 | `ESPN_LEAGUE_ID` | No | `993431466` | Default ESPN league ID |
 | `NBA_SEASON` | No | derived from today (flips Aug 1, e.g. `2026-27`) | NBA season string; selects `static/schedule{yy}-{yy}.json`; set to pin |
-| `BALLDONTLIE_API_KEY` | No | — | [BallDontLie](https://app.balldontlie.io) API key (injury data) |
 | `YAHOO_CLIENT_ID` | No | — | Yahoo OAuth app client ID |
 | `YAHOO_CLIENT_SECRET` | No | — | Yahoo OAuth app client secret |
 | `YAHOO_REDIRECT_URI` | No | `http://localhost:8000/v1/internal/yahoo/callback` | Yahoo OAuth redirect URI |
