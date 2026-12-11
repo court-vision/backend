@@ -1,9 +1,10 @@
 """
 The late-scratch swap (the news plan's late-scratch pass, step 3b; the Late scratches
 row's Act level in Dime's settings table): when the availability pipeline's verdict
-on a player changes to out, doubtful or available before his game, data-platform
-posts the change here once (POST /v1/internal/jobs/lineup/react) and this decides,
-team by team, whether the lineup moves.
+on a player changes to out, doubtful or available before his game, the run records a
+verdict.reaction event, cron-runner's late-scratch job sends it here once per change
+(POST /v1/internal/jobs/events/late-scratch, services/event_jobs.py, which also emails
+the owners), and this decides, team by team, whether the lineup moves.
 
 For each team whose Late scratches level is notify or act (`late_scratch_level`, the
 team's override else the account's; services/ai/levels.py). A team at AI is left to
@@ -22,7 +23,7 @@ Dime's event check-ins (services/ai/events.py), so it is not read here:
    team a day. ROSTER_WRITES_ENABLED off, or the board not writable, makes it a plan.
 
 Every team's outcome comes back (applied, planned, noop, skipped with why, rejected,
-failed), never raised, so data-platform can email the owner what happened and why: an
+failed), never raised, so the owner can be emailed what happened and why: an
 error in one team's pass is that team's `failed` (`unexpected_error`), and one raised
 by the write itself is `write_uncertain`, since ESPN may have taken the lineup before
 it. At act, one team's whole pass (read, plan, count, write) runs at a time (`_team_lock`,
@@ -163,10 +164,14 @@ def _swaps_today(team_id: int, nba_date: date) -> tuple[int, set[int]]:
 class LateScratchService:
 
     @staticmethod
-    async def react(req: LineupReactReq) -> LineupReactResp:
+    async def react(req: LineupReactReq, skip: frozenset[int] = frozenset()) -> LineupReactResp:
+        """Answer the change on every team at notify or act, except the teams in `skip` (those an
+        earlier pass over the same change already answered: services/event_jobs.py)."""
         teams = await run_db("late_scratch.teams", _teams)
         results: list[LineupReactTeam] = []
         for team_id, user_id, level in teams:
+            if team_id in skip:
+                continue
             try:
                 results.append(await LateScratchService._team_locked(req, team_id, user_id, level))
             except Exception as exc:  # one team's failure must not cost the rest their results

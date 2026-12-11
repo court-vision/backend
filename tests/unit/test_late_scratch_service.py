@@ -376,3 +376,14 @@ def test_with_redis_down_the_swap_still_goes_out(h, shared_redis):
     team = react(change()).teams[0]
     assert (team.outcome, team.verified) == ("applied", True)
     assert len(h.writer_calls) == 1
+
+
+@pytest.mark.unit
+def test_teams_an_earlier_pass_answered_are_left_alone(h):
+    """The event job's second pass over a change (services/event_jobs.py) answers only the teams the
+    first left open: the rest are not read, swapped or reported again."""
+    h.teams = [(22, 7, "act"), (23, 8, "act")]
+    h.reads = [board(), swapped()]
+    out = asyncio.run(late.LateScratchService.react(change(), skip=frozenset({22}))).data
+
+    assert [(t.team_id, t.outcome) for t in out.teams] == [(23, "applied")]

@@ -583,3 +583,55 @@ def test_the_bill_check_takes_the_pipeline_token_and_answers_its_state(client, t
     assert r.json()["message"] == "Bill check: refused"
     assert r.json()["data"]["state"] == "refused" and r.json()["data"]["months"] == []
     assert len(reads) == 1
+
+
+# ---- /v1/internal/jobs/events/dime and /events/late-scratch (cron-runner's event jobs) ----------
+
+EVENTS = {"trigger": "event", "events": [
+    {"id": 7, "kind": "verdict.reaction", "at": "2026-12-10T22:40:02Z",
+     "keys": {"players": [1641705], "dates": ["2026-12-10"], "changes": [
+         {"player_id": 1641705, "game_date": "2026-12-10", "verdict": "out", "previous_verdict": "available",
+          "reason": "Left Ankle; Sprain", "source": "nba_report", "changed_at": "2026-12-10T22:40:00+00:00"}]}},
+    {"id": 8, "kind": "news.stored", "keys": {"items": [41]}, "at": "2026-12-10T22:41:00Z"},
+]}
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("path", ["/v1/internal/jobs/events/dime", "/v1/internal/jobs/events/late-scratch"])
+def test_event_jobs_refuse_a_missing_or_wrong_bearer(client, token, path):
+    assert client.post(path, json=EVENTS).status_code in (401, 403)
+    assert client.post(path, json=EVENTS, headers={"Authorization": "Bearer nope"}).status_code == 401
+
+
+@pytest.mark.api
+def test_dime_events_reach_the_receiver(client, token, monkeypatch):
+    from services.ai import events as ai_events
+
+    seen = []
+
+    async def receive(verdicts, news):
+        seen.append((verdicts, news))
+        return {"off": False, "teams": 1, "facts": 2, "recorded": 2, "started": []}
+
+    monkeypatch.setattr(ai_events, "receive", receive)
+    r = client.post("/v1/internal/jobs/events/dime", json=EVENTS, headers={"Authorization": "Bearer pipe-token"})
+
+    assert r.status_code == 200 and r.json()["data"]["recorded"] == 2
+    assert seen == [([(1641705, date(2026, 12, 10))], [41])]
+
+
+@pytest.mark.api
+def test_late_scratch_events_answer_500_when_a_change_must_be_sent_again(client, token, monkeypatch):
+    from schemas.events import LateScratchEventsData, LateScratchEventsResp
+    from services import event_jobs
+
+    async def answer(req):
+        assert [e.kind for e in req.events] == ["verdict.reaction", "news.stored"]
+        return LateScratchEventsResp(status=ApiStatus.SERVER_ERROR, message="send the events again",
+                                     data=LateScratchEventsData(changes=1, answered=[], already_answered=0,
+                                                                unreadable=0))
+
+    monkeypatch.setattr(event_jobs, "late_scratch", answer)
+    r = client.post("/v1/internal/jobs/events/late-scratch", json=EVENTS,
+                    headers={"Authorization": "Bearer pipe-token"})
+    assert r.status_code == 500

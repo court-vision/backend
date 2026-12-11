@@ -19,6 +19,7 @@ from schemas.autopilot import (
 )
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyActionsRunReq, DailyActionsRunResp
+from schemas.events import DimeEventsResp, EventsReq, LateScratchEventsResp
 from schemas.lineup_editor import LineupEvaluateReq, LineupEvaluationResp, LineupReactReq, LineupReactResp
 from schemas.move_outcomes import LedgerRunReq, LedgerRunResp
 from schemas.scheduled_pickup import PickupExecuteReq, PickupExecuteResp
@@ -31,6 +32,7 @@ from schemas.valuation import (
     StandardValuationResp,
 )
 from services.ai import analyst, asks, bill, checkins, events, spend_report
+from services import event_jobs
 from services.daily_actions_job import DailyActionsJob
 from services.late_scratch_service import LateScratchService
 from services.lineup_editor_service import LineupEditorService
@@ -66,8 +68,10 @@ async def react_to_verdict(req: LineupReactReq):
     on every team that may swap: bench him or start him when a move answers it, and
     nothing else on the board.
 
-    Called by data-platform's availability pipeline once per change. Each team's
-    outcome is reported in `data.teams`, never raised.
+    Each team's outcome is reported in `data.teams`, never raised. Until the trigger
+    runner's step 2 the availability pipeline called this once per change; now
+    cron-runner's late-scratch job calls /events/late-scratch, which answers each change
+    through the same service and emails the owners. This route stays for a hand call.
     """
     return respond(await LateScratchService.react(req))
 
@@ -160,8 +164,9 @@ async def checkin_events(req: CheckinEventsReq):
     stored. Each becomes an event on every team Dime runs that rosters the player, and a team with a
     new one gets a check-in about it (or the scheduled one about to run takes it).
 
-    Called by data-platform's availability pipeline (its late-scratch events, every 2-minute tick that
-    has one) and its news feed (every 5 minutes). Keys only: the verdicts and items are read here. Only
+    Keys only: the verdicts and items are read here. Until the trigger runner's step 2 the availability
+    pipeline and the news feed called this; now cron-runner's dime-events job calls /events/dime with
+    the events themselves, and this route stays for a hand call. Only
     teams of accounts with CV AI, with Late scratches at AI, hear them; the check-ins run on here after
     the response.
     """
@@ -174,6 +179,33 @@ async def checkin_events(req: CheckinEventsReq):
         data=CheckinEventsData(off=out["off"], teams=out["teams"], facts=out["facts"], recorded=out["recorded"],
                                started=started),
     ))
+
+
+@router.post("/events/dime", response_model=DimeEventsResp)
+async def dime_events(req: EventsReq):
+    """cron-runner's dime-events job: news.stored and verdict.reaction events become Dime's events, as
+    POST /checkins/events does with keys (services/event_jobs.py). An event sent twice records nothing
+    new."""
+    return respond(await event_jobs.dime(req))
+
+
+@router.post(
+    "/events/late-scratch",
+    response_model=LateScratchEventsResp,
+    responses={
+        500: {
+            "model": LateScratchEventsResp,
+            "description": "A change's answer raised, or another call still holds it (INTERNAL_ERROR); "
+                           "send the events again. The counts in `data` are still filled.",
+        },
+    },
+)
+async def late_scratch_events(req: EventsReq):
+    """cron-runner's late-scratch job: each change a verdict.reaction event carries is answered on every
+    team at notify or act, in the order the verdicts changed, and the owner emailed what it did or
+    suggests (services/event_jobs.py). Each change is answered once, however often the event is sent.
+    Answers 500 when a change's answer raised, so the events are sent again; the rest stay answered."""
+    return respond(await event_jobs.late_scratch(req))
 
 
 @router.post("/valuation/standard", response_model=StandardValuationResp)
