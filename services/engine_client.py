@@ -1,21 +1,21 @@
 """
 The pricing engine on the features service (the "Pricing engine service" plan, steps 2 to 4).
 
-The engine (the features repo's `engine/`) builds each morning beside the data platform, checks
-every row against the one stored, and reruns the morning during the day when cron-runner tells it a
-verdict, a note, the schedule or a player's team changed. Every state it answers from says whether
-it is the morning or a rerun, and whether the morning it stands on matched the stored snapshot in
-full (`morning.matched`).
+The engine (the features repo's `engine/`) prices every player from what the tables hold now: a
+game counts as played the moment its box score is final (the data platform's live-stats run writes
+it into the game log), and its day follows the clock (the fantasy day, turning at 3 AM ET). It
+rebuilds when cron-runner tells it something changed (a verdict, a note, the schedule, a player's
+team, a final box score) and as the day turns. Each morning the data platform stores is still built
+beside and compared (`morning.matched`), as a check on the port, not a gate.
 
-Prices read it (`served`, step 3): on such a matched morning `live_price_service` prices from the
-engine's rows (`GET /v1/rows`) in place of the stored snapshot, so a rerun reaches every price; the
-scoring and the verdict caps stay the backend's own, laid on top. The engine's state is looked at
-once every `STATE_SECONDS` per process and its rows fetched once per state, by one read at a time
-(the others answer from what is kept meanwhile); a failed rows read is not tried again for
-`ROWS_RETRY_SECONDS`. With the engine
-unreachable, on another morning, on a morning that did not match, or with `ENGINE_PRICES` off, the
-stored snapshot is read as before. So every morning is its own gate: nothing waits on a run of clean
-days, and a morning that fails one falls back by itself.
+Prices read it (`served`, step 3): `live_price_service` prices from the engine's rows
+(`GET /v1/rows`) in place of the stored snapshot whenever the engine answers on the stored
+snapshot's day or a later one, so a rerun reaches every price; the scoring and the verdict caps stay
+the backend's own, laid on top. The engine's state is looked at once every `STATE_SECONDS` per
+process and its rows fetched once per state, by one read at a time (the others answer from what is
+kept meanwhile); a failed rows read is not tried again for `ROWS_RETRY_SECONDS`. With the engine
+unreachable, on a day before the stored snapshot's, or with `ENGINE_PRICES` off, the stored
+snapshot is read as before.
 
 Its own pricing of a night is still compared, from the rows it serves (`shadow_lines`):
 
@@ -148,18 +148,25 @@ def _look_at_state() -> Optional[dict[str, Any]]:
     return found
 
 
+def engine_day(state: Optional[Mapping[str, Any]]) -> Optional[date]:
+    """The day the engine's `state` prices from; None when it names none."""
+    try:
+        return date.fromisoformat(str((state or {}).get("as_of")))
+    except ValueError:
+        return None
+
+
 def why_not(state: Optional[Mapping[str, Any]], stored: live.LiveSnapshot) -> Optional[str]:
     """Why prices may not read the engine's `state` beside the `stored` snapshot; None when they may:
-    the same morning, built beside the same stored run, and every row of it matched."""
+    the engine answers on the stored snapshot's day or a later one (the day turns at 3 AM ET, hours
+    before that morning is stored). Whether its build matched the stored rows is not asked."""
     if not state:
         return "engine unreachable"
-    if state.get("as_of") != stored.as_of.isoformat():
-        return "another morning"
-    morning = state.get("morning") or {}
-    if stored.run_id is not None and morning.get("stored_run") != stored.run_id:
-        return "another stored run"
-    if not morning.get("matched"):
-        return "the morning did not match"
+    day = engine_day(state)
+    if day is None:
+        return "no day"
+    if day < stored.as_of:
+        return "an older day"
     return None
 
 
@@ -173,9 +180,9 @@ def _fall_back(why: str, state: Optional[Mapping[str, Any]]) -> None:
 
 
 def snapshot_of(answer: Mapping[str, Any], stored: live.LiveSnapshot) -> Optional[live.LiveSnapshot]:
-    """A snapshot from the engine's rows (`GET /v1/rows`), each player as the stored snapshot names
-    him (a row for a player the stored snapshot lacks is left out). None when the answer's own state
-    may not be read beside `stored`."""
+    """A snapshot from the engine's rows (`GET /v1/rows`) on the engine's day, each player as the
+    stored snapshot names him (a row for a player the stored snapshot lacks is left out). None when
+    the answer's own state may not be read beside `stored`."""
     state = answer.get("state") or {}
     if why_not(state, stored) is not None:
         return None
@@ -202,7 +209,7 @@ def snapshot_of(answer: Mapping[str, Any], stored: live.LiveSnapshot) -> Optiona
         )
     if not players:
         return None
-    return live.LiveSnapshot(as_of=stored.as_of, version=version or stored.version, players=players,
+    return live.LiveSnapshot(as_of=engine_day(state), version=version or stored.version, players=players,
                              run_id=stored.run_id, engine_version=int(state["version"]))
 
 
@@ -213,7 +220,7 @@ def _from_kept(stored: live.LiveSnapshot) -> Optional[live.LiveSnapshot]:
         (_, state), kept = _look, _kept
     if why_not(state, stored) is not None or kept is None:
         return None
-    if kept.engine_version != int(state["version"]) or kept.as_of != stored.as_of or kept.run_id != stored.run_id:
+    if kept.engine_version != int(state["version"]) or kept.run_id != stored.run_id:
         return None
     return kept
 
@@ -261,7 +268,8 @@ def _refresh(stored: live.LiveSnapshot) -> None:
         _look = (_look[0], answer["state"])
         _kept, _off_reason, _retry_at = snapshot, None, -math.inf
     log.info("engine_prices", source="engine", engine_version=snapshot.engine_version,
-             basis=answer["state"].get("basis"), players=len(snapshot.players), as_of=stored.as_of.isoformat())
+             basis=answer["state"].get("basis"), players=len(snapshot.players), as_of=snapshot.as_of.isoformat(),
+             stored_as_of=stored.as_of.isoformat())
 
 
 def served(stored: live.LiveSnapshot) -> live.LiveSnapshot:

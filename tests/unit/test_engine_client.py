@@ -3,8 +3,9 @@ The pricing engine beside the price reads (the "Pricing engine service" plan, st
 
 - Step 2: the nights the backend prices, compared with the engine's answer, one read a minute,
   every outcome a row for the Latency tab; the first compared read of a morning sweeps every player.
-- Step 3: on a morning the engine matched in full, prices read the engine's rows (its reruns
-  included) in place of the stored snapshot; on any other, the stored snapshot.
+- Step 3: whenever the engine answers on the stored snapshot's day or a later one, prices read
+  its rows in place of the stored snapshot, matched or not (2026-12-11: the engine prices from what
+  the tables hold now); behind it, or unreachable, the stored snapshot.
 
 The engine's answers here are written by hand in its wire format (the features repo's
 `engine/src/contract.rs` and `engine/src/snapshot.rs`).
@@ -262,17 +263,22 @@ def test_a_row_the_engine_serves_reads_as_the_stored_player_it_matched():
     found = ec.snapshot_of(rows_answer(*stored.players.values(), stranger, version=7), stored)
     assert found.players == stored.players                    # names from the stored row; 99 left out
     assert (found.as_of, found.run_id, found.engine_version) == (MON, RUN, 7)
+    # the day turned before the next morning was stored: the rows read on the engine's day
+    later = ec.snapshot_of(rows_answer(*stored.players.values(), version=8, as_of=MON + timedelta(days=1)), stored)
+    assert (later.as_of, later.run_id, later.engine_version) == (MON + timedelta(days=1), RUN, 8)
 
 
 @pytest.mark.parametrize("state_, why", [
     (None, "engine unreachable"),
-    (state(as_of=MON - timedelta(days=1)), "another morning"),
-    (state(stored_run="a-rebuild"), "another stored run"),
-    (state(matched=False), "the morning did not match"),
+    (state(as_of=MON - timedelta(days=1)), "an older day"),
+    ({**state(), "as_of": None}, "no day"),
+    (state(stored_run="a-rebuild"), None),                    # built beside another stored run
+    (state(matched=False), None),                             # its build differed from the stored rows
+    (state(as_of=MON + timedelta(days=1), basis="rerun"), None),   # the day turned before the morning was stored
     (state(), None),
-    (state(version=9, basis="rerun"), None),                  # a rerun on a matched morning is read too
+    (state(version=9, basis="rerun"), None),
 ])
-def test_prices_read_the_engine_only_on_the_morning_it_matched(state_, why):
+def test_prices_read_the_engine_unless_it_is_behind_the_stored_snapshot(state_, why):
     assert ec.why_not(state_, snapshot(player(1))) == why
 
 
@@ -294,10 +300,10 @@ def test_a_matched_morning_prices_from_the_engines_rows_reruns_included(shadow, 
     assert asked == {"state": 1, "rows": 1}                    # one look, the rows fetched once per state
 
 
-def test_any_other_morning_prices_from_the_stored_snapshot(shadow, live_prices):
+def test_an_engine_behind_the_stored_snapshot_or_down_prices_from_the_stored_snapshot(shadow, live_prices):
     p = player(1)
     live_prices([p], {"SAS": GAME_DAYS["SAS"]}, as_of=MON)
-    asked = engine_answers(shadow, state(matched=False, stored_run=None), rows_answer(p))
+    asked = engine_answers(shadow, state(as_of=MON - timedelta(days=1), stored_run=None), rows_answer(p))
     assert service.snapshot(MON).engine_version is None
     assert asked == {"state": 1, "rows": 0}
     ec.forget()
@@ -323,8 +329,8 @@ def test_a_new_engine_state_fetches_its_rows_once(shadow):
     asked = engine_answers(shadow, state(version=5, basis="rerun"),
                            rows_answer(player(1), version=5, basis="rerun"))
     assert ec.served(stored).engine_version == 5 and asked == {"state": 1, "rows": 1}
-    # rows answered from a state that may not be read (the morning moved on between the two calls)
-    asked = engine_answers(shadow, state(version=6), rows_answer(player(1), version=6, as_of=MON + timedelta(days=1)))
+    # rows answered from a state that may not be read (behind the stored snapshot)
+    asked = engine_answers(shadow, state(version=6), rows_answer(player(1), version=6, as_of=MON - timedelta(days=1)))
     assert ec.served(stored) is stored
 
 
