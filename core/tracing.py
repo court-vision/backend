@@ -234,7 +234,7 @@ class RequestSpanMiddleware:
         }
         method = scope.get("method") or "GET"
         status: Optional[int] = None
-        started = time.perf_counter()
+        started = 0.0  # set as the span opens
         key = ""
 
         async def send_noting_status(message: Message) -> None:
@@ -254,6 +254,10 @@ class RequestSpanMiddleware:
             attributes={REQUEST_ATTR: True, "http.request.method": method, "url.path": scope.get("path") or ""},
             record_exception=False,
         ) as span:
+            # The header's clock starts with the span's: a pause while the span opens would
+            # otherwise count in the header and not in the request's row, and our time to the
+            # first byte could read longer than the whole request.
+            started = time.perf_counter()
             if span.is_recording():
                 key = f"{span.get_span_context().span_id:016x}"
             try:

@@ -9,6 +9,7 @@ requests land on `request_timings.queue`.
 """
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -113,6 +114,24 @@ def test_each_answer_tells_an_allowed_page_its_key_and_our_time(finished):
     # Another site's page gets the header, but its browser keeps the timing from it.
     assert f'desc="{second["request_key"]}"' in elsewhere.headers["server-timing"]
     assert "timing-allow-origin" not in elsewhere.headers
+
+
+@pytest.mark.unit
+def test_the_time_an_answer_tells_starts_with_its_own_span(finished, monkeypatch):
+    """The header and the row time one request from one start: a pause while the span
+    opens (a busy worker, a collection) is in neither, so the header's time can never be
+    more than the row's."""
+    extract = tracing.propagate.extract
+
+    def slow_extract(*args, **kwargs):
+        time.sleep(0.02)
+        return extract(*args, **kwargs)
+
+    monkeypatch.setattr(tracing.propagate, "extract", slow_extract)
+    answer = TestClient(_app()).get("/v1/things/7", headers={"Origin": "https://www.courtvision.dev"})
+
+    [row] = _rows(finished())
+    assert 35 <= float(answer.headers["server-timing"].rsplit("dur=", 1)[1]) <= row["duration_ms"]
 
 
 @pytest.mark.unit
