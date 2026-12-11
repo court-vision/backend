@@ -13,6 +13,7 @@ The engine's answers here are written by hand in its wire format (the features r
 
 import math
 from collections import deque
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -282,7 +283,7 @@ def test_prices_read_the_engine_unless_it_is_behind_the_stored_snapshot(state_, 
     assert ec.why_not(state_, snapshot(player(1))) == why
 
 
-def test_a_matched_morning_prices_from_the_engines_rows_reruns_included(shadow, live_prices):
+def test_prices_read_the_engines_rows_reruns_included(shadow, live_prices):
     p = player(1)
     live_prices([p], {"SAS": GAME_DAYS["SAS"]}, as_of=MON)
     shadow.setattr(ec, "request_lines", lambda payload: {"state": {}, "players": []})
@@ -411,3 +412,20 @@ def test_rows_from_a_newer_state_than_the_look_are_kept_once(shadow):
     assert ec.served(stored).engine_version == 5
     assert ec.served(stored).engine_version == 5
     assert asked == {"state": 1, "rows": 1}
+
+
+def test_rows_kept_beside_one_stored_morning_are_not_served_beside_the_next(shadow):
+    # Neither stored morning has a run id, and the engine's state does not move between them.
+    tue = MON + timedelta(days=1)
+    monday = snapshot(player(1), run_id=None)
+    tuesday = replace(monday, as_of=tue, players={1: player(1), 2: player(2, team="OKC")})
+    asked = engine_answers(shadow, state(version=8, as_of=tue, stored_run=None),
+                           rows_answer(player(1), player(2, team="OKC"), version=8, as_of=tue, stored_run=None))
+    ec.forget()
+    first = ec.served(monday)
+    assert first.engine_version == 8 and set(first.players) == {1}
+    # Tuesday's morning lands: the rows kept beside Monday's (its players only) are read again
+    second = ec.served(tuesday)
+    assert second.engine_version == 8 and set(second.players) == {1, 2}
+    assert asked["rows"] == 2
+    ec.forget()

@@ -85,6 +85,9 @@ _swept: set[tuple[str, Optional[str], Optional[int]]] = set()
 _served_lock = threading.Lock()
 _look: tuple[float, Optional[dict[str, Any]]] = (-math.inf, None)
 _kept: Optional[live.LiveSnapshot] = None
+# The stored morning the kept rows were read beside: a new morning lands under the kept rows when it
+# changes, even with the run id the same (a stored snapshot with no run id, both days)
+_kept_beside: Optional[date] = None
 _off_reason: Optional[str] = None
 # After a rows read that failed, prices read the stored snapshot until then (monotonic seconds)
 _retry_at = -math.inf
@@ -125,9 +128,9 @@ def request_rows() -> dict[str, Any]:
 
 def forget() -> None:
     """Drop the look at the engine and the rows kept (tests, and `live_price_service.clear_cache`)."""
-    global _look, _kept, _off_reason, _retry_at
+    global _look, _kept, _kept_beside, _off_reason, _retry_at
     with _served_lock:
-        _look, _kept, _off_reason, _retry_at = (-math.inf, None), None, None, -math.inf
+        _look, _kept, _kept_beside, _off_reason, _retry_at = (-math.inf, None), None, None, None, -math.inf
     _swept.clear()
 
 
@@ -217,10 +220,10 @@ def _from_kept(stored: live.LiveSnapshot) -> Optional[live.LiveSnapshot]:
     """The rows kept, when the last look at the engine says they may be read beside `stored` and
     they are that look's state; None otherwise. Asks nothing."""
     with _served_lock:
-        (_, state), kept = _look, _kept
+        (_, state), kept, beside = _look, _kept, _kept_beside
     if why_not(state, stored) is not None or kept is None:
         return None
-    if kept.engine_version != int(state["version"]) or kept.run_id != stored.run_id:
+    if kept.engine_version != int(state["version"]) or kept.run_id != stored.run_id or beside != stored.as_of:
         return None
     return kept
 
@@ -239,7 +242,7 @@ def _stale(stored: live.LiveSnapshot) -> bool:
 def _refresh(stored: live.LiveSnapshot) -> None:
     """Look at the engine's state and fetch its rows when they may be read and are not kept.
     Called by one read at a time (`_refresh_lock`)."""
-    global _look, _kept, _off_reason, _retry_at
+    global _look, _kept, _kept_beside, _off_reason, _retry_at
     state = _look_at_state()
     why = why_not(state, stored)
     if why is not None:
@@ -266,7 +269,7 @@ def _refresh(stored: live.LiveSnapshot) -> None:
     with _served_lock:
         # the rows may stand on a newer state than the look (a rerun between the two calls)
         _look = (_look[0], answer["state"])
-        _kept, _off_reason, _retry_at = snapshot, None, -math.inf
+        _kept, _kept_beside, _off_reason, _retry_at = snapshot, stored.as_of, None, -math.inf
     log.info("engine_prices", source="engine", engine_version=snapshot.engine_version,
              basis=answer["state"].get("basis"), players=len(snapshot.players), as_of=snapshot.as_of.isoformat(),
              stored_as_of=stored.as_of.isoformat())
