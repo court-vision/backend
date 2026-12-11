@@ -23,8 +23,10 @@ from db.models.nba.players import Player
 
 # data-platform's availability pipeline copies each date's verdicts here: every
 # hurt player again on a date's first run, days without games and the offseason
-# included, so a current status is a day old at most. (Until 2026-12 a pre-game
-# pipeline, espn_injury_status, also wrote it, once per NBA date with games.) The
+# included, so a hurt player's latest row is a day old at most. A player who is
+# cleared gets one `Available` row and none after it, so that row is his latest
+# until it leaves the window. (Until 2026-12 a pre-game pipeline,
+# espn_injury_status, also wrote the table, once per NBA date with games.) The
 # window is from that pipeline's days, when the All-Star break (7 days) was the
 # longest gap between reports, and it still bounds what a copy that stopped would
 # leave behind. Anything older is history, not a current status.

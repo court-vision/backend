@@ -88,8 +88,9 @@ DEFAULT_SEASON_GAMES = 65.0
 # records a draft that already happened, on the day it was imported
 PRESEASON_ONLY_KINDS = frozenset({"import"})
 
-# nba.player_injuries' vocabulary (data-platform's ESPN_STATUS_MAP) as the
-# board's ESPN one. Probable and Available play, so they carry no flag.
+# nba.player_injuries' vocabulary (data-platform's INJURY_LABELS, in
+# pipelines/transformers/availability.py) as the board's ESPN one. Probable and
+# Available play, so they carry no flag.
 _LIVE_TO_ESPN: dict[str, Optional[str]] = {
     "out": "OUT",
     "doubtful": "DOUBTFUL",
