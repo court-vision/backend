@@ -22,7 +22,8 @@ from schemas.daily_actions import DailyActionsRunReq, DailyActionsRunResp
 from schemas.events import DimeEventsResp, EventsReq, LateScratchEventsResp
 from schemas.lineup_editor import LineupEvaluateReq, LineupEvaluationResp, LineupReactReq, LineupReactResp
 from schemas.move_outcomes import LedgerRunReq, LedgerRunResp
-from schemas.scheduled_pickup import PickupExecuteReq, PickupExecuteResp
+from schemas.ai_questions import QuestionRetentionData, QuestionRetentionResp
+from schemas.scheduled_pickup import PickupExecuteReq, PickupExecuteResp, PickupRunResp
 from schemas.valuation import (
     DailyRankingsData,
     DailyRankingsResp,
@@ -32,7 +33,8 @@ from schemas.valuation import (
     StandardValuationResp,
 )
 from services.ai import analyst, asks, bill, checkins, events, spend_report
-from services import event_jobs
+from services.ai import questions as ai_questions
+from services import clock_jobs, event_jobs
 from services.daily_actions_job import DailyActionsJob
 from services.late_scratch_service import LateScratchService
 from services.lineup_editor_service import LineupEditorService
@@ -91,10 +93,11 @@ async def run_daily_actions(req: DailyActionsRunReq):
 
 @router.post("/pickups/execute", response_model=PickupExecuteResp)
 async def execute_pickups(req: PickupExecuteReq):
-    """Attempt every scheduled pickup that is due, up to `limit` rows.
+    """Attempt every scheduled pickup that is due, up to `limit` rows, and email no one.
 
-    Called by data-platform's scheduled-pickups pipeline every minute (its route
-    gates on whether anything is due). Each row's outcome is reported in
+    Until the trigger runner's step 3 the data platform's scheduled-pickups pipeline
+    called this every minute and emailed the outcomes; now cron-runner calls
+    /pickups/run, which emails them too, and this route stays for a hand call. Each row's outcome is reported in
     `data.results`, never raised: executed, skipped (the player is gone — the
     no-op), failed, expired, or deferred (a lock, a waiver period or a writer
     outage; the row waits for `next_attempt_at`). A write is sent at most once:
@@ -103,6 +106,16 @@ async def execute_pickups(req: PickupExecuteReq):
     is attempted and due rows are pushed back ten minutes.
     """
     return respond(await ScheduledPickupService.execute_due(req))
+
+
+@router.post("/pickups/run", response_model=PickupRunResp)
+async def run_pickups(limit: int = Query(4, ge=1, le=50, description="Due rows a run takes; each is several ESPN calls")):
+    """cron-runner's scheduled-pickups tick, every minute (services/clock_jobs.py): one query says
+    whether a pickup or a stream lane decision is due, and an idle minute ends there. Otherwise the
+    due lane decisions are made and the due rows attempted (as /pickups/execute does), and each owner
+    is emailed what became of theirs: a settled pickup, a lane that paused or missed a day (a
+    desk-only lane emails nothing; a deferred row waits silently)."""
+    return respond(await clock_jobs.pickups(limit))
 
 
 @router.post("/ledger/run", response_model=LedgerRunResp)
@@ -121,8 +134,9 @@ async def run_move_ledger(req: LedgerRunReq):
 async def run_checkins():
     """One tick of Dime's check-ins: start what is due on each switched-on team.
 
-    Called by data-platform's dime_checkins pipeline every fifteen minutes (its
-    route gates on whether any team is switched on). Each team gets at most one
+    Called by cron-runner's dime-checkins job every fifteen minutes (until the
+    trigger runner's step 3, through the data platform, whose route first asked
+    whether any team was switched on; this tick reads that itself). Each team gets at most one
     check-in a tick, one at a time; a window that closed before its check-in
     could run is recorded as missed. The check-ins run on here after the
     response, as detached turns, so this answers in a second or two.
@@ -142,8 +156,9 @@ async def run_checkins():
 async def run_asks():
     """The asks that fell due: start each one's check-in (services/ai/asks.py).
 
-    Called by data-platform's dime_asks pipeline every minute (its route gates on
-    whether any ask is due, so an idle minute never reaches here). An ask is saved
+    Called by cron-runner's dime-asks job every minute (until the trigger runner's
+    step 3, through the data platform, whose route first asked whether any ask was
+    due; this reads the due asks itself). An ask is saved
     to the minute, so it starts at its minute. One per team a call: a team with a
     check-in running keeps its ask waiting for the next call, and one an hour past
     its time is missed. Check-ins left running by a dead process are failed first.
@@ -156,6 +171,16 @@ async def run_asks():
         data=AskRunData(off=out["off"], started=[AskStarted(**s) for s in out["started"]], waiting=out["waiting"],
                         closed=out["closed"], stale=out["stale"]),
     ))
+
+
+@router.post("/ai/questions/redact", response_model=QuestionRetentionResp)
+async def redact_questions():
+    """cron-runner's question-retention job, once a day: the text and context of AI questions older
+    than 90 days are nulled (services/ai/questions.py). A sweep that fails answers 500, so the job is
+    reported failed; the next day's tries again."""
+    rows = await ai_questions.redact_expired("clock")
+    return respond(QuestionRetentionResp(status=ApiStatus.SUCCESS, message=f"Redacted {rows} question(s)",
+                                         data=QuestionRetentionData(redacted=rows)))
 
 
 @router.post("/checkins/events", response_model=CheckinEventsResp)

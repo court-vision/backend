@@ -23,7 +23,6 @@ from core.warmup import warm_request_path
 from core.rate_limit import limiter, rate_limit_exceeded_handler
 from db.base import db, init_db, close_db, start_db_runtime, stop_db_runtime
 from services import optimizer_shadows, request_timings, round_trips
-from services.ai import questions as ai_questions
 from services.sqlmate_client import start_sqlmate_runtime, stop_sqlmate_runtime
 from services.fantasy_writer_client import start_fantasy_writer_runtime, stop_fantasy_writer_runtime
 from services.providers.http import start_provider_runtime, stop_provider_runtime
@@ -64,7 +63,6 @@ async def lifespan(app: FastAPI):
              environment=settings.environment, api_workers=settings.api_workers, pid=os.getpid())
 
     watchdog = None
-    retention = None
     timings = None
     trips = None
     shadows = None
@@ -94,12 +92,6 @@ async def lifespan(app: FastAPI):
         # A blocked event loop hangs every request with nothing logged; exit so Railway restarts us.
         watchdog = start_loop_watchdog(asyncio.get_running_loop(), settings.loop_watchdog_stall_s)
 
-        # AI question text is redacted after 90 days. The sweep otherwise runs only
-        # when a question is recorded, so run it here too -- now, and daily while
-        # the process is up -- or the policy lapses when AI traffic stops. In the
-        # background: it logs its own failure, and a slow or failing sweep must
-        # never delay or fail a startup.
-        retention = asyncio.create_task(ai_questions.keep_redacting())
         if settings.request_timings_enabled:
             timings = asyncio.create_task(request_timings.keep_writing())
             # Each worker's round trip to Postgres and Redis, for the timings' wire estimate.
@@ -108,8 +100,6 @@ async def lifespan(app: FastAPI):
         shadows = asyncio.create_task(optimizer_shadows.keep_writing())
         yield
     finally:
-        if retention is not None:
-            retention.cancel()
         if trips is not None:
             trips.cancel()
         if timings is not None:
