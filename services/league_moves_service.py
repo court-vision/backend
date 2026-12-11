@@ -9,24 +9,25 @@ games so far) and the values' free agents (`league_values_service`: ESPN's most-
 agents and waiver claims, valued the same way). The finder never offers or drops your
 protected players (`roster_protection`), and says when they couldn't be read; it lists your
 free-agent moves worth making before any trade, which every trade counts from. ESPN points
-leagues only, as the projection, with the same 400 codes for anything else. The Rust trade
-finder on the features service answers the search, with Python's as the fallback
-(`optimizer_client.answer_trades`), and the move tester there tests a move on the pricing
-engine's prices (`league_projection_service.rust_answer`), with `league_moves.move_test` as the
-fallback.
+leagues only, as the projection, with the same 400 codes for anything else. The features
+service answers both on the pricing engine's prices (`league_projection_service.rust_answer`):
+the trade finder's search on the league request (`check_trades` reads its answer), and the move
+tester. When it can't, its trade finder searches Python's prices (`optimizer_client.answer_trades`),
+and Python's `league_moves.find_trades` and `move_test` are the last fallback.
 """
 
 from __future__ import annotations
 
 import asyncio
 from datetime import date
-from typing import Any, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 from core.compute import run_cpu
 from core.errors import BadRequestError
 from core.logging import get_logger
 from db.base import run_db
 from schemas.common import LeagueInfo
+from schemas.league_moves import FoundTrade, FreeAgentMove, PartnerFreeAgentMove
 from services import league_moves as lm
 from services import optimizer_client
 from services import league_projection as lp
@@ -151,6 +152,37 @@ async def move_test(league_info: LeagueInfo, move: lm.Move, *, today: Optional[d
     }
 
 
+_TRADE_FIELDS = {"from_day": str, "days": int, "trades": list, "free_agent_moves": list,
+                 "partner_free_agent_moves": list, "tried": int, "valued": int, "both_gain": int, "complete": bool,
+                 "lineups_valued": int}
+
+
+def check_trades(answer: Mapping[str, Any]) -> None:
+    """The service's trade search as `find_trades` answers one, or ValueError: the fields the service
+    reads are there, and each trade and free-agent move reads as the response's own model (the old
+    path built them in `trades_response`; this one passes the service's rows through)."""
+    for key, kind in _TRADE_FIELDS.items():
+        value = answer.get(key)
+        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
+            raise ValueError(f"the trade search's {key} is {value!r}")
+    date.fromisoformat(answer["from_day"])            # the notes name the day
+    for key in ("start", "end"):                      # None when the window has no days left
+        if key not in answer:
+            raise ValueError(f"the trade search has no {key}")
+        if answer[key] is not None and not isinstance(answer[key], str):
+            raise ValueError(f"the trade search's {key} is {answer[key]!r}")
+    for m in answer["free_agent_moves"]:
+        if not isinstance(m, dict) or "gain_week" not in m:
+            raise ValueError("a free-agent move without its gain a week")   # the notes add them up
+    # a ValidationError is a ValueError
+    for t in answer["trades"]:
+        FoundTrade.model_validate(t)
+    for m in answer["free_agent_moves"]:
+        FreeAgentMove.model_validate(m)
+    for m in answer["partner_free_agent_moves"]:
+        PartnerFreeAgentMove.model_validate(m)
+
+
 def move_body(move: lm.Move) -> dict[str, Any]:
     """A move as the service takes it (`fantasy::moves::MoveIn`), by ESPN ids."""
     return {"give": list(move.give), "get": list(move.get), "add": list(move.add), "drop": list(move.drop),
@@ -179,12 +211,25 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
         lm.check_search(league, partner)
     except lm.MoveError as e:
         raise BadRequestError(e.code, e.message) from None
-    # Rust answers; Python searches when the service can't
-    result = await asyncio.to_thread(optimizer_client.answer_trades, league, read.weeks, today, free_agents, first,
-                                     last, protected=protected, partner=partner,
-                                     context={"league_id": league_info.league_id, "team_id": team_id})
-    engine = "rust" if result is not None else "python"
+    # Rust prices the league from the engine and searches; when it can't, Rust searches Python's
+    # prices, and Python searches when the service can't at all
+    as_of = read.snapshot.as_of.isoformat() if read.snapshot else None
+    result = await lps.rust_answer("league_trades", league, read.weeks, today, league_info,
+                                   free_agents=tuple(free_agents), check=check_trades,
+                                   context={"team_id": team_id}, window={"first": first, "last": last},
+                                   search={"protected": sorted(protected), "partner": partner,
+                                           "valued": optimizer_client.RUST_VALUED})
+    engine = "engine"
+    if result is not None:
+        as_of = result.pop("engine")["as_of"]
+        result.pop("ms", None)
+    else:
+        engine = "rust"
+        result = await asyncio.to_thread(optimizer_client.answer_trades, league, read.weeks, today, free_agents,
+                                         first, last, protected=protected, partner=partner,
+                                         context={"league_id": league_info.league_id, "team_id": team_id})
     if result is None:
+        engine = "python"
         try:
             result = await run_cpu("league_moves.trades", lm.find_trades, league, read.weeks, today, free_agents,
                                    first, last, protected=protected, partner=partner)
@@ -229,7 +274,7 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
         "league_name": (read.payload.get("settings") or {}).get("name"),
         "format": "points",
         "today": today.isoformat(),
-        "projection_as_of": read.snapshot.as_of.isoformat() if read.snapshot else None,
+        "projection_as_of": as_of,
         "from_day": result["from_day"],
         "window": {"key": key, "first_matchup": first, "last_matchup": last, "start": result["start"],
                    "end": result["end"], "days": result["days"],

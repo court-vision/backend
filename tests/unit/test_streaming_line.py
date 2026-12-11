@@ -284,3 +284,81 @@ def test_without_free_agents_there_is_no_line_and_the_notes_say_so(monkeypatch):
     assert out["matchups"][0]["start"] == "2026-12-01"               # before today's first tip: today counts
     assert any(n.startswith("ESPN's free agent list didn't load") for n in out["notes"])
     assert any(n.startswith("Court Vision couldn't read this league's add limits") for n in out["notes"])
+
+
+def _service_on(monkeypatch):
+    from pydantic import SecretStr
+
+    from core.settings import settings
+    from services import fantasy_client as fc
+    from services import optimizer_shadows
+
+    async def direct(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
+    monkeypatch.setattr(sls.oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
+    monkeypatch.setattr(optimizer_shadows, "_rows", __import__("collections").deque())
+    monkeypatch.setattr(fc, "league_weights", lambda info: {"pts": 1.0})
+    monkeypatch.setattr(lps, "run_db", direct)
+
+
+def test_the_engine_prices_the_line_when_the_service_answers(monkeypatch):
+    from structlog.testing import capture_logs
+
+    _fake(monkeypatch, [_fa(901, "Streamer", "DEN", 20.0)])
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    real, lines = sl.matchup_line, []
+
+    def python_lines(*args, **kwargs):
+        lines.append(real(*args, **kwargs))
+        return lines[-1]
+
+    monkeypatch.setattr(sl, "matchup_line", python_lines)
+    python = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
+    assert len(lines) == 4
+
+    _service_on(monkeypatch)
+    asked = []
+    # another morning than the stored snapshot's, so the rows show which prices they read
+    engine = {"version": 7, "as_of": "2026-11-30", "built_at": "2026-11-30T10:00:00", "stored_run": "r"}
+    shown = [{"espn_id": 101, "player_id": None, "nba_team": "ATL", "per_game": 30.0, "projected": True},
+             {"espn_id": 102, "player_id": None, "nba_team": "BOS", "per_game": 9.04, "projected": True},
+             {"espn_id": 103, "player_id": None, "nba_team": "DEN", "per_game": 25.0, "projected": True}]
+    answer = {"matchups": [sls.oc.line_to_json(x) for x in lines], "solves": 9, "players": shown,
+              "engine": engine, "ms": 40.0}
+
+    def post(path, body, timeout):
+        asked.append((path, body, timeout))
+        return answer
+
+    monkeypatch.setattr(sls.oc, "post", post)
+    monkeypatch.setattr(sl, "matchup_line", lambda *a, **k: pytest.fail("Python worked a matchup out"))
+    rust = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
+    [(path, body, timeout)] = asked
+    assert path == "/v1/league/line" and timeout.read == 20.0
+    league, line = body["league"], body["line"]
+    assert [r["league_team_id"] for r in league["rosters"]] == [1] and league["mine"] == 1
+    assert [p["espn_id"] for p in line["players"]] == [101, 102, 103]
+    assert [(p["protected"], p["on_ir"]) for p in line["players"]] == [(True, False), (False, False), (False, True)]
+    assert [f["espn_id"] for f in line["free_agents"]] == [901] == [f["espn_id"] for f in league["free_agents"]]
+    assert len(line["matchups"]) == 4 and line["matchups"][0]["days"][0] == "2026-12-02"
+    assert line["matchups"][0]["adds"] == 6 and line["rehold_after"] == python_rehold(python)
+    # the rows read the engine's prices; the lines are the service's
+    rows = {r["name"]: r for r in rust["players"]}
+    assert rows["Depth"]["per_game"] == 9.0 and rust["projection_as_of"] == "2026-11-30"
+    assert python["projection_as_of"] != "2026-11-30"
+    assert rust["matchups"] == python["matchups"] and rust["line"] == python["line"]
+
+    # an answer that names other players: logged, and the window goes on Python's prices
+    answer["players"] = shown[:2]
+    with capture_logs() as logs:
+        again = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
+    assert [p for p, _, _ in asked[1:]] == ["/v1/league/line", sls.oc.LINE_PATH]
+    failed = [e for e in logs if e["event"] == "optimizer_answer_failed"]
+    assert failed[0]["endpoint"] == "league_line" and "roster" in failed[0]["detail"]
+    assert again["players"] == python["players"] and again["projection_as_of"] == python["projection_as_of"]
+
+
+def python_rehold(out):
+    return 2

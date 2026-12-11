@@ -14,17 +14,23 @@ the pickups scheduled in it, a later one its whole allowance, and none more than
 season cap leaves.
 
 Each matchup's plans take up to a second in Python, so a window is at most `MAX_MATCHUPS`
-long; the rest of the season needs an overnight run. The features service's Rust port
-answers the whole window in one call, its matchups solved side by side, and Python works
-it out matchup by matchup when the service can't (`optimizer_client.answer_line`). ESPN points leagues only, as the league
-projection: the same 400 codes for anything else.
+long; the rest of the season needs an overnight run. The features service answers the whole
+window in one call, its matchups solved side by side, on the pricing engine's prices: the
+league request with your roster and the free agents (`league_projection_service.rust_answer`,
+"Facts in Python, processing in Rust" step 2b), each night's line at its chance, and your
+players' points per game as the engine prices them. When it can't, it works the window out on
+Python's prices (`optimizer_client.answer_line`), and Python works it out matchup by matchup
+when the service can't at all. ESPN points leagues only, as the league projection: the same 400
+codes for anything else.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Mapping, Optional
 
 from core.compute import run_cpu
 from core.errors import BadRequestError, ServiceUnavailableError
@@ -100,6 +106,46 @@ def free_agents_for(pool: list) -> list[sl.LineFreeAgent]:
             available_on = f.waivers_until + timedelta(days=1)
         out.append(sl.LineFreeAgent(f.player_id, p, active_slots(f.valid_positions), available_on))
     return out
+
+
+def line_body(players: list[sl.LinePlayer], free_agents: list[sl.LineFreeAgent],
+              window: list[tuple[int, list[tuple[date, frozenset[str]]], Optional[int]]], slots: dict[int, int],
+              rehold_after: int) -> dict[str, Any]:
+    """What the service's line needs beside the league request (`optimizer/src/league_line.rs`):
+    each matchup's days and adds, the lineup's slots, your players and the free agents in the
+    request's order, with what only the backend knows of them."""
+    return {
+        "matchups": [{"days": [d.isoformat() for d, _ in days], "adds": None if adds is None else int(adds)}
+                     for _, days, adds in window],
+        "slot_counts": [[int(s), int(n or 0)] for s, n in slots.items()],
+        "rehold_after": int(rehold_after),
+        "players": [{"espn_id": int(p.espn_id), "eligible": sorted(int(s) for s in p.slots),
+                     "protected": bool(p.protected), "on_ir": bool(p.on_ir)} for p in players],
+        "free_agents": [{"espn_id": int(f.espn_id), "eligible": sorted(int(s) for s in f.slots),
+                         "available_on": f.available_on.isoformat() if f.available_on else None}
+                        for f in free_agents],
+    }
+
+
+def check_line(answer: Mapping[str, Any], matchups: int, players: list[sl.LinePlayer]) -> None:
+    """The service's line as the rows read it, or ValueError: a line per matchup, and each of
+    your players' points per game and NBA team, in the roster's order."""
+    lines = answer.get("matchups")
+    if not isinstance(lines, list) or len(lines) != matchups:
+        raise ValueError(f"{len(lines) if isinstance(lines, list) else lines!r} lines for {matchups} matchups")
+    for m in lines:
+        oc.line_from_json(m)
+    shown = answer.get("players")
+    if not isinstance(shown, list) or len(shown) != len(players):
+        raise ValueError("the line's players aren't your roster's")
+    for p, row in zip(players, shown):
+        if not isinstance(row, dict) or row.get("espn_id") != p.espn_id:
+            raise ValueError("the line's players aren't your roster's")
+        per_game = row.get("per_game")
+        if isinstance(per_game, bool) or not isinstance(per_game, (int, float)) or not math.isfinite(per_game):
+            raise ValueError(f"{p.proj.name}'s points per game is {per_game!r}")
+        if row.get("nba_team") is not None and not isinstance(row["nba_team"], str):
+            raise ValueError(f"{p.proj.name}'s NBA team is {row['nba_team']!r}")
 
 
 def window_rate(rates: list[tuple[Optional[float], float]]) -> Optional[float]:
@@ -240,13 +286,32 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
             unplanned.append(m)
         window.append((m, days, adds))
 
-    # The Rust service answers the whole window in one call; Python works it out matchup by matchup
-    # when the service can't
-    answered = await asyncio.to_thread(oc.answer_line, players, free_agents,
-                                       [(days, adds) for _, days, adds in window], slots,
-                                       rehold_after=rehold_after,
-                                       context={"caller": "streaming_line", "league_id": league_info.league_id,
-                                                "window": f"{first}-{last}"})
+    # The Rust service prices the league from the engine and answers the whole window in one call;
+    # when it can't, it answers on Python's prices, and Python works it out matchup by matchup when
+    # the service can't at all
+    as_of = snapshot.as_of if snapshot else None
+    # your roster alone, each player named by the ESPN id the line names him by
+    roster = lp.Roster(rosters[0].league_team_id, rosters[0].team_name,
+                       tuple(replace(p.proj, espn_id=p.espn_id) for p in players))
+    league = lp.League(rosters=(roster,), standings=(), schedule=(), periods=periods, current_matchup=current,
+                       regular_season_matchups=regular, playoff_teams=playoff_teams,
+                       roster_slots=lps.roster_slots(payload), mine=mine)
+    rust = await lps.rust_answer("league_line", league, weeks, today, league_info,
+                                 free_agents=tuple(replace(f.proj, espn_id=f.espn_id) for f in free_agents),
+                                 check=lambda answer: check_line(answer, len(window), players),
+                                 context={"caller": "streaming_line", "window": f"{first}-{last}"},
+                                 line=line_body(players, free_agents, window, slots, rehold_after))
+    priced: dict[int, dict[str, Any]] = {}
+    if rust is not None:
+        answered: Optional[list[sl.MatchupLine]] = [oc.line_from_json(m) for m in rust["matchups"]]
+        priced = {p["espn_id"]: p for p in rust["players"]}
+        as_of = date.fromisoformat(rust["engine"]["as_of"])
+    else:
+        answered = await asyncio.to_thread(oc.answer_line, players, free_agents,
+                                           [(days, adds) for _, days, adds in window], slots,
+                                           rehold_after=rehold_after,
+                                           context={"caller": "streaming_line", "league_id": league_info.league_id,
+                                                    "window": f"{first}-{last}"})
     results: list[sl.MatchupLine] = list(answered or [])
     if answered is None:
         for _m, days, adds in window:
@@ -285,9 +350,12 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
     rows = []
     for e, p in zip(entries_mine, players, strict=True):
         worth = round(sum(worth_by[p.espn_id]), sl.DECIMALS)
-        per_game = round(max(p.proj.value, 0.0), sl.DECIMALS)
+        # the engine's price when it worked the line out, else Python's
+        price = priced.get(p.espn_id)
+        per_game = round(max(price["per_game"] if price else p.proj.value, 0.0), sl.DECIMALS)
+        team = (price.get("nba_team") if price else None) or p.proj.team
         rows.append({
-            "name": p.proj.name, "espn_id": p.espn_id, "player_id": p.proj.player_id, "nba_team": p.proj.team,
+            "name": p.proj.name, "espn_id": p.espn_id, "player_id": p.proj.player_id, "nba_team": team,
             "positions": lv.positions(p.proj.slots), "slot": p.proj.slot,
             "injury_status": e.injury_status if e.injury_status != "ACTIVE" else None,
             "protected": p.protected, "on_ir": p.on_ir, "per_game": per_game,
@@ -304,7 +372,7 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
     return {
         "league_name": (payload.get("settings") or {}).get("name"),
         "today": today.isoformat(),
-        "projection_as_of": snapshot.as_of.isoformat() if snapshot else None,
+        "projection_as_of": as_of.isoformat() if as_of else None,
         "current_matchup": current,
         "key": key,
         "first_matchup": first,
@@ -314,6 +382,5 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
         "matchups": matchups,
         "players": rows,
         "free_agents_read": len(pool) if listed is not None else None,
-        "notes": notes_for(snapshot.as_of if snapshot else None, listed, acq, season_left, asked_adds, incomplete,
-                           unplanned),
+        "notes": notes_for(as_of, listed, acq, season_left, asked_adds, incomplete, unplanned),
     }

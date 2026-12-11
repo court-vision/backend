@@ -524,13 +524,16 @@ async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = 
 
 async def rust_answer(kind: str, league: lp.League, weeks: Any, today: date, league_info: LeagueInfo, *,
                       seed: int = 0, runs: int = lp.SIMULATIONS, free_agents: tuple = (),
+                      check: Optional[Any] = None, context: Optional[Mapping[str, Any]] = None,
                       **extra: Any) -> Optional[dict[str, Any]]:
     """The league math from the features service (`services.fantasy_client`), or None when Python
-    should work it out. `extra` goes in the body beside the league (a values window, a move)."""
+    should work it out. `extra` goes in the body beside the league (a values window, a move, a
+    trade search, a line); `check` reads the answer before it is used (`fantasy_client.answer`)."""
     if kind not in fantasy_client.RUST_ANSWERS or not optimizer_client.enabled():
         return None
     weights = await run_db("league_projection.weights", fantasy_client.league_weights, league_info)
     request = fantasy_client.league_request(league, weeks, today, weights, seed=seed, runs=runs,
                                             free_agents=free_agents)
     body = {"league": request, **extra} if extra else request
-    return await asyncio.to_thread(fantasy_client.answer, kind, body, {"league_id": league_info.league_id})
+    ctx = {"league_id": league_info.league_id, **(context or {})}
+    return await asyncio.to_thread(fantasy_client.answer, kind, body, ctx, check=check)
