@@ -257,6 +257,14 @@ def test_doubtful_is_a_scratch_too_and_a_scratch_leads_the_ir_rows(harness):
 
 
 @pytest.mark.unit
+def test_a_scratch_a_news_claim_decided_names_its_source_in_words(harness):
+    # The news reader's claims decide verdicts since 2026-12-11 (decided_by "news_claim").
+    harness.board = state(full_board())
+    harness.verdicts = [ruled(8, by="news_claim", reason=None)]
+    assert read().data.actions[0].detail == "vs LAL · 7:30 PM · UT · per a news report"
+
+
+@pytest.mark.unit
 def test_ir_stays_on_espns_status_and_other_verdicts_or_days_change_nothing(harness):
     # Ruled out by us at C with no bench player for C: no swap, and no IR move ESPN would refuse
     harness.board = state([p for p in full_board() if p.player_id != 14])
