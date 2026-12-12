@@ -121,7 +121,7 @@ def test_the_schedules_games_date_the_prices_and_only_the_games_fantasy_counts(m
     assert service.prices(POINTS, [STAR], today=TODAY).get(STAR).on(TODAY + timedelta(days=1)) is not None
 
 
-def test_a_verdict_standing_when_he_is_priced_caps_his_next_game(morning):
+def test_a_verdict_other_than_out_leaves_his_games_to_the_projection(morning):
     friday = TODAY + timedelta(days=2)
     _game("0022600311", friday)
     _game("0022600312", TODAY + timedelta(days=4))
@@ -133,12 +133,27 @@ def test_a_verdict_standing_when_he_is_priced_caps_his_next_game(morning):
     standing = service._load_verdicts(TODAY)
     assert standing == {STAR: ((TODAY, "questionable"),), FILL_IN: ((TODAY, "probable"),)}
 
+    # Since step 8b the projection carries the chance behind each status itself, so the
+    # rows' own chance (1.0 on these games) stands
     found = service.prices(POINTS, [STAR, FILL_IN], today=TODAY)
     a_game = 0.6 * 34 + 1.2 * 0.2 * 34
-    assert found.get(STAR).on(friday) == pytest.approx(0.15 * a_game, abs=0.01)
+    assert found.get(STAR).on(friday) == pytest.approx(a_game, abs=0.01)
     assert found.get(STAR).on(TODAY + timedelta(days=4)) == pytest.approx(a_game, abs=0.01)
     fill_in_line = 0.6 * 32 * 1.2 + 1.2 * 0.2 * 32
-    assert found.get(FILL_IN).on(friday) == pytest.approx(0.9 * fill_in_line, abs=0.01)
+    assert found.get(FILL_IN).on(friday) == pytest.approx(fill_in_line, abs=0.01)
+
+
+def test_an_out_standing_when_he_is_priced_caps_his_next_game(morning):
+    friday = TODAY + timedelta(days=2)
+    _game("0022600313", friday)
+    _game("0022600314", TODAY + timedelta(days=4))
+    _verdict(STAR, TODAY, "out")                                     # ruled out on his off day
+    service.clear_cache()
+
+    found = service.prices(POINTS, [STAR], today=TODAY)
+    a_game = 0.6 * 34 + 1.2 * 0.2 * 34
+    assert found.get(STAR).on(friday) == 0.0
+    assert found.get(STAR).on(TODAY + timedelta(days=4)) == pytest.approx(a_game, abs=0.01)
 
 
 def test_a_box_scores_out_before_the_tip_caps_tonight(morning):
