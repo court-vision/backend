@@ -3,8 +3,9 @@ The pricing engine beside the price reads (the "Pricing engine service" plan, st
 
 - Step 2: the nights the backend prices, compared with the engine's answer, one read a minute,
   every outcome a row for the Latency tab; the first compared read of a morning sweeps every player.
-- Step 3: on a morning the engine matched in full, prices read the engine's rows (its reruns
-  included) in place of the stored snapshot; on any other, the stored snapshot.
+- Step 3: whenever the engine answers on the stored snapshot's day or a later one, prices read
+  its rows in place of the stored snapshot, matched or not (2026-12-11: the engine prices from what
+  the tables hold now); behind it, or unreachable, the stored snapshot.
 
 The engine's answers here are written by hand in its wire format (the features repo's
 `engine/src/contract.rs` and `engine/src/snapshot.rs`).
@@ -12,6 +13,7 @@ The engine's answers here are written by hand in its wire format (the features r
 
 import math
 from collections import deque
+from dataclasses import replace
 from datetime import date, timedelta
 
 import pytest
@@ -262,21 +264,26 @@ def test_a_row_the_engine_serves_reads_as_the_stored_player_it_matched():
     found = ec.snapshot_of(rows_answer(*stored.players.values(), stranger, version=7), stored)
     assert found.players == stored.players                    # names from the stored row; 99 left out
     assert (found.as_of, found.run_id, found.engine_version) == (MON, RUN, 7)
+    # the day turned before the next morning was stored: the rows read on the engine's day
+    later = ec.snapshot_of(rows_answer(*stored.players.values(), version=8, as_of=MON + timedelta(days=1)), stored)
+    assert (later.as_of, later.run_id, later.engine_version) == (MON + timedelta(days=1), RUN, 8)
 
 
 @pytest.mark.parametrize("state_, why", [
     (None, "engine unreachable"),
-    (state(as_of=MON - timedelta(days=1)), "another morning"),
-    (state(stored_run="a-rebuild"), "another stored run"),
-    (state(matched=False), "the morning did not match"),
+    (state(as_of=MON - timedelta(days=1)), "an older day"),
+    ({**state(), "as_of": None}, "no day"),
+    (state(stored_run="a-rebuild"), None),                    # built beside another stored run
+    (state(matched=False), None),                             # its build differed from the stored rows
+    (state(as_of=MON + timedelta(days=1), basis="rerun"), None),   # the day turned before the morning was stored
     (state(), None),
-    (state(version=9, basis="rerun"), None),                  # a rerun on a matched morning is read too
+    (state(version=9, basis="rerun"), None),
 ])
-def test_prices_read_the_engine_only_on_the_morning_it_matched(state_, why):
+def test_prices_read_the_engine_unless_it_is_behind_the_stored_snapshot(state_, why):
     assert ec.why_not(state_, snapshot(player(1))) == why
 
 
-def test_a_matched_morning_prices_from_the_engines_rows_reruns_included(shadow, live_prices):
+def test_prices_read_the_engines_rows_reruns_included(shadow, live_prices):
     p = player(1)
     live_prices([p], {"SAS": GAME_DAYS["SAS"]}, as_of=MON)
     shadow.setattr(ec, "request_lines", lambda payload: {"state": {}, "players": []})
@@ -294,10 +301,10 @@ def test_a_matched_morning_prices_from_the_engines_rows_reruns_included(shadow, 
     assert asked == {"state": 1, "rows": 1}                    # one look, the rows fetched once per state
 
 
-def test_any_other_morning_prices_from_the_stored_snapshot(shadow, live_prices):
+def test_an_engine_behind_the_stored_snapshot_or_down_prices_from_the_stored_snapshot(shadow, live_prices):
     p = player(1)
     live_prices([p], {"SAS": GAME_DAYS["SAS"]}, as_of=MON)
-    asked = engine_answers(shadow, state(matched=False, stored_run=None), rows_answer(p))
+    asked = engine_answers(shadow, state(as_of=MON - timedelta(days=1), stored_run=None), rows_answer(p))
     assert service.snapshot(MON).engine_version is None
     assert asked == {"state": 1, "rows": 0}
     ec.forget()
@@ -323,8 +330,8 @@ def test_a_new_engine_state_fetches_its_rows_once(shadow):
     asked = engine_answers(shadow, state(version=5, basis="rerun"),
                            rows_answer(player(1), version=5, basis="rerun"))
     assert ec.served(stored).engine_version == 5 and asked == {"state": 1, "rows": 1}
-    # rows answered from a state that may not be read (the morning moved on between the two calls)
-    asked = engine_answers(shadow, state(version=6), rows_answer(player(1), version=6, as_of=MON + timedelta(days=1)))
+    # rows answered from a state that may not be read (behind the stored snapshot)
+    asked = engine_answers(shadow, state(version=6), rows_answer(player(1), version=6, as_of=MON - timedelta(days=1)))
     assert ec.served(stored) is stored
 
 
@@ -358,6 +365,16 @@ def test_a_rerun_beside_the_stored_snapshot_or_another_engine_state_is_skipped(s
     assert (first["outcome"], first["detail"]["reason"]) == ("skipped", "a rerun beside the stored snapshot")
     assert (second["outcome"], second["detail"]["reason"]) == ("skipped", "another engine state")
     assert (third["outcome"], third["detail"]["served"]) == ("same", 4)
+
+
+def test_rows_served_from_the_engine_are_compared_whatever_morning_it_was_built_beside(shadow):
+    stored = snapshot(player(1))
+    served = live.LiveSnapshot(as_of=MON, version="v", players=stored.players, run_id=RUN, engine_version=4)
+    shadow.setattr(ec, "request_lines", lambda payload: answer(stored, {1: None}, version=4, basis="rerun",
+                                                               stored_run="a-newer-run"))
+    ask(served)
+    [row] = shadow_rows()
+    assert (row["outcome"], row["detail"]["engine_run"]) == ("same", "a-newer-run")
 
 
 def test_a_failed_rows_read_is_not_tried_again_for_a_while(shadow):
@@ -395,3 +412,20 @@ def test_rows_from_a_newer_state_than_the_look_are_kept_once(shadow):
     assert ec.served(stored).engine_version == 5
     assert ec.served(stored).engine_version == 5
     assert asked == {"state": 1, "rows": 1}
+
+
+def test_rows_kept_beside_one_stored_morning_are_not_served_beside_the_next(shadow):
+    # Neither stored morning has a run id, and the engine's state does not move between them.
+    tue = MON + timedelta(days=1)
+    monday = snapshot(player(1), run_id=None)
+    tuesday = replace(monday, as_of=tue, players={1: player(1), 2: player(2, team="OKC")})
+    asked = engine_answers(shadow, state(version=8, as_of=tue, stored_run=None),
+                           rows_answer(player(1), player(2, team="OKC"), version=8, as_of=tue, stored_run=None))
+    ec.forget()
+    first = ec.served(monday)
+    assert first.engine_version == 8 and set(first.players) == {1}
+    # Tuesday's morning lands: the rows kept beside Monday's (its players only) are read again
+    second = ec.served(tuesday)
+    assert second.engine_version == 8 and set(second.players) == {1, 2}
+    assert asked["rows"] == 2
+    ec.forget()
