@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import cached_property
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Optional
+
+from cv_core.league_scoring import resolve_league_scoring
 
 from services.scoring.categories import CategoryScoring
 from services.scoring.models import CategoryDef
 from services.scoring.points import PointsScoring
-from services.scoring.vocab import DEFAULT_CATEGORIES, DEFAULT_POINT_WEIGHTS
 
 if TYPE_CHECKING:  # pragma: no cover
     from db.models.leagues import League
@@ -53,43 +54,6 @@ class ResolvedScoring:
         return ("points", tuple(sorted(self.points.weights.items())))
 
 
-def _league_categories(league: Optional["League"], roto: bool = False) -> Optional[CategoryScoring]:
-    """The league's own categories when it is a synced category league, else None.
-
-    Roto is a category league too — the same categories, scored as season-long
-    standings instead of weekly matchups. With `roto=True` it resolves to
-    categories with `win_mode == "roto"`; without, it falls through to points
-    as it always has. The flag is the caller saying it can show a roto league
-    as one: today only the draft room can. Rankings, matchups, streamers and
-    the lineup tools still present a roto league as points (the frontend's
-    `toScoringFormat` does too), and handing them category numbers under
-    points labels would be worse than the points they show now.
-    """
-    accepted = ("categories", "roto") if roto else ("categories",)
-    if league is not None and league.scoring_type in accepted and league.categories:
-        cats = [CategoryDef.from_json(_as_json(c)) for c in league.categories]
-        mode = "roto" if league.scoring_type == "roto" else (league.category_win_mode or "each_category")
-        return CategoryScoring(cats, mode)
-    return None
-
-
-def _as_json(category: Any) -> Mapping[str, Any]:
-    """A stored category as a plain mapping.
-
-    `League.categories` holds JSONB dicts; `LeagueDetail.categories` (already
-    loaded by the `get_owned_team` dependency) holds `CategoryDefResp` models.
-    Accepting both is what lets a request resolve scoring from the auth context
-    without a second trip to the database -- see `resolve_scoring`.
-    """
-    return category if isinstance(category, Mapping) else category.model_dump()
-
-
-def _league_weights(league: Optional["League"]) -> dict[str, float]:
-    if league is not None and league.point_weights:
-        return dict(league.point_weights)
-    return dict(DEFAULT_POINT_WEIGHTS)
-
-
 def resolve_scoring(
     league: Optional["League"], preview: Optional[str] = None, roto: bool = False
 ) -> ResolvedScoring:
@@ -107,25 +71,19 @@ def resolve_scoring(
     a category league uses the league's weights or the defaults.
 
     `roto` resolves a roto league as the category league it is (see
-    `_league_categories`); only the draft room passes it.
+    `cv_core.league_scoring.league_categories`); only the draft room passes it.
+    Without it a roto league reads as points, as the rankings, matchups,
+    streamers and lineup tools (and the frontend's `toScoringFormat`) show it.
+
+    The rules themselves live in cv-core (`cv_core.league_scoring`), shared with
+    the data platform's move ledger (Rust plan step 3b); this wraps its answer in
+    the backend's scoring strategies.
     """
-    synced = league is not None and league.settings_synced_at is not None
-
-    if preview == "categories":
-        cats = _league_categories(league, roto) or CategoryScoring(
-            [CategoryDef.for_key(k) for k in DEFAULT_CATEGORIES], "each_category"
-        )
-        return ResolvedScoring("categories", league, True, _league_weights(league), cats)
-    if preview == "points":
-        return ResolvedScoring("points", league, True, _league_weights(league))
-
-    if league is None:
-        return ResolvedScoring("points", None, False, dict(DEFAULT_POINT_WEIGHTS))
-
-    cats = _league_categories(league, roto)
-    if cats is not None:
-        return ResolvedScoring("categories", league, synced, dict(DEFAULT_POINT_WEIGHTS), cats)
-    return ResolvedScoring("points", league, synced, _league_weights(league))
+    resolved = resolve_league_scoring(league, preview, roto)
+    cats = None
+    if resolved.categories is not None:
+        cats = CategoryScoring([CategoryDef.from_json(c.to_json()) for c in resolved.categories], resolved.win_mode)
+    return ResolvedScoring(resolved.format, league, resolved.settings_synced, resolved.point_weights, cats)
 
 
 def _preview_of(league_info_json: Optional[str]) -> Optional[str]:
