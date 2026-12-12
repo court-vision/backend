@@ -14,9 +14,10 @@ carries the engine's split of his minutes by absent teammate once it serves
 one. When the engine is not set up, slow, down or on an older morning, the
 morning's stored snapshot is read instead, as the live prices read it
 (`live_price_service.reads`): the same numbers until the engine reruns during
-the day. Either way the backend's own verdict caps are laid on top, so a
-player ruled out since the morning leaves the list, and counts as absent,
-within a minute.
+the day. Either way an out standing on his next game caps it at nothing
+(`live_price_service.out_caps`, the same rule the prices follow), so a player
+ruled out since the morning leaves the list, and counts as absent, within a
+minute. Every other status is in the engine's chance itself (pricing step 8b).
 
 Until 2026-12 it read nba.breakout_candidates, which the data platform's
 breakout detection still writes; nothing here reads that table any more.
@@ -26,7 +27,7 @@ from datetime import date, timedelta
 from typing import Any, Mapping, Optional
 
 import httpx
-from cv_core.availability import chance_cap, game_caps, verdict_game
+from cv_core.availability import chance_cap, verdict_game
 
 from core.logging import get_logger
 from core.settings import settings
@@ -129,7 +130,7 @@ def _nexts(reads: live_price_service.LiveReads) -> tuple[dict[int, breakouts.Nex
         if not player.team:
             continue
         days = reads.game_days.get(normalize_nba_abbrev(player.team), ())
-        caps = game_caps(reads.verdicts.get(pid, ()), days, reads.today)
+        caps = live_price_service.out_caps(reads.verdicts.get(pid, ()), days, reads.today)
         night = engine.get(pid) if engine is not None else None
         found = _engine_next(night, caps) if night is not None else None
         # The engine's night stands only when it is the game this schedule says is next: the

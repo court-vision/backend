@@ -8,10 +8,15 @@ each team's games left (nba.games, the schedule the lanes and the fills plan on;
 the season calendar when it has none), kept a few minutes per process, then each
 player asked for priced under the league's scoring (`services.live_prices.price`).
 
-The verdicts standing on his games when he is priced (nba.player_availability,
-read every minute) cap the chance he plays each one (`cv_core.availability`):
-the morning's projection knows his missed games and an OUT on his next game,
-not the questionable or doubtful tag put on him since.
+An OUT standing on one of his games when he is priced (nba.player_availability,
+read every minute) caps the chance he plays it at nothing (`out_caps`). Every
+other status is the projection's own since pricing step 8b (James, 2026-12-12:
+drop the caps): it reads each player's standing verdicts and gives the game
+each speaks for the chance behind that status, refitted from our own verdicts
+and box scores every morning (data-platform `services/status_refit.py`), the
+hand-set one (`cv_core.availability.NEXT_GAME_CHANCE`) where too few games fit
+it. The engine reruns on every verdict, so a tag put on him since the morning
+reaches the prices with it; the stored snapshot only knows the morning's.
 
 The pricing engine on the features service prices from what the tables hold now (a game
 counts as played the moment its box score is final) and rebuilds when a verdict, a note,
@@ -19,7 +24,7 @@ the schedule or a box score changes, and as the day turns. Prices read the engin
 in place of the stored snapshot whenever it answers on the stored snapshot's day or a
 later one (`engine_client.served`); with the engine unreachable, behind the stored
 snapshot, or with `ENGINE_PRICES` off, they read the stored snapshot.
-The scoring and the verdict caps stay the backend's own either way. A sample of the
+The scoring and the out caps stay the backend's own either way. A sample of the
 reads is still compared with the engine's own pricing of its nights (`shadow_lines`).
 
 None means "decide as before": a league scored by categories (a stream there is
@@ -178,6 +183,21 @@ def _load_verdicts(today: date) -> Standing:
     return {pid: tuple(found) for pid, found in out.items()}
 
 
+# The verdicts that still cap a price here: an out is a certain miss whichever way it is read, and
+# the cap catches the outs the projection does not read yet (one the report wrote for tomorrow while
+# his team still plays today, and any since the stored snapshot when prices read that)
+CAPPING = frozenset({"out"})
+
+
+def out_caps(verdicts: Iterable[tuple[date, str]], game_days, today: date) -> dict[date, float]:
+    """`cv_core.availability.game_caps` with only an out capping: the later-dated verdict on a game
+    still stands, so a later tag of any other status lifts an earlier out's cap on that game."""
+    return game_caps(
+        [(when, verdict if str(verdict).strip().lower() in CAPPING else "available") for when, verdict in verdicts],
+        game_days, today,
+    )
+
+
 def _verdicts(today: date) -> Standing:
     """`_load_verdicts`, kept a minute; none when the read fails (the morning's chances stand)."""
     try:
@@ -258,7 +278,7 @@ def prices(scoring: "ResolvedScoring", nba_ids: Iterable[Optional[int]] = (), *,
         if player is None or not player.team:
             continue
         game_days = inputs.game_days.get(normalize_nba_abbrev(player.team), ())
-        caps = game_caps(standing.get(nba_id, ()), game_days, today)
+        caps = out_caps(standing.get(nba_id, ()), game_days, today)
         found = price(player, score, game_days, reach, caps)
         if found is not None:
             out[nba_id] = found
