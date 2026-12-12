@@ -635,3 +635,50 @@ def test_late_scratch_events_answer_500_when_a_change_must_be_sent_again(client,
     r = client.post("/v1/internal/jobs/events/late-scratch", json=EVENTS,
                     headers={"Authorization": "Bearer pipe-token"})
     assert r.status_code == 500
+
+
+# ---- /v1/internal/jobs/pickups/run and /ai/questions/redact (cron-runner's clock jobs, step 3) ------
+
+@pytest.mark.api
+@pytest.mark.parametrize("path", ["/v1/internal/jobs/pickups/run", "/v1/internal/jobs/ai/questions/redact"])
+def test_clock_jobs_refuse_a_missing_or_wrong_bearer(client, token, path):
+    assert client.post(path).status_code in (401, 403)
+    assert client.post(path, headers={"Authorization": "Bearer nope"}).status_code == 401
+
+
+@pytest.mark.api
+def test_the_pickups_tick_takes_no_body_and_a_limit(client, token, monkeypatch):
+    from schemas.scheduled_pickup import PickupRunData, PickupRunResp
+    from services import clock_jobs
+
+    seen = []
+
+    async def tick(limit):
+        seen.append(limit)
+        return PickupRunResp(status=ApiStatus.SUCCESS, message="No scheduled pickups are due",
+                             data=PickupRunData(ran=False))
+
+    monkeypatch.setattr(clock_jobs, "pickups", tick)
+    auth = {"Authorization": "Bearer pipe-token"}
+    assert client.post("/v1/internal/jobs/pickups/run", headers=auth).json()["data"]["ran"] is False
+    assert client.post("/v1/internal/jobs/pickups/run?limit=6", headers=auth).status_code == 200
+    assert client.post("/v1/internal/jobs/pickups/run?limit=0", headers=auth).status_code == 422
+    assert seen == [4, 6]
+
+
+@pytest.mark.api
+def test_the_retention_sweep_answers_its_rows_and_500_when_it_fails(client, token, monkeypatch):
+    from services.ai import questions
+
+    rows = [5]
+
+    async def sweep():
+        if not rows:
+            raise RuntimeError("database gone")
+        return rows.pop()
+
+    monkeypatch.setattr(questions, "_sweep", sweep)
+    auth = {"Authorization": "Bearer pipe-token"}
+    r = client.post("/v1/internal/jobs/ai/questions/redact", headers=auth)
+    assert r.status_code == 200 and r.json()["data"] == {"redacted": 5}
+    assert client.post("/v1/internal/jobs/ai/questions/redact", headers=auth).status_code == 500

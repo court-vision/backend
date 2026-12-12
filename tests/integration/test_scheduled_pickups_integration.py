@@ -332,3 +332,22 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
         db.execute_sql(daily_forward)
     assert table_exists() and "'scheduled'" in _source_check_values()
     assert "NOT VALID" not in _source_check_values()
+
+
+def test_the_clock_tick_asks_one_query_whether_a_pickup_is_due(user, team):
+    """cron-runner's scheduled-pickups tick (services/clock_jobs.py, the trigger runner's step 3): the
+    data platform's gate query, now the backend's, on the clock's own now()."""
+    from services import clock_jobs
+
+    now = datetime.now(timezone.utc)
+    assert clock_jobs.pickups_due() is False
+    row = _pickup(user, team, not_before=now + timedelta(hours=1), deadline_at=now + timedelta(days=1))
+    assert clock_jobs.pickups_due() is False                       # its first attempt is still ahead
+    waiting = ScheduledPickup.update(not_before_at=now - timedelta(minutes=1),
+                                     next_attempt_at=now + timedelta(minutes=5))
+    waiting.where(ScheduledPickup.id == row.id).execute()
+    assert clock_jobs.pickups_due() is False                       # deferred: waits for its retry time
+    ScheduledPickup.update(next_attempt_at=None).where(ScheduledPickup.id == row.id).execute()
+    assert clock_jobs.pickups_due() is True
+    ScheduledPickup.update(status="executed").where(ScheduledPickup.id == row.id).execute()
+    assert clock_jobs.pickups_due() is False                       # settled rows are never due

@@ -166,7 +166,6 @@ def test_lifespan_warms_the_request_path_before_serving(monkeypatch):
                  "stop_provider_runtime", "stop_blocking_provider_runtime", "stop_cpu_runtime", "stop_db_runtime"):
         monkeypatch.setattr(main, name, stopped)
     monkeypatch.setattr(main, "start_loop_watchdog", lambda loop, stall: SimpleNamespace(stop=lambda: None))
-    monkeypatch.setattr(main.ai_questions, "keep_redacting", stopped)
 
     async def warm(app):
         calls.append(app)

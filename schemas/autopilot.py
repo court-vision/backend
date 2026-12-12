@@ -1,11 +1,12 @@
 """
 The check-ins' jobs: POST /v1/internal/jobs/checkins/run, one tick of Dime's
-schedule, called by data-platform's dime_checkins pipeline every fifteen minutes
+schedule, called by cron-runner's dime-checkins job every fifteen minutes
 (services/ai/checkins.py); POST /v1/internal/jobs/checkins/events, what came
-in about players (a verdict change, a news item), posted by data-platform's
-availability and news pipelines (services/ai/events.py); and POST
-/v1/internal/jobs/asks/run, the asks that fell due, called by data-platform's
-dime_asks pipeline every minute (services/ai/asks.py). The check-ins they
+in about players (a verdict change, a news item), for a hand call since
+cron-runner's dime-events job answers the events (services/ai/events.py); and
+POST /v1/internal/jobs/asks/run, the asks that fell due, called by cron-runner's
+dime-asks job every minute (services/ai/asks.py). Until the trigger runner's
+step 3 the data platform made the scheduled calls. The check-ins they
 start run on in the backend; the response says what started, not how it went.
 """
 

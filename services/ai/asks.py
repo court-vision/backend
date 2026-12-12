@@ -19,8 +19,9 @@ else waits in its conversation as a chip the user sends. It runs on a team whose
 off too (then nothing is at AI, so every change is a chip).
 
 The clock is cron-runner's, like every schedule the users' things run on: its dime-asks job
-fires on every minute, data-platform's dime_asks pipeline asks here only when an ask is due (one
-EXISTS query), and POST /v1/internal/jobs/asks/run calls `run_due`. An ask is saved to the
+fires on every minute and calls POST /v1/internal/jobs/asks/run, which calls `run_due` (until the
+trigger runner's step 3 the call went through data-platform's dime_asks pipeline, asked only when an
+ask was due). An ask is saved to the
 minute, so it starts at its minute. One that finds a check-in already running on its team waits
 for it (one at a time per team, as every check-in), and one still waiting an hour past its time
 is missed. Nothing is held in memory: a look after a restart, or after a tick that didn't come,
