@@ -97,8 +97,8 @@ def next_game(
     caps: Optional[Mapping[date, float]] = None,
 ) -> Next:
     """His next game: the first of `game_days` (his team's, from `today` on), the chance and
-    minutes of the timeline's run it falls in, and the chance under `caps` (a verdict's limit
-    on that game, `cv_core.availability.game_caps`)."""
+    minutes of the timeline's run it falls in, and the chance under `caps` (an out's limit on
+    that game, `live_price_service.out_caps`)."""
     day = game_days[0] if game_days else None
     run = run_on(player.timeline, day or today)
     if run is None:

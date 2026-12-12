@@ -247,37 +247,46 @@ def test_the_calendars_game_days_run_from_today_on(monkeypatch):
     assert found == {"DEN": tuple(days(2, 7)), "BOS": tuple(days(1))}   # day 9 is past the week's span
 
 
-def test_a_verdict_standing_when_he_is_priced_caps_his_next_game(live_prices):
-    # The Caleb Martin night: questionable on an off day, priced that evening for the next game
+def test_an_out_standing_when_he_is_priced_caps_his_next_game(live_prices):
+    # ruled out on an off day, priced that evening: his next game is a certain miss
     thu, fri, sun = MON + timedelta(days=3), MON + timedelta(days=4), MON + timedelta(days=6)
     live_prices([player(HEALTHY, pid=1, espn_id=9001, team="DAL"), player(HEALTHY, pid=2, espn_id=9002, team="DAL")],
-                {"DAL": [fri, sun]}, as_of=thu, verdicts={1: [(thu, "questionable")]})
+                {"DAL": [fri, sun]}, as_of=thu, verdicts={1: [(thu, "out")]})
 
     found = service.prices(POINTS, espn_ids=[9001, 9002], today=thu)
 
     per_game = 0.5 * 30 + 0.2 * 30
     hurt, healthy = found.of_espn(9001), found.of_espn(9002)
-    assert hurt.on(fri) == pytest.approx(0.15 * per_game, abs=0.01)
+    assert hurt.on(fri) == 0.0
     assert hurt.on(sun) == healthy.on(sun) == healthy.on(fri) == per_game
-    assert hurt.season.games == pytest.approx(1.15) and healthy.season.games == 2.0
+    assert hurt.season.games == pytest.approx(1.0) and healthy.season.games == 2.0
+
+
+def test_every_other_status_is_the_projections_own_and_caps_nothing(live_prices):
+    """Pricing step 8b (James, 2026-12-12: drop the caps): the projection gives a tagged player's
+    game the chance behind his status, so the price takes the projection's chance as it is."""
+    thu, fri = MON + timedelta(days=3), MON + timedelta(days=4)
+    tags = {1: "questionable", 2: "doubtful", 3: "day_to_day", 4: "probable"}
+    live_prices([player(HEALTHY, pid=pid, espn_id=9000 + pid) for pid in tags], {"DEN": [fri]}, as_of=thu,
+                verdicts={pid: [(thu, tag)] for pid, tag in tags.items()})
+
+    found = service.prices(POINTS, list(tags), today=thu)
+
+    assert all(found.get(pid).on(fri) == 21.0 for pid in tags)
 
 
 def test_the_later_verdict_on_a_game_stands(live_prices):
     thu, fri = MON + timedelta(days=3), MON + timedelta(days=4)
-    live_prices([player(HEALTHY, pid=1), player(HEALTHY, pid=2, espn_id=9002)], {"DEN": [fri]}, as_of=thu,
-                verdicts={1: [(thu, "questionable"), (fri, "available")], 2: [(thu, "questionable"), (fri, "doubtful")]})
+    live_prices([player(HEALTHY, pid=1), player(HEALTHY, pid=2, espn_id=9002), player(HEALTHY, pid=3, espn_id=9003)],
+                {"DEN": [fri]}, as_of=thu,
+                verdicts={1: [(thu, "out"), (fri, "available")], 2: [(thu, "questionable"), (fri, "out")],
+                          3: [(thu, "out"), (fri, "questionable")]})
 
-    found = service.prices(POINTS, [1, 2], today=fri)
+    found = service.prices(POINTS, [1, 2, 3], today=fri)
 
     assert found.get(1).on(fri) == 21.0                              # cleared on game day
-    assert found.get(2).on(fri) == pytest.approx(0.05 * 21.0, abs=0.01)
-
-
-def test_day_to_day_with_nothing_more_said_is_an_even_chance(live_prices):
-    thu, fri = MON + timedelta(days=3), MON + timedelta(days=4)
-    live_prices([player(HEALTHY, pid=1)], {"DEN": [fri]}, as_of=thu, verdicts={1: [(thu, "day_to_day")]})
-
-    assert service.prices(POINTS, [1], today=thu).get(1).on(fri) == pytest.approx(0.5 * 21.0, abs=0.01)
+    assert found.get(2).on(fri) == 0.0                               # ruled out on game day
+    assert found.get(3).on(fri) == 21.0                              # a later tag lifts the out: the projection's own
 
 
 def test_verdicts_are_kept_a_minute_and_a_failed_read_leaves_the_mornings_chances(live_prices, monkeypatch):
@@ -286,12 +295,12 @@ def test_verdicts_are_kept_a_minute_and_a_failed_read_leaves_the_mornings_chance
 
     def load(today):
         calls.append(today)
-        return {1: ((MON, "doubtful"),)}
+        return {1: ((MON, "out"),)}
 
     monkeypatch.setattr(service, "_load_verdicts", load)
     service.clear_cache()
     for _ in range(3):
-        assert service.prices(POINTS, [1], today=MON).get(1).on(MON) == pytest.approx(0.05 * 21.0, abs=0.01)
+        assert service.prices(POINTS, [1], today=MON).get(1).on(MON) == 0.0
     assert calls == [MON]
 
     def down(today):

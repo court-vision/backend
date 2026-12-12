@@ -245,17 +245,26 @@ def test_a_rerun_the_prices_have_picked_up_is_read_at_once(wired):
     assert len(wired.asked) == 2                                   # and that answer is kept in turn
 
 
-def test_a_verdict_since_the_morning_caps_the_engines_chance_too(wired):
+def test_an_out_since_the_morning_caps_the_engines_chance_too(wired):
     wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: night(0.97, 24.5), 4: night(0.97, 15.0)})
     wired.verdicts = {3: ((TUE, "out"),)}
     assert [c.beneficiary.nba_player_id for c in read().data.candidates] == [4]
-    # and a regular ruled doubtful since is listed as that
+    # a regular ruled doubtful since: the engine's chance carries his status (pricing step 8b),
+    # and he is listed as that
     wired.snapshot = spurs(chance=0.95)
     wired.verdicts = {WEMBY: ((TUE, "questionable"), (WED, "doubtful"))}
     service.clear_cache()
-    wired.engine = engine_answer({WEMBY: night(0.95, 33.0), 3: night(0.97, 24.5), 4: night(0.97, 12.5)})
+    wired.engine = engine_answer({WEMBY: night(0.05, 33.0), 3: night(0.97, 24.5), 4: night(0.97, 12.5)})
     (only,) = read().data.candidates
     assert (only.beneficiary.nba_player_id, only.injured_player.status) == (3, "Doubtful")
+
+
+def test_no_status_but_out_caps_the_engines_chance(wired):
+    # the engine says he plays: a questionable tag here no longer takes him below it (pricing step 8b)
+    wired.snapshot = spurs(chance=0.95)
+    wired.verdicts = {WEMBY: ((WED, "questionable"),)}
+    wired.engine = engine_answer({WEMBY: night(0.95, 33.0), 3: night(0.97, 24.5), 4: night(0.97, 12.5)})
+    assert read().data.candidates == []
 
 
 @pytest.mark.parametrize("engine", [
