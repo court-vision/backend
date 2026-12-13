@@ -263,6 +263,14 @@ def test_a_live_score_with_a_game_in_progress_keeps_the_guess(service):
     assert projection(_read(game_date="2026-12-15", live_rows=True, theirs_status=2), live=True) is None
 
 
+def test_a_live_score_missing_a_day_keeps_the_guess(service):
+    """A stale live baseline is knowably short: those games are in neither the score nor the request."""
+    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    md = _read(game_date="2026-12-15", live_rows=True)
+    md.baseline_stale_days = 1
+    assert projection(md, live=True) is None
+
+
 def test_a_matchup_the_calendar_doesn_t_hold_or_in_categories_asks_nothing(service):
     service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
     assert projection(_read(start="2026-12-07", end="2026-12-13")) is None

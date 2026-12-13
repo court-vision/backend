@@ -293,6 +293,10 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
         weights = await _weights(league_info, team_id, ctx)
         if weights is None:
             return None
+        if getattr(md, "baseline_stale_days", 0) > 0:
+            # the live score is knowably short (a day's games are missing from it) and the request
+            # holds only the games left: the guess from the read's own numbers stands
+            return None
         provider = league_info.provider
         today_index = int(week["current_day_index"])
         # today's box scores count in the score so far only when they are today's
