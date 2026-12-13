@@ -602,7 +602,9 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
             add_points, drop_points = priced.moves[i].add_points, priced.moves[i].drop_points
         else:
             add_points = round(applied.add.value * applied.add_games, 2) if applied.add else 0.0
-            drop_points = round(applied.drop.value * applied.drop_games, 2) if applied.drop else 0.0
+            # a drop who doesn't count was off the projection already: dropping him takes nothing
+            drop_points = (round(applied.drop.value * applied.drop_games, 2)
+                           if applied.drop and applied.drop.counts else 0.0)
         move_rows.append({
             "day": applied.day,
             "date": start + timedelta(days=applied.day),

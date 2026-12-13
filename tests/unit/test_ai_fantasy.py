@@ -151,6 +151,9 @@ def test_without_the_service_the_points_and_the_win_chance_are_python_s(what_if)
     assert out["win_chance"] == {"before": round(points_chance(100.0, 90.0, 250.0, 240.0), 3),
                                  "after": round(points_chance(100.0, 90.0, 260.0, 240.0), 3)}
     assert not any("pricing engine" in a for a in out["assumes"])
+    # dropping Hurt (injured, so off the projection already) takes no points, though his games change hands
+    (move,) = project([{"add": 2001, "drop": 1003, "day": 3}])["moves"]
+    assert (move["drop_games"], move["drop_points"]) == (3, 0.0)                 # days 3, 5, 6
 
 
 @pytest.mark.unit
