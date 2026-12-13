@@ -75,6 +75,7 @@ def service(monkeypatch):
         return fn(*args, **kwargs)
 
     monkeypatch.setattr(day_plan, "run_db", run_db)
+    monkeypatch.setattr(day_plan, "_paused_until", 0.0)
     return monkeypatch
 
 
@@ -161,7 +162,7 @@ BENCH_THE_STARTER = {"moves": [{"player_id": 1, "from_slot_id": BENCH_SLOT_ID, "
 def test_the_service_s_plan_is_the_plan(service):
     sent = {}
 
-    def answer(kind, body, context, check=None):
+    def answer(kind, body, context, check=None, on_failure=None):
         sent.update(kind=kind, body=body, context=context)
         found = rust_answer(fill=BENCH_THE_STARTER, ir=[{"kind": "ir_in", "player_id": 4, "move": {
             "player_id": 4, "from_slot_id": BENCH_SLOT_ID, "to_slot_id": IR_SLOT_ID, "role": "shift", "note": "OUT"},
@@ -190,7 +191,7 @@ def test_a_category_board_keeps_its_values(service):
     state = board(player(1, 1641705, BENCH_SLOT_ID, 1.4, kind="cat_value"), player(2, 202, C, 0.3, kind="cat_value"))
     assert day_plan._weights(None, state) is None
     sent = {}
-    service.setattr(fc, "answer", lambda kind, body, context, check=None: sent.update(body=body))
+    service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
     run(day_plan.plan(state, None, fill="espn"))
     assert sent["body"]["weights"] is None
 
@@ -220,6 +221,13 @@ def _status(code):
     rust_answer(fill={**BENCH_THE_STARTER, "moves": [{**BENCH_THE_STARTER["moves"][0], "player_id": 77}]}),
     rust_answer(fill={**BENCH_THE_STARTER, "moves": [{**BENCH_THE_STARTER["moves"][0], "role": "drop"}]}),
     rust_answer(fill={**BENCH_THE_STARTER, "summary": None}),
+    rust_answer(fill={**BENCH_THE_STARTER, "moves": {}}),                # not a list
+    # a center-only board with Wemby into a slot he can't fill: the Week desk's check refuses it
+    rust_answer(fill={**BENCH_THE_STARTER, "moves": [{**BENCH_THE_STARTER["moves"][0], "to_slot_id": 0}]}),
+    # a move from a slot he isn't in
+    rust_answer(fill={**BENCH_THE_STARTER, "moves": [{**BENCH_THE_STARTER["moves"][0], "from_slot_id": UT}]}),
+    # Wemby starts in C, but its holder stays: two in one slot
+    rust_answer(fill={**BENCH_THE_STARTER, "moves": BENCH_THE_STARTER["moves"][:1]}),
 ])
 def test_an_answer_python_can_t_use_is_python_s_plan(service, failure):
     def post(path, payload, timeout):
@@ -235,6 +243,98 @@ def test_an_answer_python_can_t_use_is_python_s_plan(service, failure):
     assert planned.source == "python" and planned.fill == python_fill(state)
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["day_plan"]
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
+
+
+@pytest.mark.parametrize("ir", [
+    {},                                                                   # not a list
+    [{"kind": "ir_out", "player_id": 77, "move": None, "blocked_reason": "roster_full"}],   # not on the board
+    [{"kind": "ir_in", "player_id": 4, "move": {"player_id": 2, "from_slot_id": C, "to_slot_id": IR_SLOT_ID,
+                                                 "role": "shift", "note": "OUT"}, "blocked_reason": None}],
+    [{"kind": "ir_in", "player_id": 1, "move": {"player_id": 1, "from_slot_id": BENCH_SLOT_ID,   # not injured
+                                                 "to_slot_id": IR_SLOT_ID, "role": "shift", "note": "OUT"},
+      "blocked_reason": None}],
+])
+def test_ir_actions_python_can_t_use_are_python_s(service, ir):
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(ir=ir))
+    planned = run(day_plan.plan(wemby_board(), None, ir="espn"))
+    assert planned.source == "python"
+    assert planned.ir == (IrAction("ir_in", 4, Move(4, BENCH_SLOT_ID, IR_SLOT_ID, role="shift", note="OUT")),)
+
+
+def test_a_blocked_ir_action_reads_back(service):
+    blocked = [{"kind": "ir_out", "player_id": 4, "move": None, "blocked_reason": "roster_full"}]
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(ir=blocked))
+    planned = run(day_plan.plan(wemby_board(), None, ir="espn"))
+    assert planned.source == "rust" and planned.ir == (IrAction("ir_out", 4, None, "roster_full"),)
+
+
+def test_a_reaction_moves_the_player_it_answers(service):
+    """Wemby's verdict changed: a reaction that only moves someone else is Python's to plan."""
+    other = {"moves": [{"player_id": 2, "from_slot_id": C, "to_slot_id": BENCH_SLOT_ID, "role": "bench",
+                        "note": None}], "unfilled": [], "summary": "1 bench"}
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(reaction=other))
+    planned = run(day_plan.plan(wemby_board(), None, reaction=1, reaction_on="espn"))
+    assert planned.source == "python"
+    empty = {"moves": [], "unfilled": [], "summary": "Lineup is set"}
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(reaction=empty))
+    planned = run(day_plan.plan(wemby_board(), None, reaction=1, reaction_on="espn"))
+    assert planned.source == "rust" and planned.reaction.moves == ()
+
+
+def test_a_player_moved_in_two_chains_is_one_move():
+    """The fill may shift a player and then move him again; the transaction is where he ends."""
+    espn = day_plan.planner_players(wemby_board())
+    moves = [Move(2, C, UT, role="shift"), Move(3, UT, BENCH_SLOT_ID, role="bench"),
+             Move(2, UT, C, role="shift"), Move(1, BENCH_SLOT_ID, UT, role="start")]
+    assert day_plan.net_moves(espn, moves) == [Move(3, UT, BENCH_SLOT_ID), Move(1, BENCH_SLOT_ID, UT)]
+    with pytest.raises(ValueError):
+        day_plan.net_moves(espn, [Move(2, UT, C)])
+
+
+def test_a_pinned_player_never_moves(service):
+    hold = steering.Hold(1, steering.PIN, 2, DAY, DAY)
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(fill=BENCH_THE_STARTER))
+    planned = run(day_plan.plan(wemby_board(), None, holds=[hold], fill="espn"))
+    assert planned.source == "python" and 2 not in {m.player_id for m in planned.fill.moves}
+
+
+def test_a_coded_refusal_is_python_s_plan_too(service):
+    request = httpx.Request("POST", "http://features.test:8080/v1/day/plan")
+
+    def post(path, payload, timeout):
+        raise httpx.HTTPStatusError("422", request=request, response=httpx.Response(
+            422, json={"error": "no", "code": "DAY_REFUSED"}, request=request))
+
+    service.setattr(oc, "post", post)
+    with capture_logs() as logs:
+        planned = run(day_plan.plan(wemby_board(), None, fill="espn"))
+    assert planned.source == "python"
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["day_plan"]
+
+
+def test_a_timeout_pauses_the_asks_for_a_while(service):
+    service.setattr(day_plan, "_paused_until", 0.0)
+    asked = []
+
+    def post(path, payload, timeout):
+        asked.append(path)
+        raise httpx.ReadTimeout("slow")
+
+    service.setattr(oc, "post", post)
+    for _ in range(3):
+        assert run(day_plan.plan(wemby_board(), None, fill="espn")).source == "python"
+    assert asked == ["/v1/day/plan"]                                       # only the first waited
+    service.setattr(day_plan, "_paused_until", 0.0)
+    service.setattr(oc, "post", lambda path, payload, timeout: (_ for _ in ()).throw(_status(400)))
+    for _ in range(2):
+        run(day_plan.plan(wemby_board(), None, fill="espn"))
+    assert day_plan._paused_until == 0.0                                   # a refusal doesn't pause
+
+
+def test_bad_telemetry_never_costs_the_plan(service):
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(fill=BENCH_THE_STARTER, values=1))
+    planned = run(day_plan.plan(wemby_board(), None, fill="espn"))
+    assert planned.source == "rust" and len(planned.fill.moves) == 2
 
 
 def test_with_no_engine_state_the_service_still_plans(service):
@@ -255,6 +355,7 @@ def test_a_weights_read_that_fails_leaves_python_s_plan(service):
     state = wemby_board()
     planned = run(day_plan.plan(state, None, fill="espn"))
     assert planned.source == "python" and planned.fill == python_fill(state)
+    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
 
 
 # ---- the callers ------------------------------------------------------------------------------

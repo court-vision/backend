@@ -57,8 +57,9 @@ RUST_ANSWERS = frozenset(PATHS)
 TIMEOUT = httpx.Timeout(10.0, connect=0.5)
 # A window's line is up to 4 matchups of up to 7 solves each (`optimizer_client.LINE_ANSWER_TIMEOUT`).
 TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
-            # One board plans in well under a millisecond; auto-lineup and the late scratches wait on it.
-            "day_plan": httpx.Timeout(5.0, connect=0.5)}
+            # One board plans in well under a millisecond; auto-lineup and the late scratches wait on
+            # it, and a timeout pauses the asks for a while (`services.day_plan`)
+            "day_plan": httpx.Timeout(2.0, connect=0.5)}
 # Answered with or without engine state: the day's plan orders by the board's own values when the
 # engine has none (`services.day_plan`).
 ENGINE_OPTIONAL = frozenset({"day_plan"})
@@ -143,11 +144,13 @@ def league_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date
 
 
 def answer(kind: str, body: Mapping[str, Any], context: Optional[Mapping[str, Any]] = None, *,
-           check: Optional[Callable[[Mapping[str, Any]], None]] = None) -> Optional[dict[str, Any]]:
+           check: Optional[Callable[[Mapping[str, Any]], None]] = None,
+           on_failure: Optional[Callable[[Exception], None]] = None) -> Optional[dict[str, Any]]:
     """The service's answer to `kind` (`PATHS`), with `engine` (the state it priced from) and
     `ms`; None when Python should answer instead (see the module docstring). `check` raises
     ValueError (or KeyError, TypeError) on an answer the caller can't use. Raises
-    `BadRequestError` with the league's own code when the service refuses the question (422)."""
+    `BadRequestError` with the league's own code when the service refuses the question (422).
+    `on_failure` hears the exception of a call that came back None (a timeout, say)."""
     if kind not in RUST_ANSWERS or not optimizer_client.enabled():
         return None
     ctx = dict(context or {})
@@ -171,9 +174,13 @@ def answer(kind: str, body: Mapping[str, Any], context: Optional[Mapping[str, An
         if refused is not None:
             raise BadRequestError(*refused) from None
         optimizer_client.answer_failed(kind, exc, ctx)
+        if on_failure is not None:
+            on_failure(exc)
         return None
     except Exception as exc:
         optimizer_client.answer_failed(kind, exc, ctx)
+        if on_failure is not None:
+            on_failure(exc)
         return None
     rust_ms = (time.perf_counter() - started) * 1000
     league = body.get("league", body)

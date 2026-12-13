@@ -20,6 +20,9 @@ rules), every check of a move (`validate_moves`) and every write.
   When the service isn't set up, refuses the board, or fails (`fantasy_client.answer`: logged,
   and a `failed` row on the Latency page), the Python planner answers, as before (`source`
   "python"). A category league sends no weights: its players keep the board's category value.
+- A Rust answer is used only if the Week desk's own check (`validate_moves`) would send it on the
+  board as ESPN has it (`read_answer`); otherwise it is a failed call too. A timeout pauses the
+  asks for a minute, so a late-scratch pass over many teams doesn't wait it out for each.
 - Each Rust answer is compared with the Python planner's on the same board (microseconds) and
   logged `day_plan_compared`, so the first days show where the engine's order changed a plan.
 - The Python planner stays as the fallback until the plan's step 7.
@@ -28,10 +31,14 @@ rules), every check of a move (`validate_moves`) and every write.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Literal, Mapping, Optional, Sequence
 
+import httpx
+
+from core.errors import BadRequestError
 from core.logging import get_logger
 from db.base import run_db
 from services import fantasy_client, optimizer_client, steering
@@ -53,6 +60,7 @@ from services.lineup_planner import (
     plan_ir,
     plan_reaction,
     plays_today,
+    validate_moves,
 )
 
 log = get_logger("day_plan")
@@ -155,14 +163,20 @@ def _move(m: Mapping[str, Any], ids: frozenset[int]) -> Move:
     return Move(player_id, int(m["from_slot_id"]), int(m["to_slot_id"]), role=role, note=note)
 
 
+def _list(value: Any, what: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise TypeError(f"{what} is not a list")
+    return value
+
+
 def _plan(p: Mapping[str, Any], ids: frozenset[int]) -> Plan:
     summary = p["summary"]
     if not isinstance(summary, str):
         raise TypeError("a plan's summary is not text")
     return Plan(
-        moves=tuple(_move(m, ids) for m in p["moves"]),
+        moves=tuple(_move(m, ids) for m in _list(p["moves"], "a plan's moves")),
         unfilled=tuple(Unfilled(int(u["player_id"]), str(u["name"]), int(u["slot_id"]), str(u["reason"]))
-                       for u in p["unfilled"]),
+                       for u in _list(p["unfilled"], "a plan's unfilled slots")),
         summary=summary,
     )
 
@@ -171,32 +185,73 @@ def _ir(a: Mapping[str, Any], ids: frozenset[int]) -> IrAction:
     kind = a["kind"]
     if kind not in ("ir_in", "ir_out"):
         raise ValueError(f"an IR action of kind {kind!r}")
-    move = a.get("move")
+    player_id = int(a["player_id"])
+    if player_id not in ids:
+        raise ValueError(f"an IR action for player {player_id}, who is not on the board")
+    move = _move(a["move"], ids) if a.get("move") is not None else None
+    if move is not None and move.player_id != player_id:
+        raise ValueError(f"an IR action for player {player_id} that moves another")
     blocked = a.get("blocked_reason")
-    return IrAction(kind=kind, player_id=int(a["player_id"]), move=_move(move, ids) if move is not None else None,
+    return IrAction(kind=kind, player_id=player_id, move=move,
                     blocked_reason=str(blocked) if blocked is not None else None)
 
 
-def read_answer(answer: Mapping[str, Any], *, ids: frozenset[int], fill: bool, ir: bool,
-                reaction: bool) -> DayPlan:
-    """The service's answer in the planner's types; raises (ValueError, KeyError, TypeError) on one
-    that doesn't read back or lacks a part asked for."""
+def net_moves(players: Sequence[PlannerPlayer], moves: Sequence[Move]) -> list[Move]:
+    """A plan's moves, made one after another, as the one transaction they add up to: each player
+    from where he stands to where he ends (the fill may move one player in two chains). Raises when
+    a move doesn't start where its player stands by then."""
+    at = {p.player_id: p.slot_id for p in players}
+    first: dict[int, int] = {}
+    for m in moves:
+        if at.get(m.player_id) != m.from_slot_id:
+            raise ValueError(f"player {m.player_id} moves from slot {m.from_slot_id}, where he isn't")
+        first.setdefault(m.player_id, m.from_slot_id)
+        at[m.player_id] = m.to_slot_id
+    return [Move(pid, slot, at[pid]) for pid, slot in first.items() if at[pid] != slot]
+
+
+def _sendable(players: Sequence[PlannerPlayer], counts: Mapping[int, int], moves: Sequence[Move], what: str) -> None:
+    """Raises unless `moves` pass the Week desk's own check of one transaction (`validate_moves`)."""
+    errors = validate_moves(players, counts, net_moves(players, moves))
+    if errors:
+        raise ValueError(f"{what}: " + "; ".join(f"{e.code} {e.message}" for e in errors[:3]))
+
+
+def read_answer(answer: Mapping[str, Any], *, espn: Sequence[PlannerPlayer], counts: Mapping[int, int],
+                pinned: Sequence[int] = (), fill: bool, ir: bool, reaction: Optional[int]) -> DayPlan:
+    """The service's answer in the planner's types. Raises (ValueError, KeyError, TypeError) on one
+    that doesn't read back, lacks a part asked for, or that the Week desk's check would refuse on the
+    board as ESPN has it: the fill (Dime's pins locked) and the reaction each as one transaction,
+    every IR move on its own, and a reaction that moves anyone moves the player it answers."""
+    ids = frozenset(p.player_id for p in espn)
+
     def part(name: str, asked: bool) -> Any:
         found = answer.get(name)
         if asked and found is None:
             raise ValueError(f"an answer without its {name}")
         return found if asked else None
 
-    f, i, r = part("fill", fill), part("ir", ir), part("reaction", reaction)
+    f, i, r = part("fill", fill), part("ir", ir), part("reaction", reaction is not None)
     engine = answer.get("engine")
     as_of = engine.get("as_of") if isinstance(engine, dict) else None
-    return DayPlan(
+    planned = DayPlan(
         fill=_plan(f, ids) if f is not None else None,
-        ir=tuple(_ir(a, ids) for a in i) if i is not None else None,
+        ir=tuple(_ir(a, ids) for a in _list(i, "IR's actions")) if i is not None else None,
         reaction=_plan(r, ids) if r is not None else None,
         source="rust",
         engine_as_of=as_of if isinstance(as_of, str) else None,
     )
+    if planned.fill is not None:
+        held_board = [replace(p, locked=True) if p.player_id in pinned else p for p in espn]
+        _sendable(held_board, counts, planned.fill.moves, "the fill")
+    for action in planned.ir or ():
+        if action.move is not None:
+            _sendable(espn, counts, [action.move], "an IR move")
+    if planned.reaction is not None and planned.reaction.moves:
+        if reaction not in {m.player_id for m in planned.reaction.moves}:
+            raise ValueError(f"a reaction that doesn't move player {reaction}")
+        _sendable(espn, counts, planned.reaction.moves, "the reaction")
+    return planned
 
 
 def _weights(league_info: Any, state: Any) -> Optional[dict[str, float]]:
@@ -207,7 +262,16 @@ def _weights(league_info: Any, state: Any) -> Optional[dict[str, float]]:
 
 
 def _compare(rust: DayPlan, python: DayPlan, answer: Mapping[str, Any], ctx: Mapping[str, Any]) -> None:
-    values = answer.get("values") or ()
+    """Log the Rust plan beside Python's. Never raises: it only reports."""
+    try:
+        _log_compared(rust, python, answer, ctx)
+    except Exception as exc:
+        log.warning("day_plan_compare_failed", error=f"{type(exc).__name__}: {exc}", **ctx)
+
+
+def _log_compared(rust: DayPlan, python: DayPlan, answer: Mapping[str, Any], ctx: Mapping[str, Any]) -> None:
+    values = answer.get("values")
+    values = values if isinstance(values, list) else ()
     log.info("day_plan_compared", engine_as_of=rust.engine_as_of,
              projected=sum(1 for v in values if isinstance(v, dict) and v.get("projected")),
              fill_same=rust.fill == python.fill if rust.fill is not None else None,
@@ -246,20 +310,39 @@ async def plan(state: Any, league_info: Any, *, day: Optional[date] = None,
     if day is None or KIND not in fantasy_client.RUST_ANSWERS or not optimizer_client.enabled():
         return python
 
+    if time.monotonic() < _paused_until:
+        return python
     ctx = {"players": len(espn), **(context or {})}
     try:
         weights = await run_db("day_plan.weights", _weights, league_info, state)
     except Exception as exc:  # the weights order the plan; without them Python's plan stands
-        log.warning("day_plan_weights_failed", error=f"{type(exc).__name__}: {exc}", **ctx)
+        optimizer_client.answer_failed(KIND, exc, ctx)
         return python
     pinned, sitting = held(holds, espn, day)
     body = request(state, espn, verdict, day=day, weights=weights, pinned=pinned, sitting=sitting, **asked)
-    ids = frozenset(p.player_id for p in espn)
-    parts = dict(fill=fill is not None, ir=ir is not None, reaction=reaction is not None)
-    answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, ctx,
-                                     check=lambda a: read_answer(a, ids=ids, **parts))
+    parts = dict(espn=espn, counts=counts, pinned=pinned, fill=fill is not None, ir=ir is not None, reaction=reaction)
+    try:
+        answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, ctx,
+                                         check=lambda a: read_answer(a, **parts), on_failure=_pause_on_timeout)
+    except BadRequestError as exc:   # a refusal with a code: the day is still Python's to plan
+        optimizer_client.answer_failed(KIND, exc, ctx)
+        return python
     if answer is None:
         return python
-    rust = read_answer(answer, ids=ids, **parts)
+    rust = read_answer(answer, **parts)
     _compare(rust, python, answer, ctx)
     return rust
+
+
+# A service that times out is not asked again for a while: a late-scratch pass answers its teams one
+# after another, and each would otherwise wait out the timeout before Python plans. A refused board
+# or any other failure doesn't pause the asks.
+PAUSE_AFTER_TIMEOUT_S = 60.0
+_paused_until = 0.0
+
+
+def _pause_on_timeout(exc: Exception) -> None:
+    global _paused_until
+    if isinstance(exc, httpx.TimeoutException):
+        _paused_until = time.monotonic() + PAUSE_AFTER_TIMEOUT_S
+        log.warning("day_plan_paused", seconds=PAUSE_AFTER_TIMEOUT_S, error=type(exc).__name__)
