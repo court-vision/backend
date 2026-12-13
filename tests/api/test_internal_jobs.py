@@ -73,17 +73,45 @@ def test_asks_missing_or_wrong_bearer_is_refused(client, token):
 def test_asks_right_bearer_runs_one_look_and_says_what_started(client, token, monkeypatch):
     looks = []
 
-    async def fake(now=None):
-        looks.append(now)
+    async def fake(now=None, ask_ids=None):
+        looks.append(ask_ids)
         return {"off": False, "started": [{"ask_id": 5, "team_id": 21, "checkin_id": 9}], "waiting": 1,
-                "closed": 2, "stale": 0}
+                "closed": 2, "stale": 0, "requeued": 0}
 
     monkeypatch.setattr(asks, "run_due", fake)
     r = client.post(ASKS, headers={"Authorization": "Bearer pipe-token"})
     assert r.status_code == 200 and looks == [None]
     assert r.json()["data"] == {"off": False, "started": [{"ask_id": 5, "team_id": 21, "checkin_id": 9}],
-                                "waiting": 1, "closed": 2, "stale": 0}
+                                "waiting": 1, "closed": 2, "stale": 0, "requeued": 0, "events": 0}
     assert r.json()["message"] == "Started 1 ask(s)"
+    # cron-runner's call: the ask its due event names (migration 0070)
+    body = {"trigger": "event", "events": [{"id": 3, "kind": "ask.due", "keys": {"asks": [5]},
+                                            "at": "2026-11-22T23:00:00Z", "due_at": "2026-11-22T23:30:00Z"}]}
+    r = client.post(ASKS, json=body, headers={"Authorization": "Bearer pipe-token"})
+    assert r.status_code == 200 and looks == [None, [5]] and r.json()["data"]["events"] == 1
+
+
+@pytest.mark.api
+def test_checkins_right_bearer_looks_at_the_teams_named(client, token, monkeypatch):
+    from services.ai import checkins
+
+    looks = []
+
+    async def fake(now=None, *, team_ids=None, checkin_ids=(), answering=()):
+        looks.append((team_ids, list(checkin_ids)))
+        return {"off": False, "teams": 1, "started": [], "missed": 0, "skipped": 0, "stale": 0, "requeued": 0}
+
+    monkeypatch.setattr(checkins, "run_due", fake)
+    body = {"trigger": "event", "events": [
+        {"id": 3, "kind": "checkin.due", "keys": {"teams": [21]}, "at": "2026-11-22T23:00:00Z",
+         "due_at": "2026-11-22T14:00:00Z"},
+        {"id": 4, "kind": "checkin.stale", "keys": {"checkins": [40]}, "at": "2026-11-22T23:00:00Z",
+         "due_at": "2026-11-22T14:16:00Z"}]}
+    r = client.post("/v1/internal/jobs/checkins/run", json=body, headers={"Authorization": "Bearer pipe-token"})
+    assert r.status_code == 200 and looks == [([21], [40])]
+    assert r.json()["data"]["events"] == 2 and r.json()["message"] == "Started 0 check-in(s)"
+    r = client.post("/v1/internal/jobs/checkins/run", headers={"Authorization": "Bearer pipe-token"})
+    assert r.status_code == 200 and looks[-1] == (None, [])
 
 
 # ---- /v1/internal/jobs/pickups/execute ------------------------------------------

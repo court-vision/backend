@@ -160,3 +160,66 @@ def test_a_run_that_raises_fails_the_call(tick, monkeypatch):
     with pytest.raises(RuntimeError):
         asyncio.run(clock_jobs.pickups(4))
     assert tick["mailed"] == []
+
+
+# ---- Dime's asks and check-ins (migration 0070) ----------------------------------
+
+
+@pytest.fixture
+def dime(monkeypatch):
+    from services.ai import asks, checkins
+
+    calls = {"asks": [], "checkins": []}
+
+    async def asks_run(now=None, ask_ids=None):
+        calls["asks"].append(ask_ids)
+        return {"off": False, "started": [{"ask_id": 5, "team_id": 21, "checkin_id": 9}], "waiting": 0, "closed": 0,
+                "stale": 0, "requeued": 1}
+
+    async def checkins_run(now=None, *, team_ids=None, checkin_ids=(), answering=()):
+        calls["checkins"].append((team_ids, list(checkin_ids), list(answering)))
+        return {"off": False, "teams": 1, "started": [SimpleNamespace(checkin_id=3, team_id=21, kind="morning",
+                                                                      nba_date=date(2026, 11, 10))],
+                "missed": 0, "skipped": 0, "stale": 1, "requeued": 0}
+
+    monkeypatch.setattr(asks, "run_due", asks_run)
+    monkeypatch.setattr(checkins, "run_due", checkins_run)
+    return calls
+
+
+def test_ask_events_name_the_asks_a_run_takes(dime):
+    req = EventsReq(events=[due(1, "ask.due", asks=[5]), due(2, "ask.due", asks=[6, 5]), due(3, "pickup.due", pickups=[7])])
+    resp = asyncio.run(clock_jobs.asks(req))
+
+    assert dime["asks"] == [[5, 6]]
+    assert resp.data.events == 3 and resp.data.requeued == 1 and [s.ask_id for s in resp.data.started] == [5]
+
+
+def test_ask_events_that_name_no_ask_run_nothing_and_a_hand_call_takes_every_due_one(dime):
+    resp = asyncio.run(clock_jobs.asks(EventsReq(events=[due(1, "news.stored", items=[5])])))
+    assert dime["asks"] == [] and resp.data.started == [] and resp.data.events == 1
+    asyncio.run(clock_jobs.asks())
+    assert dime["asks"] == [None]
+
+
+def test_check_in_events_name_the_teams_looked_at_and_the_check_ins_swept(dime):
+    req = EventsReq(events=[due(1, "checkin.due", teams=[21]), due(2, "checkin.stale", checkins=[40]),
+                            due(3, "checkin.due", teams=[22, 21])])
+    resp = asyncio.run(clock_jobs.checkins(req))
+
+    assert dime["checkins"] == [([21, 22], [40], [])]
+    assert resp.data.events == 3 and resp.data.stale == 1 and resp.data.started[0].kind == "morning"
+
+
+def test_a_schedule_change_looks_at_every_team(dime):
+    req = EventsReq(events=[due(1, "schedule.changed", dates=["2026-11-10"]), due(2, "checkin.due", teams=[21])])
+    asyncio.run(clock_jobs.checkins(req))
+    # Every team, and the one whose own event came along is written again whatever its time
+    assert dime["checkins"] == [(None, [], [21])]
+
+
+def test_check_in_events_that_name_nothing_run_nothing_and_a_hand_call_looks_at_every_team(dime):
+    resp = asyncio.run(clock_jobs.checkins(EventsReq(events=[due(1, "news.stored", items=[5])])))
+    assert dime["checkins"] == [] and resp.data.teams == 0 and resp.data.events == 1
+    asyncio.run(clock_jobs.checkins())
+    assert dime["checkins"] == [(None, [], [])]

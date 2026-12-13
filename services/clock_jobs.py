@@ -16,8 +16,12 @@ each API worker. Now cron-runner calls the backend straight, and the backend loo
   expired) unless its lane is desk-only, and each lane notice unless the lane is desk-only. A
   deferred row waits silently (its new time is its next event). An email that fails costs that row
   its email, never the rest of the run.
-- Dime's asks and check-ins (POST /jobs/asks/run and /jobs/checkins/run) already look for work
-  themselves (services/ai/asks.py, services/ai/checkins.py).
+- Dime's asks and check-ins (POST /jobs/asks/run and /jobs/checkins/run): since step 4 not clocks
+  either (migration 0070). A waiting ask holds its time on the bus (ask.due {asks}), a switched-on
+  team its next look at the schedule (checkin.due {teams}), a running check-in the time it counts as
+  dead (checkin.stale {checkins}); cron-runner calls with the events at those times, and a change to
+  the schedule (schedule.changed) looks at every team. A hand call with no body looks for due asks,
+  or at every team, itself (services/ai/asks.py, services/ai/checkins.py).
 - The question retention sweep (POST /jobs/ai/questions/redact, daily): services/ai/questions.py.
 
 A failure to make the run raises, so the route answers 500 and cron-runner reports the run failed
@@ -32,6 +36,8 @@ from typing import Any, Callable, Optional
 from core.errors import BadRequestError
 from core.logging import get_logger
 from db.base import db, run_db
+from schemas.autopilot import (AskRunData, AskRunResp, AskStarted, CheckinRunData, CheckinRunResp,
+                               CheckinStarted)
 from schemas.common import ApiStatus
 from schemas.events import EventsReq
 from schemas.scheduled_pickup import MAX_NAMED, PickupExecuteReq, PickupRunData, PickupRunResp
@@ -43,8 +49,11 @@ log = get_logger("clock_jobs")
 # Outcomes that end a row, and get an email. A deferred row waits silently.
 SETTLED_OUTCOMES = frozenset({"executed", "skipped", "failed", "expired"})
 
-# The due events' kinds, and the key each names its rows by (migration 0069).
+# The due events' kinds, and the key each names its rows by (migrations 0069 and 0070).
 PICKUP_DUE, LANE_DUE = "pickup.due", "lane.due"
+ASK_DUE, CHECKIN_DUE, CHECKIN_STALE = "ask.due", "checkin.due", "checkin.stale"
+# Every team's next look is written again when the schedule changes (migration 0066)
+SCHEDULE_CHANGED = "schedule.changed"
 
 # A hand call's check: a pending pickup at or past its first attempt and its retry time, or an active
 # stream lane whose next decision is due. Both read partial indexes.
@@ -123,6 +132,56 @@ async def pickups(limit: int, req: Optional[EventsReq] = None) -> PickupRunResp:
     log.info("scheduled_pickups_tick", events=out.events, due=out.due, results=len(out.results),
              lanes=len(out.lanes), requeued=out.requeued, emailed=out.emailed, email_failed=out.email_failed)
     return PickupRunResp(status=ApiStatus.SUCCESS, message=run.message, data=out)
+
+
+async def checkins(req: Optional[EventsReq] = None) -> CheckinRunResp:
+    """One look at Dime's check-in schedule: the teams the checkin.due events name, the check-ins the
+    checkin.stale events name, or every switched-on team when the schedule changed or with no events
+    (a hand call)."""
+    from services.ai import checkins as dime_checkins
+
+    if req is None:
+        out = await dime_checkins.run_due()
+    else:
+        team_ids = named_ids(req, CHECKIN_DUE, "teams")
+        checkin_ids = named_ids(req, CHECKIN_STALE, "checkins")
+        if any(e.kind == SCHEDULE_CHANGED for e in req.events):
+            out = await dime_checkins.run_due(checkin_ids=checkin_ids, answering=team_ids)
+        elif team_ids or checkin_ids:
+            out = await dime_checkins.run_due(team_ids=team_ids, checkin_ids=checkin_ids)
+        else:
+            return CheckinRunResp(status=ApiStatus.SUCCESS, message="The events name no team or check-in",
+                                  data=CheckinRunData(off=False, teams=0, started=[], missed=0, skipped=0, stale=0,
+                                                      events=len(req.events)))
+    started = [CheckinStarted(checkin_id=s.checkin_id, team_id=s.team_id, kind=s.kind, date=s.nba_date)
+               for s in out["started"]]
+    return CheckinRunResp(
+        status=ApiStatus.SUCCESS,
+        message="Check-ins are off" if out["off"] else f"Started {len(started)} check-in(s)",
+        data=CheckinRunData(off=out["off"], teams=out["teams"], started=started, missed=out["missed"],
+                            skipped=out["skipped"], stale=out["stale"], requeued=out["requeued"],
+                            events=len(req.events) if req is not None else 0),
+    )
+
+
+async def asks(req: Optional[EventsReq] = None) -> AskRunResp:
+    """Dime's asks that fell due: the ones the ask.due events name, or with no events (a hand call)
+    every due one."""
+    from services.ai import asks as dime_asks
+
+    ask_ids = named_ids(req, ASK_DUE, "asks") if req is not None else None
+    if ask_ids is not None and not ask_ids:
+        return AskRunResp(status=ApiStatus.SUCCESS, message="The events name no ask",
+                          data=AskRunData(off=False, started=[], waiting=0, closed=0, stale=0,
+                                          events=len(req.events) if req is not None else 0))
+    out = await dime_asks.run_due(ask_ids=ask_ids)
+    return AskRunResp(
+        status=ApiStatus.SUCCESS,
+        message="Check-ins are off" if out["off"] else f"Started {len(out['started'])} ask(s)",
+        data=AskRunData(off=out["off"], started=[AskStarted(**s) for s in out["started"]], waiting=out["waiting"],
+                        closed=out["closed"], stale=out["stale"], requeued=out["requeued"],
+                        events=len(req.events) if req is not None else 0),
+    )
 
 
 async def _email(out: PickupRunData, what: str, team_id: int, user_id: int,

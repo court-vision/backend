@@ -15,8 +15,7 @@ from core.responses import respond
 from schemas.ai_spend import AiBillResp, AiCapReq, AiCapResp, AiSpendResp
 from schemas.analyst import AnalystReadReq, AnalystReadResp, AnalystSpendResp
 from schemas.autopilot import (
-    AskRunData, AskRunResp, AskStarted, CheckinRunData,
-    CheckinRunResp, CheckinStarted,
+    AskRunResp, CheckinRunResp,
 )
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyActionsRunReq, DailyActionsRunResp
@@ -33,7 +32,7 @@ from schemas.valuation import (
     StandardValuationReq,
     StandardValuationResp,
 )
-from services.ai import analyst, asks, bill, checkins, spend_report
+from services.ai import analyst, bill, spend_report
 from services.ai import questions as ai_questions
 from services import clock_jobs, event_jobs
 from services.daily_actions_job import DailyActionsJob
@@ -124,46 +123,35 @@ async def run_move_ledger(req: LedgerRunReq):
 
 
 @router.post("/checkins/run", response_model=CheckinRunResp)
-async def run_checkins():
-    """One tick of Dime's check-ins: start what is due on each switched-on team.
+async def run_checkins(req: Optional[EventsReq] = None):
+    """Dime's check-in schedule (services/ai/checkins.py): start what is due on the teams named.
 
-    Called by cron-runner's dime-checkins job every fifteen minutes (until the
-    trigger runner's step 3, through the data platform, whose route first asked
-    whether any team was switched on; this tick reads that itself). Each team gets at most one
-    check-in a tick, one at a time; a window that closed before its check-in
-    could run is recorded as missed. The check-ins run on here after the
-    response, as detached turns, so this answers in a second or two.
+    cron-runner's dime-checkins job calls it with due events (migration 0070): checkin.due {teams}
+    when a switched-on team's next look comes (a check-in opening, or one due once the team's running
+    check-in is through), checkin.stale {checkins} when a running check-in outlives its turn (its
+    process died: it is failed, which frees its team), and schedule.changed, which looks at every
+    team. Each team looked at gets at most one check-in, one at a time; a window that closed before
+    its check-in could run is recorded as missed, and its next look is written. A hand call with no
+    body looks at every switched-on team. The check-ins run on here after the response, as detached
+    turns, so this answers in a second or two. (Until the trigger runner's step 4 the job ticked every
+    quarter hour, and until step 3 through the data platform.)
     """
-    out = await checkins.run_due()
-    started = [CheckinStarted(checkin_id=s.checkin_id, team_id=s.team_id, kind=s.kind, date=s.nba_date)
-               for s in out["started"]]
-    return respond(CheckinRunResp(
-        status=ApiStatus.SUCCESS,
-        message="Check-ins are off" if out["off"] else f"Started {len(started)} check-in(s)",
-        data=CheckinRunData(off=out["off"], teams=out["teams"], started=started, missed=out["missed"],
-                            skipped=out["skipped"], stale=out["stale"]),
-    ))
+    return respond(await clock_jobs.checkins(req))
 
 
 @router.post("/asks/run", response_model=AskRunResp)
-async def run_asks():
+async def run_asks(req: Optional[EventsReq] = None):
     """The asks that fell due: start each one's check-in (services/ai/asks.py).
 
-    Called by cron-runner's dime-asks job every minute (until the trigger runner's
-    step 3, through the data platform, whose route first asked whether any ask was
-    due; this reads the due asks itself). An ask is saved
-    to the minute, so it starts at its minute. One per team a call: a team with a
-    check-in running keeps its ask waiting for the next call, and one an hour past
-    its time is missed. Check-ins left running by a dead process are failed first.
-    The check-ins run on here after the response, so this answers in a second or two.
+    cron-runner's dime-asks job calls it at an ask's time with its due event (ask.due {asks},
+    migration 0070); one not due yet goes back on the bus. One per team a call: a team with a check-in
+    running keeps its ask waiting until that check-in ends (which puts it back on the bus), and one an
+    hour past its time is missed. A hand call with no body takes every due ask, after failing the
+    check-ins left running by a dead process. The check-ins run on here after the response, so this
+    answers in a second or two. (Until the trigger runner's step 4 the job asked every minute, and
+    until step 3 through the data platform.)
     """
-    out = await asks.run_due()
-    return respond(AskRunResp(
-        status=ApiStatus.SUCCESS,
-        message="Check-ins are off" if out["off"] else f"Started {len(out['started'])} ask(s)",
-        data=AskRunData(off=out["off"], started=[AskStarted(**s) for s in out["started"]], waiting=out["waiting"],
-                        closed=out["closed"], stale=out["stale"]),
-    ))
+    return respond(await clock_jobs.asks(req))
 
 
 @router.post("/ai/questions/redact", response_model=QuestionRetentionResp)

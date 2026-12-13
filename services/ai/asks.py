@@ -18,14 +18,14 @@ is sent when log_decision commits it, as in any check-in (services/ai/acting.py)
 else waits in its conversation as a chip the user sends. It runs on a team whose check-ins are
 off too (then nothing is at AI, so every change is a chip).
 
-The clock is cron-runner's, like every schedule the users' things run on: its dime-asks job
-fires on every minute and calls POST /v1/internal/jobs/asks/run, which calls `run_due` (until the
-trigger runner's step 3 the call went through data-platform's dime_asks pipeline, asked only when an
-ask was due). An ask is saved to the
-minute, so it starts at its minute. One that finds a check-in already running on its team waits
-for it (one at a time per team, as every check-in), and one still waiting an hour past its time
-is missed. Nothing is held in memory: a look after a restart, or after a tick that didn't come,
-finds what fell due meanwhile.
+The ask's own time is its trigger (migration 0070; the trigger runner's step 4): a waiting ask
+holds a due event (ask.due) on the bus, and cron-runner's dime-asks job calls POST
+/v1/internal/jobs/asks/run with it at that time, a second after its minute, which calls `run_due`
+for the asks named. One that finds a check-in already running on its team waits for it (one at a
+time per team, as every check-in): that check-in leaving `running` puts the team's waiting asks
+back on the bus (ops.ai_team_freed), and one still waiting an hour past its time is missed. Nothing
+is held in memory: the events wait in the database through a restart. (Until step 4 the job asked
+every minute whether any ask was due, and until step 3 through data-platform's dime_asks pipeline.)
 """
 
 from __future__ import annotations
@@ -61,6 +61,8 @@ PER_TEAM = 10
 AHEAD = timedelta(days=14)
 # An ask still waiting this long past its time (the team was busy, the server was down) is missed
 GRACE = timedelta(hours=1)
+# Why an ask that fell due while the server's switch was off (AI_ENABLED, AUTOPILOT_ENABLED) closed
+OFF = "off"
 
 
 def _now() -> datetime:
@@ -217,6 +219,22 @@ def _due(now: datetime) -> list[AiAsk]:
     back, and the rows are few (at most `PER_TEAM` a team, each due within its hour of grace)."""
     return list(AiAsk.select().where(AiAsk.state == PENDING, AiAsk.due_at <= now)
                 .order_by(AiAsk.due_at, AiAsk.id))
+
+
+@db_operation("ai.asks_named")
+def _named(ask_ids: list[int]) -> list[AiAsk]:
+    """The waiting asks among `ask_ids`, oldest first."""
+    return list(AiAsk.select().where(AiAsk.id.in_(ask_ids), AiAsk.state == PENDING)
+                .order_by(AiAsk.due_at, AiAsk.id))
+
+
+@db_operation("ai.asks_requeue")
+def _requeue(ask_ids: list[int], now: datetime) -> int:
+    """Named asks not due yet (their event came early): back on the bus at their time (writing it to
+    itself re-records the event, migration 0070)."""
+    return (AiAsk.update(due_at=AiAsk.due_at)
+            .where(AiAsk.id.in_(ask_ids), AiAsk.state == PENDING, AiAsk.due_at > now)
+            .execute())
 
 
 @db_operation("ai.asks_of_team")
@@ -435,28 +453,49 @@ async def run_one(row: AiAsk, now: datetime) -> Optional[int]:
         return None
 
 
-async def run_due(now: Optional[datetime] = None) -> dict[str, Any]:
-    """One look (POST /v1/internal/jobs/asks/run, every minute from cron-runner): fail the check-ins that
-    died with their process (the schedule's tick does too, but it comes only every quarter hour and only
-    while some team has check-ins on), then start each due ask (one per team a look: a second would find
-    the first running), and close the ones past their grace as missed. `off` when the server has Dime's
-    check-ins switched off: nothing is read."""
+async def run_due(now: Optional[datetime] = None, ask_ids: Optional[list[int]] = None) -> dict[str, Any]:
+    """Start each due ask (one per team a call: a second would find the first running), and close the
+    ones past their grace as missed.
+
+    `ask_ids` (their ask.due events, cron-runner's dime-asks job) takes those asks only: one not due yet
+    goes back on the bus at its time, and with the server's switch off (AI_ENABLED, AUTOPILOT_ENABLED) a
+    due one is closed skipped (`off`), since nothing would start it later. With no ids (a hand call),
+    every due ask: the check-ins that died with their process are failed first (each also has its own
+    event now, checkin.stale), and with the switch off nothing is read."""
     from services.ai import checkins
-    out: dict[str, Any] = {"off": False, "started": [], "waiting": 0, "closed": 0, "stale": 0}
-    if not (settings.ai_enabled and settings.autopilot_enabled):
-        out["off"] = True
-        return out
+    out: dict[str, Any] = {"off": False, "started": [], "waiting": 0, "closed": 0, "stale": 0, "requeued": 0}
+    off = not (settings.ai_enabled and settings.autopilot_enabled)
     now = now or _now()
-    out["stale"] = await checkins.sweep_stale(now)
+    if ask_ids is not None:
+        rows = await _named(ask_ids) if ask_ids else []
+        early = [r.id for r in rows if _aware(r.due_at) > now]
+        if early:
+            out["requeued"] = await _requeue(early, now)
+        due = [r for r in rows if _aware(r.due_at) <= now]
+        if off:
+            out["off"] = True
+            for row in due:
+                if await _close(row.id, SKIPPED, OFF, now):
+                    out["closed"] += 1
+            return out
+    else:
+        if off:
+            out["off"] = True
+            return out
+        out["stale"] = await checkins.sweep_stale(now)
+        due = await _due(now)
     started_teams: set[int] = set()
-    for row in await _due(now):
+    failed: list[int] = []
+    for row in due:
         if row.team_id_id in started_teams and _aware(row.due_at) >= now - GRACE:
+            # Its team's check-in, once it ends, puts it back on the bus (ops.ai_team_freed)
             out["waiting"] += 1
             continue
         try:
             checkin_id = await run_one(row, now)
         except Exception:
             log.exception("ai_ask_run_failed", ask_id=row.id)
+            failed.append(row.id)
             continue
         if checkin_id is not None:
             out["started"].append({"ask_id": row.id, "team_id": row.team_id_id, "checkin_id": checkin_id})
@@ -468,4 +507,8 @@ async def run_due(now: Optional[datetime] = None) -> dict[str, Any]:
                 out["waiting"] += 1
             else:
                 out["closed"] += 1
+    if failed and ask_ids is not None:
+        # An ask left waiting on an event already answered would never run: the run fails, and
+        # cron-runner sends its events again (the asks that started are no longer waiting)
+        raise RuntimeError(f"Couldn't run ask(s) {failed}")
     return out

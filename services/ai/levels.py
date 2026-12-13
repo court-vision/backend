@@ -238,9 +238,11 @@ def apply(team_id: int, user_id: int, change: Change, now: datetime) -> Autopilo
                           updated_at=now)
          .where(Autopilot.team_id == team_id).execute())
         if checkins is True and row.paused_at is not None:
-            # Resumed (a pause Dime made itself included): what fell due while it was paused is not missed
+            # Resumed (a pause Dime made itself included): what fell due while it was paused is not missed.
+            # The schedule looks at the team now (its next look, migration 0070's checkin.due), which
+            # starts a check-in whose window is open and writes the next one's time
             (Autopilot.update(paused_at=None, paused_by=None, paused_reason=None, active_since=now, updated_at=now,
-                              user_id=user_id)
+                              user_id=user_id, next_checkin_at=now)
              .where(Autopilot.team_id == team_id).execute())
         elif checkins is False and row.paused_at is None:
             (Autopilot.update(paused_at=now, paused_by="user", paused_reason=None, updated_at=now)
