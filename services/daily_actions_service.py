@@ -603,9 +603,13 @@ class DailyActionsService:
             ir_eligible = {p.player_id: p.ir_eligible for p in players}
             candidates = [] if has_open_seat(state) else drop_candidates(state, ir_eligible, protected)
             evidence = await _drop_evidence_for(league_info, candidates) if candidates else None
-            suggestion = suggest_transaction(
-                state, pool_data.streamers, ir_eligible=ir_eligible, ratio=ratio, evidence=evidence,
-                protected=protected, day=pool_data.target_day,
+            # On the engine's prices (services/stream_rank.py: the pickup at tonight's expected
+            # points, the drop at his rest-of-season price); `suggest_transaction` when it can't
+            from services import stream_rank   # here: it reads this module's rules
+
+            suggestion = await stream_rank.swap(
+                state, pool_data, league_info, team_id=team.team_id, ir_eligible=ir_eligible, evidence=evidence,
+                protected=protected, ratio=ratio, context={"caller": "daily_actions"},
             )
             if suggestion is not None and board_day is not None:
                 pickup_game = await _pickup_game(suggestion.pickup, board_day)

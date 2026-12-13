@@ -243,6 +243,32 @@ def test_a_board_row_carries_the_players_rest_of_season_price(espn, monkeypatch)
 
 
 @pytest.mark.unit
+def test_the_engine_prices_the_board_s_season_when_the_features_service_answers(espn, monkeypatch):
+    """Rust plan step 4b: the figure comes from the pricing engine (services/stream_rank.py), by the
+    board's NBA ids; Python's lookup only when the service can't."""
+    from services import stream_rank
+
+    asked = []
+
+    async def engine(league_info, nba_ids, **kwargs):
+        asked.append((dict(nba_ids), kwargs["context"]))
+        return {1: 28.4}
+
+    monkeypatch.setattr(svc, "_values_for", lambda league_info, ids: ("fpts", {}, {1: 1641705}))
+    monkeypatch.setattr(stream_rank, "season_prices", engine)
+    monkeypatch.setattr(svc, "_season_prices", lambda *a: pytest.fail("Python priced it"))
+    assert read().players[0].live_season == 28.4
+    assert asked == [({1: 1641705}, {"team_id": 1, "caller": "lineup_read"})]
+
+    async def cannot(league_info, nba_ids, **kwargs):
+        return None
+
+    monkeypatch.setattr(stream_rank, "season_prices", cannot)
+    monkeypatch.setattr(svc, "_season_prices", lambda league_info, espn_ids: {1: 31.25})
+    assert read().players[0].live_season == 31.25
+
+
+@pytest.mark.unit
 def test_a_board_with_no_prices_to_read_is_the_board_it_was(espn, monkeypatch):
     assert read().players[0].live_season is None                     # nothing stored: the suite's default
 

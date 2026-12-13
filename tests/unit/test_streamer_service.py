@@ -298,3 +298,59 @@ def test_without_a_projection_the_list_is_the_one_it_was(stubbed, monkeypatch):
     resp = asyncio.run(StreamerService.find_streamers(ESPN, fa_count=10, mode=StreamerMode.WEEK, avg_days=7))
     (s,) = resp.data.streamers
     assert (s.live_values, s.live_day, s.live_week, resp.data.live_as_of) == (None, None, None, None)
+
+
+# ---- the list priced and ordered by the features service (Rust plan step 4b) -------------------
+
+
+def _ranked(monkeypatch, order, as_of):
+    """stream_rank answers the list in `order` (ESPN ids), each scored by his place."""
+    from services import stream_rank
+
+    calls = []
+
+    async def fake_rank(streamers, league_info, **kwargs):
+        calls.append(kwargs)
+        if order is None:
+            return None
+        by_id = {s.player_id: s for s in streamers}
+        for n, pid in enumerate(order):
+            by_id[pid].streamer_score = float(100 - n)
+        return stream_rank.Ranked([by_id[pid] for pid in order], as_of)
+
+    monkeypatch.setattr(stream_rank, "rank", fake_rank)
+    return calls
+
+
+@pytest.mark.unit
+def test_the_service_s_order_is_the_list(stubbed, monkeypatch):
+    """The role player the engine expects more of comes first, B2B or not; no Python prices read."""
+    _espn_fas(monkeypatch, [_fa(1, "Nikola Jokić", "DEN", 55.0), _fa(2, "Role Player", "LAL", 12.0)])
+    calls = _ranked(monkeypatch, [2, 1], date(2026, 11, 4))
+    monkeypatch.setattr(StreamerService, "_live_prices", staticmethod(lambda *a: pytest.fail("Python priced it")))
+
+    resp = asyncio.run(StreamerService.find_streamers(ESPN, fa_count=10, mode=StreamerMode.WEEK, avg_days=7,
+                                                      team_id=5))
+
+    assert [s.player_id for s in resp.data.streamers] == [2, 1]
+    assert [s.streamer_score for s in resp.data.streamers] == [100.0, 99.0]
+    assert resp.data.live_as_of == date(2026, 11, 4)
+    assert calls == [{"team_id": 5, "mode": StreamerMode.WEEK, "start": date(2026, 11, 2), "today": date(2026, 11, 4),
+                      "on_day": date(2026, 11, 4), "target_day": None, "context": {"caller": "streamers"}}]
+
+
+@pytest.mark.unit
+def test_a_day_s_list_asks_for_its_own_day(stubbed, monkeypatch):
+    _espn_fas(monkeypatch, [_fa(1, "Nikola Jokić", "DEN", 55.0)])
+    calls = _ranked(monkeypatch, [1], None)
+    resp = asyncio.run(StreamerService.find_streamers(ESPN, mode=StreamerMode.DAILY, target_day=5))
+    assert resp.data.live_as_of is None and resp.data.target_day == 5
+    assert (calls[0]["mode"], calls[0]["on_day"], calls[0]["target_day"]) == (StreamerMode.DAILY, date(2026, 11, 7), 5)
+
+
+@pytest.mark.unit
+def test_without_the_service_the_list_keeps_python_s_order(stubbed, monkeypatch):
+    _espn_fas(monkeypatch, [_fa(2, "Role Player", "LAL", 12.0), _fa(1, "Nikola Jokić", "DEN", 55.0)])
+    calls = _ranked(monkeypatch, None, None)
+    resp = asyncio.run(StreamerService.find_streamers(ESPN, fa_count=10, mode=StreamerMode.WEEK, avg_days=7))
+    assert len(calls) == 1 and [s.player_id for s in resp.data.streamers] == [1, 2]   # B2B first, then score

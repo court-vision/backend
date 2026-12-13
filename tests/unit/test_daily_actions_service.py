@@ -359,6 +359,31 @@ def test_a_no_game_player_is_swapped_for_a_free_agent_playing_tonight(harness):
 
 
 @pytest.mark.unit
+def test_the_swap_is_the_one_priced_on_the_engine(harness, monkeypatch):
+    """The features service's swap (services/stream_rank.py) is the row; it hears the team and the
+    evidence the backend gathered."""
+    from services import stream_rank
+
+    asked = []
+
+    async def fake_swap(state_, pool_, league_info, **kwargs):
+        asked.append(kwargs)
+        return svc.TransactionSuggestion(pool_.streamers[1], next(p for p in state_.players if p.player_id == 12),
+                                         svc.DropValue(17.5, False, True))
+
+    monkeypatch.setattr(stream_rank, "swap", fake_swap)
+    harness.board = state(full_board({12: player(12, "P12", BE, game=False, value=18.0, team="MIA")}))
+    harness.pool = pool(pick(99, "Kawhi", value=20.0), pick(98, "Other", value=19.0))
+    harness.season = {12: 17.5}
+    resp = read()
+    assert rows(resp) == [("add_drop", 98, 12)]
+    assert resp.data.actions[0].detail.endswith("17.5 rest of season vs 19.0 avg")
+    [kw] = asked
+    assert kw["team_id"] == 21 and kw["context"] == {"caller": "daily_actions"}
+    assert kw["evidence"].season == {12: 17.5} and kw["ratio"] == svc.STREAMABLE_RATIO
+
+
+@pytest.mark.unit
 def test_copy_says_when_the_drop_has_no_more_games_and_survives_missing_lookups(harness):
     harness.board = state(full_board({12: player(12, "P12", BE, game=False, value=18.0, team="MIA")}))
     harness.pool = pool(pick(99, "Kawhi", value=20.0))

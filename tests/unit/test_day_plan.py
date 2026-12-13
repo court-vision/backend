@@ -202,9 +202,10 @@ def test_board_weights_follow_the_board_s_scoring(monkeypatch):
 
     points = SimpleNamespace(is_categories=False, points=SimpleNamespace(weights={"pts": 1.0, "dd": 5.0, "tov": -1.0,
                                                                                  "reb": 0}))
-    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info: points))
+    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info, team_id=None: points))
     assert fc.board_weights(None) == {"pts": 1.0, "tov": -1.0}
-    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info: SimpleNamespace(is_categories=True)))
+    monkeypatch.setattr(PlayerValueService, "scoring_for",
+                        staticmethod(lambda info, team_id=None: SimpleNamespace(is_categories=True)))
     assert fc.board_weights(None) is None
 
 
