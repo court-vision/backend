@@ -1,6 +1,7 @@
 """
 Migration 0067 against Postgres: news.stored and boards.stored, ops.event_answers, and a writer that
-records its own event (the availability run's verdict.reaction) through ops.emit_event.
+records its own event (the availability run's verdict.reaction) through ops.emit_event. Migration
+0071: the analyst's own board writes record none.
 """
 
 from datetime import date
@@ -12,6 +13,8 @@ from db.migrate import MIGRATIONS_DIR
 from services import event_jobs
 
 pytestmark = pytest.mark.integration
+
+QUIET = (Path(MIGRATIONS_DIR) / "0071__analyst_boards_quiet.sql").read_text()  # 0067's function, as 0071 left it
 
 P = 990011  # a test player, deleted after each test with what references them
 
@@ -29,6 +32,7 @@ def bus(integration_db):
     # Other files roll migrations back and forward again: put this one's triggers back (idempotent).
     db.execute_sql((Path(MIGRATIONS_DIR) / "0066__ops_events.sql").read_text())
     db.execute_sql((Path(MIGRATIONS_DIR) / "0067__news_and_boards_events.sql").read_text())
+    db.execute_sql(QUIET)
     db.execute_sql((Path(MIGRATIONS_DIR) / "0072__batch_finished_not_an_event.sql").read_text())  # 0066's batch trigger stays gone
     clear()
     db.execute_sql(
@@ -71,9 +75,51 @@ def test_a_board_stored_in_batches_is_one_event(bus):
         bus.execute_sql(insert, (date(2026, 12, 10), "cv", "categories", P))
     assert _events(bus) == [("boards.stored", {"dates": ["2026-12-10"], "sources": ["cv"]})]
 
-    # The analyst's rebuild replaces the day's rows: an event too (its own gate makes it a no-op)
+    # A forced rebuild replaces the day's rows: an event too
     bus.execute_sql("UPDATE nba.daily_rankings SET rank = 2 WHERE player_id = %s AND source = 'cv'", (P,))
     assert _events(bus)[1:] == [("boards.stored", {"dates": ["2026-12-10"], "sources": ["cv"]})]
+
+
+INSERT = ("INSERT INTO nba.daily_rankings (as_of_date, season, source, board, player_id, rank)"
+          " VALUES (%s, '2026-27', %s, 'points', %s, 1)")
+
+
+def test_the_analysts_own_boards_record_no_event(bus):
+    """0071: the analyst stores its boards under `cv` (the morning build's source) and `cv_plain`
+    with cv.board_writer set for its transaction: nothing for the analyst job to start again on."""
+    with bus.atomic():
+        bus.execute_sql("SET LOCAL cv.board_writer = 'analyst'")
+        bus.execute_sql(INSERT, (date(2026, 12, 10), "cv", P))
+        bus.execute_sql(INSERT, (date(2026, 12, 10), "cv_plain", P))
+        bus.execute_sql("UPDATE nba.daily_rankings SET rank = 2 WHERE player_id = %s", (P,))
+    assert _events(bus) == []
+
+    # The setting ended with that transaction: the next write on the same connection is the morning build's
+    bus.execute_sql(INSERT, (date(2026, 12, 11), "cv", P))
+    assert _events(bus) == [("boards.stored", {"dates": ["2026-12-11"], "sources": ["cv"]})]
+
+
+def test_another_writer_name_still_records(bus):
+    with bus.atomic():
+        bus.execute_sql("SET LOCAL cv.board_writer = 'daily_rankings'")
+        bus.execute_sql(INSERT, (date(2026, 12, 10), "cv", P))
+    assert _events(bus) == [("boards.stored", {"dates": ["2026-12-10"], "sources": ["cv"]})]
+
+
+def test_0071_rollback_records_the_analysts_boards_again(bus):
+    rollback = (Path(MIGRATIONS_DIR) / "0071__analyst_boards_quiet.rollback.sql").read_text()
+    try:
+        bus.execute_sql(rollback)
+        with bus.atomic():
+            bus.execute_sql("SET LOCAL cv.board_writer = 'analyst'")
+            bus.execute_sql(INSERT, (date(2026, 12, 10), "cv", P))
+        assert [kind for kind, _ in _events(bus)] == ["boards.stored"]
+    finally:
+        bus.execute_sql(QUIET)
+    with bus.atomic():
+        bus.execute_sql("SET LOCAL cv.board_writer = 'analyst'")
+        bus.execute_sql(INSERT, (date(2026, 12, 12), "cv", P))
+    assert len(_events(bus)) == 1
 
 
 def test_a_role_without_ops_access_can_record_its_own_event(bus):
@@ -146,6 +192,7 @@ def test_0067_rollback_applies_and_the_forward_file_restores_it(bus):
         assert _events(bus) == []
     finally:
         bus.execute_sql(forward)
+        bus.execute_sql(QUIET)  # the forward file is 0067's function; 0071 replaced it
     assert triggers() == {"news_items_stored", "daily_rankings_inserted", "daily_rankings_updated"}
     _item(bus, "restored")
     assert [kind for kind, _ in _events(bus)] == ["news.stored"]
