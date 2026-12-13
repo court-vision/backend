@@ -377,6 +377,13 @@ def test_moves_chain_and_bad_ones_are_refused(what_if):
 
 
 @pytest.mark.unit
+def test_adding_the_opponents_player_is_refused_he_would_count_for_both_sides(what_if):
+    what_if.resp.data.opponent_team.roster = [roster_player(201, 2001, "FA", "LAL", 25.0, "PG")]
+    with pytest.raises(AppError, match="FA is on your opponent's roster"):
+        project([{"add": 2001, "drop": 1002, "day": 3}])
+
+
+@pytest.mark.unit
 def test_an_add_the_data_cannot_place_is_said_so(what_if):
     out = project([{"add": 2002, "drop": 1002, "day": 1}])
     assert out["moves"][0]["add_games"] == 0

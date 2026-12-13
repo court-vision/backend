@@ -424,6 +424,11 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     missing = [pid for pid in add_ids if pid not in identities]
     if missing:
         raise AppError("PLAYER_NOT_FOUND", f"No NBA player with id {missing[0]}")
+    # One player counts for one side: the opponent's player added would count for both
+    theirs = {p.nba_player_id for p in md.opponent_team.roster if p.nba_player_id is not None}
+    if mine := next((who for pid, who in identities.items() if pid in theirs), None):
+        raise AppError("AI_MOVE_INVALID", f"{mine.name} is on your opponent's roster, so this matchup's what-if "
+                                          "can't add him: he would count for both sides")
     valued = await run_db("ai.add_values", _add_values, scoring, list(identities.values())) if identities else {}
     entries = await _availability(league_info, [who.espn_id for who in identities.values() if who.espn_id is not None])
     adds: dict[int, SidePlayer] = {}
