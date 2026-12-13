@@ -14,9 +14,11 @@ Dime's event check-ins (services/ai/events.py), so it is not read here:
    unlocked, with a game, and starting (out, doubtful) or on the bench (available).
 2. Put our verdicts on the board (nba.player_availability for the day; the posted
    change wins for him) and plan with `plan_reaction`: only the chain that benches
-   him or starts him. A player is never benched just for being out: only for a
-   better-tier bench player with a game. Nothing else on the board moves, so a
-   hand-set lineup is not re-planned by a news event.
+   him or starts him. The features service plans it on the engine's prices for the
+   night (services/day_plan.py), the Python planner when it can't. A player is never
+   benched just for being out: only for a better-tier bench player with a game.
+   Nothing else on the board moves, so a hand-set lineup is not re-planned by a news
+   event.
 3. At notify it is a plan (the email suggests it). At act, write it through the lineup
    write chain as source 'availability' with his NBA id: once per player per team per
    day (migration 0035's partial unique index) and at most LATE_SCRATCH_SWAPS_PER_DAY a
@@ -55,10 +57,9 @@ from services.lineup_editor_service import (
     RosterWriteUnavailable,
     _load_team_for_job,
     move_results,
-    planner_players,
-    slot_counts_of,
 )
-from services.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID, plan_reaction
+from services import day_plan
+from services.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID
 from services.providers import get_provider_adapter
 
 log = get_logger("late_scratch")
@@ -249,7 +250,12 @@ class LateScratchService:
         nba_ids = sorted({p.nba_player_id for p in state.players if p.nba_player_id is not None})
         verdicts = await run_db("late_scratch.verdicts", _verdicts, nba_ids, req.game_date)
         verdicts[req.player_id] = (req.verdict, req.previous_verdict)  # the change being answered is the newest
-        plan = plan_reaction(planner_players(state, verdicts), slot_counts_of(state), trigger.player_id)
+        # Planned on the engine's prices for the night (services/day_plan.py; Python when it can't)
+        planned = await day_plan.plan(state, league_info, day=req.game_date, verdicts=verdicts,
+                                      reaction=trigger.player_id, reaction_on="verdicts",
+                                      context={"team_id": team_id, "caller": "late_scratch"})
+        plan = planned.reaction
+        assert plan is not None
         if plan.is_noop:
             return done("noop", reason="no_better_bench_player" if req.verdict != "available" else "no_slot")
         moves = move_results(list(plan.moves), state)

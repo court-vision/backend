@@ -22,6 +22,8 @@ per matchup, with your players' points per game beside them), so the desks read 
   and message, raised as the same `BadRequestError`. A caller's `check` reads the answer before it
   is used: one that doesn't read back counts as a failed call too.
 - Blocks on the network: call it off the event loop (`asyncio.to_thread`).
+- Step 4a adds the day's lineup (`day_plan`, asked by `services.day_plan`), the one kind answered
+  without engine state too (`ENGINE_OPTIONAL`): it then plans on the board's own values.
 - The Python twins stay as the fallback until they are deleted (the plan's step 7).
 """
 
@@ -47,13 +49,20 @@ PATHS = {
     "league_move": "/v1/league/move",
     "league_trades": "/v1/league/trades",
     "league_line": "/v1/league/line",
+    "day_plan": "/v1/day/plan",
 }
 # The questions Rust answers; one left out goes back to Python alone.
 RUST_ANSWERS = frozenset(PATHS)
 # A projection plays 10,000 runs in tens of milliseconds; a move plays two. A user waits on these.
 TIMEOUT = httpx.Timeout(10.0, connect=0.5)
 # A window's line is up to 4 matchups of up to 7 solves each (`optimizer_client.LINE_ANSWER_TIMEOUT`).
-TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5)}
+TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
+            # One board plans in well under a millisecond; auto-lineup and the late scratches wait on
+            # it, and a timeout pauses the asks for a while (`services.day_plan`)
+            "day_plan": httpx.Timeout(2.0, connect=0.5)}
+# Answered with or without engine state: the day's plan orders by the board's own values when the
+# engine has none (`services.day_plan`).
+ENGINE_OPTIONAL = frozenset({"day_plan"})
 # The engine's stat keys, and minutes: the only stats its line carries.
 ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min")
 
@@ -65,6 +74,19 @@ def league_weights(league_info: Any) -> dict[str, float]:
     from services.player_value_service import PlayerValueService
 
     scoring = PlayerValueService.scoring_for(league_info.model_copy(update={"scoring_preview": None}))
+    return {k: float(w) for k, w in scoring.points.weights.items() if k in ENGINE_STATS and w}
+
+
+def board_weights(league_info: Any) -> Optional[dict[str, float]]:
+    """The points per stat a lineup board's values are under (the team's scoring preview honoured,
+    as the lineup read prices its players), kept to what the engine's line carries; None when that
+    scoring is categories. The day's plan (`services.day_plan`) mixes engine prices with the board's
+    values for players the engine doesn't carry, so both must be on one scale. Sync: run_db."""
+    from services.player_value_service import PlayerValueService
+
+    scoring = PlayerValueService.scoring_for(league_info)
+    if scoring.is_categories:
+        return None
     return {k: float(w) for k, w in scoring.points.weights.items() if k in ENGINE_STATS and w}
 
 
@@ -122,23 +144,29 @@ def league_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date
 
 
 def answer(kind: str, body: Mapping[str, Any], context: Optional[Mapping[str, Any]] = None, *,
-           check: Optional[Callable[[Mapping[str, Any]], None]] = None) -> Optional[dict[str, Any]]:
+           check: Optional[Callable[[Mapping[str, Any]], None]] = None,
+           on_failure: Optional[Callable[[Exception], None]] = None) -> Optional[dict[str, Any]]:
     """The service's answer to `kind` (`PATHS`), with `engine` (the state it priced from) and
     `ms`; None when Python should answer instead (see the module docstring). `check` raises
     ValueError (or KeyError, TypeError) on an answer the caller can't use. Raises
-    `BadRequestError` with the league's own code when the service refuses the question (422)."""
+    `BadRequestError` with the league's own code when the service refuses the question (422).
+    `on_failure` hears the exception of a call that came back None (a timeout, say)."""
     if kind not in RUST_ANSWERS or not optimizer_client.enabled():
         return None
     ctx = dict(context or {})
     started = time.perf_counter()
     try:
         result = optimizer_client.post(PATHS[kind], body, TIMEOUTS.get(kind, TIMEOUT))
-        if not isinstance(result, dict) or not isinstance(result.get("engine"), dict):
-            raise ValueError("an answer without its engine state")
-        as_of = result["engine"].get("as_of")
-        if not isinstance(as_of, str):
-            raise ValueError("an answer without its engine morning")
-        date.fromisoformat(as_of)                     # the callers stamp the answer with it
+        if not isinstance(result, dict):
+            raise ValueError("an answer that is not an object")
+        engine = result.get("engine")
+        if not (engine is None and kind in ENGINE_OPTIONAL):
+            if not isinstance(engine, dict):
+                raise ValueError("an answer without its engine state")
+            as_of = engine.get("as_of")
+            if not isinstance(as_of, str):
+                raise ValueError("an answer without its engine morning")
+            date.fromisoformat(as_of)                 # the callers stamp the answer with it
         if check is not None:
             check(result)
     except httpx.HTTPStatusError as exc:
@@ -146,15 +174,20 @@ def answer(kind: str, body: Mapping[str, Any], context: Optional[Mapping[str, An
         if refused is not None:
             raise BadRequestError(*refused) from None
         optimizer_client.answer_failed(kind, exc, ctx)
+        if on_failure is not None:
+            on_failure(exc)
         return None
     except Exception as exc:
         optimizer_client.answer_failed(kind, exc, ctx)
+        if on_failure is not None:
+            on_failure(exc)
         return None
     rust_ms = (time.perf_counter() - started) * 1000
     league = body.get("league", body)
+    engine = result.get("engine") or {}
     log.info("optimizer_answered", endpoint=kind, rust_ms=round(rust_ms, 1), service_ms=result.get("ms"),
              teams=len(league.get("rosters") or ()), free_agents=len(league.get("free_agents") or ()),
-             engine_as_of=result["engine"].get("as_of"), engine_version=result["engine"].get("version"), **ctx)
+             engine_as_of=engine.get("as_of"), engine_version=engine.get("version"), **ctx)
     return result
 
 

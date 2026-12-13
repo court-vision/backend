@@ -440,7 +440,7 @@ async def send_test_alert(
 
     state = await adapter.read_lineup(team.team_id, league_info,
                                       fallback_slot_counts=dict(getattr(team.league, "roster_slots", None) or {}))
-    plan = await steering.team_fill(team.team_id, state)
+    plan = await steering.team_fill(team.team_id, state, league_info, caller="lineup_email_test")
     moves = [m.model_dump() for m in move_results(list(plan.moves), state)]
     unfilled = [u.model_dump() for u in unfilled_results(plan)]
     first_game_time = _dt.strptime(state.first_game_time_et, "%H:%M").time() if state.first_game_time_et else None
