@@ -200,11 +200,17 @@ def test_a_category_board_keeps_its_values(service):
 def test_board_weights_follow_the_board_s_scoring(monkeypatch):
     from services.player_value_service import PlayerValueService
 
-    points = SimpleNamespace(is_categories=False, points=SimpleNamespace(weights={"pts": 1.0, "dd": 5.0, "tov": -1.0,
-                                                                                 "reb": 0}))
-    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info: points))
-    assert fc.board_weights(None) == {"pts": 1.0, "tov": -1.0}
-    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info: SimpleNamespace(is_categories=True)))
+    points = SimpleNamespace(is_categories=False, points=SimpleNamespace(
+        weights={"pts": 1.0, "blk": 0.5, "tov": -1.0, "reb": 0}, uses_game_only_stats=False))
+    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info, team_id=None: points))
+    assert fc.board_weights(None) == {"pts": 1.0, "blk": 0.5, "tov": -1.0}
+    # a double-double bonus the engine's line can't price: the board keeps its stored values
+    bonus = SimpleNamespace(is_categories=False, points=SimpleNamespace(weights={"pts": 1.0, "dd": 5.0},
+                                                                        uses_game_only_stats=True))
+    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info, team_id=None: bonus))
+    assert fc.board_weights(None) is None
+    monkeypatch.setattr(PlayerValueService, "scoring_for",
+                        staticmethod(lambda info, team_id=None: SimpleNamespace(is_categories=True)))
     assert fc.board_weights(None) is None
 
 

@@ -249,8 +249,19 @@ def _season_prices(league_info: LeagueInfo, espn_ids: list[int]) -> dict[int, fl
     return found.season_by_espn_id() if found is not None else {}
 
 
-async def _lookup_season(team_id: int, league_info: LeagueInfo, espn_ids: list[int]) -> dict[int, float]:
-    """`_season_prices` for a board's players; none when the lookup fails."""
+async def _lookup_season(team_id: int, league_info: LeagueInfo, espn_ids: list[int],
+                         nba_ids: Mapping[int, int]) -> dict[int, float]:
+    """A board's players' rest-of-season prices: the pricing engine's, on the features service
+    (`services.stream_rank.season_prices`, Rust plan step 4b), else `_season_prices`; none when
+    the lookup fails."""
+    from services import stream_rank   # here: it reads daily_actions_service, which reads this module
+
+    found = await stream_rank.season_prices(
+        league_info, {e: nba_ids[e] for e in espn_ids if nba_ids.get(e) is not None},
+        context={"team_id": team_id, "caller": "lineup_read"},
+    )
+    if found is not None:
+        return found
     try:
         return await run_db("lineup.live_prices", _season_prices, league_info, espn_ids)
     except Exception as exc:  # the prices sharpen a drop choice, never a reason to fail the read
@@ -340,7 +351,7 @@ class LineupReadService:
         if with_values:
             espn_ids = [e.player_id for e in parsed.entries]
             value_kind, values, nba_ids = await _lookup_values(team_id, league_info, espn_ids)
-            season = await _lookup_season(team_id, league_info, espn_ids)
+            season = await _lookup_season(team_id, league_info, espn_ids, nba_ids)
 
         players: list[LineupPlayer] = []
         for e in parsed.entries:
@@ -414,7 +425,7 @@ class LineupReadService:
         same lookup and the same fields; everything ESPN said is left as it was."""
         espn_ids = [p.player_id for p in state.players]
         value_kind, values, nba_ids = await _lookup_values(team_id, league_info, espn_ids)
-        season = await _lookup_season(team_id, league_info, espn_ids)
+        season = await _lookup_season(team_id, league_info, espn_ids, nba_ids)
         players = [p.model_copy(update=_value_fields(p.player_id, value_kind, values, nba_ids, season))
                    for p in state.players]
         return state.model_copy(update={"players": players})

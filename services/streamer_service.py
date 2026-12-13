@@ -319,21 +319,35 @@ class StreamerService:
 
         # Batch-resolve provider ids -> NBA player ids for terminal navigation
         live_as_of: Optional[date] = None
+        ranked = None
         if streamers:
+            from services import stream_rank   # here: it reads daily_actions_service, which reads this module
+
             nba_id_map = await run_db("streamers.nba_ids", adapter.nba_ids, streamers)
             for s in streamers:
                 s.nba_player_id = nba_id_map.get(adapter.player_value_key(s))
-            # Each one priced on his own nights off the live projection (the Live rankings
-            # plan, step 8). The list's own order and score stay on the stored averages.
-            live = await run_db("streamers.live_prices", StreamerService._live_prices, league_info, team_id,
-                                [s.nba_player_id for s in streamers], get_nba_today())
-            if live is not None:
-                priced = [StreamerService._price(s, live.get(s.nba_player_id), start_date, effective_date)
-                          for s in streamers]
-                live_as_of = live.as_of if any(priced) else None
+            # A points league's list priced and ordered by the pricing engine, on the features
+            # service: what one pickup is expected to score ("Facts in Python, processing in Rust",
+            # step 4b; services/stream_rank.py). None when it can't (or a category league)
+            ranked = await stream_rank.rank(
+                streamers, league_info, team_id=team_id, mode=mode, start=start_date, today=get_nba_today(),
+                on_day=effective_date, target_day=target_day if mode == StreamerMode.DAILY else None,
+                context={"caller": "streamers"},
+            )
+            if ranked is None:
+                # Each one priced on his own nights off the live projection (the Live rankings
+                # plan, step 8). The list's own order and score stay on the stored averages.
+                live = await run_db("streamers.live_prices", StreamerService._live_prices, league_info, team_id,
+                                    [s.nba_player_id for s in streamers], get_nba_today())
+                if live is not None:
+                    priced = [StreamerService._price(s, live.get(s.nba_player_id), start_date, effective_date)
+                              for s in streamers]
+                    live_as_of = live.as_of if any(priced) else None
 
-        # Week mode: group B2B first, then by score. Daily mode: purely by score.
-        if mode == StreamerMode.WEEK:
+        if ranked is not None:
+            streamers, live_as_of = ranked.streamers, ranked.as_of
+        # Without the service: week mode groups B2B first, then by score; daily mode purely by score.
+        elif mode == StreamerMode.WEEK:
             streamers.sort(key=lambda x: (-x.has_b2b, -x.streamer_score))
         else:
             streamers.sort(key=lambda x: -x.streamer_score)

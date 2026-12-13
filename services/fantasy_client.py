@@ -22,8 +22,9 @@ per matchup, with your players' points per game beside them), so the desks read 
   and message, raised as the same `BadRequestError`. A caller's `check` reads the answer before it
   is used: one that doesn't read back counts as a failed call too.
 - Blocks on the network: call it off the event loop (`asyncio.to_thread`).
-- Step 4a adds the day's lineup (`day_plan`, asked by `services.day_plan`), the one kind answered
-  without engine state too (`ENGINE_OPTIONAL`): it then plans on the board's own values.
+- Step 4a adds the day's lineup (`day_plan`, asked by `services.day_plan`) and step 4b the
+  streamer list and the day's swap (`streamers_rank`, asked by `services.stream_rank`), the kinds
+  answered without engine state too (`ENGINE_OPTIONAL`): they then work on the stored averages.
 - The Python twins stay as the fallback until they are deleted (the plan's step 7).
 """
 
@@ -50,6 +51,8 @@ PATHS = {
     "league_trades": "/v1/league/trades",
     "league_line": "/v1/league/line",
     "day_plan": "/v1/day/plan",
+    "streamers_rank": "/v1/streamers/rank",
+    "players_season": "/v1/players/season",
 }
 # The questions Rust answers; one left out goes back to Python alone.
 RUST_ANSWERS = frozenset(PATHS)
@@ -59,10 +62,14 @@ TIMEOUT = httpx.Timeout(10.0, connect=0.5)
 TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
             # One board plans in well under a millisecond; auto-lineup and the late scratches wait on
             # it, and a timeout pauses the asks for a while (`services.day_plan`)
-            "day_plan": httpx.Timeout(2.0, connect=0.5)}
+            "day_plan": httpx.Timeout(2.0, connect=0.5),
+            # A list of 300 free agents prices in about a millisecond; the Week desk's market waits on it
+            "streamers_rank": httpx.Timeout(2.0, connect=0.5),
+            # A board's players price in well under a millisecond; every lineup read waits on it
+            "players_season": httpx.Timeout(2.0, connect=0.5)}
 # Answered with or without engine state: the day's plan orders by the board's own values when the
-# engine has none (`services.day_plan`).
-ENGINE_OPTIONAL = frozenset({"day_plan"})
+# engine has none (`services.day_plan`), the streamer list by the stored averages (`services.stream_rank`).
+ENGINE_OPTIONAL = frozenset({"day_plan", "streamers_rank"})
 # The engine's stat keys, and minutes: the only stats its line carries.
 ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min")
 
@@ -77,15 +84,19 @@ def league_weights(league_info: Any) -> dict[str, float]:
     return {k: float(w) for k, w in scoring.points.weights.items() if k in ENGINE_STATS and w}
 
 
-def board_weights(league_info: Any) -> Optional[dict[str, float]]:
+def board_weights(league_info: Any, team_id: Optional[int] = None) -> Optional[dict[str, float]]:
     """The points per stat a lineup board's values are under (the team's scoring preview honoured,
     as the lineup read prices its players), kept to what the engine's line carries; None when that
     scoring is categories. The day's plan (`services.day_plan`) mixes engine prices with the board's
-    values for players the engine doesn't carry, so both must be on one scale. Sync: run_db."""
+    values for players the engine doesn't carry, so both must be on one scale. With `team_id`, the
+    saved team's scoring, as the streamer list values its free agents. None too when the scoring
+    counts game-only stats (a double-double bonus, say), which the engine's line can't price
+    (`live_price_service.supported`): those boards keep their stored values. Sync: run_db."""
+    from services import live_price_service
     from services.player_value_service import PlayerValueService
 
-    scoring = PlayerValueService.scoring_for(league_info)
-    if scoring.is_categories:
+    scoring = PlayerValueService.scoring_for(league_info, team_id)
+    if not live_price_service.supported(scoring):
         return None
     return {k: float(w) for k, w in scoring.points.weights.items() if k in ENGINE_STATS and w}
 
