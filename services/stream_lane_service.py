@@ -629,10 +629,15 @@ def _requeue_lanes(now: datetime, ids: Sequence[int], claimed: set[int], *, due:
     return n
 
 
-def _release_due_lanes(now: datetime, until: datetime) -> int:
-    """Roster writes are off: push every due decision back without claiming it."""
+def _release_due_lanes(now: datetime, until: datetime, ids: Optional[Sequence[int]] = None) -> int:
+    """Roster writes are off: push due decisions back without claiming them. Every due lane on a
+    hand call; with `ids` (the lanes cron-runner's due events name) only those."""
     Lane, _ = _models()
     due = (Lane.status == ACTIVE) & Lane.next_decision_at.is_null(False) & (Lane.next_decision_at <= now)
+    if ids is not None:
+        if not ids:
+            return 0
+        due = due & Lane.id.in_(list(ids))
     return Lane.update(next_decision_at=until, reason="writes_disabled", updated_at=now).where(due).execute()
 
 
@@ -647,6 +652,7 @@ class DecidedLanes:
     back on the bus (not due yet, or their team busy)."""
     notices: list[LaneNotice]
     requeued: int = 0
+    claimed: tuple[int, ...] = ()    # every lane the run decided: the named ones' teammates came along
 
 
 @dataclass(frozen=True)
@@ -1212,8 +1218,8 @@ class StreamLaneService:
     # ---- the executor's run ----
 
     @staticmethod
-    async def release_due(now: datetime, until: datetime) -> int:
-        return await run_db("lane.release", _release_due_lanes, now, until)
+    async def release_due(now: datetime, until: datetime, ids: Optional[Sequence[int]] = None) -> int:
+        return await run_db("lane.release", _release_due_lanes, now, until, ids)
 
     @staticmethod
     async def requeue(now: datetime, ids: Sequence[int], claimed: Iterable[int] = (), *, due: bool = True) -> int:
@@ -1243,7 +1249,7 @@ class StreamLaneService:
                     await StreamLaneService._wait(lane, now, "error", detail=str(exc)[:300])
         if lanes or requeued:
             log.info("stream_lanes_run", due=len(lanes), teams=len(by_team), notices=len(notices), requeued=requeued)
-        return DecidedLanes(notices=notices, requeued=requeued)
+        return DecidedLanes(notices=notices, requeued=requeued, claimed=tuple(lane.id for lane in lanes))
 
     @staticmethod
     async def _decide_team(lanes: Sequence, now: datetime) -> list[LaneNotice]:

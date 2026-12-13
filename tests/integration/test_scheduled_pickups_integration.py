@@ -179,6 +179,18 @@ def test_release_pushes_due_rows_without_counting_an_attempt(user, team):
     assert svc._claim_due(NOW, limit=10) == []
 
 
+def test_a_named_release_pushes_only_the_named_rows_and_lanes_pickups(user, team):
+    """Writes off on a run cron-runner's events named: the rows named and the due pickups of the lanes
+    named are pushed back; another due row waits for its own event, untouched."""
+    named = _pickup(user, team, add=1, drop=None)
+    other = _pickup(user, team, add=2, drop=None)
+    assert svc._release_due(NOW, NOW + svc.RETRY, [named.id], []) == 1
+    assert ScheduledPickup.get_by_id(named.id).reason == "writes_disabled"
+    untouched = ScheduledPickup.get_by_id(other.id)
+    assert (untouched.next_attempt_at, untouched.reason) == (None, None)
+    assert svc._release_due(NOW, NOW + svc.RETRY, [], []) == 0
+
+
 def _audit(user, team, status="failed"):
     return RosterMove.create(user=user.user_id, team=team.team_id, nba_date=DAY, source="scheduled", kind="transaction",
                              status=status, moves=[])

@@ -84,14 +84,17 @@ class ScheduledPickupListResp(BaseResponse):
 # ------------------------------- Pipeline route ------------------------------- #
 
 
+MAX_NAMED = 200   # pickups, and lanes, one run may name
+
+
 class PickupExecuteReq(ApiModel):
     """Without ids, the run takes every due row and lane decision, up to `limit` of each. With ids
     (cron-runner's due events, migration 0069), it takes the rows and lanes named and nothing else:
     each that is due is made, and one that is not due yet is put back on the bus at its own time."""
     limit: int = Field(default=4, ge=1, le=50)   # rows per run; each is several ESPN calls
     now: Optional[AwareDatetime] = None          # clock override for dogfooding, with its offset; omit in production
-    pickup_ids: Optional[list[int]] = Field(default=None, max_length=200)  # these pickups only (and the lanes'),
-    lane_ids: Optional[list[int]] = Field(default=None, max_length=200)    # these lanes' decisions only
+    pickup_ids: Optional[list[int]] = Field(default=None, max_length=MAX_NAMED)  # these pickups only (and the lanes'),
+    lane_ids: Optional[list[int]] = Field(default=None, max_length=MAX_NAMED)    # these lanes' decisions only
 
 
 class PickupLane(ApiModel):
