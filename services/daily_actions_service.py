@@ -4,7 +4,9 @@ Daily actions: today's recommended roster moves for a saved team, in one read.
     GET /teams/{id}/actions  ->  DailyActionsService.read
 
 One ESPN board read (`LineupReadService.read`), the fill-only plan (`plan_fill`),
-IR housekeeping (`plan_ir`) and a daily streamer swap over the free-agent pool
+IR housekeeping (`plan_ir`), both planned on the engine's prices for the day by the
+features service (`services.day_plan`, the Python planner when it can't), and a daily
+streamer swap over the free-agent pool
 (`StreamerService.find_streamers`, daily mode) become one ordered list of rows,
 each carrying exactly what the client stages: the lineup moves, or the pickup and
 the player to drop. Every row is judged against the CURRENT board so each can be
@@ -69,7 +71,7 @@ from schemas.daily_actions import (
 from schemas.availability import Verdict
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
-from services import live_price_service, roster_protection, schedule_service, steering
+from services import day_plan, live_price_service, roster_protection, schedule_service, steering
 from services.acquisitions import budget_block
 from services.availability_service import SITS, SOURCE_WORDS, AvailabilityService, planner_verdicts
 from services.espn_service import EspnService
@@ -82,7 +84,7 @@ from services.lineup_editor_service import (
     slot_counts_of,
     unfilled_results,
 )
-from services.lineup_planner import IR_SLOT_ID, IrAction, Move, Plan, ir_first, plan_ir, plays_today
+from services.lineup_planner import IR_SLOT_ID, IrAction, Move, Plan
 from services.lineup_read_service import LineupReadService, _games_on  # noqa: F401  (tests stand in for its read here)
 from services.matchup_days import index_games
 from services.player_value_service import PlayerValueService
@@ -553,7 +555,6 @@ class DailyActionsService:
             pool_data = pool.data   # None = no matchup on the calendar: an empty pool, not a failure
 
         players = planner_players(state)
-        counts = slot_counts_of(state)
         today = date.fromisoformat(state.nba_date) if state.nba_date else None
         value_kind = state.players[0].value_kind if state.players else "fpts"
         # No adds left for tonight (the matchup's or the season's, the pickups still to be made
@@ -585,10 +586,15 @@ class DailyActionsService:
         )
         # The fill as auto-lineup will make it, with Dime's holds (services/steering.py), over our
         # verdicts; IR on ESPN's own statuses, for the players who sit today. IR wins: the fill
-        # doesn't start a bench player headed there
-        fill_players = planner_players(state, planner_verdicts(list(verdicts.values()), today)) if verdicts else players
-        ir = plan_ir(players, counts, playing=plays_today(fill_players))
-        fill = steering.fill_with(ir_first(fill_players, ir), counts, holds, today)
+        # doesn't start a bench player headed there. Planned on the engine's prices for the day
+        # (services/day_plan.py; the Python planner when the features service can't)
+        planned = await day_plan.plan(
+            state, league_info, day=today,
+            verdicts=planner_verdicts(list(verdicts.values()), today) if verdicts and today else None,
+            holds=holds, fill="verdicts", ir_first_=True, ir="verdicts",
+            context={"team_id": team.team_id, "caller": "daily_actions"},
+        )
+        fill, ir = planned.fill, list(planned.ir or ())
 
         suggestion: Optional[TransactionSuggestion] = None
         pickup_game: Optional[tuple[str, Optional[str]]] = None

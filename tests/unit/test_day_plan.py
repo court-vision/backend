@@ -1,0 +1,282 @@
+"""
+services.day_plan: the day's lineup (the fill, IR's moves, the late-scratch reaction) planned by the
+features service on the engine's prices for the day, with the Python planner as the fallback (Rust
+plan step 4a).
+
+The board goes as the service takes it: every player with his ESPN status and the board's value, our
+verdict only where it changes his status, Dime's holds as the two lists the fill reads (`pinned`,
+`sitting`) and cv-core's vocabulary. The answer comes back in the planner's own types; one that
+doesn't read back, a refused board or no service at all is the Python planner's plan. A category
+board sends no weights, so its players keep their category values.
+"""
+
+import asyncio
+from collections import deque
+from datetime import date
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from pydantic import SecretStr
+from structlog.testing import capture_logs
+
+from core.settings import settings
+from schemas.lineup_editor import LineupPlayer, LineupState
+from services import day_plan
+from services import fantasy_client as fc
+from services import optimizer_client as oc
+from services import optimizer_shadows, steering
+from services.lineup_planner import BENCH_SLOT_ID, IR_SLOT_ID, IrAction, Move, Plan
+
+pytestmark = pytest.mark.unit
+
+DAY = date(2026, 12, 14)
+C, UT = 4, 11
+ENGINE = {"version": 1765267200000, "as_of": "2026-12-14", "built_at": "2026-12-14T08:00:20", "stored_run": "abc"}
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def player(espn, nba, slot, value, *, status=None, game=True, injured=False, kind="fpts", name=None):
+    return LineupPlayer(player_id=espn, nba_player_id=nba, name=name or f"Player {espn}", team="SAS",
+                        lineup_slot_id=slot, lineup_slot=str(slot), eligible_slot_ids=[C, UT, BENCH_SLOT_ID, IR_SLOT_ID],
+                        eligible_slots=[], injured=injured, injury_status=status, has_game_today=game,
+                        opponent="vs LAL" if game else None, game_time_et="19:30" if game else None,
+                        avg_points=value, value_kind=kind)
+
+
+def board(*players, ir=1):
+    return LineupState(provider="espn", team_name="Test", nba_date=DAY.isoformat(),
+                       slot_counts={str(C): 1, str(UT): 1, str(BENCH_SLOT_ID): 3, str(IR_SLOT_ID): ir},
+                       players=list(players), roster_version="v1", fetched_at="2026-12-14T12:00:00")
+
+
+def wemby_board():
+    """Wemby (ESPN 1, NBA 1641705) on the bench with a game; a starter without one in UT."""
+    return board(
+        player(1, 1641705, BENCH_SLOT_ID, 30.0, name="Victor Wembanyama"),
+        player(2, 202, C, 25.0),
+        player(3, 203, UT, 40.0, game=False),
+        player(4, 204, BENCH_SLOT_ID, 20.0, status="OUT", injured=True),
+    )
+
+
+@pytest.fixture
+def service(monkeypatch):
+    """The service set up, an empty dashboard queue, and the board's weights read without a database."""
+    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
+    monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
+    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
+    monkeypatch.setattr(fc, "board_weights", lambda info: {"pts": 1.0, "reb": 1.2})
+
+    async def run_db(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(day_plan, "run_db", run_db)
+    return monkeypatch
+
+
+def python_fill(state, holds=()):
+    return steering.fill_with(day_plan.planner_players(state), day_plan.slot_counts_of(state), holds, DAY)
+
+
+# ---- no service: the Python planner ----------------------------------------------------------
+
+
+def test_without_the_service_python_plans_the_day(monkeypatch):
+    monkeypatch.setattr(settings, "features_token", None)
+    monkeypatch.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    state = wemby_board()
+    planned = run(day_plan.plan(state, None, fill="espn", ir="espn"))
+    assert planned.source == "python" and planned.engine_as_of is None
+    assert planned.fill == python_fill(state)
+    assert [m.player_id for m in planned.fill.moves] == [1, 3]           # Wemby starts over the no-game starter
+    assert planned.ir == (IrAction("ir_in", 4, Move(4, BENCH_SLOT_ID, IR_SLOT_ID, role="shift", note="OUT")),)
+    assert planned.reaction is None
+
+
+def test_asks_that_can_t_be_planned_are_refused():
+    with pytest.raises(ValueError):
+        run(day_plan.plan(wemby_board(), None, fill="ours"))
+    with pytest.raises(ValueError):
+        run(day_plan.plan(wemby_board(), None, fill="espn", ir_first_=True))
+
+
+# ---- the request -------------------------------------------------------------------------------
+
+
+def test_the_board_goes_as_the_service_takes_it():
+    state = wemby_board()
+    espn = day_plan.planner_players(state)
+    verdicts = {202: ("out", "available"), 203: ("available", None), 999: ("out", None)}
+    ours = day_plan.planner_players(state, verdicts)
+    body = day_plan.request(state, espn, ours, day=DAY, weights={"pts": 1.0}, pinned=[2], sitting=[], fill="verdicts",
+                            ir_first_=True, ir="verdicts", reaction=None, reaction_on="verdicts")
+    assert body["day"] == "2026-12-14" and body["weights"] == {"pts": 1.0}
+    assert body["slot_counts"] == {"4": 1, "11": 1, "12": 3, "13": 1}
+    assert body["rules"]["bench"] == BENCH_SLOT_ID and body["rules"]["ir"] == IR_SLOT_ID
+    assert "SUSPENSION" in body["rules"]["out"] and "SUSPENSION" not in body["rules"]["ir_statuses"]
+    wemby, starter, idle, hurt = body["players"]
+    assert wemby == {"player_id": 1, "nba_id": 1641705, "name": "Victor Wembanyama", "slot_id": BENCH_SLOT_ID,
+                     "eligible_slot_ids": [C, UT, BENCH_SLOT_ID, IR_SLOT_ID], "has_game": True, "locked": False,
+                     "injured": False, "game_note": "vs LAL · 7:30 PM", "status": None, "value": 30.0}
+    assert starter["verdict"] == {"status": "OUT", "previous": "ACTIVE"}
+    assert idle["verdict"] == {"status": "ACTIVE", "previous": None}   # ours names him, ESPN doesn't
+    assert "verdict" not in hurt
+    assert (body["pinned"], body["sitting"]) == ([2], [])
+    assert body["fill"] == {"statuses": "verdicts", "ir_first": True} and body["ir"] == {"playing": "verdicts"}
+    assert "reaction" not in body
+
+
+def test_dime_s_holds_are_the_fill_s_two_lists():
+    espn = day_plan.planner_players(wemby_board())
+    hold = steering.Hold
+    holds = [hold(1, steering.PIN, 1, DAY, DAY), hold(2, steering.OVERRIDE, 2, DAY, DAY, share=0.0),
+             hold(3, steering.OVERRIDE, 3, DAY, DAY, share=0.0), hold(4, steering.OVERRIDE, 3, DAY, DAY, share=0.5),
+             hold(5, steering.PIN, 4, date(2026, 12, 15), date(2026, 12, 15))]
+    # the override set last stands (3 counts at half), a pin on another day is no pin today
+    assert day_plan.held(holds, espn, DAY) == ([1], [2])
+    assert day_plan.held(holds, espn, None) == ([], [])
+    assert day_plan.held([], espn, DAY) == ([], [])
+
+
+# ---- the service's answer ---------------------------------------------------------------------
+
+
+def rust_answer(**parts):
+    base = {"values": [{"player_id": 1, "day": 51.3, "ahead": 49.0, "projected": True}], "fill": None, "ir": None,
+            "reaction": None, "engine": ENGINE, "ms": 0.2}
+    return {**base, **parts}
+
+
+BENCH_THE_STARTER = {"moves": [{"player_id": 1, "from_slot_id": BENCH_SLOT_ID, "to_slot_id": C, "role": "start",
+                                "note": "vs LAL · 7:30 PM"},
+                               {"player_id": 2, "from_slot_id": C, "to_slot_id": BENCH_SLOT_ID, "role": "bench",
+                                "note": None}],
+                     "unfilled": [], "summary": "1 start, 1 bench"}
+
+
+def test_the_service_s_plan_is_the_plan(service):
+    sent = {}
+
+    def answer(kind, body, context, check=None):
+        sent.update(kind=kind, body=body, context=context)
+        found = rust_answer(fill=BENCH_THE_STARTER, ir=[{"kind": "ir_in", "player_id": 4, "move": {
+            "player_id": 4, "from_slot_id": BENCH_SLOT_ID, "to_slot_id": IR_SLOT_ID, "role": "shift", "note": "OUT"},
+            "blocked_reason": None}])
+        check(found)
+        return found
+
+    service.setattr(fc, "answer", answer)
+    with capture_logs() as logs:
+        planned = run(day_plan.plan(wemby_board(), SimpleNamespace(), fill="espn", ir="espn",
+                                    context={"team_id": 23, "caller": "test"}))
+    assert sent["kind"] == "day_plan" and sent["body"]["weights"] == {"pts": 1.0, "reb": 1.2}
+    assert sent["context"] == {"players": 4, "team_id": 23, "caller": "test"}
+    assert planned.source == "rust" and planned.engine_as_of == "2026-12-14"
+    assert planned.fill == Plan(moves=(Move(1, BENCH_SLOT_ID, C, role="start", note="vs LAL · 7:30 PM"),
+                                       Move(2, C, BENCH_SLOT_ID, role="bench")),
+                                unfilled=(), summary="1 start, 1 bench")
+    assert planned.ir == (IrAction("ir_in", 4, Move(4, BENCH_SLOT_ID, IR_SLOT_ID, role="shift", note="OUT")),)
+    [line] = [e for e in logs if e["event"] == "day_plan_compared"]
+    assert (line["fill_same"], line["ir_same"], line["projected"], line["team_id"]) == (False, True, 1, 23)
+    assert (line["fill_moves"], line["python_fill_moves"]) == (2, 2)
+
+
+def test_a_category_board_keeps_its_values(service):
+    service.setattr(fc, "board_weights", lambda info: pytest.fail("a category board has no points weights"))
+    state = board(player(1, 1641705, BENCH_SLOT_ID, 1.4, kind="cat_value"), player(2, 202, C, 0.3, kind="cat_value"))
+    assert day_plan._weights(None, state) is None
+    sent = {}
+    service.setattr(fc, "answer", lambda kind, body, context, check=None: sent.update(body=body))
+    run(day_plan.plan(state, None, fill="espn"))
+    assert sent["body"]["weights"] is None
+
+
+def test_board_weights_follow_the_board_s_scoring(monkeypatch):
+    from services.player_value_service import PlayerValueService
+
+    points = SimpleNamespace(is_categories=False, points=SimpleNamespace(weights={"pts": 1.0, "dd": 5.0, "tov": -1.0,
+                                                                                 "reb": 0}))
+    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info: points))
+    assert fc.board_weights(None) == {"pts": 1.0, "tov": -1.0}
+    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info: SimpleNamespace(is_categories=True)))
+    assert fc.board_weights(None) is None
+
+
+def _status(code):
+    request = httpx.Request("POST", "http://features.test:8080/v1/day/plan")
+    return httpx.HTTPStatusError(str(code), request=request,
+                                 response=httpx.Response(code, json={"error": "no", "code": "DAY_BAD_REQUEST"},
+                                                         request=request))
+
+
+@pytest.mark.parametrize("failure", [
+    _status(400),                                                         # a board the service refuses
+    httpx.ConnectError("refused"),
+    rust_answer(),                                                        # no fill though one was asked
+    rust_answer(fill={**BENCH_THE_STARTER, "moves": [{**BENCH_THE_STARTER["moves"][0], "player_id": 77}]}),
+    rust_answer(fill={**BENCH_THE_STARTER, "moves": [{**BENCH_THE_STARTER["moves"][0], "role": "drop"}]}),
+    rust_answer(fill={**BENCH_THE_STARTER, "summary": None}),
+])
+def test_an_answer_python_can_t_use_is_python_s_plan(service, failure):
+    def post(path, payload, timeout):
+        assert path == "/v1/day/plan"
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    service.setattr(oc, "post", post)
+    state = wemby_board()
+    with capture_logs() as logs:
+        planned = run(day_plan.plan(state, None, fill="espn"))
+    assert planned.source == "python" and planned.fill == python_fill(state)
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["day_plan"]
+    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
+
+
+def test_with_no_engine_state_the_service_still_plans(service):
+    """The day's plan is the one answer taken without engine state: the board's values order it."""
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(engine=None, fill=BENCH_THE_STARTER))
+    planned = run(day_plan.plan(wemby_board(), None, fill="espn"))
+    assert planned.source == "rust" and planned.engine_as_of is None
+    service.setattr(oc, "post", lambda path, payload, timeout: {"teams": [], "engine": None})
+    assert fc.answer("league_projection", {"rosters": []}) is None       # the league's answers still need one
+
+
+def test_a_weights_read_that_fails_leaves_python_s_plan(service):
+    def broken(info):
+        raise RuntimeError("no database")
+
+    service.setattr(fc, "board_weights", broken)
+    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    state = wemby_board()
+    planned = run(day_plan.plan(state, None, fill="espn"))
+    assert planned.source == "python" and planned.fill == python_fill(state)
+
+
+# ---- the callers ------------------------------------------------------------------------------
+
+
+def test_the_team_fill_asks_for_the_fill_with_the_team_s_holds(monkeypatch):
+    hold = steering.Hold(1, steering.PIN, 1, DAY, DAY)
+    seen = {}
+
+    async def holds_for(team_id, today=None):
+        seen["holds_for"] = (team_id, today)
+        return [hold]
+
+    async def plan(state, league_info, **ask):
+        seen.update(ask=ask, league_info=league_info)
+        return day_plan.DayPlan(fill=Plan((), (), "Lineup is set"), source="rust")
+
+    monkeypatch.setattr(steering, "holds_for", holds_for)
+    monkeypatch.setattr(day_plan, "plan", plan)
+    info = SimpleNamespace(league_id=7)
+    filled = run(steering.team_fill(23, wemby_board(), info, caller="auto_lineup"))
+    assert filled.summary == "Lineup is set" and seen["league_info"] is info
+    assert seen["holds_for"] == (23, DAY)
+    assert seen["ask"] == {"day": DAY, "holds": [hold], "fill": "espn",
+                           "context": {"team_id": 23, "caller": "auto_lineup"}}

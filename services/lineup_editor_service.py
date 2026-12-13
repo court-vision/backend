@@ -257,7 +257,8 @@ class LineupEditorService:
             return LineupPlanResp(status=ApiStatus.SUCCESS,
                                   message=unavailable_message("lineup_editing", league_info.provider), data=None)
         state = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team))
-        plan = await steering.team_fill(team.team_id, state)   # the fill, with Dime's pins and overrides
+        plan = await steering.team_fill(team.team_id, state, league_info,   # the fill, with Dime's pins and overrides
+                                        caller="optimize_today")
         return LineupPlanResp(status=ApiStatus.SUCCESS, message=plan.summary, data=LineupPlanData(
             moves=move_results(list(plan.moves), state), unfilled=unfilled_results(plan), summary=plan.summary,
             scoring_period_id=state.scoring_period_id, nba_date=state.nba_date, roster_version=state.roster_version,
@@ -400,7 +401,7 @@ class LineupEditorService:
 
         state = await adapter.read_lineup(req.team_id, league_info, fallback_slot_counts=roster_slots)
         # Dime's holds steer the fill: a pinned player stays put, one it expects to miss counts as out
-        plan = await steering.team_fill(req.team_id, state)
+        plan = await steering.team_fill(req.team_id, state, league_info, caller="auto_lineup")
         if plan.is_noop:
             if req.apply and state.can_write and state.nba_date:
                 # Recorded so the daily dedup sees today as handled

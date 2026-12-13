@@ -206,13 +206,17 @@ async def holds_for(team_id: int, today: Optional[date] = None) -> list[Hold]:
         return []
 
 
-async def team_fill(team_id: int, state: Any) -> Plan:
-    """The fill for a team's board with its holds, as every consumer of the fill reads it (auto-lineup's
-    write and email, "Optimize today", the daily actions, Dime's own get_lineup)."""
-    from services.lineup_editor_service import planner_players, slot_counts_of
+async def team_fill(team_id: int, state: Any, league_info: Any, *, caller: str = "fill") -> Plan:
+    """The fill for a team's board with its holds, as auto-lineup's write and email and "Optimize
+    today" read it: planned by the features service on the engine's prices for the board's day,
+    or by `fill_with` here when it can't (`services.day_plan`)."""
+    from services import day_plan
     day = date.fromisoformat(state.nba_date) if getattr(state, "nba_date", None) else None
     holds = await holds_for(team_id, day) if day is not None else []
-    return fill_with(planner_players(state), slot_counts_of(state), holds, day)
+    planned = await day_plan.plan(state, league_info, day=day, holds=holds, fill="espn",
+                                  context={"team_id": team_id, "caller": caller})
+    assert planned.fill is not None
+    return planned.fill
 
 
 # ------------------------------- writes ------------------------------- #
