@@ -61,16 +61,23 @@ def _dockerfile_env() -> dict[str, str]:
     return env
 
 
-def test_the_deployed_image_gives_each_of_four_workers_room_for_a_page_load(monkeypatch):
-    """The Dockerfile's shape: four workers, each with 8 queries at once from a pool of 10
-    and 8 ESPN reads at once (what the one process had: a Week desk open sends about 8, the
-    Home overview one per team), and a total that stays well inside Postgres's 500 connections."""
+def test_the_deployed_image_gives_each_of_two_workers_room_for_a_page_load(monkeypatch):
+    """The Dockerfile's shape: two workers, each with 16 queries at once from a pool of 20
+    and 16 ESPN reads at once (a Week desk open sends about 8, the Home overview one per
+    team, and each worker now takes half the traffic), and a total that stays well inside
+    Postgres's 500 connections."""
     env = _dockerfile_env()
     for name in ("API_WORKERS", "DB_MAX_IN_FLIGHT", "DB_POOL_MAX_CONNECTIONS", "DB_POOL_WARM_CONNECTIONS",
                  "ESPN_MAX_IN_FLIGHT"):
         monkeypatch.setenv(name, env[name])
     each = Settings()
-    assert each.api_workers == 4
-    assert (each.db_max_in_flight, each.db_pool_max_connections, each.db_pool_warm_connections) == (8, 10, 4)
-    assert each.espn_max_in_flight == 8
+    assert each.api_workers == 2
+    assert (each.db_max_in_flight, each.db_pool_max_connections, each.db_pool_warm_connections) == (16, 20, 8)
+    assert each.espn_max_in_flight == 16
     assert each.db_pool_max_connections * each.api_workers <= 50
+
+
+def test_the_deployed_image_keeps_glibc_to_two_malloc_arenas():
+    """Each thread that allocates gets its own glibc arena (up to 8 per host core) unless
+    MALLOC_ARENA_MAX caps it; uncapped, a long-lived worker's memory creeps up and stays."""
+    assert _dockerfile_env().get("MALLOC_ARENA_MAX") == "2"
