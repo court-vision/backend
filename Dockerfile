@@ -41,20 +41,30 @@ USER appuser
 
 EXPOSE 8080
 
-# The deployed API runs four worker processes on the same sockets (serve.py), so
-# one page load's requests stop queuing for one core. The limits below are
-# service totals that each worker takes a quarter of (core/settings.py,
+# The deployed API runs two worker processes on the same sockets (serve.py), so
+# one page load's requests stop queuing for one core. It ran four from
+# 2026-12-04, but each worker holds its own copy of the app (~0.25 GB), Railway
+# bills memory by the minute, and since the league math moved to the features
+# service (Rust) the api's CPU peaks under two cores. The limits below are
+# service totals that each worker takes half of (core/settings.py,
 # share_limits_across_workers): Postgres has 500 connection slots, so each worker
-# runs up to 8 queries at once from a pool of 10, warming 4 at startup; and each
-# sends ESPN up to 8 reads at once, as the one process did, so neither a Week desk
-# open nor the Home overview's fan-out (a read per team) queues inside one
-# worker. Everything else keeps its one-process total, split four ways. A Railway variable of the same name wins over these (API_WORKERS=1 is
-# one process again).
-ENV API_WORKERS=4 \
+# runs up to 16 queries at once from a pool of 20, warming 8 at startup; and each
+# sends ESPN up to 16 reads at once, so neither a Week desk open nor the Home
+# overview's fan-out (a read per team) queues inside one worker. Everything else
+# keeps its one-process total, split two ways. A Railway variable of the same
+# name wins over these (API_WORKERS=1 is one process again).
+#
+# MALLOC_ARENA_MAX=2: glibc gives each thread that allocates its own memory
+# arena, up to 8 per core of the host (not of the container), and seldom hands
+# freed arena memory back. Sync routes and asyncio.to_thread run on thread
+# pools, so a long-lived worker's memory creeps up and stays there. Two arenas
+# keep the heap compact for a small cost in allocator contention.
+ENV API_WORKERS=2 \
     DB_MAX_IN_FLIGHT=32 \
     DB_POOL_MAX_CONNECTIONS=40 \
     DB_POOL_WARM_CONNECTIONS=16 \
-    ESPN_MAX_IN_FLIGHT=32
+    ESPN_MAX_IN_FLIGHT=32 \
+    MALLOC_ARENA_MAX=2
 
 # serve.py runs uvicorn on IPv4 (Railway's public proxy) and on IPv6 (its
 # private network, where data-platform calls the jobs routes).
