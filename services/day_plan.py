@@ -57,6 +57,7 @@ from services.lineup_planner import (
     PlannerPlayer,
     Unfilled,
     ir_first,
+    move_error,
     plan_ir,
     plan_reaction,
     plays_today,
@@ -198,13 +199,19 @@ def _ir(a: Mapping[str, Any], ids: frozenset[int]) -> IrAction:
 
 def net_moves(players: Sequence[PlannerPlayer], moves: Sequence[Move]) -> list[Move]:
     """A plan's moves, made one after another, as the one transaction they add up to: each player
-    from where he stands to where he ends (the fill may move one player in two chains). Raises when
-    a move doesn't start where its player stands by then."""
+    from where he stands to where he ends (the fill may move one player in two chains). Every move
+    is sent as it is, so each one is checked on its own too (`move_error` from where its player
+    stands by then: not locked, eligible for its slot); raises on the first that fails."""
+    by_id = {p.player_id: p for p in players}
     at = {p.player_id: p.slot_id for p in players}
     first: dict[int, int] = {}
     for m in moves:
-        if at.get(m.player_id) != m.from_slot_id:
-            raise ValueError(f"player {m.player_id} moves from slot {m.from_slot_id}, where he isn't")
+        player = by_id.get(m.player_id)
+        if player is None:
+            raise ValueError(f"a move for player {m.player_id}, who is not on the board")
+        error = move_error(player, m, at=at[m.player_id])
+        if error is not None:
+            raise ValueError(f"{error.code} {error.message}")
         first.setdefault(m.player_id, m.from_slot_id)
         at[m.player_id] = m.to_slot_id
     return [Move(pid, slot, at[pid]) for pid, slot in first.items() if at[pid] != slot]
@@ -218,11 +225,13 @@ def _sendable(players: Sequence[PlannerPlayer], counts: Mapping[int, int], moves
 
 
 def read_answer(answer: Mapping[str, Any], *, espn: Sequence[PlannerPlayer], counts: Mapping[int, int],
-                pinned: Sequence[int] = (), fill: bool, ir: bool, reaction: Optional[int]) -> DayPlan:
+                pinned: Sequence[int] = (), fill: bool, ir_first_: bool = False, ir: bool,
+                reaction: Optional[int]) -> DayPlan:
     """The service's answer in the planner's types. Raises (ValueError, KeyError, TypeError) on one
     that doesn't read back, lacks a part asked for, or that the Week desk's check would refuse on the
-    board as ESPN has it: the fill (Dime's pins locked) and the reaction each as one transaction,
-    every IR move on its own, and a reaction that moves anyone moves the player it answers."""
+    board as ESPN has it: the fill and the reaction each as one transaction, every IR move on its
+    own, and a reaction that moves anyone moves the player it answers. The fill never moves Dime's
+    pins, nor (`ir_first_`) a bench player the answer's IR sends to IR, as `ir_first` plans it."""
     ids = frozenset(p.player_id for p in espn)
 
     def part(name: str, asked: bool) -> Any:
@@ -242,7 +251,11 @@ def read_answer(answer: Mapping[str, Any], *, espn: Sequence[PlannerPlayer], cou
         engine_as_of=as_of if isinstance(as_of, str) else None,
     )
     if planned.fill is not None:
-        held_board = [replace(p, locked=True) if p.player_id in pinned else p for p in espn]
+        bound = ({a.player_id for a in planned.ir or () if a.kind == "ir_in" and a.move is not None}
+                 if ir_first_ else set())
+        held_board = [replace(p, locked=True)
+                      if p.player_id in pinned or (p.player_id in bound and p.slot_id == BENCH_SLOT_ID) else p
+                      for p in espn]
         _sendable(held_board, counts, planned.fill.moves, "the fill")
     for action in planned.ir or ():
         if action.move is not None:
@@ -320,7 +333,8 @@ async def plan(state: Any, league_info: Any, *, day: Optional[date] = None,
         return python
     pinned, sitting = held(holds, espn, day)
     body = request(state, espn, verdict, day=day, weights=weights, pinned=pinned, sitting=sitting, **asked)
-    parts = dict(espn=espn, counts=counts, pinned=pinned, fill=fill is not None, ir=ir is not None, reaction=reaction)
+    parts = dict(espn=espn, counts=counts, pinned=pinned, fill=fill is not None, ir_first_=ir_first_,
+                 ir=ir is not None, reaction=reaction)
     try:
         answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, ctx,
                                          check=lambda a: read_answer(a, **parts), on_failure=_pause_on_timeout)

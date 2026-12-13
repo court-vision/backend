@@ -463,6 +463,24 @@ def _ineligible_message(player: PlannerPlayer, to_slot_id: int) -> str:
     return f"{player.name} isn't eligible at {_slot_label(to_slot_id)}{where}"
 
 
+def move_error(player: PlannerPlayer, m: Move, at: Optional[int] = None) -> Optional[MoveError]:
+    """Why `player` can't make the one move `m` from `at` (by default the slot he holds), whatever
+    else the send holds; None when he can."""
+    if m.from_slot_id == m.to_slot_id:
+        return MoveError(m.player_id, "SAME_SLOT", f"{player.name} is already in that slot")
+    if m.from_slot_id in UNTOUCHABLE_SLOT_IDS or m.to_slot_id in UNTOUCHABLE_SLOT_IDS:
+        return MoveError(m.player_id, "UNTOUCHABLE_SLOT", "That slot cannot be edited")
+    if m.from_slot_id != (player.slot_id if at is None else at):
+        return MoveError(m.player_id, "STALE_SLOT", f"{player.name} is no longer in that slot — refresh the lineup")
+    if player.locked:
+        return MoveError(m.player_id, "LOCKED", f"{player.name} is locked (game started)")
+    eligible = (player.ir_eligible if m.to_slot_id == IR_SLOT_ID
+                else m.to_slot_id == BENCH_SLOT_ID or m.to_slot_id in player.eligible_slot_ids)
+    if not eligible:
+        return MoveError(m.player_id, "INELIGIBLE", _ineligible_message(player, m.to_slot_id))
+    return None
+
+
 def validate_moves(players: Sequence[PlannerPlayer], slot_counts: Mapping[int, int],
                    moves: Sequence[Move]) -> list[MoveError]:
     """Why a user-submitted set of moves cannot be sent as one ESPN transaction (empty = fine)."""
@@ -478,24 +496,9 @@ def validate_moves(players: Sequence[PlannerPlayer], slot_counts: Mapping[int, i
         if player is None:
             errors.append(MoveError(m.player_id, "UNKNOWN_PLAYER", "Player is not on this roster"))
             continue
-        if m.from_slot_id == m.to_slot_id:
-            errors.append(MoveError(m.player_id, "SAME_SLOT", f"{player.name} is already in that slot"))
-            continue
-        if m.from_slot_id in UNTOUCHABLE_SLOT_IDS or m.to_slot_id in UNTOUCHABLE_SLOT_IDS:
-            errors.append(MoveError(m.player_id, "UNTOUCHABLE_SLOT", "That slot cannot be edited"))
-            continue
-        if m.from_slot_id != player.slot_id:
-            errors.append(MoveError(m.player_id, "STALE_SLOT",
-                                    f"{player.name} is no longer in that slot — refresh the lineup"))
-            continue
-        if player.locked:
-            errors.append(MoveError(m.player_id, "LOCKED", f"{player.name} is locked (game started)"))
-            continue
-        eligible = (player.ir_eligible if m.to_slot_id == IR_SLOT_ID
-                    else m.to_slot_id == BENCH_SLOT_ID or m.to_slot_id in player.eligible_slot_ids)
-        if not eligible:
-            errors.append(MoveError(m.player_id, "INELIGIBLE", _ineligible_message(player, m.to_slot_id)))
-            continue
+        error = move_error(player, m)
+        if error is not None:
+            errors.append(error)
     if errors:
         return errors
 

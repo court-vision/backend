@@ -12,6 +12,7 @@ board sends no weights, so its players keep their category values.
 
 import asyncio
 from collections import deque
+from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
 
@@ -289,6 +290,41 @@ def test_a_player_moved_in_two_chains_is_one_move():
     assert day_plan.net_moves(espn, moves) == [Move(3, UT, BENCH_SLOT_ID), Move(1, BENCH_SLOT_ID, UT)]
     with pytest.raises(ValueError):
         day_plan.net_moves(espn, [Move(2, UT, C)])
+
+
+@pytest.mark.parametrize("hop,locked", [
+    (Move(2, C, UT, role="shift"), True),                                 # a locked player away and back
+    (Move(2, C, 0, role="shift"), False),                                 # a stop in a slot he can't fill
+])
+def test_every_move_of_a_player_is_checked_on_its_own(hop, locked):
+    """Every move goes to the writer as it is, so one that ends where it began still has to be
+    sendable at each step: the net transaction alone would hide it."""
+    espn = [replace(p, locked=True) if locked and p.player_id == 2 else p
+            for p in day_plan.planner_players(wemby_board())]
+    back = Move(2, hop.to_slot_id, C, role="shift")
+    with pytest.raises(ValueError, match="LOCKED" if locked else "INELIGIBLE"):
+        day_plan.net_moves(espn, [hop, back, Move(1, BENCH_SLOT_ID, UT, role="start"),
+                                  Move(3, UT, BENCH_SLOT_ID, role="bench")])
+
+
+START_THE_OUT_PLAYER = {"moves": [{"player_id": 4, "from_slot_id": BENCH_SLOT_ID, "to_slot_id": UT, "role": "start",
+                                   "note": None},
+                                  {"player_id": 3, "from_slot_id": UT, "to_slot_id": BENCH_SLOT_ID, "role": "bench",
+                                   "note": None}],
+                        "unfilled": [], "summary": "1 start, 1 bench"}
+TO_IR = [{"kind": "ir_in", "player_id": 4, "move": {"player_id": 4, "from_slot_id": BENCH_SLOT_ID,
+                                                    "to_slot_id": IR_SLOT_ID, "role": "shift", "note": "OUT"},
+          "blocked_reason": None}]
+
+
+def test_a_fill_on_ir_s_board_never_starts_a_player_headed_to_ir(service):
+    """`ir_first`: the bench player IR takes is on IR for the fill, so a fill that starts him is Python's."""
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(fill=START_THE_OUT_PLAYER, ir=TO_IR))
+    state = wemby_board()
+    planned = run(day_plan.plan(state, None, fill="espn", ir_first_=True, ir="espn"))
+    assert planned.source == "python" and 4 not in {m.player_id for m in planned.fill.moves}
+    planned = run(day_plan.plan(state, None, fill="espn", ir="espn"))        # a fill on ESPN's own board
+    assert planned.source == "rust"
 
 
 def test_a_pinned_player_never_moves(service):
