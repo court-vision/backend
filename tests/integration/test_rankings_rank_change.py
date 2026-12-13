@@ -13,7 +13,7 @@ import pytest
 from db.base import db
 from db.models.nba.players import Player
 from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.stats.rankings import Rankings
+from db.models.nba.rankings import Rankings
 
 SEASON = "2026-27"
 

@@ -184,7 +184,7 @@ def test_a_small_pipelines_reads_never_scan_the_table(busy_runs):
 def test_the_newest_success_is_still_the_right_row(busy_runs):
     # The index plan returns what a full sort would. ORDER BY completed_at DESC
     # puts NULLs first, and the failed and running rows here have none, but the
-    # partial index holds success rows only, and mark_success always sets it.
+    # partial index holds success rows only, and data-platform's mark_success always sets it.
     P = PipelineRun
     newest = P.get_latest_successful(BUSY)
     assert newest.status == "success"

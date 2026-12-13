@@ -263,14 +263,14 @@ def test_range_limits(world):
         asyncio.run(svc.LineupSnapshotService.list_range(OWNER, date(2026, 11, 9), date(2026, 11, 1)))
 
 
-# ---- rosters_for_matchup ------------------------------------------------------------------------------
+# ---- rosters_for_matchup_days -------------------------------------------------------------------------
 
 
 @pytest.mark.unit
 def test_matchup_rosters_mix_stored_and_history_per_side(world):
     stored(world)                                        # only our side is stored
     league_info = svc.public_league_info(OWNER)
-    found = asyncio.run(svc.LineupSnapshotService.rosters_for_matchup(league_info, {1: "GloatingSoap369", 5: "Rival"}, YESTERDAY))
+    found = asyncio.run(svc.LineupSnapshotService.rosters_for_matchup_days(league_info, {1: "GloatingSoap369", 5: "Rival"}, [YESTERDAY]))[YESTERDAY]
     assert found[1].source == "snapshot" and found[5].source == "provider_history"
     assert world.espn_calls == [(("mTeam", "mRoster"), PERIOD)]
     assert world.roster_for == [[5]]                                  # only the side ESPN is read for
@@ -284,7 +284,7 @@ def test_matchup_rosters_survive_a_failed_history_read(world, monkeypatch):
     monkeypatch.setattr(svc.EspnService, "fetch_league", staticmethod(boom))
     stored(world)
     league_info = svc.public_league_info(OWNER)
-    found = asyncio.run(svc.LineupSnapshotService.rosters_for_matchup(league_info, {1: "GloatingSoap369", 5: "Rival"}, YESTERDAY))
+    found = asyncio.run(svc.LineupSnapshotService.rosters_for_matchup_days(league_info, {1: "GloatingSoap369", 5: "Rival"}, [YESTERDAY]))[YESTERDAY]
     assert list(found) == [1]
 
 

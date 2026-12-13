@@ -228,16 +228,6 @@ def _of_decisions(decision_ids: list[int]) -> dict[int, AutopilotAction]:
     return {a.decision_id_id: a for a in AutopilotAction.select().where(AutopilotAction.decision_id.in_(decision_ids))}
 
 
-@db_operation("acting.sent_of_checkins")
-def _sent_of_checkins(checkin_ids: list[int]) -> dict[int, int]:
-    if not checkin_ids:
-        return {}
-    rows = (AutopilotAction.select(AutopilotAction.checkin_id, fn.COUNT(AutopilotAction.id))
-            .where(AutopilotAction.checkin_id.in_(checkin_ids) & (AutopilotAction.outcome == SENT))
-            .group_by(AutopilotAction.checkin_id).tuples())
-    return {cid: int(n) for cid, n in rows}
-
-
 @db_operation("acting.recent")
 def _recent(team_id: int, limit: int) -> list[AutopilotAction]:
     return list(AutopilotAction.select().where(AutopilotAction.team_id == team_id)
@@ -257,11 +247,6 @@ async def actions_of(decision_ids: list[int]) -> dict[int, dict[str, Any]]:
     """The action each decision led to, by decision id (the ones that led to none are absent)."""
     rows = await _of_decisions(decision_ids)
     return {did: action_view(a) for did, a in rows.items()}
-
-
-async def sent_counts(checkin_ids: list[int]) -> dict[int, int]:
-    """How many moves each check-in sent on its own."""
-    return await _sent_of_checkins(checkin_ids)
 
 
 def live_summary(row: Any) -> str:

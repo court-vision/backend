@@ -93,8 +93,7 @@ backend/
 │       └── stats/           # Legacy stats_s2 schema (being deprecated)
 │           ├── daily_player_stats.py
 │           ├── cumulative_player_stats.py
-│           ├── daily_matchup_score.py
-│           └── rankings.py
+│           └── daily_matchup_score.py
 │
 ├── services/                # Business logic layer
 │   ├── player_service.py
@@ -235,9 +234,7 @@ refused.
 | `NOTIFICATION_FROM_EMAIL` | No | `alerts@courtvision.dev` | From address for notification emails |
 | `LOG_LEVEL` | No | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `LOG_FORMAT` | No | `json` | Log format: `json` (production) or `console` (development) |
-| `DEVELOPMENT_MODE` | No | `false` | Enables development-only behavior |
 | `RETRY_MAX_ATTEMPTS` | No | `3` | Max retry attempts for external API calls |
-| `CIRCUIT_BREAKER_THRESHOLD` | No | `5` | Failures before circuit opens |
 | `HTTP_TIMEOUT` | No | `30` | HTTP client timeout in seconds |
 
 ---

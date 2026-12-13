@@ -343,18 +343,6 @@ class LineupSnapshotService:
         )
 
     @staticmethod
-    async def rosters_for_matchup(league_info: LeagueInfo, sides: dict[int, str], target: date
-                                  ) -> dict[int, LineupSnapshot]:
-        """Both matchup sides' rosters on a finished day, keyed by provider team id.
-
-        Stored snapshots first; the sides without one come from a single live
-        ESPN read of that day. A side with neither is simply absent — the
-        caller shows today's roster for it, labelled as such.
-        """
-        days = await LineupSnapshotService.rosters_for_matchup_days(league_info, sides, [target])
-        return days.get(target, {})
-
-    @staticmethod
     async def rosters_for_matchup_days(league_info: LeagueInfo, sides: dict[int, str], targets: list[date]
                                        ) -> dict[date, dict[int, LineupSnapshot]]:
         """Both matchup sides' rosters on each of several finished days, keyed

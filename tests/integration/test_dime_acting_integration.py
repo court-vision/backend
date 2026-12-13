@@ -220,7 +220,6 @@ class TestTheActionsLog:
         assert run(acting._count_since(team.team_id, _now() + timedelta(minutes=1), "refused")) == 0
         got = run(acting.actions_of([d.id]))
         assert got[d.id]["outcome"] == "sent" and got[d.id]["at"].endswith("+00:00")
-        assert run(acting.sent_counts([checkin_id])) == {checkin_id: 1}
         recent = run(acting._recent(team.team_id, 3))
         assert [a.outcome for a in recent] == ["refused", "blocked", "sent"]
 

@@ -34,7 +34,6 @@ GAMES_COLUMNS: tuple[str, ...] = (
 SEASONS_COLUMNS: tuple[str, ...] = ("player_id", "name", "season", "team", "source")
 
 Kind = Literal["count", "rate", "season"]
-Agg = Literal["per_game", "total", "max"]
 
 AGG_FUNCTIONS: dict[str, str] = {"per_game": "AVG", "total": "SUM", "max": "MAX"}
 

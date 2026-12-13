@@ -38,10 +38,6 @@ class CategoryScoring:
     def team_totals(self, lines: Iterable[StatLine]) -> dict[str, float]:
         return self.totals_from_line(StatLine.sum(lines))
 
-    @staticmethod
-    def raw_from_line(total: StatLine) -> dict[str, float]:
-        return {k: total.get(k) for k in RAW_KEYS}
-
     # ---- comparison ---------------------------------------------------------
 
     def compare(self, you: dict[str, float], opp: dict[str, float]) -> CategoryComparisonData:

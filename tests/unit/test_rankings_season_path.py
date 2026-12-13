@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from db import base as db_base
-from db.models.stats import rankings as rankings_models
+from db.models.nba import rankings as rankings_models
 from schemas.common import ApiStatus
 from services import rankings_service
 from services.rankings_service import RankingsService

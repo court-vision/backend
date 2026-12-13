@@ -66,7 +66,6 @@ from services.fantasy_writer_client import (
 from services.lineup_planner import Move, Plan, PlannerPlayer, validate_moves
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
-from services.providers.writers import espn_lineup_payload
 from services.write_readback import read_until_shown
 from utils.constants import PROVIDER_AUTH_MESSAGES
 from utils.espn_helpers import POSITION_MAP
@@ -184,10 +183,6 @@ def _moves_json(moves: list[Move]) -> list[dict[str, Any]]:
 def idempotency_key(team_id: int, state: LineupState, moves: list[Move]) -> str:
     digest = hashlib.sha1(json.dumps(_moves_json(moves), sort_keys=True).encode()).hexdigest()[:12]
     return f"{team_id}:{state.scoring_period_id}:{state.roster_version}:{digest}"
-
-
-# The ESPN envelope moved to services.providers.writers; the name stays for callers.
-writer_payload = espn_lineup_payload
 
 
 # ------------------------------- DB (run in the executor) ------------------------------- #

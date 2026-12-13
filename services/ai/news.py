@@ -25,7 +25,6 @@ from services import news_service
 
 GET_PLAYER_NEWS_NAME = "get_player_news"
 GET_NEWS_NAME = "get_news"
-NEWS_TOOL_NAMES = frozenset({GET_PLAYER_NEWS_NAME, GET_NEWS_NAME})
 
 NewsKind = Literal["injury", "availability", "lineup", "transaction", "performance", "rumor", "other"]
 

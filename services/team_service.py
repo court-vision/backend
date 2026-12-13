@@ -19,7 +19,7 @@ from db.models import Team, League
 from db.base import db_operation, db, run_db
 from schemas.common import ApiStatus, LeagueInfo, LeagueInfoPublic, FantasyProvider
 from schemas.espn import ValidateLeagueResp
-from schemas.team import TeamGetResp, TeamAddResp, TeamRemoveResp, TeamUpdateResp, TeamResponse, TeamViewResp
+from schemas.team import TeamGetResp, TeamAddResp, TeamRemoveResp, TeamUpdateResp, TeamResponse
 from services import credential_service
 from services.espn_team_match import find_espn_team
 from services.league_service import LeagueService
@@ -420,27 +420,16 @@ class TeamService:
     def credentials_for(team_id: int) -> LeagueInfo:
         """The team's league info **with** credentials, for calling a provider.
 
-        Deliberately separate from `view_team`, which returns the client-facing
-        shape and carries no secrets. Anything that talks to ESPN or Yahoo needs
-        this; anything that answers an HTTP request needs that. Conflating them
-        is what broke production on 2026-08-28 — two services were using
-        `view_team` as a way to load credentials.
+        Deliberately separate from the client-facing team response
+        (`_to_team_response`), which carries no secrets. Anything that talks to ESPN
+        or Yahoo needs this; anything that answers an HTTP request needs that.
+        Conflating them is what broke production on 2026-08-28 — two services
+        were using the client-facing read (then `view_team`) to load credentials.
         """
         team = Team.select().where(Team.team_id == team_id).first()
         if team is None:
             raise NotFoundError("TEAM_NOT_FOUND", f"Team with ID {team_id} not found")
         return TeamService.deserialize_league_info(json.loads(team.league_info), team)
-
-    @staticmethod
-    @db_operation("teams.view")
-    def view_team(team_id: int) -> TeamViewResp:
-        """The stored team (league info + synced league summary). Raises TEAM_NOT_FOUND."""
-        team = Team.select(Team, League).join(League, JOIN.LEFT_OUTER).where(Team.team_id == team_id).first()
-        if not team:
-            raise NotFoundError("TEAM_NOT_FOUND", "Team not found")
-
-        # This will be passed to the ESPN/Yahoo service to get the roster data
-        return TeamViewResp(status=ApiStatus.SUCCESS, message="Team fetched successfully", data=TeamService._to_team_response(team))
 
     @staticmethod
     @db_operation("teams.update_yahoo_tokens")

@@ -62,11 +62,9 @@ from services.lineup_editor_service import (
     _audit_insert,
     _audit_update,
     _roster_slots,
-    writer_payload,
 )
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
-from services.providers.writers import espn_transaction_payload
 from services.write_readback import read_until_shown
 
 log = get_logger("roster_transaction")
@@ -141,10 +139,6 @@ def next_day_period(state: LineupState, now: datetime) -> Optional[int]:
 
 def idempotency_key(team_id: int, state: LineupState, add: Optional[int], drop: Optional[int]) -> str:
     return f"{team_id}:txn:{state.scoring_period_id}:{state.roster_version}:{add or 0}:{drop or 0}"
-
-
-# The ESPN envelope moved to services.providers.writers; the name stays for callers.
-transaction_payload = espn_transaction_payload
 
 
 def _moves_json(add: Optional[int], drop: Optional[int], names: dict[int, str]) -> list[dict[str, Any]]:

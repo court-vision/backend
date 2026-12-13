@@ -23,7 +23,6 @@ from utils.constants import ESPN_FANTASY_ENDPOINT
 from utils.espn_helpers import TEAM_ABBREV_CORRECTIONS, POSITION_MAP, PRO_TEAM_MAP, STATS_MAP, STAT_ID_MAP, AVG_WINDOW_MAP, first_values
 from schemas.common import ApiStatus
 from services.schedule_service import (
-    espn_scoring_periods,
     get_current_matchup,
     get_espn_matchup_dates,
     get_remaining_games,
@@ -155,15 +154,6 @@ class Player(object):
     def _stat_id_pretty(self, id: str, scoring_period):
         id_type = STAT_ID_MAP.get(id[:2])
         return f'{id[2:]}_{id_type}' if id_type else str(scoring_period)
-
-def espn_scoring_periods_for(matchup_period_map: dict, current_matchup_period: int) -> list[int]:
-    """ESPN weekly scoring-period ids covered by a matchup period.
-
-    `scheduleSettings.matchupPeriods` maps matchupPeriodId -> [weekly period ids]
-    (e.g. a two-week playoff round "20": [20, 21]). Falls back to the period id
-    itself when the key is absent.
-    """
-    return espn_scoring_periods(matchup_period_map, current_matchup_period)
 
 
 class EspnService:
@@ -435,38 +425,6 @@ class EspnService:
                 waivers_until=waiver_date(entry.get('waiverProcessDate')),
             )
         return out
-
-    @staticmethod
-    async def fetch_espn_rostered_data(league_id: int, year: int, for_stats: bool = False) -> dict:
-        params = {
-            'view': 'kona_player_info',
-            'scoringPeriodId': 0,
-        }
-        endpoint = ESPN_FANTASY_ENDPOINT.format(year, league_id)
-        filters = {"players":{"filterSlotIds":{"value":[]},"limit": 750, "sortPercOwned":{"sortPriority":1,"sortAsc":False},"sortDraftRanks":{"sortPriority":2,"sortAsc":True,"value":"STANDARD"}}}
-        headers = {'x-fantasy-filter': json.dumps(filters)}
-
-        data = (await provider_get("espn", endpoint, params=params, headers=headers, expect_key="players"))['players']
-        data = [x.get('player', x) for x in data]
-
-        cleaned_data = []
-
-        # When inserting into the freeagents, we only want players with ownership between 0.33 and 85
-        if not for_stats:
-            for player in data:
-                if player:
-                    if 0.33 <= player["ownership"]["percentOwned"] <= 85:
-                        cleaned_data.append({
-                            'espnId': player['id'],
-                            'fullName': player['fullName'],
-                            'team': PRO_TEAM_MAP[player['proTeamId']],
-                            'rosteredPct': player['ownership']['percentOwned'],
-                        })
-        # When getting the data to incorporate into the daily stats, we want all players and mapping from full name to data
-        else:
-            cleaned_data = {player['fullName']: player['ownership']['percentOwned'] for player in data if player}
-
-        return cleaned_data
 
     @staticmethod
     def _comparison_schema(cmp) -> CategoryComparison:
