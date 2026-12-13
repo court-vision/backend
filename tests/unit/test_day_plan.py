@@ -282,6 +282,27 @@ def test_a_reaction_moves_the_player_it_answers(service):
     assert planned.source == "rust" and planned.reaction.moves == ()
 
 
+def _moves(*moves):
+    return [{"player_id": pid, "from_slot_id": a, "to_slot_id": b, "role": role, "note": None}
+            for pid, a, b, role in moves]
+
+
+@pytest.mark.parametrize("moves,source", [
+    (_moves((1, BENCH_SLOT_ID, C, "start"), (2, C, BENCH_SLOT_ID, "bench")), "rust"),
+    # the same chain and a move it doesn't need: the reaction is that one chain and nothing else
+    (_moves((1, BENCH_SLOT_ID, C, "start"), (2, C, BENCH_SLOT_ID, "bench"), (3, UT, BENCH_SLOT_ID, "bench")), "python"),
+    (_moves((3, UT, BENCH_SLOT_ID, "bench"), (1, BENCH_SLOT_ID, C, "start"), (2, C, BENCH_SLOT_ID, "bench")), "python"),
+    # a chain that starts the player it answers' replacement but benches someone else
+    (_moves((1, BENCH_SLOT_ID, UT, "start"), (3, UT, BENCH_SLOT_ID, "bench")), "python"),
+])
+def test_a_reaction_is_one_chain(service, moves, source):
+    """The starter at C (player 2) is now out: Wemby takes his slot, and nothing else moves."""
+    reaction = {"moves": moves, "unfilled": [], "summary": "1 start, 1 bench"}
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(reaction=reaction))
+    planned = run(day_plan.plan(wemby_board(), None, reaction=2, reaction_on="espn"))
+    assert planned.source == source
+
+
 def test_a_player_moved_in_two_chains_is_one_move():
     """The fill may shift a player and then move him again; the transaction is where he ends."""
     espn = day_plan.planner_players(wemby_board())

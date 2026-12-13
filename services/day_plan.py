@@ -224,13 +224,27 @@ def _sendable(players: Sequence[PlannerPlayer], counts: Mapping[int, int], moves
         raise ValueError(f"{what}: " + "; ".join(f"{e.code} {e.message}" for e in errors[:3]))
 
 
+def _one_chain(moves: Sequence[Move], trigger: Optional[int]) -> None:
+    """Raises unless a reaction's moves are the one chain `plan_reaction` makes (`_apply_path`): a
+    bench player starts, each move after leaves the slot the one before it entered, only the last
+    may go to the bench, and the player it answers is the one who starts or the one benched."""
+    first, last = moves[0], moves[-1]
+    if first.from_slot_id != BENCH_SLOT_ID:
+        raise ValueError("a reaction that doesn't start from the bench")
+    for before, m in zip(moves, moves[1:]):
+        if before.to_slot_id not in ACTIVE_SLOT_IDS or m.from_slot_id != before.to_slot_id:
+            raise ValueError(f"a reaction whose move of player {m.player_id} is outside its chain")
+    if trigger != first.player_id and not (trigger == last.player_id and last.to_slot_id == BENCH_SLOT_ID):
+        raise ValueError(f"a reaction that neither starts nor benches player {trigger}")
+
+
 def read_answer(answer: Mapping[str, Any], *, espn: Sequence[PlannerPlayer], counts: Mapping[int, int],
                 pinned: Sequence[int] = (), fill: bool, ir_first_: bool = False, ir: bool,
                 reaction: Optional[int]) -> DayPlan:
     """The service's answer in the planner's types. Raises (ValueError, KeyError, TypeError) on one
     that doesn't read back, lacks a part asked for, or that the Week desk's check would refuse on the
     board as ESPN has it: the fill and the reaction each as one transaction, every IR move on its
-    own, and a reaction that moves anyone moves the player it answers. The fill never moves Dime's
+    own, and a reaction that moves anyone is the one chain that answers its player. The fill never moves Dime's
     pins, nor (`ir_first_`) a bench player the answer's IR sends to IR, as `ir_first` plans it."""
     ids = frozenset(p.player_id for p in espn)
 
@@ -261,8 +275,7 @@ def read_answer(answer: Mapping[str, Any], *, espn: Sequence[PlannerPlayer], cou
         if action.move is not None:
             _sendable(espn, counts, [action.move], "an IR move")
     if planned.reaction is not None and planned.reaction.moves:
-        if reaction not in {m.player_id for m in planned.reaction.moves}:
-            raise ValueError(f"a reaction that doesn't move player {reaction}")
+        _one_chain(planned.reaction.moves, reaction)
         _sendable(espn, counts, planned.reaction.moves, "the reaction")
     return planned
 
