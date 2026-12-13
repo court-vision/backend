@@ -89,11 +89,14 @@ def board_weights(league_info: Any, team_id: Optional[int] = None) -> Optional[d
     as the lineup read prices its players), kept to what the engine's line carries; None when that
     scoring is categories. The day's plan (`services.day_plan`) mixes engine prices with the board's
     values for players the engine doesn't carry, so both must be on one scale. With `team_id`, the
-    saved team's scoring, as the streamer list values its free agents. Sync: run_db."""
+    saved team's scoring, as the streamer list values its free agents. None too when the scoring
+    counts game-only stats (a double-double bonus, say), which the engine's line can't price
+    (`live_price_service.supported`): those boards keep their stored values. Sync: run_db."""
+    from services import live_price_service
     from services.player_value_service import PlayerValueService
 
     scoring = PlayerValueService.scoring_for(league_info, team_id)
-    if scoring.is_categories:
+    if not live_price_service.supported(scoring):
         return None
     return {k: float(w) for k, w in scoring.points.weights.items() if k in ENGINE_STATS and w}
 

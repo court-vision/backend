@@ -248,10 +248,11 @@ def test_the_weights_are_the_team_s_own_scoring(monkeypatch):
     from services.player_value_service import PlayerValueService
 
     seen = []
-    points = SimpleNamespace(is_categories=False, points=SimpleNamespace(weights={"pts": 1.0, "dd": 5.0, "reb": 0}))
+    points = SimpleNamespace(is_categories=False, points=SimpleNamespace(weights={"pts": 1.0, "fg3m": 1.0, "reb": 0},
+                                                                         uses_game_only_stats=False))
     monkeypatch.setattr(PlayerValueService, "scoring_for",
                         staticmethod(lambda info, team_id=None: seen.append(team_id) or points))
-    assert stream_rank._weights(None, 23) == {"pts": 1.0}
+    assert stream_rank._weights(None, 23) == {"pts": 1.0, "fg3m": 1.0}
     assert seen == [23]
 
 
@@ -329,6 +330,8 @@ def test_the_service_s_swap_is_the_swap(service):
     with capture_logs() as logs:
         got = swap()
     assert got.pickup.player_id == 902 and got.drop.player_id == 13
+    # the pickup carries the prices the swap was picked on
+    assert (got.pickup.live_day, got.pickup.live_values, got.pickup.streamer_score) == (22.0, [22.0, 21.0], 22.0)
     assert got.drop_value == das.DropValue(21.0, False, True) and got.drop_value.basis == "season"
     [line] = [e for e in logs if e["event"] == "stream_swap_compared"]
     python = das.suggest_transaction(full_board(), pool(), ir_eligible={}, ratio=das.STREAMABLE_RATIO,
@@ -340,9 +343,28 @@ def test_the_service_s_swap_is_the_swap(service):
 
 @pytest.mark.parametrize("basis, projected, season", [("projection", True, False), ("average", False, False)])
 def test_a_drop_weighed_on_another_basis_reads_back(service, basis, projected, season):
+    """...when the backend holds no rest-of-season price for him either."""
     found = {"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": basis}
     service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(swap=found))
-    assert swap().drop_value == das.DropValue(18.0, projected, season)
+    evidence = das.DropEvidence(games={12: 6, 13: 1}, projected={13: 19.0}, season={13: 21.0})
+    assert swap(evidence=evidence).drop_value == das.DropValue(18.0, projected, season)
+
+
+@pytest.mark.parametrize("answer", [
+    # P12's rest-of-season price is 17.5 here: weighed at his average instead, a pickup could pass a
+    # floor Python's swap holds him to
+    rust_answer(swap={"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "average"}),
+    # no engine state: the service has no prices, Python's swap has its own
+    rust_answer(players=[rust_row(901, score=60.0), rust_row(902, score=25.0), rust_row(903, score=12.0)],
+                swap={"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "average"}, engine=None),
+])
+def test_a_swap_off_the_prices_python_holds_is_python_s(service, answer):
+    service.setattr(oc, "post", lambda path, payload, timeout: answer)
+    with capture_logs() as logs:
+        got = swap()
+    assert got == das.suggest_transaction(full_board(), pool(), ir_eligible={}, ratio=das.STREAMABLE_RATIO,
+                                          evidence=EVIDENCE, day=1)
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["streamers_rank"]
 
 
 def test_no_swap_from_the_service_is_no_swap(service):

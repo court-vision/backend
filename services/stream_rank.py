@@ -153,6 +153,15 @@ def _as_of(answer: Mapping[str, Any], rows: Sequence[_Row]) -> Optional[date]:
     return date.fromisoformat(as_of)
 
 
+def _apply(rows: Sequence[_Row]) -> Sequence[_Row]:
+    """Each free agent carries the prices the service answered on (in place)."""
+    for r in rows:
+        s = r.streamer
+        s.live_values, s.live_week, s.live_day = r.live_values, r.live_week, r.live_day
+        s.streamer_score = r.score
+    return rows
+
+
 # A service that times out is not asked again for a while (the daily actions answer their teams one
 # after another); a refused list or any other failure doesn't pause the asks.
 PAUSE_AFTER_TIMEOUT_S = 60.0
@@ -206,11 +215,7 @@ async def rank(streamers: list[StreamerPlayerResp], league_info: Any, *, team_id
     answer = await _ask(body, ctx, lambda a: read_list(a, streamers))
     if answer is None:
         return None
-    rows = read_list(answer, streamers)
-    for r in rows:
-        s = r.streamer
-        s.live_values, s.live_week, s.live_day = r.live_values, r.live_week, r.live_day
-        s.streamer_score = r.score
+    rows = _apply(read_list(answer, streamers))
     return Ranked([r.streamer for r in rows], _as_of(answer, rows))
 
 
@@ -240,11 +245,15 @@ def swap_ask(state: LineupState, *, ir_eligible: Mapping[int, bool], evidence: O
 
 
 def read_swap(answer: Mapping[str, Any], pool: Sequence[StreamerPlayerResp], state: LineupState,
-              ask: Mapping[str, Any]) -> Optional[TransactionSuggestion]:
-    """The service's swap in the backend's types. Raises unless the pickup is a free agent in the pool
-    off the roster, the drop one of the candidates sent (none with a seat open), weighed on a basis
-    the backend knows."""
+              ask: Mapping[str, Any], season: Mapping[int, float] = {}) -> Optional[TransactionSuggestion]:
+    """The service's swap in the backend's types. Raises unless it was priced on the engine's state
+    (without it Python's swap, on its own prices, is the better one), the pickup is a free agent in
+    the pool off the roster, and the drop one of the candidates sent (none with a seat open), weighed
+    on a basis the backend knows, and at his rest-of-season price whenever the backend holds one
+    (`season`, `DropEvidence.season`): a drop weighed lower would let a pickup Python refuses through."""
     read_list(answer, pool)
+    if answer.get("engine") is None:
+        raise ValueError("a swap without the engine's prices")
     found = answer["swap"]
     if found is None:
         return None
@@ -262,6 +271,8 @@ def read_swap(answer: Mapping[str, Any], pool: Sequence[StreamerPlayerResp], sta
     basis = found["drop_basis"]
     if basis not in BASES:
         raise ValueError(f"a drop weighed on {basis!r}")
+    if int(drop_id) in season and basis != SEASON:
+        raise ValueError(f"a drop ({drop_id}) weighed on {basis!r} though his rest-of-season price is known")
     value = DropValue(_number(found["drop_value"], "the drop's value"), basis == PROJECTION, basis == SEASON)
     return TransactionSuggestion(pickup, roster[int(drop_id)], value)
 
@@ -289,10 +300,14 @@ async def swap(state: LineupState, pool: StreamerData, league_info: Any, *, team
     body = {"mode": "daily", "start": pool.start_date.isoformat(), "today": get_nba_today().isoformat(),
             "on_day": on_day.isoformat(), "target_day": pool.target_day, "weights": weights,
             "players": _players(pool.streamers), "swap": ask}
-    answer = await _ask(body, ctx, lambda a: read_swap(a, pool.streamers, state, ask))
+    season = evidence.season if evidence is not None else {}
+    answer = await _ask(body, ctx, lambda a: read_swap(a, pool.streamers, state, ask, season))
     if answer is None:
         return python
-    rust = read_swap(answer, pool.streamers, state, ask)
+    rust = read_swap(answer, pool.streamers, state, ask, season)
+    # The pool carries the prices the swap was picked on (the rows' figures and the pickup's copy say
+    # them), even when they moved since the list was ranked or the list was ranked in Python
+    _apply(read_list(answer, pool.streamers))
     try:
         (pickup, drop), (py_pickup, py_drop) = _ids(rust), _ids(python)
         log.info("stream_swap_compared", pickup=pickup, drop=drop, python_pickup=py_pickup, python_drop=py_drop,
