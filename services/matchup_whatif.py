@@ -24,7 +24,9 @@ applied in Python first (`apply_moves`), so a move the service refuses never rea
   beside Python's.
 - `projection` answers a matchup with no moves the same way: both finals and the win chance, for
   Dime's `get_matchup` and the Home desk. None: Python's guess at the chance from the matchup read's
-  own numbers (`team_overview_service.guessed_chance`). Logged `matchup_chance_compared`.
+  own numbers (`team_overview_service.guessed_chance`). On a live score a final game counts once
+  (in the score, not again in the projection); while any game on either roster is in progress the
+  service isn't asked. Logged `matchup_chance_compared`.
 - A timeout pauses the asks for a minute, as `services.stream_rank` does.
 - The Python twins stay as the fallback until the plan's step 7.
 """
@@ -73,16 +75,26 @@ def counts(p: Any, provider: FantasyProvider) -> bool:
     return p.lineup_slot not in benched and not p.injured
 
 
+# A box score's game status: 2 in progress, 3 final (`LiveMatchupPlayer.live.game_status`)
+IN_PROGRESS, FINAL = 2, 3
+
+
+def _underway(roster: Iterable[Any]) -> bool:
+    """A player's game is in progress: the score so far holds part of it, and what is left of it
+    isn't known here."""
+    return any(getattr(getattr(p, "live", None), "game_status", None) == IN_PROGRESS for p in roster)
+
+
 def side_of(roster: Iterable[Any], week: Mapping[str, Any], today_index: int, provider: FantasyProvider, *,
             live: bool = False) -> list[SidePlayer]:
-    """A matchup read's roster as the projection sees it. `live`: the roster carries tonight's box
-    scores (`LiveMatchupPlayer.live`), and the score so far counts them, so a player whose game has
-    started doesn't count tonight again."""
+    """A matchup read's roster as the projection sees it. `live`: the roster carries today's box
+    scores (`LiveMatchupPlayer.live`), and the score so far counts them, so a player whose game is
+    final doesn't count tonight again. (A game still in progress is never sent: `projection`.)"""
     out = []
     for p in roster:
         days = game_days(week, p.team, today_index)
         overlay = getattr(p, "live", None) if live else None
-        if overlay is not None and overlay.game_status >= 2:
+        if overlay is not None and overlay.game_status >= FINAL:
             days = tuple(d for d in days if d != today_index)
         out.append(SidePlayer(p.nba_player_id, p.name, p.team, float(p.avg_points or 0.0), days, counts(p, provider)))
     return out
@@ -283,8 +295,12 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
             return None
         provider = league_info.provider
         today_index = int(week["current_day_index"])
-        # tonight's box scores count in the score so far only when they are today's
+        # today's box scores count in the score so far only when they are today's
         live = live and getattr(md, "game_date", None) == today.isoformat()
+        if live and (_underway(md.your_team.roster) or _underway(md.opponent_team.roster)):
+            # part of a game is in the score and the rest is unknown: the guess from the read's own
+            # numbers stands until it is final
+            return None
         you = side_of(md.your_team.roster, week, today_index, provider, live=live)
         opponent = side_of(md.opponent_team.roster, week, today_index, provider, live=live)
         current = (float(md.your_team.current_score or 0.0), float(md.opponent_team.current_score or 0.0))

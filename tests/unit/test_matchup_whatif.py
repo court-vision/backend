@@ -206,11 +206,11 @@ def _player(nba_id, team, value, slot="PG", *, injured=False, live=None, name=No
                            lineup_slot=slot, injured=injured, live=live)
 
 
-def _read(*, fmt="points", start="2026-12-14", end="2026-12-20", game_date=None, live_rows=False):
+def _read(*, fmt="points", start="2026-12-14", end="2026-12-20", game_date=None, live_rows=False, theirs_status=1):
     tonight = SimpleNamespace(game_status=3) if live_rows else None
     yours = [_player(1641705, "SAS", 52.0, live=tonight, name="Victor Wembanyama"), _player(202, "DEN", 20.0),
              _player(203, "BOS", 30.0, "IR")]
-    theirs = [_player(301, "BOS", 35.0, live=SimpleNamespace(game_status=1) if live_rows else None)]
+    theirs = [_player(301, "BOS", 35.0, live=SimpleNamespace(game_status=theirs_status) if live_rows else None)]
     side = lambda score, proj, roster: SimpleNamespace(current_score=score, projected_score=proj,  # noqa: E731
                                                        roster=roster)
     return SimpleNamespace(scoring_format=fmt, matchup_period_start=start, matchup_period_end=end,
@@ -244,8 +244,8 @@ def test_a_matchup_with_no_moves_is_priced_both_sides(service):
 
 
 def test_a_live_score_counts_tonight_once(service):
-    """The live score already has tonight's box scores in it: a player whose game has started doesn't
-    count tonight's game again; one whose game hasn't does."""
+    """The live score already has tonight's box scores in it: a player whose game is final doesn't
+    count tonight's game again; one whose game hasn't started does."""
     sent = {}
     service.setattr(oc, "post", lambda path, payload, timeout: sent.update(payload) or rust_answer(
         moves=[], players=4, priced=3))
@@ -254,6 +254,13 @@ def test_a_live_score_counts_tonight_once(service):
     # box scores of another day than today: nothing to take out
     projection(_read(game_date="2026-12-14", live_rows=True), live=True)
     assert sent["you"][0]["game_days"] == [1, 3, 5]
+
+
+def test_a_live_score_with_a_game_in_progress_keeps_the_guess(service):
+    """Part of a game in progress is in the live score and what is left of it isn't known: the
+    service isn't asked until it is final."""
+    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    assert projection(_read(game_date="2026-12-15", live_rows=True, theirs_status=2), live=True) is None
 
 
 def test_a_matchup_the_calendar_doesn_t_hold_or_in_categories_asks_nothing(service):
