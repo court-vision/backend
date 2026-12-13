@@ -107,6 +107,20 @@ def test_events_that_name_nothing_run_nothing(tick):
     assert resp.data.ran is False and resp.data.events == 1 and tick["runs"] == []
 
 
+def test_events_naming_more_rows_than_a_run_takes_are_refused_before_the_run(tick):
+    from core.errors import BadRequestError
+    from schemas.scheduled_pickup import MAX_NAMED
+
+    req = EventsReq(events=[due(1, "pickup.due", pickups=list(range(1, MAX_NAMED + 2)))])
+    with pytest.raises(BadRequestError) as err:
+        asyncio.run(clock_jobs.pickups(4, req))
+    assert err.value.error_code == "PICKUP_EVENTS_TOO_MANY" and tick["runs"] == []
+
+    # The most a run takes still runs
+    asyncio.run(clock_jobs.pickups(4, EventsReq(events=[due(1, "pickup.due", pickups=list(range(1, MAX_NAMED + 1)))])))
+    assert len(tick["asked"][-1][0]) == MAX_NAMED
+
+
 def test_each_settled_pickup_and_lane_notice_is_emailed_and_the_rest_wait(tick):
     desk = PickupLane(lane_id=3, notify="desk")
     emailing = PickupLane(lane_id=4, notify="email", projected=HOLDER, why="as_projected")

@@ -104,7 +104,7 @@ def h(monkeypatch):
                         settled=[], deferred=[], deferred_audit_ids=[], marked=[], team=(LEAGUE, dict(COUNTS)),
                         claimed=[], released=[], held=True, settle_crashes=False, lane_holders=set(),
                         lane_status="active", lane_runs=[], lane_notices=[], lanes_released=[],
-                        lanes_requeued=0, lane_requeues=[])
+                        lanes_requeued=0, lane_requeues=[], lanes_claimed=[])
 
     async def fake_read(team_id, league_info, *, fallback_slot_counts=None, now=None, scoring_period_id=None,
                         with_values=True):
@@ -181,10 +181,10 @@ def h(monkeypatch):
 
     async def no_lanes_due(now, limit, ids=None):
         h.lane_runs.append((now, limit) if ids is None else (now, limit, ids))
-        return DecidedLanes(notices=list(h.lane_notices), requeued=h.lanes_requeued)
+        return DecidedLanes(notices=list(h.lane_notices), requeued=h.lanes_requeued, claimed=tuple(h.lanes_claimed))
 
-    async def release_lanes(now, until):
-        h.lanes_released.append((now, until))
+    async def release_lanes(now, until, ids=None):
+        h.lanes_released.append((now, until) if ids is None else (now, until, ids))
         return 0
 
     async def requeue_lanes(now, ids, claimed=(), *, due=True):
@@ -876,9 +876,10 @@ def test_execute_due_claims_then_attempts_each_row(h, monkeypatch):
 def test_execute_due_with_writes_off_pushes_rows_back_without_claiming(h, monkeypatch):
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", False)
     monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): pytest.fail("must not claim"))
-    monkeypatch.setattr(svc, "_release_due", lambda now, until: h.released.append((now, until)) or 3)
+    monkeypatch.setattr(svc, "_release_due",
+                        lambda now, until, ids=None, lane_ids=(): h.released.append((now, until, ids)) or 3)
     resp = run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(now=NOW)))
-    assert h.released == [(NOW, NOW + svc.RETRY)]
+    assert h.released == [(NOW, NOW + svc.RETRY, None)]                   # a hand call: every due row
     assert resp.data.due == 3 and resp.data.results == [] and "switched off" in resp.message
     assert h.lanes_released == [(NOW, NOW + svc.RETRY)] and h.lane_runs == []
 
@@ -913,11 +914,25 @@ def test_writes_off_put_named_rows_not_due_back_before_pushing_the_due_ones(h, m
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", False)
     order = []
     monkeypatch.setattr(svc, "_requeue", lambda now, ids, claimed: order.append(("requeue", ids)) or 1)
-    monkeypatch.setattr(svc, "_release_due", lambda now, until: order.append(("release",)) or 2)
+    monkeypatch.setattr(svc, "_release_due",
+                        lambda now, until, ids=None, lane_ids=(): order.append(("release", ids, lane_ids)) or 2)
     resp = run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(now=NOW, pickup_ids=[3], lane_ids=[7])))
-    assert order == [("requeue", [3]), ("release",)]
+    assert order == [("requeue", [3]), ("release", [3], [7])]          # the named work only, not every due row
     assert h.lane_requeues == [([7], False)]                            # a due lane is the release's
+    assert h.lanes_released == [(NOW, NOW + svc.RETRY, [7])]
     assert resp.data.due == 2 and resp.data.requeued == 1
+
+
+@pytest.mark.unit
+def test_a_named_run_makes_the_switches_of_the_teammates_its_lanes_brought_along(h, monkeypatch):
+    """A named lane's team decides all its due lanes at once: a teammate's switch is due now, and this
+    run makes it rather than leaving it for the event its insert records."""
+    asked = []
+    monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): asked.append((ids, lane_ids)) or [])
+    monkeypatch.setattr(svc, "_requeue", lambda now, ids, claimed: 0)
+    h.lanes_claimed = [7, 8]                                            # 8: the named lane's teammate
+    run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(now=NOW, pickup_ids=[3], lane_ids=[7])))
+    assert asked == [([3], [7, 8])]
 
 
 @pytest.mark.unit

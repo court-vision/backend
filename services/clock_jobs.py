@@ -29,11 +29,12 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable, Optional
 
+from core.errors import BadRequestError
 from core.logging import get_logger
 from db.base import db, run_db
 from schemas.common import ApiStatus
 from schemas.events import EventsReq
-from schemas.scheduled_pickup import PickupExecuteReq, PickupRunData, PickupRunResp
+from schemas.scheduled_pickup import MAX_NAMED, PickupExecuteReq, PickupRunData, PickupRunResp
 from services.event_jobs import recipient
 from services.notification_service import NotificationService
 
@@ -90,6 +91,12 @@ async def pickups(limit: int, req: Optional[EventsReq] = None) -> PickupRunResp:
         if not pickup_ids and not lane_ids:
             return PickupRunResp(status=ApiStatus.SUCCESS, message="The events name no pickup or lane",
                                  data=PickupRunData(ran=False, events=len(req.events)))
+        if len(pickup_ids) > MAX_NAMED or len(lane_ids) > MAX_NAMED:
+            # cron-runner sends four events a call, each naming one row; a body naming more is refused
+            # here rather than failing inside the run.
+            raise BadRequestError("PICKUP_EVENTS_TOO_MANY",
+                                  f"A run takes at most {MAX_NAMED} pickups and {MAX_NAMED} lanes; the events "
+                                  f"name {len(pickup_ids)} and {len(lane_ids)}")
         ask = PickupExecuteReq(limit=limit, pickup_ids=pickup_ids, lane_ids=lane_ids)
     elif not await run_db("clock_jobs.pickups_due", pickups_due):
         return PickupRunResp(status=ApiStatus.SUCCESS, message="No scheduled pickups are due",

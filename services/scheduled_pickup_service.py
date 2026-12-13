@@ -374,10 +374,18 @@ def _requeue(now: datetime, ids: Sequence[int], claimed: set[int]) -> int:
             .where(Row.id.in_(rest) & (Row.status == PENDING) & ~_due_clause(Row, now)).execute())
 
 
-def _release_due(now: datetime, until: datetime) -> int:
-    """Roster writes are off: push every due row back without claiming or counting an attempt."""
+def _release_due(now: datetime, until: datetime, ids: Optional[Sequence[int]] = None,
+                 lane_ids: Sequence[int] = ()) -> int:
+    """Roster writes are off: push due rows back without claiming or counting an attempt. Every due
+    row on a hand call; with `ids` (a run cron-runner's due events name) only those and the due
+    pickups of the lanes in `lane_ids`, as a claim would take: other rows wait for their own events."""
     Row = _model()
-    return Row.update(next_attempt_at=until, reason="writes_disabled", updated_at=now).where(_due_clause(Row, now)).execute()
+    due = _due_clause(Row, now)
+    if ids is not None:
+        if not ids and not lane_ids:
+            return 0
+        due = due & (Row.id.in_(list(ids)) | Row.lane_id.in_(list(lane_ids)))
+    return Row.update(next_attempt_at=until, reason="writes_disabled", updated_at=now).where(due).execute()
 
 
 def _held(Row, pickup_id: int, attempts: int):
@@ -642,8 +650,9 @@ class ScheduledPickupService:
             if named:
                 requeued = (await run_db("pickup.requeue", _requeue, now, pickup_ids, set())
                             + await StreamLaneService.requeue(now, lane_ids, due=False))
-            pushed = await run_db("pickup.release", _release_due, now, now + RETRY)
-            lanes_pushed = await StreamLaneService.release_due(now, now + RETRY)
+            pushed = await run_db("pickup.release", _release_due, now, now + RETRY,
+                                  pickup_ids if named else None, lane_ids)
+            lanes_pushed = await StreamLaneService.release_due(now, now + RETRY, lane_ids if named else None)
             log.info("scheduled_pickups_writes_disabled", due=pushed, lanes_due=lanes_pushed, requeued=requeued)
             return PickupExecuteResp(
                 status=ApiStatus.SUCCESS,
@@ -654,7 +663,10 @@ class ScheduledPickupService:
         # Lane decisions first: a switch inserts a pickup that is due now, and this run makes it.
         decided = await StreamLaneService.decide_due(now, req.limit, lane_ids if named else None)
         lanes = decided.notices
-        rows = await run_db("pickup.claim", _claim_due, now, req.limit, pickup_ids if named else None, lane_ids)
+        # The due pickups of every lane decided here: the named lanes', and their teammates' that came
+        # along (a team's due lanes are decided together), whose switches are due now.
+        decided_lanes = list(dict.fromkeys([*lane_ids, *decided.claimed]))
+        rows = await run_db("pickup.claim", _claim_due, now, req.limit, pickup_ids if named else None, decided_lanes)
         requeued = decided.requeued
         if named:
             requeued += await run_db("pickup.requeue", _requeue, now, pickup_ids, {r.id for r in rows})

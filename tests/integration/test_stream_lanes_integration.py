@@ -227,6 +227,16 @@ def test_writes_off_push_due_decisions_back(user, team):
     assert lane.next_decision_at == NOW + timedelta(minutes=10) and lane.reason == "writes_disabled" and lane.attempts == 0
 
 
+def test_writes_off_on_a_named_run_push_back_only_the_named_lanes(user, team):
+    named = _lane(user, team)
+    other = _lane(user, team, holder_player_id=FA2)
+    assert svc._release_due_lanes(NOW, NOW + timedelta(minutes=10), [named.id]) == 1
+    assert StreamLane.get_by_id(named.id).reason == "writes_disabled"
+    untouched = StreamLane.get_by_id(other.id)
+    assert untouched.next_decision_at == NOW - timedelta(minutes=1) and untouched.reason is None
+    assert svc._release_due_lanes(NOW, NOW + timedelta(minutes=10), []) == 0
+
+
 def test_a_decision_writes_together_and_only_for_its_claim(user, team):
     lane = _lane(user, team)
     (claimed,) = svc._claim_due_lanes(NOW, 1)
