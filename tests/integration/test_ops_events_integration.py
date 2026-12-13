@@ -1,6 +1,7 @@
 """
-Migration 0066 against Postgres: ops.events, ops.events_handled and the first trigger (a dispatched
-pipeline batch that finishes is one `<category>.finished` event, notified on cv_events).
+Migration 0066 against Postgres: ops.events, ops.events_handled, the notify on cv_events, and the
+pricing engine's input triggers. 0066's first trigger (a dispatched pipeline batch that finishes is
+`<category>.finished`) is gone since 0072: the data platform records what happened itself.
 """
 
 import json
@@ -17,8 +18,14 @@ from db.migrate import MIGRATIONS_DIR
 pytestmark = pytest.mark.integration
 
 
+# Other files put 0066 back whole (its triggers on a table another file recreates), which brings
+# back the batch trigger 0072 drops: drop it again after them (the file is idempotent).
+DROP_BATCH_EVENTS = (Path(MIGRATIONS_DIR) / "0072__batch_finished_not_an_event.sql").read_text()
+
+
 @pytest.fixture
 def events(integration_db):
+    integration_db.execute_sql(DROP_BATCH_EVENTS)
     integration_db.execute_sql("TRUNCATE ops.events, ops.events_handled, nba.pipeline_batches RESTART IDENTITY CASCADE")
     yield integration_db
     integration_db.execute_sql("TRUNCATE ops.events, ops.events_handled, nba.pipeline_batches RESTART IDENTITY CASCADE")
@@ -49,40 +56,35 @@ def _events(db) -> list[tuple[str, dict]]:
     return [(kind, keys) for kind, keys in db.execute_sql("SELECT kind, keys FROM ops.events ORDER BY id")]
 
 
-def test_a_finished_post_game_batch_is_one_event(events):
+def test_a_finished_batch_is_no_longer_an_event(events):
+    """0072: post-game looked every 15 minutes overnight and each look that re-dispatched a waiting
+    pipeline was a batch, so post_game.finished fired all night. Opening, finishing, flagging and
+    skipping a batch record nothing now."""
     batch = _open(events, "post_game", date(2026, 12, 8))
-    assert _events(events) == []  # opening is not an event
-
     _close(events, batch)
-
-    assert _events(events) == [("post_game.finished", {"dates": ["2026-12-08"], "batches": [batch]})]
-
-
-def test_only_the_finish_is_an_event(events):
-    batch = _open(events, "pre_game", date(2026, 12, 9))
-    _close(events, batch)
-    # A later write to the same row (the completeness alert's flag) is not a second finish
     events.execute_sql("UPDATE nba.pipeline_batches SET alerted = true WHERE id = %s", (batch,))
-
-    assert [kind for kind, _ in _events(events)] == ["pre_game.finished"]
-
-
-def test_skipped_batches_are_not_events(events):
-    skipped = _open(events, "post_game", date(2026, 12, 8), decision="all_skipped")
-    events.execute_sql("UPDATE nba.pipeline_batches SET alerted = true WHERE id = %s", (skipped,))
+    pre = _open(events, "pre_game", date(2026, 12, 9))
+    _close(events, pre)
+    _open(events, "post_game", date(2026, 12, 9), decision="all_skipped")
 
     assert _events(events) == []
+    assert events.execute_sql(
+        "SELECT count(*) FROM pg_trigger WHERE tgname = 'pipeline_batches_finished'"
+    ).fetchone()[0] == 0
+    assert events.execute_sql(
+        "SELECT to_regprocedure('ops.pipeline_batches_finished()') IS NULL"
+    ).fetchone()[0]
 
 
-def test_one_statement_is_one_event_per_category(events):
-    a = _open(events, "post_game", date(2026, 12, 7))
-    b = _open(events, "post_game", date(2026, 12, 8))
-    events.execute_sql("UPDATE nba.pipeline_batches SET completed_at = now() WHERE id IN (%s, %s)", (a, b))
-
-    [(kind, keys)] = _events(events)
-    assert kind == "post_game.finished"
-    assert keys["dates"] == ["2026-12-07", "2026-12-08"]
-    assert sorted(keys["batches"]) == sorted([a, b])
+def test_0072_rolls_back_to_the_batch_event(events):
+    rollback = (Path(MIGRATIONS_DIR) / "0072__batch_finished_not_an_event.rollback.sql").read_text()
+    events.execute_sql(rollback)
+    try:
+        batch = _open(events, "post_game", date(2026, 12, 8))
+        _close(events, batch)
+        assert _events(events) == [("post_game.finished", {"dates": ["2026-12-08"], "batches": [batch]})]
+    finally:
+        events.execute_sql(DROP_BATCH_EVENTS)
 
 
 def test_the_event_is_notified_on_commit(events, monkeypatch):
@@ -92,8 +94,10 @@ def test_the_event_is_notified_on_commit(events, monkeypatch):
     listener.autocommit = True
     try:
         listener.cursor().execute("LISTEN cv_events")
-        batch = _open(events, "post_game", date(2026, 12, 8))
-        _close(events, batch)
+        with events.atomic():  # the data platform's write: the event and its notify go with the commit
+            events.execute_sql("SELECT ops.emit_event('game_logs.stored', '{\"dates\": [\"2026-12-08\"]}'::jsonb)")
+            ready, _, _ = select.select([listener], [], [], 0.2)
+            assert not ready, "notified before the commit"
 
         ready, _, _ = select.select([listener], [], [], 5)
         assert ready, "no notify within 5 s"
@@ -101,13 +105,13 @@ def test_the_event_is_notified_on_commit(events, monkeypatch):
         [note] = listener.notifies
         payload = json.loads(note.payload)
         [(event_id,)] = events.execute_sql("SELECT id FROM ops.events")
-        assert payload == {"id": event_id, "kind": "post_game.finished"}
+        assert payload == {"id": event_id, "kind": "game_logs.stored"}
     finally:
         listener.close()
 
 
 def test_handled_is_per_job_and_goes_with_the_event(events):
-    event_id = events.execute_sql("SELECT ops.emit_event('post_game.finished', '{\"dates\": []}'::jsonb)").fetchone()[0]
+    event_id = events.execute_sql("SELECT ops.emit_event('game_logs.stored', '{\"dates\": []}'::jsonb)").fetchone()[0]
     events.execute_sql("INSERT INTO ops.events_handled (event_id, job) VALUES (%s, 'daily-rankings'), (%s, 'engine')",
                        (event_id, event_id))
     with pytest.raises(Exception):
@@ -138,6 +142,7 @@ def inputs(integration_db):
     # Other files roll a migration back and forward again (0035 recreates nba.player_availability),
     # which drops this migration's triggers on that table: put them back (the file is idempotent).
     db.execute_sql((Path(MIGRATIONS_DIR) / "0066__ops_events.sql").read_text())
+    db.execute_sql(DROP_BATCH_EVENTS)
     clear()
     for team in ("ZZA", "ZZB", "ZZC"):
         db.execute_sql(
@@ -291,26 +296,27 @@ def test_a_snapshot_stored_in_batches_is_one_event(inputs):
     ]
 
 
-def test_a_writer_without_access_to_ops_still_writes_and_its_event_is_recorded(events):
+def test_a_writer_without_access_to_ops_still_writes_and_its_event_is_recorded(inputs):
     """The trigger runs inside the writer's statement: a role that may write the table but has no
     USAGE on schema ops must not have its write refused (Codex review on backend#203)."""
-    batch = _open(events, "post_game", date(2026, 12, 8))
     try:
-        events.execute_sql("DROP ROLE IF EXISTS cv_events_test_writer")
-        events.execute_sql("CREATE ROLE cv_events_test_writer")
+        inputs.execute_sql("DROP ROLE IF EXISTS cv_events_test_writer")
+        inputs.execute_sql("CREATE ROLE cv_events_test_writer")
     except Exception as exc:  # a test database whose user may not create roles
         pytest.skip(f"cannot create a role here: {exc}")
     try:
-        events.execute_sql("GRANT USAGE ON SCHEMA nba TO cv_events_test_writer")
-        events.execute_sql("GRANT SELECT, UPDATE ON nba.pipeline_batches TO cv_events_test_writer")
-        with events.atomic():
-            events.execute_sql("SET LOCAL ROLE cv_events_test_writer")
+        inputs.execute_sql("GRANT USAGE ON SCHEMA nba TO cv_events_test_writer")
+        inputs.execute_sql("GRANT SELECT, INSERT ON nba.games TO cv_events_test_writer")
+        with inputs.atomic():
+            inputs.execute_sql("SET LOCAL ROLE cv_events_test_writer")
             with pytest.raises(Exception):  # it really can't read ops itself
-                with events.atomic():
-                    events.execute_sql("SELECT count(*) FROM ops.events")
-            _close(events, batch)
-        assert _events(events) == [("post_game.finished", {"dates": ["2026-12-08"], "batches": [batch]})]
+                with inputs.atomic():
+                    inputs.execute_sql("SELECT count(*) FROM ops.events")
+            _game(inputs, "T002", date(2026, 12, 9), "ZZA", "ZZB")
+        assert _events(inputs) == [
+            ("schedule.changed", {"dates": ["2026-12-09"], "teams": ["ZZA", "ZZB"], "games": ["T002"]}),
+        ]
     finally:
-        events.execute_sql("REVOKE ALL ON nba.pipeline_batches FROM cv_events_test_writer")
-        events.execute_sql("REVOKE ALL ON SCHEMA nba FROM cv_events_test_writer")
-        events.execute_sql("DROP ROLE IF EXISTS cv_events_test_writer")
+        inputs.execute_sql("REVOKE ALL ON nba.games FROM cv_events_test_writer")
+        inputs.execute_sql("REVOKE ALL ON SCHEMA nba FROM cv_events_test_writer")
+        inputs.execute_sql("DROP ROLE IF EXISTS cv_events_test_writer")
