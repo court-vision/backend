@@ -5,6 +5,7 @@ identity: the caller names the user and team, and ownership is re-checked here.
 """
 
 from dataclasses import asdict
+from typing import Optional
 
 from fastapi import APIRouter, Query, Security
 
@@ -93,11 +94,13 @@ async def run_daily_actions(req: DailyActionsRunReq):
 
 @router.post("/pickups/execute", response_model=PickupExecuteResp)
 async def execute_pickups(req: PickupExecuteReq):
-    """Attempt every scheduled pickup that is due, up to `limit` rows, and email no one.
+    """Attempt every scheduled pickup that is due, up to `limit` rows (or only the rows and lanes
+    named in `pickup_ids` / `lane_ids`), and email no one.
 
     Until the trigger runner's step 3 the data platform's scheduled-pickups pipeline
-    called this every minute and emailed the outcomes; now cron-runner calls
-    /pickups/run, which emails them too, and this route stays for a hand call. Each row's outcome is reported in
+    called this every minute and emailed the outcomes. Hand calls should use /pickups/run, which
+    is what cron-runner calls and emails the outcomes too; this route stays for a run that
+    must email no one. Each row's outcome is reported in
     `data.results`, never raised: executed, skipped (the player is gone — the
     no-op), failed, expired, or deferred (a lock, a waiver period or a writer
     outage; the row waits for `next_attempt_at`). A write is sent at most once:
@@ -109,13 +112,18 @@ async def execute_pickups(req: PickupExecuteReq):
 
 
 @router.post("/pickups/run", response_model=PickupRunResp)
-async def run_pickups(limit: int = Query(4, ge=1, le=50, description="Due rows a run takes; each is several ESPN calls")):
-    """cron-runner's scheduled-pickups tick, every minute (services/clock_jobs.py): one query says
-    whether a pickup or a stream lane decision is due, and an idle minute ends there. Otherwise the
-    due lane decisions are made and the due rows attempted (as /pickups/execute does), and each owner
-    is emailed what became of theirs: a settled pickup, a lane that paused or missed a day (a
-    desk-only lane emails nothing; a deferred row waits silently)."""
-    return respond(await clock_jobs.pickups(limit))
+async def run_pickups(
+    req: Optional[EventsReq] = None,
+    limit: int = Query(4, ge=1, le=50, description="Due rows a hand call takes; each is several ESPN calls"),
+):
+    """The scheduled-pickups executor (services/clock_jobs.py). cron-runner calls it when a pickup or a
+    stream lane decision falls due, with the due events (pickup.due {pickups}, lane.due {lanes},
+    migration 0069) in the body: the lane decisions and rows named are made (as /pickups/execute
+    does), and one not due yet is put back on the bus at its time. A hand call with no body takes
+    every due one, up to `limit` (one query when none is). Each owner is emailed what became of
+    theirs: a settled pickup, a lane that paused or missed a day (a desk-only lane emails nothing; a
+    deferred row waits silently, its new time its next event)."""
+    return respond(await clock_jobs.pickups(limit, req))
 
 
 @router.post("/ledger/run", response_model=LedgerRunResp)

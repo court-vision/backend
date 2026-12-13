@@ -400,6 +400,7 @@ def test_0030_rollback_and_forward(user, team):
     db.execute_sql(forward)
     assert db.execute_sql("SELECT lane_id FROM usr.scheduled_pickups WHERE id = %s", (pickup.id,)).fetchone() == (None,)
     db.execute_sql((Path(MIGRATIONS_DIR) / "0037__stream_lanes_per_spot.sql").read_text())   # as the chain left it
+    db.execute_sql((Path(MIGRATIONS_DIR) / "0069__due_events.sql").read_text())               # and 0069's trigger
 
 
 def test_0037_rollback_and_forward(user, team):

@@ -311,6 +311,7 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
     availability_forward = (Path(MIGRATIONS_DIR) / "0035__news_and_availability.sql").read_text()
     acting_forward = (Path(MIGRATIONS_DIR) / "0044__dime_acting.sql").read_text()
     daily_forward = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.sql").read_text()   # and 0057 ('daily_actions')
+    due_forward = (Path(MIGRATIONS_DIR) / "0069__due_events.sql").read_text()   # 0069's triggers go with the tables
 
     def table_exists():
         return db.execute_sql("SELECT to_regclass('usr.scheduled_pickups')").fetchone()[0] is not None
@@ -330,13 +331,14 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
         db.execute_sql(availability_forward)
         db.execute_sql(acting_forward)
         db.execute_sql(daily_forward)
+        db.execute_sql(due_forward)
     assert table_exists() and "'scheduled'" in _source_check_values()
     assert "NOT VALID" not in _source_check_values()
 
 
-def test_the_clock_tick_asks_one_query_whether_a_pickup_is_due(user, team):
-    """cron-runner's scheduled-pickups tick (services/clock_jobs.py, the trigger runner's step 3): the
-    data platform's gate query, now the backend's, on the clock's own now()."""
+def test_a_hand_call_asks_one_query_whether_a_pickup_is_due(user, team):
+    """A hand call of /jobs/pickups/run (services/clock_jobs.py; cron-runner's minute tick until the
+    trigger runner's step 4): the data platform's gate query, now the backend's, on the clock's own now()."""
     from services import clock_jobs
 
     now = datetime.now(timezone.utc)
