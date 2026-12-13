@@ -267,7 +267,7 @@ def test_the_crawl_can_run_the_searches_sent_as_post(rsa_keys, trust_test_key, a
     ("POST", "/v1/internal/teams/12/stream-lanes"),          # starting a lane, beside its dry run
     ("POST", "/v1/internal/teams/12/stream-lanes/plan/x"),
     ("POST", "/v1/internal/teams/x/streamers/find"),
-    ("POST", "/v1/internal/streamers/find"),                 # the legacy search takes a league in its body
+    ("POST", "/v1/internal/streamers/find"),                 # no team in the path
     ("POST", "/prefix/v1/internal/teams/12/streamers/find"),
 ])
 def test_the_crawl_runs_no_other_post(rsa_keys, trust_test_key, app_map_account, method, path):

@@ -3,9 +3,9 @@ Today's lineup as ESPN sees it — slots, eligibility, per-game locks — and th
 moves that change it.
 
 Four consumers share these shapes: the `/teams/{id}/lineup` read behind the
-manual editor, the manual `POST .../lineup/moves` write, and the
+manual editor, the manual `POST .../lineup/moves` write, the
 pipeline-token `POST /jobs/lineup/evaluate` route the data-platform alerts
-pipeline calls for every opted-in team, and `POST /jobs/lineup/react`, its
+pipeline calls for every opted-in team, and `POST /events/late-scratch`, the
 late-scratch swap after a verdict change. Slot ids are ESPN's
 (`utils.espn_helpers.POSITION_MAP`): 0-11 active, 12 bench, 13 IR.
 """

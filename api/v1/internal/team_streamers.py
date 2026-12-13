@@ -1,8 +1,7 @@
 """
 Streaming picks for a saved team. Clerk-authenticated; ownership via
 `get_owned_team`; the league and its credentials are hydrated here, at the
-provider boundary, never sent in the body (the legacy `POST /streamers/find`
-still takes a `league_info`).
+provider boundary, never sent in the body.
 """
 
 from fastapi import APIRouter, Depends
@@ -19,7 +18,7 @@ router = APIRouter(prefix="/teams", tags=["Streamers"])
 async def find_team_streamers(req: StreamerFindReq, team: OwnedTeamContext = Depends(get_owned_team)) -> StreamerResp:
     """
     Rank the free agents this team could pick up for the week it is (or will be)
-    playing — the same search as `POST /streamers/find`, scoped to a saved team.
+    playing.
 
     Each candidate says whether the pickup is immediate (`acquisition_status:
     free_agent`) or a waiver claim (`waivers`, clearing on `waivers_until`).

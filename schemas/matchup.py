@@ -1,6 +1,6 @@
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, PrivateAttr
 from typing import Any, Literal, Optional
-from .common import ApiModel, BaseRequest, BaseResponse, LeagueInfo
+from .common import ApiModel, BaseResponse
 
 
 # ------------------------------- Category Scoring Models ------------------------------- #
@@ -91,15 +91,6 @@ class MatchupData(ApiModel):
 
 
 # ------------------------------- Request/Response Models ------------------------------- #
-
-class MatchupReq(BaseRequest):
-    """Request for getting matchup data"""
-    league_info: LeagueInfo
-    avg_window: str = Field(
-        default="season",
-        pattern="^(season|last_7|last_14|last_30)$",
-        description="Averaging window for projections: season, last_7, last_14, or last_30"
-    )
 
 
 class MatchupResp(BaseResponse):
@@ -278,11 +269,6 @@ class DailyMatchupData(ApiModel):
     opponent_team: DailyMatchupTeam
     scoring_format: ScoringFormat = "points"
     category_comparison: Optional[CategoryComparison] = None
-
-
-class DailyMatchupResp(BaseResponse):
-    """Response containing daily matchup drill-down data."""
-    data: Optional[DailyMatchupData] = None
 
 
 # ------------------------------- Weekly Matchup Models ------------------------------- #

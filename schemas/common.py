@@ -150,13 +150,6 @@ class VerificationResponse(ApiModel):
     expires_in_seconds: Optional[int] = None
     verification_id: Optional[str] = None
 
-class UserResponse(ApiModel):
-    """User data response model"""
-    user_id: int
-    email: str
-    created_at: Optional[str] = None
-    last_login: Optional[str] = None
-
 class CategoryDefResp(ApiModel):
     key: str
     label: str
@@ -302,14 +295,6 @@ class TeamResponse(ApiModel):
     league_info: LeagueInfoPublic
     league: Optional[LeagueSummary] = None   # None until league settings have been synced
     capabilities: ProviderCapabilitiesResp
-
-class LineupResponse(ApiModel):
-    """Lineup data response model"""
-    lineup_id: int
-    lineup_data: dict
-    created_at: Optional[str] = None
-    week: Optional[str] = None
-    threshold: Optional[float] = None
 
 # ------------------------------- Pagination Models ------------------------------- #
 

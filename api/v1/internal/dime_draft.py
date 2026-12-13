@@ -7,20 +7,15 @@ mock, which Dime can draft to the end. Every note is an agent turn
 started here by the user, on the AI desk's spend line. It comes with the AI desk
 (AI_ENABLED and the account's place on its list); the GET never refuses, so the room
 can hide Dime.
-
-`/ai/draft-notes` is the AI desk's side: the notes of every room, for its Draft
-notes view.
 """
 
 from fastapi import APIRouter, Body, Depends
 
-from api.deps import OwnedDraftSessionContext, UserContext, get_db_user, get_owned_session
+from api.deps import OwnedDraftSessionContext, get_owned_session
 from schemas.ai import AiConversationResp
 from schemas.common import ApiStatus
 from schemas.dime_draft import (
     DimeDraftChatReq,
-    DimeDraftDesk,
-    DimeDraftDeskResp,
     DimeDraftNote,
     DimeDraftNoteReq,
     DimeDraftNoteResp,
@@ -33,8 +28,6 @@ from services.ai import draft as dime
 from services.ai.agent_service import AgentService
 
 router = APIRouter(prefix="/drafts", tags=["Drafts"])
-# The AI desk's side: every room's notes in one list
-desk_router = APIRouter(prefix="/ai", tags=["AI"])
 
 _ERRORS = {
     403: {"description": "The caller is not on the AI desk's invite list (AI_INVITE_ONLY)"},
@@ -157,20 +150,3 @@ async def open_chat(
     chat_id = await dime.room_chat(session.user_id, session, fresh=req.fresh)
     data = await AgentService.detail(chat_id, session.user_id)
     return AiConversationResp(status=ApiStatus.SUCCESS, message="The room's Dime chat", data=data)
-
-
-@desk_router.get(
-    "/draft-notes",
-    response_model=DimeDraftDeskResp,
-    summary="Dime's notes across the caller's draft rooms, for the AI desk's Draft notes view",
-    description=(
-        "Every plan, pick note and recap Dime wrote in the caller's draft rooms (the newest 300), grouped by "
-        "room: the room with the newest note first, each room's notes newest first. Listed whether or not "
-        "Dime is on in draft rooms now; `enabled` and `switched_off` say whether new ones can be asked for. "
-        "Each note's `conversation_id` opens it on the AI desk."
-    ),
-    responses={403: _ERRORS[403], 503: {"description": "Turned off (AI_DISABLED)"}},
-)
-async def get_desk_notes(user: UserContext = Depends(get_db_user)) -> DimeDraftDeskResp:
-    data = await dime.desk_view(user.user_id)
-    return DimeDraftDeskResp(status=ApiStatus.SUCCESS, message="Dime in your draft rooms", data=DimeDraftDesk(**data))

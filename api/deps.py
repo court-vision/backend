@@ -19,7 +19,6 @@ from core.errors import BadRequestError, NotFoundError
 from db.base import run_db
 from db.models.users import User
 from db.models.teams import Team
-from db.models.lineups import Lineup
 from db.models.leagues import League
 from db.models.drafts import DraftSession
 from schemas.common import LeagueInfo
@@ -41,13 +40,6 @@ class OwnedTeamContext:
     league_info_json: str
     league_id: Optional[int]
     league: Optional[LeagueDetail]
-
-
-@dataclass(frozen=True)
-class OwnedLineupContext:
-    lineup_id: int
-    team_id: int
-    user_id: int
 
 
 @dataclass(frozen=True)
@@ -147,39 +139,9 @@ async def get_owned_team(team_id: int, user: UserContext = Depends(get_db_user))
     return _as_owned_team_context(team, user.user_id)
 
 
-def _owned_lineup(lineup_id: int, user_id: int) -> Optional[OwnedLineupContext]:
-    row = (
-        Lineup.select(Lineup.lineup_id, Lineup.team_id, Team.user_id)
-        .join(Team, on=(Lineup.team_id == Team.team_id))
-        .where((Lineup.lineup_id == lineup_id) & (Team.user_id == user_id))
-        .first()
-    )
-    if row is None:
-        return None
-    return OwnedLineupContext(lineup_id=row.lineup_id, team_id=row.team_id, user_id=user_id)
-
-
-async def get_owned_lineup(lineup_id: int, user: UserContext = Depends(get_db_user)) -> OwnedLineupContext:
-    lineup = await run_db("auth.owned_lineup", _find_owned_lineup, lineup_id, user.user_id)
-    if lineup is None:
-        raise NotFoundError("LINEUP_NOT_FOUND", "Lineup not found")
-    if isinstance(lineup, OwnedLineupContext):
-        return lineup
-    return OwnedLineupContext(
-        lineup_id=int(getattr(lineup, "lineup_id")),
-        team_id=int(getattr(lineup, "team_id", 0)),
-        user_id=user.user_id,
-    )
-
-
-# Kept as the repository seam used by ownership tests and small maintenance
-# scripts; the returned value is detached by `get_owned_lineup`.
-_find_owned_lineup = _owned_lineup
-
-
 def _owned_session(session_id: int, user_id: int) -> Optional[OwnedDraftSessionContext]:
     """Ownership is `session.user_id == user`; someone else's session is a 404,
-    not a 403 (the established idiom for teams and lineups)."""
+    not a 403 (the established idiom for teams)."""
     session = (
         DraftSession.select(DraftSession, League)
         .join(League, JOIN.LEFT_OUTER)

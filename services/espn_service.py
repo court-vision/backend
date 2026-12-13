@@ -218,11 +218,6 @@ class EspnService:
         return team
 
     @staticmethod
-    def get_roster(league_info: LeagueInfo, teams: list[dict]):
-        team = EspnService.resolve_team(league_info, teams)
-        return team['roster']['entries'] if team is not None else None
-
-    @staticmethod
     def _cookies(league_info: LeagueInfo) -> dict:
         return {'espn_s2': league_info.espn_s2, 'SWID': league_info.swid}
 
@@ -349,28 +344,6 @@ class EspnService:
                 default_position_id=player.defaultPositionId,
             ))
         return out
-
-    @staticmethod
-    async def get_team_data(league_info: LeagueInfo, fa_count: int = 0) -> TeamDataResp:
-        params = {
-            'view': ['mTeam', 'mRoster', 'mMatchup', 'mSettings', 'mStandings']
-        }
-        endpoint = ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id)
-        data = await provider_get("espn", endpoint, params=params, cookies=EspnService._cookies(league_info), expect_key="teams")
-
-        roster = EspnService.get_roster(league_info, data['teams'])
-        if roster is None:
-            raise BadRequestError(
-                "TEAM_NAME_NOT_IN_LEAGUE",
-                f"Team '{league_info.team_name}' not found in league {league_info.league_id}",
-            )
-        players = [Player(player, league_info.year) for player in roster]
-
-        return TeamDataResp(
-            status=ApiStatus.SUCCESS,
-            message="Team data fetched successfully",
-            data=await run_db("espn.value_roster", EspnService._to_player_resps, players, league_info),
-        )
 
     @staticmethod
     async def get_free_agents(league_info: LeagueInfo, fa_count: int) -> TeamDataResp:

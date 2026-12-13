@@ -13,10 +13,10 @@ Two rules shape every result:
 
 Tool definitions are module-level constants in a fixed order. They render
 ahead of the system prompt, so reordering them would change every request's
-prefix. Each endpoint gets its own toolset: `/ai/ask` answers from stats
-(`TOOLS`), the router only resolves names (`ROUTER_TOOLS`), the agent reads
-the user's teams as well (`AGENT_TOOLS`), and `run_tool` refuses anything
-outside the set the caller passes as `allowed`.
+prefix. Each kind of conversation gets its own toolset: the agent's list
+(`AGENT_TOOLS`) opens with the stats tools (`TOOLS`), a check-in and a draft
+note append their own, and `run_tool` refuses anything outside the set the
+caller passes as `allowed`.
 
 Team-scoped tools check that the caller owns the team before any provider
 call: a team_id the model made up is "not one of your teams", never another
@@ -363,9 +363,8 @@ def points_scoring(scoring: Optional[str], league: Any) -> Optional[str]:
 
 
 async def list_my_teams(user_id: int) -> list[dict[str, Any]]:
-    """One user's fantasy teams, as the router knows them. The tool returns all of
-    it; the router's view carries everything but the names (`routing.describe_view`),
-    and the agent's header everything but the names (`agent._team_facts`)."""
+    """One user's fantasy teams. The tool returns all of it; the agent's header
+    carries everything but the names (`agent._team_facts`)."""
     resp = await TeamService.get_teams(user_id)
     # The players each team's user protected (the roster lock): never a drop, so Dime plans around them
     protected = await roster_protection.for_teams([team.team_id for team in (resp.data or [])])
@@ -391,18 +390,6 @@ async def _get_my_teams(args: MyTeamsInput, ctx: ToolContext | None) -> dict[str
         raise AppError("AI_NO_CALLER", "This lookup needs a signed-in user")
     return {"teams": await list_my_teams(ctx.user_id)}
 
-
-GET_MY_TEAMS: dict[str, Any] = {
-    "name": "get_my_teams",
-    "description": (
-        "The asking user's own fantasy teams: team_id, team name, league name, provider, "
-        "season and scoring format. The view already lists each team's ID, scoring format "
-        "and provider, so use this only when the user calls a team or league by its name, "
-        "or the view lists no teams. A team_id you put in an answer must come from this "
-        "list or from the view."
-    ),
-    "input_schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
-}
 
 async def _owned_team(ctx: ToolContext | None, team_id: int) -> OwnedTeamContext:
     if ctx is None:
@@ -883,11 +870,12 @@ async def _plan_streams(args: PlanStreamsInput, ctx: ToolContext | None) -> dict
 
 
 AGENT_GET_MY_TEAMS: dict[str, Any] = {
-    **GET_MY_TEAMS,
+    "name": "get_my_teams",
     "description": (
         "The user's own fantasy teams: team_id, team name, league name, provider, season and "
         "scoring format. Every team-scoped tool takes one of these team_ids."
     ),
+    "input_schema": {"type": "object", "properties": {}, "required": [], "additionalProperties": False},
 }
 
 _TEAM_ID = {"type": "integer", "description": "One of the user's team_ids"}
@@ -1554,11 +1542,6 @@ SIGNAL_TOOL_NAMES = signals.SIGNAL_TOOL_NAMES
 DRAFT_ONLY_TOOLS: list[dict[str, Any]] = ai_draft.DRAFT_ONLY_TOOLS
 DRAFT_TOOL_NAMES = AGENT_TOOL_NAMES | ai_draft.DRAFT_ONLY_TOOL_NAMES
 
-# The router resolves names; it never loads stats (docs/AI_PHASE1_PLAN.md § 4)
-ROUTER_TOOLS: list[dict[str, Any]] = [TOOLS[0], GET_MY_TEAMS]
-ASK_TOOL_NAMES = frozenset(t["name"] for t in TOOLS)
-ROUTER_TOOL_NAMES = frozenset(t["name"] for t in ROUTER_TOOLS)
-
 
 @dataclass(frozen=True)
 class _Tool:
@@ -1618,8 +1601,8 @@ _REGISTRY: dict[str, _Tool] = {
     signals.GET_INJURY_BENEFICIARIES_NAME: _Tool(signals.InjuryBeneficiariesInput, _get_injury_beneficiaries),
     signals.GET_BENCH_POINTS_NAME: _Tool(signals.BenchPointsInput, _get_bench_points),
 }
-assert ASK_TOOL_NAMES | ROUTER_TOOL_NAMES | CHECKIN_TOOL_NAMES | STEERING_TOOL_NAMES | DRAFT_TOOL_NAMES \
-    | DIME_ASK_TOOL_NAMES | LEAGUE_ENGINE_TOOL_NAMES | SIGNAL_TOOL_NAMES == set(_REGISTRY), "every defined tool needs a handler, and vice versa"
+assert CHECKIN_TOOL_NAMES | STEERING_TOOL_NAMES | DRAFT_TOOL_NAMES | DIME_ASK_TOOL_NAMES \
+    | LEAGUE_ENGINE_TOOL_NAMES | SIGNAL_TOOL_NAMES == set(_REGISTRY), "every defined tool needs a handler, and vice versa"
 
 
 @dataclass(frozen=True)

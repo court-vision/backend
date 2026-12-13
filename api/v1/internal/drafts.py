@@ -2,17 +2,9 @@
 Draft Lab routes: draft sessions, their picks, and the board scored for either.
 
 A session (`usr.draft_sessions` + `usr.draft_picks`) is the room's state; the
-board is derived from it on every read and never stored. Two board routes exist
-on purpose:
-
-- `GET /drafts/board?team_id=` — stateless: the caller passes pick state as
-  query params. Useful as a pre-draft big board, and what the room was built
-  against before sessions existed.
-- `GET /drafts/{session_id}/board` — the room's board: picks come from the
-  session, so undo and corrections are a single source of truth.
-
-Route order matters: `/board` is declared before `/{session_id}` so the literal
-path is not parsed as a session id.
+board (`GET /drafts/{session_id}/board`) is derived from it on every read and
+never stored: picks come from the session, so undo and corrections are a single
+source of truth.
 """
 
 from typing import Literal, Optional
@@ -21,11 +13,9 @@ from fastapi import APIRouter, Depends, Query
 
 from api.deps import (
     OwnedDraftSessionContext,
-    OwnedTeamContext,
     UserContext,
     get_db_user,
     get_owned_session,
-    get_owned_team,
     load_session_league_info,
 )
 from core.responses import respond
@@ -65,100 +55,6 @@ _PLAYOFF_WEIGHT_DOC = (
     "or 4. Default 2. Moves `cv_rank`, `season_games` and the recommendations; ESPN's order "
     "never moves with it. `meta.playoffs` names the weeks and echoes the weight used."
 )
-
-
-@router.get(
-    "/board",
-    response_model=DraftBoardResp,
-    summary="Get the draft board under a team's league scoring",
-    description=(
-        "Every draftable player, valued by the scoring settings of the league this team belongs "
-        "to (point weights, or the fpts-scale category value for a category league), from ESPN's "
-        "published projections where available and last season's per-game baseline otherwise. "
-        "Rows carry the latest ESPN market rank/ADP and a `market_rank − cv_rank` delta, and are "
-        "flagged `cap_blocked` when the league's hard position caps leave no room for them on the "
-        "caller's roster.\n\n"
-        "`cv_rank` is computed over the full pool before `picked`/`mine` are removed, so it stays "
-        "stable and market-comparable throughout a draft.\n\n"
-        "Category leagues also carry `fit_value`/`fit_rank`: the same board re-scored for the "
-        "caller's own roster, with any `punt` categories weighing zero.\n\n"
-        "`market_rank` and `auction_value` come from the ESPN board matching the league's format "
-        "— STANDARD for points, ROTO for categories — which `meta.market_rank_type` names.\n\n"
-        "Rows come back in the order `meta.rank_basis` names — `board` asks for one, the meta says what ran: ESPN's published rank in an ESPN "
-        "room (a league ESPN runs, or a team with no synced league — its market pool is ESPN's "
-        "anyway), with `board_rank` as each row's place and players ESPN does not rank trailing "
-        "in CV order; Court Vision's rank for a league elsewhere, or while no snapshot exists.\n\n"
-        "Stateless: pick state rides in the query params, so there is no slot to count from and "
-        "rows carry no availability. Use the session board once a draft room is open."
-    ),
-    responses={
-        200: {"description": "Board retrieved successfully (empty data with a message before any season data exists)"},
-        404: {"description": "No such team, or it does not belong to the caller"},
-        422: {"description": "Invalid picked/mine player ids"},
-    },
-)
-async def get_draft_board(
-    picked: list[int] = Query(
-        default=[],
-        description="NBA player ids already drafted by anyone; removed from the board",
-    ),
-    mine: list[int] = Query(
-        default=[],
-        description=(
-            "NBA player ids drafted by the caller (no need to repeat them in `picked`); "
-            "also removed, and counted against the league's position caps"
-        ),
-    ),
-    punt: list[str] = Query(
-        default=[],
-        description=(
-            "Category keys to concede, e.g. `punt=ft_pct&punt=tov`. They weigh zero in "
-            "`fit_value`; unknown keys are ignored here (the room stores validated punts on "
-            "the session instead). No effect on a points league."
-        ),
-    ),
-    board: Literal["espn", "cv", "my_team"] = Query(
-        default="espn",
-        description=(
-            "Whose rankings order the rows. `espn` (the default) is ESPN's published draft rank "
-            "for this league's format — the order an ESPN draft room shows — wherever the room can "
-            "have it; `cv` is Court Vision's ranking, the opt-in; `my_team` is that ranking "
-            "re-ordered for the caller's roster (`room_rank`: value over replacement under the "
-            "room's punts, less the starts the roster could not use), which moves with every "
-            "pick. `meta.rank_basis` says which actually ran and "
-            "`meta.rank_basis_reason` why."
-        ),
-    ),
-    rank_source: Literal["cv", "espn"] = Query(
-        default="cv",
-        description=(
-            "What orders `recommendations`. `cv` (the default) is Court Vision's room-aware "
-            "pick — value over replacement with the room's punts and lineup congestion applied; `espn` takes the best "
-            "remaining on ESPN's own board for this league's format. Every component is "
-            "computed either way, so switching never changes a card's numbers, only which "
-            "opinion put it on top. `espn` falls back to `cv` when no market snapshot exists; "
-            "`meta.rank_source` says which actually ran."
-        ),
-    ),
-    playoff_weight: Optional[float] = Query(
-        default=None,
-        ge=1.0,
-        le=4.0,
-        description=_PLAYOFF_WEIGHT_DOC,
-    ),
-    team: OwnedTeamContext = Depends(get_owned_team),
-):
-    # `get_owned_team` already loaded the league, so resolving its scoring is
-    # pure — no second trip to the database (the rankings pattern). Resolved as
-    # a room resolves it: a roto league's board is a roto board.
-    scoring = resolve_scoring_for_room(team.league)
-    # No session, so no picks and no slot: BoardSession carries only the view
-    # knobs the query string sets.
-    return respond(await DraftBoardService.get_board(
-        scoring, picked_ids=picked, my_ids=mine,
-        session=BoardSession(punts=tuple(punt), rank_source=rank_source, board_source=board,
-                             playoff_weight=playoff_weight_of(playoff_weight)),
-    ))
 
 
 @router.post(
@@ -275,8 +171,8 @@ async def delete_draft_session(session: OwnedDraftSessionContext = Depends(get_o
     response_model=DraftBoardResp,
     summary="Get the draft board for a session",
     description=(
-        "The room's board: the same valuation as `/drafts/board`, with pick state taken from the "
-        "session rather than the query string, and with recommendations for the caller's next "
+        "The room's board: every draftable player valued for this league, with pick state taken "
+        "from the session, and with recommendations for the caller's next "
         "pick — every component of the score visible (`season_value`, `vorp`, `punts`, "
         "`injury`, `congestion`), all in season-value points. Every row the caller "
         "can still draft carries the same number as `room_score`, and its place by it as "

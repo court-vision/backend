@@ -1,5 +1,5 @@
 """
-ESPN rosters / free agents / matchups carry `avg_points` computed from our stored
+ESPN free agents / matchups carry `avg_points` computed from our stored
 stats under the league's scoring; ESPN's own appliedAverage (or the default-formula
 proxy over its raw averages) is only the last resort. The ESPN HTTP layer
 (`provider_get`) and the value dispatcher are stubbed.
@@ -43,13 +43,10 @@ def _roster_entry(player: dict, slot: int = 0) -> dict:
 
 
 RAW_AVG = {"0": 20.0, "6": 8.0, "3": 4.0, "13": 8.0, "14": 16.0}   # pts, reb, ast, fgm, fga
-ROSTER_PAYLOAD = {"teams": [
-    {"id": 1, "name": "My Team", "roster": {"entries": [
-        _roster_entry(_espn_player(1, "Nikola Jokić", 30.0, RAW_AVG)),
-        _roster_entry(_espn_player(2, "Role Player", 12.5)),
-        _roster_entry(_espn_player(3, "Category League Guy", 0.0, RAW_AVG)),   # appliedAverage 0 in cat leagues
-    ]}},
-    {"id": 2, "name": "Other", "roster": {"entries": []}},
+POOL_PAYLOAD = {"players": [
+    {"id": 1, "player": _espn_player(1, "Nikola Jokić", 30.0, RAW_AVG)},
+    {"id": 2, "player": _espn_player(2, "Role Player", 12.5)},
+    {"id": 3, "player": _espn_player(3, "Category League Guy", 0.0, RAW_AVG)},   # appliedAverage 0 in cat leagues
 ]}
 FA_PAYLOAD = {"players": [
     {"id": 1, "player": _espn_player(1, "Nikola Jokić", 30.0, RAW_AVG)},
@@ -90,12 +87,12 @@ def espn(monkeypatch):
 
 
 @pytest.mark.unit
-def test_roster_avg_points_come_from_the_dispatcher_with_espn_as_last_resort(espn):
-    espn["payload"] = ROSTER_PAYLOAD
+def test_avg_points_come_from_the_dispatcher_with_espn_as_last_resort(espn):
+    espn["payload"] = POOL_PAYLOAD
     espn["scoring"] = CATEGORY
     espn["values"] = {1: ValueResult(61.5, "rolling"), 3: ValueResult(27.0, "baseline")}
 
-    resp = asyncio.run(EspnService.get_team_data(LEAGUE))
+    resp = asyncio.run(EspnService.get_free_agents(LEAGUE, 50))
 
     assert resp.status == ApiStatus.SUCCESS, resp.message
     assert espn["calls"] == [(CATEGORY, [1, 2, 3], 14, False)]
@@ -127,17 +124,17 @@ def test_free_agents_keep_the_default_formula_proxy_only_when_we_have_nothing(es
 
 @pytest.mark.unit
 def test_points_league_values_are_fpts_and_lookup_failures_fall_back_to_espn(espn):
-    espn["payload"] = ROSTER_PAYLOAD
+    espn["payload"] = POOL_PAYLOAD
     espn["scoring"] = POINTS
     espn["values"] = {1: ValueResult(58.0, "rolling"), 2: ValueResult(11.0, "baseline")}
 
-    resp = asyncio.run(EspnService.get_team_data(LEAGUE))
+    resp = asyncio.run(EspnService.get_free_agents(LEAGUE, 50))
     by_id = {p.player_id: p for p in resp.data}
     assert (by_id[1].avg_points, by_id[2].avg_points) == (58.0, 11.0)
     assert all(p.value_kind == "fpts" for p in resp.data)
 
     espn["values"] = RuntimeError("database unavailable")
-    resp = asyncio.run(EspnService.get_team_data(LEAGUE))
+    resp = asyncio.run(EspnService.get_free_agents(LEAGUE, 50))
     assert resp.status == ApiStatus.SUCCESS                                       # ESPN data is still served
     by_id = {p.player_id: p for p in resp.data}
     assert by_id[1].avg_points == 30.0 and by_id[2].avg_points == 12.5
@@ -150,16 +147,16 @@ def test_scoring_preview_survives_a_failed_league_lookup(espn, monkeypatch):
         raise RuntimeError("no database")
 
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(boom))
-    espn["payload"] = ROSTER_PAYLOAD
+    espn["payload"] = POOL_PAYLOAD
     espn["values"] = {1: ValueResult(61.5, "rolling")}
 
     preview = LEAGUE.model_copy(update={"scoring_preview": "categories"})
-    resp = asyncio.run(EspnService.get_team_data(preview))
+    resp = asyncio.run(EspnService.get_free_agents(preview, 50))
 
     assert resp.status == ApiStatus.SUCCESS
     scoring = espn["calls"][0][0]
     assert scoring.is_categories and resp.data[0].value_kind == "cat_value"
-    assert asyncio.run(EspnService.get_team_data(LEAGUE)).data[0].value_kind == "fpts"
+    assert asyncio.run(EspnService.get_free_agents(LEAGUE, 50)).data[0].value_kind == "fpts"
 
 
 # ---- pool status (free agent vs waivers) ---------------------------------------------
@@ -214,14 +211,7 @@ def test_free_agents_by_ids_are_the_pool_read_for_named_players(espn, monkeypatc
 
 
 @pytest.mark.unit
-def test_roster_entries_read_the_pool_status_under_player_pool_entry(espn):
-    espn["payload"] = {"teams": [{"id": 1, "name": "My Team", "roster": {"entries": [
-        {"lineupSlotId": 0, "status": "NORMAL",
-         "playerPoolEntry": {"id": 1, "status": "ONTEAM", "onTeamId": 1, "rosterLocked": True,
-                             "player": _espn_player(1, "Mine", 20.0)}},
-    ]}}]}
-    resp = asyncio.run(EspnService.get_team_data(LEAGUE))
-    assert resp.data[0].acquisition_status is None and resp.data[0].waivers_until is None
+def test_roster_entries_read_the_pool_status_under_player_pool_entry():
     player = espn_service.Player({"lineupSlotId": 0, "status": "NORMAL",
                                   "playerPoolEntry": {"status": "ONTEAM", "onTeamId": 1, "rosterLocked": True,
                                                       "player": _espn_player(1, "Mine", 20.0)}}, YEAR)

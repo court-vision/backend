@@ -166,7 +166,6 @@ class TestRosterWriteContracts:
         body = paths["/v1/internal/teams/{team_id}/streamers/find"]["post"]["requestBody"]["content"]["application/json"]["schema"]
         assert body["$ref"].endswith("/StreamerFindReq"), body
         assert "league_info" not in schemas["StreamerFindReq"]["properties"]
-        assert "league_info" in schemas["StreamerReq"]["properties"]      # the legacy route keeps it
 
     def test_transaction_request_and_data_shapes(self, schemas):
         req = schemas["RosterTransactionReq"]["properties"]

@@ -1,31 +1,12 @@
 from fastapi import APIRouter, Depends, Query
 from services.matchup_service import MatchupService
-from schemas.matchup import MatchupReq, MatchupResp, MatchupScoreHistoryResp, LiveMatchupResp, DailyMatchupResp, WeeklyMatchupResp, SeasonSummaryResp, PastWeeksResp
+from schemas.matchup import MatchupResp, MatchupScoreHistoryResp, LiveMatchupResp, WeeklyMatchupResp, SeasonSummaryResp, PastWeeksResp
 from services.past_week_service import PastWeekService
-from core.clerk_auth import get_current_user
 from core.responses import respond
 from api.deps import OwnedTeamContext, get_owned_team
 
 
 router = APIRouter(prefix="/matchups", tags=["matchups"])
-
-
-@router.post('/current', response_model=MatchupResp)
-async def get_current_matchup(
-    matchup_req: MatchupReq,
-    _: dict = Depends(get_current_user)
-) -> MatchupResp:
-    """
-    Get current week's matchup with projections.
-
-    Requires league_info with credentials and team name.
-    Returns both teams' rosters, current scores, and projected final scores.
-    No matchup (bye week / offseason) is a 200 with `data: null` and a message.
-    """
-    return respond(await MatchupService.get_current_matchup(
-        matchup_req.league_info,
-        matchup_req.avg_window
-    ))
 
 
 @router.get('/current/{team_id}', response_model=MatchupResp)
@@ -145,24 +126,3 @@ async def get_season_summary(
     The last snapshot per period is used as the final score for that week.
     """
     return await MatchupService.get_season_summary(team.team_id)
-
-
-@router.get('/daily/{team_id}', response_model=DailyMatchupResp)
-async def get_daily_matchup(
-    date: str = Query(
-        ...,
-        pattern=r"^\d{4}-\d{2}-\d{2}$",
-        description="Target date in YYYY-MM-DD format"
-    ),
-    team: OwnedTeamContext = Depends(get_owned_team)
-) -> DailyMatchupResp:
-    """
-    Get daily drill-down for a matchup day.
-
-    For past dates: returns player box score stats from player_game_stats.
-    For future dates: returns which players have games scheduled.
-    For today: returns stats so far (frontend should prefer live endpoint).
-    """
-    from datetime import date as date_type
-    target_date = date_type.fromisoformat(date)
-    return await MatchupService.get_daily_matchup(team.user_id, team.team_id, target_date)

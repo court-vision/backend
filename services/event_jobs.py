@@ -6,9 +6,9 @@ tick's new items to Dime's event check-ins, and the availability run posted its 
 Dime's events and, one change at a time, to the late-scratch swap, then emailed the owners. Now the
 writes are events (migration 0067) and cron-runner sends them here:
 
-- `dime`: news.stored {items} and verdict.reaction {changes} become Dime's events, as
-  POST /jobs/checkins/events did (services/ai/events.py reads the facts itself and records each
-  once, so an event sent twice records nothing new).
+- `dime`: news.stored {items} and verdict.reaction {changes} become Dime's events
+  (services/ai/events.py reads the facts itself and records each once, so an event sent twice
+  records nothing new).
 - `late_scratch`: verdict.reaction {changes}, each answered on every team at notify or act
   (LateScratchService.react) in the order the verdicts changed, and the owner emailed what it did
   or suggests. Each change is claimed in ops.event_answers before it is answered and marked answered

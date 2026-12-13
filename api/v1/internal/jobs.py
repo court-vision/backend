@@ -14,13 +14,13 @@ from core.responses import respond
 from schemas.ai_spend import AiBillResp, AiCapReq, AiCapResp, AiSpendResp
 from schemas.analyst import AnalystReadReq, AnalystReadResp, AnalystSpendResp
 from schemas.autopilot import (
-    AskRunData, AskRunResp, AskStarted, CheckinEventsData, CheckinEventsReq, CheckinEventsResp, CheckinRunData,
+    AskRunData, AskRunResp, AskStarted, CheckinRunData,
     CheckinRunResp, CheckinStarted,
 )
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyActionsRunReq, DailyActionsRunResp
 from schemas.events import DimeEventsResp, EventsReq, LateScratchEventsResp
-from schemas.lineup_editor import LineupEvaluateReq, LineupEvaluationResp, LineupReactReq, LineupReactResp
+from schemas.lineup_editor import LineupEvaluateReq, LineupEvaluationResp
 from schemas.move_outcomes import LedgerRunReq, LedgerRunResp
 from schemas.ai_questions import QuestionRetentionData, QuestionRetentionResp
 from schemas.scheduled_pickup import PickupExecuteReq, PickupExecuteResp, PickupRunResp
@@ -32,11 +32,10 @@ from schemas.valuation import (
     StandardValuationReq,
     StandardValuationResp,
 )
-from services.ai import analyst, asks, bill, checkins, events, spend_report
+from services.ai import analyst, asks, bill, checkins, spend_report
 from services.ai import questions as ai_questions
 from services import clock_jobs, event_jobs
 from services.daily_actions_job import DailyActionsJob
-from services.late_scratch_service import LateScratchService
 from services.lineup_editor_service import LineupEditorService
 from services.move_ledger_service import MoveLedgerService
 from services.scheduled_pickup_service import ScheduledPickupService
@@ -62,20 +61,6 @@ async def evaluate_lineup(req: LineupEvaluateReq):
     Business outcomes are reported in `data.outcome`, never raised.
     """
     return respond(await LineupEditorService.evaluate(req))
-
-
-@router.post("/lineup/react", response_model=LineupReactResp)
-async def react_to_verdict(req: LineupReactReq):
-    """Answer one player's verdict change (out, doubtful or available, before his game)
-    on every team that may swap: bench him or start him when a move answers it, and
-    nothing else on the board.
-
-    Each team's outcome is reported in `data.teams`, never raised. Until the trigger
-    runner's step 2 the availability pipeline called this once per change; now
-    cron-runner's late-scratch job calls /events/late-scratch, which answers each change
-    through the same service and emails the owners. This route stays for a hand call.
-    """
-    return respond(await LateScratchService.react(req))
 
 
 @router.post("/daily-actions/run", response_model=DailyActionsRunResp)
@@ -183,34 +168,10 @@ async def redact_questions():
                                          data=QuestionRetentionData(redacted=rows)))
 
 
-@router.post("/checkins/events", response_model=CheckinEventsResp)
-async def checkin_events(req: CheckinEventsReq):
-    """What came in about players: verdicts that changed for games not yet tipped, news items just
-    stored. Each becomes an event on every team Dime runs that rosters the player, and a team with a
-    new one gets a check-in about it (or the scheduled one about to run takes it).
-
-    Keys only: the verdicts and items are read here. Until the trigger runner's step 2 the availability
-    pipeline and the news feed called this; now cron-runner's dime-events job calls /events/dime with
-    the events themselves, and this route stays for a hand call. Only
-    teams of accounts with CV AI, with Late scratches at AI, hear them; the check-ins run on here after
-    the response.
-    """
-    out = await events.receive([(v.player_id, v.game_date) for v in req.availability], req.news)
-    started = [CheckinStarted(checkin_id=s.checkin_id, team_id=s.team_id, kind=s.kind, date=s.nba_date)
-               for s in out["started"]]
-    return respond(CheckinEventsResp(
-        status=ApiStatus.SUCCESS,
-        message="Events are off" if out["off"] else f"Recorded {out['recorded']} event(s)",
-        data=CheckinEventsData(off=out["off"], teams=out["teams"], facts=out["facts"], recorded=out["recorded"],
-                               started=started),
-    ))
-
-
 @router.post("/events/dime", response_model=DimeEventsResp)
 async def dime_events(req: EventsReq):
-    """cron-runner's dime-events job: news.stored and verdict.reaction events become Dime's events, as
-    POST /checkins/events does with keys (services/event_jobs.py). An event sent twice records nothing
-    new."""
+    """cron-runner's dime-events job: news.stored and verdict.reaction events become Dime's events
+    (services/event_jobs.py). An event sent twice records nothing new."""
     return respond(await event_jobs.dime(req))
 
 

@@ -2,11 +2,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 from services.team_service import TeamService
-from services.providers import get_provider_adapter
-from services.team_insights_service import TeamInsightsService
 from schemas.team import TeamAddReq, TeamUpdateReq, TeamGetResp, TeamAddResp, TeamRemoveResp, TeamUpdateResp
-from schemas.espn import TeamDataResp
-from schemas.team_insights import TeamInsightsResp
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.league import LeagueGetResp, LeagueSyncResp
 from schemas.league_projection import LeagueProjectionResp
@@ -53,18 +49,6 @@ async def remove_team(team_id: int, user: UserContext = Depends(get_db_user)):
 @router.put('/update', response_model=TeamUpdateResp)
 async def update_team(team_update_req: TeamUpdateReq, user: UserContext = Depends(get_db_user)):
     return respond(await TeamService.update_team(user.user_id, team_update_req.team_id, team_update_req.league_info.to_internal()))
-
-@router.get('/view', response_model=TeamDataResp)
-async def view_team(team: OwnedTeamContext = Depends(get_owned_team)):
-    league_info = await load_owned_league_info(team)
-
-    adapter = get_provider_adapter(league_info.provider)
-    return respond(await adapter.get_team(league_info, team_id=team.team_id))
-
-
-@router.get('/{team_id}/insights', response_model=TeamInsightsResp)
-async def get_team_insights(team: OwnedTeamContext = Depends(get_owned_team)):
-    return await TeamInsightsService.get_team_insights(team.team_id)
 
 
 @router.get('/{team_id}/league', response_model=LeagueGetResp)

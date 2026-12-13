@@ -148,7 +148,6 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "_roster_slots", lambda team: {})
     monkeypatch.setattr(svc, "_days", days)
     monkeypatch.setattr(Game, "get_earliest_game_time_on_date", staticmethod(first_tip))
-    monkeypatch.setattr(Game, "get_teams_playing_on_date", staticmethod(lambda d: set(h.schedule.get(d, ()))))
     monkeypatch.setattr(svc, "_pending_pickups", lambda team_id: list(h.pending))
     monkeypatch.setattr(svc, "_open_lanes", lambda team_id: list(h.open_lanes))
     monkeypatch.setattr(svc, "_set_projections", lambda rows, now: h.projections.extend(rows))

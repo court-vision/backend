@@ -63,7 +63,7 @@ from core.nba_calendar import nba_date_et
 from core.settings import settings
 from db.base import db, db_operation, run_db
 from db.models.dime_draft import AiDraftNote, AiDraftRoom
-from db.models.drafts import DraftPick, DraftSession
+from db.models.drafts import DraftPick
 from schemas.draft import DraftPickCreate, DraftSessionUpdate, MockAdvanceRequest
 
 PLAN, PICK, RECAP = "plan", "pick", "recap"
@@ -77,9 +77,6 @@ NOTE_LEAD = 2
 RETAKES = 1
 # Notes shown in the room, newest first
 VIEW_NOTES = 40
-# The AI desk's Draft notes view: the newest notes across the user's rooms, by room
-DESK_NOTES = 300
-DESK_ROOMS = 30
 # A note still `running` this long past its turn's own deadline died with its process
 _STALE_MARGIN = timedelta(seconds=60)
 # A seat loop touches its row before every step; one this quiet died with its process
@@ -800,47 +797,6 @@ async def room_view(user_id: int, room: OwnedDraftSessionContext) -> dict[str, A
         "chat_id": row.chat_id_id if row is not None else None,
     })
     return out
-
-
-@db_operation("ai.draft_notes_of_user")
-def _desk_notes(user_id: int) -> tuple[list[AiDraftNote], dict[int, DraftSession]]:
-    notes = list(AiDraftNote.select().where(AiDraftNote.user_id == user_id)
-                 .order_by(AiDraftNote.id.desc()).limit(DESK_NOTES))
-    ids = {n.session_id_id for n in notes}
-    rooms = {r.id: r for r in DraftSession.select().where(DraftSession.id.in_(ids), DraftSession.user == user_id)} \
-        if ids else {}
-    return notes, rooms
-
-
-async def desk_view(user_id: int) -> dict[str, Any]:
-    """The AI desk's Draft notes: what Dime wrote in the user's draft rooms, by room, the room with the
-    newest note first and each room's notes newest first. Listed whatever the switches say (the notes
-    stay, as memory's do), with the server's and the account's switch beside them. A note whose turn
-    died reads as failed, as its room would sweep it."""
-    from services.ai.agent_service import ensure_access
-    ensure_access(user_id)
-    notes, rooms = await _desk_notes(user_id)
-    stale = _stale_before(_now())
-    out: list[dict[str, Any]] = []
-    by_room: dict[int, dict[str, Any]] = {}
-    for n in notes:
-        room = rooms.get(n.session_id_id)
-        if room is None:
-            continue
-        entry = by_room.get(room.id)
-        if entry is None:
-            if len(out) >= DESK_ROOMS:
-                continue
-            entry = by_room[room.id] = {
-                "room_id": room.id, "name": room.name, "kind": room.kind, "status": room.status,
-                "team_id": room.team_id, "last_at": n.created_at, "notes": [],
-            }
-            out.append(entry)
-        view = note_view(n)
-        if n.state == RUNNING and n.created_at is not None and n.created_at < stale:
-            view.update(state=FAILED, reason="stale")
-        entry["notes"].append(view)
-    return {"enabled": enabled(), "switched_off": not (await features(user_id)).draft_rooms, "rooms": out}
 
 
 async def set_notes(user_id: int, room: OwnedDraftSessionContext, on: bool) -> dict[str, Any]:

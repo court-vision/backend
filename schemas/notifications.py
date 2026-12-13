@@ -80,35 +80,12 @@ class NotificationTeamPreferenceResp(ApiModel):
     email: Optional[str] = None
 
 
-class LineupIssueResp(ApiModel):
-    """Single lineup issue."""
-    issue_type: str
-    player_name: str
-    player_team: str
-    current_slot: str
-    suggested_action: str
-    injury_status: Optional[str] = None
-
-
-class LineupCheckResp(ApiModel):
-    """Lineup check result for a team."""
-    team_name: str
-    issues: list[LineupIssueResp]
-    first_game_time: Optional[str] = None
-    teams_playing_today: list[str]
-
-
 # ------------------------------- Response Wrappers ------------------------------- #
 
 
 class NotificationPreferenceResponse(BaseResponse):
     """API response wrapper for notification preferences."""
     data: Optional[NotificationPreferenceResp] = None
-
-
-class LineupCheckResponse(BaseResponse):
-    """API response wrapper for lineup check results."""
-    data: Optional[LineupCheckResp] = None
 
 
 class NotificationTeamPreferenceListResponse(BaseResponse):

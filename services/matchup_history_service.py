@@ -8,7 +8,6 @@ from db.base import db_operation, run_db
 from db.models.stats.daily_matchup_score import DailyMatchupScore
 from schemas.common import ApiStatus
 from schemas.matchup import (
-    DailyMatchupResp,
     DailyScorePoint,
     MatchupScoreHistory,
     MatchupScoreHistoryResp,
@@ -110,27 +109,6 @@ class MatchupHistoryService:
         return rows
 
     @staticmethod
-    def _build_daily_from_db(md, team_id: int, target_date: date_type, period_start: date_type,
-                             today: date_type, rosters: DayRosters | None = None) -> DailyMatchupResp:
-        from db.models.nba.games import Game
-
-        scoring = resolve_scoring_for_team(team_id)
-        sides = rosters or DayRosters()
-        your_players = sides.your.players if sides.your.players is not None else md.your_team.roster
-        opp_players = sides.opp.players if sides.opp.players is not None else md.opponent_team.roster
-        all_roster = list(your_players) + list(opp_players)
-        resolve = make_nba_id_resolver(all_roster)
-        games_on_date = list(Game.get_games_on_date(target_date))
-        nba_id_to_stats: dict[int, object] = {}
-        if target_date <= today:
-            nba_ids = [nid for nid in (resolve(p) for p in all_roster) if nid is not None]
-            rows = MatchupHistoryService._stat_rows(nba_ids, [target_date])
-            nba_id_to_stats = {nid: stat for (nid, _), stat in rows.items()}
-        day = build_day(md, target_date, today, period_start, nba_id_to_stats, games_on_date, resolve, scoring,
-                        rosters=sides)
-        return DailyMatchupResp(status=ApiStatus.SUCCESS, message="Daily matchup data fetched successfully", data=day)
-
-    @staticmethod
     def _build_weekly_from_db(md, team_id: int, dates: list[date_type], period_start: date_type,
                               today: date_type, rosters_by_day: dict[date_type, DayRosters] | None = None
                               ) -> WeeklyMatchupResp:
@@ -164,39 +142,6 @@ class MatchupHistoryService:
             message="Weekly matchup data fetched successfully",
             data=WeeklyMatchupData(matchup_period=md.matchup_period, days=days),
         )
-
-    @classmethod
-    async def get_daily_matchup(cls, user_id: int, team_id: int, target_date: date_type) -> DailyMatchupResp:
-        matchup = await cls.get_matchup_by_team_id(user_id, team_id, avg_window="season")
-        if matchup.status != ApiStatus.SUCCESS or not matchup.data:
-            return DailyMatchupResp(status=matchup.status, message=matchup.message, data=None)
-
-        md = matchup.data
-        if not md.matchup_period_start or not md.matchup_period_end:
-            return DailyMatchupResp(
-                status=ApiStatus.NOT_FOUND,
-                message="Matchup period dates unavailable — schedule may not cover current playoff period",
-                data=None,
-            )
-        period_start = date_type.fromisoformat(md.matchup_period_start)
-        period_end = date_type.fromisoformat(md.matchup_period_end)
-        if target_date < period_start or target_date > period_end:
-            return DailyMatchupResp(
-                status=ApiStatus.BAD_REQUEST,
-                message=f"Date {target_date} is outside matchup period {period_start} to {period_end}",
-                data=None,
-            )
-        # Which day is today, and so whose roster a day shows, is ESPN's
-        # question: once ESPN has rolled past a day (3 AM ET) the current
-        # roster is already the next day's, so the day's own lineup is used and
-        # the day is past. Its box scores are last night's live rows until the
-        # post-game run writes them (`_stat_rows`).
-        today = _matchup_today(md)
-        rosters = None
-        if target_date < today:
-            rosters = (await cls._past_rosters(team_id, md, [target_date])).get(target_date)
-        return await run_db("matchups.daily", cls._build_daily_from_db, md, team_id, target_date, period_start,
-                            today, rosters)
 
     @staticmethod
     async def _past_rosters(team_id: int, md, days: list[date_type]) -> dict[date_type, DayRosters]:
@@ -254,7 +199,7 @@ class MatchupHistoryService:
         period_end = date_type.fromisoformat(md.matchup_period_end)
         dates = [period_start + timedelta(days=i) for i in range((period_end - period_start).days + 1)]
         # The same today as the team's ESPN board, and the past days on the
-        # lineups that counted, as /matchups/daily shows them.
+        # lineups that counted.
         today = _matchup_today(md)
         rosters = await cls._past_rosters(team_id, md, [d for d in dates if d < today])
         return await run_db("matchups.weekly", cls._build_weekly_from_db, md, team_id, dates, period_start,

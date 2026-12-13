@@ -7,7 +7,7 @@ from core.settings import settings
 from services import matchup_hold
 from services.matchup_days import comparison_to_schema, nba_today as _nba_today, score_stat_row
 from services.scoring.models import CategoryTeamScoreData, StatLine
-from services.scoring.resolver import resolve_scoring_for_league_info, resolve_scoring_for_team
+from services.scoring.resolver import resolve_scoring_for_team
 from schemas.matchup import CategoryTeamScore
 from services.providers import get_provider_adapter
 from services.matchup_history_service import MatchupHistoryService
@@ -27,7 +27,7 @@ from schemas.matchup import (
     DailyMatchupPlayerStats,
     DailyMatchupFuturePlayer,
 )
-from schemas.common import ApiStatus, LeagueInfo
+from schemas.common import ApiStatus
 from db.models.stats.daily_matchup_score import DailyMatchupScore
 from db.base import run_db
 from services.matchup_window import (
@@ -102,28 +102,6 @@ class MatchupService(MatchupHistoryService):
             for stat in LiveStatsModel.get_live_stats_by_names(unresolved, overlay_date)
         } if unresolved else {}
         return by_espn, by_name
-
-    @staticmethod
-    async def get_current_matchup(
-        league_info: LeagueInfo,
-        avg_window: str = "season"
-    ) -> MatchupResp:
-        """
-        Get current matchup data for a team using league credentials.
-
-        Args:
-            league_info: League credentials and team information
-            avg_window: Averaging window for projections (season, last_7, last_14, last_30)
-
-        Returns:
-            MatchupResp with matchup data or error
-        """
-        scoring = await run_db(
-            "matchups.resolve_scoring_for_league", resolve_scoring_for_league_info, league_info
-        )
-        return await get_provider_adapter(league_info.provider).get_matchup(
-            league_info, avg_window, scoring=scoring
-        )
 
     @staticmethod
     async def get_matchup_by_team_id(

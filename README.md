@@ -39,9 +39,7 @@ backend/
 │   └── v1/
 │       ├── internal/        # Authenticated routes (Clerk JWT required)
 │       │   ├── auth.py
-│       │   ├── users.py
 │       │   ├── teams.py
-│       │   ├── lineups.py
 │       │   ├── matchups.py
 │       │   ├── streamers.py
 │       │   ├── espn.py
@@ -66,8 +64,7 @@ backend/
 │   ├── logging.py           # structlog setup
 │   ├── rate_limit.py        # slowapi limiter, rate limit constants
 │   ├── middleware.py        # CORS, GZip setup
-│   ├── correlation_middleware.py  # Request correlation IDs
-│   └── security.py
+│   └── correlation_middleware.py  # Request correlation IDs
 │
 ├── db/
 │   ├── base.py              # DB pool init; applies pending migrations on startup
@@ -105,8 +102,6 @@ backend/
 │   ├── rankings_service.py
 │   ├── matchup_service.py   # Live matchup scoring (ESPN baseline + live overlay)
 │   ├── team_service.py
-│   ├── team_insights_service.py
-│   ├── lineup_service.py
 │   ├── streamer_service.py
 │   ├── breakout_service.py
 │   ├── ownership_service.py
@@ -117,7 +112,6 @@ backend/
 │   ├── notification_service.py
 │   ├── lineup_check_service.py
 │   ├── trends_service.py
-│   ├── user_service.py
 │   ├── user_sync_service.py
 │   ├── player_games_service.py
 │   └── auth_service.py
@@ -126,7 +120,6 @@ backend/
 │   ├── common.py            # BaseApiResponse, ApiStatus
 │   ├── player.py
 │   ├── matchup.py
-│   ├── lineup.py
 │   ├── streamer.py
 │   └── ...
 │
@@ -311,34 +304,22 @@ Require a valid **Clerk JWT** in the `Authorization: Bearer <token>` header.
 | `POST` | `/v1/internal/teams/add` | Save a new ESPN/Yahoo team |
 | `DELETE` | `/v1/internal/teams/remove` | Remove a saved team |
 | `PUT` | `/v1/internal/teams/update` | Update team credentials |
-| `GET` | `/v1/internal/teams/view` | Fetch live roster from ESPN/Yahoo for a saved team |
-| `GET` | `/v1/internal/teams/{team_id}/insights` | Category strengths, score history, streamer recommendations |
 
 #### Matchups
 
 | Method | Path | Description |
 |---|---|---|
-| `POST` | `/v1/internal/matchups/current` | Current week matchup with projections (pass league credentials) |
 | `GET` | `/v1/internal/matchups/current/{team_id}` | Current matchup for a saved team |
 | `GET` | `/v1/internal/matchups/live/{team_id}` | Live matchup with per-player in-game stats (ESPN baseline + live overlay) |
 | `GET` | `/v1/internal/matchups/history/{team_id}` | Daily score history for charting matchup progression |
 | `GET` | `/v1/internal/matchups/week/{team_id}` | All days in the current matchup period in one request |
-| `GET` | `/v1/internal/matchups/daily/{team_id}` | Per-day drill-down (past box scores, today's live stats, future schedules) |
-
-#### Lineups
-
-| Method | Path | Description |
-|---|---|---|
-| `GET` | `/v1/internal/lineups` | Get saved lineups for a team |
-| `PUT` | `/v1/internal/lineups/save` | Save a lineup |
-| `DELETE` | `/v1/internal/lineups/remove` | Delete a saved lineup |
 
 #### Streamers
 
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/v1/internal/streamers/breakout` | Breakout candidates for logged-in users |
-| `POST` | `/v1/internal/streamers/find` | Rank free agents for streaming (week or daily mode) |
+| `POST` | `/v1/internal/teams/{team_id}/streamers/find` | Rank free agents for streaming for a saved team (week or daily mode) |
 
 #### Notifications
 
@@ -349,9 +330,6 @@ Require a valid **Clerk JWT** in the `Authorization: Bearer <token>` header.
 | `GET` | `/v1/internal/notifications/team-preferences` | List team-level preference overrides |
 | `PUT` | `/v1/internal/notifications/team-preferences/{team_id}` | Upsert a team-level override |
 | `DELETE` | `/v1/internal/notifications/team-preferences/{team_id}` | Remove a team-level override |
-| `GET` | `/v1/internal/notifications/check-lineup/{team_id}` | On-demand lineup issue check (no email sent) |
-| `POST` | `/v1/internal/notifications/send-test/{team_id}` | Force-send a test lineup alert email |
-| `GET` | `/v1/internal/notifications/history` | Recent notification log for the user |
 
 #### API Keys
 
@@ -366,7 +344,6 @@ Require a valid **Clerk JWT** in the `Authorization: Bearer <token>` header.
 | Module | Routes |
 |---|---|
 | `auth` | Clerk user auth helpers |
-| `users` | User profile management |
 | `espn` | ESPN OAuth flow and data fetch |
 | `yahoo` | Yahoo OAuth callback and token management |
 

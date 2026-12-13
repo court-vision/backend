@@ -1,10 +1,9 @@
 """
 API tests for the Draft Lab routes.
 
-Covers the stateless board (ownership, the scoring resolved from the auth
-context, picked/mine reaching the service as id sets), the session and pick
-CRUD routes, the session board — including that `/drafts/board` still wins
-over `/drafts/{session_id}` — and the mock autopicker's route.
+Covers the session and pick CRUD routes, the session board (ownership, the
+scoring resolved from the session's league, its view knobs) and the mock
+autopicker's route.
 """
 
 from datetime import date, datetime
@@ -72,78 +71,6 @@ def service(monkeypatch):
 
     monkeypatch.setattr(draft_board_service.DraftBoardService, "get_board", staticmethod(fake))
     return state
-
-
-@pytest.mark.api
-def test_a_team_you_do_not_own_is_a_404(authed_client, service, monkeypatch):
-    _own(monkeypatch, team_id=7, league=_league())
-
-    res = authed_client.get("/v1/internal/drafts/board?team_id=999")
-
-    assert res.status_code == 404
-    assert res.json()["error_code"] == "TEAM_NOT_FOUND"
-    assert service["calls"] == []
-
-
-@pytest.mark.api
-def test_the_league_from_the_auth_context_becomes_the_scoring(authed_client, service, monkeypatch):
-    """No second database trip: `get_owned_team` already loaded the league."""
-    _own(monkeypatch, league=_league(point_weights={"pts": 2.0, "reb": 3.0}))
-
-    res = authed_client.get("/v1/internal/drafts/board?team_id=7")
-
-    assert res.status_code == 200
-    body = res.json()
-    assert body["data"][0]["player_id"] == 203999 and body["meta"]["value_kind"] == "fpts"
-    scoring = service["calls"][0]["scoring"]
-    assert scoring.format == "points"
-    assert scoring.points.weights == {"pts": 2.0, "reb": 3.0}
-    assert scoring.settings_synced is True
-
-
-@pytest.mark.api
-def test_a_category_league_resolves_to_its_own_categories(authed_client, service, monkeypatch):
-    _own(monkeypatch, league=_league(scoring_type="categories", categories=NINE_CAT,
-                                     category_win_mode="each_category"))
-
-    res = authed_client.get("/v1/internal/drafts/board?team_id=7")
-
-    assert res.status_code == 200
-    scoring = service["calls"][0]["scoring"]
-    assert scoring.is_categories
-    assert scoring.categories.keys == [c["key"] for c in NINE_CAT]
-
-
-@pytest.mark.api
-def test_picked_and_mine_pass_through_as_id_sets(authed_client, service, monkeypatch):
-    _own(monkeypatch, league=_league())
-
-    res = authed_client.get(
-        "/v1/internal/drafts/board?team_id=7&picked=201&picked=202&mine=203"
-    )
-
-    assert res.status_code == 200
-    assert service["calls"][0]["picked"] == {201, 202}
-    assert service["calls"][0]["mine"] == {203}
-
-
-@pytest.mark.api
-def test_both_default_to_empty(authed_client, service, monkeypatch):
-    _own(monkeypatch, league=_league())
-
-    assert authed_client.get("/v1/internal/drafts/board?team_id=7").status_code == 200
-    assert service["calls"][0]["picked"] == set() and service["calls"][0]["mine"] == set()
-
-
-@pytest.mark.api
-@pytest.mark.parametrize("query", ["", "team_id=7&picked=jokic", "team_id=7&mine=1.5"])
-def test_bad_params_are_422(authed_client, service, monkeypatch, query):
-    _own(monkeypatch, league=_league())
-
-    res = authed_client.get(f"/v1/internal/drafts/board?{query}")
-
-    assert res.status_code == 422
-    assert service["calls"] == []
 
 
 # ---- sessions and picks ----------------------------------------------------
@@ -416,11 +343,24 @@ def test_the_session_board_resolves_scoring_from_the_sessions_league(authed_clie
 
     assert res.status_code == 200 and res.json()["data"][0]["player_id"] == 203999
     call = service["calls"][0]
+    assert call["scoring"].format == "points" and call["scoring"].settings_synced is True
     assert call["scoring"].points.weights == {"pts": 2.0, "reb": 3.0}
     # Pick state comes from the session, not the query string.
     assert call["picked"] == set() and call["mine"] == set()
     assert call["session"].session_id == 12 and call["session"].league_size == 10
     assert call["session"].my_slot == 3 and call["session"].rounds == 13
+
+
+@pytest.mark.api
+def test_a_category_league_resolves_to_its_own_categories(authed_client, service, monkeypatch):
+    _own_session(monkeypatch, league=_league(scoring_type="categories", categories=NINE_CAT,
+                                             category_win_mode="each_category"))
+
+    assert authed_client.get("/v1/internal/drafts/12/board").status_code == 200
+
+    scoring = service["calls"][0]["scoring"]
+    assert scoring.is_categories
+    assert scoring.categories.keys == [c["key"] for c in NINE_CAT]
 
 
 @pytest.mark.api
@@ -463,16 +403,6 @@ def test_a_board_for_a_session_you_do_not_own_is_a_404(authed_client, service, m
     res = authed_client.get("/v1/internal/drafts/999/board")
     assert res.status_code == 404 and res.json()["error_code"] == "DRAFT_SESSION_NOT_FOUND"
     assert service["calls"] == []
-
-
-@pytest.mark.api
-def test_the_literal_board_path_is_not_read_as_a_session_id(authed_client, service, monkeypatch):
-    """`/drafts/board` must keep matching the stateless route, not `/{session_id}`."""
-    _own(monkeypatch, league=_league())
-    assert authed_client.get("/v1/internal/drafts/board?team_id=7").status_code == 200
-    # The stateless route carries view knobs but no session: no id means no
-    # picks are read and no slot is counted from.
-    assert service["calls"][0]["session"].session_id is None
 
 
 # ------------------------------ INIT sync ------------------------------- #
@@ -832,20 +762,9 @@ def test_the_recommendations_knob_defaults_to_cv_and_passes_espn_through(authed_
 
 
 @pytest.mark.api
-def test_the_stateless_board_takes_the_same_knob(authed_client, service, monkeypatch):
-    _own(monkeypatch, league=_league())
-
-    assert authed_client.get("/v1/internal/drafts/board?team_id=7").status_code == 200
-    assert authed_client.get("/v1/internal/drafts/board?team_id=7&rank_source=espn").status_code == 200
-
-    default, espn = service["calls"]
-    assert default["session"].rank_source == "cv" and espn["session"].rank_source == "espn"
-
-
-@pytest.mark.api
 def test_the_board_knob_defaults_to_espn_and_passes_cv_through(authed_client, service, monkeypatch):
     """`board` is the drafter's choice of whose rankings order the rows; ESPN by
-    default, Court Vision on request, on both the session and stateless boards."""
+    default, Court Vision on request."""
     _own_session(monkeypatch, league=_league())
 
     assert authed_client.get("/v1/internal/drafts/12/board").status_code == 200
@@ -855,18 +774,10 @@ def test_the_board_knob_defaults_to_espn_and_passes_cv_through(authed_client, se
     default, cv = service["calls"]
     assert default["session"].board_source == "espn" and cv["session"].board_source == "cv"
 
-    _own(monkeypatch, league=_league())
-    assert authed_client.get("/v1/internal/drafts/board?team_id=7&board=cv").status_code == 200
-    assert service["calls"][-1]["session"].board_source == "cv"
-
 
 @pytest.mark.api
-def test_the_board_knob_takes_my_team_on_both_boards(authed_client, service, monkeypatch):
+def test_the_board_knob_takes_my_team(authed_client, service, monkeypatch):
     """The third option: Court Vision's rankings re-ordered for the caller's roster."""
     _own_session(monkeypatch, league=_league())
     assert authed_client.get("/v1/internal/drafts/12/board?board=my_team").status_code == 200
-    assert service["calls"][-1]["session"].board_source == "my_team"
-
-    _own(monkeypatch, league=_league())
-    assert authed_client.get("/v1/internal/drafts/board?team_id=7&board=my_team").status_code == 200
     assert service["calls"][-1]["session"].board_source == "my_team"

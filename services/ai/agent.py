@@ -2,7 +2,7 @@
 The AI agent's turn: one user message in a conversation, answered with the
 tools and streamed as it happens (docs/AI_AGENT_PLAN.md § 1).
 
-A turn is the router's bounded loop grown up:
+A turn is a bounded tool loop:
 
 - **History.** The request is the conversation's earlier successful turns,
   replayed verbatim (services/ai/conversations.py), plus this turn's messages.
