@@ -3,7 +3,7 @@ from enum import Enum
 
 from pydantic import BaseModel, Field
 from typing import Optional
-from .common import ApiModel, BaseRequest, BaseResponse, LeagueInfo
+from .common import ApiModel, BaseRequest, BaseResponse
 from .espn import AcquisitionStatus, ValueKind
 
 
@@ -98,11 +98,6 @@ class StreamerFindReq(ApiModel):
         le=30,
         description="Number of days to use for rolling average calculation"
     )
-
-
-class StreamerReq(StreamerFindReq):
-    """The legacy `POST /streamers/find` body: the same options plus the league itself."""
-    league_info: LeagueInfo
 
 
 class StreamerResp(BaseResponse):

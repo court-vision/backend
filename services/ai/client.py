@@ -18,8 +18,8 @@ def get_client() -> AsyncAnthropic:
     if _client is None:
         if settings.anthropic_api_key is None:
             raise ServiceUnavailableError("AI_DISABLED", "The assistant is turned off")
-        # One retry: the request-level deadline (ai_request_timeout_seconds) is
-        # the real bound, and a second retry would mostly spend it waiting.
+        # One retry: the caller's own deadline (a turn's timeout) is the real
+        # bound, and a second retry would mostly spend it waiting.
         _client = AsyncAnthropic(
             api_key=settings.anthropic_api_key.get_secret_value(),
             timeout=60.0,

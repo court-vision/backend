@@ -336,23 +336,3 @@ class Game(BaseModel):
             .scalar()
         )
         return result
-
-    @classmethod
-    def get_teams_playing_on_date(cls, game_date: date) -> set[str]:
-        """
-        Get set of team abbreviations with games on a given date.
-
-        Args:
-            game_date: Date to check
-
-        Returns:
-            Set of team abbreviation strings (both home and away)
-        """
-        games = cls.select(cls.home_team_id, cls.away_team_id).where(
-            cls.game_date == game_date
-        )
-        teams = set()
-        for game in games:
-            teams.add(game.home_team_id)
-            teams.add(game.away_team_id)
-        return teams

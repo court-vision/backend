@@ -1,7 +1,7 @@
 """
 Dime in the Draft desk (the Dime autopilot plan, step 7; services/ai/draft.py):
 GET/PUT /v1/internal/drafts/{session_id}/dime, POST .../dime/notes and
-POST .../dime/seat, and the AI desk's Draft notes, GET /v1/internal/ai/draft-notes.
+POST .../dime/seat.
 """
 
 from datetime import datetime
@@ -73,28 +73,6 @@ class DimeDraftRoom(ApiModel):
 
 class DimeDraftRoomResp(BaseResponse):
     data: Optional[DimeDraftRoom] = None
-
-
-class DimeDraftDeskRoom(ApiModel):
-    """One of the user's draft rooms, with the notes Dime wrote in it."""
-
-    room_id: int
-    name: Optional[str] = Field(None, description="The user's own label for the room")
-    kind: str = Field(description="live, manual, mock or import")
-    status: str = Field(description="active, completed or abandoned")
-    team_id: Optional[int] = None
-    last_at: datetime = Field(description="When its newest note was started")
-    notes: list[DimeDraftNote] = Field(default_factory=list, description="Newest first")
-
-
-class DimeDraftDesk(ApiModel):
-    enabled: bool = Field(description="AI_ENABLED on the server")
-    switched_off: bool = Field(description="The account's Dime in draft rooms switch is off (its notes still list)")
-    rooms: list[DimeDraftDeskRoom] = Field(default_factory=list, description="The room with the newest note first")
-
-
-class DimeDraftDeskResp(BaseResponse):
-    data: Optional[DimeDraftDesk] = None
 
 
 class DimeDraftRoomReq(ApiModel):

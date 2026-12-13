@@ -13,8 +13,7 @@ spend and the check-in itself is autopilot spend) and, for a check-in, its kind
 in usr.ai_checkins. A row whose turn is gone (its chat was deleted) or was never
 written (the turn is running, or died) has no feature beyond its line.
 
-Not in the ledger, so not here: the evals run from a laptop, and the old
-`/ai/ask` and `/ai/route` routes, which keep their own daily quota.
+Not in the ledger, so not here: the evals run from a laptop.
 
 The caps editor writes usr.ai_caps (migration 0054). A line's cap, the whole
 app's (line `app`, migration 0056), or one user's cap on the desk or autopilot

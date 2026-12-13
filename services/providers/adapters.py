@@ -69,10 +69,6 @@ class FantasyProviderAdapter(Protocol):
         self, league_info: LeagueInfo, team_id: int | None = None
     ) -> ValidateLeagueResp: ...
 
-    async def get_team(
-        self, league_info: LeagueInfo, *, team_id: int | None = None
-    ) -> TeamDataResp: ...
-
     async def get_free_agents(
         self, league_info: LeagueInfo, count: int, *, team_id: int | None = None
     ) -> TeamDataResp: ...
@@ -128,14 +124,6 @@ class EspnAdapter:
         from services.espn_service import EspnService
 
         return await EspnService.check_league(league_info)
-
-    async def get_team(self, league_info: LeagueInfo, *, team_id: int | None = None):
-        from services.espn_service import EspnService
-
-        before = (league_info.espn_team_id, league_info.team_name)
-        resp = await EspnService.get_team_data(league_info, 0)
-        await _remember_espn_identity(team_id, before, league_info)
-        return resp
 
     async def get_free_agents(
         self, league_info: LeagueInfo, count: int, *, team_id: int | None = None
@@ -224,11 +212,6 @@ class YahooAdapter:
         from services.yahoo_service import YahooService
 
         return await YahooService.check_league(league_info, team_id)
-
-    async def get_team(self, league_info: LeagueInfo, *, team_id: int | None = None):
-        from services.yahoo_service import YahooService
-
-        return await YahooService.get_team_data(league_info, 0, team_id)
 
     async def get_free_agents(
         self, league_info: LeagueInfo, count: int, *, team_id: int | None = None

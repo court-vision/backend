@@ -92,7 +92,7 @@ class TestOneDefinition:
             assert fantasy_day() == date(2026, 3, 5)
 
     def test_a_lineup_day_is_finished_on_the_fantasy_day_rule(self):
-        """Lineup snapshots and /matchups/daily's roster choice share ESPN's 3 AM ET rule."""
+        """Lineup snapshots and the matchup's roster choice share ESPN's 3 AM ET rule."""
         from services import lineup_snapshot_service, matchup_history_service
         from services.matchup_days import fantasy_today
         assert lineup_snapshot_service.fantasy_today is fantasy_today

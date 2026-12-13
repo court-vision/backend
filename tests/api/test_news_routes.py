@@ -1,21 +1,17 @@
 """
-HTTP contracts for step 6 of the Dime autopilot plan: POST /v1/internal/jobs/checkins/events
-(data-platform's posts of verdict changes and news items, behind the pipeline token) and the
-public news reads, GET /v1/news (no blurbs) and GET /v1/players/{id}/news.
+HTTP contracts for step 6 of the Dime autopilot plan: the public news reads,
+GET /v1/news (no blurbs) and GET /v1/players/{id}/news.
 """
 
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 import pytest
 
 from core import pipeline_auth
 from services import news_service
-from services.ai import checkins, events
 
 pytestmark = pytest.mark.api
 
-EVENTS = "/v1/internal/jobs/checkins/events"
-AUTH = {"Authorization": "Bearer pipe-token"}
 AT = datetime(2026, 11, 5, 3, 12, tzinfo=timezone.utc)
 
 
@@ -28,48 +24,6 @@ def item(news_id=1):
     return news_service.Item(id=news_id, source="rotowire_rss", kind="injury", headline="Vit Krejci: Suffers leg fracture",
                              body="Krejci suffered a left leg fracture.", url="https://www.rotowire.com/x",
                              attribution="Rotowire", published_at=AT, players=((1630249, "Vit Krejci"),), teams=("ATL",))
-
-
-def test_events_need_the_pipeline_token(client, token):
-    assert client.post(EVENTS, json={}).status_code in (401, 403)
-    assert client.post(EVENTS, json={}, headers={"Authorization": "Bearer nope"}).status_code == 401
-
-
-def test_events_reach_the_receiver_as_keys_and_answer_what_started(client, token, monkeypatch):
-    calls = []
-
-    async def receive(availability, news):
-        calls.append((availability, news))
-        return {"off": False, "teams": 2, "facts": 2, "recorded": 1,
-                "started": [checkins.Started(41, 23, checkins.EVENT, date(2026, 11, 10))]}
-
-    monkeypatch.setattr(events, "receive", receive)
-    r = client.post(EVENTS, json={"availability": [{"player_id": 1628973, "game_date": "2026-11-10"}],
-                                  "news": [7]}, headers=AUTH)
-    assert r.status_code == 200, r.text
-    assert calls == [([(1628973, date(2026, 11, 10))], [7])]
-    body = r.json()
-    assert body["message"] == "Recorded 1 event(s)"
-    assert body["data"] == {"off": False, "teams": 2, "facts": 2, "recorded": 1,
-                            "started": [{"checkin_id": 41, "team_id": 23, "kind": "event", "date": "2026-11-10"}]}
-
-
-def test_events_switched_off_say_so(client, token, monkeypatch):
-    async def receive(availability, news):
-        return {"off": True, "teams": 0, "facts": 0, "recorded": 0, "started": []}
-
-    monkeypatch.setattr(events, "receive", receive)
-    r = client.post(EVENTS, json={"news": [7]}, headers=AUTH)
-    assert r.status_code == 200 and r.json()["message"] == "Events are off"
-
-
-@pytest.mark.parametrize("body", [
-    {"availability": [{"player_id": 0, "game_date": "2026-11-10"}]},
-    {"availability": [{"player_id": 1, "game_date": "tonight"}]},
-    {"news": list(range(501))},
-])
-def test_a_malformed_post_is_422(client, token, body):
-    assert client.post(EVENTS, json=body, headers=AUTH).status_code == 422
 
 
 def test_the_league_feed_has_no_blurbs(client, monkeypatch):

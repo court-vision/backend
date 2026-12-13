@@ -42,14 +42,12 @@ def execute_mocked_db_operations_without_postgres(monkeypatch):
     admission/cancellation behavior.
     """
     from api import deps
-    from api.v1.internal import lineups
     from core import health
 
     async def direct_run_db(operation_name, fn, *args, **kwargs):
         return await asyncio.to_thread(fn, *args, **kwargs)
 
     monkeypatch.setattr(deps, "run_db", direct_run_db)
-    monkeypatch.setattr(lineups, "run_db", direct_run_db)
     monkeypatch.setattr(health, "run_db", direct_run_db)
 
 
@@ -77,7 +75,7 @@ def make_test_app() -> FastAPI:
     """
     from fastapi import APIRouter
     from api.v1.internal import (
-        users, teams, lineups, yahoo,
+        teams, yahoo,
         matchups, streamers, notifications, api_keys,
         rankings as internal_rankings, sqlmate as internal_sqlmate,
         drafts, lineup_editor, jobs, team_streamers, roster_transactions,
@@ -125,9 +123,7 @@ def make_test_app() -> FastAPI:
 
     # Internal routes
     api_v1_internal = APIRouter(prefix="/v1/internal")
-    api_v1_internal.include_router(users.router)
     api_v1_internal.include_router(teams.router)
-    api_v1_internal.include_router(lineups.router)
     api_v1_internal.include_router(yahoo.router)
     api_v1_internal.include_router(matchups.router)
     api_v1_internal.include_router(streamers.router)

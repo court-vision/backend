@@ -220,25 +220,6 @@ class TestProviderCallsGetCredentials:
             "this is the 2026-08-28 outage"
         )
 
-    @pytest.mark.asyncio
-    async def test_team_insights_path_receives_credentials(self, monkeypatch):
-        from services import team_insights_service as tis
-
-        async def fake_credentials(team_id):
-            return LeagueInfo(**ESPN)
-        monkeypatch.setattr(tis.TeamService, "credentials_for", fake_credentials)
-
-        seen = {}
-        async def fake_espn(league_info, count):
-            seen["info"] = league_info
-            raise RuntimeError("stop here — we only care what was passed in")
-        monkeypatch.setattr(tis.EspnService, "get_team_data", fake_espn)
-
-        # get_team_insights swallows provider errors into an error envelope, so
-        # the assertion is on what it handed over, not on what it returned.
-        await tis.TeamInsightsService.get_team_insights(21)
-        assert getattr(seen.get("info"), "espn_s2", None) == "AEB-SECRET-COOKIE"
-
 
 async def _async(value):
     return value

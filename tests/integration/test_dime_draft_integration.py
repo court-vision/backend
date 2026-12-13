@@ -560,33 +560,6 @@ async def test_switched_off_the_room_shows_no_dime_and_refuses_every_start(team,
     assert view["switched_off"] is False and view["available"] is True
 
 
-async def test_the_ai_desk_lists_every_room_s_notes_by_room(team, pool):
-    first = await _room(team, name="First mock")
-    second = await _room(team)
-    a, _ = await draft._claim(first.session_id, team.user_id_id, draft.PLAN, None, False, {})
-    await draft._settle(a, draft.DONE, None, "Punt FT%.", None, 0)
-    b, _ = await draft._claim(second.session_id, team.user_id_id, draft.PICK, 3, False, {})
-    await draft._settle(b, draft.DONE, None, "Take him.", None, 0)
-    c, _ = await draft._claim(first.session_id, team.user_id_id, draft.RECAP, None, False, {})
-    # A note whose turn died reads as failed here too
-    AiDraftNote.update(created_at=datetime.now(timezone.utc) - timedelta(hours=1)).where(AiDraftNote.id == c).execute()
-    # Another user's room isn't listed
-    other = User.create(email="other@courtvision.dev", clerk_user_id="user_other_draft", created_at=datetime.utcnow())
-    theirs = (await DraftService.create_session(other.user_id, DraftSessionCreate(kind="mock", my_slot=1))).data
-    AiDraftNote.create(session_id=theirs.id, user_id=other.user_id, kind="plan", state="done", text="Theirs")
-
-    desk = await draft.desk_view(team.user_id_id)
-    assert desk["enabled"] is True and desk["switched_off"] is False
-    assert [r["room_id"] for r in desk["rooms"]] == [first.session_id, second.session_id]
-    assert desk["rooms"][0]["name"] == "First mock" and desk["rooms"][0]["kind"] == "mock"
-    assert [(n["kind"], n["state"]) for n in desk["rooms"][0]["notes"]] == [("recap", "failed"), ("plan", "done")]
-    assert desk["rooms"][0]["notes"][0]["reason"] == "stale"
-    # Switched off, the notes still list
-    await ai_settings.update(team.user_id_id, draft_rooms=False)
-    desk = await draft.desk_view(team.user_id_id)
-    assert desk["switched_off"] is True and len(desk["rooms"]) == 2
-
-
 async def test_a_live_room_never_seats_dime(team, pool):
     room = await _room(team, kind="live")
     with pytest.raises(ConflictError) as err:

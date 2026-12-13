@@ -277,9 +277,8 @@ class TestTheTools:
         return _run(tools.run_tool(name, raw, ctx=tools.ToolContext(user_id=42, conversation_id=7),
                                    allowed=tools.AGENT_TOOL_NAMES))
 
-    def test_they_are_the_agent_s_alone(self):
+    def test_they_are_the_agent_s(self):
         assert memory.MEMORY_TOOL_NAMES <= tools.AGENT_TOOL_NAMES
-        assert not memory.MEMORY_TOOL_NAMES & (tools.ASK_TOOL_NAMES | tools.ROUTER_TOOL_NAMES)
         for t in memory.MEMORY_TOOLS:
             assert t["input_schema"]["additionalProperties"] is False
 

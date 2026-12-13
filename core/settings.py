@@ -160,7 +160,7 @@ class Settings(BaseSettings):
     fantasy_writer_token: Optional[SecretStr] = None
     fantasy_writer_timeout_seconds: float = 30.0  # > the writer's own 20 s ESPN timeout
     fantasy_writer_max_in_flight: int = 2
-    # The late-scratch swap (POST /jobs/lineup/react, services/late_scratch_service.py):
+    # The late-scratch swap (POST /events/late-scratch, services/late_scratch_service.py):
     # a verdict change benches a ruled-out starter or starts a bench player now
     # available, as source 'availability', on each team whose Late scratches level
     # is act (notify only plans it, for the email). A team gets at most
@@ -171,37 +171,19 @@ class Settings(BaseSettings):
     # AI layer (docs/AI_LAYER_PLAN.md). AI_ENABLED is the kill switch: off, every
     # AI route answers 503 AI_DISABLED before any model call, so shipping the code
     # spends nothing until both the flag and ANTHROPIC_API_KEY are set. The hard
-    # dollar ceiling is the Anthropic Console workspace spend limit; the values
-    # below are the per-request and per-day bounds that sit under it.
+    # dollar ceiling is the Anthropic Console workspace spend limit; the monthly
+    # budgets and per-turn bounds below sit under it.
     ai_enabled: bool = False
     anthropic_api_key: Optional[SecretStr] = None
     # An Admin API key, only to read what Anthropic bills the organization (the Usage
     # and Cost Analytics API, services/ai/bill.py) for the AI spend page's bill check.
     # It can't send a message; unset, the check says so and nothing else changes.
     anthropic_admin_key: Optional[SecretStr] = None
-    # Chosen on the routing eval (evals/ai_route, 2026-10-02): Opus 5.5 at low effort
-    # routed 90 of 92 with no wasted lookups, at half the cost per question of
-    # Opus 5 at medium. Re-run the eval before changing either. Both are app-wide,
-    # so /ai/ask runs on them too: it has no caller yet and was last measured on
-    # Opus 5 at medium, so measure it again before Phase 2 (Tell) builds on it.
-    ai_model: str = "claude-opus-5-5"
-    ai_effort: str = "low"
-    # Model calls per request. The last one is made without tools, so a request
-    # always ends in an answer rather than a half-finished tool loop.
-    ai_max_model_calls: int = 4
-    # Tool executions per request across every turn; each result is input tokens.
-    ai_max_tool_calls: int = 8
-    # Fixed 24-hour windows in the shared rate-limit storage (Redis on Railway).
-    ai_user_daily_limit: int = 30
-    ai_global_daily_limit: int = 300
-    # Wall clock for a whole request, retries included (the SDK retries 429/5xx).
-    ai_request_timeout_seconds: float = 90.0
 
     # The AI agent (docs/AI_AGENT_PLAN.md): the AI desk's conversations. Also off
     # unless AI_ENABLED, and then only for the users listed here (internal
     # usr.users ids; env format is JSON: [12]). Opus 5.5 at medium effort is the
-    # user's choice (2026-10-13): its own model and effort, apart from the
-    # router's, because a turn reasons where a routed question only classifies.
+    # user's choice (2026-10-13).
     ai_agent_user_ids: list[int] = []
     ai_agent_model: str = "claude-opus-5-5"
     ai_agent_effort: str = "medium"
@@ -424,7 +406,7 @@ class Settings(BaseSettings):
             raise ValueError(f"log_level must be one of {valid_levels}")
         return upper_v
 
-    @field_validator("ai_effort", "ai_agent_effort", "analyst_effort")
+    @field_validator("ai_agent_effort", "analyst_effort")
     @classmethod
     def validate_ai_effort(cls, v: str) -> str:
         allowed = {"low", "medium", "high", "xhigh", "max"}
@@ -540,11 +522,6 @@ class Settings(BaseSettings):
         if not self.anthropic_api_key:
             raise ValueError("ANTHROPIC_API_KEY is required when AI_ENABLED is on")
         bounds = {
-            "ai_max_model_calls": self.ai_max_model_calls,
-            "ai_max_tool_calls": self.ai_max_tool_calls,
-            "ai_user_daily_limit": self.ai_user_daily_limit,
-            "ai_global_daily_limit": self.ai_global_daily_limit,
-            "ai_request_timeout_seconds": self.ai_request_timeout_seconds,
             "ai_monthly_budget_usd": self.ai_monthly_budget_usd,
             "ai_app_monthly_budget_usd": self.ai_app_monthly_budget_usd,
             "ai_agent_turn_max_usd": self.ai_agent_turn_max_usd,

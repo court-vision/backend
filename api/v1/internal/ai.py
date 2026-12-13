@@ -11,11 +11,9 @@ from fastapi import APIRouter, Body, Depends, Path, Query
 from fastapi.responses import StreamingResponse
 
 from api.deps import UserContext, get_db_user
-from core.errors import NotFoundError
 from schemas.ai import (
     AiAskResp,
     AiAsksResp,
-    AiAutopilotActionsResp,
     AiAutopilotReq,
     AiAutopilotResp,
     AiCheckinResp,
@@ -26,9 +24,7 @@ from schemas.ai import (
     AiConversationResp,
     AiDecisionVerdictReq,
     AiDecisionVerdictResp,
-    AiFeedbackData,
     AiFeedbackReq,
-    AiFeedbackResp,
     AiNoteCreateReq,
     AiNoteEditReq,
     AiNoteListResp,
@@ -45,84 +41,13 @@ from schemas.ai import (
     AiTurnFeedbackResp,
     AiTurnReq,
     AiUsageResp,
-    AskReq,
-    AskResp,
-    RouteReq,
-    RouteResp,
 )
 from schemas.common import ApiStatus, BaseResponse
-from services.ai import questions
 from services.ai.agent import Emitter
 from services.ai.agent_service import AgentService
 from services.ai.levels import Change
-from services.ai.service import AiService
 
 router = APIRouter(prefix="/ai", tags=["AI"])
-
-
-@router.post(
-    "/ask",
-    response_model=AskResp,
-    summary="Ask the assistant a question about NBA players",
-    description=(
-        "Answers by looking players up through Court Vision's own services; every number "
-        "in the answer comes from one of those lookups, listed in `tool_calls`. Each caller "
-        "has a daily allowance of questions, and the route is off unless AI_ENABLED is set."
-    ),
-    responses={
-        422: {"description": "Invalid question, or the assistant declined it (AI_DECLINED)"},
-        429: {"description": "The caller's daily allowance is used up (AI_QUOTA_EXCEEDED)"},
-        502: {"description": "The model provider failed (AI_UNAVAILABLE, AI_BUSY, AI_INCOMPLETE)"},
-        503: {"description": "Turned off (AI_DISABLED) or today's global budget is spent (AI_DAILY_BUDGET_REACHED)"},
-        504: {"description": "The assistant took too long (AI_TIMEOUT)"},
-    },
-)
-async def ask(req: AskReq, user: UserContext = Depends(get_db_user)) -> AskResp:
-    return await AiService.ask(req.question, user_id=user.user_id)
-
-
-@router.post(
-    "/route",
-    response_model=RouteResp,
-    summary="Route a question to the place that answers it",
-    description=(
-        "Returns one of three kinds. `show`: a Court Vision view, as a terminal or page `target` "
-        "the client applies. `statmuse`: an NBA stat question no view covers, with a server-built "
-        "`statmuse_url` the user opens. `cannot`: neither covers it, with `suggestions`. Every ID "
-        "in a target has been checked, and a fantasy team is always one of the caller's. Shares "
-        "the daily allowance with /ai/ask and is off unless AI_ENABLED is set."
-    ),
-    responses={
-        422: {"description": "Invalid question or context, or the assistant declined it (AI_DECLINED)"},
-        429: {"description": "The caller's daily allowance is used up (AI_QUOTA_EXCEEDED)"},
-        502: {"description": "The model provider failed (AI_UNAVAILABLE, AI_BUSY, AI_INCOMPLETE)"},
-        503: {"description": "Turned off (AI_DISABLED) or today's global budget is spent (AI_DAILY_BUDGET_REACHED)"},
-        504: {"description": "The assistant took too long (AI_TIMEOUT)"},
-    },
-)
-async def route(req: RouteReq, user: UserContext = Depends(get_db_user)) -> RouteResp:
-    return await AiService.route(req.question, req.context, user_id=user.user_id)
-
-
-@router.post(
-    "/questions/{question_id}/feedback",
-    response_model=AiFeedbackResp,
-    summary="Rate a routed answer",
-    description="Thumbs up or down on one of the caller's own routed questions; null clears it.",
-    responses={404: {"description": "No such question for this caller (AI_QUESTION_NOT_FOUND)"}},
-)
-async def question_feedback(
-    question_id: int = Path(..., gt=0),
-    req: AiFeedbackReq = Body(...),
-    user: UserContext = Depends(get_db_user),
-) -> AiFeedbackResp:
-    if not await questions.set_feedback(question_id, user.user_id, req.feedback):
-        raise NotFoundError("AI_QUESTION_NOT_FOUND", "Question not found")
-    return AiFeedbackResp(
-        status=ApiStatus.SUCCESS,
-        message="Feedback saved",
-        data=AiFeedbackData(question_id=question_id, feedback=req.feedback),
-    )
 
 
 # ---- The agent: the AI desk (docs/AI_AGENT_PLAN.md). Invite-only. ----
@@ -544,27 +469,6 @@ async def cancel_ask(
 ) -> AiAskResp:
     data = await AgentService.cancel_ask(user.user_id, ask_id)
     return AiAskResp(status=ApiStatus.SUCCESS, message="Ask cancelled", data=data)
-
-
-@router.get(
-    "/actions",
-    response_model=AiAutopilotActionsResp,
-    summary="Everything Dime did on its own",
-    description=(
-        "The moves Dime's check-ins handled themselves on automations at AI, newest first (with `team_id`, that "
-        "team's only): each one sent, or held back (blocked by a rule of the policy, refused by ESPN or the "
-        "route, or failed) and left as a chip, with the automation it counts under, the call Dime logged for it "
-        "and its check-in's conversation."
-    ),
-    responses={**_AGENT_ERRORS, 404: _CHECKIN_ERRORS[404]},
-)
-async def list_actions(
-    team_id: Optional[int] = Query(None, gt=0, le=2_147_483_647),
-    limit: int = Query(100, ge=1, le=200),
-    user: UserContext = Depends(get_db_user),
-) -> AiAutopilotActionsResp:
-    data = await AgentService.actions(user.user_id, team_id, limit)
-    return AiAutopilotActionsResp(status=ApiStatus.SUCCESS, message="Dime's moves", data=data)
 
 
 @router.get(

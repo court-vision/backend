@@ -125,7 +125,9 @@ def test_empty_states_stay_200_success(authed_client, client, owned, monkeypatch
     res = client.get("/v1/rankings/")
     assert res.status_code == 200 and res.json()["data"] == [] and "opening night" in res.json()["message"]
 
-    res = authed_client.post("/v1/internal/streamers/find", json={"league_info": LEAGUE_INFO})
+    from api.v1.internal import team_streamers
+    _stub(monkeypatch, team_streamers, "load_owned_league_info", SimpleNamespace())
+    res = authed_client.post("/v1/internal/teams/7/streamers/find", json={})
     assert res.status_code == 200 and res.json()["data"] is None and res.json()["status"] == "success"
 
 
@@ -207,12 +209,13 @@ def test_public_player_and_rankings_statuses(client, monkeypatch):
 
 
 @pytest.mark.api
-def test_streamer_bad_request_is_400(authed_client, monkeypatch):
+def test_streamer_bad_request_is_400(authed_client, owned, monkeypatch):
+    from api.v1.internal import team_streamers
     from services import streamer_service
+    _stub(monkeypatch, team_streamers, "load_owned_league_info", SimpleNamespace())
     _stub(monkeypatch, streamer_service.StreamerService, "find_streamers",
           BadRequestError("TARGET_DAY_OUT_OF_RANGE", "Day 9 is out of bounds. Matchup has 7 days (0-6)."))
-    res = authed_client.post("/v1/internal/streamers/find",
-                             json={"league_info": LEAGUE_INFO, "mode": "daily", "target_day": 9})
+    res = authed_client.post("/v1/internal/teams/7/streamers/find", json={"mode": "daily", "target_day": 9})
     assert res.status_code == 400 and res.json()["error_code"] == "TARGET_DAY_OUT_OF_RANGE"
 
 

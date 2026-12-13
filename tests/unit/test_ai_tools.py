@@ -53,21 +53,17 @@ def _stats_resp(message="Player stats fetched successfully"):
 @pytest.mark.unit
 class TestDefinitions:
     def test_every_definition_has_a_handler_and_every_handler_a_definition(self):
-        defined = {t["name"] for t in [*tools.TOOLS, *tools.ROUTER_TOOLS, *tools.AGENT_TOOLS,
-                                       *tools.CHECKIN_ONLY_TOOLS, *tools.STEERING_TOOLS, *tools.DRAFT_ONLY_TOOLS,
-                                       *tools.DIME_ASK_TOOLS, *tools.LEAGUE_ENGINE_TOOLS,
+        defined = {t["name"] for t in [*tools.AGENT_TOOLS, *tools.CHECKIN_ONLY_TOOLS, *tools.STEERING_TOOLS,
+                                       *tools.DRAFT_ONLY_TOOLS, *tools.DIME_ASK_TOOLS, *tools.LEAGUE_ENGINE_TOOLS,
                                        *tools.SIGNAL_TOOLS]}
         assert defined == set(tools._REGISTRY)
 
-    def test_the_router_resolves_names_and_never_loads_stats(self):
-        assert [t["name"] for t in tools.ROUTER_TOOLS] == ["search_players", "get_my_teams"]
-
     def test_schemas_forbid_extra_properties(self):
-        for tool in [*tools.TOOLS, *tools.ROUTER_TOOLS, *tools.AGENT_TOOLS, *tools.DIME_ASK_TOOLS]:
+        for tool in [*tools.AGENT_TOOLS, *tools.DIME_ASK_TOOLS]:
             assert tool["input_schema"]["additionalProperties"] is False, tool["name"]
 
     def test_no_tool_takes_an_espn_id(self):
-        for tool in [*tools.TOOLS, *tools.ROUTER_TOOLS, *tools.AGENT_TOOLS]:
+        for tool in tools.AGENT_TOOLS:
             assert not any("espn" in prop for prop in tool["input_schema"]["properties"]), tool["name"]
 
 
@@ -297,13 +293,8 @@ class TestGetMyTeams:
 @pytest.mark.unit
 class TestToolsets:
     def test_a_tool_outside_the_callers_toolset_is_unknown(self):
-        """The router's model never sees the stats tools; if it named one anyway, it would not run."""
-        outcome = asyncio.run(tools.run_tool("get_player_stats", {"player_id": 1}, allowed=tools.ROUTER_TOOL_NAMES))
-        assert outcome.is_error and "Unknown tool" in outcome.content
-
-    def test_ask_cannot_reach_the_team_lookup(self):
-        outcome = asyncio.run(tools.run_tool("get_my_teams", {}, ctx=tools.ToolContext(user_id=42),
-                                             allowed=tools.ASK_TOOL_NAMES))
+        """A model never sees the tools outside its conversation's list; if it named one anyway, it would not run."""
+        outcome = asyncio.run(tools.run_tool("get_player_stats", {"player_id": 1}, allowed=frozenset({"search_players"})))
         assert outcome.is_error and "Unknown tool" in outcome.content
 
 
@@ -505,7 +496,6 @@ class TestQueryStats:
         tool = next(t for t in tools.AGENT_TOOLS if t["name"] == "query_stats")
         assert tool is tools.AGENT_STATS_TOOLS[0]
         assert tools._REGISTRY["query_stats"].input_model is StatsSpec
-        assert "query_stats" not in tools.ASK_TOOL_NAMES and "query_stats" not in tools.ROUTER_TOOL_NAMES
         props = tool["input_schema"]["properties"]
         assert set(props) == set(StatsSpec.model_fields)
         assert tool["input_schema"]["required"] == ["grain", "metrics"]
@@ -553,7 +543,6 @@ class TestFantasyTools:
         assert [t["name"] for t in tools.AGENT_TOOLS[_APP - 5:_APP]] == ["project_matchup", "plan_streams",
                                                                       "propose_move", "get_lineup", "propose_lineup"]
         assert [t["name"] for t in tools.AGENT_FANTASY_TOOLS] == ["project_matchup", "plan_streams"]
-        assert "project_matchup" not in tools.ASK_TOOL_NAMES and "plan_streams" not in tools.ROUTER_TOOL_NAMES
         moves = tools.AGENT_FANTASY_TOOLS[0]["input_schema"]["properties"]["moves"]
         assert moves["items"]["additionalProperties"] is False and set(moves["items"]["properties"]) == {"add", "drop", "day"}
         value = tools.AGENT_FANTASY_TOOLS[1]["input_schema"]["properties"]["value"]
@@ -603,7 +592,7 @@ class TestProposeMove:
         assert tool["name"] == "propose_move" and tool["input_schema"]["additionalProperties"] is False
         assert set(tool["input_schema"]["properties"]) == {"team_id", "add", "drop", "day", "reason"}
         assert tool["input_schema"]["required"] == ["team_id", "reason"]
-        assert "propose_move" in tools.AGENT_TOOL_NAMES and "propose_move" not in tools.ASK_TOOL_NAMES
+        assert "propose_move" in tools.AGENT_TOOL_NAMES
 
     def test_the_handler_checks_the_team_and_passes_the_conversation(self, monkeypatch):
         seen = {}
@@ -662,7 +651,6 @@ class TestLineupTools:
         assert move["additionalProperties"] is False and set(move["properties"]) == {"player_id", "to_slot"}
         assert move["properties"]["to_slot"]["enum"][:3] == ["PG", "SG", "SF"] and "IR" in move["properties"]["to_slot"]["enum"]
         assert {"get_lineup", "propose_lineup"} <= tools.AGENT_TOOL_NAMES
-        assert not {"get_lineup", "propose_lineup"} & tools.ASK_TOOL_NAMES
 
     def test_the_handlers_check_the_team_and_the_proposal_needs_a_conversation(self, monkeypatch):
         seen = {}
@@ -762,10 +750,9 @@ class TestFindInApp:
         return asyncio.run(tools.run_tool("find_in_app", raw, ctx=tools.ToolContext(user_id=42, build=build),
                                           allowed=tools.AGENT_TOOL_NAMES))
 
-    def test_it_is_the_agent_s_alone_and_only_the_later_tools_follow_it(self):
+    def test_only_the_later_tools_follow_it(self):
         # Appended after the proposals; everything since is appended after it, never between
         assert [t["name"] for t in tools.AGENT_TOOLS[_APP + 1:]] == _AFTER_APP
-        assert "find_in_app" not in tools.ASK_TOOL_NAMES | tools.ROUTER_TOOL_NAMES
 
     def test_it_searches_the_map_of_the_build_the_user_has_open(self, loads):
         out = self._find({"query": "free agents market"})

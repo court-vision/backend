@@ -49,10 +49,3 @@ async def delete_table(request: Request, payload: dict[str, Any] = Body(...)):
     return passthrough(await sqlmate_client.proxy_request(
         "POST", "/users/delete_table", json=payload, authorization=_authorization(request)
     ))
-
-
-@router.post("/users/update_table", summary="Update a saved user table")
-async def update_table(request: Request, payload: dict[str, Any] = Body(...)):
-    return passthrough(await sqlmate_client.proxy_request(
-        "POST", "/users/update_table", json=payload, authorization=_authorization(request)
-    ))

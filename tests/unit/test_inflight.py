@@ -456,7 +456,7 @@ def test_a_write_still_goes_out_with_redis_down(shared_redis):
 @pytest.mark.unit
 @pytest.mark.parametrize("path, observed", [
     ("/v1/internal/teams/overview", True),
-    ("/v1/internal/jobs/lineup/react", True),
+    ("/v1/internal/jobs/lineup/evaluate", True),
     ("/v1/rankings", False),
     ("/ping", False),
 ])

@@ -117,7 +117,7 @@ def signed_in_as(monkeypatch):
 @pytest.mark.parametrize("method,path", [
     ("post", "/v1/internal/teams/add"),          # get_db_user -> get_current_user
     ("post", "/v1/internal/api-keys/"),          # verify_clerk_token directly
-    ("post", "/v1/internal/streamers/find"),     # get_current_user directly
+    ("post", "/v1/internal/sqlmate/users/save_table"),     # get_current_user directly
     ("delete", "/v1/internal/api-keys/k1"),
 ])
 def test_the_crawls_writes_are_403(signed_in_as, configured, method, path):

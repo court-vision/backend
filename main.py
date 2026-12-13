@@ -28,7 +28,7 @@ from services.fantasy_writer_client import start_fantasy_writer_runtime, stop_fa
 from services.providers.http import start_provider_runtime, stop_provider_runtime
 from services.providers.blocking import start_blocking_provider_runtime, stop_blocking_provider_runtime
 from services.schedule_service import assert_calendar_available
-from api.v1.internal import (users, teams, lineups, yahoo, matchups, streamers, notifications,
+from api.v1.internal import (teams, yahoo, matchups, streamers, notifications,
                              api_keys, rankings as internal_rankings, sqlmate as internal_sqlmate,
                              drafts, dime_draft, lineup_editor, jobs, team_streamers, roster_transactions,
                              scheduled_pickups, stream_lanes, holds, protections,
@@ -175,9 +175,7 @@ app.include_router(api_v1_public)
 
 # API v1 Internal routes
 api_v1_internal = APIRouter(prefix="/v1/internal")
-api_v1_internal.include_router(users.router)
 api_v1_internal.include_router(teams.router)
-api_v1_internal.include_router(lineups.router)
 api_v1_internal.include_router(yahoo.router)
 api_v1_internal.include_router(matchups.router)
 api_v1_internal.include_router(streamers.router)
@@ -187,7 +185,6 @@ api_v1_internal.include_router(internal_rankings.router)
 api_v1_internal.include_router(internal_sqlmate.router)
 api_v1_internal.include_router(drafts.router)
 api_v1_internal.include_router(dime_draft.router)
-api_v1_internal.include_router(dime_draft.desk_router)
 api_v1_internal.include_router(lineup_editor.router)
 api_v1_internal.include_router(lineup_snapshots.router)
 api_v1_internal.include_router(move_outcomes.router)
