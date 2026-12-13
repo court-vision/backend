@@ -720,7 +720,8 @@ async def propose_move(user_id: int, conversation_id: int, team: Any, league_inf
     try:
         out = await project_matchup(user_id, team, league_info,
                                     ProjectMatchupInput(team_id=team.team_id,
-                                                        moves=[MoveInput(add=args.add, drop=args.drop, day=day)]), now)
+                                                        moves=[MoveInput(add=args.add, drop=args.drop, day=day)]), now,
+                                    caller="propose_move")
         if out.get("before") is not None:
             projection = {"scoring": out["scoring"], "before": out["before"], "after": out["after"],
                           "change": out["change"]}

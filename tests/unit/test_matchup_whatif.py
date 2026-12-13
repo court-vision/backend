@@ -1,0 +1,270 @@
+"""
+services.matchup_whatif: the matchup's what-if and win chance priced by the features service on the
+engine's prices (Rust plan step 4c), with Python's projection and guess as the fallback.
+
+The matchup goes as the service takes it: the scores so far, both rosters with each player's game
+days left off our calendar, his stored average and whether he counts, the moves' adds once each and
+the moves in day order. The answer comes back as both finals, each move's games and points, and the
+win chance before and after. An answer that doesn't read back, a refusal or no service at all leaves
+Python's figures. A category league sends nothing.
+"""
+
+import asyncio
+from collections import deque
+from datetime import date
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from pydantic import SecretStr
+from structlog.testing import capture_logs
+
+from core.settings import settings
+from schemas.common import FantasyProvider
+from services import fantasy_client as fc
+from services import matchup_whatif as mw
+from services import optimizer_client as oc
+from services import optimizer_shadows
+from services.matchup_projection import Move, SidePlayer, apply_moves
+
+pytestmark = pytest.mark.unit
+
+START = date(2026, 12, 14)          # a Monday
+TODAY = date(2026, 12, 15)          # day 1
+ENGINE = {"version": 1765267200000, "as_of": "2026-12-15", "built_at": "2026-12-15T08:00:20", "stored_run": "abc"}
+WEEK = {"matchup_number": 9, "start_date": START, "end_date": date(2026, 12, 20), "current_day_index": 1,
+        "games": {"SAS": {"1": True, "3": True, "5": True}, "DEN": {"2": True, "4": True}, "BOS": {"1": True, "4": True}}}
+
+WEMBY = SidePlayer(1641705, "Victor Wembanyama", "SAS", 52.0, (1, 3, 5))
+GUARD = SidePlayer(202, "Guard", "DEN", 20.0, (2, 4))
+HURT = SidePlayer(203, "Hurt", "BOS", 30.0, (1, 4), counts=False)
+RIVAL = SidePlayer(301, "Rival", "BOS", 35.0, (1, 4))
+ADD = SidePlayer(401, "Streamer", "BOS", 18.0, (1, 4))
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+@pytest.fixture
+def service(monkeypatch):
+    """The service set up, an empty dashboard queue, and the league's weights read without a database."""
+    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
+    monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
+    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
+    monkeypatch.setattr(fc, "board_weights", lambda info, team_id=None: {"pts": 1.0, "reb": 1.2})
+
+    async def run_db(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(mw, "run_db", run_db)
+    monkeypatch.setattr(mw, "_paused_until", 0.0)
+    return monkeypatch
+
+
+MOVES = [Move(2, ADD, 202)]
+
+
+def python_what_if(moves=MOVES):
+    return apply_moves([WEMBY, GUARD, HURT], moves, last_day=6)
+
+
+def ask(moves=MOVES):
+    return run(mw.what_if(SimpleNamespace(), 23, start=START, today=TODAY, last_day=6, current=(100.0, 90.0),
+                          you=[WEMBY, GUARD, HURT], opponent=[RIVAL], moves=moves, python=python_what_if(moves),
+                          python_figures={"before": 296.0, "after": 312.0, "opponent": 160.0}, caller="test"))
+
+
+def rust_answer(*, moves=None, chance=(0.97, 0.98), players=5, priced=4, engine=ENGINE, you=(281.4, 297.9)):
+    moves = moves if moves is not None else [
+        {"day": 2, "add": 401, "add_games": 1, "add_points": 17.2, "drop": 202, "drop_games": 2, "drop_points": 37.5}]
+    return {"you": {"before": you[0], "after": you[1]}, "opponent": 158.3,
+            "win_chance": {"before": chance[0], "after": chance[1]}, "moves": moves, "priced": priced,
+            "players": players, "engine": engine, "ms": 0.2}
+
+
+def _status(code, error_code="MATCHUP_BAD_REQUEST"):
+    request = httpx.Request("POST", "http://features.test:8080/v1/matchup/whatif")
+    return httpx.HTTPStatusError(str(code), request=request,
+                                 response=httpx.Response(code, json={"error": "no", "code": error_code},
+                                                         request=request))
+
+
+# ---- the what-if --------------------------------------------------------------------------------
+
+
+def test_without_the_service_the_what_if_is_python_s(monkeypatch):
+    monkeypatch.setattr(settings, "features_token", None)
+    monkeypatch.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    assert ask() is None
+
+
+def test_the_what_if_goes_as_the_service_takes_it(service):
+    sent = {}
+
+    def answer(kind, body, context, check=None, on_failure=None):
+        sent.update(kind=kind, body=body, context=context)
+        return None
+
+    service.setattr(fc, "answer", answer)
+    # a stream: the add comes in on day 2 for the guard and goes out again on day 4 for Wemby's spot
+    assert ask([Move(2, ADD, 202), Move(4, None, 401)]) is None
+    assert sent["kind"] == "matchup_whatif"
+    assert sent["context"] == {"team_id": 23, "caller": "test", "moves": 2}
+    body = sent["body"]
+    assert (body["start"], body["today"], body["last_day"], body["current"]) == ("2026-12-14", "2026-12-15", 6, [100.0, 90.0])
+    assert body["weights"] == {"pts": 1.0, "reb": 1.2}
+    assert body["you"][0] == {"player_id": 1641705, "name": "Victor Wembanyama", "value": 52.0, "game_days": [1, 3, 5],
+                              "counts": True}
+    assert body["you"][2]["counts"] is False and [p["player_id"] for p in body["opponent"]] == [301]
+    assert [p["player_id"] for p in body["adds"]] == [401]          # once, though two moves name him
+    assert body["moves"] == [{"day": 2, "add": 401, "drop": 202}, {"day": 4, "add": None, "drop": 401}]
+
+
+def test_the_service_s_figures_are_the_what_if(service):
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer())
+    with capture_logs() as logs:
+        found = ask()
+    assert (found.before, found.after, found.opponent) == (281.4, 297.9, 158.3)
+    assert (found.chance_before, found.chance_after) == (0.97, 0.98)
+    assert found.moves == (mw.Applied(2, 401, 1, 17.2, 202, 2, 37.5),)
+    assert (found.priced, found.players, found.as_of) == (4, 5, date(2026, 12, 15))
+    (compared,) = [e for e in logs if e["event"] == "what_if_compared"]
+    assert compared["games_same"] is True and (compared["python_before"], compared["before"]) == (296.0, 281.4)
+    assert (compared["caller"], compared["moves"]) == ("test", 1)
+
+
+def test_moves_that_change_hands_other_games_are_logged_as_such(service):
+    moved = [{"day": 2, "add": 401, "add_games": 2, "add_points": 34.4, "drop": 202, "drop_games": 2,
+              "drop_points": 37.5}]
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(moves=moved))
+    with capture_logs() as logs:
+        assert ask() is not None
+    assert [e["games_same"] for e in logs if e["event"] == "what_if_compared"] == [False]
+
+
+def test_a_category_league_keeps_its_what_if(service):
+    service.setattr(fc, "board_weights", lambda info, team_id=None: None)
+    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("a category league has no points weights"))
+    assert ask() is None
+
+
+@pytest.mark.parametrize("failure", [
+    _status(400),
+    httpx.ConnectError("refused"),
+    rust_answer(engine=None),                                                     # no engine state
+    rust_answer(moves=[]),                                                        # a move missing
+    rust_answer(moves=[{"day": 3, "add": 401, "add_games": 1, "add_points": 17.2, "drop": 202, "drop_games": 2,
+                        "drop_points": 37.5}]),                                   # on another day
+    rust_answer(moves=[{"day": 2, "add": 401, "add_games": -1, "add_points": 17.2, "drop": 202, "drop_games": 2,
+                        "drop_points": 37.5}]),                                   # games below none
+    rust_answer(chance=(1.2, 0.9)),                                               # not a chance
+    rust_answer(you=(float("nan"), 297.9)),                                       # not a number
+    rust_answer(players=4),                                                       # other players than sent
+    rust_answer(priced=6),                                                        # more priced than sent
+])
+def test_a_what_if_python_can_t_use_is_python_s(service, failure):
+    def post(path, payload, timeout):
+        assert path == "/v1/matchup/whatif"
+        if isinstance(failure, Exception):
+            raise failure
+        return failure
+
+    service.setattr(oc, "post", post)
+    with capture_logs() as logs:
+        assert ask() is None
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["matchup_whatif"]
+    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("matchup_whatif", "failed")]
+    assert not [e for e in logs if e["event"] == "what_if_compared"]
+
+
+def test_a_coded_refusal_is_python_s_what_if_too(service):
+    service.setattr(oc, "post", lambda path, payload, timeout: (_ for _ in ()).throw(_status(422, "MATCHUP_REFUSED")))
+    with capture_logs() as logs:
+        assert ask() is None
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["matchup_whatif"]
+
+
+def test_a_timeout_pauses_the_asks_for_a_minute(service):
+    calls = []
+
+    def post(path, payload, timeout):
+        calls.append(path)
+        raise httpx.ReadTimeout("slow")
+
+    service.setattr(oc, "post", post)
+    assert ask() is None and ask() is None
+    assert calls == ["/v1/matchup/whatif"]
+    assert mw._paused_until > 0
+
+
+# ---- the matchup with no moves (get_matchup, Home) ----------------------------------------------
+
+
+def _player(nba_id, team, value, slot="PG", *, injured=False, live=None, name=None):
+    return SimpleNamespace(nba_player_id=nba_id, name=name or f"P{nba_id}", team=team, avg_points=value,
+                           lineup_slot=slot, injured=injured, live=live)
+
+
+def _read(*, fmt="points", start="2026-12-14", end="2026-12-20", game_date=None, live_rows=False):
+    tonight = SimpleNamespace(game_status=3) if live_rows else None
+    yours = [_player(1641705, "SAS", 52.0, live=tonight, name="Victor Wembanyama"), _player(202, "DEN", 20.0),
+             _player(203, "BOS", 30.0, "IR")]
+    theirs = [_player(301, "BOS", 35.0, live=SimpleNamespace(game_status=1) if live_rows else None)]
+    side = lambda score, proj, roster: SimpleNamespace(current_score=score, projected_score=proj,  # noqa: E731
+                                                       roster=roster)
+    return SimpleNamespace(scoring_format=fmt, matchup_period_start=start, matchup_period_end=end,
+                           your_team=side(140.0, 336.0, yours), opponent_team=side(90.0, 160.0, theirs),
+                           game_date=game_date)
+
+
+ESPN = SimpleNamespace(provider=FantasyProvider.ESPN)
+
+
+def projection(md, **kw):
+    return run(mw.projection(md, ESPN, 23, caller="test", week=WEEK, today=TODAY, **kw))
+
+
+def test_a_matchup_with_no_moves_is_priced_both_sides(service):
+    sent = {}
+
+    def post(path, payload, timeout):
+        sent.update(payload)
+        return rust_answer(moves=[], players=4, priced=3, chance=(0.93, 0.93), you=(320.5, 320.5))
+
+    service.setattr(oc, "post", post)
+    with capture_logs() as logs:
+        found = projection(_read())
+    assert (found.chance_before, found.before, found.opponent) == (0.93, 320.5, 158.3)
+    assert sent["moves"] == [] and sent["adds"] == [] and sent["current"] == [140.0, 90.0]
+    assert [p["game_days"] for p in sent["you"]] == [[1, 3, 5], [2, 4], [1, 4]]
+    assert [p["counts"] for p in sent["you"]] == [True, True, False]          # IR doesn't count
+    (compared,) = [e for e in logs if e["event"] == "matchup_chance_compared"]
+    assert compared["chance"] == 0.93 and compared["python"] is not None and compared["live"] is False
+
+
+def test_a_live_score_counts_tonight_once(service):
+    """The live score already has tonight's box scores in it: a player whose game has started doesn't
+    count tonight's game again; one whose game hasn't does."""
+    sent = {}
+    service.setattr(oc, "post", lambda path, payload, timeout: sent.update(payload) or rust_answer(
+        moves=[], players=4, priced=3))
+    projection(_read(game_date="2026-12-15", live_rows=True), live=True)
+    assert sent["you"][0]["game_days"] == [3, 5] and sent["opponent"][0]["game_days"] == [1, 4]
+    # box scores of another day than today: nothing to take out
+    projection(_read(game_date="2026-12-14", live_rows=True), live=True)
+    assert sent["you"][0]["game_days"] == [1, 3, 5]
+
+
+def test_a_matchup_the_calendar_doesn_t_hold_or_in_categories_asks_nothing(service):
+    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    assert projection(_read(start="2026-12-07", end="2026-12-13")) is None
+    assert projection(_read(fmt="categories")) is None
+    assert projection(None) is None
+
+
+def test_a_matchup_with_nothing_to_guess_from_or_a_failure_is_none(service):
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(moves=[], players=4, chance=(None, None)))
+    assert projection(_read()) is None
+    service.setattr(fc, "board_weights", lambda info, team_id=None: 1 / 0)
+    assert projection(_read()) is None                                       # a failed read never raises

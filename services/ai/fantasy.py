@@ -7,7 +7,8 @@ and "who should I stream", over the projection and the planners the Week desk us
   per-game value and line; this module turns the roster into `SidePlayer`s with
   their games per day off the season calendar, resolves the adds by NBA id, picks
   the drop when an add has none and the roster is full (the daily swap's rule), and
-  scores before and after with `services.matchup_projection`.
+  scores before and after with `services.matchup_projection`; in a points league the
+  features service prices each game on the pricing engine (`services.matchup_whatif`).
 - `plan_streams`: the joint plan for one to three streamed spots over the days left
   (`services.multi_stream_planner`, built as the stream lanes build theirs), under
   a value function of the agent's choosing (`services.stream_value`): the league's
@@ -39,7 +40,7 @@ from db.models.nba.player_season_stats import PlayerSeasonStats
 from db.models.nba.players import Player
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp
-from services import roster_protection, schedule_service
+from services import matchup_whatif, roster_protection, schedule_service
 from services.daily_actions_service import (
     BOARD_WINDOW_DAYS, MIN_SAMPLE_GAMES, DropEvidence, DropValue, season_prices, weigh_drop,
 )
@@ -57,6 +58,7 @@ from services.matchup_projection import (
     games_counted,
     points_projection,
 )
+from services.matchup_odds import points_chance
 from services.matchup_service import MatchupService
 from services.player_service import _normalize_name
 from services.player_value_service import PlayerValueService
@@ -166,8 +168,10 @@ PROJECT_MATCHUP: dict[str, Any] = {
         "order to one roster, so a player one move adds can be dropped by a later one (a "
         "stream). Returns the projection before and after: points, or in a categories league "
         "categories won plus each category's projected totals, the leader and whether the moves "
-        "flip it. The before figures are get_matchup's own projection. Assumes every counting "
-        "player starts every game he has."
+        "flip it. In a points league every game left is priced at the pricing engine's expected "
+        "points (both sides alike; each move's points beside its games, and the win chance before "
+        "and after), so the before figures can differ from get_matchup's projected scores; "
+        "`assumes` says how it was priced. Assumes every counting player starts every game he has."
     ),
     "input_schema": {
         "type": "object",
@@ -235,7 +239,8 @@ AGENT_FANTASY_TOOLS: list[dict[str, Any]] = [PROJECT_MATCHUP, PLAN_STREAMS]
 
 LABELS: dict[str, str] = {
     "day": "Day", "date": "Date", "add": "Add", "add_team": "Add team", "add_games": "Add games",
-    "drop": "Drop", "drop_team": "Drop team", "drop_games": "Drop games", "drop_chosen": "Drop by rule",
+    "add_points": "Add pts", "drop": "Drop", "drop_team": "Drop team", "drop_games": "Drop games",
+    "drop_points": "Drop pts", "drop_chosen": "Drop by rule",
     "projected_you_after": "Proj you after", "leader_after": "Leader after", "flips": "Flips",
     "spot": "Spot", "value": "Value", "switch": "Switch", "games_left": "Games left",
     "value_per_game": "Per game", "chosen_by": "Chosen by", "margin": "Margin", "weight": "Weight",
@@ -274,12 +279,8 @@ def _first_open_day(today: date, today_index: int, now: datetime) -> int:
     return today_index + 1 if tip is not None and now >= et_at(today, tip) else today_index
 
 
-def _game_days(week: Mapping[str, Any], team: Optional[str], from_day: int) -> tuple[int, ...]:
-    """The matchup days (0-based) from `from_day` on that `team` plays, off the calendar the projection reads."""
-    if not team:
-        return ()
-    games = week["games"].get(team) or week["games"].get(normalize_nba_abbrev(team)) or {}
-    return tuple(sorted(int(d) for d in games if int(d) >= from_day))
+# The matchup days (0-based) from a day on that a team plays, off the calendar the projection reads
+_game_days = matchup_whatif.game_days
 
 
 def _drop_evidence(league_info: LeagueInfo, espn_ids: list[int]) -> DropEvidence:
@@ -345,10 +346,8 @@ def _player(p: Optional[SidePlayer]) -> Optional[dict[str, Any]]:
 # ------------------------------- project_matchup ------------------------------- #
 
 
-def _counts(p: Any, provider: FantasyProvider) -> bool:
-    """Whether the projection counts a roster player: off IR and not injured (the provider builds' rule)."""
-    benched = ("IR", "IL", "IL+", "BE") if provider == FantasyProvider.YAHOO else ("IR", "")
-    return p.lineup_slot not in benched and not p.injured
+# Whether the projection counts a roster player: off IR and not injured (the provider builds' rule)
+_counts = matchup_whatif.counts
 
 
 def _add_values(scoring: Any, adds: Sequence[_Identity]) -> dict[int, tuple[Optional[float], Optional[str], Optional[StatLine]]]:
@@ -381,7 +380,10 @@ def _add_values(scoring: Any, adds: Sequence[_Identity]) -> dict[int, tuple[Opti
 
 
 async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args: ProjectMatchupInput,
-                          now: Optional[datetime] = None) -> dict[str, Any]:
+                          now: Optional[datetime] = None, *, caller: str = "project_matchup") -> dict[str, Any]:
+    """In a points league each game is priced at the pricing engine's expected points by the features
+    service (`services.matchup_whatif`, both sides alike), with Python's figures (each game at the
+    player's average, the matchup read's own projection) as the fallback."""
     now = now or datetime.now(timezone.utc)
     resp = await MatchupService.get_matchup_by_team_id(user_id, team.team_id, args.window)
     md = resp.data
@@ -561,8 +563,46 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     before_counted = games_counted(roster, last_day=last_day)
 
     start = week["start_date"]
+    opp_projected = md.opponent_team.projected_score
+    priced: Optional[matchup_whatif.WhatIf] = None
+    points: dict[str, Any] = {}
+    if categories is None:
+        current = float(md.your_team.current_score or 0.0)
+        before = points_projection(current, before_counted)
+        after = points_projection(current, what_if.counted)
+        priced = await matchup_whatif.what_if(
+            league_info, team.team_id, start=start, today=today, last_day=last_day,
+            current=(current, float(md.opponent_team.current_score or 0.0)), you=roster,
+            opponent=matchup_whatif.side_of(md.opponent_team.roster, week, today_index, provider),
+            moves=moves, python=what_if, python_figures={"before": before, "after": after, "opponent": opp_projected},
+            caller=caller)
+        if priced is not None:
+            before, after, opp_projected = priced.before, priced.after, priced.opponent
+            chance = (priced.chance_before, priced.chance_after)
+            assumes.append(
+                "Each game left is priced at the pricing engine's expected points (the player's line that night "
+                "times the chance he plays), both sides alike, so these figures can differ from get_matchup's "
+                "projected scores, which count each game at the player's average; a player the engine doesn't "
+                "price counts his average for each game.")
+        else:
+            opp_current = float(md.opponent_team.current_score or 0.0)
+            chance = (points_chance(current, opp_current, before, opp_projected),
+                      points_chance(current, opp_current, after, opp_projected))
+        points = {
+            "before": {"you": before, "opponent": opp_projected, "margin": round(before - opp_projected, 2)},
+            "after": {"you": after, "opponent": opp_projected, "margin": round(after - opp_projected, 2)},
+            "change": round(after - before, 2),
+            "win_chance": {"before": _rounded(chance[0]), "after": _rounded(chance[1])},
+            "categories": None,
+        }
+
     move_rows = []
     for i, applied in enumerate(what_if.moves):
+        if priced is not None:
+            add_points, drop_points = priced.moves[i].add_points, priced.moves[i].drop_points
+        else:
+            add_points = round(applied.add.value * applied.add_games, 2) if applied.add else 0.0
+            drop_points = round(applied.drop.value * applied.drop_games, 2) if applied.drop else 0.0
         move_rows.append({
             "day": applied.day,
             "date": start + timedelta(days=applied.day),
@@ -570,11 +610,13 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
             "add_player_id": applied.add.player_id if applied.add else None,
             "add_team": applied.add.team if applied.add else None,
             "add_games": applied.add_games,
+            **({"add_points": add_points} if categories is None and applied.add else {}),
             "availability": availability.get(applied.add.player_id) if applied.add else None,
             "drop": applied.drop.name if applied.drop else None,
             "drop_player_id": applied.drop.player_id if applied.drop else None,
             "drop_team": applied.drop.team if applied.drop else None,
             "drop_games": applied.drop_games,
+            **({"drop_points": drop_points} if categories is None and applied.drop else {}),
             "drop_chosen": chosen.get(i),
         })
 
@@ -590,17 +632,8 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
         "window": args.window,
         "moves": move_rows,
     }
-    opp_projected = md.opponent_team.projected_score
     if categories is None:
-        current = float(md.your_team.current_score or 0.0)
-        before = points_projection(current, before_counted)
-        after = points_projection(current, what_if.counted)
-        out.update({
-            "before": {"you": before, "opponent": opp_projected, "margin": round(before - opp_projected, 2)},
-            "after": {"you": after, "opponent": opp_projected, "margin": round(after - opp_projected, 2)},
-            "change": round(after - before, 2),
-            "categories": None,
-        })
+        out.update(points)
     else:
         cat = md.your_team.categories
         base = CategoryTeamScoreData(totals=dict(cat.totals) if cat else {}, raw=dict(cat.raw) if cat and cat.raw else None)
@@ -630,6 +663,10 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     out["assumes"] = assumes
     out["labels"] = LABELS
     return out
+
+
+def _rounded(chance: Optional[float]) -> Optional[float]:
+    return round(chance, 3) if chance is not None else None
 
 
 def _names(names: Iterable[str]) -> str:

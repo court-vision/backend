@@ -13,8 +13,9 @@ For each of the user's teams, side by side:
   the week's days (`MatchupService.weekly_of`);
 - the league's projection for the record, standing, playoff odds and this matchup's win
   chance (`league_projection`), kept SEASON_TTL and never waited on for long; where it has
-  no win chance (a categories league, another provider, a league still being projected) the
-  matchup's own numbers give a best guess (`services.matchup_odds`);
+  no win chance (a categories league, another provider, a league still being projected) a
+  points matchup's rosters priced by the pricing engine give one (`services.matchup_whatif`),
+  else the matchup's own numbers give a best guess (`services.matchup_odds`);
 - what is scheduled next: the day's auto-lineup, a pending pickup, a lane's next
   decision, Dime's next check-in.
 
@@ -96,7 +97,7 @@ from schemas.team_overview import (
     TeamOverview,
     TeamsOverviewData,
 )
-from services import matchup_hold
+from services import matchup_hold, matchup_whatif
 from services.ai import autonomy, checkins, levels
 from services.ai.automations import FILL_WINDOW_CLOSES, _pending_pickups, _todays_writes, fill_setting
 from services.availability_service import AvailabilityService
@@ -985,6 +986,12 @@ async def team_overview(team: OwnedTeamContext, acct: Account) -> TeamOverview:
                                                live.matchup_period if live is not None else None)
             if season_row is None:
                 season_state = "unavailable"
+    if win_chance is None and live is not None and live.scoring_format != "categories":
+        # no league projection's chance: both rosters' games left priced by the engine, before the
+        # guess from the read's own numbers (`matchup_of`)
+        priced = await matchup_whatif.projection(live, league_info, team_id, caller="home", live=True)
+        if priced is not None and priced.chance_before is not None:
+            win_chance = round(priced.chance_before, 3)
 
     if not matchup_ok:
         missing.append("matchup")

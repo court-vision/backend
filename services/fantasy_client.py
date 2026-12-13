@@ -25,6 +25,8 @@ per matchup, with your players' points per game beside them), so the desks read 
 - Step 4a adds the day's lineup (`day_plan`, asked by `services.day_plan`) and step 4b the
   streamer list and the day's swap (`streamers_rank`, asked by `services.stream_rank`), the kinds
   answered without engine state too (`ENGINE_OPTIONAL`): they then work on the stored averages.
+- Step 4c adds the matchup's what-if and win chance (`matchup_whatif`, asked by
+  `services.matchup_whatif`): it needs engine state, since without it the figures are Python's own.
 - The Python twins stay as the fallback until they are deleted (the plan's step 7).
 """
 
@@ -53,6 +55,7 @@ PATHS = {
     "day_plan": "/v1/day/plan",
     "streamers_rank": "/v1/streamers/rank",
     "players_season": "/v1/players/season",
+    "matchup_whatif": "/v1/matchup/whatif",
 }
 # The questions Rust answers; one left out goes back to Python alone.
 RUST_ANSWERS = frozenset(PATHS)
@@ -66,7 +69,9 @@ TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
             # A list of 300 free agents prices in about a millisecond; the Week desk's market waits on it
             "streamers_rank": httpx.Timeout(2.0, connect=0.5),
             # A board's players price in well under a millisecond; every lineup read waits on it
-            "players_season": httpx.Timeout(2.0, connect=0.5)}
+            "players_season": httpx.Timeout(2.0, connect=0.5),
+            # Two rosters' games left price in well under a millisecond; Dime and the Home desk wait on it
+            "matchup_whatif": httpx.Timeout(2.0, connect=0.5)}
 # Answered with or without engine state: the day's plan orders by the board's own values when the
 # engine has none (`services.day_plan`), the streamer list by the stored averages (`services.stream_rank`).
 ENGINE_OPTIONAL = frozenset({"day_plan", "streamers_rank"})
