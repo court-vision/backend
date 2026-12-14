@@ -130,7 +130,7 @@ def tick(monkeypatch):
                                                   paused_at=None, next_checkin_at=None)],
                             taken=set(), busy=False, ran=0, ran_scheduled_only=[], claims=[], started=[], swept=0,
                             broken=set(), running=None, nexts=[], next_game=None, sweeps=[], requeued=[],
-                            look_broken=set())
+                            look_broken=set(), done=[], kicked=[])
 
     async def live(team_ids=None):
         return [r for r in state.rows if team_ids is None or r.team_id_id in team_ids]
@@ -164,6 +164,13 @@ def tick(monkeypatch):
         state.requeued.append(list(ids))
         return 0
 
+    async def teams_done(ids):
+        return list(state.done)
+
+    async def kick_events(row, now):
+        state.kicked.append(row.team_id_id)
+        return None
+
     async def start(team_id, user_id, kind, nba_date, due_at, *, manual, now):
         # As the claim does: the slot is taken and the team runs it until its stale time
         state.started.append((team_id, kind, nba_date, manual))
@@ -190,6 +197,8 @@ def tick(monkeypatch):
     monkeypatch.setattr(checkins, "_claim", claim)
     monkeypatch.setattr(checkins, "_sweep", sweep)
     monkeypatch.setattr(checkins, "_requeue_stale", requeue_stale)
+    monkeypatch.setattr(checkins, "_teams_done", teams_done)
+    monkeypatch.setattr(checkins, "_kick_events", kick_events)
     monkeypatch.setattr(checkins, "_start", start)
     monkeypatch.setattr(checkins, "_running", running)
     monkeypatch.setattr(checkins, "_set_next", set_next)
@@ -365,6 +374,22 @@ class TestNamedLook:
         out = run(checkins.run_due(et(TUE, 9, 30), team_ids=[], checkin_ids=[5, 6]))
         assert tick.sweeps == [[5, 6]] and tick.requeued == [[5, 6]] and tick.started == []
         assert out["teams"] == 0
+
+    def test_the_team_of_a_check_in_that_died_gets_its_waiting_events_and_a_look(self, tick):
+        # Its turn never ended, so nothing kicked the events that came in while it ran
+        tick.taken, tick.done = {("night", MON), ("morning", TUE)}, [23]
+        out = run(checkins.run_due(et(TUE, 10), team_ids=[], checkin_ids=[5]))
+        assert out["teams"] == 1 and tick.kicked == [23] and tick.started == []
+        assert tick.nexts == [(23, et(TUE, 18, 15), None)]
+
+    def test_a_schedule_change_while_off_still_looks_at_the_teams_answered(self, tick, monkeypatch):
+        # Their checkin.due events are handled with the change: a look must be written or none comes again
+        monkeypatch.setattr(settings, "autopilot_enabled", False)
+        out = run(checkins.run_due(et(TUE, 9, 30), answering=[23]))
+        assert out["off"] is True and tick.started == [] and tick.nexts == [(23, et(TUE, 18, 15), None)]
+        tick.nexts = []
+        run(checkins.run_due(et(TUE, 9, 30)))
+        assert tick.nexts == []
 
     def test_a_look_that_can_t_be_written_fails_the_run(self, tick):
         tick.look_broken = {23}

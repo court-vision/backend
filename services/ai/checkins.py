@@ -346,6 +346,14 @@ def _sweep(before: datetime, now: datetime, ids: Optional[Sequence[int]] = None)
     return query.execute()
 
 
+@db_operation("ai.checkin_teams_done")
+def _teams_done(ids: Sequence[int]) -> list[int]:
+    """The teams of the named check-ins no longer running: failed as stale (by this run's sweep or an
+    earlier one) or ended."""
+    return [team_id for (team_id,) in AiCheckin.select(AiCheckin.team_id)
+            .where(AiCheckin.id.in_(list(ids)), AiCheckin.state != RUNNING).distinct().tuples()]
+
+
 @db_operation("ai.checkin_requeue_stale")
 def _requeue_stale(ids: Sequence[int], now: datetime) -> int:
     """Named check-ins still running and not stale yet (their event came early): back on the bus at
@@ -981,19 +989,28 @@ async def run_due(now: Optional[datetime] = None, *, team_ids: Optional[Sequence
     `team_ids` (their checkin.due events) looks at those teams only; a team among them that is paused,
     no longer its owner's or without CV AI access gets no next look. None looks at every switched-on
     team (a hand call, or the schedule changed). `checkin_ids` (checkin.stale) are failed when they are
-    still running past their stale time, and put back on the bus when not stale yet. `answering` are
-    the teams whose own events this run answers: their next look is written even when unchanged.
-    With the server's switch off nothing starts, and only the teams named are looked at again (at the
-    next check-in's opening, so the schedule carries on once it is back)."""
+    still running past their stale time, and put back on the bus when not stale yet; the team of each
+    one no longer running is looked at too, so the events that waited on it get their turn (a
+    check-in that ends on its own kicks them itself, one that died can't). `answering` are the teams
+    whose own events this run answers: their next look is written even when unchanged. With the
+    server's switch off nothing starts, and only the teams answered are looked at again, a schedule
+    change or not (at the next check-in's opening, so the schedule carries on once it is back)."""
     now = now or _now()
     off = not settings.ai_enabled or not settings.autopilot_enabled
     out: dict[str, Any] = {"off": off, "teams": 0, "started": [], "missed": 0, "skipped": 0, "stale": 0,
                            "requeued": 0}
+    freed: list[int] = []
     if checkin_ids:
         out["stale"] += await sweep_stale(now, checkin_ids)
         out["requeued"] += await _requeue_stale(checkin_ids, now)
+        freed = await _teams_done(checkin_ids)
     if team_ids is None and off:
-        return out
+        # A schedule change while off looks at no one, but the teams whose events came with it still
+        # get their next look: once those events are handled nothing else would write one
+        team_ids = list(answering)
+    forced = set(answering) if team_ids is None else set(team_ids)
+    if team_ids is not None and freed:
+        team_ids = list(dict.fromkeys([*team_ids, *freed]))
     if team_ids is not None and not team_ids:
         return out
     if not off:
@@ -1012,7 +1029,6 @@ async def run_due(now: Optional[datetime] = None, *, team_ids: Optional[Sequence
     days = sorted({s.nba_date for s in slots})
     upcoming = cal.upcoming(now)
     later = _Later(cal.today)
-    forced = set(answering) if team_ids is None else set(team_ids)
     failed: list[int] = []
     for row in rows:
         if not off:

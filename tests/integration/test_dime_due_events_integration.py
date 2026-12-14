@@ -258,6 +258,13 @@ def test_a_check_in_dropped_before_its_turn_frees_the_team_and_a_late_settle_doe
     assert _due("ask.due", "asks") == {}
 
 
+def test_the_teams_of_named_check_ins_no_longer_running(user, team):
+    running = _claim(user, team)
+    assert run(checkins._teams_done([running])) == []
+    run(checkins._sweep(_now(), _now() + timedelta(hours=1)))       # its process died
+    assert run(checkins._teams_done([running, running + 1000])) == [team.team_id]
+
+
 def test_a_named_look_writes_the_team_s_next_one(user, team, on, monkeypatch):
     monkeypatch.setattr(settings, "ai_agent_user_ids", [user.user_id])
     now = _now()
