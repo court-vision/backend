@@ -51,7 +51,7 @@ from services.game_context import GameContext
 from services.matchup_service import MatchupService
 from services.public_market_service import PublicMarketService, _snapshot_date
 from services.schedule_service import get_matchup_by_number, get_streaming_matchup
-from services import move_ledger, roster_protection
+from services import matchup_whatif, move_ledger, roster_protection
 from services import news_service
 from services.ai import (
     adds, app_map, asks, automations, decisions, draft as ai_draft, league, league_engine, memory, news as ai_news,
@@ -452,6 +452,18 @@ def _categories(md: Any) -> Optional[list[dict[str, Any]]]:
     return rows
 
 
+async def _win_chance(md: Any, league_info: LeagueInfo, team_id: int) -> dict[str, Any]:
+    """The matchup's win chance: in a points league from both sides' games left priced by the pricing
+    engine (`services.matchup_whatif`, with those finals as `win_chance_finals`), else guessed from the
+    read's own projections; {} with nothing to guess from."""
+    priced = await matchup_whatif.projection(md, league_info, team_id, caller="get_matchup")
+    if priced is not None and priced.chance_before is not None:
+        return {"win_chance": round(priced.chance_before, 3),
+                "win_chance_finals": {"you": priced.before, "opponent": priced.opponent}}
+    chance = ai_prices.win_chance(md)
+    return {"win_chance": chance} if chance is not None else {}
+
+
 async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str, Any]:
     _, league_info = await _owned(ctx, args.team_id)
     resp = await MatchupService.get_matchup_by_team_id(ctx.user_id, args.team_id, args.window)
@@ -476,7 +488,7 @@ async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str,
         "opponent": {"team_name": md.opponent_team.team_name, "score": md.opponent_team.current_score,
                      "projected": md.opponent_team.projected_score},
         "projected_margin": md.projected_margin,
-        **({"win_chance": chance} if (chance := ai_prices.win_chance(md)) is not None else {}),
+        **(await _win_chance(md, league_info, args.team_id)),
         "categories": _categories(md),
         "your_roster": mine,
         "opponent_roster": [_roster_row(p, prices=prices) for p in md.opponent_team.roster],
@@ -886,7 +898,9 @@ AGENT_READ_TOOLS: list[dict[str, Any]] = [
         "description": (
             "The team's current head-to-head matchup: dates, both teams' scores and projected "
             "finals, win_chance (the chance, from zero to one, that the user wins it, guessed from the "
-            "score so far and both projections, as the Home desk shows it), and both rosters (slot, "
+            "score so far and both projected finals, as the Home desk shows it; in a points league those "
+            "finals price each game left at the pricing engine's expected points and are given as "
+            "win_chance_finals, which can differ from `projected`), and both rosters (slot, "
             "games left this matchup, injury, avg_value over the window). In a points league a player "
             "also carries ros_per_game where the live projection prices him: expected points a game "
             "over the rest of the season on his team's schedule, games he is likely to miss counted "

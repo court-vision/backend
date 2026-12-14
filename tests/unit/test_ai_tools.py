@@ -382,6 +382,44 @@ class TestAgentTeamTools:
         assert (blk["you"], blk["projected_you"], blk["projected_opponent"], blk["projected_leader"]) == (0, 19, 23, "opp")
         assert (tov["you"], tov["projected_you"], tov["lower_is_better"]) == (None, 30, True)
 
+    def test_a_points_matchups_win_chance_comes_from_the_engine_priced_finals(self, owns_22, monkeypatch):
+        """Rust plan step 4c: both rosters' games left priced by the service, those finals beside the
+        chance; without the service the guess from the read's own projections."""
+        from services import matchup_whatif
+        from services.matchup_service import MatchupService
+
+        md = SimpleNamespace(
+            matchup_period=1, matchup_period_start="2026-10-20", matchup_period_end="2026-10-26",
+            scoring_format="points", projected_margin=20.0, category_comparison=None,
+            projected_category_comparison=None,
+            your_team=SimpleNamespace(team_name="Mine", current_score=400.0, projected_score=980.0,
+                                      roster=[_player(5104157, 1641705, "Victor Wembanyama", team="SAS")]),
+            opponent_team=SimpleNamespace(team_name="Theirs", current_score=390.0, projected_score=960.0, roster=[]),
+        )
+
+        async def matchup(user_id, team_id, window):
+            return SimpleNamespace(data=md, message="ok")
+
+        asked = []
+
+        async def priced(md_, league_info, team_id, *, caller, **kw):
+            asked.append((team_id, caller))
+            return matchup_whatif.WhatIf(before=951.25, after=951.25, opponent=972.5, chance_before=0.4137,
+                                         chance_after=0.4137, moves=(), priced=1, players=1, as_of=date(2026, 10, 21))
+        monkeypatch.setattr(MatchupService, "get_matchup_by_team_id", staticmethod(matchup))
+        monkeypatch.setattr(matchup_whatif, "projection", priced)
+
+        body = json.loads(_agent("get_matchup", {"team_id": 22}).content)
+        assert asked == [(22, "get_matchup")]
+        assert body["win_chance"] == 0.414 and body["win_chance_finals"] == {"you": 951.25, "opponent": 972.5}
+        assert (body["you"]["projected"], body["opponent"]["projected"]) == (980.0, 960.0)   # the read's own
+
+        async def unpriced(*a, **k):
+            return None
+        monkeypatch.setattr(matchup_whatif, "projection", unpriced)
+        body = json.loads(_agent("get_matchup", {"team_id": 22}).content)
+        assert "win_chance_finals" not in body and 0.5 < body["win_chance"] < 1
+
     def test_free_agents_are_cut_to_the_limit_with_nba_ids(self, owns_22, monkeypatch):
         from services.streamer_service import StreamerService
         seen = []

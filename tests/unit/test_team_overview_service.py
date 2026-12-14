@@ -733,6 +733,38 @@ def test_one_team_that_cannot_be_read_never_fails_the_others(monkeypatch):
     assert data.next_deadline_at == TIP and by_id[24].state == "set"
 
 
+def test_without_the_league_projections_chance_the_engine_priced_rosters_give_one(monkeypatch):
+    """Rust plan step 4c: a points matchup the league projection has no chance for asks the service
+    for one on both rosters' games left (the live score, tonight counted once), before the guess
+    from the read's own numbers; one the projection has a chance for never asks."""
+    svc.clear()
+    h = Harness(monkeypatch, [team_ctx(21, "Finest"), team_ctx(24, "Minomjep")], account())
+    h.boards = {21: _actions(), 24: _actions()}
+    h.matchups = {21: svc._MatchupRead(live=_live(), days=[]), 24: svc._MatchupRead(live=_live(), days=[])}
+    h.seasons = {24: ("ready", SimpleNamespace(projection=PROJECTION, as_of=NOW))}
+    asked = []
+
+    async def priced(md, league_info, team_id, *, caller, **kw):
+        asked.append((team_id, caller, kw.get("live")))
+        return svc.matchup_whatif.WhatIf(before=951.0, after=951.0, opponent=972.0, chance_before=0.3712,
+                                         chance_after=0.3712, moves=(), priced=5, players=7, as_of=DAY)
+
+    monkeypatch.setattr(svc.matchup_whatif, "projection", priced)
+    by_id = {t.team_id: t for t in h.overview().teams}
+    assert asked == [(21, "home", True)]
+    assert by_id[21].matchup.win_chance == 0.371
+    assert by_id[21].matchup.your_projected == 980.0                     # the read's own projection still shows
+    assert by_id[24].matchup.win_chance == 0.64                          # the league projection's
+
+    async def unpriced(*a, **k):
+        return None
+
+    monkeypatch.setattr(svc.matchup_whatif, "projection", unpriced)
+    svc.clear()                                                          # the overview is kept a while
+    by_id = {t.team_id: t for t in h.overview().teams}
+    assert by_id[21].matchup.win_chance == svc.guessed_chance(_live())
+
+
 def _team(team_id, state, chance=0.5, *, due=None, matchup=True):
     items = [svc.OverviewItem(standing=state, deadline_at=due, action=START)] if state in ("needs_you", "your_call") else []
     line = svc.OverviewMatchup(matchup_period=5, start="2026-11-16", end="2026-11-22", opponent_name="Rival",

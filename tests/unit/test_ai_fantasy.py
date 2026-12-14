@@ -24,7 +24,9 @@ from schemas.matchup import (
     MatchupResp,
     MatchupTeamResp,
 )
+from services import matchup_whatif
 from services.ai import fantasy
+from services.matchup_odds import points_chance
 from services.daily_actions_service import DropEvidence
 from services.espn_service import PoolEntry
 from services.player_value_service import PlayerValueService
@@ -139,6 +141,59 @@ def test_a_swap_on_a_day_moves_the_games_and_the_before_is_the_matchup_reads_pro
     assert (move["drop"], move["drop_player_id"], move["drop_games"], move["drop_chosen"]) == ("B", 1002, 2, None)
     assert (out["today"], out["first_open_day"], out["last_day"], out["scoring"]) == (1, 1, 6, "points")
     assert "labels" in out and any("starts every game" in a for a in out["assumes"])
+
+
+@pytest.mark.unit
+def test_without_the_service_the_points_and_the_win_chance_are_python_s(what_if):
+    out = project([{"add": 2001, "drop": 1002, "day": 3}])
+    (move,) = out["moves"]
+    assert (move["add_points"], move["drop_points"]) == (50.0, 40.0)       # 25 x 2 and 20 x 2
+    assert out["win_chance"] == {"before": round(points_chance(100.0, 90.0, 250.0, 240.0), 3),
+                                 "after": round(points_chance(100.0, 90.0, 260.0, 240.0), 3)}
+    assert not any("pricing engine" in a for a in out["assumes"])
+    # dropping Hurt (injured, so off the projection already) takes no points, though his games change hands
+    (move,) = project([{"add": 2001, "drop": 1003, "day": 3}])["moves"]
+    assert (move["drop_games"], move["drop_points"]) == (3, 0.0)                 # days 3, 5, 6
+
+
+@pytest.mark.unit
+def test_the_service_prices_the_what_if_on_the_engine_both_sides_alike(what_if, monkeypatch):
+    """Rust plan step 4c: in a points league the service's figures are the what-if, the moves Python
+    applied; the moves' rows carry its points."""
+    asked = {}
+
+    async def priced(league_info, team_id, **kw):
+        asked.update(kw, team_id=team_id)
+        return matchup_whatif.WhatIf(before=231.5, after=238.25, opponent=262.0, chance_before=0.21,
+                                     chance_after=0.27, moves=(matchup_whatif.Applied(3, 2001, 2, 44.5, 1002, 2, 37.75),),
+                                     priced=4, players=4, as_of=date(2026, 10, 21))
+
+    monkeypatch.setattr(fantasy.matchup_whatif, "what_if", priced)
+    out = project([{"add": 2001, "drop": 1002, "day": 3}])
+    assert asked["team_id"] == 7 and asked["caller"] == "project_matchup"
+    assert (asked["start"], asked["today"], asked["last_day"], asked["current"]) == (date(2026, 10, 20), date(2026, 10, 21), 6, (100.0, 90.0))
+    assert [p.player_id for p in asked["you"]] == [1001, 1002, 1003] and asked["opponent"] == []
+    assert [(m.day, m.add.player_id, m.drop_id) for m in asked["moves"]] == [(3, 2001, 1002)]
+    assert asked["python_figures"] == {"before": 250.0, "after": 260.0, "opponent": 240.0}
+    assert out["before"] == {"you": 231.5, "opponent": 262.0, "margin": -30.5}
+    assert out["after"] == {"you": 238.25, "opponent": 262.0, "margin": -23.75} and out["change"] == 6.75
+    assert out["win_chance"] == {"before": 0.21, "after": 0.27}
+    (move,) = out["moves"]
+    assert (move["add_games"], move["add_points"], move["drop_games"], move["drop_points"]) == (2, 44.5, 2, 37.75)
+    assert any("pricing engine" in a for a in out["assumes"])
+
+
+@pytest.mark.unit
+def test_a_categories_what_if_never_asks_the_service(what_if, monkeypatch):
+    async def never(*a, **k):
+        pytest.fail("asked")
+
+    monkeypatch.setattr(fantasy.matchup_whatif, "what_if", never)
+    what_if.scoring = CATEGORY
+    what_if.resp = matchup([roster_player(*A, line=StatLine(pts=20)), roster_player(*B, line=StatLine(pts=10))],
+                           scoring_format="categories", categories=CategoryTeamScore(totals={"pts": 100.0}))
+    out = project([{"add": 2001, "drop": 1002, "day": 3}])
+    assert "win_chance" not in out and "add_points" not in out["moves"][0]
 
 
 @pytest.mark.unit
@@ -319,6 +374,13 @@ def test_moves_chain_and_bad_ones_are_refused(what_if):
         project([{"drop": 2001}])
     with pytest.raises(AppError, match="already on the roster"):
         project([{"add": 2001}, {"add": 2001}], team_=team(slots=9))
+
+
+@pytest.mark.unit
+def test_adding_the_opponents_player_is_refused_he_would_count_for_both_sides(what_if):
+    what_if.resp.data.opponent_team.roster = [roster_player(201, 2001, "FA", "LAL", 25.0, "PG")]
+    with pytest.raises(AppError, match="FA is on your opponent's roster"):
+        project([{"add": 2001, "drop": 1002, "day": 3}])
 
 
 @pytest.mark.unit

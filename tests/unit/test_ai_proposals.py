@@ -308,8 +308,9 @@ def proposing(checks, monkeypatch):
     async def read_board(team, league_info):
         return h.board
 
-    async def project(user_id, team, league_info, args, now=None):
+    async def project(user_id, team, league_info, args, now=None, *, caller="project_matchup"):
         h.projected = (user_id, team.team_id, args.moves[0].add, args.moves[0].drop, args.moves[0].day)
+        h.caller = caller
         if h.projection_error:
             raise h.projection_error
         return h.projection
