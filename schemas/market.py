@@ -77,20 +77,6 @@ class PlayerProjectionResp(BaseResponse):
     data: PlayerProjectionData | None = None
 
 
-class PlayerProjectionsData(ApiModel):
-    season: str
-    source: Literal["espn"] = "espn"
-    as_of_date: date | None = None
-    players: list[PlayerProjectionData] = Field(default_factory=list)
-    total: int
-    limit: int
-    offset: int
-
-
-class PlayerProjectionsResp(BaseResponse):
-    data: PlayerProjectionsData | None = None
-
-
 class MarketMeasurements(ApiModel):
     overall_rank: int | None = None
     adp: float | None = None

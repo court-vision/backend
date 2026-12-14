@@ -10,7 +10,7 @@ verdict per player and game date. This module is every backend read of them:
 - `player_news`: the items about one player, newest first (Scout, the public
   route, Dime's get_player_news).
 - `news_feed`: the league's items, filtered by kind, NBA team, players or time
-  (the public route, which leaves the body out, and Dime's get_news).
+  (Dime's get_news).
 - `latest_item`: a player's newest item, for get_player_status.
 - `verdict_for`: a player's verdict for today's game, or his next one.
 
@@ -133,12 +133,12 @@ def _feed(since: datetime, kinds: Optional[Sequence[str]], team: Optional[str],
     return _items(rows)
 
 
-async def news_feed(*, since: Optional[datetime] = None, hours: int = 24, kinds: Optional[Iterable[str]] = None,
-                    team: Optional[str] = None, player_ids: Optional[Iterable[int]] = None, limit: int = 20,
+async def news_feed(*, hours: int = 24, kinds: Optional[Iterable[str]] = None, team: Optional[str] = None,
+                    player_ids: Optional[Iterable[int]] = None, limit: int = 20,
                     now: Optional[datetime] = None) -> list[Item]:
-    """The league's items since `since` (default the last `hours`), newest first."""
+    """The league's items of the last `hours`, newest first."""
     now = now or datetime.now(timezone.utc)
-    start = since or now - timedelta(hours=hours)
+    start = now - timedelta(hours=hours)
     wanted = [k for k in (kinds or []) if k in NEWS_KINDS]
     return await run_db("news.feed", _feed, start, wanted or None, team,
                         None if player_ids is None else sorted(set(player_ids)), max(1, min(limit, MAX_LIMIT)))

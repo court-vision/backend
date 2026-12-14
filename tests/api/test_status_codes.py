@@ -193,7 +193,7 @@ def test_team_routes_404_and_400(authed_client, owned, monkeypatch):
 def test_public_player_and_rankings_statuses(client, monkeypatch):
     from services import player_service, rankings_service
     _stub(monkeypatch, player_service.PlayerService, "get_player_stats", NotFoundError("PLAYER_NOT_FOUND", "Player not found"))
-    res = client.get("/v1/players/0/stats")
+    res = client.get("/v1/players/stats?player_id=0")
     assert res.status_code == 404
     body = res.json()
     assert body["status"] == "not_found" and body["error_code"] == "PLAYER_NOT_FOUND" and body["data"]["correlation_id"]

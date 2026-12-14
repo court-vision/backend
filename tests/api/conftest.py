@@ -86,9 +86,8 @@ def make_test_app() -> FastAPI:
         rankings, players, games,
         teams as public_teams,
         ownership, analytics, schedule,
-        live as live_public, playoffs,
+        live as live_public,
         sqlmate as public_sqlmate,
-        news as public_news,
     )
 
     app = FastAPI(title="Court Vision API (test)")
@@ -116,9 +115,7 @@ def make_test_app() -> FastAPI:
     api_v1_public.include_router(analytics.router)
     api_v1_public.include_router(schedule.router)
     api_v1_public.include_router(live_public.router)
-    api_v1_public.include_router(playoffs.router)
     api_v1_public.include_router(public_sqlmate.router)
-    api_v1_public.include_router(public_news.router)
     app.include_router(api_v1_public)
 
     # Internal routes

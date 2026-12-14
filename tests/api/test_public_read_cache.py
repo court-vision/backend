@@ -183,7 +183,6 @@ ROUTES = [
     ("/v1/players/203999/profile", "player_profile_service", "PlayerProfileService", "get_profile", PROFILE, "PLAYER_PROFILE"),
     ("/v1/players/203999/projection", "public_market_service", "PublicMarketService", "get_projection", PROJECTION, "PLAYER_PROJECTION"),
     ("/v1/players/stats?player_id=203999", "player_service", "PlayerService", "get_player_stats", STATS, "PLAYER_STATS"),
-    ("/v1/players/203999/stats?window=l5", "player_service", "PlayerService", "get_player_stats", STATS, "PLAYER_STATS"),
     ("/v1/players/203999/trends", "trends_service", "TrendsService", "get_player_trends", TRENDS, "PLAYER_TRENDS"),
     ("/v1/players/203999/percentiles", "player_service", "PlayerService", "get_player_percentiles", PERCENTILES, "PLAYER_PERCENTILES"),
     ("/v1/teams/DEN/schedule?limit=82", "team_schedule_service", "TeamScheduleService", "get_team_schedule", SCHEDULE, "TEAM_SCHEDULE"),
@@ -420,16 +419,6 @@ def test_stats_keys_separate_every_lookup_parameter(client, monkeypatch):
     assert misses(client, urls) == ["MISS"] * len(urls)
     assert misses(client, urls) == ["HIT"] * len(urls)
     assert service.await_count == len(urls)
-
-
-def test_the_stats_path_route_shares_the_query_routes_entry(client, monkeypatch):
-    service = stub(monkeypatch, "player_service", "PlayerService", "get_player_stats", STATS)
-
-    assert client.get("/v1/players/stats?player_id=203999&window=l5").headers["x-cache"] == "MISS"
-    assert client.get("/v1/players/203999/stats?window=l5").headers["x-cache"] == "HIT"
-    assert client.get("/v1/players/203999/stats").headers["x-cache"] == "MISS"   # window=season
-    service.assert_any_await(espn_id=None, player_id=203999, name=None, team=None, window="l5")
-    assert service.await_count == 2
 
 
 def test_projection_keys_resolve_the_default_season_and_keep_as_of(client, monkeypatch):

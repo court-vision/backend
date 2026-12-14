@@ -271,50 +271,6 @@ def test_projection_omissions_are_empty_and_unknown_players_are_404():
         PublicMarketService.get_projection.__wrapped__(999)
 
 
-def test_bulk_projections_resolve_snapshots_search_accents_and_page_stably():
-    player(1, "Nikola Jokić")
-    player(2, "Aaron Alpha")
-    player(3, "Aaron Alpha")
-    player(4, "Rookie Four")
-    PlayerProjection.record_projection(1, SEASON, OLD, {"pts": 30})
-    PlayerProjection.record_projection(2, SEASON, OLD, {"pts": 10})
-    PlayerProjection.record_projection(1, SEASON, NEW, {"pts": 25, "fgm": 9, "fga": 18})
-    PlayerProjection.record_projection(2, SEASON, NEW, {"pts": 11})
-    PlayerProjection.record_projection(3, SEASON, NEW, {"pts": 12})
-    PlayerProjection.record_projection(
-        4,
-        SEASON,
-        NEW,
-        {"pts": 15, "fg3m": 1, "fg3a": 0},
-        projected_gp=None,
-    )
-
-    response = PublicMarketService.get_projections.__wrapped__(limit=2, offset=1)
-
-    assert response.data.as_of_date == NEW
-    assert response.data.total == 4
-    assert [item.player_id for item in response.data.players] == [3, 1]
-    assert response.data.players[1].stats.fg_pct == 0.5
-    assert response.data.players[1].stats.reb is None
-
-    historical = PublicMarketService.get_projections.__wrapped__(as_of=date(2026, 3, 3))
-    assert historical.data.as_of_date == OLD
-    assert [item.player_id for item in historical.data.players] == [2, 1]
-    assert historical.data.players[1].stats.pts == 30
-
-    searched = PublicMarketService.get_projections.__wrapped__(name="JOKIC")
-    assert [item.player_id for item in searched.data.players] == [1]
-
-    rookie = PublicMarketService.get_projections.__wrapped__(name="Rookie").data.players[0]
-    assert rookie.projected_gp is None
-    assert rookie.stats.fg3_pct is None
-    assert PlayerSeasonStats.select().where(PlayerSeasonStats.player == 4).count() == 0
-
-    empty = PublicMarketService.get_projections.__wrapped__(season="2026-27")
-    assert empty.status == "success"
-    assert empty.data.as_of_date is None and empty.data.players == [] and empty.data.total == 0
-
-
 def test_market_movement_signs_sorting_union_nulls_and_pagination():
     for pid, name in (
         (1, "Nikola Jokić"),

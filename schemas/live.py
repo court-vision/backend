@@ -65,25 +65,6 @@ class LivePlayersResp(BaseResponse):
     data: Optional[LivePlayersData] = None
 
 
-class LiveScheduleData(ApiModel):
-    """First-tip info for the cron-runner's live loop.
-
-    `first_game_et` / `wake_at_et` are ISO datetimes with offset; both are None
-    when there are no games or start times have not been loaded yet.
-    """
-
-    has_games: bool
-    game_date: str
-    first_game_et: Optional[str] = None
-    wake_at_et: Optional[str] = None
-
-
-class LiveScheduleResp(BaseResponse):
-    """GET /v1/live/schedule/today"""
-
-    data: Optional[LiveScheduleData] = None
-
-
 class ScoreboardGameItem(ApiModel):
     game_id: str
     game_status: int

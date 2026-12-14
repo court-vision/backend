@@ -1,6 +1,6 @@
 """
-HTTP contracts for step 6 of the Dime autopilot plan: the public news reads,
-GET /v1/news (no blurbs) and GET /v1/players/{id}/news.
+HTTP contract for step 6 of the Dime autopilot plan: the public news read,
+GET /v1/players/{id}/news.
 """
 
 from datetime import datetime, timezone
@@ -24,27 +24,6 @@ def item(news_id=1):
     return news_service.Item(id=news_id, source="rotowire_rss", kind="injury", headline="Vit Krejci: Suffers leg fracture",
                              body="Krejci suffered a left leg fracture.", url="https://www.rotowire.com/x",
                              attribution="Rotowire", published_at=AT, players=((1630249, "Vit Krejci"),), teams=("ATL",))
-
-
-def test_the_league_feed_has_no_blurbs(client, monkeypatch):
-    calls = []
-
-    async def news_feed(**kwargs):
-        calls.append(kwargs)
-        return [item()]
-
-    monkeypatch.setattr(news_service, "news_feed", news_feed)
-    r = client.get("/v1/news?kind=injury&kind=availability&team=ATL&limit=5")
-    assert r.status_code == 200, r.text
-    assert calls[0]["kinds"] == ["injury", "availability"] and calls[0]["team"] == "ATL" and calls[0]["limit"] == 5
-    first = r.json()["data"]["items"][0]
-    assert first["headline"] == "Vit Krejci: Suffers leg fracture" and first["body"] is None
-    assert first["players"] == [{"player_id": 1630249, "name": "Vit Krejci"}] and first["teams"] == ["ATL"]
-
-
-@pytest.mark.parametrize("query", ["kind=gossip", "team=Hawks", "limit=51"])
-def test_the_league_feed_refuses_what_it_can_t_serve(client, query):
-    assert client.get(f"/v1/news?{query}").status_code == 422
 
 
 def test_a_player_s_news_carries_the_blurb(client, monkeypatch):

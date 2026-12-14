@@ -15,7 +15,7 @@ from schemas.market import (
     ESPNMarketData, ESPNMarketMovementData, ESPNMarketMovementPlayer,
     ESPNMarketMovementResp, ESPNMarketPlayer, ESPNMarketResp, MarketChanges,
     MarketMeasurements, MarketMovementDirection, MarketSort, PlayerProjectionData,
-    PlayerProjectionResp, PlayerProjectionsData, PlayerProjectionsResp, ProjectionStats,
+    PlayerProjectionResp, ProjectionStats,
 )
 
 
@@ -125,48 +125,6 @@ class PublicMarketService:
             data=ESPNMarketData(
                 season=season, as_of_date=snapshot, players=players, total=total,
                 limit=limit, offset=offset, sort_by=sort_by,
-            ),
-        )
-
-    @staticmethod
-    @db_operation("players.projections")
-    def get_projections(
-        season: str | None = None,
-        as_of: date | None = None,
-        name: str | None = None,
-        limit: int = 50,
-        offset: int = 0,
-    ) -> PlayerProjectionsResp:
-        season = season or settings.nba_season
-        snapshot = _snapshot_date(PlayerProjection, season, as_of)
-        players = []
-        total = 0
-        if snapshot is not None:
-            query = PlayerProjection.select(PlayerProjection, Player).join(Player).where(
-                (PlayerProjection.season == season)
-                & (PlayerProjection.source == "espn")
-                & (PlayerProjection.as_of_date == snapshot)
-            )
-            if name:
-                query = query.where(fn.unaccent(Player.name).contains(fn.unaccent(name.strip())))
-            total = query.count()
-            rows = query.order_by(Player.name, Player.id).limit(limit).offset(offset)
-            players = [
-                _projection_data(row, row.player, season, snapshot)
-                for row in rows
-            ]
-        return PlayerProjectionsResp(
-            status=ApiStatus.SUCCESS,
-            message="ESPN per-game projection snapshot"
-            if snapshot
-            else f"No ESPN projection snapshot for {season}",
-            data=PlayerProjectionsData(
-                season=season,
-                as_of_date=snapshot,
-                players=players,
-                total=total,
-                limit=limit,
-                offset=offset,
             ),
         )
 
