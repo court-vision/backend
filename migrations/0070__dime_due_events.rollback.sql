@@ -1,0 +1,10 @@
+DROP TRIGGER IF EXISTS ai_checkin_due ON usr.ai_checkins;
+DROP TRIGGER IF EXISTS autopilot_checkin_due ON usr.autopilot;
+DROP TRIGGER IF EXISTS ai_ask_due ON usr.ai_asks;
+DROP FUNCTION IF EXISTS ops.ai_checkin_due();
+DROP FUNCTION IF EXISTS ops.ai_team_freed(integer, timestamp with time zone);
+DROP FUNCTION IF EXISTS ops.autopilot_checkin_due();
+DROP FUNCTION IF EXISTS ops.ai_ask_due();
+DELETE FROM ops.events WHERE kind IN ('ask.due', 'checkin.due', 'checkin.stale') AND due_at IS NOT NULL;
+ALTER TABLE usr.ai_checkins DROP COLUMN IF EXISTS stale_at;
+ALTER TABLE usr.autopilot DROP COLUMN IF EXISTS next_checkin_at;

@@ -314,7 +314,8 @@ class AiAskBlock(ApiModel):
     due_at: datetime
     state: AiAskState
     reason: Optional[str] = Field(None, description="Why it closed without running: user (cancelled), late "
-                                                    "(missed), budget or not_allowed (skipped), start_failed")
+                                                    "(missed), budget, not_allowed or off (skipped; off: Dime was "
+                                                    "switched off on the server at its time), start_failed")
     checkin_id: Optional[int] = Field(None, description="The check-in that ran it")
     conversation_id: Optional[int] = Field(None, description="That check-in's conversation, to open it")
 
@@ -729,7 +730,8 @@ class AiAskView(ApiModel):
     due_at: datetime
     state: AiAskState
     reason: Optional[str] = Field(None, description="Why it closed without running: user (cancelled), late "
-                                                    "(missed), budget or not_allowed (skipped), start_failed")
+                                                    "(missed), budget, not_allowed or off (skipped; off: Dime was "
+                                                    "switched off on the server at its time), start_failed")
     created_at: datetime
     asked_in: Optional[int] = Field(None, description="The conversation it was asked in")
     checkin_id: Optional[int] = Field(None, description="The check-in that ran it")

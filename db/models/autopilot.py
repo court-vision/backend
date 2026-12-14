@@ -55,6 +55,8 @@ class Autopilot(BaseModel):
     restore = BinaryJSONField(null=True)
     # When the team's first draft picks were protected for Dime, once (0050; roster_protection.seed)
     protections_seeded_at = DateTimeField(null=True)
+    # The team's next scheduled look (migration 0070: its checkin.due event); services/ai/checkins.py writes it
+    next_checkin_at = DateTimeField(null=True)
 
     class Meta:
         table_name = "autopilot"
@@ -80,6 +82,8 @@ class AiCheckin(BaseModel):
     cost_micros = BigIntegerField(default=0)
     started_at = DateTimeField(default=_now)
     finished_at = DateTimeField(null=True)
+    # When a running one counts as dead and is failed as stale (migration 0070: its checkin.stale event)
+    stale_at = DateTimeField(null=True)
 
     class Meta:
         table_name = "ai_checkins"
