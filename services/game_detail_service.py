@@ -44,13 +44,40 @@ _GAME_STATUS_MAP = {1: "scheduled", 2: "in_progress", 3: "final"}
 _STATS = ("fpts", "pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta")
 
 
+def ends_at_the_buzzer(rows: list[GameScoreSnapshot]) -> list[GameScoreSnapshot]:
+    """`rows` (oldest first) cut at the snapshot where the game went final.
+
+    The live pipeline keeps reading a final game's box score until it settles
+    (`live_stats_settle_minutes` after the final, 15 by default, for late stat
+    corrections), and each read writes a snapshot. Those are the game after it
+    was over: drawn by `captured_at` they put a quarter hour of unchanged score
+    at the end of every margin chart. LAC at SAS on 2026-12-13 went final at
+    02:46:55Z and was read until 03:02:00Z.
+
+    The cut is at the first final after the last in-play snapshot, so a final
+    taken back after a buzzer review (final, in play, final) ends at the
+    second one. A score that moved while the game was settling (a correction)
+    is the score at the buzzer: it is the box score's final, which the sheet's
+    header and period line show.
+    """
+    last_in_play = max((i for i, row in enumerate(rows) if row.game_status != 3), default=-1)
+    went_final = last_in_play + 1
+    if went_final >= len(rows) - 1:
+        return rows
+    buzzer, last = rows[went_final], rows[-1]
+    if (last.home_score, last.away_score) != (buzzer.home_score, buzzer.away_score):
+        buzzer = buzzer.model_copy(update={"home_score": last.home_score, "away_score": last.away_score})
+    return [*rows[:went_final], buzzer]
+
+
 def score_history(game_id: str) -> list[GameScoreSnapshot]:
-    """The score from the tip to the final, oldest first, one point per change.
+    """The score from the tip to the final buzzer, oldest first, one point per change.
 
     Pre-tip snapshots are left out: the live pipeline polls from 15 minutes
     before the night's first tip, so the 9:30 PM game of 2026-10-20's slate
     (first tip 3 PM) carried 870 of them, 0-0 each, and its margin chart was
-    three-quarters flat line.
+    three-quarters flat line. So are the reads after the final
+    (`ends_at_the_buzzer`).
 
     Of a run of snapshots with the same score only the first and the last are
     kept. Keeping both ends of each run keeps its time on the clock, so a chart
@@ -62,7 +89,7 @@ def score_history(game_id: str) -> list[GameScoreSnapshot]:
     a game's ~300 in-play snapshots held 15 distinct scores, and the history
     of a game from those nights is that coarse for good.
     """
-    rows = [
+    rows = ends_at_the_buzzer([
         GameScoreSnapshot(
             captured_at=row.captured_at.isoformat(),
             period=row.period,
@@ -76,7 +103,7 @@ def score_history(game_id: str) -> list[GameScoreSnapshot]:
             .where((LiveGameScoreSnapshot.game_id == game_id) & (LiveGameScoreSnapshot.game_status != 1))
             .order_by(LiveGameScoreSnapshot.captured_at.asc())
         )
-    ]
+    ])
 
     def same(a: GameScoreSnapshot, b: GameScoreSnapshot) -> bool:
         return (a.home_score, a.away_score, a.game_status) == (b.home_score, b.away_score, b.game_status)
