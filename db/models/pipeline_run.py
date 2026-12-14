@@ -6,7 +6,6 @@ Each pipeline execution creates a record with status, timing, and error info.
 """
 
 import uuid
-from datetime import datetime
 
 from peewee import (
     UUIDField,
@@ -58,55 +57,6 @@ class PipelineRun(BaseModel):
         )
 
     @classmethod
-    def start_run(cls, pipeline_name: str) -> "PipelineRun":
-        """
-        Create a new pipeline run record with status 'running'.
-
-        Args:
-            pipeline_name: Name of the pipeline being run
-
-        Returns:
-            The created PipelineRun instance
-        """
-        return cls.create(
-            id=uuid.uuid4(),
-            pipeline_name=pipeline_name,
-            started_at=datetime.utcnow(),
-            status="running",
-        )
-
-    def mark_success(self, records_processed: int = 0) -> None:
-        """
-        Mark the pipeline run as successful.
-
-        Args:
-            records_processed: Number of records processed
-        """
-        self.status = "success"
-        self.completed_at = datetime.utcnow()
-        self.records_processed = records_processed
-        self.save()
-
-    def mark_failed(self, error_message: str) -> None:
-        """
-        Mark the pipeline run as failed.
-
-        Args:
-            error_message: Description of the error
-        """
-        self.status = "failed"
-        self.completed_at = datetime.utcnow()
-        self.error_message = error_message
-        self.save()
-
-    @property
-    def duration_seconds(self) -> float | None:
-        """Calculate the duration of the pipeline run in seconds."""
-        if self.completed_at and self.started_at:
-            return (self.completed_at - self.started_at).total_seconds()
-        return None
-
-    @classmethod
     def get_latest_successful(cls, pipeline_name: str) -> "PipelineRun | None":
         """
         Get the most recent successful run for a pipeline.
@@ -124,23 +74,4 @@ class PipelineRun(BaseModel):
             )
             .order_by(cls.completed_at.desc())
             .first()
-        )
-
-    @classmethod
-    def is_running(cls, pipeline_name: str) -> bool:
-        """
-        Check if a pipeline is currently running.
-
-        Args:
-            pipeline_name: Name of the pipeline
-
-        Returns:
-            True if the pipeline has a 'running' status record
-        """
-        return (
-            cls.select()
-            .where(
-                (cls.pipeline_name == pipeline_name) & (cls.status == "running")
-            )
-            .exists()
         )

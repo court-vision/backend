@@ -402,56 +402,6 @@ class PlayerService:
         )
 
     @staticmethod
-    def get_last_n_day_avg(player_id: int, days: int = 7) -> Optional[float]:
-        """
-        Get average fantasy points over the last N days for a player.
-
-        Args:
-            player_id: The player's NBA ID.
-            days: Number of days to look back (default 7).
-
-        Returns:
-            Average fantasy points per game, or None if no games found.
-        """
-        if days in (7, 14, 30):
-            latest_date = PlayerRollingStats.latest_fresh_date(days)
-            if latest_date is None:
-                return None
-            record = (
-                PlayerRollingStats.select()
-                .where(
-                    (PlayerRollingStats.player == player_id)
-                    & (PlayerRollingStats.window_days == days)
-                    & (PlayerRollingStats.as_of_date == latest_date)
-                )
-                .order_by(PlayerRollingStats.as_of_date.desc())
-                .first()
-            )
-            return round(float(record.fpts), 1) if record else None
-
-        # Fallback for non-standard windows
-        cutoff_date = nba_date_et() - timedelta(days=days)
-        games = list(
-            PlayerGameStats.select().where(
-                (PlayerGameStats.player_id == player_id)
-                & (PlayerGameStats.game_date >= cutoff_date)
-                & PlayerGameStats.for_fantasy()
-            )
-        )
-        if not games:
-            return None
-        return round(sum(g.fpts for g in games) / len(games), 1)
-
-    @staticmethod
-    def get_last_n_day_avg_batch(
-        espn_ids: list[int],
-        days: int = 7
-    ) -> dict[int, Optional[float]]:
-        """Last-N-day average fantasy points under the DEFAULT weights (stored fpts)."""
-        from services.player_value_service import PlayerValueService
-        return PlayerValueService.rolling_avg_by_espn_id(espn_ids, days)
-
-    @staticmethod
     def _stored_last_n_day_avg_batch(
         espn_ids: list[int],
         days: int = 7
@@ -512,75 +462,6 @@ class PlayerService:
             else:
                 result[espn_id] = None
         return result
-
-    @staticmethod
-    def get_recent_weighted_avg_batch(
-        espn_ids: list[int],
-        days: int = 14,
-        half_life: int = 7
-    ) -> dict[int, Optional[float]]:
-        """
-        Get exponentially decay-weighted recent FPTS averages for multiple players.
-
-        More recent games are weighted higher than older ones. A game played
-        `half_life` days ago receives half the weight of a game played today.
-
-        Args:
-            espn_ids: List of ESPN player IDs.
-            days: Lookback window in days (default 14).
-            half_life: Decay half-life in days (default 7 — week-old game = 0.5x weight).
-
-        Returns:
-            Dict mapping espn_id to weighted average FPTS (or None if no recent games).
-        """
-        if not espn_ids:
-            return {}
-
-        today = nba_date_et()
-        cutoff_date = today - timedelta(days=days)
-        decay_rate = math.log(2) / half_life
-
-        query = (
-            PlayerGameStats.select(PlayerGameStats, Player.espn_id)
-            .join(Player, on=(PlayerGameStats.player_id == Player.id))
-            .where(
-                (Player.espn_id.in_(espn_ids)) &
-                (PlayerGameStats.game_date >= cutoff_date)
-                & PlayerGameStats.for_fantasy()
-            )
-        )
-
-        player_games: dict[int, list] = {eid: [] for eid in espn_ids}
-        for game in query:
-            espn_id = game.player.espn_id
-            if espn_id in player_games:
-                player_games[espn_id].append(game)
-
-        result = {}
-        for espn_id in espn_ids:
-            games = player_games[espn_id]
-            if not games:
-                result[espn_id] = None
-                continue
-            weighted_sum = 0.0
-            weight_total = 0.0
-            for g in games:
-                days_ago = (today - g.game_date).days
-                weight = math.exp(-decay_rate * days_ago)
-                weighted_sum += g.fpts * weight
-                weight_total += weight
-            result[espn_id] = round(weighted_sum / weight_total, 1) if weight_total > 0 else None
-
-        return result
-
-    @staticmethod
-    def get_last_n_day_avg_batch_by_name(
-        players: list[tuple[str, str]],
-        days: int = 7
-    ) -> dict[str, float | None]:
-        """Last-N-day average fantasy points by name under the DEFAULT weights (stored fpts)."""
-        from services.player_value_service import PlayerValueService
-        return PlayerValueService.rolling_avg_by_name(players, days)
 
     @staticmethod
     def _stored_last_n_day_avg_batch_by_name(

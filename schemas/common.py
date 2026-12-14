@@ -136,20 +136,6 @@ class LeagueInfo(BaseModel):
         description="Override the rendered scoring format for this team only; None uses the league's synced format",
     )
 
-class AuthResponse(ApiModel):
-    """Base authentication response model"""
-    access_token: Optional[str] = None
-    user_id: Optional[int] = None
-    email: Optional[str] = None
-    expires_at: Optional[str] = None
-
-class VerificationResponse(ApiModel):
-    """Email verification specific response"""
-    verification_sent: bool = False
-    email: str
-    expires_in_seconds: Optional[int] = None
-    verification_id: Optional[str] = None
-
 class CategoryDefResp(ApiModel):
     key: str
     label: str
@@ -295,33 +281,3 @@ class TeamResponse(ApiModel):
     league_info: LeagueInfoPublic
     league: Optional[LeagueSummary] = None   # None until league settings have been synced
     capabilities: ProviderCapabilitiesResp
-
-# ------------------------------- Pagination Models ------------------------------- #
-
-class PaginationParams(BaseModel):
-    """Pagination parameters for list endpoints"""
-    page: int = Field(default=1, ge=1, description="Page number (1-based)")
-    limit: int = Field(default=20, ge=1, le=100, description="Number of items per page")
-
-class PaginatedResponse(ApiModel):
-    """Paginated response wrapper"""
-    items: list[Any]
-    total: int
-    page: int
-    limit: int
-    total_pages: int
-    has_next: bool
-    has_prev: bool
-
-# ------------------------------- Validation Models ------------------------------- #
-
-class ValidationError(ApiModel):
-    """Individual validation error"""
-    field: str
-    message: str
-    value: Optional[Any] = None
-
-class ValidationErrorResponse(ApiModel):
-    """Validation error response"""
-    errors: list[ValidationError]
-    message: str = "Validation failed"

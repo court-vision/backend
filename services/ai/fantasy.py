@@ -339,10 +339,6 @@ def _availability_of(entry: Optional[PoolEntry], own_team_id: int) -> Optional[s
     return "on another team's roster"
 
 
-def _player(p: Optional[SidePlayer]) -> Optional[dict[str, Any]]:
-    return None if p is None else {"player_id": p.player_id, "name": p.name, "team": p.team}
-
-
 # ------------------------------- project_matchup ------------------------------- #
 
 

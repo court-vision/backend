@@ -36,7 +36,7 @@ from services.scoring.category_rank import PoolRow
 from services.scoring.category_value import category_values, category_values_in_pool, rankable_categories
 from services.scoring.models import CategoryDef, StatLine
 from services.scoring.points import PointsScoring
-from services.scoring.pool import BASELINE_MIN_GP, baseline_records, baseline_season, load_baseline_pool, load_pool
+from services.scoring.pool import BASELINE_MIN_GP, baseline_records, load_baseline_pool, load_pool
 from services.scoring.vocab import DEFAULT_POINT_WEIGHTS
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -141,16 +141,6 @@ _SCORED_CACHE = SyncTTLCache(
 class PlayerValueService:
 
     # ---- weight resolution --------------------------------------------------
-
-    @staticmethod
-    def weights_for_team(team_id: Optional[int]) -> dict[str, float]:
-        from services.scoring.resolver import resolve_scoring_for_team
-        return resolve_scoring_for_team(team_id).point_weights
-
-    @staticmethod
-    def weights_for_league_info(league_info: LeagueInfo) -> dict[str, float]:
-        from services.scoring.resolver import resolve_scoring_for_league_info
-        return resolve_scoring_for_league_info(league_info).point_weights
 
     @staticmethod
     def scoring_for(league_info: Optional[LeagueInfo], team_id: Optional[int] = None) -> "ResolvedScoring":
@@ -341,10 +331,6 @@ class PlayerValueService:
         return round(sum(v * w for v, w in pairs) / total_w, 1) if total_w > 0 else None
 
     # ---- previous-season baseline ---------------------------------------------
-
-    @staticmethod
-    def _baseline_season(season: Optional[str]) -> str:
-        return baseline_season(season)
 
     @staticmethod
     def _baseline_records(season: Optional[str], where):

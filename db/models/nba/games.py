@@ -146,37 +146,6 @@ class Game(BaseModel):
         return None  # Tie (shouldn't happen in NBA)
 
     @classmethod
-    def upsert_game(cls, game_id: str, game_data: dict) -> "Game":
-        """
-        Insert or update a game record.
-
-        A status never moves backwards (see STATUS_ORDER): a finished game stays
-        final whatever an older schedule copy says.
-
-        Args:
-            game_id: NBA game ID
-            game_data: Dict with game fields
-
-        Returns:
-            The created or updated Game instance
-        """
-        game, created = cls.get_or_create(
-            game_id=game_id,
-            defaults=game_data,
-        )
-
-        if not created:
-            for key, value in game_data.items():
-                if value is None:
-                    continue
-                if key == "status" and STATUS_ORDER.get(value, 0) < STATUS_ORDER.get(game.status, 0):
-                    continue
-                setattr(game, key, value)
-            game.save()
-
-        return game
-
-    @classmethod
     def get_team_games(
         cls,
         team_id: str,
@@ -268,30 +237,6 @@ class Game(BaseModel):
         }
 
     @classmethod
-    def get_remaining_games(cls, team_id: str, season: str) -> int:
-        """
-        Get count of remaining games for a team this season.
-
-        Args:
-            team_id: Team abbreviation
-            season: Season identifier
-
-        Returns:
-            Number of scheduled games remaining
-        """
-        today = date.today()
-        return (
-            cls.select()
-            .where(
-                ((cls.home_team_id == team_id) | (cls.away_team_id == team_id))
-                & (cls.season == season)
-                & (cls.game_date >= today)
-                & (cls.status == "scheduled")
-            )
-            .count()
-        )
-
-    @classmethod
     def get_earliest_game_time_on_date(cls, game_date: date):
         """
         Get the earliest game start time (ET) on a given date.
@@ -306,29 +251,6 @@ class Game(BaseModel):
 
         result = (
             cls.select(fn.MIN(cls.start_time_et))
-            .where(
-                (cls.game_date == game_date)
-                & (cls.start_time_et.is_null(False))
-            )
-            .scalar()
-        )
-        return result
-
-    @classmethod
-    def get_latest_game_time_on_date(cls, game_date: date):
-        """
-        Get the latest game start time (ET) on a given date.
-
-        Args:
-            game_date: Date to check
-
-        Returns:
-            datetime.time or None if no games with start times
-        """
-        from peewee import fn
-
-        result = (
-            cls.select(fn.MAX(cls.start_time_et))
             .where(
                 (cls.game_date == game_date)
                 & (cls.start_time_et.is_null(False))

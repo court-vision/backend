@@ -17,7 +17,6 @@ import time
 from typing import Optional
 
 from db.models.nba.players import Player as PlayerModel
-from services.player_service import _normalize_name
 
 # ESPN id -> NBA id answers kept for ESPN_ID_MEMO_SECONDS. One page load asks for the
 # same roster's ids several times (a Week desk /week read three), and the map changes
@@ -76,8 +75,8 @@ def nba_ids_by_name(names: list[str]) -> dict[str, int]:
     of them are dropped rather than guessed: an absent id costs the caller
     navigation, while a wrong one silently points at another player's stat line.
 
-    Callers must key lookups with `normalize`, the same normalization the
-    stored-stat lookups use.
+    Callers must key lookups with `player_service._normalize_name`, the same
+    normalization the stored-stat lookups use.
     """
     if not names:
         return {}
@@ -91,8 +90,3 @@ def nba_ids_by_name(names: list[str]) -> dict[str, int]:
             None if row.name_normalized in resolved else row.id
         )
     return {name: pid for name, pid in resolved.items() if pid is not None}
-
-
-def normalize(name: str) -> str:
-    """Re-exported so callers need not reach into `player_service`."""
-    return _normalize_name(name)

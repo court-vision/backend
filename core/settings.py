@@ -118,8 +118,6 @@ class Settings(BaseSettings):
     retry_max_attempts: int = 3
     retry_base_delay: float = 2.0
     retry_max_delay: float = 30.0
-    circuit_breaker_threshold: int = 5
-    circuit_breaker_timeout: int = 60
     http_timeout: int = 30
     provider_queue_timeout_seconds: float = 5.0
     espn_max_in_flight: int = 8
@@ -336,17 +334,9 @@ class Settings(BaseSettings):
     notification_from_email: str = "alerts@courtvision.dev"
     lineup_alert_window_minutes: int = 150  # broad outer gate; must be >= max user-configurable value (150)
 
-    # Post-game pipeline scheduling
-    estimated_game_duration_minutes: int = 150  # time added to latest game start to estimate end (~2.5hr)
-    post_game_pipeline_window_minutes: int = 60  # window after estimated end to attempt trigger
-
-    # Development mode
-    development_mode: bool = False
-
     # Deployment metadata (Railway injects these at runtime; unset locally)
     railway_git_commit_sha: Optional[str] = None
     railway_environment_name: Optional[str] = None
-    railway_service_name: Optional[str] = None
 
     # Sentry. No DSN -> SDK not initialised (dev, tests).
     sentry_dsn: Optional[SecretStr] = None

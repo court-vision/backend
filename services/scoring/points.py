@@ -1,6 +1,6 @@
 """Points-league scoring: a linear combination of counting stats."""
 
-from typing import Any, Iterable, Mapping
+from typing import Mapping
 
 from services.scoring.models import StatLine
 from services.scoring.vocab import COUNTING_KEYS, DEFAULT_POINT_WEIGHTS
@@ -17,12 +17,6 @@ class PointsScoring:
 
     def score(self, line: StatLine) -> float:
         return sum(w * line.get(k) for k, w in self.weights.items())
-
-    def score_row(self, row: Any) -> float:
-        return self.score(StatLine.from_game_row(row))
-
-    def team_total(self, lines: Iterable[StatLine]) -> float:
-        return sum(self.score(line) for line in lines)
 
     @property
     def uses_game_only_stats(self) -> bool:

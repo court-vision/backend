@@ -9,7 +9,6 @@ One row per player per game, uniquely keyed on (player_id, game_id).
 """
 
 from datetime import datetime
-from uuid import UUID
 
 from peewee import (
     AutoField,
@@ -103,107 +102,6 @@ class LivePlayerStats(BaseModel):
             f"game_id={self.game_id}, "
             f"fpts={self.fpts}, "
             f"status={self.game_status})>"
-        )
-
-    @classmethod
-    def upsert_live_stats(
-        cls,
-        player_id: int,
-        game_id: str,
-        game_date,
-        stats: dict,
-        pipeline_run_id: UUID | None = None,
-    ) -> "LivePlayerStats":
-        """
-        Insert or update live game statistics for a player.
-
-        Args:
-            player_id: NBA player ID
-            game_id: NBA game ID
-            game_date: Date of the game
-            stats: Dictionary with stat values and live game metadata
-            pipeline_run_id: Optional pipeline run UUID
-
-        Returns:
-            The created or updated LivePlayerStats instance
-        """
-        defaults = {
-            "game_date": game_date,
-            "period": stats.get("period"),
-            "game_clock": stats.get("game_clock"),
-            "game_status": stats.get("game_status", 1),
-            "fpts": stats.get("fpts", 0),
-            "pts": stats.get("pts", 0),
-            "reb": stats.get("reb", 0),
-            "ast": stats.get("ast", 0),
-            "stl": stats.get("stl", 0),
-            "blk": stats.get("blk", 0),
-            "tov": stats.get("tov", 0),
-            "min": stats.get("min", 0),
-            "fgm": stats.get("fgm", 0),
-            "fga": stats.get("fga", 0),
-            "fg3m": stats.get("fg3m", 0),
-            "fg3a": stats.get("fg3a", 0),
-            "ftm": stats.get("ftm", 0),
-            "fta": stats.get("fta", 0),
-            "last_updated": datetime.utcnow(),
-            "pipeline_run_id": pipeline_run_id,
-        }
-
-        live_stats, created = cls.get_or_create(
-            player_id=player_id,
-            game_id=game_id,
-            defaults=defaults,
-        )
-
-        if not created:
-            for key, value in defaults.items():
-                setattr(live_stats, key, value)
-            live_stats.save()
-
-        return live_stats
-
-    @classmethod
-    def get_live_stats_for_date(cls, game_date) -> list["LivePlayerStats"]:
-        """
-        Get all live player stats for a specific date, ordered by fpts descending.
-
-        Args:
-            game_date: Date to query
-
-        Returns:
-            List of LivePlayerStats ordered by fantasy points descending
-        """
-        return list(
-            cls.select()
-            .where(cls.game_date == game_date)
-            .order_by(cls.fpts.desc())
-        )
-
-    @classmethod
-    def get_live_stats_for_players(
-        cls,
-        player_ids: list[int],
-        game_date,
-    ) -> list["LivePlayerStats"]:
-        """
-        Get live stats for a specific set of player IDs on a given date.
-
-        Useful for fetching a fantasy team's current live stats.
-
-        Args:
-            player_ids: List of NBA player IDs
-            game_date: Date to query
-
-        Returns:
-            List of LivePlayerStats for the given players
-        """
-        return list(
-            cls.select()
-            .where(
-                (cls.player_id.in_(player_ids))
-                & (cls.game_date == game_date)
-            )
         )
 
     @classmethod

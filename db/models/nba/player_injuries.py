@@ -92,19 +92,9 @@ class PlayerInjury(BaseModel):
         )
 
     @property
-    def is_available(self) -> bool:
-        """Check if player is available to play."""
-        return self.status in ("Available", "Probable")
-
-    @property
     def is_out(self) -> bool:
         """Check if player is definitely out."""
         return self.status == "Out"
-
-    @property
-    def is_game_time_decision(self) -> bool:
-        """Check if player status is uncertain."""
-        return self.status in ("Questionable", "Doubtful")
 
     @classmethod
     def upsert_injury(

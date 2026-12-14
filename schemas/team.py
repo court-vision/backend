@@ -8,9 +8,6 @@ from .common import BaseRequest, BaseResponse, TeamResponse, LeagueInfoWrite
 
 class TeamAddReq(BaseRequest):
     league_info: LeagueInfoWrite
-
-class TeamRemoveReq(BaseRequest):
-    team_id: int = Field(ge=1, description="Team ID must be positive")
   
 class TeamUpdateReq(BaseRequest):
     team_id: int = Field(ge=1, description="Team ID must be positive")
@@ -37,8 +34,4 @@ class TeamRemoveResp(BaseResponse):
 
 class TeamUpdateResp(BaseResponse):
     """Update team response"""
-    data: Optional[TeamResponse] = None
-
-class TeamViewResp(BaseResponse):
-    """View team response"""
     data: Optional[TeamResponse] = None

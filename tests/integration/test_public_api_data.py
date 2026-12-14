@@ -175,9 +175,6 @@ def test_trends_do_not_resurrect_omitted_or_stale_rolling_rows():
     assert response.status == "success"
     assert set(response.data.trends) == {"last_30_days"}
     assert response.data.trends["last_30_days"].as_of_date == NEW.isoformat()
-    assert PlayerService.get_last_n_day_avg(1, 7) is None
-    assert PlayerService.get_last_n_day_avg(1, 14) is None
-    assert PlayerService.get_last_n_day_avg(1, 30) == 22
 
 
 def test_game_logs_join_historical_team_and_keep_unscheduled_rows():

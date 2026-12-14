@@ -78,23 +78,6 @@ class LiveGameScoreSnapshot(BaseModel):
         )
 
     @classmethod
-    def get_snapshots_for_game(cls, game_id: str) -> list["LiveGameScoreSnapshot"]:
-        """
-        Get all score snapshots for a game, ordered chronologically.
-
-        Args:
-            game_id: NBA game ID
-
-        Returns:
-            List of LiveGameScoreSnapshot ordered by captured_at ascending
-        """
-        return list(
-            cls.select()
-            .where(cls.game_id == game_id)
-            .order_by(cls.captured_at.asc())
-        )
-
-    @classmethod
     def latest_by_game(cls, game_ids: Iterable[str]) -> dict[str, LatestSnapshot]:
         """
         The newest snapshot of each of `game_ids` that has one, in one query.

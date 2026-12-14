@@ -13,8 +13,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Callable, Iterable, Optional
 
-import pytz
-
 from schemas.matchup import (
     CategoryComparison,
     CategoryScoreItem,
@@ -31,7 +29,6 @@ from services.scoring.models import CategoryComparisonData, StatLine
 from services.scoring.resolver import ResolvedScoring
 from utils.espn_helpers import BENCH_SLOT_ID, IR_SLOT_ID  # noqa: F401  (team_overview imports BENCH_SLOT_ID here)
 
-EASTERN = pytz.timezone("US/Eastern")
 STAT_FIELDS = ("pts", "reb", "ast", "stl", "blk", "tov", "min", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta")
 
 
