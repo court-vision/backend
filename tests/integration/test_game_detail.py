@@ -145,7 +145,7 @@ def test_without_the_box_score_the_lines_still_come_and_the_period_line_is_empty
     assert [(line.player_id, line.team) for line in resp.data.lines] == [(2, "BOS"), (3, None)]
 
 
-def test_score_history_starts_at_the_tip_and_keeps_only_the_ends_of_each_unchanged_run(monkeypatch):
+def test_score_history_runs_from_the_tip_to_the_buzzer_and_keeps_only_the_ends_of_each_unchanged_run(monkeypatch):
     box_score(monkeypatch)
     for m in range(-20, 0):
         snap(m, 0, 0, status=1, period=None, clock=None)        # pre-tip polls
@@ -157,8 +157,9 @@ def test_score_history_starts_at_the_tip_and_keeps_only_the_ends_of_each_unchang
 
     history = get().data.score_history
 
+    # The line ends where the game went final, not when the reads stopped.
     assert [(h.captured_at[11:16], h.away_score, h.home_score, h.game_status) for h in history] == [
-        ("19:10", 9, 8, 2), ("19:14", 9, 8, 2), ("19:15", 23, 19, 2), ("19:16", 113, 121, 3), ("19:18", 113, 121, 3),
+        ("19:10", 9, 8, 2), ("19:14", 9, 8, 2), ("19:15", 23, 19, 2), ("19:16", 113, 121, 3),
     ]
 
 
