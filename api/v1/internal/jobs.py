@@ -4,12 +4,10 @@ Service-to-service jobs, authenticated with the shared pipeline bearer token
 identity: the caller names the user and team, and ownership is re-checked here.
 """
 
-from dataclasses import asdict
 from typing import Optional
 
 from fastapi import APIRouter, Query, Security
 
-from core.compute import run_cpu
 from core.pipeline_auth import verify_pipeline_token
 from core.responses import respond
 from schemas.ai_spend import AiBillResp, AiCapReq, AiCapResp, AiSpendResp
@@ -21,34 +19,14 @@ from schemas.common import ApiStatus
 from schemas.daily_actions import DailyActionsRunReq, DailyActionsRunResp
 from schemas.events import DimeEventsResp, EventsReq, LateScratchEventsResp
 from schemas.lineup_editor import LineupEvaluateReq, LineupEvaluationResp
-from schemas.move_outcomes import LedgerRunReq, LedgerRunResp
 from schemas.ai_questions import QuestionRetentionData, QuestionRetentionResp
 from schemas.scheduled_pickup import PickupExecuteReq, PickupExecuteResp, PickupRunResp
-from schemas.valuation import (
-    DailyRankingsData,
-    DailyRankingsResp,
-    StandardRankResp,
-    StandardValuationData,
-    StandardValuationReq,
-    StandardValuationResp,
-)
 from services.ai import analyst, bill, spend_report
 from services.ai import questions as ai_questions
 from services import clock_jobs, event_jobs
 from services.daily_actions_job import DailyActionsJob
 from services.lineup_editor_service import LineupEditorService
-from services.move_ledger_service import MoveLedgerService
 from services.scheduled_pickup_service import ScheduledPickupService
-from services.valuation import daily as daily_boards
-from services.valuation.engine import playoff_weight_of
-from services.valuation.standard import (
-    STANDARD_LEAGUE_SIZE,
-    STANDARD_ROUNDS,
-    ProjectedLine,
-    season_calendar,
-    standard_playoff_weeks,
-    standard_ranks,
-)
 
 router = APIRouter(prefix="/jobs", tags=["internal jobs"], dependencies=[Security(verify_pipeline_token)])
 
@@ -108,18 +86,6 @@ async def run_pickups(
     theirs: a settled pickup, a lane that paused or missed a day (a desk-only lane emails nothing; a
     deferred row waits silently, its new time its next event)."""
     return respond(await clock_jobs.pickups(limit, req))
-
-
-@router.post("/ledger/run", response_model=LedgerRunResp)
-async def run_move_ledger(req: LedgerRunReq):
-    """Rebuild the move ledger (usr.move_outcomes) of every league with a recent snapshot,
-    or of the one named.
-
-    Called by data-platform's move_ledger pipeline each night, after the lineup
-    snapshots. Each league's rows are replaced whole in one transaction, so a rerun
-    is always safe; a league that fails is reported in `data.leagues`, never raised.
-    """
-    return respond(await MoveLedgerService.run(req))
 
 
 @router.post("/checkins/run", response_model=CheckinRunResp)
@@ -188,70 +154,6 @@ async def late_scratch_events(req: EventsReq):
     suggests (services/event_jobs.py). Each change is answered once, however often the event is sent.
     Answers 500 when a change's answer raised, so the events are sent again; the rest stay answered."""
     return respond(await event_jobs.late_scratch(req))
-
-
-@router.post("/valuation/standard", response_model=StandardValuationResp)
-async def value_standard_league(req: StandardValuationReq):
-    """Rank a set of projections in the standard league, in points and in 9-cat.
-
-    Called by data-platform's projections editor, which holds the projections
-    (and the edit being previewed) and has no valuation of its own. The ranks
-    are the `cv_rank` a room with no league would show for the same
-    projections: ESPN's default points weights or the standard nine categories,
-    twelve teams, thirteen rounds, the default fantasy-playoff weeks. Nothing
-    is read from or written to the database.
-    """
-    weight = playoff_weight_of(req.playoff_weight)
-    calendar = season_calendar()
-    lines = [
-        ProjectedLine(
-            player_id=p.player_id, line=p.line, games=p.games, team=p.team,
-            dd_rate=p.dd_rate, td_rate=p.td_rate,
-        )
-        for p in req.players
-    ]
-    ranks = await run_cpu("valuation.standard", standard_ranks, lines, calendar, weight)
-    return respond(StandardValuationResp(
-        status=ApiStatus.SUCCESS,
-        message=f"Valued {len(ranks)} players in the standard league",
-        data=StandardValuationData(
-            league_size=STANDARD_LEAGUE_SIZE,
-            rounds=STANDARD_ROUNDS,
-            playoff_weight=weight,
-            playoff_weeks=list(standard_playoff_weeks(calendar)),
-            players=[StandardRankResp(**vars(rank)) for rank in ranks],
-        ),
-    ))
-
-
-@router.post("/rankings/daily", response_model=DailyRankingsResp)
-async def build_daily_rankings(
-    shadow: bool = Query(
-        False,
-        description="Build the boards on the projection that has the analyst's notes applied (cv_live_shadow).",
-    ),
-):
-    """Today's two standard boards (points and 9-cat), for the data platform to store.
-
-    Called by data-platform's daily_rankings pipeline each morning, which writes
-    them to nba.daily_rankings beside ESPN's rank that day. The boards are the
-    ones a room with no league shows right now: in season the morning's live
-    projection (the pipeline builds it first), or with no fresh one the
-    projection blended with this season's games; before opening night the
-    projection alone. `model` says which. `in_season` is false outside the
-    regular season, and the pipeline stores nothing then. Nothing is written here.
-
-    `shadow=true` is the analyst's second pair (the Live rankings plan, step 4):
-    the same boards built on the projection with its notes applied, which the
-    data platform's analyst pipeline stores under the source `cv_shadow`. No
-    user-facing board reads that projection.
-    """
-    boards = await daily_boards.today(shadow=shadow)
-    return respond(DailyRankingsResp(
-        status=ApiStatus.SUCCESS,
-        message=f"Ranked {len(boards.players)} players as of {boards.as_of.isoformat()}",
-        data=DailyRankingsData(league_size=STANDARD_LEAGUE_SIZE, rounds=STANDARD_ROUNDS, **asdict(boards)),
-    ))
 
 
 @router.post("/analyst/read", response_model=AnalystReadResp)

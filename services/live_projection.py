@@ -39,9 +39,6 @@ if TYPE_CHECKING:
     from services.draft_in_season import DatedWeek
 
 SOURCE = "cv_live"
-# The same projection with the analyst's notes applied (the Live rankings plan,
-# step 4): built beside the live one each morning, read by the shadow boards alone
-SHADOW_SOURCE = "cv_live_shadow"
 MODEL = "three-part-1"
 # A board row valued by it (`value_source`, and `line_source` on the daily boards)
 SOURCE_LABEL = "live"
