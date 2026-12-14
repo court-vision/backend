@@ -46,7 +46,9 @@ def user(integration_db):
 @pytest.fixture
 def team(user):
     info = {"provider": "espn", "league_id": 552315826, "team_name": "Minomjep", "year": 2027}
-    return Team.create(user_id=user.user_id, team_identifier="552315826Minomjep", league_info=json.dumps(info))
+    added = Team.create(user_id=user.user_id, team_identifier="552315826Minomjep", league_info=json.dumps(info))
+    db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")     # the new team's pre_game.due (0073)
+    return added
 
 
 def _pickup(user, team, *, add=WEMBY, not_before=NOW - timedelta(minutes=1), **kw):
