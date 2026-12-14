@@ -42,13 +42,13 @@ def _response_schema(paths, path, method="get"):
 
 @pytest.mark.api
 class TestFormerBareDictEndpoints:
-    """These six returned undocumented dicts until 2026-08; the frontend
-    consumes four of them, so their hand-written TS types could never be
-    replaced by codegen. Now they declare models the handlers must satisfy."""
+    """These five (and a sixth route, since removed) returned undocumented dicts
+    until 2026-08; the frontend consumes four of them, so their hand-written TS
+    types could never be replaced by codegen. Now they declare models the
+    handlers must satisfy."""
 
     @pytest.mark.parametrize("path,method,ref", [
         ("/v1/live/players/today", "get", "LivePlayersResp"),
-        ("/v1/live/schedule/today", "get", "LiveScheduleResp"),
         ("/v1/live/scoreboard", "get", "ScoreboardResp"),
         ("/v1/internal/api-keys/", "get", "ApiKeyListResp"),
         ("/v1/internal/api-keys/", "post", "CreateApiKeyResp"),
@@ -101,7 +101,6 @@ class TestEnvelopeFieldsAreRequired:
 @pytest.mark.api
 class TestBulkMarketContracts:
     @pytest.mark.parametrize("path,ref", [
-        ("/v1/players/projections", "PlayerProjectionsResp"),
         ("/v1/rankings/espn/movement", "ESPNMarketMovementResp"),
     ])
     def test_new_reads_have_concrete_response_schemas(self, paths, path, ref):

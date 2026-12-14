@@ -17,8 +17,6 @@ from schemas.market import (
     ESPNMarketMovementResp,
     ESPNMarketResp,
     PlayerProjectionResp,
-    PlayerProjectionsData,
-    PlayerProjectionsResp,
 )
 from schemas.player import PlayerStatsResp
 from services.public_market_service import PublicMarketService
@@ -40,7 +38,6 @@ def isolated_limits():
     ("/v1/teams/BAD/live-game", "nba_team_live_game_service", "NBATeamLiveGameService", "get_live_game"),
     ("/v1/games/2026-03-01", "games_service", "GamesService", "get_games_on_date"),
     ("/v1/ownership/trending", "ownership_service", "OwnershipService", "get_trending"),
-    ("/v1/playoff/bracket", "playoff_service", "PlayoffService", "get_bracket"),
     ("/v1/analytics/breakout-streamers", "breakout_service", "BreakoutService", "get_breakout_candidates"),
 ])
 @pytest.mark.parametrize("status,code,expected", [
@@ -62,14 +59,14 @@ def test_public_failures_use_http_statuses(client, app, monkeypatch, path, modul
     assert response.headers["X-Error-Code"]
 
 
-def test_player_path_accepts_the_same_window_as_query_lookup(client, monkeypatch):
+def test_player_stats_window_is_validated_and_passed_on(client, monkeypatch):
     from services.player_service import PlayerService
 
     stub = AsyncMock(return_value=PlayerStatsResp(status=ApiStatus.SUCCESS, message="empty", data=None))
     monkeypatch.setattr(PlayerService, "get_player_stats", stub)
-    assert client.get("/v1/players/2544/stats?window=l5").status_code == 200
-    stub.assert_awaited_once_with(player_id=2544, window="l5")
-    assert client.get("/v1/players/2544/stats?window=l0").status_code == 422
+    assert client.get("/v1/players/stats?player_id=2544&window=l5").status_code == 200
+    stub.assert_awaited_once_with(espn_id=None, player_id=2544, name=None, team=None, window="l5")
+    assert client.get("/v1/players/stats?player_id=2544&window=l0").status_code == 422
 
 
 @pytest.mark.parametrize("path", [
@@ -110,35 +107,6 @@ def test_projection_empty_state_and_filter_forwarding(client, monkeypatch):
     projection.assert_awaited_once_with(player_id=2544, season="2026-27", as_of=date(2026, 9, 3))
 
 
-def test_bulk_projection_route_serializes_dates_and_passes_filters(client, monkeypatch):
-    projections = AsyncMock(return_value=PlayerProjectionsResp(
-        status=ApiStatus.SUCCESS,
-        message="snapshot",
-        data=PlayerProjectionsData(
-            season="2026-27",
-            as_of_date=date(2026, 9, 1),
-            total=0,
-            limit=10,
-            offset=2,
-        ),
-    ))
-    monkeypatch.setattr(PublicMarketService, "get_projections", projections)
-
-    response = client.get(
-        "/v1/players/projections?season=2026-27&as_of=2026-09-03&name=Jokic&limit=10&offset=2"
-    )
-
-    assert response.status_code == 200
-    assert response.json()["data"]["as_of_date"] == "2026-09-01"
-    projections.assert_awaited_once_with(
-        season="2026-27",
-        as_of=date(2026, 9, 3),
-        name="Jokic",
-        limit=10,
-        offset=2,
-    )
-
-
 def test_movement_route_serializes_dates_and_passes_filters(client, monkeypatch):
     movement = AsyncMock(return_value=ESPNMarketMovementResp(
         status=ApiStatus.SUCCESS,
@@ -176,10 +144,6 @@ def test_movement_route_serializes_dates_and_passes_filters(client, monkeypatch)
 
 
 @pytest.mark.parametrize("path", [
-    "/v1/players/projections?season=bad",
-    "/v1/players/projections?as_of=bad",
-    "/v1/players/projections?limit=101",
-    "/v1/players/projections?offset=-1",
     "/v1/rankings/espn/movement",
     "/v1/rankings/espn/movement?from_as_of=2026-09-02&to_as_of=2026-09-02",
     "/v1/rankings/espn/movement?from_as_of=2026-09-03&to_as_of=2026-09-02",
@@ -187,17 +151,14 @@ def test_movement_route_serializes_dates_and_passes_filters(client, monkeypatch)
     "/v1/rankings/espn/movement?from_as_of=2026-09-01&to_as_of=2026-09-02&direction=sideways",
     "/v1/rankings/espn/movement?from_as_of=2026-09-01&to_as_of=2026-09-02&limit=101",
 ])
-def test_bulk_market_parameters_are_validated_before_service_calls(client, monkeypatch, path):
-    projections = AsyncMock()
+def test_movement_parameters_are_validated_before_service_calls(client, monkeypatch, path):
     movement = AsyncMock()
-    monkeypatch.setattr(PublicMarketService, "get_projections", projections)
     monkeypatch.setattr(PublicMarketService, "get_market_movement", movement)
 
     response = client.get(path)
 
     assert response.status_code == 422
     assert response.json()["error_code"] in {"VALIDATION_ERROR", "HTTP_422"}
-    projections.assert_not_awaited()
     movement.assert_not_awaited()
 
 
@@ -248,9 +209,3 @@ def test_real_auth_dependency_sets_a_private_distinct_rate_identity(app, client,
     assert first.json()["identity"].startswith("api_key:")
     assert "cv_sameprefix" not in first.text
     assert client.get("/key-quota", headers={"X-API-Key": "cv_sameprefix_one"}).status_code == 429
-
-
-def test_playoff_bracket_has_public_rate_limit():
-    # The route was the only public data endpoint without any quota.
-    key = "api.v1.public.playoffs.get_playoff_bracket"
-    assert str(limiter._route_limits[key][0].limit) == "100 per 1 minute"

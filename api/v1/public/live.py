@@ -5,9 +5,6 @@ Read-only endpoints for current in-game stats and scoreboard data.
 No authentication required.
 """
 
-from datetime import datetime, timedelta, date
-
-import pytz
 from fastapi import APIRouter, Request
 
 from core.errors import ProviderError, ProviderTimeout
@@ -19,7 +16,7 @@ from db.models.nba.players import Player
 from pipelines.extractors.nba_api import NBAApiExtractor
 from db.base import db_operation
 from services.providers.blocking import run_blocking_provider
-from schemas.live import LivePlayersResp, LiveScheduleResp, ScoreboardResp
+from schemas.live import LivePlayersResp, ScoreboardResp
 
 router = APIRouter(prefix="/live", tags=["Live"])
 log = get_logger("live_api")
@@ -88,67 +85,6 @@ def get_live_players_today(request: Request) -> dict:
             "player_count": len(players),
             "players": players,
             "live_age_ms": live_age_ms(row.last_updated for row in rows),
-        },
-    }
-
-
-@router.get("/schedule/today", response_model=LiveScheduleResp)
-@limiter.limit(PUBLIC_RATE_LIMIT)
-@db_operation("live.schedule_today")
-def get_today_schedule(request: Request) -> dict:
-    """
-    Get game scheduling info for today's live polling.
-
-    Returns the first tip-off time so the cron-runner's live loop can
-    sleep until 30 minutes before the first game rather than relying on
-    a hardcoded cron start time. Reads from the precomputed game schedule
-    in the DB (populated by GameStartTimesPipeline).
-    """
-    game_date = _get_nba_date()
-    log.debug("schedule_today_request", game_date=str(game_date))
-
-    from db.models.nba.games import Game
-
-    games = Game.get_games_on_date(game_date)
-    if not games:
-        return {
-            "status": "success",
-            "message": f"No games scheduled for {game_date}",
-            "data": {
-                "has_games": False,
-                "game_date": str(game_date),
-                "first_game_et": None,
-                "wake_at_et": None,
-            },
-        }
-
-    earliest_time = Game.get_earliest_game_time_on_date(game_date)
-    if not earliest_time:
-        # Games exist but start times aren't loaded — start immediately
-        return {
-            "status": "success",
-            "message": f"Games scheduled for {game_date} but start times unavailable",
-            "data": {
-                "has_games": True,
-                "game_date": str(game_date),
-                "first_game_et": None,
-                "wake_at_et": None,
-            },
-        }
-
-    eastern = pytz.timezone("US/Eastern")
-    first_game_naive = datetime.combine(game_date, earliest_time)
-    first_game_et = eastern.localize(first_game_naive)
-    wake_at_et = first_game_et - timedelta(minutes=30)
-
-    return {
-        "status": "success",
-        "message": f"First game at {earliest_time} ET on {game_date}",
-        "data": {
-            "has_games": True,
-            "game_date": str(game_date),
-            "first_game_et": first_game_et.isoformat(),
-            "wake_at_et": wake_at_et.isoformat(),
         },
     }
 

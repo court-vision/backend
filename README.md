@@ -254,7 +254,6 @@ No authentication required. Rate-limited to **100 requests/minute per endpoint p
 | `GET` | `/v1/players/search` | Search the complete player dimension by name, NBA ID, or ESPN ID |
 | `GET` | `/v1/players/stats` | Player stats by ESPN ID, NBA ID, or name+team |
 | `GET` | `/v1/players/{player_id}/profile` | Player identity and latest biographical profile snapshot |
-| `GET` | `/v1/players/{player_id}/stats` | Player stats by NBA player ID |
 | `GET` | `/v1/players/{player_id}/games` | Recent game log (box scores) |
 | `GET` | `/v1/players/{player_id}/trends` | Performance trends and ownership change |
 | `GET` | `/v1/players/{player_id}/percentiles` | Percentile ranks vs. all qualifying players |
@@ -270,13 +269,10 @@ No authentication required. Rate-limited to **100 requests/minute per endpoint p
 | `GET` | `/v1/rankings/espn/movement` | ESPN rank, ADP, and auction movement between two resolved snapshots |
 | `GET` | `/v1/rankings/live` | Court Vision's rest-of-season boards as stored this morning (points and 9-cat): each player's rank, his move over a day and a week, and ESPN's rank beside him |
 | `GET` | `/v1/rankings/live/players/{player_id}` | One player's place on this morning's boards, how long ESPN has held its own rank, and his rank on every stored day of the season |
-| `GET` | `/v1/players/projections` | Paginated ESPN preseason projections from one resolved snapshot |
 | `GET` | `/v1/players/{player_id}/projection` | ESPN projected games and per-game stats, with source and snapshot date |
-| `GET` | `/v1/playoff/bracket` | Playoff bracket for the latest or requested season |
 | `GET` | `/v1/ownership/trending` | Players with significant ownership changes (velocity-ranked) |
 | `GET` | `/v1/schedule/weeks` | All NBA schedule weeks with dates and current week |
 | `GET` | `/v1/live/players/today` | Live box score stats for all players with games today (~60s cadence) |
-| `GET` | `/v1/live/schedule/today` | Today's game schedule (first tip-off time, used by cron-runner) |
 | `GET` | `/v1/live/scoreboard` | Live scoreboard from NBA CDN (real-time game status) |
 
 #### Analytics Routes (API Key Required)
@@ -391,42 +387,9 @@ All endpoints follow the `BaseApiResponse<T>` pattern:
 
 Failures use HTTP 4xx/5xx with a machine-readable `error_code`; empty datasets remain 200 successes. Rate-limited responses include `Retry-After`. Database unavailability is 503, provider errors 502/504.
 
-`player_id` and player path parameters are **NBA IDs**; `espn_id` is a distinct ESPN ID. `/players/search` reads the player dimension, so it includes mapped rookies and players without season statistics; `/players/` keeps its existing stats-backed ranking/list contract. Profile timestamps are UTC. A profile's team is the team recorded when that profile snapshot was refreshed, not an authoritative current-roster assignment. Both player-stat routes support `window=season` or `window=lN`. Player-stat shooting/advanced percentages use 0–100; team stats, category rankings, and projections use 0–1. Stored fantasy points use the platform's default scoring weights.
+`player_id` and player path parameters are **NBA IDs**; `espn_id` is a distinct ESPN ID. `/players/search` reads the player dimension, so it includes mapped rookies and players without season statistics; `/players/` keeps its existing stats-backed ranking/list contract. Profile timestamps are UTC. A profile's team is the team recorded when that profile snapshot was refreshed, not an authoritative current-roster assignment. `/players/stats` supports `window=season` or `window=lN`. Player-stat shooting/advanced percentages use 0–100; team stats, category rankings, and projections use 0–1. Stored fantasy points use the platform's default scoring weights.
 
-ESPN snapshots accept `season=2026-27` and `as_of=2026-09-01` (newest snapshot on or before the date). They do not fall back across seasons or carry missing players forward from older snapshots. Unknown players return 404; known players without projections return 200 with `data: null`. Market and projection collections include mapped rookies even without NBA game stats.
-
-Bulk projection example:
-
-```text
-GET /v1/players/projections?season=2026-27&as_of=2026-09-05&name=Jokic&limit=25
-```
-
-```json
-{
-  "status": "success",
-  "message": "ESPN per-game projection snapshot",
-  "data": {
-    "season": "2026-27",
-    "source": "espn",
-    "as_of_date": "2026-09-04",
-    "players": [
-      {
-        "player_id": 203999,
-        "espn_id": 3112335,
-        "name": "Nikola Jokic",
-        "season": "2026-27",
-        "source": "espn",
-        "as_of_date": "2026-09-04",
-        "projected_gp": 72,
-        "stats": {"min": 34.5, "pts": 26.1, "reb": 12.2, "ast": 9.1, "stl": 1.3, "blk": 0.8, "tov": 3.2, "fgm": 10.1, "fga": 17.8, "fg3m": 1.7, "fg3a": 4.3, "ftm": 4.2, "fta": 5.1, "fg_pct": 0.5674, "fg3_pct": 0.3953, "ft_pct": 0.8235}
-      }
-    ],
-    "total": 1,
-    "limit": 25,
-    "offset": 0
-  }
-}
-```
+ESPN snapshots accept `season=2026-27` and `as_of=2026-09-01` (newest snapshot on or before the date). They do not fall back across seasons or carry missing players forward from older snapshots. Unknown players return 404; known players without projections return 200 with `data: null`. The market collection and a player's projection include mapped rookies even without NBA game stats.
 
 Movement independently resolves both requested dates. Positive rank/ADP changes mean improvement; positive auction changes mean increased value. Players present on only one side have a null observation and null changes.
 

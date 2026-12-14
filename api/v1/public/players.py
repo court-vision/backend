@@ -5,7 +5,7 @@ from schemas.player import PlayerStatsResp, PlayerPercentilesResp, PlayerStatusR
 from schemas.players_list import PlayersListResp
 from schemas.player_games import PlayerGamesResp
 from schemas.player_trends import PlayerTrendsResp
-from schemas.market import PlayerProjectionResp, PlayerProjectionsResp, SeasonKey
+from schemas.market import PlayerProjectionResp, SeasonKey
 from schemas.player_profiles import PlayerProfileResp, PlayerSearchResp
 from schemas.news import NewsItemResp, NewsListData, NewsListResp
 from schemas.common import ApiStatus
@@ -79,36 +79,6 @@ async def get_player_profile(
         request, caches.PLAYER_PROFILE, caches.key(player_id),
         lambda: PlayerProfileService.get_profile(player_id=player_id),
     )
-
-
-@router.get(
-    "/projections",
-    response_model=PlayerProjectionsResp,
-    summary="List ESPN preseason player projections",
-    description=(
-        "Return every row from one ESPN projection snapshot, ordered by player name and NBA ID. "
-        "`as_of` selects the newest snapshot on or before that date and the response reports the "
-        "actual snapshot date. Statistics are per-game, shooting rates use a 0–1 scale, and missing "
-        "measurements remain null. An unavailable snapshot returns an empty success response."
-    ),
-    responses={429: {"description": "Rate limit exceeded"}},
-)
-@limiter.limit(PUBLIC_RATE_LIMIT)
-async def list_player_projections(
-    request: Request,
-    season: Optional[SeasonKey] = Query(None, description="NBA season; defaults to the configured active season"),
-    as_of: Optional[date] = Query(None, description="Latest snapshot on or before this date; omit for latest"),
-    name: Optional[str] = Query(None, min_length=1, max_length=100, description="Case- and accent-insensitive name search"),
-    limit: int = Query(50, ge=1, le=100, description="Maximum results"),
-    offset: int = Query(0, ge=0, description="Offset for pagination"),
-) -> PlayerProjectionsResp:
-    return respond(await PublicMarketService.get_projections(
-        season=season,
-        as_of=as_of,
-        name=name,
-        limit=limit,
-        offset=offset,
-    ))
 
 
 @router.get(
@@ -209,31 +179,6 @@ async def get_player_stats_by_query(
     return await serve_cached_envelope(
         request, caches.PLAYER_STATS, caches.key(espn_id, player_id, name, team, window),
         lambda: PlayerService.get_player_stats(espn_id=espn_id, player_id=player_id, name=name, team=team, window=window),
-    )
-
-
-@router.get(
-    "/{player_id}/stats",
-    response_model=PlayerStatsResp,
-    summary="Get player statistics by ID",
-    description="Retrieve detailed statistics for a player by their ID.",
-    responses={
-        200: {"description": "Player stats retrieved successfully"},
-        404: {"description": "Player not found"},
-        429: {"description": "Rate limit exceeded"},
-    },
-)
-@limiter.limit(PUBLIC_RATE_LIMIT)
-async def get_player_stats(
-    request: Request,
-    player_id: int = Path(..., description="NBA player ID"),
-    window: str = Query("season", pattern="^(season|l[1-9][0-9]?)$", description="Full season or last N games (l5, l10, etc.)"),
-) -> PlayerStatsResp:
-    """Get player stats by NBA ID with the same windows as the query endpoint."""
-    # The same entry as /players/stats?player_id=...&window=...: one service call, one body.
-    return await serve_cached_envelope(
-        request, caches.PLAYER_STATS, caches.key(None, player_id, None, None, window),
-        lambda: PlayerService.get_player_stats(player_id=player_id, window=window),
     )
 
 
