@@ -29,7 +29,7 @@ from services import scheduled_pickup_service as svc
 from services.espn_service import PoolEntry
 from services.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable, WriterResult
 from services.lineup_read_service import LineupReadService
-from services.stream_lane_service import StreamLaneService
+from services.stream_lane_service import DecidedLanes, StreamLaneService
 
 PG, UT, BE, IR = 0, 11, 12, 13
 COUNTS = {"0": 1, "11": 1, "12": 2, "13": 1}          # 4 non-IR seats
@@ -103,7 +103,8 @@ def h(monkeypatch):
                         txn=[], txn_calls=[], lineup=[], lineup_calls=[], audits=[], updates=[],
                         settled=[], deferred=[], deferred_audit_ids=[], marked=[], team=(LEAGUE, dict(COUNTS)),
                         claimed=[], released=[], held=True, settle_crashes=False, lane_holders=set(),
-                        lane_status="active", lane_runs=[], lane_notices=[], lanes_released=[])
+                        lane_status="active", lane_runs=[], lane_notices=[], lanes_released=[],
+                        lanes_requeued=0, lane_requeues=[], lanes_claimed=[])
 
     async def fake_read(team_id, league_info, *, fallback_slot_counts=None, now=None, scoring_period_id=None,
                         with_values=True):
@@ -178,16 +179,21 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "_lane_holders", lambda team_id: h.lane_holders)   # no lane unless a test sets one
     monkeypatch.setattr(svc, "_lane_status", lambda lane_id: h.lane_status)
 
-    async def no_lanes_due(now, limit):
-        h.lane_runs.append((now, limit))
-        return list(h.lane_notices)
+    async def no_lanes_due(now, limit, ids=None):
+        h.lane_runs.append((now, limit) if ids is None else (now, limit, ids))
+        return DecidedLanes(notices=list(h.lane_notices), requeued=h.lanes_requeued, claimed=tuple(h.lanes_claimed))
 
-    async def release_lanes(now, until):
-        h.lanes_released.append((now, until))
+    async def release_lanes(now, until, ids=None):
+        h.lanes_released.append((now, until) if ids is None else (now, until, ids))
+        return 0
+
+    async def requeue_lanes(now, ids, claimed=(), *, due=True):
+        h.lane_requeues.append((list(ids), due))
         return 0
 
     monkeypatch.setattr(StreamLaneService, "decide_due", staticmethod(no_lanes_due))
     monkeypatch.setattr(StreamLaneService, "release_due", staticmethod(release_lanes))
+    monkeypatch.setattr(StreamLaneService, "requeue", staticmethod(requeue_lanes))
     monkeypatch.setattr(svc, "_lease_from_now", lambda now: now + svc.LEASE)   # the wall clock stays out of it
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     return h
@@ -859,7 +865,7 @@ def test_a_confirmed_write_is_not_seated_after_its_day_or_on_a_read_only_board(h
 @pytest.mark.unit
 def test_execute_due_claims_then_attempts_each_row(h, monkeypatch):
     arrange_day_before(h)
-    monkeypatch.setattr(svc, "_claim_due", lambda now, limit: h.claimed.append((now, limit)) or [row(), row(id=2, add_player_id=EMBIID)])
+    monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): h.claimed.append((now, limit)) or [row(), row(id=2, add_player_id=EMBIID)])
     h.pool = {KAWHI: pool(), EMBIID: pool(pid=EMBIID, status="ONTEAM", on_team=4, name="Joel Embiid", team="PHI")}
     resp = run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(limit=4, now=NOW)))
     assert h.claimed == [(NOW, 4)]
@@ -869,12 +875,64 @@ def test_execute_due_claims_then_attempts_each_row(h, monkeypatch):
 @pytest.mark.unit
 def test_execute_due_with_writes_off_pushes_rows_back_without_claiming(h, monkeypatch):
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", False)
-    monkeypatch.setattr(svc, "_claim_due", lambda now, limit: pytest.fail("must not claim"))
-    monkeypatch.setattr(svc, "_release_due", lambda now, until: h.released.append((now, until)) or 3)
+    monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): pytest.fail("must not claim"))
+    monkeypatch.setattr(svc, "_release_due",
+                        lambda now, until, ids=None, lane_ids=(): h.released.append((now, until, ids)) or 3)
     resp = run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(now=NOW)))
-    assert h.released == [(NOW, NOW + svc.RETRY)]
+    assert h.released == [(NOW, NOW + svc.RETRY, None)]                   # a hand call: every due row
     assert resp.data.due == 3 and resp.data.results == [] and "switched off" in resp.message
     assert h.lanes_released == [(NOW, NOW + svc.RETRY)] and h.lane_runs == []
+
+
+@pytest.mark.unit
+def test_a_named_run_takes_the_named_rows_and_lanes_and_puts_back_the_rest(h, monkeypatch):
+    """cron-runner's due events name the rows (migration 0069): the claim gets the ids, not the limit's
+    scan, the lanes decide by id, and named rows not claimed go back on the bus."""
+    arrange_day_before(h)
+    asked, requeued = [], []
+    monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): asked.append((ids, lane_ids)) or [row()])
+    monkeypatch.setattr(svc, "_requeue", lambda now, ids, claimed: requeued.append((ids, claimed)) or 1)
+    h.lanes_requeued = 2
+    resp = run(svc.ScheduledPickupService.execute_due(
+        PickupExecuteReq(limit=4, now=NOW, pickup_ids=[1, 5], lane_ids=[7])))
+    assert asked == [([1, 5], [7])] and h.lane_runs == [(NOW, 4, [7])]
+    assert requeued == [([1, 5], {1})]                                  # 5 was not claimed: back on the bus
+    assert resp.data.due == 1 and resp.data.requeued == 3
+
+
+@pytest.mark.unit
+def test_a_hand_run_names_nothing_and_puts_nothing_back(h, monkeypatch):
+    asked = []
+    monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): asked.append((ids, lane_ids)) or [])
+    monkeypatch.setattr(svc, "_requeue", lambda *a: pytest.fail("a hand run names nothing"))
+    resp = run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(limit=4, now=NOW)))
+    assert asked == [(None, [])] and h.lane_runs == [(NOW, 4)] and resp.data.requeued == 0
+
+
+@pytest.mark.unit
+def test_writes_off_put_named_rows_not_due_back_before_pushing_the_due_ones(h, monkeypatch):
+    monkeypatch.setattr(svc.settings, "roster_writes_enabled", False)
+    order = []
+    monkeypatch.setattr(svc, "_requeue", lambda now, ids, claimed: order.append(("requeue", ids)) or 1)
+    monkeypatch.setattr(svc, "_release_due",
+                        lambda now, until, ids=None, lane_ids=(): order.append(("release", ids, lane_ids)) or 2)
+    resp = run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(now=NOW, pickup_ids=[3], lane_ids=[7])))
+    assert order == [("requeue", [3]), ("release", [3], [7])]          # the named work only, not every due row
+    assert h.lane_requeues == [([7], False)]                            # a due lane is the release's
+    assert h.lanes_released == [(NOW, NOW + svc.RETRY, [7])]
+    assert resp.data.due == 2 and resp.data.requeued == 1
+
+
+@pytest.mark.unit
+def test_a_named_run_makes_the_switches_of_the_teammates_its_lanes_brought_along(h, monkeypatch):
+    """A named lane's team decides all its due lanes at once: a teammate's switch is due now, and this
+    run makes it rather than leaving it for the event its insert records."""
+    asked = []
+    monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): asked.append((ids, lane_ids)) or [])
+    monkeypatch.setattr(svc, "_requeue", lambda now, ids, claimed: 0)
+    h.lanes_claimed = [7, 8]                                            # 8: the named lane's teammate
+    run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(now=NOW, pickup_ids=[3], lane_ids=[7])))
+    assert asked == [([3], [7, 8])]
 
 
 @pytest.mark.unit
@@ -883,12 +941,12 @@ def test_the_run_makes_the_lane_decisions_first_and_reports_their_notices(h, mon
     notice = LaneNotice(lane_id=7, team_id=21, user_id=11, notify="email", action="paused", reason="holder_gone",
                         holder=svc.ScheduledPickupPlayer(player_id=EDWARDS, name="Anthony Edwards"))
     h.lane_notices = [notice]
-    monkeypatch.setattr(svc, "_claim_due", lambda now, limit: order.append("claim") or [])
+    monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): order.append("claim") or [])
     real = StreamLaneService.decide_due
 
-    async def decide(now, limit):
+    async def decide(now, limit, ids=None):
         order.append("lanes")
-        return await real(now, limit)
+        return await real(now, limit, ids)
     monkeypatch.setattr(StreamLaneService, "decide_due", staticmethod(decide))
     resp = run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(limit=4, now=NOW)))
     assert order == ["lanes", "claim"] and h.lane_runs == [(NOW, 4)]
@@ -935,7 +993,7 @@ async def _none():
 @pytest.mark.unit
 def test_a_broken_row_is_deferred_and_the_batch_continues(h, monkeypatch):
     arrange_day_before(h)
-    monkeypatch.setattr(svc, "_claim_due", lambda now, limit: [row(team_id=99), row(id=2)])
+    monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): [row(team_id=99), row(id=2)])
 
     def load_team(team_id, user_id):
         if team_id == 99:
@@ -953,7 +1011,7 @@ def test_a_broken_row_is_deferred_and_the_batch_continues(h, monkeypatch):
 def test_a_row_over_its_attempt_budget_is_reported_failed_without_an_attempt(h, monkeypatch):
     spent = row(status="failed", reason="max_attempts", detail="in_progress", attempts=svc.MAX_ATTEMPTS,
                 next_attempt_at=None)                  # settled by the claim
-    monkeypatch.setattr(svc, "_claim_due", lambda now, limit: [spent])
+    monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): [spent])
     resp = run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(now=NOW)))
     (r,) = resp.data.results
     assert (r.pickup_id, r.outcome, r.reason, r.detail) == (1, "failed", "max_attempts", "in_progress")
@@ -965,7 +1023,7 @@ def test_a_row_that_stopped_being_the_runs_is_not_reported(h, monkeypatch):
     arrange_day_before(h)
     h.pool = {}                                  # the attempt would settle it skipped ...
     h.held = False                               # ... but a cancel or a later claim got there first
-    monkeypatch.setattr(svc, "_claim_due", lambda now, limit: [row()])
+    monkeypatch.setattr(svc, "_claim_due", lambda now, limit, ids=None, lane_ids=(): [row()])
     resp = run(svc.ScheduledPickupService.execute_due(PickupExecuteReq(now=NOW)))
     assert resp.data.due == 1 and resp.data.results == []
 

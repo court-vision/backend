@@ -451,7 +451,7 @@ def test_a_decision_that_lost_its_claim_tells_nobody(h):
 @pytest.mark.unit
 def test_the_tick_carries_on_past_a_broken_team(h, monkeypatch):
     claimed = [lane(id=1, team_id=22), lane(id=2)]
-    monkeypatch.setattr(svc, "_claim_due_lanes", lambda now, limit: claimed)
+    monkeypatch.setattr(svc, "_claim_due_lanes", lambda now, limit, ids=None: claimed)
     h.board = board([lineup_player(GUARD, "Guard", PG, "DEN", eligible=(PG, UT, BE))])
     real = svc.StreamLaneService._decide_team
 
@@ -460,9 +460,20 @@ def test_the_tick_carries_on_past_a_broken_team(h, monkeypatch):
             raise RuntimeError("bad row")
         return await real(lanes, now)
     monkeypatch.setattr(svc.StreamLaneService, "_decide_team", staticmethod(boom_then_real))
-    notices = run(svc.StreamLaneService.decide_due(tip(MON), 4))
+    decided = run(svc.StreamLaneService.decide_due(tip(MON), 4))
     assert h.steps[0].lane_id == 1 and h.steps[0].fields["reason"] == "error"
-    assert [n.lane_id for n in notices] == [2]           # lane 2's holder is gone: paused, and told
+    assert [n.lane_id for n in decided.notices] == [2]   # lane 2's holder is gone: paused, and told
+    assert decided.requeued == 0
+
+
+@pytest.mark.unit
+def test_named_lanes_decide_by_id_and_the_rest_go_back_on_the_bus(h, monkeypatch):
+    asked, requeued = [], []
+    monkeypatch.setattr(svc, "_claim_due_lanes", lambda now, limit, ids=None: asked.append(ids) or [])
+    monkeypatch.setattr(svc, "_requeue_lanes",
+                        lambda now, ids, claimed, due=True: requeued.append((ids, claimed, due)) or 1)
+    decided = run(svc.StreamLaneService.decide_due(tip(MON), 4, [3, 9]))
+    assert asked == [[3, 9]] and requeued == [([3, 9], set(), True)] and decided.requeued == 1
 
 
 # ---- a team's lanes, together -------------------------------------------------------------------

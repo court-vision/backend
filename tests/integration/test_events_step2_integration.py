@@ -29,6 +29,7 @@ def bus(integration_db):
     # Other files roll migrations back and forward again: put this one's triggers back (idempotent).
     db.execute_sql((Path(MIGRATIONS_DIR) / "0066__ops_events.sql").read_text())
     db.execute_sql((Path(MIGRATIONS_DIR) / "0067__news_and_boards_events.sql").read_text())
+    db.execute_sql((Path(MIGRATIONS_DIR) / "0072__batch_finished_not_an_event.sql").read_text())  # 0066's batch trigger stays gone
     clear()
     db.execute_sql(
         "INSERT INTO nba.players (id, name, name_normalized, created_at, updated_at)"

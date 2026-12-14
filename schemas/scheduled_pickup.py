@@ -84,9 +84,17 @@ class ScheduledPickupListResp(BaseResponse):
 # ------------------------------- Pipeline route ------------------------------- #
 
 
+MAX_NAMED = 200   # pickups, and lanes, one run may name
+
+
 class PickupExecuteReq(ApiModel):
+    """Without ids, the run takes every due row and lane decision, up to `limit` of each. With ids
+    (cron-runner's due events, migration 0069), it takes the rows and lanes named and nothing else:
+    each that is due is made, and one that is not due yet is put back on the bus at its own time."""
     limit: int = Field(default=4, ge=1, le=50)   # rows per run; each is several ESPN calls
     now: Optional[AwareDatetime] = None          # clock override for dogfooding, with its offset; omit in production
+    pickup_ids: Optional[list[int]] = Field(default=None, max_length=MAX_NAMED)  # these pickups only (and the lanes'),
+    lane_ids: Optional[list[int]] = Field(default=None, max_length=MAX_NAMED)    # these lanes' decisions only
 
 
 class PickupLane(ApiModel):
@@ -139,6 +147,7 @@ class PickupExecuteData(ApiModel):
     due: int                                     # due rows this run took (results may hold fewer)
     results: list[PickupResult] = []
     lanes: list[LaneNotice] = []                 # stream lane decisions to tell (switches come as results)
+    requeued: int = 0                            # rows and lanes named but not due yet: due again at their time
 
 
 class PickupExecuteResp(BaseResponse):
@@ -146,12 +155,14 @@ class PickupExecuteResp(BaseResponse):
 
 
 class PickupRunData(ApiModel):
-    """cron-runner's scheduled-pickups tick (POST /jobs/pickups/run): whether anything was due, and if
+    """cron-runner's scheduled-pickups run (POST /jobs/pickups/run): whether anything was due, and if
     so the run's results and lane notices, as /pickups/execute answers them, and the emails sent."""
-    ran: bool                                    # a pickup or a lane decision was due, so the run was made
+    ran: bool                                    # a pickup or a lane decision was named (or, on a hand call, due)
+    events: int = 0                              # due events the run was sent (0: a hand call, which looks itself)
     due: int = 0                                 # due rows the run took
     results: list[PickupResult] = []
     lanes: list[LaneNotice] = []
+    requeued: int = 0                            # named but not due yet: due again at their time
     emailed: int = 0                             # owners emailed (settled pickups, lane notices)
     email_failed: int = 0                        # emails not sent: no recipient, or the send failed
 

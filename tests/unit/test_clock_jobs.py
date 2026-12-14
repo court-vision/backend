@@ -1,7 +1,7 @@
 """
-services/clock_jobs.py: cron-runner's scheduled-pickups tick (the trigger runner's step 3), with the
-emails the data platform's scheduled_pickups pipeline used to send. The database calls, the run and the
-sends are stubbed.
+services/clock_jobs.py: cron-runner's scheduled-pickups run (the trigger runner's steps 3 and 4: the due
+events name the rows, a hand call looks for them), with the emails the data platform's scheduled_pickups
+pipeline used to send. The database calls, the run and the sends are stubbed.
 """
 
 import asyncio
@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from schemas.common import ApiStatus
+from schemas.events import EventIn, EventsReq
 from schemas.scheduled_pickup import (
     LaneNotice, PickupExecuteData, PickupExecuteResp, PickupLane, PickupResult, ScheduledPickupPlayer,
 )
@@ -35,16 +36,18 @@ def notice(lane_id, notify="email", action="paused"):
 @pytest.fixture
 def tick(monkeypatch):
     """The gate, the run and the emails, stubbed: what ran and who was mailed."""
-    state = {"due": True, "runs": [], "mailed": [], "fail": set(), "gone": set(), "results": [], "lanes": []}
+    state = {"due": True, "runs": [], "asked": [], "mailed": [], "fail": set(), "gone": set(), "results": [],
+             "lanes": [], "requeued": 0}
 
     async def run_db(_name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
     async def execute_due(req):
         state["runs"].append(req.limit)
+        state["asked"].append((req.pickup_ids, req.lane_ids))
         return PickupExecuteResp(status=ApiStatus.SUCCESS, message=f"{len(state['results'])} pickup(s) attempted",
                                  data=PickupExecuteData(due=len(state["results"]), results=state["results"],
-                                                        lanes=state["lanes"]))
+                                                        lanes=state["lanes"], requeued=state["requeued"]))
 
     def recipient(user_id, team_id):
         return None if team_id in state["gone"] else ("user", SimpleNamespace(team_id=team_id), "prefs")
@@ -66,12 +69,56 @@ def tick(monkeypatch):
     return state
 
 
-def test_an_idle_minute_is_one_query(tick):
+def due(event_id, kind, **keys):
+    return EventIn(id=event_id, kind=kind, keys=keys)
+
+
+def test_a_hand_call_with_nothing_due_is_one_query(tick):
     tick["due"] = False
     resp = asyncio.run(clock_jobs.pickups(4))
 
     assert resp.status == ApiStatus.SUCCESS and resp.data.ran is False
     assert tick["runs"] == [] and tick["mailed"] == []
+
+
+def test_a_hand_call_with_a_row_due_runs_every_due_row(tick):
+    resp = asyncio.run(clock_jobs.pickups(4))
+
+    assert tick["runs"] == [4] and tick["asked"] == [(None, None)] and resp.data.ran is True
+    assert resp.data.events == 0
+
+
+def test_due_events_name_the_rows_and_lanes_the_run_takes(tick):
+    tick["due"] = False          # the hand call's gate is not asked: the events are the trigger
+    tick["requeued"] = 1
+    req = EventsReq(events=[due(1, "pickup.due", pickups=[7]), due(2, "lane.due", lanes=[3]),
+                            due(3, "pickup.due", pickups=[9, 7]), due(4, "news.stored", items=[5]),
+                            due(5, "pickup.due", pickups="7"), due(6, "pickup.due", pickups=[True, -2, 11])])
+
+    resp = asyncio.run(clock_jobs.pickups(4, req))
+
+    assert tick["asked"] == [([7, 9, 11], [3])]                  # once each, in order; other kinds and shapes left
+    assert resp.data.ran is True and resp.data.events == 6 and resp.data.requeued == 1
+
+
+def test_events_that_name_nothing_run_nothing(tick):
+    resp = asyncio.run(clock_jobs.pickups(4, EventsReq(events=[due(1, "news.stored", items=[5])])))
+
+    assert resp.data.ran is False and resp.data.events == 1 and tick["runs"] == []
+
+
+def test_events_naming_more_rows_than_a_run_takes_are_refused_before_the_run(tick):
+    from core.errors import BadRequestError
+    from schemas.scheduled_pickup import MAX_NAMED
+
+    req = EventsReq(events=[due(1, "pickup.due", pickups=list(range(1, MAX_NAMED + 2)))])
+    with pytest.raises(BadRequestError) as err:
+        asyncio.run(clock_jobs.pickups(4, req))
+    assert err.value.error_code == "PICKUP_EVENTS_TOO_MANY" and tick["runs"] == []
+
+    # The most a run takes still runs
+    asyncio.run(clock_jobs.pickups(4, EventsReq(events=[due(1, "pickup.due", pickups=list(range(1, MAX_NAMED + 1)))])))
+    assert len(tick["asked"][-1][0]) == MAX_NAMED
 
 
 def test_each_settled_pickup_and_lane_notice_is_emailed_and_the_rest_wait(tick):
@@ -105,7 +152,7 @@ def test_a_failed_email_costs_only_its_own_row(tick):
     assert (resp.data.emailed, resp.data.email_failed) == (1, 2)
 
 
-def test_a_run_that_raises_fails_the_tick(tick, monkeypatch):
+def test_a_run_that_raises_fails_the_call(tick, monkeypatch):
     async def broken(req):
         raise RuntimeError("database gone")
     monkeypatch.setattr(pickup_service.ScheduledPickupService, "execute_due", staticmethod(broken))

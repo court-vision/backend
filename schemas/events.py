@@ -1,8 +1,10 @@
 """
-What cron-runner posts to an event job (the trigger runner's bus, migrations 0066 and 0067): the
-events that started the run, oldest first, as ops.events holds them. A clock run of the same job
-posts no body. `keys` is what the event touched, by kind (news.stored {items}, verdict.reaction
-{players, dates, changes}, ...); a job reads the kinds it takes and leaves the rest.
+What cron-runner posts to an event job (the trigger runner's bus, migrations 0066, 0067 and 0069):
+the events that started the run, oldest first (due events soonest due first), as ops.events holds
+them. A clock run of the same job posts no body. `keys` is what the event touched, by kind
+(news.stored {items}, verdict.reaction {players, dates, changes}, pickup.due {pickups}, ...); a job
+reads the kinds it takes and leaves the rest. A due event (0069) carries `due_at`, the row's time
+it was sent for.
 """
 
 from datetime import date, datetime
@@ -19,6 +21,7 @@ class EventIn(ApiModel):
     kind: str = Field(max_length=64)
     keys: dict[str, Any] = Field(default_factory=dict)
     at: Optional[datetime] = None
+    due_at: Optional[datetime] = None            # a due event's time (migration 0069)
 
 
 class EventsReq(ApiModel):

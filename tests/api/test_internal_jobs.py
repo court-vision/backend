@@ -108,8 +108,9 @@ def test_pickups_right_bearer_reaches_the_service_with_defaults(client, token, m
 
     monkeypatch.setattr(pickups.ScheduledPickupService, "execute_due", staticmethod(fake))
     r = client.post(PICKUPS, json={}, headers={"Authorization": "Bearer pipe-token"})
-    assert r.status_code == 200 and r.json()["data"] == {"due": 0, "results": [], "lanes": []}
+    assert r.status_code == 200 and r.json()["data"] == {"due": 0, "results": [], "lanes": [], "requeued": 0}
     assert seen[0].limit == 4 and seen[0].now is None
+    assert seen[0].pickup_ids is None and seen[0].lane_ids is None                  # no ids: every due row
 
     r = client.post(PICKUPS, json={"limit": 2, "now": "2026-10-22T00:05:00Z"}, headers={"Authorization": "Bearer pipe-token"})
     assert r.status_code == 200 and seen[1].limit == 2 and seen[1].now.isoformat() == "2026-10-22T00:05:00+00:00"
@@ -612,23 +613,33 @@ def test_clock_jobs_refuse_a_missing_or_wrong_bearer(client, token, path):
 
 
 @pytest.mark.api
-def test_the_pickups_tick_takes_no_body_and_a_limit(client, token, monkeypatch):
+def test_the_pickups_run_takes_the_due_events_or_no_body_and_a_limit(client, token, monkeypatch):
     from schemas.scheduled_pickup import PickupRunData, PickupRunResp
     from services import clock_jobs
 
     seen = []
 
-    async def tick(limit):
-        seen.append(limit)
+    async def run(limit, req=None):
+        seen.append((limit, req))
         return PickupRunResp(status=ApiStatus.SUCCESS, message="No scheduled pickups are due",
                              data=PickupRunData(ran=False))
 
-    monkeypatch.setattr(clock_jobs, "pickups", tick)
+    monkeypatch.setattr(clock_jobs, "pickups", run)
     auth = {"Authorization": "Bearer pipe-token"}
     assert client.post("/v1/internal/jobs/pickups/run", headers=auth).json()["data"]["ran"] is False
     assert client.post("/v1/internal/jobs/pickups/run?limit=6", headers=auth).status_code == 200
     assert client.post("/v1/internal/jobs/pickups/run?limit=0", headers=auth).status_code == 422
-    assert seen == [4, 6]
+    assert seen == [(4, None), (6, None)]                     # a hand call: no body
+
+    body = {"trigger": "event", "events": [
+        {"id": 41, "kind": "pickup.due", "keys": {"pickups": [7]}, "at": "2026-12-13T15:00:00Z"},
+        {"id": 42, "kind": "lane.due", "keys": {"lanes": [3]}, "at": "2026-12-13T15:00:01Z"}]}
+    assert client.post("/v1/internal/jobs/pickups/run", json=body, headers=auth).status_code == 200
+    limit, req = seen[-1]
+    assert limit == 4 and [(e.id, e.kind, e.keys) for e in req.events] == [
+        (41, "pickup.due", {"pickups": [7]}), (42, "lane.due", {"lanes": [3]})]
+    assert client.post("/v1/internal/jobs/pickups/run", json={"events": [{"id": 0, "kind": "x"}]},
+                       headers=auth).status_code == 422
 
 
 @pytest.mark.api
