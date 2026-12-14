@@ -265,6 +265,21 @@ def test_the_teams_of_named_check_ins_no_longer_running(user, team):
     assert run(checkins._teams_done([running, running + 1000])) == [team.team_id]
 
 
+def test_a_team_no_longer_run_loses_its_look_unless_it_was_resumed_meanwhile(user, team):
+    now = _now()
+    _autopilot(user, team, next_at=now + timedelta(hours=1))
+    Autopilot.update(paused_at=now).where(Autopilot.team_id == team.team_id).execute()
+    run(checkins._clear_next(team.team_id, barred=False))
+    assert Autopilot.get_by_id(team.team_id).next_checkin_at is None
+    # Resumed after the run read it paused: the resume's look (now) stands
+    Autopilot.update(paused_at=None, next_checkin_at=now).where(Autopilot.team_id == team.team_id).execute()
+    run(checkins._clear_next(team.team_id, barred=False))
+    assert Autopilot.get_by_id(team.team_id).next_checkin_at == now
+    assert _due("checkin.due", "teams") == {team.team_id: now}
+    run(checkins._clear_next(team.team_id, barred=True))           # its account lost CV AI
+    assert Autopilot.get_by_id(team.team_id).next_checkin_at is None
+
+
 def test_a_named_look_writes_the_team_s_next_one(user, team, on, monkeypatch):
     monkeypatch.setattr(settings, "ai_agent_user_ids", [user.user_id])
     now = _now()

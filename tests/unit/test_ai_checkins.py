@@ -130,7 +130,7 @@ def tick(monkeypatch):
                                                   paused_at=None, next_checkin_at=None)],
                             taken=set(), busy=False, ran=0, ran_scheduled_only=[], claims=[], started=[], swept=0,
                             broken=set(), running=None, nexts=[], next_game=None, sweeps=[], requeued=[],
-                            look_broken=set(), done=[], kicked=[])
+                            look_broken=set(), done=[], kicked=[], cleared=[])
 
     async def live(team_ids=None):
         return [r for r in state.rows if team_ids is None or r.team_id_id in team_ids]
@@ -186,6 +186,10 @@ def tick(monkeypatch):
     async def set_next(team_id, at, waits_on=None):
         state.nexts.append((team_id, at, waits_on))
 
+    async def clear_next(team_id, *, barred):
+        state.nexts.append((team_id, None, None))
+        state.cleared.append((team_id, barred))
+
     async def next_game_day(after):
         return state.next_game
 
@@ -202,6 +206,7 @@ def tick(monkeypatch):
     monkeypatch.setattr(checkins, "_start", start)
     monkeypatch.setattr(checkins, "_running", running)
     monkeypatch.setattr(checkins, "_set_next", set_next)
+    monkeypatch.setattr(checkins, "_clear_next", clear_next)
     monkeypatch.setattr(checkins, "_next_game_day", next_game_day)
     monkeypatch.setattr(checkins.schedule_service, "get_current_matchup",
                         lambda d: {"start_date": MON, "end_date": MON + timedelta(days=6)})
@@ -350,6 +355,17 @@ class TestNamedLook:
         monkeypatch.setattr(settings, "ai_agent_user_ids", [])
         out = run(checkins.run_due(et(TUE, 9, 30), team_ids=[23, 31]))
         assert out["teams"] == 0 and tick.started == [] and tick.nexts == [(23, None, None), (31, None, None)]
+        # 23 is switched on but its account lost CV AI; 31 isn't live (paused, or not its owner's)
+        assert tick.cleared == [(23, True), (31, False)]
+
+    def test_a_named_look_sweeps_only_the_check_ins_it_names(self, tick):
+        # Another team's stale check-in has its own checkin.stale event, which also looks at that team
+        run(checkins.run_due(et(TUE, 9, 30), team_ids=[23]))
+        assert tick.sweeps == []
+        run(checkins.run_due(et(TUE, 9, 30), team_ids=[23], checkin_ids=[5]))
+        assert tick.sweeps == [[5]]
+        run(checkins.run_due(et(TUE, 9, 30)))
+        assert tick.sweeps == [[5], None]
 
     def test_off_on_the_server_nothing_starts_and_the_next_opening_is_written(self, tick, monkeypatch):
         monkeypatch.setattr(settings, "autopilot_enabled", False)

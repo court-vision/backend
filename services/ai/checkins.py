@@ -945,6 +945,17 @@ def _set_next(team_id: int, at: Optional[datetime], waits_on: Optional[int] = No
         (waits_on, at, team_id))
 
 
+@db_operation("ai.autopilot_clear_next")
+def _clear_next(team_id: int, *, barred: bool) -> None:
+    """Drop the next look of a team named that isn't run any more (its trigger cancels the checkin.due
+    event): paused, no longer its owner's, or (`barred`) without CV AI access. Checked again in the write,
+    so a resume that lands after this run read the team (its look written as now) stands."""
+    db.execute_sql(
+        "UPDATE usr.autopilot a SET next_checkin_at = NULL WHERE a.team_id = %s AND (%s OR a.paused_at IS NOT NULL "
+        "OR NOT EXISTS (SELECT 1 FROM usr.teams t WHERE t.team_id = a.team_id AND t.user_id = a.user_id))",
+        (team_id, barred))
+
+
 async def _look(row: Autopilot, upcoming: Sequence[Slot], now: datetime, later: "_Later", *, off: bool,
                 force: bool) -> None:
     """Write the team's next look. `force` for a team whose own event this run answers: its time is
@@ -1013,12 +1024,16 @@ async def run_due(now: Optional[datetime] = None, *, team_ids: Optional[Sequence
         team_ids = list(dict.fromkeys([*team_ids, *freed]))
     if team_ids is not None and not team_ids:
         return out
-    if not off:
+    if not off and team_ids is None:
+        # A look at every team sweeps every stale check-in. A named run leaves the others to their own
+        # checkin.stale events: sweeping one here would cancel its event and skip its team's look
         out["stale"] += await sweep_stale(now)
-    rows = [r for r in await _live(team_ids) if allowed(r.team_id_id, r.user_id_id)]
+    live = await _live(team_ids)
+    rows = [r for r in live if allowed(r.team_id_id, r.user_id_id)]
     if team_ids is not None:
+        barred = {r.team_id_id for r in live} - {r.team_id_id for r in rows}
         for team_id in sorted(set(team_ids) - {r.team_id_id for r in rows}):
-            await _set_next(team_id, None)
+            await _clear_next(team_id, barred=team_id in barred)
     out["teams"] = len(rows)
     if not rows:
         return out
