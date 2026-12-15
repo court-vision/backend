@@ -84,6 +84,13 @@ def _scoring(league_info: Any, team_id: Optional[int]) -> dict[str, Any]:
     return fantasy_client.board_scoring(league_info, team_id)
 
 
+def _fits(scoring: Mapping[str, Any], value_kind: str) -> bool:
+    """Whether the scoring read for the service is the one the stored values were read under (a
+    category league's category value, else points). A team whose scoring changed between the two
+    reads keeps Python's answer, so one request never mixes the two scales."""
+    return ("categories" in scoring) == (value_kind == "cat_value")
+
+
 def _players(streamers: Sequence[StreamerPlayerResp]) -> list[dict[str, Any]]:
     return [{"espn_id": s.player_id, "nba_id": s.nba_player_id, "game_days": list(s.game_days),
              "value": s.avg_points_last_n, "free_agent": s.acquisition_status == "free_agent",
@@ -201,15 +208,16 @@ async def _league_scoring(league_info: Any, team_id: Optional[int], ctx: Mapping
 
 
 async def rank(streamers: list[StreamerPlayerResp], league_info: Any, *, team_id: Optional[int], mode: StreamerMode,
-               start: date, today: date, on_day: date, target_day: Optional[int],
+               start: date, today: date, on_day: date, target_day: Optional[int], value_kind: str,
                context: Optional[Mapping[str, Any]] = None) -> Optional[Ranked]:
     """The list priced and ordered by the service (see the module docstring); None: order it in Python.
-    `on_day` is the day the list is for (a day's list: `start` + `target_day`)."""
+    `on_day` is the day the list is for (a day's list: `start` + `target_day`); `value_kind` what the
+    list's stored values measure."""
     if not streamers or not _askable():
         return None
     ctx = {"players": len(streamers), "mode": mode.value, "team_id": team_id, **(context or {})}
     scoring = await _league_scoring(league_info, team_id, ctx)
-    if scoring is None:
+    if scoring is None or not _fits(scoring, value_kind):
         return None
     body = {"mode": mode.value, "start": start.isoformat(), "today": today.isoformat(), "on_day": on_day.isoformat(),
             "target_day": target_day if mode == StreamerMode.DAILY else None, **scoring,
@@ -295,7 +303,7 @@ async def swap(state: LineupState, pool: StreamerData, league_info: Any, *, team
         return python
     ctx = {"players": len(pool.streamers), "mode": "daily", "team_id": team_id, **(context or {})}
     scoring = await _league_scoring(league_info, team_id, ctx)
-    if scoring is None:
+    if scoring is None or not _fits(scoring, pool.value_kind):
         return python
     ask = swap_ask(state, ir_eligible=ir_eligible, evidence=evidence, protected=protected, ratio=ratio)
     on_day = pool.start_date + timedelta(days=pool.target_day)

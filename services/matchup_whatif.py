@@ -338,14 +338,18 @@ async def _ask(body: Mapping[str, Any], ctx: Mapping[str, Any]) -> Optional[What
 async def what_if(league_info: Any, team_id: int, *, start: date, today: date, last_day: int,
                   current: tuple[float, float], you: Sequence[SidePlayer], opponent: Sequence[SidePlayer],
                   moves: Sequence[Move], python: PythonWhatIf, python_figures: Mapping[str, Any],
-                  caller: str, base: Optional[Sequence[Mapping[str, Any]]] = None) -> Optional[WhatIf]:
+                  caller: str, base: Optional[Sequence[Mapping[str, Any]]] = None,
+                  scoring: Optional[Mapping[str, Any]] = None) -> Optional[WhatIf]:
     """Dime's what-if priced by the service (see the module docstring); None: keep Python's.
     `python` and `python_figures` (before, after, opponent; a category league's records) are Python's
-    own, for the log. A category league needs `base`, each side's totals so far (`base_of`)."""
+    own, for the log. A category league needs `base`, each side's totals so far (`base_of`).
+    `scoring` is the scoring the caller's own figures are under (`fantasy_client.scoring_body`), so the
+    service's answer and the caller's comparison name the same categories; read here when not given."""
     if not _askable():
         return None
     ctx = {"team_id": team_id, "caller": caller, "moves": len(moves)}
-    scoring = await _scoring(league_info, team_id, ctx)
+    if scoring is None:
+        scoring = await _scoring(league_info, team_id, ctx)
     if scoring is None:
         return None
     if scoring.get("categories") is not None and base is None:

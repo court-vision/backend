@@ -332,7 +332,7 @@ class StreamerService:
             ranked = await stream_rank.rank(
                 streamers, league_info, team_id=team_id, mode=mode, start=start_date, today=get_nba_today(),
                 on_day=effective_date, target_day=target_day if mode == StreamerMode.DAILY else None,
-                context={"caller": "streamers"},
+                value_kind=value_kind, context={"caller": "streamers"},
             )
             if ranked is None:
                 # Each one priced on his own nights off the live projection (the Live rankings

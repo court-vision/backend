@@ -24,7 +24,7 @@ from schemas.matchup import (
     MatchupResp,
     MatchupTeamResp,
 )
-from services import matchup_whatif
+from services import fantasy_client, matchup_whatif
 from services.ai import fantasy
 from services.matchup_odds import points_chance
 from services.daily_actions_service import DropEvidence
@@ -175,6 +175,7 @@ def test_the_service_prices_the_what_if_on_the_engine_both_sides_alike(what_if, 
     assert [p.player_id for p in asked["you"]] == [1001, 1002, 1003] and asked["opponent"] == []
     assert [(m.day, m.add.player_id, m.drop_id) for m in asked["moves"]] == [(3, 2001, 1002)]
     assert asked["python_figures"] == {"before": 250.0, "after": 260.0, "opponent": 240.0}
+    assert asked["scoring"] == fantasy_client.scoring_body(POINTS)    # the scoring Python's figures are under
     assert out["before"] == {"you": 231.5, "opponent": 262.0, "margin": -30.5}
     assert out["after"] == {"you": 238.25, "opponent": 262.0, "margin": -23.75} and out["change"] == 6.75
     assert out["win_chance"] == {"before": 0.21, "after": 0.27}
@@ -204,6 +205,7 @@ def test_without_the_service_a_categories_what_if_is_python_s(what_if, monkeypat
     out = project([{"add": 2001, "drop": 1002, "day": 3}])
     assert "win_chance" not in out and "add_points" not in out["moves"][0]
     assert asked["base"] == [{"totals": {"pts": 100.0}, "raw": None}, {"totals": {"pts": 90.0}, "raw": None}]
+    assert asked["scoring"] == fantasy_client.scoring_body(CATEGORY)  # the categories compared below
     assert [p.line for p in asked["you"]][:2] == [StatLine(pts=20), StatLine(pts=10)]
     assert asked["python_figures"] == {"record_before": f"{out['before']['you']}-{out['before']['opponent']}-"
                                                         f"{out['before']['ties']}",

@@ -89,10 +89,10 @@ def service(monkeypatch):
     return monkeypatch
 
 
-def rank(streamers, mode=StreamerMode.DAILY, **kw):
+def rank(streamers, mode=StreamerMode.DAILY, value_kind="fpts", **kw):
     target = 1 if mode == StreamerMode.DAILY else None
     return run(stream_rank.rank(streamers, SimpleNamespace(), team_id=23, mode=mode, start=START, today=TODAY,
-                                on_day=TODAY, target_day=target, **kw))
+                                on_day=TODAY, target_day=target, value_kind=value_kind, **kw))
 
 
 def _status(code, error_code="STREAM_BAD_REQUEST"):
@@ -179,7 +179,7 @@ def test_a_category_league_sends_its_categories(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     sent = {}
     service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
-    rank(pool())
+    rank(pool(), value_kind="cat_value")
     assert sent["body"]["weights"] == {} and sent["body"]["categories"] == CATS["categories"]
 
 
@@ -187,7 +187,16 @@ def test_a_category_league_s_list_is_the_service_s_order(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(
         players=[RUST_LIST[1], RUST_LIST[0], RUST_LIST[2]]))
-    assert [s.player_id for s in rank(pool()).streamers] == [902, 901, 903]
+    assert [s.player_id for s in rank(pool(), value_kind="cat_value").streamers] == [902, 901, 903]
+
+
+def test_a_list_valued_under_another_scoring_keeps_python_s_order(service):
+    # The team's scoring changed between the list's stored values and this read: one list, one scale
+    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    assert rank(pool()) is None
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: {"weights": {"pts": 1.0}})
+    assert rank(pool(), value_kind="cat_value") is None
 
 
 def test_an_empty_list_asks_nothing(service):
@@ -295,17 +304,18 @@ def full_board():
                  limits={"1": 3, "5": 3, "3": 0})
 
 
-def daily_pool(streamers):
+def daily_pool(streamers, value_kind="fpts"):
     return StreamerData(matchup_number=9, current_day_index=1, game_span=7, start_date=START,
                         end_date=date(2026, 12, 20), upcoming=False, avg_days=7, mode=StreamerMode.DAILY,
-                        target_day=1, teams_with_b2b=[], streamers=streamers, value_kind="fpts")
+                        target_day=1, teams_with_b2b=[], streamers=streamers, value_kind=value_kind)
 
 
 EVIDENCE = das.DropEvidence(games={12: 6, 13: 1}, projected={13: 19.0}, season={12: 17.5, 13: 21.0})
 
 
-def swap(state=None, streamers=None, evidence=EVIDENCE, protected=frozenset(), **kw):
-    return run(stream_rank.swap(state or full_board(), daily_pool(streamers if streamers is not None else pool()),
+def swap(state=None, streamers=None, evidence=EVIDENCE, protected=frozenset(), value_kind="fpts", **kw):
+    return run(stream_rank.swap(state or full_board(),
+                                daily_pool(streamers if streamers is not None else pool(), value_kind),
                                 SimpleNamespace(), team_id=23, ir_eligible={}, evidence=evidence,
                                 protected=protected, ratio=das.STREAMABLE_RATIO, **kw))
 
@@ -438,8 +448,16 @@ def test_a_category_league_s_swap_is_asked_with_its_categories(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     sent = {}
     service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
-    swap()
+    swap(value_kind="cat_value")
     assert sent["body"]["categories"] == CATS["categories"] and sent["body"]["swap"] is not None
+
+
+def test_a_pool_valued_under_another_scoring_keeps_python_s_swap(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    python = das.suggest_transaction(full_board(), pool(), ir_eligible={}, ratio=das.STREAMABLE_RATIO,
+                                     evidence=EVIDENCE, day=1)
+    assert swap() == python
 
 
 def test_a_scoring_read_that_fails_leaves_python_s_swap(service):

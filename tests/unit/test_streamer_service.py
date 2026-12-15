@@ -336,7 +336,8 @@ def test_the_service_s_order_is_the_list(stubbed, monkeypatch):
     assert [s.streamer_score for s in resp.data.streamers] == [100.0, 99.0]
     assert resp.data.live_as_of == date(2026, 11, 4)
     assert calls == [{"team_id": 5, "mode": StreamerMode.WEEK, "start": date(2026, 11, 2), "today": date(2026, 11, 4),
-                      "on_day": date(2026, 11, 4), "target_day": None, "context": {"caller": "streamers"}}]
+                      "on_day": date(2026, 11, 4), "target_day": None, "value_kind": "fpts",
+                      "context": {"caller": "streamers"}}]
 
 
 @pytest.mark.unit

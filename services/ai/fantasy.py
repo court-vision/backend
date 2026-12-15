@@ -40,7 +40,7 @@ from db.models.nba.player_season_stats import PlayerSeasonStats
 from db.models.nba.players import Player
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp
-from services import matchup_whatif, roster_protection, schedule_service
+from services import fantasy_client, matchup_whatif, roster_protection, schedule_service
 from services.daily_actions_service import (
     BOARD_WINDOW_DAYS, MIN_SAMPLE_GAMES, DropEvidence, DropValue, season_prices, weigh_drop,
 )
@@ -579,7 +579,7 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
             league_info, team.team_id, start=start, today=today, last_day=last_day,
             current=scores, you=roster, opponent=opponent,
             moves=moves, python=what_if, python_figures={"before": before, "after": after, "opponent": opp_projected},
-            caller=caller)
+            caller=caller, scoring=fantasy_client.scoring_body(scoring))
         if priced is not None:
             before, after, opp_projected = priced.before, priced.after, priced.opponent
             chance = (priced.chance_before, priced.chance_after)
@@ -652,7 +652,7 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
             league_info, team.team_id, start=start, today=today, last_day=last_day,
             current=scores, you=roster, opponent=opponent, moves=moves, python=what_if,
             python_figures={"record_before": _record(cmp_before), "record_after": _record(cmp_after)},
-            caller=caller, base=matchup_whatif.base_of(md))
+            caller=caller, base=matchup_whatif.base_of(md), scoring=fantasy_client.scoring_body(scoring))
         cat_chance: Optional[tuple[Optional[float], Optional[float]]] = None
         if priced is not None and priced.categories is not None:
             # the service's totals, both sides priced alike; the league's own rule names each leader

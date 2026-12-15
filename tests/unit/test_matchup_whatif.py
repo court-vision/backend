@@ -154,12 +154,21 @@ BASE = [{"totals": {"pts": 210.0, "fg_pct": 0.48, "tov": 22.0}, "raw": {"fgm": 8
 WEMBY_LINE = StatLine(pts=24.5, reb=11.0, blk=3.5, fgm=9.0, fga=18.0, tov=3.0, dd=0.6, gp=20.0)
 
 
-def ask_categories(base=BASE):
+def ask_categories(base=BASE, **kw):
     you = [SidePlayer(1641705, "Victor Wembanyama", "SAS", 7.5, (1, 3, 5), line=WEMBY_LINE), GUARD, HURT]
     return run(mw.what_if(SimpleNamespace(), 23, start=START, today=TODAY, last_day=6, current=(1.0, 2.0),
                           you=you, opponent=[RIVAL], moves=MOVES, python=python_what_if(),
                           python_figures={"record_before": "1-2-0", "record_after": "2-1-0"}, caller="test",
-                          base=base))
+                          base=base, **kw))
+
+
+def test_the_caller_s_scoring_is_the_one_asked_with(service):
+    # The caller's own comparison is under this scoring: the team's isn't read again
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: pytest.fail("read again"))
+    sent = {}
+    service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
+    ask_categories(scoring=CATS)
+    assert sent["body"]["categories"] == CATS["categories"]
 
 
 def category_figures(rows=None, before=(1, 2, 0), after=(2, 1, 0)):
