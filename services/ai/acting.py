@@ -488,12 +488,15 @@ def pause_email(team_name: str, reason: str, last: str) -> tuple[str, str]:
 
 
 async def _email_paused(team: Any, league_info: Any, reason: str, verdict: Verdict) -> None:
-    from services.notification_service import NotificationService
+    """Tell the owner Dime paused: by email, push or both, as their account chose (a tap on the push
+    opens Account, AI and automation, where Dime is resumed)."""
+    from services.notification_service import PUSH_URL_AUTOMATION, NotificationService
     to = await _recipient(team.user_id)
     if not to:
         return
     subject, body = pause_email(getattr(league_info, "team_name", None) or "your team", reason, verdict.message)
-    await asyncio.to_thread(NotificationService()._send_email, to, subject, body)
+    await asyncio.to_thread(NotificationService().send_message, to, subject, body, user_id=team.user_id,
+                            url=PUSH_URL_AUTOMATION, kind="dime_paused", team_id=team.team_id)
 
 
 # ------------------------------- the commitment ------------------------------- #

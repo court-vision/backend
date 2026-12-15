@@ -50,6 +50,9 @@ class NotificationPreference(BaseModel):
     # open roster spots, never dropping anyone); notify is stored by nothing yet
     daily_actions_level = CharField(max_length=8, default="off")
     email = CharField(max_length=255, null=True)
+    # How the account's alerts go out (migration 0074): email | push | both. Email until the
+    # account's first device turns push on, which sets both; push with no device left emails.
+    delivery = CharField(max_length=8, default="email")
     created_at = DateTimeField(default=datetime.utcnow)
     updated_at = DateTimeField(default=datetime.utcnow)
 
@@ -143,3 +146,29 @@ class NotificationTeamPreference(BaseModel):
 
     def __repr__(self):
         return f"<NotificationTeamPreference(user={self.user_id}, team={self.team_id})>"
+
+
+class PushSubscription(BaseModel):
+    """
+    A browser that turned push alerts on (migration 0074): its PushSubscription, the push
+    service's endpoint and the browser's keys. The endpoint is the device: subscribing again
+    replaces the row, and a push service answering 404 or 410 drops it.
+    """
+
+    id = AutoField(primary_key=True)
+    user = ForeignKeyField(User, on_delete="CASCADE", backref="push_subscriptions")
+    endpoint = TextField(unique=True)
+    p256dh = TextField()
+    auth = TextField()
+    label = CharField(max_length=80, null=True)  # "iPhone", "Chrome on Mac"
+    created_at = DateTimeField(default=datetime.utcnow)
+    last_sent_at = DateTimeField(null=True)      # the last push a push service accepted
+    failures = IntegerField(default=0)           # failed pushes in a row, the device not gone
+    last_error = TextField(null=True)
+
+    class Meta:
+        table_name = "push_subscriptions"
+        schema = "usr"
+
+    def __repr__(self):
+        return f"<PushSubscription(user={self.user_id}, id={self.id}, label={self.label!r})>"
