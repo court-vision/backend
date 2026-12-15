@@ -328,7 +328,8 @@ def test_0070_rollback_and_forward(user, team):
         "AND table_name IN ('autopilot', 'ai_checkins')")}
     assert not cols & {"next_checkin_at", "stale_at"}
     assert db.execute_sql("SELECT count(*) FROM ops.events WHERE kind = 'ask.due'").fetchone()[0] == 0
+    events = db.execute_sql("SELECT count(*) FROM ops.events").fetchone()[0]
     AiAsk.update(due_at=AiAsk.due_at).where(AiAsk.id == ask.id).execute()          # no trigger left
-    assert db.execute_sql("SELECT count(*) FROM ops.events").fetchone()[0] == 0
+    assert db.execute_sql("SELECT count(*) FROM ops.events").fetchone()[0] == events
     db.execute_sql(FORWARD)
     assert _due("ask.due", "asks") == {ask.id: ask.due_at}
