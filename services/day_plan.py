@@ -300,8 +300,8 @@ async def plan(state: Any, league_info: Any, *, day: Optional[date] = None,
     counts = slot_counts_of(state)
     asked = dict(fill=fill, ir_first_=ir_first_, ir=ir, reaction=reaction, reaction_on=reaction_on)
     ctx = {"players": len(espn), **(context or {})}
-    if time.monotonic() < _paused_until:
-        raise fantasy_client.unavailable()
+    if time.monotonic() < _paused_until:  # turned away unasked; recorded like any failure
+        raise fantasy_client.failed(KIND, fantasy_client.Paused("a timeout within the last minute"), ctx)
     try:
         scoring = await run_db("day_plan.scoring", _scoring, league_info, state)
     except Exception as exc:  # the scoring orders the plan

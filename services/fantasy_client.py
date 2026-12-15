@@ -188,6 +188,7 @@ def league_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date
 
 unavailable = optimizer_client.unavailable
 failed = optimizer_client.failed
+Paused = optimizer_client.Paused
 
 
 def answer(kind: str, body: Mapping[str, Any], context: Optional[Mapping[str, Any]] = None, *,

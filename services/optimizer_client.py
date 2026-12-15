@@ -50,6 +50,11 @@ TIMEOUT = httpx.Timeout(20.0, connect=0.5)
 # A question the service couldn't answer (`unavailable`)
 PRICING_UNAVAILABLE = "PRICING_UNAVAILABLE"
 
+
+class Paused(RuntimeError):
+    """A question turned away unasked: the service timed out on its kind a moment ago, and a caller
+    that pauses after a timeout doesn't ask again for a while. Recorded like any other failure."""
+
 _client: Optional[httpx.Client] = None
 _lock = threading.Lock()
 

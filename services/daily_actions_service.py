@@ -496,13 +496,18 @@ class DailyActionsService:
         # verdicts; IR on ESPN's own statuses, for the players who sit today. IR wins: the fill
         # doesn't start a bench player headed there. Planned on the engine's prices for the day
         # (services/day_plan.py; the team waits for the next run when the features service can't)
-        planned = await day_plan.plan(
-            state, league_info, day=today,
-            verdicts=planner_verdicts(list(verdicts.values()), today) if verdicts and today else None,
-            holds=holds, fill="verdicts", ir_first_=True, ir="verdicts",
-            context={"team_id": team.team_id, "caller": "daily_actions"},
-        )
-        fill, ir = planned.fill, list(planned.ir or ())
+        if today is None:
+            # A board with no game day (ESPN names no scoring period, off the season): nothing to
+            # plan, so it reads with no lineup actions
+            fill, ir = Plan((), (), "no game day"), []
+        else:
+            planned = await day_plan.plan(
+                state, league_info, day=today,
+                verdicts=planner_verdicts(list(verdicts.values()), today) if verdicts else None,
+                holds=holds, fill="verdicts", ir_first_=True, ir="verdicts",
+                context={"team_id": team.team_id, "caller": "daily_actions"},
+            )
+            fill, ir = planned.fill, list(planned.ir or ())
 
         suggestion: Optional[TransactionSuggestion] = None
         pickup_game: Optional[tuple[str, Optional[str]]] = None

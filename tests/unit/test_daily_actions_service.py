@@ -19,7 +19,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from cv_core.errors import ServiceUnavailableError
+from cv_core.errors import BadRequestError, ServiceUnavailableError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, StreamerResp
@@ -169,6 +169,8 @@ def harness(monkeypatch):
 
     async def fake_plan(state_, league_info, **kwargs):
         h.plan_calls.append(kwargs)
+        if kwargs.get("day") is None and not state_.nba_date:   # as the service: no day, nothing to plan
+            raise BadRequestError("LINEUP_NO_DAY", "This board has no game day, so there is nothing to plan.")
         if isinstance(h.plan, Exception):
             raise h.plan
         return h.plan
@@ -490,6 +492,7 @@ def test_the_swap_needs_the_board_and_the_pool_to_agree_on_the_day(harness, boar
     harness.swap = (99, 12)
     resp = read()
     assert rows(resp) == [] and resp.data.streamers_error == "day_mismatch" and harness.swap_calls == []
+    assert len(harness.plan_calls) == (0 if board_day is None else 1)   # a board with no day isn't planned
 
 
 @pytest.mark.unit

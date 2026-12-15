@@ -478,9 +478,10 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
 - **cron-runner** triggers ETL jobs in **data-platform** on schedule
 - **data-platform** fetches from NBA API / ESPN and writes to PostgreSQL
 - **backend** reads from PostgreSQL and serves user-facing API routes
-- The stream planner, the streaming line and the trade finder run on the **features** service (Rust); `services/optimizer_client.py` asks it, with Python as the fallback
-- The Team desk's league projection (Home's odds too), values over a window and the move tester run on the features service as well, priced by the pricing engine in process; `services/fantasy_client.py` sends one league request, with Python as the fallback
-- Prices are still produced in Python; `services/engine_client.py` reads the pricing engine on the features service only to compare its lines in shadow
+- The stream planner, the streaming line and the trade finder run on the **features** service (Rust); `services/optimizer_client.py` asks it
+- The Team desk's league projection, values over a window, the move tester, the day's lineup, the streamer list and Dime's what-ifs run on the features service as well, priced by the pricing engine in process; `services/fantasy_client.py` asks it
+- There is no Python fallback: a question the features service can't answer is an error (503 `PRICING_UNAVAILABLE`)
+- Prices read the pricing engine's rows (`services/engine_client.py`) when it answers for the stored snapshot's day or later, the stored snapshot otherwise
 
 The backend has no pipeline or ETL code — it is a pure read API. The `pipelines/extractors/` stub exists only for the live scoreboard and games endpoints that need direct NBA CDN access without going through the data-platform pipeline.
 

@@ -180,9 +180,10 @@ def _pause_on_timeout(exc: Exception) -> None:
         log.warning("stream_rank_paused", seconds=PAUSE_AFTER_TIMEOUT_S, error=type(exc).__name__)
 
 
-def _check_paused() -> None:
+def _check_paused(kind: str, ctx: Mapping[str, Any]) -> None:
+    """Turned away unasked while paused; recorded like any failure."""
     if time.monotonic() < _paused_until:
-        raise fantasy_client.unavailable()
+        raise fantasy_client.failed(kind, fantasy_client.Paused("a timeout within the last minute"), ctx)
 
 
 async def _ask(body: Mapping[str, Any], ctx: Mapping[str, Any], check, kind: str = KIND) -> dict[str, Any]:
@@ -210,8 +211,8 @@ async def rank(streamers: list[StreamerPlayerResp], league_info: Any, *, team_id
     list's stored values measure."""
     if not streamers:
         return Ranked([], None)
-    _check_paused()
     ctx = {"players": len(streamers), "mode": mode.value, "team_id": team_id, **(context or {})}
+    _check_paused(KIND, ctx)
     scoring = await _league_scoring(league_info, team_id, ctx, value_kind=value_kind)
     body = {"mode": mode.value, "start": start.isoformat(), "today": today.isoformat(), "on_day": on_day.isoformat(),
             "target_day": target_day if mode == StreamerMode.DAILY else None, **scoring,
@@ -286,8 +287,8 @@ async def swap(state: LineupState, pool: StreamerData, league_info: Any, *, team
     """The day's swap from the service on `pool` (a day's list), or None (no pickup worth it)."""
     if not pool.streamers or pool.target_day is None:
         return None
-    _check_paused()
     ctx = {"players": len(pool.streamers), "mode": "daily", "team_id": team_id, **(context or {})}
+    _check_paused(KIND, ctx)
     scoring = await _league_scoring(league_info, team_id, ctx, value_kind=pool.value_kind)
     ask = swap_ask(state, ir_eligible=ir_eligible, evidence=evidence, protected=protected, ratio=ratio)
     on_day = pool.start_date + timedelta(days=pool.target_day)
@@ -323,8 +324,8 @@ async def season_prices(league_info: Any, nba_ids: Mapping[int, int], *, today: 
     asked = sorted(set(nba_ids.values()))
     if not asked:
         return {}
-    _check_paused()
     ctx = {"players": len(asked), **(context or {})}
+    _check_paused(SEASON_KIND, ctx)
     scoring = await _league_scoring(league_info, None, ctx, SEASON_KIND)
     body = {"today": (today or get_nba_today()).isoformat(), **scoring, "players": asked}
     answer = await _ask(body, ctx, lambda a: read_season(a, asked), SEASON_KIND)

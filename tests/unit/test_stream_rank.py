@@ -270,10 +270,15 @@ def test_a_timeout_pauses_the_asks_for_a_while(service):
         raise httpx.ReadTimeout("slow")
 
     service.setattr(oc, "post", post)
-    for _ in range(3):
-        with unavailable():
-            rank(pool())
+    with capture_logs() as logs:
+        for _ in range(3):
+            with unavailable():
+                rank(pool())
     assert asked == ["/v1/streamers/rank"]                                 # only the first waited
+    # the ones turned away unasked are recorded like the timeout
+    assert [e["error"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["ReadTimeout", "Paused", "Paused"]
+    failed = [(r["endpoint"], r["outcome"], r["error"]) for r in optimizer_shadows._take(10)]
+    assert failed == [("streamers_rank", "failed", "ReadTimeout")] + [("streamers_rank", "failed", "Paused")] * 2
     service.setattr(stream_rank, "_paused_until", 0.0)
     service.setattr(oc, "post", lambda path, payload, timeout: (_ for _ in ()).throw(_status(400)))
     for _ in range(2):

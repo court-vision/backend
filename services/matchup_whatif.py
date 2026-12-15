@@ -335,8 +335,8 @@ async def what_if(league_info: Any, team_id: int, *, start: date, today: date, l
     scoring the caller's own figures are under (`fantasy_client.scoring_body`), so the service's
     answer and the caller's words name the same categories; read here when not given."""
     ctx = {"team_id": team_id, "caller": caller, "moves": len(moves)}
-    if _paused():
-        raise fantasy_client.unavailable()
+    if _paused():  # turned away unasked; recorded like any failure
+        raise fantasy_client.failed(KIND, fantasy_client.Paused("a timeout within the last minute"), ctx)
     if scoring is None:
         scoring = await _scoring(league_info, team_id, ctx)
     if scoring.get("categories") is not None and base is None:

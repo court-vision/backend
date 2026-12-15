@@ -274,11 +274,16 @@ def test_a_timeout_pauses_the_asks_for_a_minute(service):
         raise httpx.ReadTimeout("slow")
 
     service.setattr(oc, "post", post)
-    for _ in range(2):
-        with unavailable():
-            ask()
+    with capture_logs() as logs:
+        for _ in range(2):
+            with unavailable():
+                ask()
     assert calls == ["/v1/matchup/whatif"]
     assert mw._paused_until > 0
+    # the one turned away unasked is recorded like the timeout
+    assert [e["error"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["ReadTimeout", "Paused"]
+    failed = [(r["endpoint"], r["outcome"], r["error"]) for r in optimizer_shadows._take(10)]
+    assert failed == [("matchup_whatif", "failed", "ReadTimeout"), ("matchup_whatif", "failed", "Paused")]
 
 
 # ---- the matchup with no moves (get_matchup, Home) ----------------------------------------------
