@@ -16,9 +16,11 @@ The backend keeps what is a fact or a rule: the free agents and their status fro
 calendar's game days, our stored averages, who may be dropped (`drop_candidates`), the open seat,
 the position limits and the evidence behind a drop.
 
-- `rank` prices and orders a list in place. None when the service can't (not set up, a category
-  league, a failure: logged and a `failed` row on the Latency page): the caller orders it as before,
-  by the old score on the stored averages with the live prices read in Python.
+- `rank` prices and orders a list in place. None when the service can't (not set up, a failure:
+  logged and a `failed` row on the Latency page): the caller orders it as before, by the old score on
+  the stored averages with the live prices read in Python. A category league is priced at the
+  category value of the engine's line (step 7b), the scale of its stored category values, and a
+  league that scores double-doubles at the line's chance of one.
 - `swap` answers the day's swap, or `suggest_transaction`'s when the service can't. Each Rust swap
   is logged `stream_swap_compared` beside Python's, so the first days show where the prices changed
   the pick.
@@ -76,10 +78,10 @@ class Ranked:
     as_of: Optional[date]      # the engine's day, when it priced anyone
 
 
-def _weights(league_info: Any, team_id: Optional[int]) -> Optional[dict[str, float]]:
-    """The league's points weights, the scoring the list's stored averages are under (None: a
-    category league, whose list keeps its values). Sync."""
-    return fantasy_client.board_weights(league_info, team_id)
+def _scoring(league_info: Any, team_id: Optional[int]) -> dict[str, Any]:
+    """The scoring the list's stored averages are under, as the service takes it (points weights,
+    or a category league's categories). Sync."""
+    return fantasy_client.board_scoring(league_info, team_id)
 
 
 def _players(streamers: Sequence[StreamerPlayerResp]) -> list[dict[str, Any]]:
@@ -188,14 +190,14 @@ async def _ask(body: Mapping[str, Any], ctx: Mapping[str, Any], check, kind: str
         return None
 
 
-async def _league_weights(league_info: Any, team_id: Optional[int], ctx: Mapping[str, Any],
-                          kind: str = KIND) -> tuple[bool, Optional[dict[str, float]]]:
-    """(read, weights): a failed read is a failed call; None weights = a category league."""
+async def _league_scoring(league_info: Any, team_id: Optional[int], ctx: Mapping[str, Any],
+                          kind: str = KIND) -> Optional[dict[str, Any]]:
+    """The league's scoring as the service takes it; None when it can't be read (a failed call)."""
     try:
-        return True, await run_db("stream_rank.weights", _weights, league_info, team_id)
+        return await run_db("stream_rank.scoring", _scoring, league_info, team_id)
     except Exception as exc:
         optimizer_client.answer_failed(kind, exc, ctx)
-        return False, None
+        return None
 
 
 async def rank(streamers: list[StreamerPlayerResp], league_info: Any, *, team_id: Optional[int], mode: StreamerMode,
@@ -206,11 +208,11 @@ async def rank(streamers: list[StreamerPlayerResp], league_info: Any, *, team_id
     if not streamers or not _askable():
         return None
     ctx = {"players": len(streamers), "mode": mode.value, "team_id": team_id, **(context or {})}
-    read, weights = await _league_weights(league_info, team_id, ctx)
-    if not read or weights is None:
+    scoring = await _league_scoring(league_info, team_id, ctx)
+    if scoring is None:
         return None
     body = {"mode": mode.value, "start": start.isoformat(), "today": today.isoformat(), "on_day": on_day.isoformat(),
-            "target_day": target_day if mode == StreamerMode.DAILY else None, "weights": weights,
+            "target_day": target_day if mode == StreamerMode.DAILY else None, **scoring,
             "players": _players(streamers), "swap": None}
     answer = await _ask(body, ctx, lambda a: read_list(a, streamers))
     if answer is None:
@@ -292,13 +294,13 @@ async def swap(state: LineupState, pool: StreamerData, league_info: Any, *, team
     if not pool.streamers or pool.target_day is None or not _askable():
         return python
     ctx = {"players": len(pool.streamers), "mode": "daily", "team_id": team_id, **(context or {})}
-    read, weights = await _league_weights(league_info, team_id, ctx)
-    if not read or weights is None:
+    scoring = await _league_scoring(league_info, team_id, ctx)
+    if scoring is None:
         return python
     ask = swap_ask(state, ir_eligible=ir_eligible, evidence=evidence, protected=protected, ratio=ratio)
     on_day = pool.start_date + timedelta(days=pool.target_day)
     body = {"mode": "daily", "start": pool.start_date.isoformat(), "today": get_nba_today().isoformat(),
-            "on_day": on_day.isoformat(), "target_day": pool.target_day, "weights": weights,
+            "on_day": on_day.isoformat(), "target_day": pool.target_day, **scoring,
             "players": _players(pool.streamers), "swap": ask}
     season = evidence.season if evidence is not None else {}
     answer = await _ask(body, ctx, lambda a: read_swap(a, pool.streamers, state, ask, season))
@@ -332,16 +334,16 @@ def read_season(answer: Mapping[str, Any], asked: Sequence[int]) -> dict[int, fl
 async def season_prices(league_info: Any, nba_ids: Mapping[int, int], *, today: Optional[date] = None,
                         context: Optional[Mapping[str, Any]] = None) -> Optional[dict[int, float]]:
     """Each board player's rest-of-season price per game by ESPN id (`nba_ids`: ESPN id -> NBA id),
-    under the scoring the board's values are under; only the ones the engine prices. None: read
-    them in Python (no service, a category league, a failure)."""
+    under the scoring the board's values are under (category value in a category league); only the
+    ones the engine prices. None: read them in Python (no service, a failure)."""
     asked = sorted(set(nba_ids.values()))
     if not asked or not _askable(SEASON_KIND):
         return None
     ctx = {"players": len(asked), **(context or {})}
-    read, weights = await _league_weights(league_info, None, ctx, SEASON_KIND)
-    if not read or weights is None:
+    scoring = await _league_scoring(league_info, None, ctx, SEASON_KIND)
+    if scoring is None:
         return None
-    body = {"today": (today or get_nba_today()).isoformat(), "weights": weights, "players": asked}
+    body = {"today": (today or get_nba_today()).isoformat(), **scoring, "players": asked}
     answer = await _ask(body, ctx, lambda a: read_season(a, asked), SEASON_KIND)
     if answer is None:
         return None

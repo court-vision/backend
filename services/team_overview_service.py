@@ -986,9 +986,9 @@ async def team_overview(team: OwnedTeamContext, acct: Account) -> TeamOverview:
                                                live.matchup_period if live is not None else None)
             if season_row is None:
                 season_state = "unavailable"
-    if win_chance is None and live is not None and live.scoring_format != "categories":
-        # no league projection's chance: both rosters' games left priced by the engine, before the
-        # guess from the read's own numbers (`matchup_of`)
+    if win_chance is None and live is not None:
+        # no league projection's chance: both rosters' games left priced by the engine (a category
+        # league's totals and races too), before the guess from the read's own numbers (`matchup_of`)
         priced = await matchup_whatif.projection(live, league_info, team_id, caller="home", live=True)
         if priced is not None and priced.chance_before is not None:
             win_chance = round(priced.chance_before, 3)

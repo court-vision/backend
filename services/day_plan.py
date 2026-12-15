@@ -19,7 +19,8 @@ rules), every check of a move (`validate_moves`) and every write.
 - `plan` asks for the parts named and answers in the planner's own types (`Plan`, `IrAction`).
   When the service isn't set up, refuses the board, or fails (`fantasy_client.answer`: logged,
   and a `failed` row on the Latency page), the Python planner answers, as before (`source`
-  "python"). A category league sends no weights: its players keep the board's category value.
+  "python"). A category league sends its categories (step 7b): a player the engine prices is worth
+  the category value of his night's line, the scale of the board's stored category values.
 - A Rust answer is used only if the Week desk's own check (`validate_moves`) would send it on the
   board as ESPN has it (`read_answer`); otherwise it is a failed call too. A timeout pauses the
   asks for a minute, so a late-scratch pass over many teams doesn't wait it out for each.
@@ -105,8 +106,9 @@ def held(holds: Sequence[steering.Hold], players: Sequence[PlannerPlayer],
 def request(state: Any, espn: Sequence[PlannerPlayer], verdict: Sequence[PlannerPlayer], *, day: date,
             weights: Optional[Mapping[str, float]], pinned: Sequence[int], sitting: Sequence[int],
             fill: Optional[Statuses], ir_first_: bool, ir: Optional[Statuses], reaction: Optional[int],
-            reaction_on: Statuses) -> dict[str, Any]:
-    """One board as the service takes it (`fantasy::day::DayRequest`)."""
+            reaction_on: Statuses, categories: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
+    """One board as the service takes it (`fantasy::day::DayRequest`): a points league's `weights`,
+    or a category league's `categories`."""
     players = []
     for lp, e, v in zip(state.players, espn, verdict):
         row: dict[str, Any] = {
@@ -123,6 +125,8 @@ def request(state: Any, espn: Sequence[PlannerPlayer], verdict: Sequence[Planner
         "slot_counts": {str(k): int(n) for k, n in slot_counts_of(state).items()}, "players": players,
         "pinned": list(pinned), "sitting": list(sitting),
     }
+    if categories is not None:
+        body["categories"] = [dict(c) for c in categories]
     if fill is not None:
         body["fill"] = {"statuses": fill, "ir_first": bool(ir_first_)}
     if ir is not None:
@@ -280,11 +284,15 @@ def read_answer(answer: Mapping[str, Any], *, espn: Sequence[PlannerPlayer], cou
     return planned
 
 
-def _weights(league_info: Any, state: Any) -> Optional[dict[str, float]]:
-    """The board's points weights (None: a category board, whose players keep their values). Sync."""
-    if any(getattr(p, "value_kind", "fpts") != "fpts" for p in state.players):
-        return None
-    return fantasy_client.board_weights(league_info)
+def _scoring(league_info: Any, state: Any) -> dict[str, Any]:
+    """The scoring the board's values are under, as the service takes it: points weights, or a
+    category board's categories. A board whose values aren't on that scoring (category values under
+    points weights, say) sends neither, and its players keep their values. Sync."""
+    scoring = fantasy_client.board_scoring(league_info)
+    categories = "categories" in scoring
+    if any((getattr(p, "value_kind", "fpts") == "cat_value") != categories for p in state.players):
+        return {"weights": None}
+    return scoring
 
 
 def _compare(rust: DayPlan, python: DayPlan, answer: Mapping[str, Any], ctx: Mapping[str, Any]) -> None:
@@ -340,12 +348,13 @@ async def plan(state: Any, league_info: Any, *, day: Optional[date] = None,
         return python
     ctx = {"players": len(espn), **(context or {})}
     try:
-        weights = await run_db("day_plan.weights", _weights, league_info, state)
-    except Exception as exc:  # the weights order the plan; without them Python's plan stands
+        scoring = await run_db("day_plan.scoring", _scoring, league_info, state)
+    except Exception as exc:  # the scoring orders the plan; without it Python's plan stands
         optimizer_client.answer_failed(KIND, exc, ctx)
         return python
     pinned, sitting = held(holds, espn, day)
-    body = request(state, espn, verdict, day=day, weights=weights, pinned=pinned, sitting=sitting, **asked)
+    body = request(state, espn, verdict, day=day, weights=scoring.get("weights"), pinned=pinned, sitting=sitting,
+                   categories=scoring.get("categories"), **asked)
     parts = dict(espn=espn, counts=counts, pinned=pinned, fill=fill is not None, ir_first_=ir_first_,
                  ir=ir is not None, reaction=reaction)
     try:

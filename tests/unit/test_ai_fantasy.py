@@ -183,17 +183,68 @@ def test_the_service_prices_the_what_if_on_the_engine_both_sides_alike(what_if, 
     assert any("pricing engine" in a for a in out["assumes"])
 
 
-@pytest.mark.unit
-def test_a_categories_what_if_never_asks_the_service(what_if, monkeypatch):
-    async def never(*a, **k):
-        pytest.fail("asked")
+def category_read():
+    resp = matchup([roster_player(*A, line=StatLine(pts=20)), roster_player(*B, line=StatLine(pts=10))],
+                   scoring_format="categories", categories=CategoryTeamScore(totals={"pts": 100.0}))
+    resp.data.opponent_team.categories = CategoryTeamScore(totals={"pts": 90.0})
+    return resp
 
-    monkeypatch.setattr(fantasy.matchup_whatif, "what_if", never)
+
+@pytest.mark.unit
+def test_without_the_service_a_categories_what_if_is_python_s(what_if, monkeypatch):
+    asked = {}
+
+    async def unanswered(league_info, team_id, **kw):
+        asked.update(kw)
+        return None
+
+    monkeypatch.setattr(fantasy.matchup_whatif, "what_if", unanswered)
     what_if.scoring = CATEGORY
-    what_if.resp = matchup([roster_player(*A, line=StatLine(pts=20)), roster_player(*B, line=StatLine(pts=10))],
-                           scoring_format="categories", categories=CategoryTeamScore(totals={"pts": 100.0}))
+    what_if.resp = category_read()
     out = project([{"add": 2001, "drop": 1002, "day": 3}])
     assert "win_chance" not in out and "add_points" not in out["moves"][0]
+    assert asked["base"] == [{"totals": {"pts": 100.0}, "raw": None}, {"totals": {"pts": 90.0}, "raw": None}]
+    assert [p.line for p in asked["you"]][:2] == [StatLine(pts=20), StatLine(pts=10)]
+    assert asked["python_figures"] == {"record_before": f"{out['before']['you']}-{out['before']['opponent']}-"
+                                                        f"{out['before']['ties']}",
+                                       "record_after": f"{out['after']['you']}-{out['after']['opponent']}-"
+                                                       f"{out['after']['ties']}"}
+    assert not any("pricing engine" in a for a in out["assumes"])
+
+
+@pytest.mark.unit
+def test_the_service_prices_a_categories_what_if_both_sides_alike(what_if, monkeypatch):
+    """Rust plan step 7b: in a categories league the service's totals are the what-if, each
+    category's leader named by the league's own rule, with the races' win chance."""
+    keys = [c.key for c in CATEGORY.categories.categories]
+    you = {"fg_pct": 0.47, "ft_pct": 0.80, "fg3m": 30.0, "pts": 300.0, "reb": 120.0, "ast": 60.0, "stl": 20.0,
+           "blk": 12.0, "tov": 40.0}
+    opp = {"fg_pct": 0.46, "ft_pct": 0.82, "fg3m": 31.0, "pts": 305.0, "reb": 110.0, "ast": 60.0, "stl": 19.0,
+           "blk": 15.0, "tov": 35.0}
+    after = {**you, "pts": 320.0, "blk": 16.0}
+    rows = tuple(matchup_whatif.CategoryRow(k, you[k], after[k], opp[k]) for k in keys)
+
+    async def priced(league_info, team_id, **kw):
+        assert kw["base"] is not None
+        return matchup_whatif.WhatIf(
+            before=7.5, after=9.0, opponent=8.0, chance_before=0.38, chance_after=0.66,
+            moves=(matchup_whatif.Applied(3, 2001, 2, 15.0, 1002, 2, 12.0),), priced=4, players=4,
+            as_of=date(2026, 10, 21),
+            categories=matchup_whatif.Categories(rows, matchup_whatif.Record(3, 5, 1), matchup_whatif.Record(5, 3, 1)))
+
+    monkeypatch.setattr(fantasy.matchup_whatif, "what_if", priced)
+    what_if.scoring = CATEGORY
+    what_if.resp = category_read()
+    out = project([{"add": 2001, "drop": 1002, "day": 3}])
+    assert out["before"] == {"you": 3, "opponent": 5, "ties": 1} and out["after"] == {"you": 5, "opponent": 3, "ties": 1}
+    assert out["change"] == 2 and out["win_chance"] == {"before": 0.38, "after": 0.66}
+    by_key = {r["category"]: r for r in out["categories"]}
+    assert [r["category"] for r in out["categories"]] == keys
+    assert (by_key["pts"]["projected_you"], by_key["pts"]["projected_you_after"], by_key["pts"]["projected_opponent"]) \
+        == (300.0, 320.0, 305.0)
+    assert (by_key["pts"]["leader"], by_key["pts"]["leader_after"], by_key["pts"]["flips"]) == ("opp", "you", True)
+    assert (by_key["tov"]["leader"], by_key["ast"]["leader"]) == ("opp", "tie")       # fewer turnovers win
+    assert "add_points" not in out["moves"][0] and any("pricing engine" in a for a in out["assumes"])
 
 
 @pytest.mark.unit

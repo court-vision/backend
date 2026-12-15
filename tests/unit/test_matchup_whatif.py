@@ -6,7 +6,8 @@ The matchup goes as the service takes it: the scores so far, both rosters with e
 days left off our calendar, his stored average and whether he counts, the moves' adds once each and
 the moves in day order. The answer comes back as both finals, each move's games and points, and the
 win chance before and after. An answer that doesn't read back, a refusal or no service at all leaves
-Python's figures. A category league sends nothing.
+Python's figures. A category league (step 7b) also sends its categories, each side's totals so far
+and each player's stored line, and reads back each category's totals and the records.
 """
 
 import asyncio
@@ -26,6 +27,7 @@ from services import matchup_whatif as mw
 from services import optimizer_client as oc
 from services import optimizer_shadows
 from services.matchup_projection import Move, SidePlayer, apply_moves
+from services.scoring.models import StatLine
 
 pytestmark = pytest.mark.unit
 
@@ -48,11 +50,11 @@ def run(coro):
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and the league's weights read without a database."""
+    """The service set up, an empty dashboard queue, and the league's scoring read without a database."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(optimizer_shadows, "_rows", deque())
-    monkeypatch.setattr(fc, "board_weights", lambda info, team_id=None: {"pts": 1.0, "reb": 1.2})
+    monkeypatch.setattr(fc, "board_scoring", lambda info, team_id=None: {"weights": {"pts": 1.0, "reb": 1.2}})
 
     async def run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
@@ -143,10 +145,80 @@ def test_moves_that_change_hands_other_games_are_logged_as_such(service):
     assert [e["games_same"] for e in logs if e["event"] == "what_if_compared"] == [False]
 
 
-def test_a_category_league_keeps_its_what_if(service):
-    service.setattr(fc, "board_weights", lambda info, team_id=None: None)
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("a category league has no points weights"))
-    assert ask() is None
+CATS = {"weights": {}, "categories": [
+    {"key": "pts", "higher_is_better": True, "numerator": None, "denominator": None},
+    {"key": "fg_pct", "higher_is_better": True, "numerator": "fgm", "denominator": "fga"},
+    {"key": "tov", "higher_is_better": False, "numerator": None, "denominator": None}]}
+BASE = [{"totals": {"pts": 210.0, "fg_pct": 0.48, "tov": 22.0}, "raw": {"fgm": 80.0, "fga": 166.0}},
+        {"totals": {"pts": 190.0, "fg_pct": 0.45, "tov": 18.0}, "raw": {"fgm": 70.0, "fga": 155.0}}]
+WEMBY_LINE = StatLine(pts=24.5, reb=11.0, blk=3.5, fgm=9.0, fga=18.0, tov=3.0, dd=0.6, gp=20.0)
+
+
+def ask_categories(base=BASE):
+    you = [SidePlayer(1641705, "Victor Wembanyama", "SAS", 7.5, (1, 3, 5), line=WEMBY_LINE), GUARD, HURT]
+    return run(mw.what_if(SimpleNamespace(), 23, start=START, today=TODAY, last_day=6, current=(1.0, 2.0),
+                          you=you, opponent=[RIVAL], moves=MOVES, python=python_what_if(),
+                          python_figures={"record_before": "1-2-0", "record_after": "2-1-0"}, caller="test",
+                          base=base))
+
+
+def category_figures(rows=None, before=(1, 2, 0), after=(2, 1, 0)):
+    rows = rows if rows is not None else [
+        {"key": "pts", "you_before": 330.5, "you_after": 351.0, "opponent": 340.0},
+        {"key": "fg_pct", "you_before": 0.4811, "you_after": 0.4852, "opponent": 0.4602},
+        {"key": "tov", "you_before": 40.0, "you_after": 42.5, "opponent": 31.0}]
+    record = lambda r: {"wins": r[0], "losses": r[1], "ties": r[2]}  # noqa: E731
+    return {"rows": rows, "before": record(before), "after": record(after)}
+
+
+def test_a_category_what_if_goes_with_its_totals_and_lines(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    sent = {}
+    service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
+    assert ask_categories() is None
+    body = sent["body"]
+    assert body["weights"] == {} and body["categories"] == CATS["categories"] and body["base"] == BASE
+    # each player's stored line a game, every stat it carries but the games played
+    assert body["you"][0]["line"] == {"pts": 24.5, "reb": 11.0, "blk": 3.5, "fgm": 9.0, "fga": 18.0, "tov": 3.0,
+                                      "dd": 0.6}
+    assert body["you"][1]["line"] is None and body["adds"][0]["line"] is None
+
+
+def test_the_service_s_category_figures_are_the_what_if(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    service.setattr(oc, "post", lambda path, payload, timeout: {
+        **rust_answer(chance=(0.41, 0.63)), "categories": category_figures()})
+    with capture_logs() as logs:
+        found = ask_categories()
+    assert found.categories.rows[1] == mw.CategoryRow("fg_pct", 0.4811, 0.4852, 0.4602)
+    assert (found.categories.before, found.categories.after) == (mw.Record(1, 2, 0), mw.Record(2, 1, 0))
+    assert (found.chance_before, found.chance_after) == (0.41, 0.63)
+    (compared,) = [e for e in logs if e["event"] == "what_if_compared"]
+    assert (compared["python_record_before"], compared["record_before"]) == ("1-2-0", "1-2-0")
+    assert (compared["python_record_after"], compared["record_after"]) == ("2-1-0", "2-1-0")
+
+
+def test_a_category_what_if_without_its_totals_so_far_is_python_s(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    assert ask_categories(base=None) is None
+    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("matchup_whatif", "failed")]
+
+
+@pytest.mark.parametrize("figures", [
+    None,                                                                         # no category figures
+    category_figures(rows=category_figures()["rows"][::-1]),                      # out of order
+    category_figures(rows=category_figures()["rows"][:2]),                        # one missing
+    category_figures(before=(1, 1, 0)),                                           # a record short
+    category_figures(rows=[{"key": "pts", "you_before": float("nan"), "you_after": 1.0, "opponent": 1.0},
+                           *category_figures()["rows"][1:]]),                     # not a number
+])
+def test_category_figures_python_can_t_use_are_python_s(service, figures):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    service.setattr(oc, "post", lambda path, payload, timeout: {**rust_answer(), "categories": figures})
+    with capture_logs() as logs:
+        assert ask_categories() is None
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["matchup_whatif"]
 
 
 @pytest.mark.parametrize("failure", [
@@ -271,15 +343,45 @@ def test_a_live_score_missing_a_day_keeps_the_guess(service):
     assert projection(md, live=True) is None
 
 
-def test_a_matchup_the_calendar_doesn_t_hold_or_in_categories_asks_nothing(service):
+def test_a_matchup_the_calendar_doesn_t_hold_or_scored_another_way_asks_nothing(service):
     service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
     assert projection(_read(start="2026-12-07", end="2026-12-13")) is None
-    assert projection(_read(fmt="categories")) is None
+    assert projection(_read(fmt="categories")) is None            # a category read, the team on points
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    assert projection(_read()) is None                             # a points read, the team on categories
+    assert projection(_read(fmt="categories")) is None             # a category read without its totals
     assert projection(None) is None
+
+
+def _category_read():
+    md = _read(fmt="categories")
+    for side, base in zip((md.your_team, md.opponent_team), BASE):
+        side.categories = SimpleNamespace(totals=base["totals"], raw=base["raw"])
+    md.projected_category_comparison = None
+    md.category_comparison = None
+    return md
+
+
+def test_a_category_matchup_with_no_moves_is_priced_both_sides(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    sent = {}
+
+    def post(path, payload, timeout):
+        sent.update(payload)
+        return {**rust_answer(moves=[], players=4, priced=3, chance=(0.58, 0.58)),
+                "categories": category_figures(after=(1, 2, 0))}
+
+    service.setattr(oc, "post", post)
+    with capture_logs() as logs:
+        found = projection(_category_read())
+    assert found.chance_before == 0.58 and found.categories.before == mw.Record(1, 2, 0)
+    assert sent["categories"] == CATS["categories"] and sent["base"] == BASE and sent["moves"] == []
+    (compared,) = [e for e in logs if e["event"] == "matchup_chance_compared"]
+    assert compared["chance"] == 0.58
 
 
 def test_a_matchup_with_nothing_to_guess_from_or_a_failure_is_none(service):
     service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(moves=[], players=4, chance=(None, None)))
     assert projection(_read()) is None
-    service.setattr(fc, "board_weights", lambda info, team_id=None: 1 / 0)
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: 1 / 0)
     assert projection(_read()) is None                                       # a failed read never raises
