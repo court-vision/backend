@@ -1,6 +1,6 @@
 # Court Vision — Backend API
 
-FastAPI REST API for [Court Vision](https://courtvision.dev), a fantasy basketball analytics platform. This service handles all user-facing API routes, reads from PostgreSQL, integrates with Clerk for authentication, asks the features service (Rust) for the stream planner, the streaming line, the trade finder and the league math (projections, odds, values, the move tester, priced by the pricing engine there), with Python as the fallback, and compares its prices with the pricing engine on the same service in shadow.
+FastAPI REST API for [Court Vision](https://courtvision.dev), a fantasy basketball analytics platform. This service handles all user-facing API routes, reads from PostgreSQL, integrates with Clerk for authentication, and asks the features service (Rust) for everything it prices: the stream planner, the streaming line, the trade finder, the league math (projections, odds, values, the move tester), the day's lineup, the streamer list and Dime's what-ifs, priced by the pricing engine there. There is no Python fallback: a question the features service can't answer is an error (503 `PRICING_UNAVAILABLE`).
 
 Runs on port **8000** locally (port **8080** in Docker/Railway).
 
