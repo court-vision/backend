@@ -1,13 +1,11 @@
 """
 The move ledger (usr.move_outcomes): every add and drop a league's teams made and
 what each earned afterwards, scored with the league's own scoring. Read by the AI
-desk's "How moves went" and by Dime's `get_move_outcomes`; rebuilt nightly through
-POST /v1/internal/jobs/ledger/run.
+desk's "How moves went" and by Dime's `get_move_outcomes`; rebuilt nightly by the
+data platform's `move_ledger` pipeline.
 """
 
 from typing import Any, Literal, Optional
-
-from pydantic import Field
 
 from schemas.common import ApiModel, BaseResponse
 
@@ -57,28 +55,3 @@ class MoveOutcomeListData(ApiModel):
 
 class MoveOutcomeListResp(BaseResponse):
     data: Optional[MoveOutcomeListData] = None
-
-
-class LedgerRunReq(ApiModel):
-    provider_league_id: Optional[str] = Field(default=None, max_length=64)   # one league; default every active one
-    season: Optional[int] = None                 # with provider_league_id; default its newest stored season
-
-
-class LedgerLeagueResult(ApiModel):
-    provider_league_id: str
-    season: int
-    ok: bool
-    days: int = 0
-    moves: int = 0
-    by_source: dict[str, int] = {}
-    error: Optional[str] = None
-
-
-class LedgerRunData(ApiModel):
-    leagues: list[LedgerLeagueResult]
-    rebuilt: int
-    failed: int
-
-
-class LedgerRunResp(BaseResponse):
-    data: Optional[LedgerRunData] = None

@@ -5,13 +5,14 @@ box scores afterwards, scored with the league's own scoring (migration 0041).
 
 Keyed by the provider's ids like the snapshots, so a rival's moves are rows
 too; `team_id` is the Court Vision team when the move was on one. Derived
-data: the backend's services/move_ledger.py rebuilds a league's rows whole each
-night, so `updated_at` is the rebuild that wrote the row.
+data: data-platform's services/ledger_rebuild.py (the move_ledger pipeline)
+rebuilds a league's rows whole each night, so `updated_at` is the rebuild that
+wrote the row.
 
 Mirrored byte-for-byte between backend and data-platform
-(scripts/check_backend_mirror.py): the backend writes it, data-platform only
-asks the backend to rebuild it (the move_ledger pipeline, whose target table
-this is, for the freshness board).
+(scripts/check_backend_mirror.py): data-platform writes it (the move_ledger
+pipeline, whose target table this is, for the freshness board), the backend
+only reads it.
 """
 
 from datetime import datetime, timezone

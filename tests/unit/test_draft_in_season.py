@@ -135,16 +135,3 @@ def test_the_games_left_are_the_projections_share_of_what_his_team_has_left():
     # A team the calendar doesn't know: the league's share
     assert ins.games_left(70, None, full, left) == pytest.approx(70 * 101 / 162, abs=0.01)
     assert ins.games_left(70, "DEN", {}, {}) == 70.0
-
-
-# ---- today's injuries ----
-
-def test_live_statuses_in_the_boards_vocabulary():
-    assert ins.live_status("Out") == "OUT"
-    assert ins.live_status("Doubtful") == "DOUBTFUL"
-    assert ins.live_status("Questionable") == "QUESTIONABLE"
-    assert ins.live_status("Day-To-Day") == "DAY_TO_DAY"
-    # Cleared to play: no flag
-    assert ins.live_status("Probable") is None and ins.live_status("Available") is None
-    assert ins.live_status(None) is None
-    assert ins.live_status("Suspended") == "SUSPENDED"

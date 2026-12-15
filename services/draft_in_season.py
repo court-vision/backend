@@ -66,6 +66,8 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Iterable, Mapping, Optional, Sequence
 
+from cv_core.espn_vocab import report_status
+
 from core import nba_calendar
 from services.draft_congestion import SampleWeek
 from services.scoring.category_rank import PoolRow
@@ -87,18 +89,6 @@ DEFAULT_SEASON_GAMES = 65.0
 # Rooms that keep the preseason valuation whenever they were made: an import
 # records a draft that already happened, on the day it was imported
 PRESEASON_ONLY_KINDS = frozenset({"import"})
-
-# nba.player_injuries' vocabulary (data-platform's INJURY_LABELS, in
-# pipelines/transformers/availability.py) as the board's ESPN one. Probable and
-# Available play, so they carry no flag.
-_LIVE_TO_ESPN: dict[str, Optional[str]] = {
-    "out": "OUT",
-    "doubtful": "DOUBTFUL",
-    "questionable": "QUESTIONABLE",
-    "day-to-day": "DAY_TO_DAY",
-    "probable": None,
-    "available": None,
-}
 
 
 @dataclass(frozen=True)
@@ -218,16 +208,6 @@ def games_left(
     return round(games * fraction, 2)
 
 
-def live_status(status: Optional[str]) -> Optional[str]:
-    """A live report's status in the board's ESPN vocabulary; None for a player who plays."""
-    if not status:
-        return None
-    key = str(status).strip().lower()
-    if key in _LIVE_TO_ESPN:
-        return _LIVE_TO_ESPN[key]
-    return str(status).strip().upper().replace(" ", "_") or None
-
-
 def apply(
     pool: dict[int, PoolRow],
     source: dict[int, str],
@@ -272,7 +252,7 @@ def load_live_injuries(as_of: date) -> dict[int, str]:
     from db.models.nba.player_injuries import PlayerInjury
     out: dict[int, str] = {}
     for report in PlayerInjury.get_injured_players(as_of):
-        status = live_status(report.status)
+        status = report_status(report.status)
         if status is not None:
             out[int(report.player_id)] = status
     return out

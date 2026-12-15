@@ -2,7 +2,7 @@
 
 Every morning of the season the data platform stores Court Vision's two
 standard boards in nba.daily_rankings with ESPN's rank that day beside them
-(`services/valuation/daily.py` builds them; the platform writes them). Until
+(the features service values them; the platform writes them). Until
 now only the grading and the dashboard read that table. This is its public
 face: the newest board with each player's move over a day and a week and
 ESPN's rank beside him, and one player's rank on every stored day.
