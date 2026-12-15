@@ -488,18 +488,28 @@ def _player(nba_id: Optional[int], name: Optional[str], positions: Mapping[int, 
     return {"player_id": nba_id, "name": name, "position": positions.get(nba_id) if nba_id is not None else None}
 
 
-Through = Mapping[int, date]       # each team's last stored day
+Through = Mapping[int, date]       # each team's newest stored day
 
 
 def _held(row: Any, through: Through) -> Optional[bool]:
-    """Whether the added player is still on the team on its last stored day."""
+    """Whether the added player was still on the team on the last stored day the ledger read.
+
+    The rebuild stores that day on each row (`through` beside `held_through`). Measuring
+    against the team's newest snapshot instead would call the player dropped whenever a
+    snapshot lands before the next rebuild succeeds (a failed run, or the minutes between the
+    nightly capture and the ledger). Rows from before the rebuild stored it fall back to the
+    newest snapshot."""
     if row.add_name is None and row.add_nba_id is None:
         return None
-    held = (row.windows or {}).get("held_through")
-    last = through.get(row.provider_team_id)
+    windows = row.windows or {}
+    held = windows.get("held_through")
+    last = windows.get("through")
+    if last is None:
+        newest = through.get(row.provider_team_id)
+        last = newest.isoformat() if newest is not None else None
     if held is None or last is None:
         return None
-    return held >= last.isoformat()
+    return held >= last
 
 
 def summarize_activity(rows: list[Any], q: ActivityQuery, through: Through,
