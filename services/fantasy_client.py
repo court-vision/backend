@@ -9,18 +9,17 @@ The backend reads the league as it did (ESPN with every roster, the calendar's w
 so far, the morning's stored snapshot to know who it carries) and sends it as one league request
 (`league_request`). The service prices every player from the engine's newest state: each of his
 team's nights from `nba.games` at the engine's line under the league's weights, and its chance he
-plays (Python priced a snapshot player at one line for every night). A player the stored snapshot
-doesn't carry goes with the value Python gives him off stored stats, as a `fallback`. The answers
-carry the Python functions' own fields (`league_projection.project`, `league_values.price_league`,
-`league_moves.move_test`, `league_moves.find_trades`; the line's are `streaming_line.matchup_line`'s
-per matchup, with your players' points per game beside them), so the desks read them the same.
+plays. A player the stored snapshot doesn't carry goes with the value the backend gives him off
+stored stats, as a `fallback`. The answers carry the fields the desks read (the line's are each
+matchup's `streaming_line.MatchupLine`, with your players' points per game beside them).
 
-- `answer(kind, body)` asks the service. None when Rust doesn't answer that kind (`RUST_ANSWERS`),
-  the service isn't set up (`optimizer_client.enabled`), it has no engine state (503) or the call
-  fails: logged `optimizer_answer_failed` and a `failed` row in ops.optimizer_shadows, and the
-  caller works it out in Python. A move the league can't take comes back 422 with Python's own code
-  and message, raised as the same `BadRequestError`. A caller's `check` reads the answer before it
-  is used: one that doesn't read back counts as a failed call too.
+- `answer(kind, body)` asks the service. When the service isn't set up (`optimizer_client.enabled`),
+  has no engine state (503) or the call fails, it raises `unavailable()` (503, `PRICING_UNAVAILABLE`):
+  logged `optimizer_answer_failed` and a `failed` row in ops.optimizer_shadows. Nothing works it out
+  in Python any more (step 7c): a desk shows the error, Dime says it couldn't price, a job skips the
+  team. A move the league can't take comes back 422 with the league's own code and message, raised
+  as the same `BadRequestError`. A caller's `check` reads the answer before it is used: one that
+  doesn't read back counts as a failed call too.
 - Blocks on the network: call it off the event loop (`asyncio.to_thread`).
 - Step 4a adds the day's lineup (`day_plan`, asked by `services.day_plan`) and step 4b the
   streamer list and the day's swap (`streamers_rank`, asked by `services.stream_rank`), the kinds
@@ -31,7 +30,7 @@ per matchup, with your players' points per game beside them), so the desks read 
   prices a night at the category value of the engine's line, the scale of our stored category
   values), and a points league that scores double-doubles sends their weights (the service prices the
   line's chance of one).
-- The Python twins stay as the fallback until they are deleted (the plan's step 7).
+- Step 7c deleted the Python twins: every one of these questions is the service's alone.
 """
 
 from __future__ import annotations
@@ -61,8 +60,6 @@ PATHS = {
     "players_season": "/v1/players/season",
     "matchup_whatif": "/v1/matchup/whatif",
 }
-# The questions Rust answers; one left out goes back to Python alone.
-RUST_ANSWERS = frozenset(PATHS)
 # A projection plays 10,000 runs in tens of milliseconds; a move plays two. A user waits on these.
 TIMEOUT = httpx.Timeout(10.0, connect=0.5)
 # A window's line is up to 4 matchups of up to 7 solves each (`optimizer_client.LINE_ANSWER_TIMEOUT`).
@@ -189,17 +186,21 @@ def league_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date
     }
 
 
+unavailable = optimizer_client.unavailable
+failed = optimizer_client.failed
+
+
 def answer(kind: str, body: Mapping[str, Any], context: Optional[Mapping[str, Any]] = None, *,
            check: Optional[Callable[[Mapping[str, Any]], None]] = None,
-           on_failure: Optional[Callable[[Exception], None]] = None) -> Optional[dict[str, Any]]:
+           on_failure: Optional[Callable[[Exception], None]] = None) -> dict[str, Any]:
     """The service's answer to `kind` (`PATHS`), with `engine` (the state it priced from) and
-    `ms`; None when Python should answer instead (see the module docstring). `check` raises
-    ValueError (or KeyError, TypeError) on an answer the caller can't use. Raises
+    `ms`. Raises `unavailable()` when the service can't answer (see the module docstring). `check`
+    raises ValueError (or KeyError, TypeError) on an answer the caller can't use. Raises
     `BadRequestError` with the league's own code when the service refuses the question (422).
-    `on_failure` hears the exception of a call that came back None (a timeout, say)."""
-    if kind not in RUST_ANSWERS or not optimizer_client.enabled():
-        return None
+    `on_failure` hears the exception of a call that failed (a timeout, say)."""
     ctx = dict(context or {})
+    if not optimizer_client.enabled():
+        raise failed(kind, RuntimeError("the features service isn't set up"), ctx)
     started = time.perf_counter()
     try:
         result = optimizer_client.post(PATHS[kind], body, TIMEOUTS.get(kind, TIMEOUT))
@@ -222,12 +223,12 @@ def answer(kind: str, body: Mapping[str, Any], context: Optional[Mapping[str, An
         optimizer_client.answer_failed(kind, exc, ctx)
         if on_failure is not None:
             on_failure(exc)
-        return None
+        raise unavailable() from None
     except Exception as exc:
         optimizer_client.answer_failed(kind, exc, ctx)
         if on_failure is not None:
             on_failure(exc)
-        return None
+        raise unavailable() from None
     rust_ms = (time.perf_counter() - started) * 1000
     league = body.get("league", body)
     engine = result.get("engine") or {}

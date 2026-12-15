@@ -3,11 +3,11 @@ Daily actions: today's recommended roster moves for a saved team, in one read.
 
     GET /teams/{id}/actions  ->  DailyActionsService.read
 
-One ESPN board read (`LineupReadService.read`), the fill-only plan (`plan_fill`),
-IR housekeeping (`plan_ir`), both planned on the engine's prices for the day by the
-features service (`services.day_plan`, the Python planner when it can't), and a daily
-streamer swap over the free-agent pool
-(`StreamerService.find_streamers`, daily mode) become one ordered list of rows,
+One ESPN board read (`LineupReadService.read`), the fill-only plan and IR housekeeping,
+both planned on the engine's prices for the day by the features service (`services.day_plan`;
+a 503 when it can't), and a daily streamer swap over the free-agent pool
+(`StreamerService.find_streamers`, daily mode; the swap is the features service's too,
+`services.stream_rank.swap`) become one ordered list of rows,
 each carrying exactly what the client stages: the lineup moves, or the pickup and
 the player to drop. Every row is judged against the CURRENT board so each can be
 staged on its own; the client re-reads after any write. Never writes.
@@ -18,7 +18,7 @@ so is benched for a bench player with a game: that row is a `scratch` ("ruled ou
 swap available"), first in the list. IR stays on ESPN's injury flag, which is what
 ESPN lets onto IR.
 
-IR wins over a start (`lineup_planner.ir_first`): an injured player who sits today goes to IR
+IR wins over a start: an injured player who sits today goes to IR
 while it has an open seat, and the fill doesn't also start him, since the roster spot that frees
 for a pickup is worth more than the slim chance he plays. With IR full there is no IR row, and the
 fill starts him over a player without a game (free, in case he is cleared late). A player the fill
@@ -36,24 +36,20 @@ for the board's day): the matchup's, counting the team's pickups still to be mad
 (`adds_blocked`) in place of the row, and the Act pass keeps an open spot open on it.
 
 Each side is priced on the window its decision is about (the Live rankings plan,
-step 8; `services.live_prices`). A drop cannot be taken back, so the player given up
+step 8; the pricing engine's prices, `services.stream_rank`). A drop cannot be taken back, so the player given up
 is weighed at his rest-of-season price: a slow fortnight or a week on the injury
 report barely moves it. The pickup is here for tonight, so he is weighed at what he
 is expected to score tonight, his role and his chance of playing included.
 
-Where the live projection has no price (a category league, a player it does not
-carry, a morning it did not run) the rule is the one it was. A drop candidate's
-value is then the board's recent average only when that average rests on a real
-sample; a player with no games behind it (back from a lost season, a rookie before
-his debut) or only a couple is weighed at his season projection instead
-(`drop_value`), and one we know nothing about is never the drop. The pickup is the
-first the daily search lists, at his recent average.
+Where the engine has no price for a drop candidate, his value is the board's recent
+average only when that average rests on a real sample; a player with no games behind it
+(back from a lost season, a rookie before his debut) or only a couple is weighed at his
+season projection instead (`weigh_drop`), and one we know nothing about is never the drop.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Collection, Mapping, NamedTuple, Optional, Sequence
@@ -141,29 +137,11 @@ class TransactionSuggestion:
     drop_value: Optional[DropValue] = None
 
 
-def pickup_value(s: StreamerPlayerResp) -> Optional[float]:
-    """What a pickup for today is weighed at: what he is expected to score tonight off the
-    live projection, else his recent average."""
-    return s.live_day if s.live_day is not None else s.avg_points_last_n
-
-
 def pickup_words(s: StreamerPlayerResp) -> str:
     """The pickup's value as a row says it: "24.1 tonight", "21.3 avg", "—"."""
     if s.live_day is not None:
         return f"{s.live_day:.1f} tonight"
     return f"{s.avg_points_last_n:.1f} avg" if s.avg_points_last_n is not None else "—"
-
-
-def stream_value(s: StreamerPlayerResp, day: Optional[int]) -> Optional[float]:
-    """What a priced free agent is expected to score over the nights one pickup today buys:
-    tonight, and tomorrow too on a back-to-back (he is still on the roster then, and adds are
-    counted). None when the live projection does not price him tonight."""
-    if s.live_day is None:
-        return None
-    if day is None or not s.live_values or len(s.live_values) != len(s.game_days):
-        return s.live_day
-    by_day = dict(zip(s.game_days, s.live_values))
-    return s.live_day + by_day.get(day + 1, 0.0)
 
 
 # ------------------------------- pure ------------------------------- #
@@ -238,76 +216,6 @@ def weigh_drop(player_id: int, avg_points: float, value_source: Optional[str],
     if value_source is not None and avg_points >= prior:
         return DropValue(avg_points, False)
     return DropValue(prior, True)
-
-
-def drop_value(p: LineupPlayer, evidence: Optional[DropEvidence]) -> Optional[DropValue]:
-    """What the swap weighs a drop candidate at (`weigh_drop` over a board player)."""
-    return weigh_drop(p.player_id, p.avg_points, p.value_source, evidence)
-
-
-def suggest_transaction(
-    state: LineupState,
-    streamers: Sequence[StreamerPlayerResp],
-    *,
-    ir_eligible: Mapping[int, bool],
-    ratio: float = STREAMABLE_RATIO,
-    evidence: Optional[DropEvidence] = None,
-    protected: Collection[int] = (),
-    day: Optional[int] = None,
-) -> Optional[TransactionSuggestion]:
-    """The day's streamer swap, or None. `streamers` is the daily search in its own
-    order (free agents with a game today, best first); `day` is the matchup day it
-    searched. The drop is the candidate with the lowest `drop_value`. Pickups ESPN
-    would refuse under `rosterSettings.positionLimits` are skipped — a swap that
-    drops a player of the same default position frees that seat and still counts.
-
-    The swap is offered when the pickup's value tonight (`pickup_value`) is at least
-    `ratio` of the drop's. Among the free agents the live projection prices, the pickup
-    is the one expected to score the most over the nights the add buys (`stream_value`)
-    of those worth the drop tonight: a second night never carries a first one that is
-    not. A free agent it does not price keeps the rule it was: with no priced one worth
-    the drop, the first the search lists is offered when he is unpriced and his recent
-    average is worth it."""
-    roster_ids = {p.player_id for p in state.players}
-    drop: Optional[LineupPlayer] = None
-    weighed: Optional[DropValue] = None
-    if not has_open_seat(state):
-        valued = [(v, p) for p in drop_candidates(state, ir_eligible, protected)
-                  if (v := drop_value(p, evidence)) is not None]
-        if not valued:
-            return None
-        weighed, drop = min(valued, key=lambda vp: (vp[0].value, vp[1].name))
-
-    limits = {int(k): int(v) for k, v in state.position_limits.items() if int(v) > 0}
-    held = Counter(p.default_position_id for p in state.players if p.default_position_id is not None)
-
-    def capped(s: StreamerPlayerResp) -> bool:
-        pos = s.default_position_id
-        if pos is None or pos not in limits:
-            return False
-        freed = 1 if drop is not None and drop.default_position_id == pos else 0
-        return held[pos] - freed >= limits[pos]
-
-    eligible = [s for s in streamers
-                if s.acquisition_status == "free_agent" and pickup_value(s) is not None
-                and s.player_id not in roster_ids and not capped(s)]
-    if not eligible:
-        return None
-    floor = weighed.value * ratio if drop is not None and weighed is not None else None
-
-    def worth(s: StreamerPlayerResp) -> bool:
-        return floor is None or pickup_value(s) >= floor
-
-    running = [(v, s) for s in eligible if (v := stream_value(s, day)) is not None and worth(s)]
-    if running:
-        # max keeps the first of equals, so the search's own order breaks a tie
-        pickup = max(running, key=lambda vs: vs[0])[1]
-    else:
-        first = eligible[0]
-        pickup = first if stream_value(first, day) is None and worth(first) else None
-    if pickup is None:
-        return None
-    return TransactionSuggestion(pickup, drop, weighed) if floor is not None else TransactionSuggestion(pickup, None)
 
 
 def _of_roster(p: LineupPlayer) -> DailyActionPlayer:
@@ -587,7 +495,7 @@ class DailyActionsService:
         # The fill as auto-lineup will make it, with Dime's holds (services/steering.py), over our
         # verdicts; IR on ESPN's own statuses, for the players who sit today. IR wins: the fill
         # doesn't start a bench player headed there. Planned on the engine's prices for the day
-        # (services/day_plan.py; the Python planner when the features service can't)
+        # (services/day_plan.py; the team waits for the next run when the features service can't)
         planned = await day_plan.plan(
             state, league_info, day=today,
             verdicts=planner_verdicts(list(verdicts.values()), today) if verdicts and today else None,
@@ -604,7 +512,7 @@ class DailyActionsService:
             candidates = [] if has_open_seat(state) else drop_candidates(state, ir_eligible, protected)
             evidence = await _drop_evidence_for(league_info, candidates) if candidates else None
             # On the engine's prices (services/stream_rank.py: the pickup at tonight's expected
-            # points, the drop at his rest-of-season price); `suggest_transaction` when it can't
+            # points, the drop at his rest-of-season price); raises when the service can't answer
             from services import stream_rank   # here: it reads this module's rules
 
             suggestion = await stream_rank.swap(

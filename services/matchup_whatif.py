@@ -5,37 +5,34 @@ Rust", step 4c): Dime's `project_matchup` (and the move proposals that quote it)
 priced by the pricing engine (`POST /v1/matchup/whatif`, the features repo's
 `fantasy/src/matchup.rs`).
 
-A points matchup is the score so far plus each counting player's games left. Python counts each
-game at the player's stored average (`services.matchup_projection.points_projection`, the matchup
-read's own projection); the service counts each at the engine's expected points that night, his
-line under the league's weights times the chance he plays, the price the streamer list and the
-day's lineup already use. A player it doesn't price on every game day counts his stored average
-for each, as before. Both sides are priced the same way, so the margin and the win chance
-(`matchup_odds.points_chance`, ported) compare like with like.
+A points matchup is the score so far plus each counting player's games left. The service counts
+each game at the engine's expected points that night, his line under the league's weights times the
+chance he plays, the price the streamer list and the day's lineup already use. A player it doesn't
+price on every game day counts his stored average for each, until step 7d. Both sides are priced the same way, so the margin and the win chance
+compare like with like.
 
 The backend keeps every rule that is a fact or a choice: the matchup read (the scores so far, both
 rosters, who counts: off IR and not injured), the calendar's game days, each move's day, the drop
 the rule picks, the protected players, and the words for a refused move. The moves are checked and
-applied in Python first (`apply_moves`), so a move the service refuses never reaches it.
+applied here first (`apply_moves`), so a move the service refuses never reaches it.
 
 A category league (step 7b) sends its categories, each side's totals so far (the read's
 `categories`: totals, and the makes and attempts behind the rates) and each player's stored line
 per game. Every counting player's games add to his side's totals: the night's line times the chance
-he plays it where the engine prices every game day, his stored line a game otherwise, as
-`category_projection` does. The service answers each category's projected totals, the records
-before and after, and the chance from the categories' races (`matchup_odds.categories_chance`,
-ported). A league that scores double-doubles prices the line's chance of one.
+he plays it where the engine prices every game day, his stored line a game otherwise. The service answers each category's projected totals, the records
+before and after, and the chance from the categories' races. A league that scores double-doubles
+prices the line's chance of one.
 
-- `what_if` answers Dime's what-if, None when the service can't (not set up, no engine state, a
-  failure: logged and a `failed` row on the Latency page): the caller keeps Python's figures. Each
-  answer is logged `what_if_compared` beside Python's.
+- `what_if` answers Dime's what-if. When the service can't (not set up, no engine state, a failure:
+  logged and a `failed` row on the Latency page) it raises `fantasy_client.unavailable()` and Dime
+  says it couldn't price; the Python figures that answered before are gone (step 7c).
 - `projection` answers a matchup with no moves the same way: both finals and the win chance, for
-  Dime's `get_matchup` and the Home desk. None: Python's guess at the chance from the matchup read's
+  Dime's `get_matchup` and the Home desk. None: the guess at the chance from the matchup read's
   own numbers (`team_overview_service.guessed_chance`). On a live score a final game counts once
   (in the score, not again in the projection); while any game on either roster is in progress the
-  service isn't asked. Logged `matchup_chance_compared`.
+  service isn't asked. Logged `matchup_chance_compared`. The guess goes with the read's own
+  projected scores, the stored averages it reads (step 7d).
 - A timeout pauses the asks for a minute, as `services.stream_rank` does.
-- The Python twins stay as the fallback until the plan's step 7.
 """
 
 from __future__ import annotations
@@ -49,13 +46,12 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import httpx
 
-from core.errors import BadRequestError
 from core.logging import get_logger
 from db.base import run_db
 from schemas.common import FantasyProvider
-from services import fantasy_client, optimizer_client
+from services import fantasy_client
 from services.matchup_odds import points_chance
-from services.matchup_projection import Move, SidePlayer, WhatIf as PythonWhatIf
+from services.matchup_projection import Move, SidePlayer
 from services.scoring.models import StatLine
 
 log = get_logger("matchup_whatif")
@@ -311,68 +307,43 @@ def _pause_on_timeout(exc: Exception) -> None:
         log.warning("matchup_whatif_paused", seconds=PAUSE_AFTER_TIMEOUT_S, error=type(exc).__name__)
 
 
-def _askable() -> bool:
-    return KIND in fantasy_client.RUST_ANSWERS and optimizer_client.enabled() and time.monotonic() >= _paused_until
+def _paused() -> bool:
+    return time.monotonic() < _paused_until
 
 
-async def _scoring(league_info: Any, team_id: int, ctx: Mapping[str, Any]) -> Optional[dict[str, Any]]:
+async def _scoring(league_info: Any, team_id: int, ctx: Mapping[str, Any]) -> dict[str, Any]:
     """The league's scoring as the service takes it (the team's scoring preview honoured, as the
-    matchup read values its players); None: a failed read."""
+    matchup read values its players). Raises `unavailable()` on a failed read (a failed call)."""
     try:
         return await run_db("matchup_whatif.scoring", fantasy_client.board_scoring, league_info, team_id)
     except Exception as exc:
-        optimizer_client.answer_failed(KIND, exc, ctx)
-        return None
+        raise fantasy_client.failed(KIND, exc, ctx) from None
 
 
-async def _ask(body: Mapping[str, Any], ctx: Mapping[str, Any]) -> Optional[WhatIf]:
-    try:
-        answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, ctx,
-                                         check=lambda a: read_answer(a, body), on_failure=_pause_on_timeout)
-    except BadRequestError as exc:   # a refusal with a code: Python answers it as before
-        optimizer_client.answer_failed(KIND, exc, ctx)
-        return None
-    return read_answer(answer, body) if answer is not None else None
+async def _ask(body: Mapping[str, Any], ctx: Mapping[str, Any]) -> WhatIf:
+    answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, ctx,
+                                     check=lambda a: read_answer(a, body), on_failure=_pause_on_timeout)
+    return read_answer(answer, body)
 
 
 async def what_if(league_info: Any, team_id: int, *, start: date, today: date, last_day: int,
                   current: tuple[float, float], you: Sequence[SidePlayer], opponent: Sequence[SidePlayer],
-                  moves: Sequence[Move], python: PythonWhatIf, python_figures: Mapping[str, Any],
-                  caller: str, base: Optional[Sequence[Mapping[str, Any]]] = None,
-                  scoring: Optional[Mapping[str, Any]] = None) -> Optional[WhatIf]:
-    """Dime's what-if priced by the service (see the module docstring); None: keep Python's.
-    `python` and `python_figures` (before, after, opponent; a category league's records) are Python's
-    own, for the log. A category league needs `base`, each side's totals so far (`base_of`).
-    `scoring` is the scoring the caller's own figures are under (`fantasy_client.scoring_body`), so the
-    service's answer and the caller's comparison name the same categories; read here when not given."""
-    if not _askable():
-        return None
+                  moves: Sequence[Move], caller: str, base: Optional[Sequence[Mapping[str, Any]]] = None,
+                  scoring: Optional[Mapping[str, Any]] = None) -> WhatIf:
+    """Dime's what-if priced by the service (see the module docstring); raises `unavailable()` when
+    it can't. A category league needs `base`, each side's totals so far (`base_of`). `scoring` is the
+    scoring the caller's own figures are under (`fantasy_client.scoring_body`), so the service's
+    answer and the caller's words name the same categories; read here when not given."""
     ctx = {"team_id": team_id, "caller": caller, "moves": len(moves)}
+    if _paused():
+        raise fantasy_client.unavailable()
     if scoring is None:
         scoring = await _scoring(league_info, team_id, ctx)
-    if scoring is None:
-        return None
     if scoring.get("categories") is not None and base is None:
-        optimizer_client.answer_failed(KIND, ValueError("a category what-if without the totals so far"), ctx)
-        return None
+        raise fantasy_client.failed(KIND, ValueError("a category what-if without the totals so far"), ctx)
     body = request(start=start, today=today, last_day=last_day, scoring=scoring, current=current,
                    you=you, opponent=opponent, moves=moves, base=base)
-    found = await _ask(body, ctx)
-    if found is None:
-        return None
-    games = [(a.add_games, a.drop_games) for a in python.moves]
-    records = {} if found.categories is None else {
-        "record_before": _wlt(found.categories.before), "record_after": _wlt(found.categories.after)}
-    log.info("what_if_compared", team_id=team_id, caller=caller, moves=len(moves),
-             games_same=games == [(a.add_games, a.drop_games) for a in found.moves],
-             **{f"python_{k}": v for k, v in python_figures.items()}, before=found.before, after=found.after,
-             opponent=found.opponent, chance_before=found.chance_before, chance_after=found.chance_after,
-             priced=found.priced, players=found.players, as_of=found.as_of.isoformat(), **records)
-    return found
-
-
-def _wlt(r: Record) -> str:
-    return f"{r.wins}-{r.losses}-{r.ties}"
+    return await _ask(body, ctx)
 
 
 async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, live: bool = False,
@@ -382,7 +353,7 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
     from the matchup read's own numbers (`team_overview_service.guessed_chance`). `md` is a matchup
     read (`MatchupData`, or `LiveMatchupData` with `live`). Never raises."""
     try:
-        if md is None or not _askable():
+        if md is None or _paused():
             return None
         from services import schedule_service
 
@@ -394,8 +365,6 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
             return None
         ctx = {"team_id": team_id, "caller": caller, "moves": 0}
         scoring = await _scoring(league_info, team_id, ctx)
-        if scoring is None:
-            return None
         categories = scoring.get("categories") is not None
         if categories != (md.scoring_format == "categories"):
             return None                 # the read is scored another way than the team's scoring
@@ -420,7 +389,7 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
         body = request(start=week["start_date"], today=today, last_day=(week["end_date"] - week["start_date"]).days,
                        scoring=scoring, current=current, you=you, opponent=opponent, base=base)
         found = await _ask(body, ctx)
-        if found is None or found.chance_before is None:
+        if found.chance_before is None:
             return None
         if categories:
             from services.team_overview_service import guessed_chance

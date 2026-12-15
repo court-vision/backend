@@ -13,15 +13,12 @@ the same read). Each matchup gets its own adds: the current one what's left of i
 the pickups scheduled in it, a later one its whole allowance, and none more than the
 season cap leaves.
 
-Each matchup's plans take up to a second in Python, so a window is at most `MAX_MATCHUPS`
-long; the rest of the season needs an overnight run. The features service answers the whole
-window in one call, its matchups solved side by side, on the pricing engine's prices: the
-league request with your roster and the free agents (`league_projection_service.rust_answer`,
-"Facts in Python, processing in Rust" step 2b), each night's line at its chance, and your
-players' points per game as the engine prices them. When it can't, it works the window out on
-Python's prices (`optimizer_client.answer_line`), and Python works it out matchup by matchup
-when the service can't at all. ESPN points leagues only, as the league projection: the same 400
-codes for anything else.
+A window is at most `MAX_MATCHUPS` long. The features service answers the whole window in one
+call, its matchups solved side by side, on the pricing engine's prices: the league request with
+your roster and the free agents (`league_projection_service.rust_answer`, "Facts in Python,
+processing in Rust" step 2b), each night's line at its chance, and your players' points per game
+as the engine prices them. When it can't, the desk shows the error. ESPN points leagues only, as
+the league projection: the same 400 codes for anything else.
 """
 
 from __future__ import annotations
@@ -32,7 +29,6 @@ from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
-from core.compute import run_cpu
 from core.errors import BadRequestError, ServiceUnavailableError
 from core.logging import get_logger
 from db.base import run_db
@@ -287,9 +283,6 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
         window.append((m, days, adds))
 
     # The Rust service prices the league from the engine and answers the whole window in one call;
-    # when it can't, it answers on Python's prices, and Python works it out matchup by matchup when
-    # the service can't at all
-    as_of = snapshot.as_of if snapshot else None
     # your roster alone, each player named by the ESPN id the line names him by
     roster = lp.Roster(rosters[0].league_team_id, rosters[0].team_name,
                        tuple(replace(p.proj, espn_id=p.espn_id) for p in players))
@@ -301,22 +294,9 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
                                  check=lambda answer: check_line(answer, len(window), players),
                                  context={"caller": "streaming_line", "window": f"{first}-{last}"},
                                  line=line_body(players, free_agents, window, slots, rehold_after))
-    priced: dict[int, dict[str, Any]] = {}
-    if rust is not None:
-        answered: Optional[list[sl.MatchupLine]] = [oc.line_from_json(m) for m in rust["matchups"]]
-        priced = {p["espn_id"]: p for p in rust["players"]}
-        as_of = date.fromisoformat(rust["engine"]["as_of"])
-    else:
-        answered = await asyncio.to_thread(oc.answer_line, players, free_agents,
-                                           [(days, adds) for _, days, adds in window], slots,
-                                           rehold_after=rehold_after,
-                                           context={"caller": "streaming_line", "league_id": league_info.league_id,
-                                                    "window": f"{first}-{last}"})
-    results: list[sl.MatchupLine] = list(answered or [])
-    if answered is None:
-        for _m, days, adds in window:
-            results.append(await run_cpu("streaming_line.matchup", sl.matchup_line, players, free_agents, days,
-                                         slots, adds, rehold_after=rehold_after))
+    results = [oc.line_from_json(m) for m in rust["matchups"]]
+    priced: dict[int, dict[str, Any]] = {p["espn_id"]: p for p in rust["players"]}
+    as_of = date.fromisoformat(rust["engine"]["as_of"])
 
     matchups = []
     worth_by: dict[int, list[float]] = {p.espn_id: [] for p in players}
@@ -350,7 +330,7 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
     rows = []
     for e, p in zip(entries_mine, players, strict=True):
         worth = round(sum(worth_by[p.espn_id]), sl.DECIMALS)
-        # the engine's price when it worked the line out, else Python's
+        # the engine's price, else the value the line was sent with (a player it doesn't carry)
         price = priced.get(p.espn_id)
         per_game = round(max(price["per_game"] if price else p.proj.value, 0.0), sl.DECIMALS)
         team = (price.get("nba_team") if price else None) or p.proj.team

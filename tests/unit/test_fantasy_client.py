@@ -1,16 +1,16 @@
 """
-services.fantasy_client: the league projection, values and the move tester answered by the features
-service, priced by the pricing engine there, with Python as the fallback.
+services.fantasy_client: the league projection, values, the move tester and the trade finder
+answered by the features service, priced by the pricing engine there (Python's own answers went in
+Rust plan step 7c).
 
 The league goes as one request: players by NBA id with the NBA's team codes, a player the stored
-snapshot doesn't carry with Python's own value as a fallback, the league's weights kept to the
-engine's stats. The service's answer carries Python's fields and the engine state it priced from
-(`projection_as_of`); a move it refuses is the same 400 with Python's code; a call that fails is a
-log line and a dashboard row, and Python answers.
+snapshot doesn't carry with our stored value, the league's weights kept to the engine's stats. The
+service's answer carries the desk's fields and the engine state it priced from (`projection_as_of`);
+a move it refuses is a 400 with the league's code; a call that fails or an answer that doesn't read
+back is a log line, a dashboard row and PRICING_UNAVAILABLE (503).
 """
 
 import asyncio
-import dataclasses
 from collections import deque
 from datetime import date, timedelta
 from types import SimpleNamespace
@@ -21,6 +21,7 @@ from pydantic import SecretStr
 from structlog.testing import capture_logs
 
 from core.errors import BadRequestError
+from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 from schemas.league_moves import LeagueMoveTestData
 from schemas.league_values import LeagueValuesData
@@ -29,7 +30,6 @@ from services import league_moves as lm
 from services import league_moves_service as lms
 from services import league_projection as lp
 from services import league_projection_service as lps
-from services import league_values as lv
 from services import league_values_service as lvs
 from services import optimizer_client as oc
 from services import optimizer_shadows
@@ -159,7 +159,7 @@ def _status(code, body):
     return httpx.HTTPStatusError(f"{code}", request=request, response=response)
 
 
-def test_a_move_the_league_can_t_take_is_refused_with_python_s_code(service):
+def test_a_move_the_league_can_t_take_is_refused_with_the_league_s_code(service):
     def post(path, payload, timeout):
         raise _status(422, {"code": "LEAGUE_MOVE_NOT_YOURS", "error": "You don't have that player"})
 
@@ -180,29 +180,27 @@ def test_a_move_the_league_can_t_take_is_refused_with_python_s_code(service):
     (_status(422, None), "HTTPStatusError"),                         # a refusal that isn't one
     (_status(422, ["LEAGUE_MOVE_NOT_YOURS"]), "HTTPStatusError"),
 ])
-def test_a_question_the_service_can_t_answer_goes_to_python(service, failure, error):
+def test_a_question_the_service_can_t_answer_is_an_error(service, failure, error):
     def post(path, payload, timeout):
         if isinstance(failure, Exception):
             raise failure
         return failure
 
     service.setattr(oc, "post", post)
-    with capture_logs() as logs:
-        assert fc.answer("league_values", {"league": {}}, {"league_id": 7}) is None
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
+        fc.answer("league_values", {"league": {}}, {"league_id": 7})
+    assert raised.value.error_code == "PRICING_UNAVAILABLE" and raised.value.status_code == 503
     [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
     assert (failed["endpoint"], failed["error"], failed["league_id"]) == ("league_values", error, 7)
     [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["detail"]["fallback"]) == ("league_values", "failed", "python")
+    assert (row["endpoint"], row["outcome"]) == ("league_values", "failed")
 
 
-def test_nothing_is_asked_without_the_service(monkeypatch):
+def test_without_the_service_nothing_is_asked_and_it_is_an_error(monkeypatch):
     monkeypatch.setattr(settings, "features_token", None)
     monkeypatch.setattr(oc, "post", lambda *a: pytest.fail("asked"))
-    assert fc.answer("league_projection", {}) is None
-    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
-    monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(fc, "RUST_ANSWERS", frozenset())
-    assert fc.answer("league_projection", {}) is None
+    with pytest.raises(ServiceUnavailableError):
+        fc.answer("league_projection", {})
 
 
 # ------------------------------- the services ------------------------------- #
@@ -233,7 +231,6 @@ def test_the_projection_reads_the_engine_s_morning(service):
     service.setattr(lps, "read_points_league", read_points)
     service.setattr(lps, "read_league", read_league)
     service.setattr(lps, "run_db", direct)
-    service.setattr(lps, "run_cpu", lambda *a, **k: pytest.fail("Python projected"))
     service.setattr(fc, "answer", answer)
     out = asyncio.run(lps.league_projection(_league_info(), today=MON))
     assert asked["kind"] == "league_projection" and asked["body"]["seed"] == 7
@@ -246,54 +243,52 @@ async def _direct(name, fn, *args, **kwargs):
     return fn(*args, **kwargs)
 
 
-def test_the_values_read_back_as_python_s(service):
+def _price_rows(body):
+    """The service's league values for `body` (each player at 10 a game, ranked in the request's
+    order), as `league_values_service.from_rust` reads them."""
+    rank = iter(range(1, 1000))
+
+    def row(started):
+        n = next(rank)
+        return {"per_game": 10.0, "team_games": 4, "games": 4.0, "value": 40.0, "season_games": 20.0,
+                "season_value": 200.0, "started": started, "window_rank": n, "season_rank": n,
+                "projected": True, "unplayed": False, "team": "ATL"}
+
+    window = body["window"]
+    return {"rostered": [[row(40.0) for _ in r["players"]] for r in body["league"]["rosters"]],
+            "free_agents": [row(None) for _ in body["league"]["free_agents"]], "final_matchup": 8,
+            "season_end": "2027-04-11", "tiers": [],
+            "window": {"key": window["key"], "first_matchup": window["first"], "last_matchup": window["last"],
+                       "weeks": [6, 7, 8], "days": 18, "incomplete_weeks": []},
+            "engine": ENGINE, "ms": 12.0}
+
+
+def test_the_values_read_back_from_the_service(service):
     from tests.unit.test_league_values import _fa, _fake_reads, _league_info
 
     listed = [_fa(901, "Streamer", "BOS", 18.0), _fa(902, "Deep", "CHI", 2.0, "waivers")]
+    real = lps.rust_answer
     _fake_reads(service, listed)
+    service.setattr(lps, "rust_answer", real)
     service.setattr(lps, "run_db", _direct)
-    priced = {}
-    real = lv.price_league
 
-    def price_league(*args):
-        priced["result"] = real(*args)
-        return priced["result"]
-
-    # Python's own answer first
-    service.setattr(fc, "answer", lambda kind, body, context, check=None: None)
-    service.setattr(lv, "price_league", price_league)
-    python = asyncio.run(lvs.league_values(_league_info(), window="next_4", today=MON + timedelta(1)))
-
-    # then the service's: the same prices, a list per roster in the request's order, each with what
-    # the engine knows of him
     def answer(kind, body, context, check=None):
         assert kind == "league_values" and body["window"] == {"key": "next_4", "first": 6, "last": 8}
-        result = priced["result"]
-
-        def row(price):
-            return {**dataclasses.asdict(price), "projected": True, "unplayed": False, "team": "ATL"}
-
-        return {**result, "engine": ENGINE, "ms": 12.0,
-                "rostered": [[row(x) for x in result["rostered"][r["league_team_id"]]]
-                             for r in body["league"]["rosters"]],
-                "free_agents": [row(x) for x in result["free_agents"]]}
+        return _price_rows(body)
 
     service.setattr(fc, "answer", answer)
-    service.setattr(lvs, "run_cpu", lambda *a, **k: pytest.fail("Python priced it"))
     rust = asyncio.run(lvs.league_values(_league_info(), window="next_4", today=MON + timedelta(1)))
     LeagueValuesData.model_validate(rust)
-    assert rust["projection_as_of"] == "2026-11-23" and python["projection_as_of"] is None
-    same = ("name", "value", "per_game", "window_rank", "season_rank", "team_games", "games", "season_value",
-            "started")
-    assert [{k: p[k] for k in same} for p in rust["players"]] == [{k: p[k] for k in same} for p in python["players"]]
+    assert rust["projection_as_of"] == "2026-11-23"
     assert all(p["projected"] and p["nba_team"] == "ATL" for p in rust["players"])   # as the engine has them
-    assert rust["window"] == python["window"] and rust["tiers"] == python["tiers"]
+    assert [p["window_rank"] for p in rust["players"]] == sorted(p["window_rank"] for p in rust["players"])
+    assert (rust["window"]["first_matchup"], rust["window"]["last_matchup"]) == (6, 8)
 
-    # an answer that doesn't read back is priced in Python
-    service.setattr(fc, "answer", lambda kind, body, context, check=None: {"engine": ENGINE, "rostered": [], "free_agents": []})
-    service.setattr(lvs, "run_cpu", _direct)
-    again = asyncio.run(lvs.league_values(_league_info(), window="next_4", today=MON + timedelta(1)))
-    assert again["players"] == python["players"]
+    # an answer that doesn't read back is an error
+    service.setattr(fc, "answer", lambda kind, body, context, check=None: {"engine": ENGINE, "rostered": [],
+                                                                             "free_agents": []})
+    with pytest.raises(ServiceUnavailableError):
+        asyncio.run(lvs.league_values(_league_info(), window="next_4", today=MON + timedelta(1)))
     [row] = rows()
     assert (row["endpoint"], row["error"]) == ("league_values", "ValueError")
 
@@ -304,35 +299,32 @@ def test_the_values_read_back_as_python_s(service):
         return good
 
     service.setattr(fc, "answer", null_rank)
-    with capture_logs() as logs:
-        again = asyncio.run(lvs.league_values(_league_info(), window="next_4", today=MON + timedelta(1)))
-    assert again["players"] == python["players"]
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError):
+        asyncio.run(lvs.league_values(_league_info(), window="next_4", today=MON + timedelta(1)))
     [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
     assert failed["detail"] == "the service's window_rank is None"
 
 
 def test_a_move_is_tested_on_the_engine_s_prices_or_refused_with_its_code(service):
-    from tests.unit.test_league_moves import FAS, _league_info, _patch, fit_league
+    from tests.unit.test_league_moves import FAS, _league_info, _patch, fit_league, tested
 
+    real = lps.rust_answer
     _patch(service, fit_league(), FAS)
+    service.setattr(lps, "rust_answer", real)
     service.setattr(lps, "run_db", _direct)
-    service.setattr(fc, "answer", lambda kind, body, context, check=None: None)
     move = lm.Move(give=(12, 13), get=(21,), partner=2)
-    python = asyncio.run(lms.move_test(_league_info(), move, today=MON, runs=500))
 
     def answer(kind, body, context, check=None):
         assert kind == "league_move" and body["move"] == {"give": [12, 13], "get": [21], "add": [], "drop": [],
                                                           "partner": 2}
-        return {**{k: v for k, v in python.items() if k not in ("league_name", "format", "today", "notes",
-                                                                 "projection_as_of")},
-                "engine": ENGINE, "ms": 40.0}
+        assert body["league"]["seed"] == 7 and body["league"]["runs"] == 500
+        return {**tested(kind, body), "engine": ENGINE}
 
     service.setattr(fc, "answer", answer)
-    service.setattr(lms, "run_cpu", lambda *a, **k: pytest.fail("Python tested it"))
     rust = asyncio.run(lms.move_test(_league_info(), move, today=MON, runs=500))
     LeagueMoveTestData.model_validate(rust)
-    assert rust["projection_as_of"] == "2026-11-23" and rust["notes"] == python["notes"]
-    assert rust["you"] == python["you"]
+    assert rust["projection_as_of"] == "2026-11-23" and "engine" not in rust and "ms" not in rust
+    assert any("drops Centre Three" in n for n in rust["notes"])
 
     def refuse(kind, body, context, check=None):
         raise BadRequestError("LEAGUE_MOVE_NOT_THEIRS", "Bricks doesn't have that player")
@@ -343,7 +335,7 @@ def test_a_move_is_tested_on_the_engine_s_prices_or_refused_with_its_code(servic
     assert refused.value.error_code == "LEAGUE_MOVE_NOT_THEIRS"
 
 
-# ------------------------------- step 2b: trades and the line ------------------------------- #
+# ------------------------------- step 2b: trades ------------------------------- #
 
 
 def _post_answers(service, answers):
@@ -361,60 +353,44 @@ def _post_answers(service, answers):
     return asked
 
 
-def test_trades_are_found_on_the_engine_s_prices_then_python_s(service):
+FILL = {"add": {"name": "Fill", "espn_id": 95}, "drop": {"name": "Spare", "espn_id": 55}, "gain": 189.0,
+        "gain_week": 63.0}
+
+
+def test_trades_are_found_on_the_engine_s_prices_or_the_search_is_an_error(service):
     from schemas.league_moves import LeagueTradesData
-    from tests.unit.test_league_moves import FAS, _league_info, _patch, fit_league
+    from tests.unit.test_league_moves import FAS, _league_info, _patch, fit_league, searched
 
+    real = lps.rust_answer
     _patch(service, fit_league(), FAS, protected=frozenset({11}))
+    service.setattr(lps, "rust_answer", real)
     service.setattr(lps, "run_db", _direct)
-    down = httpx.ConnectError("down")
-    _post_answers(service, {fc.PATHS["league_trades"]: down, oc.TRADES_PATH: down})
-    real, searched = lm.find_trades, []
+    found = {k: v for k, v in searched("league_trades", {}, moves=[FILL]).items() if k not in ("engine", "ms")}
 
-    def find_trades(*args, **kwargs):
-        searched.append(real(*args, **kwargs))
-        return searched[-1]
-
-    service.setattr(lm, "find_trades", find_trades)
-    python = asyncio.run(lms.find_trades(7, _league_info(), today=MON))
-    assert python["trades"], "the made-up league has a trade to find"
-
-    # the service answers find_trades' own fields
-    found = dict(searched[0])
     asked = _post_answers(service, {fc.PATHS["league_trades"]: {**found, "engine": ENGINE, "ms": 12.0}})
-    service.setattr(lms, "run_cpu", lambda *a, **k: pytest.fail("Python searched"))
     rust = asyncio.run(lms.find_trades(7, _league_info(), today=MON))
     LeagueTradesData.model_validate(rust)
     [(path, body, _timeout)] = asked
     assert path == "/v1/league/trades"
-    assert body["window"] == {"first": python["window"]["first_matchup"], "last": python["window"]["last_matchup"]}
-    assert body["search"] == {"protected": [11], "partner": None, "valued": oc.RUST_VALUED}
+    assert body["window"] == {"first": rust["window"]["first_matchup"], "last": rust["window"]["last_matchup"]}
+    assert body["search"] == {"protected": [11], "partner": None, "valued": lms.TRADES_VALUED}
     assert [r["league_team_id"] for r in body["league"]["rosters"]] == [r.league_team_id for r in fit_league().rosters]
     assert len(body["league"]["free_agents"]) == len(FAS)
-    assert rust["projection_as_of"] == "2026-11-23"
-    assert {k: v for k, v in rust.items() if k != "projection_as_of"} == \
-        {k: v for k, v in python.items() if k != "projection_as_of"}
+    assert rust["projection_as_of"] == "2026-11-23" and rust["trades"] == found["trades"]
 
-    # an answer that doesn't read back: logged, and the search goes on Python's prices
-    asked = _post_answers(service, {fc.PATHS["league_trades"]: {**found, "tried": "many", "engine": ENGINE},
-                                    oc.TRADES_PATH: down})
-    service.setattr(lms, "run_cpu", _direct)
-    with capture_logs() as logs:
-        again = asyncio.run(lms.find_trades(7, _league_info(), today=MON))
-    assert [p for p, _, _ in asked] == ["/v1/league/trades", oc.TRADES_PATH]
-    assert again == python
+    # an answer that doesn't read back: logged, and the search is an error
+    _post_answers(service, {fc.PATHS["league_trades"]: {**found, "tried": "many", "engine": ENGINE}})
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError):
+        asyncio.run(lms.find_trades(7, _league_info(), today=MON))
     failed = [e for e in logs if e["event"] == "optimizer_answer_failed"]
-    assert [e["endpoint"] for e in failed] == ["league_trades", "trades_find"]
-    assert "tried" in failed[0]["detail"]
+    assert [e["endpoint"] for e in failed] == ["league_trades"] and "tried" in failed[0]["detail"]
 
     # a trade or move the response can't carry, or a field find_trades reads gone: the same
-    move = found["free_agent_moves"][0] if found["free_agent_moves"] else {"add": {"name": "X"}}
-    no_gain = {k: v for k, v in move.items() if k != "gain_week"}
+    no_gain = {k: v for k, v in FILL.items() if k != "gain_week"}
     no_start = {k: v for k, v in found.items() if k != "start"}
     for answer in ({**found, "trades": [{}]}, {**found, "partner_free_agent_moves": [{"add": {"name": "X"}}]},
                    {**found, "free_agent_moves": [no_gain]}, no_start):
-        answer = {**answer, "engine": ENGINE}
-        _post_answers(service, {fc.PATHS["league_trades"]: answer, oc.TRADES_PATH: down})
-        with capture_logs() as logs:
-            assert asyncio.run(lms.find_trades(7, _league_info(), today=MON)) == python
-        assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"][0] == "league_trades"
+        _post_answers(service, {fc.PATHS["league_trades"]: {**answer, "engine": ENGINE}})
+        with capture_logs() as logs, pytest.raises(ServiceUnavailableError):
+            asyncio.run(lms.find_trades(7, _league_info(), today=MON))
+        assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["league_trades"]

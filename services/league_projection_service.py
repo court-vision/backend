@@ -2,8 +2,8 @@
 League projections for one owned team (the Analysis desk plan, step 1): one ESPN
 league read with every roster, the morning's live projection, the season calendar,
 then the features service's league projection, priced by the pricing engine there
-(`rust_answer`, `services.fantasy_client`), with `services.league_projection.project`
-on the CPU pool as the fallback.
+(`rust_answer`, `services.fantasy_client`). When the service can't answer, the desk shows
+the error (`fantasy_client.unavailable`).
 
 The read is the same one Dime's get_league makes with all rosters. Each rostered
 player is valued under the league's own point weights: his live-projection line per
@@ -37,13 +37,12 @@ from typing import Any, Iterable, Mapping, Optional
 
 import pytz
 
-from core.compute import run_cpu
 from core.errors import BadRequestError, ProviderError, ServiceUnavailableError
 from core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
-from services import fantasy_client, league_overview, live_projection, optimizer_client, schedule_service
+from services import fantasy_client, league_overview, live_projection, schedule_service
 from services import league_projection as lp
 from services.draft_congestion import NON_STARTING_SLOTS, week_from_calendar
 from utils.espn_helpers import POSITION_MAP
@@ -491,22 +490,16 @@ async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = 
     payload = await read_points_league(league_info)
     today = today or fantasy_today()
     read = await read_league(league_info, today, payload=payload)
-    league, snapshot, rosters = read.league, read.snapshot, read.league.rosters
+    league, rosters = read.league, read.league.rosters
     left, mine, tiebreaker = league.today_left, league.mine, read.tiebreaker
     playoff_teams = league.playoff_teams
-    # Rust prices the league from the engine; Python projects the stored snapshot when it can't
+    # Rust prices the league from the engine
     result = await rust_answer("league_projection", league, read.weeks, today, league_info, seed=read.seed, runs=runs)
-    engine = "rust" if result is not None else "python"
-    if result is not None:
-        as_of = result.pop("engine")["as_of"]
-        result.pop("ms", None)
-    else:
-        result = await run_cpu("league_projection.project", lp.project, league, read.weeks, today, runs=runs,
-                               seed=read.seed)
-        as_of = snapshot.as_of.isoformat() if snapshot else None
+    as_of = result.pop("engine")["as_of"]
+    result.pop("ms", None)
 
     log.info("league_projection_built", league_id=league_info.league_id, teams=len(rosters),
-             runs=result["simulations"], live_as_of=as_of, live_score=left is not None, engine=engine)
+             runs=result["simulations"], live_as_of=as_of, live_score=left is not None)
     return {
         "league_name": (payload.get("settings") or {}).get("name"),
         "format": "points",
@@ -525,12 +518,11 @@ async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = 
 async def rust_answer(kind: str, league: lp.League, weeks: Any, today: date, league_info: LeagueInfo, *,
                       seed: int = 0, runs: int = lp.SIMULATIONS, free_agents: tuple = (),
                       check: Optional[Any] = None, context: Optional[Mapping[str, Any]] = None,
-                      **extra: Any) -> Optional[dict[str, Any]]:
-    """The league math from the features service (`services.fantasy_client`), or None when Python
-    should work it out. `extra` goes in the body beside the league (a values window, a move, a
-    trade search, a line); `check` reads the answer before it is used (`fantasy_client.answer`)."""
-    if kind not in fantasy_client.RUST_ANSWERS or not optimizer_client.enabled():
-        return None
+                      **extra: Any) -> dict[str, Any]:
+    """The league math from the features service (`services.fantasy_client`); raises
+    `fantasy_client.unavailable()` when it can't answer. `extra` goes in the body beside the league
+    (a values window, a move, a trade search, a line); `check` reads the answer before it is used
+    (`fantasy_client.answer`)."""
     weights = await run_db("league_projection.weights", fantasy_client.league_weights, league_info)
     request = fantasy_client.league_request(league, weeks, today, weights, seed=seed, runs=runs,
                                             free_agents=free_agents)

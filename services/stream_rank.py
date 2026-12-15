@@ -8,27 +8,25 @@ The service prices each free agent on his game days in the matchup (our calendar
 engine's expected points: his line under the league's weights times the chance he plays. One it
 doesn't price on every game day counts his stored average for each. The list is ordered by what one
 pickup is expected to score: every game he has left in the week's list; that day, and the next too
-on a back-to-back, in a day's list. `streamer_score` carries that figure. The swap is
-`daily_actions_service.suggest_transaction` on the same prices, a drop weighed at his
-rest-of-season price per game when the engine prices him (`weigh_drop`).
+on a back-to-back, in a day's list. `streamer_score` carries that figure. The swap is the daily
+actions' rule on the same prices, a drop weighed at his rest-of-season price per game when the
+engine prices him (`weigh_drop`).
 
 The backend keeps what is a fact or a rule: the free agents and their status from ESPN, the
 calendar's game days, our stored averages, who may be dropped (`drop_candidates`), the open seat,
 the position limits and the evidence behind a drop.
 
-- `rank` prices and orders a list in place. None when the service can't (not set up, a failure:
-  logged and a `failed` row on the Latency page): the caller orders it as before, by the old score on
-  the stored averages with the live prices read in Python. A category league is priced at the
-  category value of the engine's line (step 7b), the scale of its stored category values, and a
-  league that scores double-doubles at the line's chance of one.
-- `swap` answers the day's swap, or `suggest_transaction`'s when the service can't. Each Rust swap
-  is logged `stream_swap_compared` beside Python's, so the first days show where the prices changed
-  the pick.
+- `rank` prices and orders a list in place. A category league is priced at the category value of
+  the engine's line (step 7b), the scale of its stored category values, and a league that scores
+  double-doubles at the line's chance of one.
+- `swap` answers the day's swap on the same prices.
 - `season_prices` prices a board's players over the rest of the season (`POST /v1/players/season`):
   the Week grid's figure beside each roster player (`LineupPlayer.live_season`), the one a drop is
-  weighed at. None when the service can't: the board reads them from `live_price_service` as before.
-- A timeout pauses the asks for a minute, as `services.day_plan` does.
-- The Python order, swap and season prices stay as the fallback until the plan's step 7.
+  weighed at.
+- A question the service can't answer (not set up, a failure, an answer that doesn't read back)
+  raises `fantasy_client.unavailable()` (503; logged and a `failed` row on the Latency page). The
+  Python order, swap and season prices that answered before are gone (step 7c). A timeout pauses
+  the asks for a minute, as `services.day_plan` does.
 """
 
 from __future__ import annotations
@@ -43,12 +41,11 @@ from typing import Any, Collection, Mapping, Optional, Sequence
 
 import httpx
 
-from core.errors import BadRequestError
 from core.logging import get_logger
 from db.base import run_db
-from schemas.lineup_editor import LineupPlayer, LineupState
+from schemas.lineup_editor import LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
-from services import fantasy_client, optimizer_client
+from services import fantasy_client
 from services.schedule_service import get_nba_today
 from services.daily_actions_service import (
     MIN_SAMPLE_GAMES,
@@ -60,7 +57,6 @@ from services.daily_actions_service import (
     TransactionSuggestion,
     drop_candidates,
     has_open_seat,
-    suggest_transaction,
 )
 
 log = get_logger("stream_rank")
@@ -87,7 +83,7 @@ def _scoring(league_info: Any, team_id: Optional[int]) -> dict[str, Any]:
 def _fits(scoring: Mapping[str, Any], value_kind: str) -> bool:
     """Whether the scoring read for the service is the one the stored values were read under (a
     category league's category value, else points). A team whose scoring changed between the two
-    reads keeps Python's answer, so one request never mixes the two scales."""
+    reads is a failed call, so one request never mixes the two scales."""
     return ("categories" in scoring) == (value_kind == "cat_value")
 
 
@@ -184,47 +180,43 @@ def _pause_on_timeout(exc: Exception) -> None:
         log.warning("stream_rank_paused", seconds=PAUSE_AFTER_TIMEOUT_S, error=type(exc).__name__)
 
 
-def _askable(kind: str = KIND) -> bool:
-    return kind in fantasy_client.RUST_ANSWERS and optimizer_client.enabled() and time.monotonic() >= _paused_until
+def _check_paused() -> None:
+    if time.monotonic() < _paused_until:
+        raise fantasy_client.unavailable()
 
 
-async def _ask(body: Mapping[str, Any], ctx: Mapping[str, Any], check, kind: str = KIND) -> Optional[dict[str, Any]]:
+async def _ask(body: Mapping[str, Any], ctx: Mapping[str, Any], check, kind: str = KIND) -> dict[str, Any]:
+    return await asyncio.to_thread(fantasy_client.answer, kind, body, ctx, check=check, on_failure=_pause_on_timeout)
+
+
+async def _league_scoring(league_info: Any, team_id: Optional[int], ctx: Mapping[str, Any], kind: str = KIND,
+                          value_kind: Optional[str] = None) -> dict[str, Any]:
+    """The league's scoring as the service takes it, checked against `value_kind` (what the stored
+    values sent measure) when given. Raises `unavailable()` when it can't be read (a failed call)."""
     try:
-        return await asyncio.to_thread(fantasy_client.answer, kind, body, ctx, check=check,
-                                       on_failure=_pause_on_timeout)
-    except BadRequestError as exc:   # a refusal with a code: Python answers it as before
-        optimizer_client.answer_failed(kind, exc, ctx)
-        return None
-
-
-async def _league_scoring(league_info: Any, team_id: Optional[int], ctx: Mapping[str, Any],
-                          kind: str = KIND) -> Optional[dict[str, Any]]:
-    """The league's scoring as the service takes it; None when it can't be read (a failed call)."""
-    try:
-        return await run_db("stream_rank.scoring", _scoring, league_info, team_id)
+        scoring = await run_db("stream_rank.scoring", _scoring, league_info, team_id)
     except Exception as exc:
-        optimizer_client.answer_failed(kind, exc, ctx)
-        return None
+        raise fantasy_client.failed(kind, exc, ctx) from None
+    if value_kind is not None and not _fits(scoring, value_kind):
+        raise fantasy_client.failed(kind, ValueError("the league's scoring changed between two reads"), ctx)
+    return scoring
 
 
 async def rank(streamers: list[StreamerPlayerResp], league_info: Any, *, team_id: Optional[int], mode: StreamerMode,
                start: date, today: date, on_day: date, target_day: Optional[int], value_kind: str,
-               context: Optional[Mapping[str, Any]] = None) -> Optional[Ranked]:
-    """The list priced and ordered by the service (see the module docstring); None: order it in Python.
+               context: Optional[Mapping[str, Any]] = None) -> Ranked:
+    """The list priced and ordered by the service (see the module docstring).
     `on_day` is the day the list is for (a day's list: `start` + `target_day`); `value_kind` what the
     list's stored values measure."""
-    if not streamers or not _askable():
-        return None
+    if not streamers:
+        return Ranked([], None)
+    _check_paused()
     ctx = {"players": len(streamers), "mode": mode.value, "team_id": team_id, **(context or {})}
-    scoring = await _league_scoring(league_info, team_id, ctx)
-    if scoring is None or not _fits(scoring, value_kind):
-        return None
+    scoring = await _league_scoring(league_info, team_id, ctx, value_kind=value_kind)
     body = {"mode": mode.value, "start": start.isoformat(), "today": today.isoformat(), "on_day": on_day.isoformat(),
             "target_day": target_day if mode == StreamerMode.DAILY else None, **scoring,
             "players": _players(streamers), "swap": None}
     answer = await _ask(body, ctx, lambda a: read_list(a, streamers))
-    if answer is None:
-        return None
     rows = _apply(read_list(answer, streamers))
     return Ranked([r.streamer for r in rows], _as_of(answer, rows))
 
@@ -256,11 +248,12 @@ def swap_ask(state: LineupState, *, ir_eligible: Mapping[int, bool], evidence: O
 
 def read_swap(answer: Mapping[str, Any], pool: Sequence[StreamerPlayerResp], state: LineupState,
               ask: Mapping[str, Any], season: Mapping[int, float] = {}) -> Optional[TransactionSuggestion]:
-    """The service's swap in the backend's types. Raises unless it was priced on the engine's state
-    (without it Python's swap, on its own prices, is the better one), the pickup is a free agent in
+    """The service's swap in the backend's types. Raises unless it was priced on the engine's state,
+    the pickup is a free agent in
     the pool off the roster, and the drop one of the candidates sent (none with a seat open), weighed
     on a basis the backend knows, and at his rest-of-season price whenever the backend holds one
-    (`season`, `DropEvidence.season`): a drop weighed lower would let a pickup Python refuses through."""
+    (`season`, `DropEvidence.season`): a drop weighed lower would let a pickup through that the
+    known price refuses."""
     read_list(answer, pool)
     if answer.get("engine") is None:
         raise ValueError("a swap without the engine's prices")
@@ -287,24 +280,15 @@ def read_swap(answer: Mapping[str, Any], pool: Sequence[StreamerPlayerResp], sta
     return TransactionSuggestion(pickup, roster[int(drop_id)], value)
 
 
-def _ids(s: Optional[TransactionSuggestion]) -> tuple[Optional[int], Optional[int]]:
-    if s is None:
-        return None, None
-    return s.pickup.player_id, s.drop.player_id if s.drop is not None else None
-
-
 async def swap(state: LineupState, pool: StreamerData, league_info: Any, *, team_id: Optional[int],
                ir_eligible: Mapping[int, bool], evidence: Optional[DropEvidence], protected: Collection[int],
                ratio: float, context: Optional[Mapping[str, Any]] = None) -> Optional[TransactionSuggestion]:
-    """The day's swap from the service on `pool` (a day's list); `suggest_transaction`'s when it can't."""
-    python = suggest_transaction(state, pool.streamers, ir_eligible=ir_eligible, ratio=ratio, evidence=evidence,
-                                 protected=protected, day=pool.target_day)
-    if not pool.streamers or pool.target_day is None or not _askable():
-        return python
+    """The day's swap from the service on `pool` (a day's list), or None (no pickup worth it)."""
+    if not pool.streamers or pool.target_day is None:
+        return None
+    _check_paused()
     ctx = {"players": len(pool.streamers), "mode": "daily", "team_id": team_id, **(context or {})}
-    scoring = await _league_scoring(league_info, team_id, ctx)
-    if scoring is None or not _fits(scoring, pool.value_kind):
-        return python
+    scoring = await _league_scoring(league_info, team_id, ctx, value_kind=pool.value_kind)
     ask = swap_ask(state, ir_eligible=ir_eligible, evidence=evidence, protected=protected, ratio=ratio)
     on_day = pool.start_date + timedelta(days=pool.target_day)
     body = {"mode": "daily", "start": pool.start_date.isoformat(), "today": get_nba_today().isoformat(),
@@ -312,19 +296,11 @@ async def swap(state: LineupState, pool: StreamerData, league_info: Any, *, team
             "players": _players(pool.streamers), "swap": ask}
     season = evidence.season if evidence is not None else {}
     answer = await _ask(body, ctx, lambda a: read_swap(a, pool.streamers, state, ask, season))
-    if answer is None:
-        return python
-    rust = read_swap(answer, pool.streamers, state, ask, season)
+    found = read_swap(answer, pool.streamers, state, ask, season)
     # The pool carries the prices the swap was picked on (the rows' figures and the pickup's copy say
-    # them), even when they moved since the list was ranked or the list was ranked in Python
+    # them), even when they moved since the list was ranked
     _apply(read_list(answer, pool.streamers))
-    try:
-        (pickup, drop), (py_pickup, py_drop) = _ids(rust), _ids(python)
-        log.info("stream_swap_compared", pickup=pickup, drop=drop, python_pickup=py_pickup, python_drop=py_drop,
-                 same=(pickup, drop) == (py_pickup, py_drop), **ctx)
-    except Exception as exc:   # the comparison only reports
-        log.warning("stream_swap_compare_failed", error=f"{type(exc).__name__}: {exc}", **ctx)
-    return rust
+    return found
 
 
 # --------------------------- a board's season prices --------------------------- #
@@ -340,20 +316,17 @@ def read_season(answer: Mapping[str, Any], asked: Sequence[int]) -> dict[int, fl
 
 
 async def season_prices(league_info: Any, nba_ids: Mapping[int, int], *, today: Optional[date] = None,
-                        context: Optional[Mapping[str, Any]] = None) -> Optional[dict[int, float]]:
+                        context: Optional[Mapping[str, Any]] = None) -> dict[int, float]:
     """Each board player's rest-of-season price per game by ESPN id (`nba_ids`: ESPN id -> NBA id),
     under the scoring the board's values are under (category value in a category league); only the
-    ones the engine prices. None: read them in Python (no service, a failure)."""
+    ones the engine prices. Raises `unavailable()` when the service can't answer."""
     asked = sorted(set(nba_ids.values()))
-    if not asked or not _askable(SEASON_KIND):
-        return None
+    if not asked:
+        return {}
+    _check_paused()
     ctx = {"players": len(asked), **(context or {})}
     scoring = await _league_scoring(league_info, None, ctx, SEASON_KIND)
-    if scoring is None:
-        return None
     body = {"today": (today or get_nba_today()).isoformat(), **scoring, "players": asked}
     answer = await _ask(body, ctx, lambda a: read_season(a, asked), SEASON_KIND)
-    if answer is None:
-        return None
     priced = read_season(answer, asked)
     return {espn: priced[nba] for espn, nba in nba_ids.items() if nba in priced}

@@ -1,9 +1,12 @@
 """
-services.late_scratch_service without ESPN, the writer or Postgres: the board read
-is a queue of prebuilt LineupStates, the writer a queue of results, and the team
-list, verdicts, today's swaps and the audit row are in-memory fakes.
+services.late_scratch_service without ESPN, the writer, the features service or Postgres:
+the board read is a queue of prebuilt LineupStates, the writer a queue of results, the
+reaction's plan (services/day_plan.py, planned on the features service) is set by each
+test, and the team list, verdicts, today's swaps and the audit row are in-memory fakes.
+Which chain answers a change is the planner's (its tests are the features service's); here
+is what it is asked, and what each answer becomes.
 
-A small league (PG, UT, two bench): Brunson starts at PG, the UT is the player whose
+A small league (PG, UT, two bench): a guard starts at PG, the UT is the player whose
 verdict changes, one bench guard has a game and one doesn't.
 """
 
@@ -17,7 +20,11 @@ import pytest
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupReactReq, LineupState
 from services import fantasy_writer_client, late_scratch_service as late, lineup_editor_service as svc
+from services import optimizer_client
+from services.day_plan import DayPlan
+from services.event_jobs import retries
 from services.fantasy_writer_client import FantasyWriterRejected, WriterResult
+from services.lineup_planner import Move, Plan
 
 PG, UT, BE = 0, 11, 12
 COUNTS = {"0": 1, "11": 1, "12": 2}
@@ -51,6 +58,12 @@ def swapped():
     return board(ut=player(BENCH_GUARD, UT), bench=player(UT_STARTER, BE), version="v2")
 
 
+# The planner's chain for the UT starter's change: the bench guard (ESPN 3) takes the UT, he (ESPN 2) sits.
+SWAP = Plan(moves=(Move(3, BE, UT, "start", "vs BOS · 7:30 PM"), Move(2, UT, BE, "bench", "OUT")), unfilled=(),
+            summary="P103 starts at UT for P102")
+NOOP = Plan(moves=(), unfilled=(), summary="")
+
+
 def change(verdict="out", pid=UT_STARTER, previous="questionable"):
     return LineupReactReq(player_id=pid, game_date=DAY, verdict=verdict, previous_verdict=previous,
                           reason="Left Ankle; Sprain", source="espn_injuries")
@@ -59,7 +72,13 @@ def change(verdict="out", pid=UT_STARTER, previous="questionable"):
 @pytest.fixture
 def h(monkeypatch):
     h = SimpleNamespace(teams=[(22, 7, "act")], reads=[], writer=[], writer_calls=[], audits=[], updates=[],
-                        verdicts={}, swaps=(0, set()))
+                        verdicts={}, swaps=(0, set()), plan=SWAP, asked=[])
+
+    async def fake_plan(state, league_info, **kwargs):
+        h.asked.append(kwargs)
+        if isinstance(h.plan, Exception):
+            raise h.plan
+        return DayPlan(reaction=h.plan)
 
     async def fake_read(team_id, league_info, **kwargs):
         nxt = h.reads.pop(0)
@@ -89,6 +108,7 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "_audit_update", lambda audit_id, status, **kw: h.updates.append((audit_id, status)))
     monkeypatch.setattr(late, "_load_team_for_job", lambda team_id, user_id: (LEAGUE, {}))
     monkeypatch.setattr(late, "_teams", lambda: list(h.teams))
+    monkeypatch.setattr(late.day_plan, "plan", fake_plan)
     monkeypatch.setattr(late, "_verdicts", lambda ids, day: dict(h.verdicts))
     monkeypatch.setattr(late, "_swaps_today", lambda team_id, day: h.swaps)
     monkeypatch.setattr(late.settings, "roster_writes_enabled", True)
@@ -121,17 +141,33 @@ def test_a_starter_ruled_out_sits_for_the_healthy_bench_guard(h):
                                    {"player_id": 2, "from_slot_id": UT, "to_slot_id": BE, "role": "bench",
                                     "note": "OUT"}]}]
     assert h.updates == [(1, "applied")]
+    # Only the chain that answers him, on our verdicts for the day
+    assert h.asked == [{"day": DAY, "verdicts": {UT_STARTER: ("out", "questionable")}, "reaction": 2,
+                        "reaction_on": "verdicts", "context": {"team_id": 22, "caller": "late_scratch"}}]
 
 
 @pytest.mark.unit
-def test_doubtful_is_a_swap_too_but_doubtful_after_out_is_not(h):
-    h.reads = [board(), swapped()]
-    assert react(change("doubtful")).teams[0].outcome == "applied"
+def test_the_plan_hears_our_verdicts_with_the_change_answered_as_the_newest(h):
+    """ESPN still lists the bench guard healthy, but our verdict has him out; the stored verdict for
+    the player whose change this is may lag the change itself."""
+    h.reads = [board()]
+    h.plan = NOOP
+    h.verdicts = {BENCH_GUARD: ("out", "available"), UT_STARTER: ("questionable", "questionable")}
+    react(change("doubtful", previous="out"))
+    assert h.asked[0]["verdicts"] == {BENCH_GUARD: ("out", "available"), UT_STARTER: ("doubtful", "out")}
+
+
+@pytest.mark.unit
+def test_a_plan_that_moves_nobody_is_a_noop_with_why(h):
+    h.plan = NOOP
+    h.reads = [board()]
+    team = react(change()).teams[0]
+    assert (team.outcome, team.reason) == ("noop", "no_better_bench_player")
 
     h.reads = [board()]
-    team = react(change("doubtful", previous="out")).teams[0]
-    assert (team.outcome, team.reason) == ("noop", "no_better_bench_player")
-    assert h.writer_calls[1:] == []
+    team = react(change("available", pid=BENCH_GUARD, previous="out")).teams[0]
+    assert (team.outcome, team.reason) == ("noop", "no_slot")
+    assert h.writer_calls == [] and h.audits == []
 
 
 @pytest.mark.unit
@@ -144,14 +180,30 @@ def test_a_bench_player_now_available_starts_over_one_ruled_out(h):
     assert team.outcome == "applied"
     assert moves(team) == [(3, BE, UT, "start"), (2, UT, BE, "bench")]
     assert h.audits[0]["trigger_player_id"] == BENCH_GUARD
+    assert h.asked[0]["reaction"] == 3
+    assert h.asked[0]["verdicts"] == {UT_STARTER: ("out", "questionable"), BENCH_GUARD: ("available", "out")}
 
 
 @pytest.mark.unit
-def test_our_verdicts_on_the_rest_of_the_board_count(h):
-    """ESPN still lists the bench guard healthy, but our verdict has him out: nobody can take the slot."""
-    h.reads = [board()]
-    h.verdicts = {BENCH_GUARD: ("out", "available")}
-    assert react(change()).teams[0].outcome == "noop"
+def test_without_the_planner_the_team_fails_this_pass_and_is_answered_again(h, monkeypatch):
+    """Nothing plans the swap in Python: the team's pass fails before any write, and the event job
+    sends the change again while the game day lasts."""
+    h.teams = [(22, 7, "act"), (23, 8, "act")]
+    h.reads = [board(), board(), swapped()]
+    plans = [optimizer_client.unavailable(), SWAP]
+
+    async def one_then_the_other(state, league_info, **kwargs):
+        h.asked.append(kwargs)
+        nxt = plans.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        return DayPlan(reaction=nxt)
+
+    monkeypatch.setattr(late.day_plan, "plan", one_then_the_other)
+    first, second = react(change()).teams
+    assert (first.team_id, first.outcome, first.reason) == (22, "failed", "unexpected_error") and retries(first)
+    assert (second.team_id, second.outcome) == (23, "applied")
+    assert len(h.writer_calls) == 1
 
 
 @pytest.mark.unit

@@ -53,12 +53,9 @@ from services.matchup_projection import (
     MoveInvalid,
     SidePlayer,
     apply_moves,
-    category_projection,
     choose_drop,
     games_counted,
-    points_projection,
 )
-from services.matchup_odds import points_chance
 from services.matchup_service import MatchupService
 from services.player_service import _normalize_name
 from services.player_value_service import PlayerValueService
@@ -67,7 +64,7 @@ from services.providers.identity import nba_ids_by_espn_id
 from services.scheduled_pickup_service import et_at
 from services.scoring.category_rank import compute_category_scores
 from services.scoring.category_value import rankable_categories
-from services.scoring.models import CategoryTeamScoreData, StatLine
+from services.scoring.models import StatLine
 from services.steering import LaneSteer, holds_for, lane_steer
 from services.stream_lane_service import (
     DayValues,
@@ -566,32 +563,24 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     before_counted = games_counted(roster, last_day=last_day)
 
     start = week["start_date"]
-    opp_projected = md.opponent_team.projected_score
-    priced: Optional[matchup_whatif.WhatIf] = None
     points: dict[str, Any] = {}
     scores = (float(md.your_team.current_score or 0.0), float(md.opponent_team.current_score or 0.0))
     opponent = matchup_whatif.side_of(md.opponent_team.roster, week, today_index, provider)
+    # Priced by the pricing engine on the features service, both sides alike; raises (and Dime says
+    # it couldn't price) when the service can't answer ("Facts in Python, processing in Rust", step 7c)
+    priced = await matchup_whatif.what_if(
+        league_info, team.team_id, start=start, today=today, last_day=last_day, current=scores, you=roster,
+        opponent=opponent, moves=moves, caller=caller,
+        base=matchup_whatif.base_of(md) if categories is not None else None,
+        scoring=fantasy_client.scoring_body(scoring))
     if categories is None:
-        current = scores[0]
-        before = points_projection(current, before_counted)
-        after = points_projection(current, what_if.counted)
-        priced = await matchup_whatif.what_if(
-            league_info, team.team_id, start=start, today=today, last_day=last_day,
-            current=scores, you=roster, opponent=opponent,
-            moves=moves, python=what_if, python_figures={"before": before, "after": after, "opponent": opp_projected},
-            caller=caller, scoring=fantasy_client.scoring_body(scoring))
-        if priced is not None:
-            before, after, opp_projected = priced.before, priced.after, priced.opponent
-            chance = (priced.chance_before, priced.chance_after)
-            assumes.append(
-                "Each game left is priced at the pricing engine's expected points (the player's line that night "
-                "times the chance he plays), both sides alike, so these figures can differ from get_matchup's "
-                "projected scores, which count each game at the player's average; a player the engine doesn't "
-                "price counts his average for each game.")
-        else:
-            opp_current = float(md.opponent_team.current_score or 0.0)
-            chance = (points_chance(current, opp_current, before, opp_projected),
-                      points_chance(current, opp_current, after, opp_projected))
+        before, after, opp_projected = priced.before, priced.after, priced.opponent
+        chance = (priced.chance_before, priced.chance_after)
+        assumes.append(
+            "Each game left is priced at the pricing engine's expected points (the player's line that night "
+            "times the chance he plays), both sides alike, so these figures can differ from get_matchup's "
+            "projected scores, which count each game at the player's average; a player the engine doesn't "
+            "price counts his average for each game.")
         points = {
             "before": {"you": before, "opponent": opp_projected, "margin": round(before - opp_projected, 2)},
             "after": {"you": after, "opponent": opp_projected, "margin": round(after - opp_projected, 2)},
@@ -602,13 +591,7 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
 
     move_rows = []
     for i, applied in enumerate(what_if.moves):
-        if priced is not None:
-            add_points, drop_points = priced.moves[i].add_points, priced.moves[i].drop_points
-        else:
-            add_points = round(applied.add.value * applied.add_games, 2) if applied.add else 0.0
-            # a drop who doesn't count was off the projection already: dropping him takes nothing
-            drop_points = (round(applied.drop.value * applied.drop_games, 2)
-                           if applied.drop and applied.drop.counts else 0.0)
+        add_points, drop_points = priced.moves[i].add_points, priced.moves[i].drop_points
         move_rows.append({
             "day": applied.day,
             "date": start + timedelta(days=applied.day),
@@ -641,33 +624,20 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     if categories is None:
         out.update(points)
     else:
-        cat = md.your_team.categories
-        base = CategoryTeamScoreData(totals=dict(cat.totals) if cat else {}, raw=dict(cat.raw) if cat and cat.raw else None)
-        opp_totals = {c.key: c.opp for c in (md.projected_category_comparison.items if md.projected_category_comparison else [])}
-        before_totals = category_projection(categories, base, before_counted)
-        after_totals = category_projection(categories, base, what_if.counted)
-        cmp_before = categories.compare(before_totals, opp_totals)
-        cmp_after = categories.compare(after_totals, opp_totals)
-        priced = await matchup_whatif.what_if(
-            league_info, team.team_id, start=start, today=today, last_day=last_day,
-            current=scores, you=roster, opponent=opponent, moves=moves, python=what_if,
-            python_figures={"record_before": _record(cmp_before), "record_after": _record(cmp_after)},
-            caller=caller, base=matchup_whatif.base_of(md), scoring=fantasy_client.scoring_body(scoring))
-        cat_chance: Optional[tuple[Optional[float], Optional[float]]] = None
-        if priced is not None and priced.categories is not None:
-            # the service's totals, both sides priced alike; the league's own rule names each leader
-            rows_priced = priced.categories.rows
-            opp_totals = {r.key: r.opponent for r in rows_priced}
-            cmp_before = categories.compare({r.key: r.you_before for r in rows_priced}, opp_totals)
-            cmp_after = categories.compare({r.key: r.you_after for r in rows_priced}, opp_totals)
-            cat_chance = (priced.chance_before, priced.chance_after)
-            assumes.append(
-                "Each game left adds the player's line that night from the pricing engine times the chance he "
-                "plays, both sides alike, so these totals can differ from get_matchup's projected totals, which "
-                "count each game at the player's average line; a player the engine doesn't price adds his "
-                "average line for each game. The win chance comes from how close each category's race is.")
-        else:
-            priced = None
+        if priced.categories is None:   # the scoring sent wasn't the league's categories
+            raise fantasy_client.failed(matchup_whatif.KIND, ValueError("a category what-if priced without them"),
+                                        {"team_id": team.team_id, "caller": caller})
+        # the service's totals, both sides priced alike; the league's own rule names each leader
+        rows_priced = priced.categories.rows
+        opp_totals = {r.key: r.opponent for r in rows_priced}
+        cmp_before = categories.compare({r.key: r.you_before for r in rows_priced}, opp_totals)
+        cmp_after = categories.compare({r.key: r.you_after for r in rows_priced}, opp_totals)
+        cat_chance = (priced.chance_before, priced.chance_after)
+        assumes.append(
+            "Each game left adds the player's line that night from the pricing engine times the chance he "
+            "plays, both sides alike, so these totals can differ from get_matchup's projected totals, which "
+            "count each game at the player's average line; a player the engine doesn't price adds his "
+            "average line for each game. The win chance comes from how close each category's race is.")
         rows = []
         for b, a in zip(cmp_before.items, cmp_after.items):
             rows.append({
@@ -680,8 +650,7 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
             "before": {"you": cmp_before.wins, "opponent": cmp_before.losses, "ties": cmp_before.ties},
             "after": {"you": cmp_after.wins, "opponent": cmp_after.losses, "ties": cmp_after.ties},
             "change": cmp_after.wins - cmp_before.wins,
-            **({"win_chance": {"before": _rounded(cat_chance[0]), "after": _rounded(cat_chance[1])}}
-               if cat_chance else {}),
+            "win_chance": {"before": _rounded(cat_chance[0]), "after": _rounded(cat_chance[1])},
             "categories": rows,
         })
         if any(p.line is None for p, g in before_counted if p.counts and g):
@@ -691,11 +660,6 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     out["assumes"] = assumes
     out["labels"] = LABELS
     return out
-
-
-def _record(cmp: Any) -> str:
-    """A category record as wins-losses-ties."""
-    return f"{cmp.wins}-{cmp.losses}-{cmp.ties}"
 
 
 def _rounded(chance: Optional[float]) -> Optional[float]:
@@ -988,7 +952,7 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
     kept = _pool_cut(pool, days, named | {pk.add_player_id for pk in pending}, values, day_values, steer)
     problem = await run_cpu("ai.lane_problem", lane_problem, board, holder_ids, kept, days, pending, budget, rehold,
                             values, steer, day_values)
-    plan = await solve_lanes("ai.plan_lanes", problem, {"caller": "ai_plan_streams"})
+    plan = await solve_lanes(problem, {"caller": "ai_plan_streams"})
 
     def who(eid: int) -> dict[str, Any]:
         p = on_board.get(eid) or in_pool.get(eid)

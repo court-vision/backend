@@ -1,8 +1,9 @@
 """
 Unit tests for the streaming line (the Analysis desk plan, step 3).
 
-services/streaming_line.py is pure; services/streaming_line_service.py is run with its
-reads faked.
+services/streaming_line_service.py is run with its reads faked and the features service's line
+answered (`rust_line`): what it is asked, and the rows and notes made of its answer. The line itself
+(the lanes, who holds them, what each player adds) is the service's own since Rust plan step 7c.
 """
 
 import asyncio
@@ -18,99 +19,17 @@ from schemas.streaming_line import StreamingLineData
 from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values_service as lvs
-from services import streaming_line as sl
 from services import streaming_line_service as sls
-from services.live_projection import Run
 
 pytestmark = pytest.mark.unit
 
 TUE = date(2026, 12, 1)
-UT = frozenset({11})
 EVERYONE = frozenset({"ATL", "BOS", "DEN"})
 
 
 def proj(name, team, value, timeline=(), slot=None):
     return lp.ProjPlayer(name=name, team=team, value=value, slots=frozenset({"UT"}), timeline=tuple(timeline),
                          slot=slot)
-
-
-def days(n, teams=EVERYONE, start=TUE):
-    return [(start + timedelta(i), teams) for i in range(n)]
-
-
-# ------------------------------- what a player adds ------------------------------- #
-
-
-def test_a_player_s_worth_is_what_the_lineup_loses_without_him():
-    # two UT seats, three players: the weakest only plays when someone is idle
-    star, mid, depth = (sl.LinePlayer(1, proj("Star", "ATL", 30), UT), sl.LinePlayer(2, proj("Mid", "BOS", 20), UT),
-                        sl.LinePlayer(3, proj("Depth", "DEN", 10), UT))
-    two = [(TUE, EVERYONE), (TUE + timedelta(1), frozenset({"ATL", "DEN"}))]
-    worth = sl.worth_to_lineup([star, mid, depth], two, {11: 2})
-    # day 1: Star 30 - 10 (Depth sits in), Mid 20 - 10, Depth 0; day 2: Star 30, Depth 10
-    assert worth == {1: 50.0, 2: 10.0, 3: 10.0}
-    hurt = sl.LinePlayer(1, proj("Star", "ATL", 30, timeline=[Run(TUE, TUE + timedelta(6), 3, 0.5)]), UT)
-    assert sl.worth_to_lineup([hurt], two, {11: 2})[1] == 30.0          # at his chance to play
-    assert sl.worth_to_lineup([sl.LinePlayer(1, proj("IR", "ATL", 30), UT, on_ir=True)], two, {11: 2}) == {1: 0.0}
-
-
-# ------------------------------- the line ------------------------------- #
-
-
-def _pair():
-    return sl.LinePlayer(1, proj("P1", "ATL", 30), UT), sl.LinePlayer(2, proj("P2", "BOS", 10), UT)
-
-
-def test_the_line_is_the_pickups_points_per_game():
-    p1, p2 = _pair()
-    streamer = sl.LineFreeAgent(9, proj("F", "DEN", 20), UT)
-    out = sl.matchup_line([p1, p2], [streamer], days(2), {11: 2}, 1)
-    # one add, so one lane: P2 (the weakest) holds it and F streams in for both days at 20 a game
-    assert (out.base, out.worth_running, out.line, out.games, out.streamed) == (80.0, 1, 20.0, 2.0, (2,))
-    assert [(ln.lane, ln.holder, ln.total, ln.gain, ln.adds) for ln in out.lanes] == [(1, 2, 100.0, 20.0, 1)]
-    assert out.worth == {1: 60.0, 2: 20.0}
-    # the band: one add fewer and F taken, nobody is picked up
-    assert (out.line_low, out.low_games) == (None, 0.0)
-    # a 30-a-game streamer at half a chance to play: 15 expected a day, one expected game over two
-    hurt = sl.LineFreeAgent(9, proj("F", "DEN", 30, timeline=[Run(TUE, TUE + timedelta(6), 3, 0.5)]), UT)
-    half = sl.matchup_line([p1, p2], [hurt], days(2), {11: 2}, 1)
-    assert (half.line, half.games) == (30.0, 1.0)
-
-
-def test_a_waiver_claim_holds_a_spot_once_his_waivers_clear():
-    p1, p2 = _pair()
-    claim = sl.LineFreeAgent(9, proj("F", "DEN", 20), UT, available_on=TUE + timedelta(1))
-    out = sl.matchup_line([p1, p2], [claim], days(2), {11: 2}, 1)
-    assert (out.lanes[0].total, out.line, out.games) == (90.0, 20.0, 1.0)     # P2 day 1, F day 2
-
-
-def test_every_lane_count_up_to_the_adds_is_tried_and_the_fewest_at_the_best_total_kept():
-    roster = [sl.LinePlayer(i, proj(f"P{i}", "ATL", v), UT) for i, v in ((1, 30), (2, 12), (3, 11))]
-    pool = [sl.LineFreeAgent(9, proj("F9", "DEN", 25), UT), sl.LineFreeAgent(8, proj("F8", "BOS", 14), UT)]
-    out = sl.matchup_line(roster, pool, days(1), {11: 3}, 3)
-    # three lanes tried; the third replaces nobody worth replacing, so two are worth running
-    assert [ln.holder for ln in out.lanes] == [3, 2, 1]
-    assert out.lanes[1].total == 69.0 and out.lanes[2].gain == 0.0
-    # two lanes worth running: F9's 25 and F8's 14 a game, one game each
-    assert out.worth_running == 2 and (out.line, out.games) == (19.5, 2.0) and out.streamed == (2, 3)
-    # the band: one add and F9 gone, F8 alone is picked up
-    assert out.line_low == 14.0
-
-
-def test_a_protected_player_never_holds_a_lane_and_no_adds_means_no_line():
-    p1, p2 = _pair()
-    locked = sl.LinePlayer(2, p2.proj, UT, protected=True)
-    out = sl.matchup_line([p1, locked], [sl.LineFreeAgent(9, proj("F", "DEN", 20), UT)], days(2), {11: 2}, 1)
-    assert [ln.holder for ln in out.lanes] == [1]
-    # P1 beats F, so no lane is worth running and nobody is picked up
-    assert (out.worth_running, out.line, out.lanes[0].adds, out.streamed) == (0, None, 0, ())
-    # a pickup gaining under MIN_GAIN isn't worth an add: no lane, no pickups, no line
-    small = sl.matchup_line([sl.LinePlayer(1, proj("P", "ATL", 10), UT)], [sl.LineFreeAgent(9, proj("F", "DEN", 10.5), UT)],
-                            days(1), {11: 1}, 1)
-    assert (small.lanes[0].adds, small.worth_running, small.line, small.games) == (1, 0, None, 0.0)
-    none = sl.matchup_line([p1, p2], [sl.LineFreeAgent(9, proj("F", "DEN", 20), UT)], days(2), {11: 2}, 0)
-    assert (none.lanes, none.line, none.line_low, none.base) == ((), None, None, 80.0)
-    assert sl.matchup_line([p1, p2], [], [], {11: 2}, 3).line is None
 
 
 # ------------------------------- the service's pieces ------------------------------- #
@@ -196,6 +115,14 @@ def _fake(monkeypatch, listed, *, acq=GAME_DAY_ADDS):
                         datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc) + timedelta(p)) for p in range(start, end + 1)]
 
     roster = (proj("Star", "ATL", 30, slot="UT"), proj("Depth", "BOS", 8, slot="BE"), proj("Hurt", "DEN", 25, slot="IR"))
+    asked = []
+
+    async def rust(kind, league, weeks, today, league_info, *, check=None, line=None, **kwargs):
+        asked.append({"kind": kind, "league": league, "line": line, **kwargs})
+        answer = rust_line(line, league.rosters[0].players)
+        if check is not None:
+            check(answer)
+        return answer
     monkeypatch.setattr(lps, "read_points_league", read)
     monkeypatch.setattr(lvs, "read_free_agents", free)
     monkeypatch.setattr(EspnService, "resolve_team", staticmethod(lambda info, teams: teams[0]))
@@ -206,13 +133,34 @@ def _fake(monkeypatch, listed, *, acq=GAME_DAY_ADDS):
         (f, proj(f.name, f.team, f.avg_points)) for f in fas])
     monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(weeks))
     monkeypatch.setattr(sls, "run_db", direct)
-    monkeypatch.setattr(sls, "run_cpu", direct)
+    monkeypatch.setattr(lps, "rust_answer", rust)
     monkeypatch.setattr(acquisitions, "matchup_game_days", game_days)
     monkeypatch.setattr(acquisitions, "parse_acquisitions", lambda payload, team: acq)
     monkeypatch.setattr(roster_protection, "ids_soft", soft)
     monkeypatch.setattr(stream_lane_service, "_days", lane_days)
     monkeypatch.setattr(stream_lane_service, "_pending_pickups", lambda team_id: [
         PendingPickup(1, 3, TUE + timedelta(2), 900, 102)])
+    return asked
+
+
+def rust_line(line, roster, *, holder=102, line_value=20.0, as_of="2026-12-01"):
+    """The service's answer to `line` (the body `line_body` sends): each matchup with days a lane
+    `holder` holds and streams at `line_value` a game over every day, when there are free agents;
+    each of your players at his value a game."""
+    matchups = []
+    for m in line["matchups"]:
+        n = len(m["days"]) if line["free_agents"] else 0
+        matchups.append({
+            "days": len(m["days"]), "adds": m["adds"], "base": 100.0,
+            "lanes": [{"lane": 1, "holder": holder, "total": 100.0 + 12.0 * n, "gain": 12.0 * n, "adds": 1,
+                       "optimal": True}] if n else [],
+            "worth_running": 1 if n else 0, "line": line_value if n else None, "line_low": None,
+            "games": float(n), "low_games": 0.0, "streamed": [holder] if n else [],
+            "worth": [[p["espn_id"], 0.0 if p["espn_id"] == holder else 10.0] for p in line["players"]]})
+    return {"matchups": matchups, "solves": 9,
+            "players": [{"espn_id": p.espn_id, "player_id": p.player_id, "nba_team": p.team, "per_game": p.value,
+                         "projected": True} for p in roster],
+            "engine": {"version": 7, "as_of": as_of}, "ms": 40.0}
 
 
 def _fa(pid, name, team, avg):
@@ -220,19 +168,28 @@ def _fa(pid, name, team, avg):
                            acquisition_status="free_agent", waivers_until=None, valid_positions=["PG", "UT1"])
 
 
-def test_the_service_works_out_the_line_matchup_by_matchup(monkeypatch):
-    _fake(monkeypatch, [_fa(901, "Streamer", "DEN", 20.0)])
+def test_the_service_asks_the_line_matchup_by_matchup_and_reads_it_into_rows(monkeypatch):
+    asked = _fake(monkeypatch, [_fa(901, "Streamer", "DEN", 20.0)])
     # Tuesday, after the day's first tip: the current matchup plans Wednesday to Sunday
     now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
     out = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
     StreamingLineData.model_validate(out)
     assert (out["key"], out["first_matchup"], out["last_matchup"]) == ("next_4", 6, 9)
+    [ask] = asked
+    assert ask["kind"] == "league_line" and ask["context"] == {"caller": "streaming_line", "window": "6-9"}
+    line = ask["line"]
+    # 7 game days, one add scheduled in the current matchup; the rest get the league's 7
+    assert [m["adds"] for m in line["matchups"]] == [6, 7, 7, 7]
+    assert line["matchups"][0]["days"][0] == "2026-12-02" and len(line["matchups"][0]["days"]) == 5
+    # Star is protected, Hurt is on IR: neither may hold a lane
+    assert [(p["espn_id"], p["protected"], p["on_ir"]) for p in line["players"]] == [
+        (101, True, False), (102, False, False), (103, False, True)]
+    assert [f["espn_id"] for f in line["free_agents"]] == [901] and line["rehold_after"] == 2
     m6, m7 = out["matchups"][:2]
     assert (m6["start"], m6["end"], m6["days"]) == ("2026-12-02", "2026-12-06", 5)
-    # 7 game days, one add scheduled; Star is protected, Hurt is on IR: Depth alone can hold a lane
     assert (m6["adds"], m7["adds"]) == (6, 7)
     assert [ln["holder"] for ln in m6["lanes"]] == ["Depth"]
-    assert m6["worth_running"] == 1 and (m6["line"], m6["games"]) == (20.0, 5.0)     # the streamer's 20 a game
+    assert m6["worth_running"] == 1 and (m6["line"], m6["games"]) == (20.0, 5.0) and m6["proven"]
     assert m6["streamed"] == [{"name": "Depth", "espn_id": 102}]
     assert not any(m["playoffs"] for m in out["matchups"])
     rows = {r["name"]: r for r in out["players"]}
@@ -240,27 +197,12 @@ def test_the_service_works_out_the_line_matchup_by_matchup(monkeypatch):
     assert (rows["Depth"]["per_game"], rows["Depth"]["below_line"], rows["Star"]["below_line"]) == (8.0, True, False)
     assert rows["Depth"]["streamed_in"] == [6, 7, 8, 9] and rows["Star"]["streamed_in"] == []
     assert rows["Depth"]["injury_status"] == "DAY_TO_DAY" and rows["Star"]["injury_status"] is None
-    assert len(rows["Star"]["by_matchup"]) == 4 and out["line"] == 20.0
+    assert rows["Star"]["by_matchup"] == [10.0] * 4 and rows["Star"]["worth"] == 40.0
+    assert out["line"] == 20.0 and out["projection_as_of"] == "2026-12-01"
     assert out["players"][0]["name"] == "Star"
     assert out["free_agents_read"] == 1 and out["notes"][-1].startswith("The line assumes")
     final = asyncio.run(sls.streaming_line(5, _league_info(), window="playoffs", today=TUE, now=now))
     assert [(m["matchup"], m["playoffs"], m["adds"], m["days"]) for m in final["matchups"]] == [(10, True, 7, 7)]
-
-
-def test_the_rust_service_s_lines_are_the_answer_when_it_gives_them(monkeypatch):
-    _fake(monkeypatch, [_fa(901, "Streamer", "DEN", 20.0)])
-    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
-    python = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
-    real, asked = sl.matchup_line, []
-
-    def rust(players, free_agents, matchups, slots, *, rehold_after, context):
-        asked.append((len(matchups), context["caller"], context["window"]))
-        return [real(players, free_agents, days, slots, adds, rehold_after=rehold_after) for days, adds in matchups]
-
-    monkeypatch.setattr(sls.oc, "answer_line", rust)
-    monkeypatch.setattr(sl, "matchup_line", lambda *a, **k: pytest.fail("Python worked a matchup out"))
-    assert asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now)) == python
-    assert asked == [(4, "streaming_line", "6-9")]
 
 
 def test_the_service_refuses_a_long_window_and_a_league_it_can_t_read(monkeypatch):
@@ -303,37 +245,29 @@ def _service_on(monkeypatch):
     monkeypatch.setattr(lps, "run_db", direct)
 
 
-def test_the_engine_prices_the_line_when_the_service_answers(monkeypatch):
+def test_the_line_goes_to_the_service_as_it_takes_it_and_its_prices_are_the_rows(monkeypatch):
+    from cv_core.errors import ServiceUnavailableError
     from structlog.testing import capture_logs
 
+    real = lps.rust_answer
     _fake(monkeypatch, [_fa(901, "Streamer", "DEN", 20.0)])
-    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
-    real, lines = sl.matchup_line, []
-
-    def python_lines(*args, **kwargs):
-        lines.append(real(*args, **kwargs))
-        return lines[-1]
-
-    monkeypatch.setattr(sl, "matchup_line", python_lines)
-    python = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
-    assert len(lines) == 4
-
+    monkeypatch.setattr(lps, "rust_answer", real)
     _service_on(monkeypatch)
+    now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
     asked = []
     # another morning than the stored snapshot's, so the rows show which prices they read
-    engine = {"version": 7, "as_of": "2026-11-30", "built_at": "2026-11-30T10:00:00", "stored_run": "r"}
     shown = [{"espn_id": 101, "player_id": None, "nba_team": "ATL", "per_game": 30.0, "projected": True},
              {"espn_id": 102, "player_id": None, "nba_team": "BOS", "per_game": 9.04, "projected": True},
              {"espn_id": 103, "player_id": None, "nba_team": "DEN", "per_game": 25.0, "projected": True}]
-    answer = {"matchups": [sls.oc.line_to_json(x) for x in lines], "solves": 9, "players": shown,
-              "engine": engine, "ms": 40.0}
+    answers = []
 
     def post(path, body, timeout):
         asked.append((path, body, timeout))
+        answer = {**rust_line(body["line"], (), as_of="2026-11-30"), "players": shown}
+        answers.append(answer)
         return answer
 
     monkeypatch.setattr(sls.oc, "post", post)
-    monkeypatch.setattr(sl, "matchup_line", lambda *a, **k: pytest.fail("Python worked a matchup out"))
     rust = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
     [(path, body, timeout)] = asked
     assert path == "/v1/league/line" and timeout.read == 20.0
@@ -343,22 +277,15 @@ def test_the_engine_prices_the_line_when_the_service_answers(monkeypatch):
     assert [(p["protected"], p["on_ir"]) for p in line["players"]] == [(True, False), (False, False), (False, True)]
     assert [f["espn_id"] for f in line["free_agents"]] == [901] == [f["espn_id"] for f in league["free_agents"]]
     assert len(line["matchups"]) == 4 and line["matchups"][0]["days"][0] == "2026-12-02"
-    assert line["matchups"][0]["adds"] == 6 and line["rehold_after"] == python_rehold(python)
+    assert line["matchups"][0]["adds"] == 6 and line["rehold_after"] == 2
     # the rows read the engine's prices; the lines are the service's
     rows = {r["name"]: r for r in rust["players"]}
     assert rows["Depth"]["per_game"] == 9.0 and rust["projection_as_of"] == "2026-11-30"
-    assert python["projection_as_of"] != "2026-11-30"
-    assert rust["matchups"] == python["matchups"] and rust["line"] == python["line"]
+    assert [m["line"] for m in rust["matchups"]] == [20.0] * 4
 
-    # an answer that names other players: logged, and the window goes on Python's prices
-    answer["players"] = shown[:2]
-    with capture_logs() as logs:
-        again = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
-    assert [p for p, _, _ in asked[1:]] == ["/v1/league/line", sls.oc.LINE_PATH]
+    # an answer that names other players: logged, and the line is an error (no Python line behind it)
+    shown[:] = shown[:2]
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError):
+        asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
     failed = [e for e in logs if e["event"] == "optimizer_answer_failed"]
     assert failed[0]["endpoint"] == "league_line" and "roster" in failed[0]["detail"]
-    assert again["players"] == python["players"] and again["projection_as_of"] == python["projection_as_of"]
-
-
-def python_rehold(out):
-    return 2

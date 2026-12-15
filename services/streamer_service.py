@@ -15,8 +15,6 @@ from services.espn_service import EspnService
 from services.yahoo_service import YahooService
 from services.player_service import PlayerService
 from services.player_value_service import PlayerValueService
-from services import live_price_service
-from services.live_prices import LivePrice
 from db.base import run_db
 from services.schedule_service import (
     get_streaming_matchup,
@@ -32,22 +30,6 @@ from services.schedule_service import (
 class StreamerService:
     """Service for finding and ranking streaming candidates."""
 
-    # Week mode: values schedule density (more games = more value)
-    WEEK_WEIGHTS = {
-        "b2b": 50.0,
-        "games_remaining": 10.0,
-        "avg_points": 1.0,
-        "b2b_games": 5.0,
-    }
-
-    # Daily mode: values per-game performance, B2B still meaningful (2 games for 1 pickup)
-    DAILY_WEIGHTS = {
-        "b2b": 15.0,
-        "games_remaining": 2.0,
-        "avg_points": 3.0,
-        "b2b_games": 8.0,
-    }
-
     @staticmethod
     def _stored_values(league_info, team_id, free_agents, avg_days, adapter):
         """Our values for the pool, keyed the way the provider keys players
@@ -58,35 +40,6 @@ class StreamerService:
             scoring, **adapter.player_value_keys(free_agents), days=avg_days
         )
         return value_kind, values
-
-    @staticmethod
-    def _live_prices(league_info, team_id, nba_ids, today):
-        """The pool priced off the live projection from `today` on under the league's scoring,
-        by NBA id (`services.live_price_service`); None when there are no prices to read."""
-        try:
-            if not live_price_service.available(today):
-                return None
-            scoring = PlayerValueService.scoring_for(league_info, team_id)
-        except Exception:
-            return None
-        return live_price_service.prices_soft(scoring, nba_ids, today=today)
-
-    @staticmethod
-    def _price(streamer: StreamerPlayerResp, found: Optional[LivePrice], start_date: date, on_day: date) -> bool:
-        """Set a streamer's `live_*` fields from his price; False when he is left unpriced.
-        He is priced only when every one of his `game_days` is: a player the projection
-        still has on another team's schedule keeps his averages alone. `live_day` is his
-        price on `on_day` when that is one of his game days, else None."""
-        if found is None or not streamer.game_days:
-            return False
-        values = [found.on(start_date + timedelta(days=d)) for d in streamer.game_days]
-        if any(v is None for v in values):
-            return False
-        streamer.live_values = values
-        streamer.live_week = round(sum(values), 2)
-        by_day = dict(zip(streamer.game_days, values))
-        streamer.live_day = by_day.get((on_day - start_date).days)
-        return True
 
     @staticmethod
     def _get_daily_b2b_metrics(game_days: list[int], pickup_day: int) -> tuple[bool, int]:
@@ -101,38 +54,6 @@ class StreamerService:
         return has_pickup_day_b2b, (2 if has_pickup_day_b2b else 0)
 
     @staticmethod
-    def _calculate_streamer_score(
-        has_b2b: bool,
-        games_remaining: int,
-        avg_points_last_n: Optional[float],
-        b2b_game_count: int,
-        weights: dict
-    ) -> float:
-        """
-        Calculate the streaming score for a player.
-
-        Score components are weighted differently based on mode:
-        - Week mode: favors schedule density (games remaining, B2B sequences)
-        - Daily mode: favors per-game performance, with B2B as a meaningful bonus
-
-        Returns:
-            The calculated streamer score.
-        """
-        score = 0.0
-
-        if has_b2b:
-            score += weights["b2b"]
-
-        score += games_remaining * weights["games_remaining"]
-
-        if avg_points_last_n is not None:
-            score += avg_points_last_n * weights["avg_points"]
-
-        score += b2b_game_count * weights["b2b_games"]
-
-        return round(score, 1)
-
-    @staticmethod
     async def find_streamers(
         league_info: LeagueInfo,
         fa_count: int = 300,
@@ -144,11 +65,13 @@ class StreamerService:
         team_id: Optional[int] = None
     ) -> StreamerResp:
         """
-        Find and rank the best streaming candidates from free agents.
+        Find and rank the best streaming candidates from free agents. The order and each
+        `streamer_score` are the pricing engine's (`stream_rank.rank`): what one pickup is
+        expected to score.
 
         Supports two modes:
-        - week: Rank by rest-of-week value (schedule density + performance).
-        - daily: Rank by single-day pickup value (performance-focused).
+        - week: Rank by what one pickup adds over the rest of the week.
+        - daily: Rank by what one pickup adds from the target day.
                  Only returns players with a game on the target day.
                  B2B only applies when target day and next day are both games.
 
@@ -167,8 +90,9 @@ class StreamerService:
             opening night the picks are for week 1 (`upcoming=True`).
 
         Raises:
-            BadRequestError (TARGET_DAY_OUT_OF_RANGE / LEAGUE_VALIDATION_FAILED) and the
-            provider services' typed AppErrors.
+            BadRequestError (TARGET_DAY_OUT_OF_RANGE / LEAGUE_VALIDATION_FAILED), the provider
+            services' typed AppErrors, and ServiceUnavailableError (PRICING_UNAVAILABLE) when the
+            pricing engine can't answer.
         """
         # The week we are picking for: the current matchup, or week 1 before opening night
         matchup = get_streaming_matchup()
@@ -209,15 +133,6 @@ class StreamerService:
                 # (date.today() is UTC on Railway and drifts after ~7 PM ET) — never
                 # before the week starts, so pre-season values the whole of week 1.
                 effective_date = max(get_nba_today(), start_date)
-
-        # Select scoring weights based on mode (distinct from the league's
-        # point weights below — they were once the same variable, which
-        # made every request 500 with KeyError('games_remaining')).
-        score_weights = (
-            StreamerService.DAILY_WEIGHTS
-            if mode == StreamerMode.DAILY
-            else StreamerService.WEEK_WEIGHTS
-        )
 
         # Get teams with B2B games.
         # Daily mode only considers B2Bs that include the pickup day itself.
@@ -288,15 +203,6 @@ class StreamerService:
             avg_points_last_n = valued.value if valued is not None else None
             avg_source = valued.source if valued is not None else None
 
-            # Calculate streamer score
-            streamer_score = StreamerService._calculate_streamer_score(
-                has_b2b=team_has_b2b,
-                games_remaining=games_remaining,
-                avg_points_last_n=avg_points_last_n,
-                b2b_game_count=b2b_game_count,
-                weights=score_weights
-            )
-
             streamers.append(StreamerPlayerResp(
                 player_id=fa.player_id,
                 name=fa.name,
@@ -309,7 +215,7 @@ class StreamerService:
                 has_b2b=team_has_b2b,
                 b2b_game_count=b2b_game_count,
                 game_days=game_days,
-                streamer_score=streamer_score,
+                streamer_score=0.0,   # the pricing engine's figure (`stream_rank.rank`)
                 injured=fa.injured,
                 injury_status=None,  # Could be enhanced later
                 acquisition_status=fa.acquisition_status,
@@ -319,38 +225,21 @@ class StreamerService:
 
         # Batch-resolve provider ids -> NBA player ids for terminal navigation
         live_as_of: Optional[date] = None
-        ranked = None
         if streamers:
             from services import stream_rank   # here: it reads daily_actions_service, which reads this module
 
             nba_id_map = await run_db("streamers.nba_ids", adapter.nba_ids, streamers)
             for s in streamers:
                 s.nba_player_id = nba_id_map.get(adapter.player_value_key(s))
-            # A points league's list priced and ordered by the pricing engine, on the features
-            # service: what one pickup is expected to score ("Facts in Python, processing in Rust",
-            # step 4b; services/stream_rank.py). None when it can't (or a category league)
+            # The list priced and ordered by the pricing engine, on the features service: what one
+            # pickup is expected to score ("Facts in Python, processing in Rust", step 4b;
+            # services/stream_rank.py). Raises when the service can't answer (step 7c)
             ranked = await stream_rank.rank(
                 streamers, league_info, team_id=team_id, mode=mode, start=start_date, today=get_nba_today(),
                 on_day=effective_date, target_day=target_day if mode == StreamerMode.DAILY else None,
                 value_kind=value_kind, context={"caller": "streamers"},
             )
-            if ranked is None:
-                # Each one priced on his own nights off the live projection (the Live rankings
-                # plan, step 8). The list's own order and score stay on the stored averages.
-                live = await run_db("streamers.live_prices", StreamerService._live_prices, league_info, team_id,
-                                    [s.nba_player_id for s in streamers], get_nba_today())
-                if live is not None:
-                    priced = [StreamerService._price(s, live.get(s.nba_player_id), start_date, effective_date)
-                              for s in streamers]
-                    live_as_of = live.as_of if any(priced) else None
-
-        if ranked is not None:
             streamers, live_as_of = ranked.streamers, ranked.as_of
-        # Without the service: week mode groups B2B first, then by score; daily mode purely by score.
-        elif mode == StreamerMode.WEEK:
-            streamers.sort(key=lambda x: (-x.has_b2b, -x.streamer_score))
-        else:
-            streamers.sort(key=lambda x: -x.streamer_score)
 
         return StreamerResp(
             status=ApiStatus.SUCCESS,

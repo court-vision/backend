@@ -16,11 +16,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import AppError, ConflictError, NotFoundError
+from core.errors import AppError, ConflictError, NotFoundError, ServiceUnavailableError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
-from services import roster_protection
+from services import optimizer_client, roster_protection
 from services.ai import proposals as mod
+from services.day_plan import DayPlan
+from services.lineup_planner import IrAction, Plan
 from services.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
 
 PG, UT, BE = 0, 11, 12
@@ -647,10 +649,34 @@ def test_the_header_line_says_a_lineup_chip_s_moves(monkeypatch):
                                                 "Edwards, bench Nikola Jokic (Wed 2026-10-21): sent.")
 
 
+FILL = Plan(moves=tuple(SWAP_MOVES), unfilled=(),
+            summary="2 move(s): start Anthony Edwards, bench Nikola Jokic (no game today)")
+
+
+def planned_for(board: LineupState) -> DayPlan:
+    """The day's plan as the features service makes it for these boards (its own tests are the
+    features service's): the swap while Jokic sits idle at UT and Edwards can still start, else
+    nothing to fill. No IR moves."""
+    idle = any(p.lineup_slot_id == UT and not p.has_game_today for p in board.players)
+    ready = any(p.lineup_slot_id == BE and p.has_game_today and not p.locked for p in board.players)
+    if idle and ready:
+        return DayPlan(fill=FILL, ir=())
+    return DayPlan(fill=Plan(moves=(), unfilled=(), summary="Nothing to fill: every starter plays"), ir=())
+
+
 @pytest.fixture
 def boards(monkeypatch):
-    """Today's board and any later day's, read by ESPN scoring period; the insert is recorded."""
-    h = SimpleNamespace(today=state(lineup_board()), later={}, reads=[], inserted=[], verdicts=[])
+    """Today's board and any later day's, read by ESPN scoring period; the insert is recorded. The
+    day's plan is `planned` (a DayPlan, a function of the board, or an error), and each ask of it
+    is recorded."""
+    h = SimpleNamespace(today=state(lineup_board()), later={}, reads=[], inserted=[], verdicts=[],
+                        planned=planned_for, plans=[])
+
+    async def plan(board, league_info, **kwargs):
+        h.plans.append(kwargs)
+        if isinstance(h.planned, Exception):
+            raise h.planned
+        return h.planned(board) if callable(h.planned) else h.planned
     blank = dict(add_player_id=None, add_nba_id=None, add_name=None, add_team=None,
                  drop_player_id=None, drop_nba_id=None, drop_name=None, drop_team=None)
 
@@ -670,6 +696,7 @@ def boards(monkeypatch):
     monkeypatch.setattr(mod.schedule_service, "get_nba_today", lambda: TODAY)
     monkeypatch.setattr(mod.schedule_service, "get_current_matchup", lambda today: dict(WEEK))
     monkeypatch.setattr(mod, "_insert", insert)
+    monkeypatch.setattr(mod.day_plan, "plan", plan)
     return h
 
 
@@ -695,6 +722,21 @@ def test_get_lineup_lists_the_board_with_eligibility_game_lock_and_the_fill(boar
     ]
     assert out["fill"]["summary"] == "2 move(s): start Anthony Edwards, bench Nikola Jokic (no game today)"
     assert out["notes"] == [] and "espn" not in str(out) and boards.reads == [None]
+    # The fill on ESPN's statuses with the team's holds, IR on our verdicts (none here)
+    (asked,) = boards.plans
+    assert (asked["day"], asked["fill"], asked["ir"], asked["verdicts"], asked["holds"], asked["context"]) == \
+        (TODAY, "espn", "verdicts", None, [], {"team_id": 21, "caller": "dime_get_lineup"})
+
+
+@pytest.mark.unit
+def test_without_the_planner_the_lineup_tools_are_an_error(boards):
+    """Nothing plans the day in Python: Dime is told it couldn't be priced."""
+    boards.planned = optimizer_client.unavailable()
+    with pytest.raises(ServiceUnavailableError):
+        run(mod.get_lineup(TEAM, LEAGUE, mod.GetLineupInput(team_id=21)))
+    with pytest.raises(ServiceUnavailableError):
+        propose_lineup(fill=True)
+    assert boards.inserted == []
 
 
 @pytest.mark.unit
@@ -705,25 +747,23 @@ def test_get_lineup_lists_the_week_desk_s_ir_moves_and_says_ir_wins_over_the_fil
                     eligible=(PG, UT, BE, 13), value=30.0)
     jokic = lplayer(JOKIC, "Nikola Jokic", UT, nba_id=NBA_JOKIC, game=False, value=55.0)
     boards.today = state([jokic, kawhi], counts={"11": 1, "12": 1, "13": 1})
+    start = Plan(moves=(mod.Move(KAWHI, BE, UT, "start", "vs LAL · 7:30 PM"),
+                        mod.Move(JOKIC, UT, BE, "bench", "no game today")), unfilled=(), summary="2 move(s)")
+    boards.planned = DayPlan(fill=start, ir=(IrAction("ir_in", KAWHI, mod.Move(KAWHI, BE, 13, "shift", "OUT")),))
     out = run(mod.get_lineup(TEAM, LEAGUE, mod.GetLineupInput(team_id=21)))
     assert [(m["name"], m["to_slot"]) for m in out["fill"]["moves"]] == [("Kawhi Leonard", "UT"), ("Nikola Jokic", "BE")]
     assert out["to_ir"] == [{"player_id": NBA_KAWHI, "name": "Kawhi Leonard", "from_slot": "BE", "to_slot": "IR",
                              "role": "shift", "note": "OUT"}]
     assert out["notes"] == [mod.TO_IR_NOTE]
 
-    # ESPN still says OUT but our verdict has him playing: no IR move, as on the Week desk
+    # Who plays is read with our verdicts, as on the Week desk: ESPN still says OUT, ours says he plays
     from schemas.availability import Verdict
     boards.verdicts = [Verdict(nba_player_id=NBA_KAWHI, game_date=TODAY.isoformat(), verdict="available",
                                decided_by="nba_report", reason=None, previous_verdict="out")]
+    boards.planned = DayPlan(fill=start, ir=())
     out = run(mod.get_lineup(TEAM, LEAGUE, mod.GetLineupInput(team_id=21)))
+    assert boards.plans[-1]["verdicts"] == {NBA_KAWHI: ("available", "out")}
     assert out["to_ir"] == [] and out["notes"] == []
-    boards.verdicts = []
-
-    # IR full: nothing to IR, and starting him over a player without a game is free
-    held = lplayer(99, "Held On IR", 13, nba_id=990, status="OUT", injured=True, eligible=(PG, UT, BE, 13))
-    boards.today = state([jokic, kawhi, held], counts={"11": 1, "12": 1, "13": 1})
-    out = run(mod.get_lineup(TEAM, LEAGUE, mod.GetLineupInput(team_id=21)))
-    assert out["to_ir"] == [] and out["notes"] == [] and len(out["fill"]["moves"]) == 2
 
 
 @pytest.mark.unit
@@ -781,6 +821,9 @@ def test_propose_lineup_resolves_the_moves_against_the_board_and_stores_one_chip
 def test_propose_lineup_with_fill_proposes_the_server_s_plan_and_refuses_a_set_lineup(boards):
     out = propose_lineup(fill=True)
     assert boards.inserted[0]["moves"] == SWAP_JSON and out[mod.CHIP_KEY]["moves"] == SWAP_JSON
+    (asked,) = boards.plans
+    assert (asked["day"], asked["fill"], asked["holds"], asked["context"]) == \
+        (TODAY, "espn", [], {"team_id": 21, "caller": "dime_propose_lineup"}) and "ir" not in asked
     # Jokic plays too: Edwards can't displace an equal, so there is nothing to fill
     boards.today = state(lineup_board(jokic_plays=True))
     with pytest.raises(AppError, match="Nothing to fill: .* \\(Wed Oct 21\\)"):

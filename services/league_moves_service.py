@@ -1,7 +1,7 @@
 """
 Moves tested against one owned team's league (the Analysis desk plan, step 5): a trade,
-an add or a drop re-projected for both teams it touches (`services.league_moves.move_test`),
-and the trades both teams gain from (`find_trades`). Nothing here sends a move.
+an add or a drop re-projected for both teams it touches (`move_test`), and the trades both
+teams gain from (`find_trades`), each answered by the features service. Nothing here sends a move.
 
 The reads are the league projection's (`league_projection_service.read_league`: one ESPN
 league read with every roster, the morning's live projection, the calendar and today's
@@ -12,8 +12,7 @@ free-agent moves worth making before any trade, which every trade counts from. E
 leagues only, as the projection, with the same 400 codes for anything else. The features
 service answers both on the pricing engine's prices (`league_projection_service.rust_answer`):
 the trade finder's search on the league request (`check_trades` reads its answer), and the move
-tester. When it can't, its trade finder searches Python's prices (`optimizer_client.answer_trades`),
-and Python's `league_moves.find_trades` and `move_test` are the last fallback.
+tester. When it can't, the desk shows the error.
 """
 
 from __future__ import annotations
@@ -22,14 +21,12 @@ import asyncio
 from datetime import date
 from typing import Any, Mapping, Optional, Sequence
 
-from core.compute import run_cpu
 from core.errors import BadRequestError
 from core.logging import get_logger
 from db.base import run_db
 from schemas.common import LeagueInfo
 from schemas.league_moves import FoundTrade, FreeAgentMove, PartnerFreeAgentMove
 from services import league_moves as lm
-from services import optimizer_client
 from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
@@ -38,6 +35,8 @@ from services import league_values_service as lvs
 log = get_logger("league_moves")
 
 TRADES_WINDOW = "rest_of_season"
+# The two-player trades the service values in full in one search.
+TRADES_VALUED = 4000
 
 
 async def _read(league_info: LeagueInfo, today: date):
@@ -126,20 +125,11 @@ async def move_test(league_info: LeagueInfo, move: lm.Move, *, today: Optional[d
 
     today = today or fantasy_today()
     read, free_agents, loaded = await _read(league_info, today)
-    # Rust prices the league from the engine (a move it can't take is refused with Python's own
-    # code); Python tests it on the stored snapshot when the service can't answer
+    # Rust prices the league from the engine (a move it can't take is refused with the league's own code)
     result = await lps.rust_answer("league_move", read.league, read.weeks, today, league_info, seed=read.seed,
                                    runs=runs, free_agents=tuple(free_agents), move=move_body(move))
-    if result is not None:
-        as_of = result.pop("engine")["as_of"]
-        result.pop("ms", None)
-    else:
-        try:
-            result = await run_cpu("league_moves.test", lm.move_test, read.league, read.weeks, today, free_agents,
-                                   move, runs=runs, seed=read.seed)
-        except lm.MoveError as e:
-            raise BadRequestError(e.code, e.message) from None
-        as_of = read.snapshot.as_of.isoformat() if read.snapshot else None
+    as_of = result.pop("engine")["as_of"]
+    result.pop("ms", None)
     log.info("league_move_tested", league_id=league_info.league_id, give=len(move.give), get=len(move.get),
              add=len(move.add), drop=len(move.drop), partner=move.partner, live_as_of=as_of)
     return {
@@ -159,8 +149,8 @@ _TRADE_FIELDS = {"from_day": str, "days": int, "trades": list, "free_agent_moves
 
 def check_trades(answer: Mapping[str, Any]) -> None:
     """The service's trade search as `find_trades` answers one, or ValueError: the fields the service
-    reads are there, and each trade and free-agent move reads as the response's own model (the old
-    path built them in `trades_response`; this one passes the service's rows through)."""
+    reads are there, and each trade and free-agent move reads as the response's own model (the
+    service's rows pass through)."""
     for key, kind in _TRADE_FIELDS.items():
         value = answer.get(key)
         if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
@@ -211,30 +201,14 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
         lm.check_search(league, partner)
     except lm.MoveError as e:
         raise BadRequestError(e.code, e.message) from None
-    # Rust prices the league from the engine and searches; when it can't, Rust searches Python's
-    # prices, and Python searches when the service can't at all
-    as_of = read.snapshot.as_of.isoformat() if read.snapshot else None
+    # Rust prices the league from the engine and searches
     result = await lps.rust_answer("league_trades", league, read.weeks, today, league_info,
                                    free_agents=tuple(free_agents), check=check_trades,
                                    context={"team_id": team_id}, window={"first": first, "last": last},
                                    search={"protected": sorted(protected), "partner": partner,
-                                           "valued": optimizer_client.RUST_VALUED})
-    engine = "engine"
-    if result is not None:
-        as_of = result.pop("engine")["as_of"]
-        result.pop("ms", None)
-    else:
-        engine = "rust"
-        result = await asyncio.to_thread(optimizer_client.answer_trades, league, read.weeks, today, free_agents,
-                                         first, last, protected=protected, partner=partner,
-                                         context={"league_id": league_info.league_id, "team_id": team_id})
-    if result is None:
-        engine = "python"
-        try:
-            result = await run_cpu("league_moves.trades", lm.find_trades, league, read.weeks, today, free_agents,
-                                   first, last, protected=protected, partner=partner)
-        except lm.MoveError as e:
-            raise BadRequestError(e.code, e.message) from None
+                                           "valued": TRADES_VALUED})
+    as_of = result.pop("engine")["as_of"]
+    result.pop("ms", None)
 
     mine = next(r for r in league.rosters if r.league_team_id == league.mine)
     kept_out = [p.name for p in mine.players if p.espn_id in protected]
@@ -269,7 +243,7 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
     log.info("league_trades_found", league_id=league_info.league_id, window=f"{first}-{last}",
              tried=result["tried"], valued=result["valued"], both_gain=result["both_gain"],
              pickups=len(result["free_agent_moves"]),
-             complete=result["complete"], lineups=result["lineups_valued"], engine=engine)
+             complete=result["complete"], lineups=result["lineups_valued"])
     return {
         "league_name": (read.payload.get("settings") or {}).get("name"),
         "format": "points",
