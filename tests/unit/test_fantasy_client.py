@@ -118,8 +118,22 @@ def test_the_league_s_weights_keep_the_stats_the_engine_s_line_carries(monkeypat
 
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(scoring_for))
     info = SimpleNamespace(model_copy=lambda update: SimpleNamespace(scoring_preview=update["scoring_preview"]))
-    assert fc.league_weights(info) == {"pts": 1.0, "min": 0.1, "tov": -1.0}
+    # a double-double bonus is priced as the line's chance of one (step 7b); offensive rebounds aren't priced
+    assert fc.league_weights(info) == {"pts": 1.0, "min": 0.1, "dd": 5.0, "tov": -1.0}
     assert seen["preview"] is None                   # the league's own points, never the display preview
+
+
+def test_a_category_scoring_goes_as_its_categories():
+    from services.scoring.resolver import resolve_scoring
+
+    body = fc.scoring_body(resolve_scoring(None, preview="categories"))
+    assert body["weights"] == {} and [c["key"] for c in body["categories"]] == [
+        "fg_pct", "ft_pct", "fg3m", "pts", "reb", "ast", "stl", "blk", "tov"]
+    assert body["categories"][0] == {"key": "fg_pct", "higher_is_better": True, "numerator": "fgm",
+                                     "denominator": "fga"}
+    assert body["categories"][-1] == {"key": "tov", "higher_is_better": False, "numerator": None,
+                                      "denominator": None}
+    assert fc.scoring_body(resolve_scoring(None)) == {"weights": fc.points_weights(resolve_scoring(None))}
 
 
 def test_the_service_s_answer_is_the_answer(service):

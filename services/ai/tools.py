@@ -453,11 +453,14 @@ def _categories(md: Any) -> Optional[list[dict[str, Any]]]:
 
 
 async def _win_chance(md: Any, league_info: LeagueInfo, team_id: int) -> dict[str, Any]:
-    """The matchup's win chance: in a points league from both sides' games left priced by the pricing
-    engine (`services.matchup_whatif`, with those finals as `win_chance_finals`), else guessed from the
-    read's own projections; {} with nothing to guess from."""
+    """The matchup's win chance from both sides' games left priced by the pricing engine
+    (`services.matchup_whatif`; a points league's finals as `win_chance_finals`, a category league's
+    from its categories' races), else guessed from the read's own projections; {} with nothing to
+    guess from."""
     priced = await matchup_whatif.projection(md, league_info, team_id, caller="get_matchup")
     if priced is not None and priced.chance_before is not None:
+        if priced.categories is not None:
+            return {"win_chance": round(priced.chance_before, 3)}
         return {"win_chance": round(priced.chance_before, 3),
                 "win_chance_finals": {"you": priced.before, "opponent": priced.opponent}}
     chance = ai_prices.win_chance(md)

@@ -377,9 +377,11 @@ def _add_values(scoring: Any, adds: Sequence[_Identity]) -> dict[int, tuple[Opti
 
 async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args: ProjectMatchupInput,
                           now: Optional[datetime] = None, *, caller: str = "project_matchup") -> dict[str, Any]:
-    """In a points league each game is priced at the pricing engine's expected points by the features
-    service (`services.matchup_whatif`, both sides alike), with Python's figures (each game at the
-    player's average, the matchup read's own projection) as the fallback."""
+    """Each game is priced by the features service (`services.matchup_whatif`, both sides alike): in a
+    points league at the pricing engine's expected points, in a category league as the night's line
+    times the chance he plays it (each category's totals, the records and the races' win chance).
+    Python's figures (each game at the player's average or average line, the matchup read's own
+    projection of the opponent) are the fallback."""
     now = now or datetime.now(timezone.utc)
     resp = await MatchupService.get_matchup_by_team_id(user_id, team.team_id, args.window)
     md = resp.data
@@ -567,14 +569,15 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     opp_projected = md.opponent_team.projected_score
     priced: Optional[matchup_whatif.WhatIf] = None
     points: dict[str, Any] = {}
+    scores = (float(md.your_team.current_score or 0.0), float(md.opponent_team.current_score or 0.0))
+    opponent = matchup_whatif.side_of(md.opponent_team.roster, week, today_index, provider)
     if categories is None:
-        current = float(md.your_team.current_score or 0.0)
+        current = scores[0]
         before = points_projection(current, before_counted)
         after = points_projection(current, what_if.counted)
         priced = await matchup_whatif.what_if(
             league_info, team.team_id, start=start, today=today, last_day=last_day,
-            current=(current, float(md.opponent_team.current_score or 0.0)), you=roster,
-            opponent=matchup_whatif.side_of(md.opponent_team.roster, week, today_index, provider),
+            current=scores, you=roster, opponent=opponent,
             moves=moves, python=what_if, python_figures={"before": before, "after": after, "opponent": opp_projected},
             caller=caller)
         if priced is not None:
@@ -645,6 +648,26 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
         after_totals = category_projection(categories, base, what_if.counted)
         cmp_before = categories.compare(before_totals, opp_totals)
         cmp_after = categories.compare(after_totals, opp_totals)
+        priced = await matchup_whatif.what_if(
+            league_info, team.team_id, start=start, today=today, last_day=last_day,
+            current=scores, you=roster, opponent=opponent, moves=moves, python=what_if,
+            python_figures={"record_before": _record(cmp_before), "record_after": _record(cmp_after)},
+            caller=caller, base=matchup_whatif.base_of(md))
+        cat_chance: Optional[tuple[Optional[float], Optional[float]]] = None
+        if priced is not None and priced.categories is not None:
+            # the service's totals, both sides priced alike; the league's own rule names each leader
+            rows_priced = priced.categories.rows
+            opp_totals = {r.key: r.opponent for r in rows_priced}
+            cmp_before = categories.compare({r.key: r.you_before for r in rows_priced}, opp_totals)
+            cmp_after = categories.compare({r.key: r.you_after for r in rows_priced}, opp_totals)
+            cat_chance = (priced.chance_before, priced.chance_after)
+            assumes.append(
+                "Each game left adds the player's line that night from the pricing engine times the chance he "
+                "plays, both sides alike, so these totals can differ from get_matchup's projected totals, which "
+                "count each game at the player's average line; a player the engine doesn't price adds his "
+                "average line for each game. The win chance comes from how close each category's race is.")
+        else:
+            priced = None
         rows = []
         for b, a in zip(cmp_before.items, cmp_after.items):
             rows.append({
@@ -657,6 +680,8 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
             "before": {"you": cmp_before.wins, "opponent": cmp_before.losses, "ties": cmp_before.ties},
             "after": {"you": cmp_after.wins, "opponent": cmp_after.losses, "ties": cmp_after.ties},
             "change": cmp_after.wins - cmp_before.wins,
+            **({"win_chance": {"before": _rounded(cat_chance[0]), "after": _rounded(cat_chance[1])}}
+               if cat_chance else {}),
             "categories": rows,
         })
         if any(p.line is None for p, g in before_counted if p.counts and g):
@@ -666,6 +691,11 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     out["assumes"] = assumes
     out["labels"] = LABELS
     return out
+
+
+def _record(cmp: Any) -> str:
+    """A category record as wins-losses-ties."""
+    return f"{cmp.wins}-{cmp.losses}-{cmp.ties}"
 
 
 def _rounded(chance: Optional[float]) -> Optional[float]:

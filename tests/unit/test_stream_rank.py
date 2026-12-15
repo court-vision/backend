@@ -74,11 +74,11 @@ def rust_answer(players=RUST_LIST, swap=None, engine=ENGINE):
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and the league's weights read without a database."""
+    """The service set up, an empty dashboard queue, and the league's scoring read without a database."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(optimizer_shadows, "_rows", deque())
-    monkeypatch.setattr(fc, "board_weights", lambda info, team_id=None: {"pts": 1.0, "reb": 1.2})
+    monkeypatch.setattr(fc, "board_scoring", lambda info, team_id=None: {"weights": {"pts": 1.0, "reb": 1.2}})
     monkeypatch.setattr(stream_rank, "get_nba_today", lambda: TODAY)
 
     async def run_db(name, fn, *args, **kwargs):
@@ -169,10 +169,25 @@ def test_without_engine_state_the_service_still_orders_the_list(service):
     assert ranked is not None and ranked.as_of is None
 
 
-def test_a_category_league_keeps_its_list(service):
-    service.setattr(fc, "board_weights", lambda info, team_id=None: None)
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("a category league has no points weights"))
-    assert rank(pool()) is None
+CATS = {"weights": {}, "categories": [
+    {"key": "pts", "higher_is_better": True, "numerator": None, "denominator": None},
+    {"key": "fg_pct", "higher_is_better": True, "numerator": "fgm", "denominator": "fga"},
+    {"key": "tov", "higher_is_better": False, "numerator": None, "denominator": None}]}
+
+
+def test_a_category_league_sends_its_categories(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    sent = {}
+    service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
+    rank(pool())
+    assert sent["body"]["weights"] == {} and sent["body"]["categories"] == CATS["categories"]
+
+
+def test_a_category_league_s_list_is_the_service_s_order(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(
+        players=[RUST_LIST[1], RUST_LIST[0], RUST_LIST[2]]))
+    assert [s.player_id for s in rank(pool()).streamers] == [902, 901, 903]
 
 
 def test_an_empty_list_asks_nothing(service):
@@ -216,11 +231,11 @@ def test_a_coded_refusal_is_python_s_list_too(service):
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["streamers_rank"]
 
 
-def test_a_weights_read_that_fails_leaves_python_s_list(service):
+def test_a_scoring_read_that_fails_leaves_python_s_list(service):
     def broken(info, team_id=None):
         raise RuntimeError("no database")
 
-    service.setattr(fc, "board_weights", broken)
+    service.setattr(fc, "board_scoring", broken)
     service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
     assert rank(pool()) is None
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("streamers_rank", "failed")]
@@ -244,7 +259,7 @@ def test_a_timeout_pauses_the_asks_for_a_while(service):
     assert stream_rank._paused_until == 0.0                                # a refusal doesn't pause
 
 
-def test_the_weights_are_the_team_s_own_scoring(monkeypatch):
+def test_the_scoring_is_the_team_s_own(monkeypatch):
     from services.player_value_service import PlayerValueService
 
     seen = []
@@ -252,7 +267,7 @@ def test_the_weights_are_the_team_s_own_scoring(monkeypatch):
                                                                          uses_game_only_stats=False))
     monkeypatch.setattr(PlayerValueService, "scoring_for",
                         staticmethod(lambda info, team_id=None: seen.append(team_id) or points))
-    assert stream_rank._weights(None, 23) == {"pts": 1.0, "fg3m": 1.0}
+    assert stream_rank._scoring(None, 23) == {"weights": {"pts": 1.0, "fg3m": 1.0}}
     assert seen == [23]
 
 
@@ -419,8 +434,16 @@ def test_without_the_service_the_swap_is_python_s(monkeypatch):
     assert swap() == python
 
 
-def test_a_category_league_s_swap_is_python_s(service):
-    service.setattr(fc, "board_weights", lambda info, team_id=None: None)
+def test_a_category_league_s_swap_is_asked_with_its_categories(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    sent = {}
+    service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
+    swap()
+    assert sent["body"]["categories"] == CATS["categories"] and sent["body"]["swap"] is not None
+
+
+def test_a_scoring_read_that_fails_leaves_python_s_swap(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: 1 / 0)
     service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
     assert swap() == das.suggest_transaction(full_board(), pool(), ir_eligible={}, ratio=das.STREAMABLE_RATIO,
                                              evidence=EVIDENCE, day=1)
@@ -475,8 +498,14 @@ def test_a_season_python_can_t_use_is_python_s(service, failure):
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["players_season"]
 
 
-def test_a_board_with_no_nba_ids_or_category_scoring_asks_nothing(service):
+def test_a_board_with_no_nba_ids_asks_nothing(service):
     service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
     assert season({}) is None
-    service.setattr(fc, "board_weights", lambda info, team_id=None: None)
-    assert season({1: 1641705}) is None
+
+
+def test_a_category_board_s_season_is_its_category_value(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    sent = {}
+    service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
+    season({1: 1641705})
+    assert sent["body"] == {"today": "2026-12-15", **CATS, "players": [1641705]}

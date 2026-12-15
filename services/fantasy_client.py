@@ -27,6 +27,10 @@ per matchup, with your players' points per game beside them), so the desks read 
   answered without engine state too (`ENGINE_OPTIONAL`): they then work on the stored averages.
 - Step 4c adds the matchup's what-if and win chance (`matchup_whatif`, asked by
   `services.matchup_whatif`): it needs engine state, since without it the figures are Python's own.
+- Step 7b prices every league (`board_scoring`): a category league sends its categories (the service
+  prices a night at the category value of the engine's line, the scale of our stored category
+  values), and a points league that scores double-doubles sends their weights (the service prices the
+  line's chance of one).
 - The Python twins stay as the fallback until they are deleted (the plan's step 7).
 """
 
@@ -75,35 +79,61 @@ TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
 # Answered with or without engine state: the day's plan orders by the board's own values when the
 # engine has none (`services.day_plan`), the streamer list by the stored averages (`services.stream_rank`).
 ENGINE_OPTIONAL = frozenset({"day_plan", "streamers_rank"})
-# The engine's stat keys, and minutes: the only stats its line carries.
-ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min")
+# The engine's stat keys and minutes, the stats its line carries, and the double-double and
+# triple-double, which the service prices as the line's chance of one (`fantasy::scoring::tens`).
+ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min",
+                "dd", "td")
+
+
+def points_weights(scoring: Any) -> dict[str, float]:
+    """A points scoring's weights, kept to what the service prices: a weight on any other stat
+    (offensive rebounds, fouls) scores nothing."""
+    return {k: float(w) for k, w in scoring.points.weights.items() if k in ENGINE_STATS and w}
 
 
 def league_weights(league_info: Any) -> dict[str, float]:
-    """The league's own points per stat (never the team's display preview), kept to what the
-    engine's line carries: a weight on any other stat scores nothing in Python either, whose
-    snapshot lines carry the same stats. Sync: runs through run_db."""
+    """The league's own points per stat (never the team's display preview), as the service prices
+    them (`points_weights`). Sync: runs through run_db."""
     from services.player_value_service import PlayerValueService
 
-    scoring = PlayerValueService.scoring_for(league_info.model_copy(update={"scoring_preview": None}))
-    return {k: float(w) for k, w in scoring.points.weights.items() if k in ENGINE_STATS and w}
+    return points_weights(PlayerValueService.scoring_for(league_info.model_copy(update={"scoring_preview": None})))
 
 
-def board_weights(league_info: Any, team_id: Optional[int] = None) -> Optional[dict[str, float]]:
-    """The points per stat a lineup board's values are under (the team's scoring preview honoured,
-    as the lineup read prices its players), kept to what the engine's line carries; None when that
-    scoring is categories. The day's plan (`services.day_plan`) mixes engine prices with the board's
-    values for players the engine doesn't carry, so both must be on one scale. With `team_id`, the
-    saved team's scoring, as the streamer list values its free agents. None too when the scoring
-    counts game-only stats (a double-double bonus, say), which the engine's line can't price
-    (`live_price_service.supported`): those boards keep their stored values. Sync: run_db."""
-    from services import live_price_service
+def categories_of(scoring: Any) -> list[dict[str, Any]]:
+    """A category scoring's categories as the service takes them (`fantasy::valuation::Category`):
+    each with whether more is better, a rate with the makes and attempts it is made of. The standard
+    nine when the scoring names none (`category_value.rankable_categories`)."""
+    from services.scoring.category_value import default_category_defs
+    from services.scoring.vocab import STATS
+
+    cats = scoring.categories.categories if scoring.categories is not None else []
+    out = []
+    for c in cats or default_category_defs():
+        d = STATS.get(c.key)
+        rate = d is not None and d.is_rate
+        out.append({"key": c.key, "higher_is_better": bool(c.higher_is_better),
+                    "numerator": d.numerator if rate else None, "denominator": d.denominator if rate else None})
+    return out
+
+
+def scoring_body(scoring: Any) -> dict[str, Any]:
+    """A scoring as the service's requests carry it: a points league's `weights`, or a category
+    league's `categories` with no weights."""
+    if scoring.is_categories:
+        return {"weights": {}, "categories": categories_of(scoring)}
+    return {"weights": points_weights(scoring)}
+
+
+def board_scoring(league_info: Any, team_id: Optional[int] = None) -> dict[str, Any]:
+    """The scoring a lineup board's values are under (the team's scoring preview honoured, as the
+    lineup read prices its players), as the service takes it (`scoring_body`). The day's plan
+    (`services.day_plan`) mixes engine prices with the board's values for players the engine doesn't
+    carry, so both must be on one scale: points under the same weights (double-doubles included), or
+    category value. With `team_id`, the saved team's scoring, as the streamer list values its free
+    agents. Sync: run_db."""
     from services.player_value_service import PlayerValueService
 
-    scoring = PlayerValueService.scoring_for(league_info, team_id)
-    if not live_price_service.supported(scoring):
-        return None
-    return {k: float(w) for k, w in scoring.points.weights.items() if k in ENGINE_STATS and w}
+    return scoring_body(PlayerValueService.scoring_for(league_info, team_id))
 
 
 def _team(team: Optional[str]) -> Optional[str]:

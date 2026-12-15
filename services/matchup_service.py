@@ -317,7 +317,11 @@ class MatchupService(MatchupHistoryService):
                         game_clock=effective_clock,
                         last_updated=stat.last_updated.isoformat() if stat.last_updated else None,
                     )
-                result.append(LiveMatchupPlayer(**p.model_dump(), live=live_overlay))
+                lp = LiveMatchupPlayer(**p.model_dump(), live=live_overlay)
+                # the what-if's inputs ride along (model_dump leaves private attributes out): a
+                # category league's projection adds each game at the player's stored line
+                lp._avg_line, lp._value_source = p._avg_line, p._value_source
+                result.append(lp)
             return result
 
         def active_live_rows(live_roster: list[LiveMatchupPlayer]) -> list:

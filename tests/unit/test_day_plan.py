@@ -66,11 +66,11 @@ def wemby_board():
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and the board's weights read without a database."""
+    """The service set up, an empty dashboard queue, and the board's scoring read without a database."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(optimizer_shadows, "_rows", deque())
-    monkeypatch.setattr(fc, "board_weights", lambda info: {"pts": 1.0, "reb": 1.2})
+    monkeypatch.setattr(fc, "board_scoring", lambda info: {"weights": {"pts": 1.0, "reb": 1.2}})
 
     async def run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
@@ -187,31 +187,45 @@ def test_the_service_s_plan_is_the_plan(service):
     assert (line["fill_moves"], line["python_fill_moves"]) == (2, 2)
 
 
-def test_a_category_board_keeps_its_values(service):
-    service.setattr(fc, "board_weights", lambda info: pytest.fail("a category board has no points weights"))
+NINE = [{"key": "pts", "higher_is_better": True, "numerator": None, "denominator": None},
+        {"key": "fg_pct", "higher_is_better": True, "numerator": "fgm", "denominator": "fga"}]
+
+
+def test_a_category_board_sends_its_categories(service):
+    service.setattr(fc, "board_scoring", lambda info: {"weights": {}, "categories": NINE})
     state = board(player(1, 1641705, BENCH_SLOT_ID, 1.4, kind="cat_value"), player(2, 202, C, 0.3, kind="cat_value"))
-    assert day_plan._weights(None, state) is None
+    assert day_plan._scoring(None, state) == {"weights": {}, "categories": NINE}
     sent = {}
     service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
     run(day_plan.plan(state, None, fill="espn"))
-    assert sent["body"]["weights"] is None
+    assert sent["body"]["weights"] == {} and sent["body"]["categories"] == NINE
 
 
-def test_board_weights_follow_the_board_s_scoring(monkeypatch):
+def test_a_board_off_its_league_s_scoring_keeps_its_values(service):
+    """Category values under a points scoring (or points under categories) are on no scale the
+    service can price beside: the players keep their values, and nothing is sent to price them."""
+    state = board(player(1, 1641705, BENCH_SLOT_ID, 1.4, kind="cat_value"), player(2, 202, C, 0.3, kind="cat_value"))
+    assert day_plan._scoring(None, state) == {"weights": None}
+    service.setattr(fc, "board_scoring", lambda info: {"weights": {}, "categories": NINE})
+    assert day_plan._scoring(None, wemby_board()) == {"weights": None}
+    sent = {}
+    service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
+    run(day_plan.plan(wemby_board(), None, fill="espn"))
+    assert sent["body"]["weights"] is None and "categories" not in sent["body"]
+
+
+def test_board_scoring_follows_the_board_s_scoring(monkeypatch):
     from services.player_value_service import PlayerValueService
 
     points = SimpleNamespace(is_categories=False, points=SimpleNamespace(
-        weights={"pts": 1.0, "blk": 0.5, "tov": -1.0, "reb": 0}, uses_game_only_stats=False))
+        weights={"pts": 1.0, "blk": 0.5, "tov": -1.0, "reb": 0, "oreb": 0.5}, uses_game_only_stats=False))
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info, team_id=None: points))
-    assert fc.board_weights(None) == {"pts": 1.0, "blk": 0.5, "tov": -1.0}
-    # a double-double bonus the engine's line can't price: the board keeps its stored values
-    bonus = SimpleNamespace(is_categories=False, points=SimpleNamespace(weights={"pts": 1.0, "dd": 5.0},
+    assert fc.board_scoring(None) == {"weights": {"pts": 1.0, "blk": 0.5, "tov": -1.0}}
+    # a double-double bonus: the service prices the line's chance of one
+    bonus = SimpleNamespace(is_categories=False, points=SimpleNamespace(weights={"pts": 1.0, "dd": 5.0, "td": 10.0},
                                                                         uses_game_only_stats=True))
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info, team_id=None: bonus))
-    assert fc.board_weights(None) is None
-    monkeypatch.setattr(PlayerValueService, "scoring_for",
-                        staticmethod(lambda info, team_id=None: SimpleNamespace(is_categories=True)))
-    assert fc.board_weights(None) is None
+    assert fc.board_scoring(None) == {"weights": {"pts": 1.0, "dd": 5.0, "td": 10.0}}
 
 
 def _status(code):
@@ -409,11 +423,11 @@ def test_with_no_engine_state_the_service_still_plans(service):
     assert fc.answer("league_projection", {"rosters": []}) is None       # the league's answers still need one
 
 
-def test_a_weights_read_that_fails_leaves_python_s_plan(service):
+def test_a_scoring_read_that_fails_leaves_python_s_plan(service):
     def broken(info):
         raise RuntimeError("no database")
 
-    service.setattr(fc, "board_weights", broken)
+    service.setattr(fc, "board_scoring", broken)
     service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
     state = wemby_board()
     planned = run(day_plan.plan(state, None, fill="espn"))
