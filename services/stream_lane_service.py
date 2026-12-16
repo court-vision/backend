@@ -17,11 +17,11 @@ timing rule (`scheduled_pickup_service.attempt_window`): the previous day's firs
 tip-off (the rollover into it when it has no games), after which ESPN takes the
 switch for the day and the player dropped plays the previous day out. A decision
 re-reads the board, the pool and the adds left, re-plans the rest of the matchup
-(`services.multi_stream_planner`), and for each switch the plan makes that day
-inserts a scheduled pickup carrying its lane's id; the pickup executor then makes
-it like any other (locks, waivers, the roster check, the seat, the email).
-Otherwise it records a keep. A projected player who is gone
-is not a failure: the plan picks again.
+(the stream planner on the features service, `optimizer_client.answer_plan`), and
+for each switch the plan makes that day inserts a scheduled pickup carrying its
+lane's id; the pickup executor then makes it like any other (locks, waivers, the
+roster check, the seat, the email). Otherwise it records a keep. A projected player
+who is gone is not a failure: the plan picks again.
 
 Together. A team's lanes deciding the same day are planned as one: they share the
 adds (the budget) and the lineup's seats, and a free agent goes to
@@ -65,7 +65,9 @@ either one cancels the pickup the lane has scheduled (refused while it is being
 made); the executor makes a lane's pickup only while the lane is active.
 
 The rules (`first_open_period`, `rehold_after_for`, `lane_budget`, `active_slots`,
-`lane_problem`, `plan_lanes`, `projections_of`, `compare_to_projection`) are pure and table-tested.
+`lane_problem`, `projections_of`, `compare_to_projection`) are pure and table-tested. A plan the
+service can't answer is an error (`optimizer_client.unavailable`): the dry run shows it, and a
+due decision is left for the next run.
 """
 
 from __future__ import annotations
@@ -125,7 +127,6 @@ from services.scheduled_pickup_service import (
     et_at,
     rollover_at,
 )
-from services import multi_stream_planner as msp
 from services import optimizer_client
 from services.multi_stream_planner import MultiStreamPlan, Streamer
 from services.steering import NO_STEER, LaneSteer, holds_for, lane_steer
@@ -330,7 +331,7 @@ def pool_night(f: PoolPlayer, i: int, days: Sequence[LaneDay], values: Optional[
 @dataclass(frozen=True)
 class LaneProblem:
     """The stream planner's question for some lanes (`lane_problem`): its arguments, as
-    `multi_stream_planner.plan_streams` takes them."""
+    `optimizer_client.answer_plan` takes them."""
 
     holders: list[Streamer]
     candidates: list[Streamer]
@@ -353,20 +354,17 @@ def plan_lanes(board: LineupState, holder_ids: Sequence[int], pool: Sequence[Poo
                pending: Sequence[PendingPickup], budget: Budget, rehold_after: int,
                values: Optional[Mapping[int, float]] = None, steer: LaneSteer = NO_STEER,
                day_values: Optional[DayValues] = None) -> MultiStreamPlan:
-    """`lane_problem`'s plan, from the Rust service or else Python, in one call. Where a request
-    waits, use `lane_problem` on the CPU pool and `solve_lanes` instead."""
+    """`lane_problem`'s plan from the Rust service, in one call (raises `optimizer_client.unavailable()`
+    when it can't answer). Where a request waits, use `lane_problem` on the CPU pool and `solve_lanes`."""
     problem = lane_problem(board, holder_ids, pool, days, pending, budget, rehold_after, values, steer, day_values)
-    return optimizer_client.plan_streams(*problem.args(), **problem.kwargs(), context={"caller": "stream_lanes"})
+    return optimizer_client.answer_plan(*problem.args(), **problem.kwargs(), context={"caller": "stream_lanes"})
 
 
-async def solve_lanes(operation: str, problem: LaneProblem, context: Mapping[str, Any]) -> MultiStreamPlan:
-    """The plan for `problem`: the Rust service's, waited for off the CPU pool (a slow service
-    holds no CPU slot), or Python's on it (`run_cpu`, as `operation`) when the service has none."""
-    plan = await asyncio.to_thread(optimizer_client.answer_plan, *problem.args(), **problem.kwargs(),
+async def solve_lanes(problem: LaneProblem, context: Mapping[str, Any]) -> MultiStreamPlan:
+    """The plan for `problem` from the Rust service, waited for off the CPU pool (a slow service
+    holds no CPU slot). Raises `optimizer_client.unavailable()` when it can't answer."""
+    return await asyncio.to_thread(optimizer_client.answer_plan, *problem.args(), **problem.kwargs(),
                                    context=context)
-    if plan is None:
-        plan = await run_cpu(operation, msp.plan_streams, *problem.args(), **problem.kwargs())
-    return plan
 
 
 def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[PoolPlayer], days: Sequence[LaneDay],
@@ -951,7 +949,7 @@ class StreamLaneService:
             [d.nba_date for d in days])
         problem = await run_cpu("lane.problem", lane_problem, board, [h.player_id for h in holders], pool, days,
                                 pending, budget, rehold_after, None, steer, day_values)
-        plan = await solve_lanes("lane.plan", problem, {"caller": "stream_lanes", "team_id": team_id})
+        plan = await solve_lanes(problem, {"caller": "stream_lanes", "team_id": team_id})
         held = {pid for spot in plan.spots for pid in spot} | set(plan.holder_ids)
         nba_ids = await run_db("lane.nba_ids", nba_ids_by_espn_id, sorted(held))
         players = {p.player_id: _lane_player(p.player_id, p.name, p.team, nba_ids) for p in board.players
@@ -1402,10 +1400,13 @@ class StreamLaneService:
                     notices.append(notice)
             return notices
         except Exception as exc:
+            # ESPN's free agents, or the stream planner on the features service, didn't answer
+            unpriced = getattr(exc, "error_code", None) == optimizer_client.PRICING_UNAVAILABLE
+            reason = "pricing_unavailable" if unpriced else "provider_error"
             for d in group:
                 if d.events:   # the missed days are recorded either way
                     log.warning("stream_lane_missed_unrecorded", lane_id=d.lane.id, error=str(exc))
-                await StreamLaneService._wait(d.lane, now, "provider_error", detail=str(exc)[:300])
+                await StreamLaneService._wait(d.lane, now, reason, detail=str(exc)[:300])
             return notices
         plan = prepared.plan
         moves = {sw.spot: sw for sw in plan.first_moves}

@@ -1,12 +1,13 @@
 """
 services.matchup_whatif: the matchup's what-if and win chance priced by the features service on the
-engine's prices (Rust plan step 4c), with Python's projection and guess as the fallback.
+engine's prices (Rust plan step 4c). Since step 7c a what-if the service can't answer is an error
+(PRICING_UNAVAILABLE); the matchup with no moves still leaves the guess from the read's own numbers.
 
 The matchup goes as the service takes it: the scores so far, both rosters with each player's game
 days left off our calendar, his stored average and whether he counts, the moves' adds once each and
 the moves in day order. The answer comes back as both finals, each move's games and points, and the
-win chance before and after. An answer that doesn't read back, a refusal or no service at all leaves
-Python's figures. A category league (step 7b) also sends its categories, each side's totals so far
+win chance before and after. An answer that doesn't read back or no service at all is an error, a
+refusal (422 with the league's code) a bad request. A category league (step 7b) also sends its categories, each side's totals so far
 and each player's stored line, and reads back each category's totals and the records.
 """
 
@@ -26,7 +27,8 @@ from services import fantasy_client as fc
 from services import matchup_whatif as mw
 from services import optimizer_client as oc
 from services import optimizer_shadows
-from services.matchup_projection import Move, SidePlayer, apply_moves
+from cv_core.errors import BadRequestError, ServiceUnavailableError
+from services.matchup_projection import Move, SidePlayer
 from services.scoring.models import StatLine
 
 pytestmark = pytest.mark.unit
@@ -67,14 +69,24 @@ def service(monkeypatch):
 MOVES = [Move(2, ADD, 202)]
 
 
-def python_what_if(moves=MOVES):
-    return apply_moves([WEMBY, GUARD, HURT], moves, last_day=6)
-
-
 def ask(moves=MOVES):
     return run(mw.what_if(SimpleNamespace(), 23, start=START, today=TODAY, last_day=6, current=(100.0, 90.0),
-                          you=[WEMBY, GUARD, HURT], opponent=[RIVAL], moves=moves, python=python_what_if(moves),
-                          python_figures={"before": 296.0, "after": 312.0, "opponent": 160.0}, caller="test"))
+                          you=[WEMBY, GUARD, HURT], opponent=[RIVAL], moves=moves, caller="test"))
+
+
+def unavailable():
+    return pytest.raises(ServiceUnavailableError, match="pricing engine couldn't answer")
+
+
+class Sent(Exception):
+    """The fake service heard the ask (`hearing`)."""
+
+
+def hearing(sent):
+    def answer(kind, body, context, check=None, on_failure=None):
+        sent.update(kind=kind, body=body, context=context)
+        raise Sent
+    return answer
 
 
 def rust_answer(*, moves=None, chance=(0.97, 0.98), players=5, priced=4, engine=ENGINE, you=(281.4, 297.9)):
@@ -95,22 +107,26 @@ def _status(code, error_code="MATCHUP_BAD_REQUEST"):
 # ---- the what-if --------------------------------------------------------------------------------
 
 
-def test_without_the_service_the_what_if_is_python_s(monkeypatch):
+def test_without_the_service_the_what_if_is_an_error(monkeypatch):
     monkeypatch.setattr(settings, "features_token", None)
-    monkeypatch.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
-    assert ask() is None
+    monkeypatch.setattr(fc, "board_scoring", lambda info, team_id=None: {"weights": {"pts": 1.0}})
+
+    async def run_db(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(mw, "run_db", run_db)
+    monkeypatch.setattr(mw, "_paused_until", 0.0)
+    with capture_logs() as logs, unavailable():
+        ask()
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["matchup_whatif"]
 
 
 def test_the_what_if_goes_as_the_service_takes_it(service):
     sent = {}
-
-    def answer(kind, body, context, check=None, on_failure=None):
-        sent.update(kind=kind, body=body, context=context)
-        return None
-
-    service.setattr(fc, "answer", answer)
+    service.setattr(fc, "answer", hearing(sent))
     # a stream: the add comes in on day 2 for the guard and goes out again on day 4 for Wemby's spot
-    assert ask([Move(2, ADD, 202), Move(4, None, 401)]) is None
+    with pytest.raises(Sent):
+        ask([Move(2, ADD, 202), Move(4, None, 401)])
     assert sent["kind"] == "matchup_whatif"
     assert sent["context"] == {"team_id": 23, "caller": "test", "moves": 2}
     body = sent["body"]
@@ -125,24 +141,11 @@ def test_the_what_if_goes_as_the_service_takes_it(service):
 
 def test_the_service_s_figures_are_the_what_if(service):
     service.setattr(oc, "post", lambda path, payload, timeout: rust_answer())
-    with capture_logs() as logs:
-        found = ask()
+    found = ask()
     assert (found.before, found.after, found.opponent) == (281.4, 297.9, 158.3)
     assert (found.chance_before, found.chance_after) == (0.97, 0.98)
     assert found.moves == (mw.Applied(2, 401, 1, 17.2, 202, 2, 37.5),)
     assert (found.priced, found.players, found.as_of) == (4, 5, date(2026, 12, 15))
-    (compared,) = [e for e in logs if e["event"] == "what_if_compared"]
-    assert compared["games_same"] is True and (compared["python_before"], compared["before"]) == (296.0, 281.4)
-    assert (compared["caller"], compared["moves"]) == ("test", 1)
-
-
-def test_moves_that_change_hands_other_games_are_logged_as_such(service):
-    moved = [{"day": 2, "add": 401, "add_games": 2, "add_points": 34.4, "drop": 202, "drop_games": 2,
-              "drop_points": 37.5}]
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(moves=moved))
-    with capture_logs() as logs:
-        assert ask() is not None
-    assert [e["games_same"] for e in logs if e["event"] == "what_if_compared"] == [False]
 
 
 CATS = {"weights": {}, "categories": [
@@ -154,12 +157,20 @@ BASE = [{"totals": {"pts": 210.0, "fg_pct": 0.48, "tov": 22.0}, "raw": {"fgm": 8
 WEMBY_LINE = StatLine(pts=24.5, reb=11.0, blk=3.5, fgm=9.0, fga=18.0, tov=3.0, dd=0.6, gp=20.0)
 
 
-def ask_categories(base=BASE):
+def ask_categories(base=BASE, **kw):
     you = [SidePlayer(1641705, "Victor Wembanyama", "SAS", 7.5, (1, 3, 5), line=WEMBY_LINE), GUARD, HURT]
     return run(mw.what_if(SimpleNamespace(), 23, start=START, today=TODAY, last_day=6, current=(1.0, 2.0),
-                          you=you, opponent=[RIVAL], moves=MOVES, python=python_what_if(),
-                          python_figures={"record_before": "1-2-0", "record_after": "2-1-0"}, caller="test",
-                          base=base))
+                          you=you, opponent=[RIVAL], moves=MOVES, caller="test", base=base, **kw))
+
+
+def test_the_caller_s_scoring_is_the_one_asked_with(service):
+    # The caller's own words are under this scoring: the team's isn't read again
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: pytest.fail("read again"))
+    sent = {}
+    service.setattr(fc, "answer", hearing(sent))
+    with pytest.raises(Sent):
+        ask_categories(scoring=CATS)
+    assert sent["body"]["categories"] == CATS["categories"]
 
 
 def category_figures(rows=None, before=(1, 2, 0), after=(2, 1, 0)):
@@ -174,8 +185,9 @@ def category_figures(rows=None, before=(1, 2, 0), after=(2, 1, 0)):
 def test_a_category_what_if_goes_with_its_totals_and_lines(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     sent = {}
-    service.setattr(fc, "answer", lambda kind, body, context, check=None, on_failure=None: sent.update(body=body))
-    assert ask_categories() is None
+    service.setattr(fc, "answer", hearing(sent))
+    with pytest.raises(Sent):
+        ask_categories()
     body = sent["body"]
     assert body["weights"] == {} and body["categories"] == CATS["categories"] and body["base"] == BASE
     # each player's stored line a game, every stat it carries but the games played
@@ -188,20 +200,17 @@ def test_the_service_s_category_figures_are_the_what_if(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     service.setattr(oc, "post", lambda path, payload, timeout: {
         **rust_answer(chance=(0.41, 0.63)), "categories": category_figures()})
-    with capture_logs() as logs:
-        found = ask_categories()
+    found = ask_categories()
     assert found.categories.rows[1] == mw.CategoryRow("fg_pct", 0.4811, 0.4852, 0.4602)
     assert (found.categories.before, found.categories.after) == (mw.Record(1, 2, 0), mw.Record(2, 1, 0))
     assert (found.chance_before, found.chance_after) == (0.41, 0.63)
-    (compared,) = [e for e in logs if e["event"] == "what_if_compared"]
-    assert (compared["python_record_before"], compared["record_before"]) == ("1-2-0", "1-2-0")
-    assert (compared["python_record_after"], compared["record_after"]) == ("2-1-0", "2-1-0")
 
 
-def test_a_category_what_if_without_its_totals_so_far_is_python_s(service):
+def test_a_category_what_if_without_its_totals_so_far_is_an_error(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
-    assert ask_categories(base=None) is None
+    with unavailable():
+        ask_categories(base=None)
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("matchup_whatif", "failed")]
 
 
@@ -213,11 +222,11 @@ def test_a_category_what_if_without_its_totals_so_far_is_python_s(service):
     category_figures(rows=[{"key": "pts", "you_before": float("nan"), "you_after": 1.0, "opponent": 1.0},
                            *category_figures()["rows"][1:]]),                     # not a number
 ])
-def test_category_figures_python_can_t_use_are_python_s(service, figures):
+def test_category_figures_the_backend_can_t_use_are_an_error(service, figures):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     service.setattr(oc, "post", lambda path, payload, timeout: {**rust_answer(), "categories": figures})
-    with capture_logs() as logs:
-        assert ask_categories() is None
+    with capture_logs() as logs, unavailable():
+        ask_categories()
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["matchup_whatif"]
 
 
@@ -235,7 +244,7 @@ def test_category_figures_python_can_t_use_are_python_s(service, figures):
     rust_answer(players=4),                                                       # other players than sent
     rust_answer(priced=6),                                                        # more priced than sent
 ])
-def test_a_what_if_python_can_t_use_is_python_s(service, failure):
+def test_a_what_if_the_backend_can_t_use_is_an_error(service, failure):
     def post(path, payload, timeout):
         assert path == "/v1/matchup/whatif"
         if isinstance(failure, Exception):
@@ -243,18 +252,18 @@ def test_a_what_if_python_can_t_use_is_python_s(service, failure):
         return failure
 
     service.setattr(oc, "post", post)
-    with capture_logs() as logs:
-        assert ask() is None
+    with capture_logs() as logs, unavailable():
+        ask()
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["matchup_whatif"]
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("matchup_whatif", "failed")]
-    assert not [e for e in logs if e["event"] == "what_if_compared"]
 
 
-def test_a_coded_refusal_is_python_s_what_if_too(service):
+def test_a_coded_refusal_is_a_bad_request_with_the_league_s_code(service):
     service.setattr(oc, "post", lambda path, payload, timeout: (_ for _ in ()).throw(_status(422, "MATCHUP_REFUSED")))
-    with capture_logs() as logs:
-        assert ask() is None
-    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["matchup_whatif"]
+    with capture_logs() as logs, pytest.raises(BadRequestError) as refused:
+        ask()
+    assert refused.value.error_code == "MATCHUP_REFUSED"
+    assert not [e for e in logs if e["event"] == "optimizer_answer_failed"]
 
 
 def test_a_timeout_pauses_the_asks_for_a_minute(service):
@@ -265,9 +274,16 @@ def test_a_timeout_pauses_the_asks_for_a_minute(service):
         raise httpx.ReadTimeout("slow")
 
     service.setattr(oc, "post", post)
-    assert ask() is None and ask() is None
+    with capture_logs() as logs:
+        for _ in range(2):
+            with unavailable():
+                ask()
     assert calls == ["/v1/matchup/whatif"]
     assert mw._paused_until > 0
+    # the one turned away unasked is recorded like the timeout
+    assert [e["error"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["ReadTimeout", "Paused"]
+    failed = [(r["endpoint"], r["outcome"], r["error"]) for r in optimizer_shadows._take(10)]
+    assert failed == [("matchup_whatif", "failed", "ReadTimeout"), ("matchup_whatif", "failed", "Paused")]
 
 
 # ---- the matchup with no moves (get_matchup, Home) ----------------------------------------------

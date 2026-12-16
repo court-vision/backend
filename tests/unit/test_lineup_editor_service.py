@@ -1,8 +1,9 @@
 """
-services.lineup_editor_service without ESPN, the writer or Postgres: the read is
-stubbed with prebuilt LineupStates (before and after the write), the writer
-client with a queue of results/exceptions, and the audit/dedup repository
-functions with in-memory fakes.
+services.lineup_editor_service without ESPN, the writer, the features service or
+Postgres: the read is stubbed with prebuilt LineupStates (before and after the
+write), the writer client with a queue of results/exceptions, the day's fill (planned
+on the features service, `steering.team_fill`) with the swap the board calls for, and
+the audit/dedup repository functions with in-memory fakes.
 
 Covers the manual chain (disabled, blocked, stale, invalid, rejected, auth
 expired, unavailable, applied, applied-but-unverified), which reads it makes
@@ -17,16 +18,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import BadRequestError, ProviderAuthError, ProviderTimeout
+from core.errors import BadRequestError, ProviderAuthError, ProviderTimeout, ServiceUnavailableError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq, LineupEvaluateReq, LineupMoveReq, LineupPlayer, LineupState
-from services import fantasy_writer_client, lineup_editor_service as svc
+from services import fantasy_writer_client, lineup_editor_service as svc, optimizer_client
 from services.fantasy_writer_client import (
     FantasyWriterAuthRejected,
     FantasyWriterRejected,
     FantasyWriterUnavailable,
     WriterResult,
 )
+from services.lineup_planner import Move, Plan
 
 PG, SG, SF, PF, C, G, F, UT, BE, IR = 0, 1, 2, 3, 4, 5, 6, 11, 12, 13
 # A one-UT, one-bench league: the only opportunity on the board is the UT slot
@@ -66,13 +68,26 @@ def after_swap():
     return [player(8, BE, [PG, UT, BE], game=False), player(11, UT, [PG, G, UT, BE])]
 
 
+# The fill the planner makes of a board with the hole: the bench guard takes the idle holder's UT.
+FILL = Plan(moves=(Move(11, BE, UT, "start", "vs LAL · 7:30 PM"), Move(8, UT, BE, "bench", "no game today")),
+            unfilled=(), summary="P11 starts at UT for P8")
+NOOP = Plan(moves=(), unfilled=(), summary="")
+
+
 @pytest.fixture
 def harness(monkeypatch):
     """Stub the read (a queue of states), the writer (a queue of results) and the audit repo.
     `add_values` marks the board it returns (fetched_at "valued") so a test can see which
     board went back to the client with values."""
     h = SimpleNamespace(reads=[], read_periods=[], read_values=[], valued=[], writer=[], writer_calls=[], audits=[],
-                        updates=[], counted=False, noops=[])
+                        updates=[], counted=False, noops=[], fills=[], fill_error=None)
+
+    async def fake_fill(team_id, state, league_info, *, caller="fill"):
+        h.fills.append((team_id, state.roster_version, caller))
+        if h.fill_error is not None:
+            raise h.fill_error
+        idle = any(p.lineup_slot_id == UT and not p.has_game_today for p in state.players)
+        return FILL if idle else NOOP
 
     async def fake_read(team_id, league_info, **kwargs):
         h.read_periods.append(kwargs.get("scoring_period_id"))
@@ -114,6 +129,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc, "_audit_noop", lambda *a: h.noops.append(a))
     monkeypatch.setattr(svc, "_load_team_for_job", lambda team_id, user_id: (LEAGUE, {}))
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
+    monkeypatch.setattr(svc.steering, "team_fill", fake_fill)
     return h
 
 
@@ -414,6 +430,17 @@ def test_evaluate_plans_without_writing(harness):
     assert d.outcome == "planned" and harness.writer_calls == [] and harness.audits == []
     assert [(m.player_id, m.role, m.note) for m in d.moves] == [(11, "start", "vs LAL · 7:30 PM"), (8, "bench", "no game today")]
     assert d.first_game_time_et == "19:00" and d.team_name == "Lvl. 3 Goblins" and d.scoring_period_id == 12
+    assert harness.fills == [(21, "v1", "auto_lineup")]
+
+
+@pytest.mark.unit
+def test_evaluate_without_the_planner_is_an_error_and_writes_nothing(harness):
+    """Nothing plans the fill in Python: the job's call fails, and its next run asks again."""
+    harness.reads = [state(board())]
+    harness.fill_error = optimizer_client.unavailable()
+    with pytest.raises(ServiceUnavailableError):
+        evaluate(apply=True)
+    assert harness.writer_calls == [] and harness.audits == [] and harness.noops == []
 
 
 @pytest.mark.unit

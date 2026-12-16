@@ -1,9 +1,11 @@
 """
 services.ai.fantasy: the agent's what-if projection and stream planner tools over
-stubbed reads. The projection core and the planners are exercised by their own
-suites; what matters here is how the tools build their inputs (games per day off
-the calendar, the first open day, the drop the rule picks, the value function) and
-what they report: NBA ids only, the before figures the matchup read's own.
+stubbed reads. The figures are the features service's (the what-if and the stream
+planner run there, and its own suites test them); here the service is a stand-in
+(`on_averages`, `fake_plan`), and what matters is how the tools build their inputs
+(games per day off the calendar, the first open day, the drop the rule picks, the
+value function), what they report (NBA ids only), and that a question the service
+can't answer is an error, never a figure worked out in Python.
 """
 
 import asyncio
@@ -12,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import AppError
+from core.errors import AppError, ServiceUnavailableError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.matchup import (
@@ -24,9 +26,8 @@ from schemas.matchup import (
     MatchupResp,
     MatchupTeamResp,
 )
-from services import matchup_whatif
+from services import fantasy_client, matchup_projection, matchup_whatif, optimizer_client
 from services.ai import fantasy
-from services.matchup_odds import points_chance
 from services.daily_actions_service import DropEvidence
 from services.espn_service import PoolEntry
 from services.player_value_service import PlayerValueService
@@ -34,6 +35,7 @@ from services.scoring.models import StatLine
 from services.scoring.resolver import resolve_scoring
 from services.steering import LaneSteer
 from services.stream_lane_service import LaneDay, PendingPickup, PoolPlayer, StreamLaneService, active_slots, pool_night
+from tests.unit.test_stream_lane_service import fake_plan
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=555, team_name="T", year=2027, espn_s2="s2", swid="{swid}")
 POINTS = resolve_scoring(None)
@@ -85,15 +87,47 @@ HURT = (103, 1003, "Hurt", "BOS", 40.0, "IR")
 X = (104, 1004, "X", "BOS", 10.0, "BE")
 
 
+def on_averages(kw) -> matchup_whatif.WhatIf:
+    """The service's what-if when the engine prices nobody: each game left at the player's stored
+    average (its rule for a player it doesn't price), so the figures in these tests are worked by
+    hand. A player who doesn't count (IR, injured, a Yahoo bench) adds nothing."""
+    last = kw["last_day"]
+    after = matchup_projection.apply_moves(kw["you"], kw["moves"], last_day=last)
+
+    def final(current, counted):
+        return round(current + sum(p.value * g for p, g in counted if p.counts), 2)
+
+    def points(p, games):
+        return round(p.value * games, 2) if p is not None and p.counts else 0.0
+
+    you, opponent = kw["current"]
+    return matchup_whatif.WhatIf(
+        before=final(you, matchup_projection.games_counted(kw["you"], last_day=last)),
+        after=final(you, after.counted),
+        opponent=final(opponent, matchup_projection.games_counted(kw["opponent"], last_day=last)),
+        chance_before=0.6, chance_after=0.65,
+        moves=tuple(matchup_whatif.Applied(m.day, m.add.player_id if m.add else None, m.add_games,
+                                           points(m.add, m.add_games), m.drop.player_id if m.drop else None,
+                                           m.drop_games, points(m.drop, m.drop_games)) for m in after.moves),
+        priced=0, players=len(kw["you"]) + len(kw["opponent"]), as_of=date(2026, 10, 21))
+
+
 @pytest.fixture
 def what_if(monkeypatch):
-    """Stubbed reads: the matchup, the calendar, the first open day, the adds' identities and values."""
+    """Stubbed reads: the matchup, the calendar, the first open day, the adds' identities and values;
+    the service prices on averages (`on_averages`) unless a test sets `service` (an answer or an error)."""
     st = SimpleNamespace(
         resp=matchup([roster_player(*A), roster_player(*B), roster_player(*HURT, injured=True)]),
-        first_open=1, scoring=POINTS, evidence=None, entries={}, asked=None,
+        first_open=1, scoring=POINTS, evidence=None, entries={}, asked=None, service=on_averages, priced=[],
         players={2001: fantasy._Identity(2001, "FA", 201, "LAL"), 2002: fantasy._Identity(2002, "Nobody", None, None)},
         values={2001: (25.0, "rolling", StatLine(pts=15))},
     )
+
+    async def priced(league_info, team_id, **kw):
+        st.priced.append(dict(kw, team_id=team_id))
+        if isinstance(st.service, Exception):
+            raise st.service
+        return st.service(kw)
 
     async def direct(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
@@ -120,6 +154,7 @@ def what_if(monkeypatch):
                         lambda scoring, adds: {a.nba_id: st.values.get(a.nba_id, (None, None, None)) for a in adds})
     monkeypatch.setattr(fantasy, "_evidence_for", evidence_for)
     monkeypatch.setattr(fantasy, "_availability", availability)
+    monkeypatch.setattr(fantasy.matchup_whatif, "what_if", priced)
     return st
 
 
@@ -129,13 +164,15 @@ def project(moves, *, league=ESPN, team_=None, window="season", now=NOW):
 
 
 @pytest.mark.unit
-def test_a_swap_on_a_day_moves_the_games_and_the_before_is_the_matchup_reads_projection(what_if):
+def test_a_swap_on_a_day_moves_the_games_and_the_figures_are_the_service_s(what_if):
     out = project([{"add": 2001, "drop": 1002, "day": 3}])
     assert what_if.matchup_call == (42, 7, "season")
-    # Before: 100 + A 30 x 3 (days 2, 4, 6) + B 20 x 3 (days 1, 3, 5); Hurt is on IR. The read says 250 too.
-    assert out["before"] == {"you": 250.0, "opponent": 240.0, "margin": 10.0}
+    # Before: 100 + A 30 x 3 (days 2, 4, 6) + B 20 x 3 (days 1, 3, 5); Hurt is on IR. The opponent's
+    # roster is empty here: 90 so far.
+    assert out["before"] == {"you": 250.0, "opponent": 90.0, "margin": 160.0}
     # After: B keeps day 1, FA (LAL) counts days 3 and 5 at 25.
     assert out["after"]["you"] == 100 + 90 + 20 + 50 and out["change"] == 10.0
+    assert out["win_chance"] == {"before": 0.6, "after": 0.65}
     (move,) = out["moves"]
     assert (move["day"], move["date"], move["add"], move["add_player_id"], move["add_games"]) == (3, date(2026, 10, 23), "FA", 2001, 2)
     assert (move["drop"], move["drop_player_id"], move["drop_games"], move["drop_chosen"]) == ("B", 1002, 2, None)
@@ -144,37 +181,39 @@ def test_a_swap_on_a_day_moves_the_games_and_the_before_is_the_matchup_reads_pro
 
 
 @pytest.mark.unit
-def test_without_the_service_the_points_and_the_win_chance_are_python_s(what_if):
-    out = project([{"add": 2001, "drop": 1002, "day": 3}])
-    (move,) = out["moves"]
+def test_a_move_s_points_are_the_service_s(what_if):
+    (move,) = project([{"add": 2001, "drop": 1002, "day": 3}])["moves"]
     assert (move["add_points"], move["drop_points"]) == (50.0, 40.0)       # 25 x 2 and 20 x 2
-    assert out["win_chance"] == {"before": round(points_chance(100.0, 90.0, 250.0, 240.0), 3),
-                                 "after": round(points_chance(100.0, 90.0, 260.0, 240.0), 3)}
-    assert not any("pricing engine" in a for a in out["assumes"])
     # dropping Hurt (injured, so off the projection already) takes no points, though his games change hands
     (move,) = project([{"add": 2001, "drop": 1003, "day": 3}])["moves"]
     assert (move["drop_games"], move["drop_points"]) == (3, 0.0)                 # days 3, 5, 6
 
 
 @pytest.mark.unit
+def test_without_the_service_the_what_if_is_an_error(what_if):
+    """Nothing works the figures out in Python: Dime is told the what-if couldn't be priced."""
+    what_if.service = fantasy_client.unavailable()
+    with pytest.raises(ServiceUnavailableError) as err:
+        project([{"add": 2001, "drop": 1002, "day": 3}])
+    assert err.value.error_code == "PRICING_UNAVAILABLE"
+
+
+@pytest.mark.unit
 def test_the_service_prices_the_what_if_on_the_engine_both_sides_alike(what_if, monkeypatch):
     """Rust plan step 4c: in a points league the service's figures are the what-if, the moves Python
     applied; the moves' rows carry its points."""
-    asked = {}
+    priced = matchup_whatif.WhatIf(before=231.5, after=238.25, opponent=262.0, chance_before=0.21, chance_after=0.27,
+                                   moves=(matchup_whatif.Applied(3, 2001, 2, 44.5, 1002, 2, 37.75),), priced=4,
+                                   players=4, as_of=date(2026, 10, 21))
 
-    async def priced(league_info, team_id, **kw):
-        asked.update(kw, team_id=team_id)
-        return matchup_whatif.WhatIf(before=231.5, after=238.25, opponent=262.0, chance_before=0.21,
-                                     chance_after=0.27, moves=(matchup_whatif.Applied(3, 2001, 2, 44.5, 1002, 2, 37.75),),
-                                     priced=4, players=4, as_of=date(2026, 10, 21))
-
-    monkeypatch.setattr(fantasy.matchup_whatif, "what_if", priced)
+    what_if.service = lambda kw: priced
     out = project([{"add": 2001, "drop": 1002, "day": 3}])
+    asked = what_if.priced[0]
     assert asked["team_id"] == 7 and asked["caller"] == "project_matchup"
     assert (asked["start"], asked["today"], asked["last_day"], asked["current"]) == (date(2026, 10, 20), date(2026, 10, 21), 6, (100.0, 90.0))
     assert [p.player_id for p in asked["you"]] == [1001, 1002, 1003] and asked["opponent"] == []
     assert [(m.day, m.add.player_id, m.drop_id) for m in asked["moves"]] == [(3, 2001, 1002)]
-    assert asked["python_figures"] == {"before": 250.0, "after": 260.0, "opponent": 240.0}
+    assert asked["scoring"] == fantasy_client.scoring_body(POINTS) and asked["base"] is None
     assert out["before"] == {"you": 231.5, "opponent": 262.0, "margin": -30.5}
     assert out["after"] == {"you": 238.25, "opponent": 262.0, "margin": -23.75} and out["change"] == 6.75
     assert out["win_chance"] == {"before": 0.21, "after": 0.27}
@@ -191,25 +230,16 @@ def category_read():
 
 
 @pytest.mark.unit
-def test_without_the_service_a_categories_what_if_is_python_s(what_if, monkeypatch):
-    asked = {}
-
-    async def unanswered(league_info, team_id, **kw):
-        asked.update(kw)
-        return None
-
-    monkeypatch.setattr(fantasy.matchup_whatif, "what_if", unanswered)
+def test_a_categories_what_if_sends_both_sides_totals_so_far_and_each_player_s_line(what_if):
+    """And an answer without the categories (priced under other scoring) is an error, not a record."""
     what_if.scoring = CATEGORY
     what_if.resp = category_read()
-    out = project([{"add": 2001, "drop": 1002, "day": 3}])
-    assert "win_chance" not in out and "add_points" not in out["moves"][0]
+    with pytest.raises(ServiceUnavailableError):
+        project([{"add": 2001, "drop": 1002, "day": 3}])           # on_averages answers no categories
+    (asked,) = what_if.priced
     assert asked["base"] == [{"totals": {"pts": 100.0}, "raw": None}, {"totals": {"pts": 90.0}, "raw": None}]
+    assert asked["scoring"] == fantasy_client.scoring_body(CATEGORY)  # the categories compared below
     assert [p.line for p in asked["you"]][:2] == [StatLine(pts=20), StatLine(pts=10)]
-    assert asked["python_figures"] == {"record_before": f"{out['before']['you']}-{out['before']['opponent']}-"
-                                                        f"{out['before']['ties']}",
-                                       "record_after": f"{out['after']['you']}-{out['after']['opponent']}-"
-                                                       f"{out['after']['ties']}"}
-    assert not any("pricing engine" in a for a in out["assumes"])
 
 
 @pytest.mark.unit
@@ -224,7 +254,7 @@ def test_the_service_prices_a_categories_what_if_both_sides_alike(what_if, monke
     after = {**you, "pts": 320.0, "blk": 16.0}
     rows = tuple(matchup_whatif.CategoryRow(k, you[k], after[k], opp[k]) for k in keys)
 
-    async def priced(league_info, team_id, **kw):
+    def priced(kw):
         assert kw["base"] is not None
         return matchup_whatif.WhatIf(
             before=7.5, after=9.0, opponent=8.0, chance_before=0.38, chance_after=0.66,
@@ -232,7 +262,7 @@ def test_the_service_prices_a_categories_what_if_both_sides_alike(what_if, monke
             as_of=date(2026, 10, 21),
             categories=matchup_whatif.Categories(rows, matchup_whatif.Record(3, 5, 1), matchup_whatif.Record(5, 3, 1)))
 
-    monkeypatch.setattr(fantasy.matchup_whatif, "what_if", priced)
+    what_if.service = priced
     what_if.scoring = CATEGORY
     what_if.resp = category_read()
     out = project([{"add": 2001, "drop": 1002, "day": 3}])
@@ -457,30 +487,6 @@ def cats(you: dict, opp: dict):
     return CategoryComparison(items=items, wins=0, losses=0, ties=0)
 
 
-@pytest.mark.unit
-def test_a_categories_league_reports_each_categorys_totals_and_the_flips(what_if):
-    what_if.scoring = CATEGORY
-    totals = {"pts": 100.0, "reb": 50.0, "ast": 30.0, "stl": 10.0, "blk": 5.0, "tov": 10.0, "fg3m": 12.0,
-              "fg_pct": 0.5, "ft_pct": 0.8}
-    opp = {"pts": 195.0, "reb": 0.0, "ast": 0.0, "stl": 0.0, "blk": 0.0, "tov": 50.0, "fg3m": 0.0,
-           "fg_pct": 0.4, "ft_pct": 0.7}
-    raw = {"fgm": 50.0, "fga": 100.0, "ftm": 8.0, "fta": 10.0, "fg3m": 12.0, "fg3a": 30.0}
-    what_if.resp = matchup(
-        [roster_player(*A, line=StatLine(pts=20, reb=5)), roster_player(*B, line=StatLine(pts=10, tov=1))],
-        scoring_format="categories", projected=8.0, opp_projected=1.0,
-        categories=CategoryTeamScore(totals=totals, raw=raw), projected_categories=cats(totals, opp),
-    )
-    out = project([{"add": 2001, "drop": 1002, "day": 3}])
-    pts = next(r for r in out["categories"] if r["category"] == "pts")
-    # Before: 100 + A 20 x 3 + B 10 x 3 = 190, behind 195; after: B's day 1 only, FA 15 x 2: 200.
-    assert (pts["projected_you"], pts["projected_you_after"], pts["projected_opponent"]) == (190.0, 200.0, 195.0)
-    assert (pts["leader"], pts["leader_after"], pts["flips"]) == ("opp", "you", True)
-    assert out["before"]["you"] == 8 and out["after"]["you"] == 9 and out["change"] == 1
-    fg = next(r for r in out["categories"] if r["category"] == "fg_pct")
-    assert fg["projected_you"] == 0.5 and fg["flips"] is False                   # rates from makes and attempts
-    assert sum(r["flips"] for r in out["categories"]) == 1
-
-
 # ---- plan_streams -------------------------------------------------------------------------
 
 
@@ -572,6 +578,7 @@ def lanes(monkeypatch):
     monkeypatch.setattr(fantasy, "_category_values",
                         lambda key, ids: fantasy._Valued({e: st.category_values.get(e, 0.0) for e in ids}, key, [], []))
     monkeypatch.setattr(fantasy.MatchupService, "get_matchup_by_team_id", staticmethod(get_matchup))
+    monkeypatch.setattr(optimizer_client, "answer_plan", fake_plan)
     return st
 
 

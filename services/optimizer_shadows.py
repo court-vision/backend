@@ -2,9 +2,10 @@
 Writes what came of each call to the Rust service that is a row for the dashboard to
 ops.optimizer_shadows.
 
-Rust answers the stream planner, the streaming line and the trade finder
-(services/optimizer_client.py): a call that fails, for Python to answer instead, is a `failed`
-row (`optimizer_answer_failed`). The pricing engine is still asked in shadow
+Every question the features service answers (services/optimizer_client.py,
+services/fantasy_client.py): a call that fails is a `failed` row (`optimizer_answer_failed`), and
+since "Facts in Python, processing in Rust" step 7c nothing answers it in Python (its `answered`
+column still says python, the default; the user got the error). The pricing engine is still asked in shadow
 (services/engine_client.py): each comparison is a row with its verdict. Each of those is handed to
 `record`, which only puts a row on a bounded queue: it runs on the shadow thread or the request's
 own, and must never wait on the database.

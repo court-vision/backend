@@ -48,7 +48,7 @@ from services.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID, IR_SLOT_ID, 
 from services.matchup_days import index_games
 from services.nba_id_resolver import nba_ids_by_espn_id
 from services.player_value_service import PlayerValueService
-from services import espn_trim, live_price_service, schedule_service
+from services import espn_trim, schedule_service
 from utils.constants import ESPN_FANTASY_ENDPOINT
 from utils.espn_helpers import POSITION_MAP, PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 
@@ -240,32 +240,20 @@ async def _lookup_values(team_id: int, league_info: LeagueInfo,
         return "fpts", {}, {}
 
 
-def _season_prices(league_info: LeagueInfo, espn_ids: list[int]) -> dict[int, float]:
-    """Each board player's rest-of-season price off the live projection, by ESPN id, under the
-    scoring the board's values are computed under; {} when there are none to read."""
-    if not live_price_service.available():
-        return {}
-    found = live_price_service.prices_soft(EspnService._scoring_for(league_info), espn_ids=espn_ids)
-    return found.season_by_espn_id() if found is not None else {}
-
-
 async def _lookup_season(team_id: int, league_info: LeagueInfo, espn_ids: list[int],
                          nba_ids: Mapping[int, int]) -> dict[int, float]:
     """A board's players' rest-of-season prices: the pricing engine's, on the features service
-    (`services.stream_rank.season_prices`, Rust plan step 4b), else `_season_prices`; none when
-    the lookup fails."""
+    (`services.stream_rank.season_prices`, Rust plan step 4b); none when it can't answer (the
+    prices sharpen a drop choice, never a reason to fail the read)."""
     from services import stream_rank   # here: it reads daily_actions_service, which reads this module
 
-    found = await stream_rank.season_prices(
-        league_info, {e: nba_ids[e] for e in espn_ids if nba_ids.get(e) is not None},
-        context={"team_id": team_id, "caller": "lineup_read"},
-    )
-    if found is not None:
-        return found
     try:
-        return await run_db("lineup.live_prices", _season_prices, league_info, espn_ids)
-    except Exception as exc:  # the prices sharpen a drop choice, never a reason to fail the read
-        log.warning("lineup_live_prices_lookup_failed", team_id=team_id, error=str(exc))
+        return await stream_rank.season_prices(
+            league_info, {e: nba_ids[e] for e in espn_ids if nba_ids.get(e) is not None},
+            context={"team_id": team_id, "caller": "lineup_read"},
+        )
+    except Exception as exc:
+        log.warning("lineup_season_prices_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
         return {}
 
 

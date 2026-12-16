@@ -131,7 +131,7 @@ class Settings(BaseSettings):
     provider_read_coalescing: bool = True
     # The Rust optimizers on the same features service (services/optimizer_client.py) are
     # called only with this shared token (FEATURES_TOKEN, set on both services). Unset, the
-    # backend never calls them and its own Python planners answer, as before.
+    # backend never calls them, and everything they price answers PRICING_UNAVAILABLE (503).
     features_token: Optional[SecretStr] = None
     # Prices read the pricing engine's rows (services/engine_client.served) whenever it answers
     # on the stored snapshot's day or a later one; the stored snapshot otherwise.

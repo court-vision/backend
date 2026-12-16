@@ -29,16 +29,17 @@ Known simplification (v1): like today's projection, lineup slots are ignored --
 every counting player (off IR, not injured) is assumed to start every game he has.
 
 Pure: no I/O. `services.ai.fantasy` builds the inputs from a matchup read and the
-calendar and turns the result into the tool's rows.
+calendar, checks and applies the moves here (`apply_moves`), and has the features service price
+the result (`services.matchup_whatif`); "Facts in Python, processing in Rust" step 7c deleted the
+Python figures that answered before.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterable, Optional, Sequence
+from typing import Optional, Sequence
 
-from services.scoring.categories import CategoryScoring
-from services.scoring.models import CategoryTeamScoreData, StatLine
+from services.scoring.models import StatLine
 
 
 class MoveInvalid(ValueError):
@@ -130,21 +131,6 @@ def apply_moves(roster: Sequence[SidePlayer], moves: Sequence[Move], *, last_day
 def games_counted(roster: Sequence[SidePlayer], *, last_day: int) -> tuple[tuple[SidePlayer, int], ...]:
     """The roster as it stands: every player and his games left (the projection without moves)."""
     return apply_moves(roster, [], last_day=last_day).counted
-
-
-# ------------------------------- scoring ------------------------------- #
-
-
-def points_projection(current: float, counted: Iterable[tuple[SidePlayer, int]]) -> float:
-    """The current score plus each counting player's value times his games: today's points projection."""
-    return round(current + sum(p.value * games for p, games in counted if p.counts), 2)
-
-
-def category_projection(cats: CategoryScoring, base: CategoryTeamScoreData,
-                        counted: Iterable[tuple[SidePlayer, int]]) -> dict[str, float]:
-    """The base totals with each counting player's line times his games overlaid: today's category
-    projection (`CategoryScoring.project`), rates recomputed from makes and attempts."""
-    return cats.project(base, [(p.line or StatLine(), games, p.counts) for p, games in counted])
 
 
 # ------------------------------- the drop choice ------------------------------- #

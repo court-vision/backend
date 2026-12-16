@@ -227,77 +227,38 @@ def test_a_failed_value_lookup_fails_neither_the_read_nor_add_values(espn, monke
 
 @pytest.mark.unit
 def test_a_board_row_carries_the_players_rest_of_season_price(espn, monkeypatch):
-    asked = []
-
-    def season(league_info, espn_ids):
-        asked.append(list(espn_ids))
-        return {1: 31.25}
-
-    monkeypatch.setattr(svc, "_season_prices", season)
-    full, bare = read(), bare_read()
-
-    assert asked == [[1]]                                            # a bare read asks for none
-    assert full.players[0].live_season == 31.25 and bare.players[0].live_season is None
-    valued = asyncio.run(svc.LineupReadService.add_values(1, LEAGUE, bare))
-    assert valued.players[0].live_season == 31.25 and valued.model_dump() == full.model_dump()
-
-
-@pytest.mark.unit
-def test_the_engine_prices_the_board_s_season_when_the_features_service_answers(espn, monkeypatch):
-    """Rust plan step 4b: the figure comes from the pricing engine (services/stream_rank.py), by the
-    board's NBA ids; Python's lookup only when the service can't."""
+    """Rust plan step 4b: the figure is the pricing engine's (services/stream_rank.py), asked by the
+    board's NBA ids; a bare read asks for none."""
     from services import stream_rank
 
     asked = []
 
     async def engine(league_info, nba_ids, **kwargs):
         asked.append((dict(nba_ids), kwargs["context"]))
-        return {1: 28.4}
+        return {1: 31.25}
 
     monkeypatch.setattr(svc, "_values_for", lambda league_info, ids: ("fpts", {}, {1: 1641705}))
     monkeypatch.setattr(stream_rank, "season_prices", engine)
-    monkeypatch.setattr(svc, "_season_prices", lambda *a: pytest.fail("Python priced it"))
-    assert read().players[0].live_season == 28.4
+    full, bare = read(), bare_read()
+
     assert asked == [({1: 1641705}, {"team_id": 1, "caller": "lineup_read"})]
-
-    async def cannot(league_info, nba_ids, **kwargs):
-        return None
-
-    monkeypatch.setattr(stream_rank, "season_prices", cannot)
-    monkeypatch.setattr(svc, "_season_prices", lambda league_info, espn_ids: {1: 31.25})
-    assert read().players[0].live_season == 31.25
+    assert full.players[0].live_season == 31.25 and bare.players[0].live_season is None
+    valued = asyncio.run(svc.LineupReadService.add_values(1, LEAGUE, bare))
+    assert valued.players[0].live_season == 31.25 and valued.model_dump() == full.model_dump()
 
 
 @pytest.mark.unit
-def test_a_board_with_no_prices_to_read_is_the_board_it_was(espn, monkeypatch):
+def test_a_board_the_engine_can_t_price_is_the_board_it_was(espn, monkeypatch):
+    """The prices sharpen a drop choice: one the service can't answer leaves them off, and the read
+    stands. Nothing prices them in Python."""
+    from services import optimizer_client, stream_rank
+
     assert read().players[0].live_season is None                     # nothing stored: the suite's default
 
-    def down(league_info, espn_ids):
-        raise RuntimeError("database unavailable")
+    async def cannot(league_info, nba_ids, **kwargs):
+        raise optimizer_client.unavailable()
 
-    monkeypatch.setattr(svc, "_season_prices", down)
-    assert read().players[0].live_season is None                     # a failed lookup never fails the read
-
-
-@pytest.mark.unit
-def test_the_season_prices_are_asked_under_the_boards_scoring_only_when_there_is_a_projection(monkeypatch):
-    from services.scoring.resolver import ResolvedScoring
-
-    scoring = ResolvedScoring("points", None, True, {"pts": 1.0})
-    resolved, asked = [], []
-
-    class Found:
-        def season_by_espn_id(self):
-            return {1: 20.5}
-
-    def prices_soft(scoring_, nba_ids=(), *, espn_ids=(), today=None):
-        asked.append((scoring_, list(espn_ids)))
-        return Found()
-
-    monkeypatch.setattr(svc.EspnService, "_scoring_for", staticmethod(lambda li: resolved.append(li) or scoring))
-    monkeypatch.setattr(svc.live_price_service, "prices_soft", prices_soft)
-
-    assert svc._season_prices(LEAGUE, [1, 2]) == {} and resolved == []     # no projection: nothing resolved
-    monkeypatch.setattr(svc.live_price_service, "available", lambda today=None: True)
-    assert svc._season_prices(LEAGUE, [1, 2]) == {1: 20.5}
-    assert asked == [(scoring, [1, 2])] and resolved == [LEAGUE]
+    monkeypatch.setattr(svc, "_values_for", lambda league_info, ids: ("fpts", {}, {1: 1641705}))
+    monkeypatch.setattr(stream_rank, "season_prices", cannot)
+    board = read()
+    assert board.players[0].live_season is None and board.players[0].nba_player_id == 1641705
