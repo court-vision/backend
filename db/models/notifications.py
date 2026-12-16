@@ -50,9 +50,10 @@ class NotificationPreference(BaseModel):
     # open roster spots, never dropping anyone); notify is stored by nothing yet
     daily_actions_level = CharField(max_length=8, default="off")
     email = CharField(max_length=255, null=True)
-    # How the account's alerts go out (migration 0074): email | push | both. Email until the
-    # account's first device turns push on, which sets both; push with no device left emails.
-    delivery = CharField(max_length=8, default="email")
+    # How the account's alerts go out (migration 0074): email | push | both, or None until the
+    # account picks (it emails). The first device to turn push on for an account that never
+    # picked sets both; push with no device left emails.
+    delivery = CharField(max_length=8, null=True)
     created_at = DateTimeField(default=datetime.utcnow)
     updated_at = DateTimeField(default=datetime.utcnow)
 

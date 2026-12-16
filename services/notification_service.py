@@ -145,9 +145,14 @@ class NotificationService:
         )
 
         text = self._moves_text(moves)
+        # Why auto-lineup couldn't apply them, and what to do (reconnect ESPN), comes first: a
+        # push-only account gets no email to read it in
+        lead = " ".join(line if line[-1] in ".!?" else f"{line}." for line in
+                        (line.strip() for line in extra_lines or []) if line)
+        text = " ".join(part for part in (lead, f"{self._team_name(team)}: {text}" if text else "") if part)
         payload = self._push_payload(
             subject, body, kind="lineup_alert", team_id=self._team_id(team), tag=self._lineup_tag(team),
-            text=f"{self._team_name(team)}: {text}" if text else None,
+            text=text or None,
         )
         return self._deliver(email, self._user_id(user), subject, body, payload)
 
@@ -279,11 +284,15 @@ class NotificationService:
             subject=subject,
         )
 
+        # Led as the email heads its moves: unconfirmed, a write that may have gone, or a suggestion
         text = self._moves_text(result.get("moves") or [])
-        if text and result.get("outcome") != "applied":
+        if text and result.get("outcome") == "applied":
+            if result.get("verified") is False:
+                text = f"{PUSH_UNVERIFIED}{text}"
+        elif text and result.get("outcome") == "failed" and result.get("reason") == "write_uncertain":
+            text = f"Tried on ESPN, not confirmed: {text}"
+        elif text:
             text = f"Suggested: {text}"
-        elif text and result.get("verified") is False:
-            text = f"{PUSH_UNVERIFIED}{text}"
         payload = self._push_payload(
             subject, body, kind="late_scratch", team_id=self._team_id(team), tag=self._lineup_tag(team),
             text=text or None,
@@ -761,7 +770,9 @@ class NotificationService:
     def _deliver(self, to: str, user_id: Optional[int], subject: str, body: str, payload: dict) -> NotificationResult:
         """Send one alert the way the account chose: email, push to each of its devices, or both.
         Push with no device left, or with no push taken, emails instead, so an alert is never lost.
-        `success` is the email going, or a push service taking the push."""
+        `success` is a push service taking the push for Push, and the email going otherwise: with Both,
+        a failed email stays a failure whatever the push did, so a caller that retries one still does
+        (a push service taking a push is no proof the device showed it)."""
         mode, devices = self._push_targets(user_id)
         pushed = sum(1 for outcome in self.push_to(devices, payload) if outcome.ok) if devices else 0
         if mode == "push" and pushed:
@@ -772,9 +783,6 @@ class NotificationService:
             self.log.info("push_fell_back_to_email", user_id=user_id, kind=payload.get("kind"), devices=len(devices))
         result = self._send_email(to, subject, body)
         result.pushed = pushed
-        if pushed and not result.success:
-            # Both: the email failed but the push reached them (the error stays on the result)
-            result.success = True
         return result
 
     def _push_targets(self, user_id: Optional[int]) -> tuple[str, list]:
@@ -829,21 +837,22 @@ class NotificationService:
         try:
             from db.models.notifications import PushSubscription
 
-            gone = [d.id for d, o in zip(devices, outcomes) if o.gone]
-            took = [d.id for d, o in zip(devices, outcomes) if o.ok]
-            failed = [(d.id, o) for d, o in zip(devices, outcomes) if not o.ok and not o.gone]
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
             with _db():
-                if gone:
-                    PushSubscription.delete().where(PushSubscription.id.in_(gone)).execute()
-                if took:
-                    PushSubscription.update(
-                        last_sent_at=datetime.now(timezone.utc).replace(tzinfo=None), failures=0, last_error=None,
-                    ).where(PushSubscription.id.in_(took)).execute()
-                for device_id, outcome in failed:
-                    PushSubscription.update(
-                        failures=PushSubscription.failures + 1,
-                        last_error=(outcome.error or f"HTTP {outcome.status}")[:500],
-                    ).where(PushSubscription.id == device_id).execute()
+                for device, outcome in zip(devices, outcomes):
+                    # The row as it was sent to: one re-subscribed since (new keys) or taken over by
+                    # another account is a new enrollment this answer says nothing about
+                    sent_to = ((PushSubscription.id == device.id) & (PushSubscription.user == device.user_id)
+                               & (PushSubscription.p256dh == device.p256dh))
+                    if outcome.gone:
+                        PushSubscription.delete().where(sent_to).execute()
+                    elif outcome.ok:
+                        PushSubscription.update(last_sent_at=now, failures=0, last_error=None).where(sent_to).execute()
+                    else:
+                        PushSubscription.update(
+                            failures=PushSubscription.failures + 1,
+                            last_error=(outcome.error or f"HTTP {outcome.status}")[:500],
+                        ).where(sent_to).execute()
         except Exception as e:
             self.log.warning("push_bookkeeping_failed", error=f"{type(e).__name__}: {e}")
 

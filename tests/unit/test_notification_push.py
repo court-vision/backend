@@ -100,10 +100,11 @@ def test_push_with_no_device_emails(account):
     assert result.success and account.pushed == [] and len(account.emails) == 1
 
 
-def test_both_counts_as_sent_when_only_the_push_went(account):
+def test_both_is_unsent_while_its_email_fails_even_when_the_push_went(account):
+    # The caller's retry (lineup alerts) still sends the email the account asked for
     account.email_ok = False
     result = NotificationService().send_lineup_alert(USER, TEAM, [START_WEMBY], [], "7:30 PM")
-    assert result.success is True and result.pushed == 2 and result.error == "resend down"
+    assert result.success is False and result.pushed == 2 and result.error == "resend down"
 
 
 def test_email_only_never_pushes(account):
@@ -187,6 +188,23 @@ def test_late_scratch_applied_but_unconfirmed_says_so(account):
     p = payload(account)
     assert p["title"] == "Victor Wembanyama ruled out: Court Vision benched him for Wemby's Team"
     assert p["body"] == "Not yet confirmed by ESPN. Bench Victor Wembanyama (OUT); Start Bench Guy at C"
+
+
+def test_late_scratch_write_that_may_have_gone_is_not_a_suggestion(account):
+    result = {"outcome": "failed", "reason": "write_uncertain", "level": "act", "player_name": "Victor Wembanyama",
+              "verdict": "out", "moves": [{"player_id": 1, "name": "Victor Wembanyama", "role": "bench"}]}
+    NotificationService().send_late_scratch_result(USER, TEAM, result)
+    assert payload(account)["body"] == "Tried on ESPN, not confirmed: Bench Victor Wembanyama"
+
+
+def test_lineup_alert_after_auto_lineup_failed_says_why_first(account):
+    NotificationService().send_lineup_alert(
+        USER, TEAM, [START_WEMBY], [], "7:30 PM",
+        extra_lines=["Auto-lineup could not apply these moves: ESPN sign-in expired",
+                     "Reconnect ESPN in Account to let it apply them."])
+    assert payload(account)["body"] == (
+        "Auto-lineup could not apply these moves: ESPN sign-in expired. Reconnect ESPN in Account to let it "
+        "apply them. Wemby's Team: Start Victor Wembanyama at C (vs LAL · 7:30 PM)")
 
 
 def test_daily_actions_unconfirmed_add_leads_the_push(account):

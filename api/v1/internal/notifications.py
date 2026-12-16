@@ -7,6 +7,7 @@ Uses Clerk authentication (same as teams, matchups, etc.).
 """
 
 import asyncio
+from datetime import datetime, timezone
 from typing import Optional
 
 from cv_core.web_push import is_push_endpoint, vapid_public_key
@@ -15,7 +16,7 @@ from fastapi import APIRouter, Depends
 from api.deps import UserContext, get_db_user
 from core.errors import BadRequestError, NotFoundError
 from core.settings import settings
-from db.base import db_operation, run_db
+from db.base import db, db_operation, run_db
 from db.models.teams import Team
 from db.models.notifications import NotificationPreference, NotificationTeamPreference, PushSubscription
 from schemas.common import ApiStatus
@@ -68,7 +69,7 @@ def get_preferences(user: UserContext = Depends(get_db_user)):
             late_scratch_level=prefs.late_scratch_level,
             daily_actions_level=prefs.daily_actions_level,
             email=prefs.email,
-            delivery=prefs.delivery,
+            delivery=prefs.delivery or "email",
         )
     else:
         # Return defaults
@@ -123,7 +124,8 @@ def update_preferences(
             late_scratch_level=req.late_scratch_level or "off",
             daily_actions_level=req.daily_actions_level or "off",
             email=req.email,
-            delivery=req.delivery or "email",
+            # Left out: not picked yet, so the first device still sets Both
+            delivery=req.delivery,
         )
 
     data = NotificationPreferenceResp(
@@ -136,7 +138,7 @@ def update_preferences(
         late_scratch_level=prefs.late_scratch_level,
         daily_actions_level=prefs.daily_actions_level,
         email=prefs.email,
-        delivery=prefs.delivery,
+        delivery=prefs.delivery or "email",
     )
 
     return NotificationPreferenceResponse(
@@ -311,7 +313,7 @@ def _state(user_id: int) -> PushStateResp:
     return PushStateResp(
         enabled=public_key is not None,
         public_key=public_key,
-        delivery=prefs.delivery if prefs is not None else "email",
+        delivery=(prefs.delivery if prefs is not None else None) or "email",
         devices=[_device(row) for row in _devices(user_id)],
     )
 
@@ -329,45 +331,50 @@ def get_push(user: UserContext = Depends(get_db_user)):
 def add_push_device(req: PushDeviceReq, user: UserContext = Depends(get_db_user)):
     """Turn push on in this browser: store its subscription. The endpoint is the device, so the same
     browser subscribing again replaces its row (another account's included: the browser is now this
-    one's). An account's first device switches its delivery from Email to Both, so nothing it got by
-    email stops; the account keeps its MAX_PUSH_DEVICES newest devices."""
+    one's, and starts afresh). The first device of an account that never picked a delivery sets Both,
+    so nothing it got by email stops; the account keeps this device and its newest others, up to
+    MAX_PUSH_DEVICES."""
     if _public_key() is None:
         raise BadRequestError("PUSH_OFF", "Push alerts aren't switched on for Court Vision yet")
     if not is_push_endpoint(req.endpoint):
         raise BadRequestError("PUSH_ENDPOINT", "That isn't a browser push service's address")
     user_id = user.user_id
     label = (req.label or "").strip()[:80] or None
-    first = not PushSubscription.select().where(PushSubscription.user == user_id).exists()
-    existing = PushSubscription.get_or_none(PushSubscription.endpoint == req.endpoint)
-    if existing is not None:
-        existing.user = user_id
-        existing.p256dh = req.p256dh
-        existing.auth = req.auth
-        existing.label = label or existing.label
-        existing.failures = 0
-        existing.last_error = None
-        existing.save()
-        device = existing
-    else:
-        device = PushSubscription.create(user=user_id, endpoint=req.endpoint, p256dh=req.p256dh, auth=req.auth,
-                                         label=label)
-    # This browser stays whatever its row's age (one taken over from another account keeps its id);
-    # the oldest of the account's other devices go past the cap
-    others = [row.id for row in _devices(user_id) if row.id != device.id]
-    keep = others[-(MAX_PUSH_DEVICES - 1):]
-    PushSubscription.delete().where(
-        (PushSubscription.user == user_id) & PushSubscription.id.not_in(keep + [device.id])
-    ).execute()
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    with db.atomic():
+        existing = PushSubscription.get_or_none(PushSubscription.endpoint == req.endpoint)
+        if existing is None:
+            device = PushSubscription.create(user=user_id, endpoint=req.endpoint, p256dh=req.p256dh,
+                                             auth=req.auth, label=label)
+        else:
+            if existing.user_id != user_id:
+                # Taken over from another account: none of that account's name for it or history
+                existing.label, existing.created_at, existing.last_sent_at = label, now, None
+            else:
+                existing.label = label or existing.label
+            existing.user = user_id
+            existing.p256dh = req.p256dh
+            existing.auth = req.auth
+            existing.failures = 0
+            existing.last_error = None
+            existing.save()
+            device = existing
+        # One statement, so a device another request adds meanwhile is either among the newest it
+        # reads or not seen at all, never deleted for being missing from an older list
+        others = (PushSubscription.user == user_id) & (PushSubscription.id != device.id)
+        newest = (PushSubscription.select(PushSubscription.id).where(others)
+                  .order_by(PushSubscription.id.desc()).limit(MAX_PUSH_DEVICES - 1))
+        PushSubscription.delete().where(others & PushSubscription.id.not_in(newest)).execute()
 
-    if first:
-        prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)
-        if prefs is None:
-            # No row reads as lineup alerts off (data-platform's lineup alerts and the GET above):
-            # the row made here says so, so turning push on changes nothing but the delivery
-            NotificationPreference.create(user=user_id, lineup_alerts_enabled=False, delivery="both")
-        elif prefs.delivery == "email":
-            prefs.delivery = "both"
-            prefs.save()
+        # Both for an account that never picked: no row reads as lineup alerts off (data-platform's
+        # lineup alerts and the GET above), so the row made here says so and turning push on changes
+        # nothing but the delivery. Conditional writes, so a choice saved meanwhile stands.
+        NotificationPreference.insert(
+            user=user_id, lineup_alerts_enabled=False, delivery="both", created_at=now, updated_at=now,
+        ).on_conflict_ignore().execute()
+        NotificationPreference.update(delivery="both", updated_at=now).where(
+            (NotificationPreference.user == user_id) & NotificationPreference.delivery.is_null()
+        ).execute()
     return PushStateResponse(status=ApiStatus.SUCCESS, message="Push alerts on for this device",
                              data=_state(user_id))
 

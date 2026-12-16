@@ -10,9 +10,10 @@
 -- answering 404 or 410 means the row is dropped. A user's rows go with the user.
 --
 -- usr.notification_preferences.delivery: how the account's alerts go out, email, push or
--- both. Email until the account's first device turns push on, which sets both (the step 2
--- plan James approved 2026-12-15: nothing that emailed stops). Push with no device left emails.
--- Per account, not per team: devices belong to the person, not to a league.
+-- both. NULL until the account picks one, which emails; the first device to turn push on
+-- for an account that never picked sets both (the step 2 plan James approved 2026-12-15:
+-- nothing that emailed stops), once, so a later device never overrides a choice. Push with
+-- no device left emails. Per account, not per team: devices belong to the person.
 
 CREATE TABLE IF NOT EXISTS usr.push_subscriptions (
     id serial PRIMARY KEY,
@@ -33,7 +34,7 @@ CREATE TABLE IF NOT EXISTS usr.push_subscriptions (
 CREATE INDEX IF NOT EXISTS push_subscriptions_user_id ON usr.push_subscriptions (user_id);
 
 ALTER TABLE usr.notification_preferences
-    ADD COLUMN IF NOT EXISTS delivery varchar(8) NOT NULL DEFAULT 'email';
+    ADD COLUMN IF NOT EXISTS delivery varchar(8);
 ALTER TABLE usr.notification_preferences
     DROP CONSTRAINT IF EXISTS notification_preferences_delivery_check;
 ALTER TABLE usr.notification_preferences

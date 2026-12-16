@@ -120,6 +120,21 @@ def test_the_first_device_switches_email_to_both_and_a_later_choice_stands(keyed
     assert prefs(user).delivery == "push"
 
 
+def test_a_choice_of_email_stands_after_every_device_goes_and_one_comes_back(keyed):
+    user = _user(1)
+    add(user, 1)
+    route.update_preferences.__wrapped__(NotificationPreferenceReq(delivery="email"), user)
+    route.remove_push_device.__wrapped__(PushEndpointReq(endpoint=endpoint(1)), user)
+    assert add(user, 1).delivery == "email"  # the account picked: a device never overrides that
+
+
+def test_preferences_saved_without_a_delivery_leave_it_unpicked(keyed):
+    user = _user(1)
+    route.update_preferences.__wrapped__(NotificationPreferenceReq(alert_minutes_before=60), user)
+    assert prefs(user).delivery is None and route.get_preferences.__wrapped__(user).data.delivery == "email"
+    assert add(user, 1).delivery == "both"
+
+
 def test_preferences_carry_the_delivery_and_leaving_it_out_keeps_it(keyed):
     user = _user(1)
     assert route.get_preferences.__wrapped__(user).data.delivery == "email"
@@ -140,6 +155,26 @@ def test_the_same_browser_again_replaces_its_row_whoever_had_it(keyed):
     assert [d.label for d in state.devices] == ["Shared iPad"]
     assert route.get_push.__wrapped__(first).data.devices == []
     assert PushSubscription.select().count() == 1
+
+
+def test_a_browser_taken_over_brings_none_of_the_old_account_along(keyed):
+    first, second = _user(1), _user(2)
+    add(first, 1, "James's iPhone")
+    PushSubscription.update(last_sent_at=datetime(2026, 12, 15, 9, 0)).execute()
+    state = route.add_push_device.__wrapped__(
+        PushDeviceReq(endpoint=endpoint(1), p256dh="k", auth="a", label=None), second).data
+    assert [(d.label, d.last_sent_at) for d in state.devices] == [(None, None)]
+
+
+def test_an_answer_for_an_older_enrollment_leaves_the_new_one_alone(keyed):
+    first, second = _user(1), _user(2)
+    add(first, 1)
+    sent_to = PushSubscription.get()  # the row as an alert read it
+    route.add_push_device.__wrapped__(
+        PushDeviceReq(endpoint=endpoint(1), p256dh="new-key", auth="a", label="iPad"), second)
+    NotificationService()._record_pushes([sent_to], [PushOutcome(ok=False, status=410, gone=True)])
+    row = PushSubscription.get()
+    assert row.user_id == second.user_id and row.p256dh == "new-key"
 
 
 def test_an_account_keeps_its_ten_newest_devices(keyed):
