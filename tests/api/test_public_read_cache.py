@@ -597,6 +597,24 @@ def test_a_game_still_moving_or_missing_its_period_line_is_not_cached(client, mo
     assert caches.GAME_DETAIL.stats()["entries"] == caches.GAME_DETAIL_SETTLED.stats()["entries"] == 0
 
 
+def test_a_final_whose_win_chance_the_service_did_not_answer_is_asked_again(client, monkeypatch, frozen_nba_date):
+    from services import game_chance
+    monkeypatch.setattr(game_chance.optimizer_client, "enabled", lambda: True)
+    without = stub(monkeypatch, "game_detail_service", "GameDetailService", "get_game", GAME_DETAIL)
+    frozen_nba_date(date(2026, 3, 4))
+
+    client.get("/v1/games/2026-03-04/0022500900"), client.get("/v1/games/2026-03-04/0022500900")
+
+    assert without.await_count == 2
+    assert caches.GAME_DETAIL.stats()["entries"] == 0
+
+    snapshot = GAME_DETAIL.data.score_history[0].model_copy(update={"home_win_chance": 0.71})
+    answered = GAME_DETAIL.model_copy(update={"data": GAME_DETAIL.data.model_copy(update={"score_history": [snapshot]})})
+    stub(monkeypatch, "game_detail_service", "GameDetailService", "get_game", answered)
+    assert client.get("/v1/games/2026-03-04/0022500900").headers["x-cache"] == "MISS"
+    assert caches.GAME_DETAIL.stats()["entries"] == 1
+
+
 def test_game_keys_separate_games_and_nights(client, monkeypatch, frozen_nba_date):
     service = stub(monkeypatch, "game_detail_service", "GameDetailService", "get_game", GAME_DETAIL)
 

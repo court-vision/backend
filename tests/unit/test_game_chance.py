@@ -105,3 +105,28 @@ def test_nothing_is_asked_without_snapshots_the_service_or_a_season(service, mon
     monkeypatch.setattr(game_chance.optimizer_client, "enabled", lambda: False)
     assert chances()[0] == [None, None, None]
     assert sent == []
+
+
+def test_an_ask_past_the_limit_shows_no_chance_and_frees_nothing(service, monkeypatch):
+    sent, state = service
+    monkeypatch.setattr(game_chance, "_in_flight", game_chance.AT_ONCE)
+    assert chances()[0] == [None, None, None]
+    assert sent == [] and game_chance._in_flight == game_chance.AT_ONCE
+
+
+def test_every_ask_gives_its_slot_back(service):
+    _, state = service
+    chances()
+    state["answer"] = httpx.ConnectError("refused")
+    chances()
+    assert game_chance._in_flight == 0
+
+
+def test_a_sheet_misses_its_chance_only_when_the_service_was_asked_and_gave_none(service, monkeypatch):
+    _, answered = chances()
+    assert not game_chance.missing(answered, GAME)
+    assert game_chance.missing(HISTORY, GAME)
+    assert not game_chance.missing([], GAME)
+    assert not game_chance.missing(HISTORY, "not-a-game")
+    monkeypatch.setattr(game_chance.optimizer_client, "enabled", lambda: False)
+    assert not game_chance.missing(HISTORY, GAME)

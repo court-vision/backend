@@ -29,6 +29,11 @@ from services import optimizer_client
 PATH = "/v1/games/chance"
 # a formula per snapshot: an answer that takes longer than this is a service in trouble
 TIMEOUT = httpx.Timeout(3.0, connect=0.5)
+# Asks in flight at once in a process. Each holds a thread of the default pool, which the stream
+# planner and the league's other features calls share, for up to TIMEOUT; a read past this shows
+# no chance rather than queue there behind them.
+AT_ONCE = 4
+_in_flight = 0
 
 # Both teams' finished games this season before the game's date, and all of last season's
 # (preseason and All-Star games left out), as (season, team, games, summed margin).
@@ -91,11 +96,17 @@ def _chances(answer: Any, count: int) -> list[Optional[float]]:
 async def with_chances(history: list[GameScoreSnapshot], *, game_id: str, game_date: date,
                        home: str, away: str) -> list[GameScoreSnapshot]:
     """`history` with the home side's chance on every snapshot the service could read; as it
-    came when there is nothing to send, the service isn't set up or can't answer."""
+    came when there is nothing to send, the service isn't set up, is already asked `AT_ONCE`
+    times, or can't answer."""
+    global _in_flight
     season = season_for(game_id)
     if not history or season is None or not optimizer_client.enabled():
         return history
     log = get_logger()
+    if _in_flight >= AT_ONCE:
+        log.warning("game_chance_busy", in_flight=_in_flight, game_id=game_id)
+        return history
+    _in_flight += 1
     try:
         sides = await run_db("games.chance_records", records, season, game_date, home, away)
         body = {"home": sides[home], "away": sides[away], "moments": moments(history)}
@@ -106,4 +117,14 @@ async def with_chances(history: list[GameScoreSnapshot], *, game_id: str, game_d
     except Exception as exc:
         log.warning("game_chance_failed", error=type(exc).__name__, detail=str(exc)[:200], game_id=game_id)
         return history
+    finally:
+        _in_flight -= 1
     return [s.model_copy(update={"home_win_chance": c}) for s, c in zip(history, chances)]
+
+
+def missing(history: list[GameScoreSnapshot], game_id: str) -> bool:
+    """Whether the service is set up for this game but no snapshot of `history` carries a chance:
+    the ask failed or was turned away, so a cache should ask again rather than keep the sheet
+    without one. (An answer always has one: a final's last snapshot, or the tip's.)"""
+    return (bool(history) and season_for(game_id) is not None and optimizer_client.enabled()
+            and all(s.home_win_chance is None for s in history))
