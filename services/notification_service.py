@@ -62,6 +62,8 @@ PUSH_URL_AUTOMATION = "/account?v=automation"
 # A push's text comes from the email's: these lines only frame it
 PUSH_SKIP_PREFIXES = ("Team:", "First game today:", "Pickup for:", "Stream lane on:")
 PUSH_MOVES_SHOWN = 3
+# A push's lead when the moves it lists were made but ESPN's re-read didn't confirm them
+PUSH_UNVERIFIED = "Not yet confirmed by ESPN. "
 
 
 @contextmanager
@@ -182,7 +184,7 @@ class NotificationService:
 
         text = self._moves_text(moves)
         if text and verified is False:
-            text = f"Not yet confirmed by ESPN. {text}"
+            text = f"{PUSH_UNVERIFIED}{text}"
         payload = self._push_payload(
             subject, body, kind="auto_lineup", team_id=self._team_id(team), tag=self._lineup_tag(team),
             text=text or None,
@@ -280,6 +282,8 @@ class NotificationService:
         text = self._moves_text(result.get("moves") or [])
         if text and result.get("outcome") != "applied":
             text = f"Suggested: {text}"
+        elif text and result.get("verified") is False:
+            text = f"{PUSH_UNVERIFIED}{text}"
         payload = self._push_payload(
             subject, body, kind="late_scratch", team_id=self._team_id(team), tag=self._lineup_tag(team),
             text=text or None,
@@ -317,8 +321,12 @@ class NotificationService:
 
         # What was made, as the email lists it ("  - Moved X to IR"); a refusal's first line otherwise
         made = [line[4:] for line in body.splitlines() if line.startswith("  - ")]
+        text = self._join([line.removesuffix(UNVERIFIED_SUFFIX) for line in made])
+        if text and any(add.get("verified") is False for add in result.get("adds") or []):
+            # Said first, so a cut text or "and N more" never hides it
+            text = f"{PUSH_UNVERIFIED}{text}"
         payload = self._push_payload(
-            subject, body, kind="daily_actions", team_id=self._team_id(team), text=self._join(made) or None,
+            subject, body, kind="daily_actions", team_id=self._team_id(team), text=text or None,
         )
         return self._deliver(email, self._user_id(user), subject, body, payload)
 

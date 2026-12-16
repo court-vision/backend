@@ -178,6 +178,27 @@ def test_daily_actions_lists_what_was_made(account):
     assert p["body"] == "Moved Bench Guy to IR; Picked up Victor Wembanyama (SAS) for an open roster spot"
 
 
+def test_late_scratch_applied_but_unconfirmed_says_so(account):
+    result = {"outcome": "applied", "level": "act", "player_name": "Victor Wembanyama", "verdict": "out",
+              "verified": False,
+              "moves": [{"player_id": 1, "name": "Victor Wembanyama", "role": "bench", "note": "OUT"},
+                        {"player_id": 2, "name": "Bench Guy", "role": "start", "to_slot": "C"}]}
+    NotificationService().send_late_scratch_result(USER, TEAM, result)
+    p = payload(account)
+    assert p["title"] == "Victor Wembanyama ruled out: Court Vision benched him for Wemby's Team"
+    assert p["body"] == "Not yet confirmed by ESPN. Bench Victor Wembanyama (OUT); Start Bench Guy at C"
+
+
+def test_daily_actions_unconfirmed_add_leads_the_push(account):
+    result = {"outcome": "applied", "ir_moves": [{"name": f"Hurt {n}", "to_slot": "IR"} for n in range(3)],
+              "adds": [{"player": {"name": "Victor Wembanyama", "team": "SAS"}, "verified": False}]}
+    NotificationService().send_daily_actions_result(USER, TEAM, result)
+    body = payload(account)["body"]
+    # The unconfirmed add is the fourth line made, past what the push lists: the lead still says it
+    assert body.startswith("Not yet confirmed by ESPN. Moved Hurt 0 to IR") and body.endswith("and 1 more")
+    assert "please check" not in body
+
+
 def test_daily_actions_refused_says_why(account):
     NotificationService().send_daily_actions_result(USER, TEAM, {"outcome": "rejected", "reason": "ESPN said no"})
     assert payload(account)["body"].startswith("Your Daily actions are at Act, but ESPN didn't take the first move")

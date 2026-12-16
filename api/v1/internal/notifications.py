@@ -347,10 +347,17 @@ def add_push_device(req: PushDeviceReq, user: UserContext = Depends(get_db_user)
         existing.failures = 0
         existing.last_error = None
         existing.save()
+        device = existing
     else:
-        PushSubscription.create(user=user_id, endpoint=req.endpoint, p256dh=req.p256dh, auth=req.auth, label=label)
-    keep = [row.id for row in _devices(user_id)][-MAX_PUSH_DEVICES:]
-    PushSubscription.delete().where((PushSubscription.user == user_id) & PushSubscription.id.not_in(keep)).execute()
+        device = PushSubscription.create(user=user_id, endpoint=req.endpoint, p256dh=req.p256dh, auth=req.auth,
+                                         label=label)
+    # This browser stays whatever its row's age (one taken over from another account keeps its id);
+    # the oldest of the account's other devices go past the cap
+    others = [row.id for row in _devices(user_id) if row.id != device.id]
+    keep = others[-(MAX_PUSH_DEVICES - 1):]
+    PushSubscription.delete().where(
+        (PushSubscription.user == user_id) & PushSubscription.id.not_in(keep + [device.id])
+    ).execute()
 
     if first:
         prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)

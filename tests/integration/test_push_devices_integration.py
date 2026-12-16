@@ -150,6 +150,16 @@ def test_an_account_keeps_its_ten_newest_devices(keyed):
     assert endpoints == [endpoint(n) for n in range(2, 12)]
 
 
+def test_a_browser_taken_over_at_the_cap_is_kept_over_the_oldest(keyed):
+    user, other = _user(1), _user(2)
+    add(other, 99)  # the oldest row of all, another account's
+    for n in range(1, 11):
+        add(user, n)
+    add(user, 99)  # the same browser, now this account's: its old row id must not cost it its place
+    endpoints = {d.endpoint for d in route.get_push.__wrapped__(user).data.devices}
+    assert endpoint(99) in endpoints and endpoint(1) not in endpoints and len(endpoints) == 10
+
+
 def test_only_a_push_service_endpoint_is_taken(keyed):
     user = _user(1)
     with pytest.raises(BadRequestError) as refused:
