@@ -26,6 +26,7 @@ from schemas.teams import (
     TopPerformer,
     InjuredPlayer,
 )
+from services.game_chance import with_chances
 from services.game_detail_service import score_history as score_history_for
 from services.providers.blocking import run_blocking_provider
 
@@ -209,6 +210,11 @@ class NBATeamLiveGameService:
                     "nba_team.live_extras", NBATeamLiveGameService._live_extras,
                     game, status, team_id, context["player_ids"],
                 )
+                score_history = extras["score_history"]
+                if game["game_id"]:
+                    score_history = await with_chances(score_history, game_id=game["game_id"],
+                                                       game_date=game["game_date"], home=game["home_team"],
+                                                       away=game["away_team"])
                 return NBATeamLiveGameResp(
                     status=ApiStatus.SUCCESS,
                     message=f"Today's game for {context['team_name']}",
@@ -222,7 +228,7 @@ class NBATeamLiveGameService:
                         home_top_performers=extras["home_performers"],
                         away_top_performers=extras["away_performers"],
                         injured_players=extras["injured"], is_today=True,
-                        is_upcoming=status == "scheduled", score_history=extras["score_history"],
+                        is_upcoming=status == "scheduled", score_history=score_history,
                     ),
                 )
 
