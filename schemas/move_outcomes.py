@@ -27,7 +27,8 @@ class MoveOutcome(ApiModel):
     add: Optional[MoveOutcomePlayer] = None
     drop: Optional[MoveOutcomePlayer] = None
     paired: bool
-    # {"day" | "matchup" | "two_weeks": {start, end, complete, add, drop, net | edge}, "held_through"}
+    # {"day" | "matchup" | "two_weeks": {start, end, complete, add, drop, net | edge}, "held_through",
+    #  "through" (the team's last stored day the rebuild read)}
     windows: dict[str, Any]
     forecast: Optional[dict[str, Any]] = None    # a Dime proposal's projection, beside the result
     reason: Optional[str] = None

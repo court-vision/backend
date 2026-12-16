@@ -340,6 +340,21 @@ def test_a_move_says_who_made_it_and_whether_the_add_is_still_there():
     assert drop_only["add"] is None and "still_held" not in drop_only
 
 
+def test_still_held_is_read_against_the_day_the_ledger_last_saw():
+    # A snapshot for Nov 5 landed but the ledger's rebuild has not run since Nov 4: the add
+    # that was still there on Nov 4 is still held, not dropped.
+    ahead = {1: date(2026, 11, 5), 4: date(2026, 11, 5)}
+    row = move(windows={"held_through": "2026-11-04", "through": "2026-11-04"})
+    assert lo.activity_view(row, Q, ahead, {})["still_held"] is True
+    assert lo.summarize_activity([row], Q, ahead, {})[0]["adds_still_held"] == 1
+    # a player gone before the ledger's own last day is dropped whatever the snapshots say
+    gone = lo.activity_view(move(windows={"held_through": "2026-11-02", "through": "2026-11-04"}), Q, ahead, {})
+    assert gone["still_held"] is False and gone["held_through"] == "2026-11-02"
+    # a row from before the rebuild stored its day falls back to the newest snapshot
+    old = lo.activity_view(move(windows={"held_through": "2026-11-04"}), Q, ahead, {})
+    assert old["still_held"] is False
+
+
 def test_only_the_user_s_own_moves_carry_their_source():
     mine = lo.activity_view(move(team_id_id=21, provider_team_id=1, source="lane"), Q, THROUGH, {})
     assert mine["mine"] is True and mine["source"] == "lane"
