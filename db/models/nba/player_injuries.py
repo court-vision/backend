@@ -91,11 +91,6 @@ class PlayerInjury(BaseModel):
             f"status='{self.status}')>"
         )
 
-    @property
-    def is_out(self) -> bool:
-        """Check if player is definitely out."""
-        return self.status == "Out"
-
     @classmethod
     def upsert_injury(
         cls,

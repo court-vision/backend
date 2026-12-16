@@ -1,14 +1,15 @@
 """
-services.stream_lane_service without ESPN or Postgres: the board, the pool and the schedule are
-fakes, and every repository function is an in-memory stand-in recording what was written. The
-pickups' timing rule is the real one (`scheduled_pickup_service._window_for`) over the fake
-schedule, so the lane's decision times follow the executor's whatever that rule becomes.
+services.stream_lane_service without ESPN, Postgres or the features service: the board, the pool,
+the schedule and the stream planner (`fake_plan`) are fakes, and every repository function is an
+in-memory stand-in recording what was written. The pickups' timing rule is the real one
+(`scheduled_pickup_service._window_for`) over the fake schedule, so the lane's decision times follow
+the executor's whatever that rule becomes.
 
 Covers starting a lane (its gates and what is stored), the dry run, a decision's every branch
 (switch, keep, waiting on its pickup, before the window, a provider error, the holder gone or
-adopted, an expired connection, missed days, the last day, past the end), a team's lanes deciding
-together, the tick wrapper, the user's pause / resume / stop, and what a settled lane pickup tells
-the lane.
+adopted, an expired connection, missed days, the last day, past the end, a plan the service can't
+answer), a team's lanes deciding together, the tick wrapper, the user's pause / resume / stop, and
+what a settled lane pickup tells the lane.
 """
 
 import asyncio
@@ -24,6 +25,8 @@ from schemas.espn import PlayerResp, TeamDataResp
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.stream_lane import StreamLanePlanReq, StreamLaneStartReq, StreamLaneUpdateReq
 from services import stream_lane_service as svc
+from services.multi_stream_planner import MultiStreamPlan, Switch
+from services.stream_planner import Stretch
 from services.scheduled_pickup_service import et_at
 
 PG, C, UT, BE, IR = 0, 4, 11, 12, 13
@@ -81,6 +84,53 @@ def lane(**kw):
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def fake_plan(holders, candidates, rest_by_day, slot_counts, *, adds, day_limits=None, rehold_after=2,
+              position_room=None, context=None):
+    """A stand-in for the stream planner on the features service, enough for these scenarios (and
+    Dime's, tests/unit/test_ai_fantasy.py): each spot in turn takes, on a day, the free agent worth
+    the most that day among those it may add then (waivers cleared, adds and the day's limit left,
+    its player not kept, room at his position from then on) who are worth more than its player that
+    day and over the days left; a free agent goes to one spot. A day's value is its player's own."""
+    n = len(rest_by_day)
+    left, used, taken = adds, [0] * n, set()
+    spots, switches = [], []
+    for k, holder in enumerate(holders):
+        now, row = holder, []
+        for d in range(n):
+            room = (left is None or left > 0) and d not in now.kept and \
+                (not day_limits or day_limits[d] is None or used[d] < day_limits[d])
+            better = [c for c in candidates if room and c.player_id not in taken and c.available_from <= d
+                      and d not in c.no_add and c.eligible & holder.eligible
+                      and all(r >= 1 for r in (position_room or {}).get(c.position, [1] * n)[d:])
+                      and c.values[d] > now.values[d] and sum(c.values[d:]) > sum(now.values[d:])]
+            if better:
+                best = max(better, key=lambda c: (c.values[d], sum(c.values[d:])))     # the first of equals
+                switches.append(Switch(d, k, now.player_id, best.player_id))
+                taken.add(best.player_id)
+                used[d] += 1
+                left = None if left is None else left - 1
+                now = best
+            row.append(now)
+        spots.append(row)
+    marginals = tuple(tuple(p.values[d] for d, p in enumerate(row)) for row in spots)
+    stretches = []
+    for row, values in zip(spots, marginals):
+        runs, start = [], 0
+        for d in range(1, n + 1):
+            if d == n or row[d] is not row[start]:
+                runs.append(Stretch(row[start].player_id, start, d, sum(values[start:d])))
+                start = d
+        stretches.append(tuple(runs))
+    hold_values = tuple(sum(h.values) for h in holders)
+    return MultiStreamPlan(holder_ids=tuple(h.player_id for h in holders),
+                           spots=tuple(tuple(p.player_id for p in row) for row in spots), stretches=tuple(stretches),
+                           day_values=tuple(sum(m[d] for m in marginals) for d in range(n)),
+                           value=sum(map(sum, marginals)), hold_value=sum(hold_values), adds=len(switches),
+                           switches=tuple(sorted(switches, key=lambda s: (s.day, s.spot))), optimal=True,
+                           marginals=marginals, hold_values=hold_values,
+                           considered=frozenset(c.player_id for c in candidates if any(c.values)))
 
 
 @pytest.fixture
@@ -143,6 +193,7 @@ def h(monkeypatch):
 
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(svc, "run_cpu", direct_run_cpu)
+    monkeypatch.setattr(svc.optimizer_client, "answer_plan", fake_plan)
     monkeypatch.setattr(svc, "get_provider_adapter", lambda provider: Adapter())
     monkeypatch.setattr(svc, "_load_team_for_job", lambda team_id, user_id: h.team)
     monkeypatch.setattr(svc, "_roster_slots", lambda team: {})
@@ -316,6 +367,28 @@ def test_a_keep_records_the_day_and_moves_on(h):
     rec = h.recorded[0]
     assert rec.pickup is None and [e["action"] for e in rec.events] == ["keep"]
     assert rec.fields["next_period"] == 30
+
+
+def unanswered(*args, **kwargs):
+    raise svc.optimizer_client.unavailable()
+
+
+@pytest.mark.unit
+def test_a_day_the_planner_can_t_answer_is_decided_on_the_next_run(h, monkeypatch):
+    """No plan, no move: nothing is scheduled, and the lane waits for its next run."""
+    monkeypatch.setattr(svc.optimizer_client, "answer_plan", unanswered)
+    assert decide(h, lane(), tuesday(h)) is None
+    assert h.recorded == [] and [(s.lane_id, s.fields["reason"]) for s in h.steps] == [(7, "pricing_unavailable")]
+
+
+@pytest.mark.unit
+def test_a_dry_run_the_planner_can_t_answer_is_an_error(h, monkeypatch):
+    from core.errors import ServiceUnavailableError
+    monkeypatch.setattr(svc, "datetime", _clock(NOON))
+    monkeypatch.setattr(svc.optimizer_client, "answer_plan", unanswered)
+    with pytest.raises(ServiceUnavailableError) as err:
+        run(svc.StreamLaneService.plan(TEAM, LEAGUE, StreamLanePlanReq(player_id=HOLDER)))
+    assert err.value.error_code == "PRICING_UNAVAILABLE" and h.inserted == []
 
 
 @pytest.mark.unit
@@ -858,11 +931,11 @@ def _problem():
 
 @pytest.mark.unit
 def test_rusts_plan_is_waited_for_off_the_cpu_pool(monkeypatch):
-    """A slow service must not hold a CPU slot: the call goes to a plain thread, and the CPU pool
-    is asked only for Python's plan when the service has none."""
+    """A slow service must not hold a CPU slot: the call goes to a plain thread, never the CPU pool,
+    and a plan the service can't answer is an error."""
     import threading
 
-    from services import multi_stream_planner as msp
+    from core.errors import ServiceUnavailableError
     problem, rust = _problem(), object()
     asked, cpu = [], []
     loop_thread = threading.get_ident()     # asyncio.run drives the loop on this thread
@@ -878,9 +951,10 @@ def test_rusts_plan_is_waited_for_off_the_cpu_pool(monkeypatch):
 
     monkeypatch.setattr(svc.optimizer_client, "answer_plan", answer_plan)
     monkeypatch.setattr(svc, "run_cpu", run_cpu)
-    assert asyncio.run(svc.solve_lanes("lane.plan", problem, {"caller": "test"})) is rust
+    assert asyncio.run(svc.solve_lanes(problem, {"caller": "test"})) is rust
     assert cpu == [] and asked == [(problem.args(), problem.kwargs(), {"caller": "test"})]
 
-    monkeypatch.setattr(svc.optimizer_client, "answer_plan", lambda *a, **k: None)
-    plan = asyncio.run(svc.solve_lanes("lane.plan", problem, {"caller": "test"}))
-    assert cpu == ["lane.plan"] and plan == msp.plan_streams(*problem.args(), **problem.kwargs())
+    monkeypatch.setattr(svc.optimizer_client, "answer_plan", unanswered)
+    with pytest.raises(ServiceUnavailableError) as err:
+        asyncio.run(svc.solve_lanes(problem, {"caller": "test"}))
+    assert err.value.error_code == "PRICING_UNAVAILABLE" and cpu == []

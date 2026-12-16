@@ -1,8 +1,10 @@
 """
 services.stream_lane_service's pure rules: the first day a pickup can count, the waiver gap
 from the league's waiver period, the budget (limits, usage, pickups already scheduled), the
-slots a pool player fills, the plan's inputs from a board and a pool (one spot, and several
-planned together), the projections, and how a decision compares with the projection before it.
+slots a pool player fills, the question the planner is asked from a board and a pool
+(`lane_problem`: one spot, and several planned together), the projections of a plan, and how a
+decision compares with the projection before it. The plan itself is the features service's
+(`optimizer_client.answer_plan`) since Rust plan step 7c.
 """
 
 from datetime import date, datetime, timezone
@@ -20,7 +22,7 @@ from services.stream_lane_service import (
     compare_to_projection,
     first_open_period,
     lane_budget,
-    plan_lanes,
+    lane_problem,
     projections_of,
     rehold_after_for,
 )
@@ -140,52 +142,51 @@ def fa(pid, team, *, value=22.0, positions=("SF", "F"), pos=3, available_on=None
     return PoolPlayer(pid, f"FA {pid}", team, active_slots([*positions, "UT1"]), value, pos, available_on)
 
 
-def plan(pool, *, pending_=(), adds=None, limits=None, rehold=2, day_limits=(None, None, None), roster=ROSTER,
-         holders=(HOLDER,), values=None, day_values=None):
+def problem(pool, *, pending_=(), adds=None, limits=None, rehold=2, day_limits=(None, None, None), roster=ROSTER,
+            holders=(HOLDER,), values=None, day_values=None):
     from services.stream_lane_service import Budget
-    return plan_lanes(board(roster, limits=limits), list(holders), pool, DAYS, list(pending_), Budget(adds, day_limits),
-                      rehold, values, day_values=day_values)
+    return lane_problem(board(roster, limits=limits), list(holders), pool, DAYS, list(pending_),
+                        Budget(adds, day_limits), rehold, values, day_values=day_values)
+
+
+def worth(found, pid):
+    """A holder's or a candidate's values on each day, as the planner is asked."""
+    return next(s.values for s in [*found.holders, *found.candidates] if s.player_id == pid)
+
+
+def rest(found, day):
+    return {r.player_id: r.value for r in found.rest_by_day[day]}
 
 
 @pytest.mark.unit
-def test_the_spot_is_worth_what_its_player_adds_to_each_days_lineup():
-    p = plan([])
-    # The holder plays days 0 and 2 into the open UT seat (the guard and the big have their own).
-    assert p.marginals == ((15.0, 0.0, 15.0),) and p.spots == ((HOLDER,) * 3,)
-
-
-@pytest.mark.unit
-def test_a_free_agent_who_plays_the_holders_day_off_takes_it_with_one_add():
-    p = plan([fa(10, "LAL")], adds=1)
-    # One add: switching for day 1 gives up the holder's day 2 (15) for the free agent's 22.
-    assert p.spots == ((HOLDER, 10, 10),) and p.value == 15 + 22 + 22
-    assert p.considered == {10}
+def test_the_spot_is_worth_its_player_on_each_day_his_team_plays():
+    found = problem([])
+    # The holder plays days 0 and 2; the guard and the big are the rest of the roster, IR left out
+    assert worth(found, HOLDER) == (15.0, 0.0, 15.0) and found.candidates == []
+    assert rest(found, 0) == {GUARD: 30.0, BIG: 0.0} and rest(found, 1) == {GUARD: 0.0, BIG: 0.0}
+    assert found.slots == {0: 1, 4: 1, 11: 1, 12: 3, 13: 1} and found.rehold_after == 2
 
 
 @pytest.mark.unit
 def test_a_stream_is_priced_on_its_own_night_off_the_live_projection():
-    """FA 10 averages more, but FA 12 starts tomorrow while his team's starter sits: priced on the
-    night, he is the pickup. Without the prices the averages decide, as before."""
+    """FA 12 averages less, but starts tomorrow while his team's starter sits: priced on the night."""
     pool = [fa(10, "LAL", value=22.0), fa(12, "LAL", value=14.0)]
-    assert plan(pool, adds=1).spots == ((HOLDER, 10, 10),)
+    assert [worth(problem(pool), pid) for pid in (10, 12)] == [(0.0, 22.0, 22.0), (0.0, 14.0, 14.0)]
     priced = {10: (None, 18.0, 18.0), 12: (None, 31.0, 12.0)}
-    p = plan(pool, adds=1, day_values=priced)
-    assert p.spots == ((HOLDER, 12, 12),) and p.value == 15 + 31 + 12
-    # with the adds for it, each night goes to whoever is worth more that night
-    p = plan(pool, adds=2, day_values=priced)
-    assert p.spots == ((HOLDER, 12, 10),) and p.value == 15 + 31 + 18
+    found = problem(pool, day_values=priced)
+    assert [worth(found, pid) for pid in (10, 12)] == [(0.0, 18.0, 18.0), (0.0, 31.0, 12.0)]
 
 
 @pytest.mark.unit
 def test_the_roster_is_priced_by_the_night_too_and_a_day_or_player_left_out_keeps_his_average():
     # The holder is questionable for day 0 and himself by day 2; the guard has no price at all.
-    p = plan([], day_values={HOLDER: (6.0, None, 17.5)})
-    assert p.marginals == ((6.0, 0.0, 17.5),)
+    found = problem([], day_values={HOLDER: (6.0, None, 17.5)})
+    assert worth(found, HOLDER) == (6.0, 0.0, 17.5) and rest(found, 0)[GUARD] == 30.0
     # A night the prices leave out (his team plays, the projection has no figure) keeps the average.
-    assert plan([], day_values={HOLDER: (None, None, 17.5)}).marginals == ((15.0, 0.0, 17.5),)
+    assert worth(problem([], day_values={HOLDER: (None, None, 17.5)}), HOLDER) == (15.0, 0.0, 17.5)
     # Listed out is still worth nothing, whatever the morning's projection thought.
     hurt = [player(HOLDER, "Holder", UT, "MIA", eligible=(SF, UT, BE), avg=15, pos=3, injury="OUT"), *ROSTER[1:]]
-    assert plan([], roster=hurt, day_values={HOLDER: (6.0, None, 17.5)}).marginals == ((0.0, 0.0, 0.0),)
+    assert worth(problem([], roster=hurt, day_values={HOLDER: (6.0, None, 17.5)}), HOLDER) == (0.0, 0.0, 0.0)
 
 
 @pytest.mark.unit
@@ -193,8 +194,9 @@ def test_a_value_function_is_never_overridden_by_the_live_prices():
     """The agent asks for a category: the plan is in that category's units, whatever the points prices say."""
     pool = [fa(10, "LAL", value=22.0)]
     blocks = {HOLDER: 1.0, 10: 2.5, GUARD: 0.5, BIG: 3.0}
-    with_prices = plan(pool, adds=1, values=blocks, day_values={10: (None, 99.0, 99.0), HOLDER: (99.0, None, 99.0)})
-    assert with_prices == plan(pool, adds=1, values=blocks)
+    with_prices = problem(pool, adds=1, values=blocks, day_values={10: (None, 99.0, 99.0), HOLDER: (99.0, None, 99.0)})
+    assert with_prices == problem(pool, adds=1, values=blocks)
+    assert worth(with_prices, 10) == (0.0, 2.5, 2.5) and worth(with_prices, HOLDER) == (1.0, 0.0, 1.0)
 
 
 @pytest.mark.unit
@@ -223,36 +225,35 @@ def test_the_lanes_day_values_are_each_players_expected_points_on_each_plan_day(
     found = lanes.lane_day_values(None, [HOLDER, 10, 77], [d0, d1, d2])
 
     assert found == {HOLDER: (6.0, None, 15.0), 10: (None, 10.0, 10.0)}          # 77 is not carried
-    # and the plan reads them as given
-    assert plan([fa(10, "LAL", value=22.0)], adds=1, day_values=found).marginals == ((6.0, 10.0, 10.0),)
+    # and the planner is asked with them as given
+    asked = problem([fa(10, "LAL", value=22.0)], adds=1, day_values=found)
+    assert (worth(asked, HOLDER), worth(asked, 10)) == ((6.0, 0.0, 15.0), (0.0, 10.0, 10.0))
 
 
 @pytest.mark.unit
 def test_who_the_plan_may_not_take():
     pool = [
         fa(10, "LAL"),
-        fa(11, "LAL", pos=5, positions=("C",)),          # a third C over the league's cap of two
+        fa(11, "LAL", pos=5, positions=("C",)),          # a third C over the league's cap of two: no room for him
         fa(12, "LAL", available_on=date(2026, 11, 19)),  # clears waivers after the horizon
-        fa(13, "OKC"),                                   # never plays in it
         fa(GUARD, "DEN"),                                # on the roster
         fa(14, "PHX"),                                   # already scheduled
         fa(10, "LAL", value=99),                         # the pool listing a player twice: the first counts
+        fa(15, "LAL", available_on=date(2026, 11, 17)),  # clears waivers for day 1
     ]
-    p = plan(pool, pending_=[pending(29, add=14)], limits={"5": 2}, adds=1)
-    assert p.considered == {10} and p.value == 15 + 22 + 22
+    found = problem(pool, pending_=[pending(29, add=14)], limits={"5": 2}, adds=1)
+    assert [c.player_id for c in found.candidates] == [10, 11, 15]
+    assert worth(found, 10) == (0.0, 22.0, 22.0) and found.candidates[2].available_from == 1
+    assert found.position_room == {5: [0, 0, 0]} and found.adds == 1
 
 
 @pytest.mark.unit
 def test_a_scheduled_pickup_that_fills_a_capped_position_closes_it_to_the_plan():
-    """One C on the roster under a cap of two, and a pickup for day 2 adds a C (for the guard): a free-agent C
-    taken for day 1 would have to leave again before day 2, for an add the budget doesn't have."""
+    """One C on the roster under a cap of two, and a pickup for day 2 adds a C (for the guard): the
+    room for a free-agent C closes on day 2."""
     pool = [fa(11, "LAL", pos=5, positions=("C",)), fa(14, "PHX", pos=5, positions=("C",))]
-    p = plan(pool, pending_=[pending(30, add=14, drop=GUARD)], limits={"5": 2}, roster=ROSTER[:3], adds=1)
-    assert p.spots == ((HOLDER,) * 3,)
-    # With a second add he takes days 0 and 1 (22 on day 1 for the holder's 15 on day 0), and the holder,
-    # off waivers by day 2, takes the spot back for day 2 before the third C would arrive.
-    p = plan(pool, pending_=[pending(30, add=14, drop=GUARD)], limits={"5": 2}, roster=ROSTER[:3], adds=2)
-    assert p.spots == ((11, 11, HOLDER),) and p.value == 0 + 22 + 15
+    found = problem(pool, pending_=[pending(30, add=14, drop=GUARD)], limits={"5": 2}, roster=ROSTER[:3], adds=1)
+    assert found.position_room == {5: [1, 1, 0]} and [c.player_id for c in found.candidates] == [11]
 
 
 @pytest.mark.unit
@@ -260,52 +261,39 @@ def test_a_scheduled_pickup_that_drops_a_capped_position_opens_it_from_its_day()
     """At the cap of two Cs (the big and the hurt one on IR), a pickup for day 1 drops the big: a free-agent C
     may take the spot from day 1, not before."""
     pool = [fa(11, "LAL", pos=5, positions=("C",)), fa(15, "OKC")]
-    p = plan(pool, pending_=[pending(29, add=15, drop=BIG)], limits={"5": 2}, adds=1)
-    assert p.considered == {11} and p.spots == ((HOLDER, 11, 11),)
+    found = problem(pool, pending_=[pending(29, add=15, drop=BIG)], limits={"5": 2}, adds=1)
+    assert found.position_room == {5: [0, 1, 1]} and [c.player_id for c in found.candidates] == [11]
 
 
 @pytest.mark.unit
 def test_an_out_player_and_ir_are_worth_nothing():
     roster = [p if p.player_id != HOLDER else p.model_copy(update={"injury_status": "OUT"}) for p in ROSTER]
-    assert plan([], roster=roster).marginals == ((0.0, 0.0, 0.0),)
+    found = problem([], roster=roster)
+    assert worth(found, HOLDER) == (0.0, 0.0, 0.0) and HURT not in rest(found, 0)
 
 
 @pytest.mark.unit
 def test_a_scheduled_pickup_joins_the_rest_of_the_roster_on_its_day():
-    """A UT-only pickup for day 2 takes the UT seat the holder would have had."""
+    """A UT-only pickup for day 2 is in the rest of the roster from that day."""
     utility = fa(14, "MIA", value=40, positions=())
-    assert plan([utility], pending_=[pending(30, add=14)]).marginals == ((15.0, 0.0, 0.0),)
+    found = problem([utility], pending_=[pending(30, add=14)])
+    assert 14 not in rest(found, 1) and rest(found, 2)[14] == 40.0 and found.candidates == []
 
 
 @pytest.mark.unit
 def test_closed_days_reach_the_planner():
-    """Day 1 closed (its add is spent): the switch moves a day earlier, giving up the holder's 15
-    on day 0 for both of the free agent's 22s — rather than waiting for day 2 and getting one."""
-    p = plan([fa(10, "LAL")], adds=1, day_limits=(None, 0, None))
-    assert p.spots == ((10, 10, 10),) and p.value == 0 + 22 + 22
-    p = plan([fa(10, "LAL")], adds=1, day_limits=(0, 0, None))
-    assert p.spots == ((HOLDER, HOLDER, 10),) and p.value == 15 + 0 + 22
+    assert problem([fa(10, "LAL")], adds=1, day_limits=(None, 0, None)).day_limits == (None, 0, None)
 
 
 # ---- several spots ---------------------------------------------------------------------------
 
 
 @pytest.mark.unit
-def test_two_spots_share_the_adds_and_one_free_agent_goes_to_one_of_them():
-    """The holder and the big both stream. One add left: it goes where it gains most — the big sits
-    days 1 and 2 (BOS plays day 0 only), so his spot takes the free agent; the holder keeps his."""
+def test_two_spots_are_asked_together_and_neither_is_in_the_rest_of_the_roster():
     roster = [ROSTER[0], ROSTER[1], ROSTER[2].model_copy(update={"team": "DEN"})]
-    p = plan([fa(10, "LAL"), fa(11, "LAL")], roster=roster, holders=(HOLDER, BIG), adds=1)
-    assert p.adds == 1 and p.spots[0] == (HOLDER,) * 3
-    # The big plays day 0 only: his spot takes a free agent from day 1, whose LAL plays days 1 and 2.
-    assert p.spots[1][0] == BIG and p.spots[1][1] in (10, 11) and p.spots[1][1] == p.spots[1][2]
-
-
-@pytest.mark.unit
-def test_two_spots_with_adds_to_spare_each_stream():
-    roster = [ROSTER[0], ROSTER[1], ROSTER[2].model_copy(update={"team": "DEN"})]
-    p = plan([fa(10, "LAL"), fa(11, "LAL", positions=("C",), pos=5)], roster=roster, holders=(HOLDER, BIG), adds=2)
-    assert p.adds == 2 and {p.spots[0][1], p.spots[1][1]} == {10, 11}
+    found = problem([fa(10, "LAL"), fa(11, "LAL")], roster=roster, holders=(HOLDER, BIG), adds=1)
+    assert [h.player_id for h in found.holders] == [HOLDER, BIG]
+    assert worth(found, BIG) == (25.0, 0.0, 0.0) and all(rest(found, d).keys() == {GUARD} for d in range(3))
 
 
 # ---- the value function ----------------------------------------------------------------------
@@ -313,43 +301,19 @@ def test_two_spots_with_adds_to_spare_each_stream():
 
 @pytest.mark.unit
 def test_values_stand_in_for_the_boards_and_the_pools_and_a_player_left_out_is_worth_nothing():
-    """Under a value function (blocks, the matchup), the plan reads each player's worth from it: the
-    free agent worth 22 on the board is worth 3 to it, the holder 1, and the guard nothing at all."""
-    values = {HOLDER: 1.0, 10: 3.0, BIG: 2.0}
-    p = plan([fa(10, "LAL")], adds=1, values=values)
-    assert p.spots == ((HOLDER, 10, 10),) and p.marginals == ((1.0, 3.0, 3.0),) and p.value == 1 + 3 + 3
-    assert p.hold_value == 1 + 0 + 1 and p.considered == {10}
-    # A free agent the function leaves out never takes the spot.
-    p = plan([fa(10, "LAL")], adds=1, values={HOLDER: 1.0})
-    assert p.spots == ((HOLDER,) * 3,) and p.considered == set()
-
-
-@pytest.mark.unit
-def test_the_joint_plan_takes_the_value_function_and_the_closed_days():
-    values = {HOLDER: 1.0, GUARD: 1.0, 10: 9.0}
-    p = plan([fa(10, "LAL")], holders=(HOLDER, GUARD), values=values, day_limits=(None, 0, None))
-    # Day 1 is closed to every spot, so the free agent (9 on days 1 and 2 under the function) comes in today.
-    assert (10, 10, 10) in p.spots and p.adds == 1 and p.value == 1 + 9 + 9
-    # Today closed too: he comes in for day 2 only.
-    p = plan([fa(10, "LAL")], holders=(HOLDER, GUARD), values=values, day_limits=(0, 0, None))
-    assert any(spot[2] == 10 and spot[1] != 10 for spot in p.spots) and p.adds == 1
-
-
-@pytest.mark.unit
-def test_the_joint_plan_leaves_the_spots_the_positions_room():
-    """One C allowed and the big holds it: a C free agent can only replace the big, never the holder."""
-    big_fa = fa(12, "LAL", value=50, positions=("C",), pos=5)
-    p = plan([big_fa], holders=(HOLDER, BIG), limits={"5": 1})
-    assert p.spots == ((HOLDER, HOLDER, HOLDER), (BIG, 12, 12))
-    # With room for two Cs, the holder's spot could take him too... but he holds one spot at a time.
-    p = plan([big_fa], holders=(HOLDER, BIG), limits={"5": 2})
-    assert sum(12 in spot for spot in p.spots) == 1
+    """Under a value function (blocks, the matchup), each player's worth is read from it: the free
+    agent worth 22 on the board is worth 3 to it, the holder 1, and the guard nothing at all."""
+    found = problem([fa(10, "LAL")], adds=1, values={HOLDER: 1.0, 10: 3.0, BIG: 2.0})
+    assert (worth(found, HOLDER), worth(found, 10)) == ((1.0, 0.0, 1.0), (0.0, 3.0, 3.0))
+    assert rest(found, 0) == {GUARD: 0.0, BIG: 0.0}
+    # A free agent the function leaves out is worth nothing to it.
+    assert worth(problem([fa(10, "LAL")], adds=1, values={HOLDER: 1.0}), 10) == (0.0, 0.0, 0.0)
 
 
 @pytest.mark.unit
 def test_a_scheduled_pickup_and_the_roster_are_never_candidates_for_the_joint_plan():
-    p = plan([fa(GUARD, "LAL", value=99), fa(900, "LAL", value=99)], pending_=[pending(29)])
-    assert p.considered == set() and p.spots == ((HOLDER,) * 3,)
+    found = problem([fa(GUARD, "LAL", value=99), fa(900, "LAL", value=99)], pending_=[pending(29)])
+    assert found.candidates == []
 
 
 # ---- the projection --------------------------------------------------------------------------
@@ -360,9 +324,18 @@ NAMES = {HOLDER: LanePlayer(player_id=HOLDER, name="Holder", team="MIA"),
 AS_OF = datetime(2026, 11, 16, 15, 0, tzinfo=timezone.utc)
 
 
+def planned(spots, marginals, hold_values, switches):
+    from services.multi_stream_planner import MultiStreamPlan, Switch
+    return MultiStreamPlan(
+        holder_ids=tuple(s[0] for s in spots), spots=tuple(spots),
+        stretches=(), day_values=(), value=sum(map(sum, marginals)), hold_value=sum(hold_values),
+        adds=len(switches), switches=tuple(Switch(*sw) for sw in switches), optimal=True,
+        marginals=tuple(marginals), hold_values=tuple(hold_values))
+
+
 @pytest.mark.unit
 def test_the_projection_lists_each_days_holder_and_switch():
-    p = plan([fa(10, "LAL")], adds=1)
+    p = planned([(HOLDER, 10, 10)], [(15.0, 22.0, 22.0)], [30.0], [(1, 0, HOLDER, 10)])
     (proj,) = projections_of(p, DAYS, NAMES, adds_left=1, rehold_after=2, now=AS_OF)
     assert [(d.scoring_period_id, d.player.player_id, d.value, d.switch) for d in proj.days] == [
         (28, HOLDER, 15.0, False), (29, 10, 22.0, True), (30, 10, 22.0, False)]
@@ -372,8 +345,8 @@ def test_the_projection_lists_each_days_holder_and_switch():
 
 @pytest.mark.unit
 def test_each_spots_projection_counts_its_own_switches_and_shares_the_budget():
-    roster = [ROSTER[0], ROSTER[1], ROSTER[2].model_copy(update={"team": "DEN"})]
-    p = plan([fa(10, "LAL")], roster=roster, holders=(HOLDER, BIG), adds=1)
+    p = planned([(HOLDER,) * 3, (BIG, 10, 10)], [(15.0, 0.0, 15.0), (25.0, 22.0, 22.0)], [30.0, 25.0],
+                [(1, 1, BIG, 10)])
     names = {**NAMES, BIG: LanePlayer(player_id=BIG, name="Big", team="DEN")}
     holder, big = projections_of(p, DAYS, names, adds_left=1, rehold_after=2, now=AS_OF)
     assert (holder.adds, big.adds, holder.lanes, big.adds_left) == (0, 1, 2, 1)

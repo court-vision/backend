@@ -1,6 +1,6 @@
 """
-services.matchup_projection: the what-if projection (today's projection with moves
-applied) and the drop choice. Pure: no provider, no DB.
+services.matchup_projection: the what-if (today's roster with moves applied, the features service
+prices it) and the drop choice. Pure: no provider, no DB.
 """
 
 import pytest
@@ -11,13 +11,9 @@ from services.matchup_projection import (
     MoveInvalid,
     SidePlayer,
     apply_moves,
-    category_projection,
     choose_drop,
     games_counted,
-    points_projection,
 )
-from services.scoring.categories import CategoryScoring
-from services.scoring.models import CategoryDef, CategoryTeamScoreData, StatLine
 
 LAST = 6     # a seven-day matchup, days 0..6
 
@@ -79,7 +75,8 @@ def test_an_add_without_a_drop_and_a_drop_without_an_add():
 def test_a_player_who_does_not_count_adds_no_games_when_added():
     out = side(11, "Out", 50.0, 1, 2, counts=False)
     what_if = apply_moves([A], [Move(0, add=out)], last_day=LAST)
-    assert what_if.moves[0].add_games == 0 and points_projection(0.0, what_if.counted) == 120.0
+    assert what_if.moves[0].add_games == 0
+    assert sum(p.value * games for p, games in what_if.counted if p.counts) == 120.0
 
 
 @pytest.mark.unit
@@ -102,29 +99,6 @@ def test_invalid_moves_are_refused():
 
 
 # ---- scoring -----------------------------------------------------------------------------
-
-
-@pytest.mark.unit
-def test_the_points_projection_is_the_current_score_plus_value_times_games():
-    before = games_counted([A, B, HURT], last_day=LAST)
-    assert points_projection(100.0, before) == 100 + 30 * 4 + 20 * 3            # Hurt counts for nothing
-    after = apply_moves([A, B, HURT], [Move(3, add=FA, drop_id=2)], last_day=LAST).counted
-    assert points_projection(100.0, after) == 100 + 30 * 4 + 20 * 1 + 25 * 3
-
-
-@pytest.mark.unit
-def test_the_category_projection_overlays_lines_and_recomputes_rates():
-    cats = CategoryScoring([CategoryDef.for_key("pts"), CategoryDef.for_key("fg_pct"), CategoryDef.for_key("tov")])
-    base = CategoryTeamScoreData(totals={"pts": 100.0, "fg_pct": 0.5, "tov": 10.0},
-                                 raw={"fgm": 50.0, "fga": 100.0, "ftm": 0.0, "fta": 0.0, "fg3m": 0.0, "fg3a": 0.0})
-    a = side(1, "A", 0.0, 0, 1, line=StatLine(pts=20, fgm=10, fga=20, tov=2))
-    b = side(2, "B", 0.0, 0, line=StatLine(pts=10, fgm=2, fga=10, tov=1))
-    before = category_projection(cats, base, games_counted([a, b], last_day=LAST))
-    assert before == {"pts": 150.0, "fg_pct": round(72 / 150, 4), "tov": 15.0}
-    after = category_projection(cats, base, apply_moves([a, b], [Move(0, drop_id=2)], last_day=LAST).counted)
-    assert after == {"pts": 140.0, "fg_pct": 0.5, "tov": 14.0}
-    # A player without a line adds nothing.
-    assert category_projection(cats, base, [(side(3, "C", 9.0, 0), 1)]) == base.totals
 
 
 # ---- the drop choice ---------------------------------------------------------------------

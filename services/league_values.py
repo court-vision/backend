@@ -17,7 +17,7 @@ priced over the days of the window still to come, the way the league projection
   scores if every game he plays counts.
 - `started`: for a rostered player, what he adds to his own roster's lineup over the
   window, seated each day in the league's slots as the league projection seats
-  rosters (`league_projection.day_seats`). `value - started` sits on the bench.
+  rosters. `value - started` sits on the bench.
 - `season_value` and the ranks: the same for the rest of the fantasy season, and each
   player's place among every player priced (all the league's rosters and the free
   agents read), so one worth more in the window than over the season shows as such.
@@ -29,20 +29,17 @@ roster, so a gap shows where it is (the top, the middle, the bench).
 A window is a run of matchups (a two-week playoff round counts both weeks), named by a
 preset or by its first and last matchup. One under way counts from today.
 
-Pure: no database, no ESPN, no clock. `services.league_values_service` reads the
-inputs and calls `price_league`.
+The features service prices the league (the Rust port, `/v1/league/values`, asked by
+`services.league_values_service`); "Facts in Python, processing in Rust" step 7c deleted the Python
+`price_league` that answered before. What stays here is pure: the shapes of a price and the windows.
 """
 
 from __future__ import annotations
 
-from bisect import bisect_left
 from dataclasses import dataclass
-from datetime import date
-from statistics import mean, median
-from typing import Mapping, Optional, Sequence
+from typing import Optional
 
 from services import league_projection as lp
-from services.draft_congestion import NON_STARTING_SLOTS, active_slots
 
 # this_week: the current matchup; next_4: it and the three after; to_playoffs: the rest of
 # the regular season; playoffs: the league's playoff matchups; rest_of_season: all of them
@@ -96,52 +93,6 @@ def window_range(key: Optional[str], first: Optional[int], last: Optional[int], 
     return max(lo, current), hi
 
 
-def window_days(periods: Mapping[int, Sequence[int]], weeks: Sequence[lp.DatedWeek], first: int, last: int,
-                today: date) -> tuple[list[int], list[tuple[date, frozenset[str]]]]:
-    """The calendar weeks of matchups `first` to `last`, and their days from today on, each
-    with the NBA teams that play it. A week the calendar doesn't carry has no days."""
-    numbers: list[int] = []
-    for m in range(first, last + 1):
-        for w in lp.matchup_weeks(periods, m):
-            if w not in numbers:
-                numbers.append(w)
-    by_number = {w.number: w for w in weeks}
-    days = [(day, teams) for n in numbers if n in by_number
-            for day, teams in zip(by_number[n].dates(), by_number[n].days) if day >= today]
-    return numbers, days
-
-
-def expected_games(p: lp.ProjPlayer, days: Sequence[tuple[date, frozenset[str]]], today: date,
-                   left: Optional[Mapping[str, float]], rostered: bool) -> tuple[int, float]:
-    """His NBA team's games left in `days`, and the games he's expected to play in them.
-    A game under way today counts only for a rostered player not on his bench or IR (the
-    lineup locked him in at the tip), for the share of it still to play."""
-    team_games, games = 0, 0.0
-    for day, teams in days:
-        if p.team is None or p.team not in teams:
-            continue
-        share = 1.0
-        if left is not None and day == today and p.team in left:
-            if not rostered or p.slot in NON_STARTING_SLOTS:
-                continue
-            share = min(max(left[p.team], 0.0), 1.0)
-            if share <= 0:
-                continue
-        team_games += 1
-        games += p.chance_on(day) * share
-    return team_games, games
-
-
-def _r(x: Optional[float], places: int = lp.DECIMALS) -> Optional[float]:
-    return round(float(x), places) if x is not None else None
-
-
-def rank_all(values: Sequence[float]) -> list[int]:
-    """Each value's rank among all of them, 1 = most; equal values share the better rank."""
-    desc = sorted((-v for v in values))
-    return [1 + bisect_left(desc, -v) for v in values]
-
-
 @dataclass(frozen=True)
 class Price:
     """One player priced over the window and the rest of the season."""
@@ -155,98 +106,6 @@ class Price:
     started: Optional[float]                # in his own roster's lineup; None for a free agent
     window_rank: int
     season_rank: int
-
-
-def price_league(league: lp.League, free_agents: Sequence[lp.ProjPlayer], weeks: Sequence[lp.DatedWeek],
-                 today: date, first: int, last: int, key: Optional[str] = None) -> dict:
-    """Every rostered player and each of `free_agents` priced over matchups `first` to
-    `last` (from `window_range`) and the rest of the season, with the ranks and tiers
-    (see the module docstring). Rostered prices come back per roster in roster order,
-    free agents in the order given."""
-    slots = active_slots(league.roster_slots)
-    team_ids = [r.league_team_id for r in league.rosters]
-    regular = league.regular_season_matchups
-    final = final_matchup(regular, league.playoff_teams, len(team_ids))
-    left = league.today_left
-    window_weeks, days = window_days(league.periods, weeks, first, last, today)
-    _, season = window_days(league.periods, weeks, league.current_matchup, final, today)
-    incomplete = lp.incomplete_weeks(weeks)
-
-    # every player's numbers before the ranks: (player, rostered, started)
-    raw: list[tuple[lp.ProjPlayer, bool, Optional[float]]] = []
-    for r in league.rosters:
-        seated = [0.0] * len(r.players)
-        for day, teams in days:
-            if teams:
-                for i, v in enumerate(lp.day_seats(r.players, teams, day, slots, left if day == today else None)):
-                    seated[i] += v
-        raw.extend((p, True, s) for p, s in zip(r.players, seated))
-    raw.extend((p, False, None) for p in free_agents)
-
-    numbers = []
-    for p, rostered, started in raw:
-        team_games, games = expected_games(p, days, today, left, rostered)
-        _, season_games = expected_games(p, season, today, left, rostered)
-        numbers.append((p, team_games, games, season_games, started))
-    window_values = [_r(p.value * g) for p, _, g, _, _ in numbers]
-    season_values = [_r(p.value * sg) for p, _, _, sg, _ in numbers]
-    window_ranks, season_ranks = rank_all(window_values), rank_all(season_values)
-    prices = [
-        Price(per_game=_r(p.value), team_games=team_games, games=_r(games, 2), value=window_values[i],
-              season_games=_r(season_games, 2), season_value=season_values[i],
-              started=_r(started) if started is not None else None,
-              window_rank=window_ranks[i], season_rank=season_ranks[i])
-        for i, (p, team_games, games, season_games, started) in enumerate(numbers)
-    ]
-
-    rostered_prices: dict[int, list[Price]] = {}
-    at = 0
-    for r in league.rosters:
-        rostered_prices[r.league_team_id] = prices[at:at + len(r.players)]
-        at += len(r.players)
-
-    return {
-        "window": {
-            "key": key,
-            "first_matchup": first,
-            "last_matchup": last,
-            "weeks": window_weeks,
-            "start": days[0][0].isoformat() if days else None,
-            "end": days[-1][0].isoformat() if days else None,
-            "days": len(days),
-            "playoffs": last > regular,
-            "schedule_incomplete": any(w in incomplete for w in window_weeks),
-            "incomplete_weeks": [w for w in window_weeks if w in incomplete],
-        },
-        "final_matchup": final,
-        "season_end": season[-1][0].isoformat() if season else None,
-        "rostered": rostered_prices,
-        "free_agents": prices[at:],
-        "tiers": tiers({tid: [x.value for x in ps] for tid, ps in rostered_prices.items()}, league.mine),
-    }
-
-
-def tiers(values: Mapping[int, Sequence[float]], mine: Optional[int]) -> list[dict]:
-    """Each roster's Nth-best window value against the league's Nth best, N = 1 down to the
-    deepest roster: where `mine` ranks, the league's average and median, best and worst."""
-    by_team = {tid: sorted(vs, reverse=True) for tid, vs in values.items()}
-    depth = max((len(vs) for vs in by_team.values()), default=0)
-    out = []
-    for k in range(depth):
-        at_k = {tid: vs[k] for tid, vs in by_team.items() if len(vs) > k}
-        ordered = sorted(at_k.values(), reverse=True)
-        you = at_k.get(mine) if mine is not None else None
-        out.append({
-            "tier": k + 1,
-            "you": _r(you),
-            "rank": (1 + sum(1 for v in ordered if v > you)) if you is not None else None,
-            "average": _r(mean(ordered)),
-            "median": _r(median(ordered)),
-            "best": _r(ordered[0]),
-            "worst": _r(ordered[-1]),
-            "teams": len(ordered),
-        })
-    return out
 
 
 def positions(slots: frozenset[str]) -> list[str]:

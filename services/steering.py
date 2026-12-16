@@ -24,7 +24,8 @@ date and nothing sweeps them. Holds steer the automations and Dime's proposals,
 never the user: "Optimize today" plans with them (it is the fill), but the desk's
 own moves are never refused for one, and the user clears any from the Week desk.
 
-The rules (`steer_fill`, `lane_steer`, `blocking`) are pure and table-tested; the
+The rules (`held`'s pinned and sitting lists in `services.day_plan`, which the features service's
+fill reads, `lane_steer`, `blocking`) are pure and table-tested; the
 reads fail soft, since a missing hold must never stop auto-lineup or a lane. There
 is no switch: a hold steers from the day it is set through its last day, and only
 Dime's chips (the AI desk's accounts) and a sent lineup chip make one.
@@ -32,13 +33,13 @@ Dime's chips (the AI desk's accounts) and a sent lineup chip make one.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
 from core.logging import get_logger
 from db.base import db_operation, run_db
-from services.lineup_planner import Plan, PlannerPlayer, plan_fill
+from services.lineup_planner import Plan
 
 log = get_logger("steering")
 
@@ -86,30 +87,6 @@ def share_on(holds: Sequence[Hold], player_id: int, day: date) -> float:
     whichever starts first: the live list is ordered by start day, not by when a hold was set."""
     found = [h for h in holds if h.kind == OVERRIDE and h.player_id == player_id and h.covers(day)]
     return max(found, key=lambda h: h.id).share if found else 1.0
-
-
-def steer_fill(players: Sequence[PlannerPlayer], holds: Sequence[Hold], day: date) -> list[PlannerPlayer]:
-    """The board as auto-lineup's fill should see it on `day`: a pinned player is locked (he
-    neither moves nor makes way, and nobody shifts through his slot), and a player Dime expects to
-    miss (an override at share 0) is out, so a bench player with a game may take his slot. The
-    rest are as ESPN has them."""
-    pinned = {h.player_id for h in on_day(holds, day, PIN)}
-    out: list[PlannerPlayer] = []
-    for p in players:
-        if p.player_id in pinned:
-            p = replace(p, locked=True)
-        elif p.has_game and not p.is_out and share_on(holds, p.player_id, day) <= 0:
-            p = replace(p, injury_status="OUT")
-        out.append(p)
-    return out
-
-
-def fill_with(players: Sequence[PlannerPlayer], slot_counts: Mapping[int, int], holds: Sequence[Hold],
-              day: Optional[date]) -> Plan:
-    """The fill on `day` with the team's holds: `plan_fill` over `steer_fill`'s board."""
-    if day is None or not holds:
-        return plan_fill(players, slot_counts)
-    return plan_fill(steer_fill(players, holds, day), slot_counts)
 
 
 @dataclass(frozen=True)
@@ -209,7 +186,7 @@ async def holds_for(team_id: int, today: Optional[date] = None) -> list[Hold]:
 async def team_fill(team_id: int, state: Any, league_info: Any, *, caller: str = "fill") -> Plan:
     """The fill for a team's board with its holds, as auto-lineup's write and email and "Optimize
     today" read it: planned by the features service on the engine's prices for the board's day,
-    or by `fill_with` here when it can't (`services.day_plan`)."""
+    or `fantasy_client.unavailable()` when it can't (`services.day_plan`)."""
     from services import day_plan
     day = date.fromisoformat(state.nba_date) if getattr(state, "nba_date", None) else None
     holds = await holds_for(team_id, day) if day is not None else []

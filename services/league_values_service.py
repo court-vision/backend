@@ -18,7 +18,7 @@ leagues only, as the league projection: the same 400 codes for anything else.
 
 The features service prices the window (`league_projection_service.rust_answer`): every player's
 nights from the pricing engine's newest state, those the snapshot doesn't carry at the values
-above. `services.league_values.price_league` is the fallback.
+above. When it can't, the desk shows the error.
 """
 
 from __future__ import annotations
@@ -28,7 +28,6 @@ import dataclasses
 from datetime import date
 from typing import Any, Optional, Sequence
 
-from core.compute import run_cpu
 from core.errors import BadRequestError, ProviderError, ServiceUnavailableError
 from core.logging import get_logger
 from db.base import run_db
@@ -36,7 +35,7 @@ from schemas.common import LeagueInfo
 from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
-from services import optimizer_client
+from services import fantasy_client
 
 log = get_logger("league_values")
 
@@ -176,21 +175,15 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         current_matchup=current, regular_season_matchups=regular, playoff_teams=playoff_teams,
         roster_slots=lps.roster_slots(payload), mine=mine, today_left=await lps.games_left_today(today),
     )
-    # Rust prices the league from the engine; Python prices the stored snapshot when it can't
+    # Rust prices the league from the engine
     answer = await lps.rust_answer("league_values", league, weeks, today, league_info,
                                    free_agents=tuple(p for _, p in pool),
                                    window={"key": key, "first": first, "last": last})
-    if answer is not None:
-        try:
-            as_of = answer["engine"]["as_of"]           # before the rosters and pool are replaced
-            result, rosters, pool = from_rust(answer, rosters, pool)
-        except (KeyError, TypeError, ValueError) as exc:
-            optimizer_client.answer_failed("league_values", exc, {"league_id": league_info.league_id})
-            answer = None
-    if answer is None:
-        result = await run_cpu("league_values.price", lv.price_league, league, [p for _, p in pool], weeks, today,
-                               first, last, key)
-        as_of = snapshot.as_of.isoformat() if snapshot else None
+    try:
+        as_of = answer["engine"]["as_of"]           # before the rosters and pool are replaced
+        result, rosters, pool = from_rust(answer, rosters, pool)
+    except (KeyError, TypeError, ValueError) as exc:
+        raise fantasy_client.failed("league_values", exc, {"league_id": league_info.league_id}) from None
 
     players = []
     for (tid, team_name, es), roster in zip(entries, rosters):
@@ -210,7 +203,7 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
     unprojected = sum(1 for p in priced if not p.projected and not p.unplayed)
     log.info("league_values_built", league_id=league_info.league_id, window=f"{first}-{last}",
              rostered=sum(len(r.players) for r in rosters), free_agents=len(pool), live_as_of=as_of,
-             today_read_live=league.today_left is not None, engine="rust" if answer is not None else "python")
+             today_read_live=league.today_left is not None)
     return {
         "league_name": (payload.get("settings") or {}).get("name"),
         "format": "points",
@@ -247,7 +240,7 @@ def _price_field(row: dict[str, Any], key: str) -> Any:
 
 def from_rust(answer: dict[str, Any], rosters: Sequence[lp.Roster], pool: Sequence[tuple]
               ) -> tuple[dict[str, Any], tuple, list]:
-    """The service's answer in `price_league`'s shape (rostered prices by league team id), and the
+    """The service's answer as the desk reads it (rostered prices by league team id), and the
     rosters and free agents as it priced them: projected, unplayed and NBA team as the engine has
     them."""
     def priced(p: lp.ProjPlayer, row: dict[str, Any]) -> lp.ProjPlayer:

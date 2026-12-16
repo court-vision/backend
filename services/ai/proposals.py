@@ -17,7 +17,7 @@ makes, and the same checks (`RosterTransactionService._validate`, the budget).
 
 `propose_lineup` is the third kind, **lineup**: slot moves on one day's board
 (start, bench, shift), named one by one or planned by the server's own fill
-(`lineup_planner.plan_fill`, what the Week desk's "Optimize today" makes), and
+(`services.day_plan`, what the Week desk's "Optimize today" makes), and
 checked with the Week desk's `validate_moves` -- the player is on the board and
 in the slot the chip moves him from, unlocked, eligible for the slot, and the
 board after the moves fits the league's slot counts. ESPN keeps one lineup per
@@ -805,7 +805,7 @@ def lineup_view(board: _DayBoard, team_id: int, planned: day_plan.DayPlan, holds
     game, lock and value, and the server's own fill for the day (`planned.fill`), as auto-lineup
     would make it with the team's holds (a pinned player marked `pinned`). A player the user
     protected (ESPN ids in `protected`, the roster lock) is marked `protected`: never a drop.
-    `to_ir` is the Week desk's IR moves for the day (`planned.ir`, `plan_ir`): injured players who
+    `to_ir` is the Week desk's IR moves for the day (`planned.ir`): injured players who
     sit, into IR's open seats, where who plays that day is read with our availability verdicts
     (`verdicts_on`), so a player we cleared before ESPN stays off IR, as the Week desk does. IR
     wins over a start, which the note says, since auto-lineup's fill never moves anyone to IR and
@@ -875,7 +875,7 @@ async def get_lineup(team: Any, league_info: LeagueInfo, args: GetLineupInput) -
                                            [p.nba_player_id for p in board.state.players])
     holds = await steering.holds_for(team.team_id)
     # The fill on ESPN's statuses with the holds, IR with who plays by our verdicts: planned on the
-    # engine's prices for the board's day (services/day_plan.py; Python when it can't)
+    # engine's prices for the board's day (services/day_plan.py)
     planned = await day_plan.plan(board.state, league_info, day=board.nba_date, verdicts=await verdicts_on(board),
                                   holds=holds, fill="espn", ir="verdicts",
                                   context={"team_id": team.team_id, "caller": "dime_get_lineup"})

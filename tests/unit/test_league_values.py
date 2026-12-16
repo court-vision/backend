@@ -1,6 +1,7 @@
-"""Value over a window (services/league_values.py and its service): the window's matchups and
-days, each player's games and points in it, what he adds to his roster's lineup, the ranks and
-tiers, and the service's reads around them."""
+"""Value over a window (services/league_values.py and its service): the window's matchups, the
+free agents' values, and the service's reads around the features service's prices (each player's
+games and points, what he adds to his lineup, the ranks and tiers are the service's own since Rust
+plan step 7c)."""
 
 import asyncio
 from datetime import date, timedelta
@@ -10,7 +11,6 @@ import pytest
 
 from core.errors import BadRequestError, ProviderError
 from schemas.common import FantasyProvider
-from schemas.league_values import LeagueValuesData
 from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
@@ -37,22 +37,6 @@ def player(name, team, value, slots=("UT",), chance=1.0, timeline=(), projected=
 
 
 # ------------------------------- a day's seats ------------------------------- #
-
-
-def test_a_day_s_seats_say_what_each_player_adds_and_sum_to_the_day():
-    big1 = player("Big One", "ATL", 40, slots=("C", "UT"))
-    big2 = player("Big Two", "BOS", 30, slots=("C", "UT"))
-    big3 = player("Big Three", "CHI", 20, slots=("C", "UT"))
-    idle = player("Idle", "MIA", 50)
-    roster = [big1, big2, big3, idle]
-    assert lp.day_seats(roster, ALL, MON, ["C", "UT"]) == [40, 30, 0, 0]
-    assert sum(lp.day_seats(roster, ALL, MON, ["C", "UT"])) == lp.day_value(roster, ALL, MON, ["C", "UT"])
-    # a player locked in his slot at the tip adds the rest of his game; the one he keeps out adds nothing
-    started = player("Started", "ATL", 40, slots=("C",), slot="C")
-    late = player("Late", "CHI", 50, slots=("C",), slot="BE")
-    assert lp.day_seats([started, late], ALL, MON, ["C"], {"ATL": 0.5}) == [20, 0]
-    # with no lineup known everyone counts
-    assert lp.day_seats(roster, ALL, MON, []) == [40, 30, 20, 0]
 
 
 # ------------------------------- the window ------------------------------- #
@@ -92,37 +76,6 @@ def test_a_window_the_league_can_t_be_priced_over_says_why(key, first, last, cur
     assert err.value.code == code
 
 
-def test_a_window_s_days_run_from_today_over_every_week_of_its_matchups():
-    weeks = [full_week(6, MON), full_week(7, MON + timedelta(7)), full_week(8, MON + timedelta(14))]
-    numbers, days = lv.window_days({7: (7, 8)}, weeks, 6, 7, MON + timedelta(2))
-    assert numbers == [6, 7, 8]                     # matchup 7 is a two-week round
-    assert days[0][0] == MON + timedelta(2) and days[-1][0] == MON + timedelta(20) and len(days) == 19
-    # a week the calendar doesn't carry has no days
-    assert lv.window_days({}, weeks, 9, 9, MON) == ([9], [])
-
-
-def test_a_player_s_games_count_his_chance_and_only_what_s_left_of_tonight():
-    days = [(MON, ALL), (MON + timedelta(1), frozenset({"BOS"})), (MON + timedelta(2), ALL)]
-    back_wednesday = player("Back Wed", "ATL", 40, timeline=[Run(MON, MON + timedelta(1), 2, 0.0),
-                                                             Run(MON + timedelta(2), MON + timedelta(30), 10, 0.5)])
-    assert lv.expected_games(back_wednesday, days, MON, None, True) == (2, 0.5)
-    starter = player("Starter", "ATL", 30, slot="C")
-    benched = player("Benched", "ATL", 30, slot="BE")
-    free = player("Free", "ATL", 30)
-    left = {"ATL": 0.25}
-    # tonight's game is a quarter left: it counts that much for the starter it locked in,
-    # and not at all for a benched or free player, who can't be moved into it any more
-    assert lv.expected_games(starter, days, MON, left, True) == (2, 1.25)
-    assert lv.expected_games(benched, days, MON, left, True) == (1, 1.0)
-    assert lv.expected_games(free, days, MON, left, False) == (1, 1.0)
-    assert lv.expected_games(starter, days, MON, {"ATL": 0.0}, True) == (1, 1.0)    # over
-    assert lv.expected_games(player("None", None, 30), days, MON, None, False) == (0, 0.0)
-
-
-def test_equal_values_share_the_better_rank():
-    assert lv.rank_all([10.0, 30.0, 20.0, 30.0]) == [4, 1, 3, 1]
-
-
 # ------------------------------- the league priced ------------------------------- #
 
 
@@ -144,56 +97,6 @@ def priced_league(**over):
                 regular_season_matchups=7, playoff_teams=2, roster_slots={"UT": 2, "BE": 1}, mine=1)
     data.update(over)
     return lp.League(**data)
-
-
-def test_every_player_is_priced_for_the_window_and_the_season():
-    hurt = player("Hurt FA", "DEN", 40, timeline=[Run(MON, MON + timedelta(6), 3, 0.0),
-                                                  Run(MON + timedelta(7), MON + timedelta(60), 20, 1.0)])
-    out = lv.price_league(priced_league(), [player("Streamer", "BOS", 18), hurt], WEEKS, MON + timedelta(1),
-                          6, 6, "this_week")
-    atlas = out["rostered"][1]
-    a1, a2, a3 = atlas
-    # six days left this week: A1 every one; A3 sits behind two starters who all play every day
-    assert (a1.team_games, a1.games, a1.value, a1.started) == (6, 6.0, 120.0, 120.0)
-    assert (a3.value, a3.started) == (30.0, 0.0)
-    streamer, fa_hurt = out["free_agents"]
-    assert streamer.started is None and streamer.value == 108.0
-    # out this week, back next: worthless in the window, a top player for the season
-    assert fa_hurt.value == 0.0 and fa_hurt.window_rank == 8 and fa_hurt.season_rank == 1
-    assert a1.season_value > a1.value and a1.window_rank == 2           # B1's 150 is first
-    w = out["window"]
-    assert (w["first_matchup"], w["last_matchup"], w["weeks"], w["days"], w["playoffs"]) == (6, 6, [6], 6, False)
-    assert w["start"] == "2026-11-24" and w["end"] == "2026-11-29" and w["key"] == "this_week"
-    # the season runs through the two-week final, whose first week is missing games
-    assert out["final_matchup"] == 8 and out["season_end"] == "2026-12-20"
-
-
-def test_the_playoff_window_counts_both_weeks_of_a_round_and_flags_the_calendar_s_gap():
-    out = lv.price_league(priced_league(), [], WEEKS, MON, 8, 8, "playoffs")
-    w = out["window"]
-    assert w["weeks"] == [8, 9] and w["playoffs"] and w["schedule_incomplete"] and w["incomplete_weeks"] == [8]
-    a1 = out["rostered"][1][0]
-    assert a1.team_games == 4 + 7 and a1.value == 20 * 11
-
-
-def test_a_bench_player_starts_on_the_days_a_starter_s_team_is_idle():
-    weeks = [week(6, MON, [{"ATL", "CHI"}, {"BOS", "CHI"}, ALL])]
-    league = priced_league(periods={})
-    out = lv.price_league(league, [], weeks, MON, 6, 6)
-    a1, a2, a3 = out["rostered"][1]
-    # A3 (CHI) starts Monday beside A1 and Tuesday beside A2, and sits Wednesday
-    assert (a3.value, a3.started) == (15.0, 10.0)
-    assert (a1.started, a2.started) == (40.0, 20.0)
-    assert out["window"]["key"] is None
-
-
-def test_the_tiers_set_each_roster_s_nth_best_against_the_league_s():
-    t = lv.tiers({1: [100.0, 40.0, 10.0], 2: [80.0, 60.0], 3: [50.0]}, 1)
-    assert t[0] == {"tier": 1, "you": 100.0, "rank": 1, "average": 76.7, "median": 80.0, "best": 100.0,
-                    "worst": 50.0, "teams": 3}
-    assert (t[1]["you"], t[1]["rank"], t[1]["teams"]) == (40.0, 2, 2)
-    assert (t[2]["you"], t[2]["rank"], t[2]["teams"]) == (10.0, 1, 1)
-    assert lv.tiers({}, 1) == [] and lv.tiers({2: [5.0]}, None)[0]["you"] is None
 
 
 # ------------------------------- the service ------------------------------- #
@@ -277,6 +180,12 @@ def _fake_reads(monkeypatch, listed, today_left=None):
     async def left(today):
         return today_left
 
+    asked = []
+
+    async def rust(kind, league, weeks, today, league_info, *, free_agents=(), window=None, **kwargs):
+        asked.append({"kind": kind, "league": league, "free_agents": free_agents, "window": window})
+        return rust_priced(league, free_agents, window)
+
     league = priced_league()
     entries = [(r.league_team_id, r.team_name,
                 tuple(ParsedEntry(100 * r.league_team_id + i, p.name, p.team, 0, (11, 12), False,
@@ -291,39 +200,35 @@ def _fake_reads(monkeypatch, listed, today_left=None):
     monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(WEEKS))
     monkeypatch.setattr(lps, "games_left_today", left)
     monkeypatch.setattr(lvs, "run_db", direct)
-    monkeypatch.setattr(lvs, "run_cpu", direct)
+    monkeypatch.setattr(lps, "rust_answer", rust)
     monkeypatch.setattr(lvs, "value_free_agents", lambda fas, info, snap, rostered: [
         (f, player(f.name, f.team, f.avg_points, slots=("PG", "UT"), projected=False)) for f in fas])
+    return asked
+
+
+def rust_priced(league, free_agents, window):
+    """The service's answer as `from_rust` reads it: each player at his value a game for four games
+    at his chance, ranked by that (the pricing itself is the features service's own)."""
+    rows = [p for r in league.rosters for p in r.players] + list(free_agents)
+    worth = {id(p): round(4 * p.chance * p.value, 1) for p in rows}
+    rank = {id(p): n for n, p in enumerate(sorted(rows, key=lambda p: -worth[id(p)]), 1)}
+
+    def price(p, started):
+        return {"per_game": p.value, "team_games": 4, "games": 4.0 * p.chance, "value": worth[id(p)],
+                "season_games": 20.0 * p.chance, "season_value": 5 * worth[id(p)], "started": started,
+                "window_rank": rank[id(p)], "season_rank": rank[id(p)], "projected": p.projected,
+                "unplayed": p.unplayed, "team": p.team}
+
+    return {"rostered": [[price(p, worth[id(p)]) for p in r.players] for r in league.rosters],
+            "free_agents": [price(p, None) for p in free_agents], "final_matchup": 8, "season_end": "2027-04-11",
+            "window": {"key": window["key"], "first_matchup": window["first"], "last_matchup": window["last"],
+                       "weeks": [window["first"]], "days": 7, "incomplete_weeks": []},
+            "tiers": [], "engine": {"as_of": MON.isoformat()}, "ms": 1.0}
 
 
 def _fa(pid, name, team, avg, status="free_agent"):
     return SimpleNamespace(player_id=pid, name=name, team=team, avg_points=avg, injury_status=None,
                            acquisition_status=status)
-
-
-def test_the_service_prices_the_rosters_and_the_best_free_agents(monkeypatch):
-    listed = [_fa(901, "Streamer", "BOS", 18.0), _fa(902, "Deep", "CHI", 2.0, "waivers"),
-              _fa(903, "Mid", "DEN", 9.0)]
-    _fake_reads(monkeypatch, listed)
-    out = asyncio.run(lvs.league_values(_league_info(), window="next_4", free_agents=2, today=MON + timedelta(1)))
-    LeagueValuesData.model_validate(out)
-    names = [p["name"] for p in out["players"]]
-    assert names[0] == "B1" and "Deep" not in names and {"Streamer", "Mid"} <= set(names)   # the best two FAs
-    assert [p["window_rank"] for p in out["players"]] == sorted(p["window_rank"] for p in out["players"])
-    a1 = next(p for p in out["players"] if p["name"] == "A1")
-    assert (a1["mine"], a1["league_team_id"], a1["team_name"], a1["espn_id"], a1["injury_status"]) == (
-        True, 1, "Atlas", 100, "DAY_TO_DAY")
-    streamer = next(p for p in out["players"] if p["name"] == "Streamer")
-    assert (streamer["league_team_id"], streamer["availability"], streamer["started"]) == (None, "free_agent", None)
-    assert streamer["positions"] == ["PG"]
-    # next 4 runs into the final, so through matchup 8 (weeks 8 and 9); every player ranks among 6 + 3
-    w = out["window"]
-    assert (w["key"], w["first_matchup"], w["last_matchup"], w["weeks"], w["playoffs"]) == (
-        "next_4", 6, 8, [6, 7, 8, 9], True)
-    assert out["ranked_players"] == 9 and out["free_agents_read"] == 3 and out["final_matchup"] == 8
-    assert out["tiers"][0]["you"] == a1["value"]
-    assert any(n.startswith("The calendar is missing games in week 8") for n in out["notes"])
-    assert any(n.startswith("No live projection this morning") for n in out["notes"])
 
 
 def test_a_free_agent_who_hasn_t_played_counts_for_no_games_and_is_named(monkeypatch):
@@ -363,7 +268,8 @@ def test_the_service_refuses_a_window_with_its_code_and_prices_rosters_alone_wit
 
 
 def test_tonight_s_games_under_way_reach_the_pricing(monkeypatch):
-    _fake_reads(monkeypatch, [], today_left={"ATL": 0.0})
-    out = asyncio.run(lvs.league_values(_league_info(), today=MON))
-    a1 = next(p for p in out["players"] if p["name"] == "A1")
-    assert a1["team_games"] == 6                    # ATL's Monday game is over
+    asked = _fake_reads(monkeypatch, [], today_left={"ATL": 0.0})
+    asyncio.run(lvs.league_values(_league_info(), today=MON))
+    [ask] = asked
+    assert ask["kind"] == "league_values" and ask["league"].today_left == {"ATL": 0.0}   # ATL's Monday game is over
+    assert ask["window"] == {"key": "this_week", "first": 6, "last": 6}
