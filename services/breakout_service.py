@@ -245,19 +245,24 @@ def _engine_next(night: Mapping[str, Any], caps: Mapping[date, float]) -> Option
 def _nexts(reads: Reads) -> dict[int, breakouts.Next]:
     """Every snapshot player's next game under the verdicts standing on it, off the engine. A
     player whose engine night is missing, unreadable or on another date than his team's next game
-    here is left out. Raises `unavailable()` when the engine can't be read."""
+    here is left out, unless an out stands on that game: his absence is a fact the engine's night
+    isn't needed for, and his team's other players are priced on it. Raises `unavailable()` when
+    the engine can't be read."""
     engine = _engine_nights(reads)
     out: dict[int, breakouts.Next] = {}
     for pid, player in reads.snapshot.players.items():
-        night = engine.get(pid)
-        if not player.team or night is None:
+        if not player.team:
             continue
         days = reads.game_days.get(normalize_nba_abbrev(player.team), ())
-        found = _engine_next(night, out_caps(reads.verdicts.get(pid, ()), days, reads.today))
+        caps = out_caps(reads.verdicts.get(pid, ()), days, reads.today)
+        night = engine.get(pid)
+        found = _engine_next(night, caps) if night is not None else None
         # The engine's night stands only when it is the game this schedule says is next: the
         # verdict caps are read off these game days, so a night on another date would go uncapped
         if found is not None and days and found.day == days[0]:
             out[pid] = found
+        elif days and caps.get(days[0], 1.0) <= 0.0:
+            out[pid] = breakouts.Next(day=days[0], chance=0.0, minutes=None)
     return out
 
 

@@ -273,6 +273,18 @@ def test_a_player_the_engine_leaves_out_or_answers_oddly_is_left_out(wired):
         (4, 3.0)]
 
 
+def test_an_out_regular_the_engine_leaves_out_still_opens_his_team(wired):
+    """His absence is the verdict's, not the engine's: without his night his team's gains still
+    list, beside him as Out; without the verdict nothing says he is absent."""
+    wired.engine = engine_answer({3: night(0.97, 24.5), 4: night(0.97, 15.0)})
+    wired.verdicts = {WEMBY: ((TUE, "out"),)}
+    resp = read()
+    assert [c.beneficiary.nba_player_id for c in resp.data.candidates] == [3, 4]
+    assert {(c.injured_player.player_id, c.injured_player.status) for c in resp.data.candidates} == {(WEMBY, "Out")}
+    wired.verdicts = {}
+    assert read().data.candidates == []
+
+
 def test_an_engine_night_on_another_date_than_his_next_game_here_is_not_read(wired):
     # the two schedules disagree on the backup's next game: the engine's night would carry no cap
     thu = (WED + timedelta(days=1)).isoformat()
