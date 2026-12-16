@@ -573,6 +573,21 @@ def test_nights_on_other_days_than_the_ones_asked_are_an_error(service):
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["players_season"]
 
 
+def test_a_player_priced_without_nights_when_days_were_asked_is_an_error(service):
+    """A service from before step 7d ignores `days`: its season prices alone would leave the lanes
+    with no nights at all. Every player the service prices has nights when days are asked."""
+    rows = {"players": [{"nba_id": 1641705, "per_game": 31.25, "nights": [44.5]},
+                        {"nba_id": 1642000, "per_game": 12.0}], "priced": 2, "engine": ENGINE}
+    service.setattr(oc, "post", lambda path, payload, timeout: rows)
+    with capture_logs() as logs, unavailable():
+        prices([1641705, 1642000], days=[TODAY])
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["players_season"]
+    # one the service doesn't price has no nights: fine
+    rows["players"][1]["per_game"] = None
+    found = prices([1641705, 1642000], days=[TODAY])
+    assert found[1641705].on(0) == 44.5 and 1642000 not in found
+
+
 def test_a_points_only_read_asks_nothing_in_a_category_league(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))

@@ -328,7 +328,10 @@ class PlayerPrices:
 
 def read_prices(answer: Mapping[str, Any], asked: Sequence[int], days: Sequence[date] = ()) -> dict[int, PlayerPrices]:
     """The priced players by NBA id. Raises unless it is every player asked, in order, each price a
-    number or none, and his nights one for each day asked (none when no day was)."""
+    number or none, and his nights one for each day asked (none when no day was). A player priced
+    with no nights when days were asked is a service that didn't read them (one from before step
+    7d): an error, not a player with no nights. The service prices nights for every player it prices
+    (one with no team or no night left is unpriced)."""
     rows = _list(answer["players"], "the players")
     if [int(r["nba_id"]) for r in rows] != list(asked):
         raise ValueError("prices for other players than the ones asked")
@@ -340,6 +343,8 @@ def read_prices(answer: Mapping[str, Any], asked: Sequence[int], days: Sequence[
             nights = tuple(_maybe(v, "a night's price") for v in _list(nights, "the nights"))
             if len(nights) != len(days):
                 raise ValueError(f"player {r['nba_id']} priced on other days than the ones asked")
+        elif days and per_game is not None:
+            raise ValueError(f"player {r['nba_id']} priced but not on the days asked")
         if per_game is not None or nights is not None:
             out[int(r["nba_id"])] = PlayerPrices(per_game, nights)
     return out
