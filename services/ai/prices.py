@@ -2,28 +2,28 @@
 What Dime's roster reads borrow from the rest of the app (the "Dime's new tools and data"
 audit, 2026-12-07), so its own roster is priced the way the Week desk and the lanes price it:
 
-- `roster_prices`: each player's live price (`services.live_price_service`, Live rankings
-  step 8): expected points on a day (the line that night times his chance to play, a verdict
-  standing on the game capping it) and the rest-of-season price a drop is weighed at
-  (expected points a game on his team's schedule, missed games counted against him). Free
-  agents already reached Dime priced this way (`get_free_agents`); its own roster did not.
+- `roster_prices`: each player's prices off the pricing engine on the features service
+  (`services.stream_rank.player_prices`, its season route): the rest-of-season price a drop is
+  weighed at (expected points a game on his team's schedule, missed games counted against him)
+  and, on the days asked for, his expected points (the line that night times his chance to play).
+  Free agents already reached Dime priced this way (`get_free_agents`). Since step 7d of "Facts
+  in Python, processing in Rust" the backend's own Python price reader is gone. Points leagues
+  only, as the tools describe them (a league that scores double-doubles too, since the engine
+  prices them); none in a categories league.
 - `projection_note`: what the morning's live projection read about a player (an absence and
   its return date, a note in force, written by hand or by the analyst), as the one line the
-  draft board shows beside his rank (`services.draft_live.reason_of`). The analyst's reads
-  reached Dime only through that board before.
-- `win_chance`: the matchup's chance of being won from its own score and projection, the
-  guess the Home desk colours a team by when the league projection has none
-  (`services.matchup_odds` through `team_overview_service.guessed_chance`).
+  draft board shows beside his rank (`services.draft_live.reason_of`), off the stored snapshot
+  (`services.live_projection.kept`). The analyst's reads reached Dime only through that board
+  before.
 
-Both are soft: a read that fails or has nothing to say leaves the fields out, and the tool
-answers as it did before. Points leagues only for the prices, as the Week desk (none in a
-categories league or one that scores double-doubles, no snapshot fresh enough).
+Both are soft: a read that fails or has nothing to say leaves the fields out (logged), and the
+tool answers as it did before.
 """
 
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from core.logging import get_logger
 from db.base import run_db
@@ -31,59 +31,55 @@ from db.base import run_db
 log = get_logger("ai.prices")
 
 
-def _read(league_info: Any, team_id: int, nba_ids: list[int], today: date):
-    from services import live_price_service
-    from services.player_value_service import PlayerValueService
+class RosterPrices:
+    """The players' prices off the engine, by NBA id, with the days they were asked on."""
 
-    if not live_price_service.available(today):
-        return None
-    scoring = PlayerValueService.scoring_for(league_info, team_id)
-    return live_price_service.prices_soft(scoring, nba_ids, today=today)
+    def __init__(self, found: Mapping[int, Any], days: Sequence[date] = ()):
+        self._found = found
+        self._days = {d: i for i, d in enumerate(days)}
+
+    def season(self, nba_id: Optional[int]) -> Optional[float]:
+        found = self._found.get(nba_id) if nba_id is not None else None
+        return found.per_game if found is not None else None
+
+    def on(self, nba_id: Optional[int], day: date) -> Optional[float]:
+        found = self._found.get(nba_id) if nba_id is not None else None
+        i = self._days.get(day)
+        return found.on(i) if found is not None and i is not None else None
 
 
 async def roster_prices(league_info: Any, team_id: int, nba_ids: Iterable[Optional[int]],
-                        today: Optional[date] = None):
-    """The players' `LivePrices` from `today` (the NBA's day) on, or None: nothing to price,
-    no prices for this league, or the read failed."""
-    from services.schedule_service import get_nba_today
+                        days: Sequence[date] = ()) -> Optional[RosterPrices]:
+    """The players' prices from the NBA's day on, and on each of `days`, or None: nothing to price,
+    or the features service couldn't answer."""
+    from services import stream_rank
 
     ids = sorted({i for i in nba_ids if i is not None})
     if not ids:
         return None
     try:
-        return await run_db("ai.roster_prices", _read, league_info, team_id, ids, today or get_nba_today())
+        found = await stream_rank.player_prices(league_info, ids, team_id=team_id, days=list(days), points_only=True,
+                                                context={"team_id": team_id, "caller": "dime_roster"})
     except Exception as exc:  # the prices sharpen a read, never a reason to fail it
         log.warning("ai_roster_prices_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
         return None
+    return RosterPrices(found, days)
 
 
-def ros_per_game(prices: Any, nba_id: Optional[int]) -> Optional[float]:
+def ros_per_game(prices: Optional[RosterPrices], nba_id: Optional[int]) -> Optional[float]:
     """A player's rest-of-season price: expected points a game on his team's schedule."""
-    found = prices.get(nba_id) if prices is not None else None
-    return found.season.per_game if found is not None else None
+    return prices.season(nba_id) if prices is not None else None
 
 
-def on_day(prices: Any, nba_id: Optional[int], day: date) -> Optional[float]:
-    """A player's expected points on `day`; None when his team doesn't play or he isn't priced."""
-    found = prices.get(nba_id) if prices is not None else None
-    return found.on(day) if found is not None else None
+def on_day(prices: Optional[RosterPrices], nba_id: Optional[int], day: date) -> Optional[float]:
+    """A player's expected points on `day` (one of the days asked for); None when his team doesn't
+    play or he isn't priced."""
+    return prices.on(nba_id, day) if prices is not None else None
 
 
 def priced(row: dict[str, Any], **fields: Optional[float]) -> dict[str, Any]:
     """`row` with the price fields that have a value."""
     return {**row, **{k: v for k, v in fields.items() if v is not None}}
-
-
-def win_chance(md: Any) -> Optional[float]:
-    """The matchup's win chance from its own numbers (`team_overview_service.guessed_chance`),
-    or None when there is nothing to guess from or the guess fails."""
-    from services.team_overview_service import guessed_chance
-
-    try:
-        return guessed_chance(md, getattr(md, "projected_category_comparison", None))
-    except Exception as exc:
-        log.warning("ai_win_chance_failed", error=f"{type(exc).__name__}: {exc}")
-        return None
 
 
 class _Names:
@@ -98,10 +94,11 @@ class _Names:
 
 
 def _note(player_id: int, today: date) -> Optional[dict[str, Any]]:
-    from services import live_price_service
+    from core.settings import settings
+    from services import live_projection
     from services.draft_live import reason_of
 
-    snap = live_price_service.snapshot(today)
+    snap = live_projection.kept(settings.nba_season, today)
     player = snap.players.get(player_id) if snap is not None else None
     if player is None:
         return None

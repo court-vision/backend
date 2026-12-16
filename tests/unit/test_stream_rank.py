@@ -13,7 +13,7 @@ league sends its categories.
 
 import asyncio
 from collections import deque
-from datetime import date
+from datetime import date, timedelta
 from types import SimpleNamespace
 
 import httpx
@@ -530,3 +530,50 @@ def test_a_category_board_s_season_is_its_category_value(service):
                                                  "engine": ENGINE}))
     season({1: 1641705})
     assert sent["body"] == {"today": "2026-12-15", **CATS, "players": [1641705]}
+
+
+# ---- players' prices on days (the lanes' nights, Dime's roster; step 7d) ------------------------
+
+
+def prices(nba_ids, **kw):
+    return run(stream_rank.player_prices(SimpleNamespace(), nba_ids, **kw))
+
+
+def test_players_are_priced_on_the_days_asked_within_the_reach(service):
+    sent = {}
+
+    def answer(kind, body, context, check=None, on_failure=None):
+        sent.update(kind=kind, body=body, context=context)
+        found = {"players": [{"nba_id": 202, "per_game": None},
+                             {"nba_id": 1641705, "per_game": 31.25, "nights": [None, 33.1]}],
+                 "priced": 1, "engine": ENGINE}
+        check(found)
+        return found
+
+    service.setattr(fc, "answer", answer)
+    yesterday, today, tomorrow = TODAY - timedelta(days=1), TODAY, TODAY + timedelta(days=1)
+    past_reach = TODAY + timedelta(days=stream_rank.REACH_DAYS + 1)
+    got = prices([1641705, 202, None, 1641705], days=[tomorrow, yesterday, past_reach, today],
+                 context={"caller": "stream_lanes"})
+    # only the days the service can price are asked, in order; the answer comes back on the days given
+    assert sent["body"] == {"today": "2026-12-15", "weights": {"pts": 1.0, "reb": 1.2}, "players": [202, 1641705],
+                            "days": [today.isoformat(), tomorrow.isoformat()]}
+    assert sent["context"] == {"players": 2, "days": 2, "caller": "stream_lanes"}
+    assert got == {1641705: stream_rank.PlayerPrices(31.25, (33.1, None, None, None))}
+    assert got[1641705].on(0) == 33.1 and got[1641705].on(3) is None and got[1641705].on(9) is None
+
+
+def test_nights_on_other_days_than_the_ones_asked_are_an_error(service):
+    def post(path, payload, timeout):
+        return {"players": [{"nba_id": 1641705, "per_game": 31.25, "nights": [1.0]}], "priced": 1, "engine": ENGINE}
+
+    service.setattr(oc, "post", post)
+    with capture_logs() as logs, unavailable():
+        prices([1641705], days=[TODAY, TODAY + timedelta(days=1)])
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["players_season"]
+
+
+def test_a_points_only_read_asks_nothing_in_a_category_league(service):
+    service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
+    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    assert prices([1641705], days=[TODAY], points_only=True) == {}

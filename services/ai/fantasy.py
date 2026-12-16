@@ -25,7 +25,7 @@ Known simplification (v1): lineup slots are ignored, as in the matchup projectio
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
@@ -76,7 +76,7 @@ from services.stream_lane_service import (
     active_slots,
     first_open_period,
     lane_budget,
-    lane_day_values_soft,
+    lane_day_values,
     lane_problem,
     pool_night,
     solve_lanes,
@@ -285,19 +285,20 @@ def _drop_evidence(league_info: LeagueInfo, espn_ids: list[int]) -> DropEvidence
     return DropEvidence(
         games=PlayerValueService.rolling_games_by_espn_id(espn_ids, BOARD_WINDOW_DAYS),
         projected=PlayerValueService.projected_value_by_espn_id(scoring, espn_ids, days=BOARD_WINDOW_DAYS),
-        season=season_prices(scoring, espn_ids),
     )
 
 
 async def _evidence_for(league_info: LeagueInfo, espn_ids: list[int]) -> Optional[DropEvidence]:
-    """The roster's samples and projections (ESPN leagues); None when the lookup fails, never a failure."""
+    """The roster's samples and projections (ESPN leagues), and its rest-of-season prices off the
+    pricing engine (`season_prices`); None when the lookup fails, never a failure."""
     if league_info.provider != FantasyProvider.ESPN or not espn_ids:
         return None
     try:
-        return await run_db("ai.drop_evidence", _drop_evidence, league_info, espn_ids)
+        found = await run_db("ai.drop_evidence", _drop_evidence, league_info, espn_ids)
     except Exception as exc:
         log.warning("ai_drop_evidence_unavailable", error=str(exc))
         return None
+    return replace(found, season=await season_prices(league_info, espn_ids, context={"caller": "dime"}))
 
 
 # The injury slots, which a healthy add can't take: ESPN's IR, Yahoo's IL and IL+.
@@ -728,7 +729,7 @@ def _pool_cut(pool: Sequence[PoolPlayer], days: Sequence[LaneDay], keep: frozens
     """The free agents the planner sees: the best `POOL_CAP`, plus `keep` (the candidates named and
     the players scheduled pickups bring in).
 
-    Where the plan prices each night (`day_values`: the league value, on a league the live projection
+    Where the plan prices each night (`day_values`: the league value, on a league the pricing engine
     prices), best is the best night ahead a pickup of him could count for, as the plan itself counts
     it (`pool_night`), from the day his waivers clear; equal nights go to the more points over the
     days. A backup who starts for two nights has a low average and a high price on those nights, and
@@ -908,7 +909,7 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
             games = games_of(p)
             ranked.append((round(w.value * games, 4), games, w.value, p.name, p, w))
         # A lane drops its holder, and a drop is priced on the rest of the season: with the roster
-        # priced by the live projection the holders are its lowest prices, whatever is left of this
+        # priced by the pricing engine the holders are its lowest prices, whatever is left of this
         # matchup. Without, the players whose games left here cost the least.
         by_season = any(r[5].season for r in ranked)
         ranked.sort(key=(lambda r: (r[2], r[1], r[3])) if by_season else (lambda r: r[:4]))
@@ -938,14 +939,14 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
             named.add(eid)
             if eid in steer.no_add:
                 notes.append(f"{in_pool[eid].name} has a block hold: the plan won't add him on its days.")
-    # The league value prices each night off the live projection, as the lanes do; a value function
+    # The league value prices each night off the pricing engine, as the lanes do; a value function
     # (a category, the matchup) answers for itself. The whole pool is priced, before the cut below,
     # so the cut is made on those nights and not on an average that hides them. One a scheduled
     # pickup brings in while listed out is not priced: he counts for nothing while out, whatever
     # the projection expects of him.
-    nightly = (await lane_day_values_soft(
+    nightly = (await lane_day_values(
         league_info, [p.player_id for p in board.players] + [f.player_id for f in pool],
-        [d.nba_date for d in days])) if values is None else {}
+        [d.nba_date for d in days], context={"caller": "ai_plan_streams"})) if values is None else {}
     day_values = {e: row for e, row in nightly.items() if e not in scheduled_out}
     # The pool the planner sees: the best under the value, plus the candidates named and the players
     # scheduled pickups bring in (the plan's roster-to-be needs their games and positions).

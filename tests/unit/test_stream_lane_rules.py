@@ -190,7 +190,7 @@ def test_the_roster_is_priced_by_the_night_too_and_a_day_or_player_left_out_keep
 
 
 @pytest.mark.unit
-def test_a_value_function_is_never_overridden_by_the_live_prices():
+def test_a_value_function_is_never_overridden_by_the_engine_s_prices():
     """The agent asks for a category: the plan is in that category's units, whatever the points prices say."""
     pool = [fa(10, "LAL", value=22.0)]
     blocks = {HOLDER: 1.0, 10: 2.5, GUARD: 0.5, BIG: 3.0}
@@ -200,34 +200,45 @@ def test_a_value_function_is_never_overridden_by_the_live_prices():
 
 
 @pytest.mark.unit
-def test_the_lanes_day_values_are_each_players_expected_points_on_each_plan_day(monkeypatch, live_prices):
-    from services import live_projection
-    from services import stream_lane_service as lanes
-    from services.scoring.models import StatLine
-    from services.scoring.resolver import ResolvedScoring
+def test_the_lanes_day_values_are_each_players_expected_points_on_each_plan_day(monkeypatch):
+    """Off the pricing engine (`stream_rank.player_prices`, the features service's season route),
+    by ESPN id; a player it doesn't price is left out, and a failure is the lane's to wait on."""
+    import asyncio
 
-    def carried(pid, espn_id, team, timeline):
-        return live_projection.LivePlayer(
-            player_id=pid, name=f"P{pid}", espn_id=espn_id, name_normalized=f"p{pid}", team=team,
-            line=StatLine(pts=10.0, gp=1.0), games=0.0, timeline=live_projection.parse_timeline(timeline),
-            rates={"pts": 0.5})
+    from services import stream_lane_service as lanes
+    from services import stream_rank
+    from services.optimizer_client import unavailable
 
     d0, d1, d2 = (d.nba_date for d in DAYS)
-    monkeypatch.setattr(lanes.EspnService, "_scoring_for",
-                        staticmethod(lambda li: ResolvedScoring("points", None, True, {"pts": 1.0})))
-    monkeypatch.setattr(lanes.live_price_service.schedule_service, "get_nba_today", lambda: d0)
-    assert lanes.lane_day_values(None, [HOLDER, 10], [d0, d1, d2]) == {}          # nothing stored
-    live_prices([carried(501, HOLDER, "MIA", [[d0.isoformat(), d0.isoformat(), 1, 0.4, 30.0, 1.0],
-                                              [d2.isoformat(), "2026-12-31", 20, 1.0, 30.0, 1.0]]),
-                 carried(510, 10, "LAL", [[d0.isoformat(), "2026-12-31", 20, 1.0, 20.0, 1.0]])],
-                {"MIA": [d0, d2], "LAL": [d1, d2]}, as_of=d0)
+    asked = {}
 
-    found = lanes.lane_day_values(None, [HOLDER, 10, 77], [d0, d1, d2])
+    async def player_prices(league_info, nba_ids, *, days=(), context=None, **kw):
+        asked.update(ids=sorted(nba_ids), days=list(days), context=context)
+        return {501: stream_rank.PlayerPrices(20.0, (6.0, None, 15.0)),
+                510: stream_rank.PlayerPrices(10.0, (None, 10.0, 10.0)),
+                520: stream_rank.PlayerPrices(9.0, None)}
 
-    assert found == {HOLDER: (6.0, None, 15.0), 10: (None, 10.0, 10.0)}          # 77 is not carried
+    async def direct(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(lanes, "run_db", direct)
+    monkeypatch.setattr(lanes, "nba_ids_by_espn_id", lambda ids: {HOLDER: 501, 10: 510, 11: 520})
+    monkeypatch.setattr(stream_rank, "player_prices", player_prices)
+
+    found = asyncio.run(lanes.lane_day_values(None, [HOLDER, 10, 11, 77], [d0, d1, d2], context={"team_id": 21}))
+
+    assert found == {HOLDER: (6.0, None, 15.0), 10: (None, 10.0, 10.0)}         # 77 has no NBA id, 11 no nights
+    assert asked == {"ids": [501, 510, 520], "days": [d0, d1, d2], "context": {"team_id": 21}}
     # and the planner is asked with them as given
-    asked = problem([fa(10, "LAL", value=22.0)], adds=1, day_values=found)
-    assert (worth(asked, HOLDER), worth(asked, 10)) == ((6.0, 0.0, 15.0), (0.0, 10.0, 10.0))
+    plan = problem([fa(10, "LAL", value=22.0)], adds=1, day_values=found)
+    assert (worth(plan, HOLDER), worth(plan, 10)) == ((6.0, 0.0, 15.0), (0.0, 10.0, 10.0))
+
+    async def down(*a, **k):
+        raise unavailable()
+
+    monkeypatch.setattr(stream_rank, "player_prices", down)
+    with pytest.raises(Exception, match="pricing engine couldn't answer"):
+        asyncio.run(lanes.lane_day_values(None, [HOLDER], [d0]))
 
 
 @pytest.mark.unit

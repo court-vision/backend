@@ -105,9 +105,8 @@ from schemas.stream_lane import (
     StreamLaneStartReq,
     StreamLaneUpdateReq,
 )
-from services import live_price_service, roster_protection
+from services import roster_protection
 from services.acquisitions import in_current_matchup, matchup_room, season_room
-from services.espn_service import EspnService
 from services.lineup_editor_service import (
     RosterWriteBlocked,
     RosterWriteDisabled,
@@ -287,37 +286,26 @@ def _value_of(values: Optional[Mapping[int, float]], player_id: int, default: fl
 DayValues = Mapping[int, Sequence[Optional[float]]]
 
 
-def lane_day_values(league_info: LeagueInfo, espn_ids: Sequence[int], days: Sequence[date]) -> dict[int, tuple]:
-    """Each player's expected points on each of `days` off the live projection, by ESPN id, under
-    the scoring the board's and the pool's values are computed under: his line that night times
-    the chance he plays it (`services.live_prices`). None on a day his team is off; a player the
-    projection does not price is absent. {} when there are no prices to read. Sync: inside `run_db`."""
-    if not live_price_service.available():
-        return {}
-    found = live_price_service.prices_soft(EspnService._scoring_for(league_info), espn_ids=espn_ids)
-    if found is None:
-        return {}
-    out: dict[int, tuple] = {}
-    for espn_id in espn_ids:
-        priced = found.of_espn(espn_id)
-        if priced is not None:
-            out[espn_id] = tuple(priced.on(d) for d in days)
-    return out
+async def lane_day_values(league_info: LeagueInfo, espn_ids: Sequence[int], days: Sequence[date], *,
+                          context: Optional[Mapping[str, Any]] = None) -> dict[int, tuple]:
+    """Each player's expected points on each of `days` off the pricing engine, by ESPN id, under the
+    scoring the board's and the pool's values are computed under: his line that night times the
+    chance he plays it (`services.stream_rank.player_prices`). None on a day his team is off or past
+    the engine's reach; a player the engine does not price is absent. Raises `unavailable()` when
+    the features service can't answer, so the lane waits (`pricing_unavailable`)."""
+    from services import stream_rank   # here: it reads daily_actions_service, which reads the boards
 
-
-async def lane_day_values_soft(league_info: LeagueInfo, espn_ids: Sequence[int], days: Sequence[date]) -> dict[int, tuple]:
-    """`lane_day_values`, or {} when the read fails: a plan is never failed by its prices."""
-    try:
-        return await run_db("lane.live_prices", lane_day_values, league_info, list(espn_ids), list(days))
-    except Exception as exc:
-        log.warning("stream_lanes_live_prices_failed", error=f"{type(exc).__name__}: {exc}")
-        return {}
+    ids = sorted({int(e) for e in espn_ids})
+    nba_ids = await run_db("lane.nba_ids", nba_ids_by_espn_id, ids) if ids else {}
+    priced = await stream_rank.player_prices(league_info, nba_ids.values(), days=list(days), context=context)
+    return {espn: found.nights for espn, nba in nba_ids.items()
+            if (found := priced.get(nba)) is not None and found.nights is not None}
 
 
 def pool_night(f: PoolPlayer, i: int, days: Sequence[LaneDay], values: Optional[Mapping[int, float]] = None,
                day_values: Optional[DayValues] = None, steer: LaneSteer = NO_STEER) -> float:
     """What a free agent is worth to a plan on `days[i]`: nothing when his team is off; that night's
-    price off the live projection where `day_values` answers (never over a value function), else
+    price off the pricing engine where `day_values` answers (never over a value function), else
     his value per game; at his share of it under Dime's holds. `lane_problem` counts a stream's night
     this way, and a cut of the pool made before the plan ranks on the same number."""
     if not f.team or normalize_nba_abbrev(f.team) not in days[i].teams:
@@ -382,7 +370,7 @@ def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[P
     board's values; the agent's planner asks for a category, or the matchup (`services.stream_value`).
 
     `day_values` prices a stream on its own night (the Live rankings plan, step 8): each player's
-    expected points on each of `days` off the live projection (`lane_day_values`), read in place
+    expected points on each of `days` off the pricing engine (`lane_day_values`), read in place
     of his per-game average on the days it answers for, roster and pool alike. A player or a day
     it leaves out keeps the average, and a value function (`values`) is never overridden by it.
 
@@ -943,10 +931,10 @@ class StreamLaneService:
         budget = lane_budget(board.acquisitions, days, pending)
         # Dime's holds on the team (keeps, blocks, overrides) enter the plan as inputs
         steer = lane_steer(await holds_for(team_id, base_date), [d.nba_date for d in days])
-        # Each night priced off the live projection, the roster and the pool alike
-        day_values = await lane_day_values_soft(
+        # Each night priced by the pricing engine, the roster and the pool alike
+        day_values = await lane_day_values(
             league_info, [p.player_id for p in board.players] + [f.player_id for f in pool],
-            [d.nba_date for d in days])
+            [d.nba_date for d in days], context={"team_id": team_id, "caller": "stream_lanes"})
         problem = await run_cpu("lane.problem", lane_problem, board, [h.player_id for h in holders], pool, days,
                                 pending, budget, rehold_after, None, steer, day_values)
         plan = await solve_lanes(problem, {"caller": "stream_lanes", "team_id": team_id})

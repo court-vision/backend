@@ -414,7 +414,7 @@ def _injury(injured: bool, status: Optional[str]) -> Optional[str]:
 
 def _roster_row(p: Any, protected: Collection[int] = (), prices: Any = None) -> dict[str, Any]:
     """A roster player for the model; `protected` (ESPN ids) marks the ones the user protected,
-    and `prices` (the live projection's, `services.ai.prices`) gives his rest-of-season price."""
+    and `prices` (the pricing engine's, `services.ai.prices`) gives his rest-of-season price."""
     return ai_prices.priced({
         "player_id": p.nba_player_id,
         "name": p.name,
@@ -455,16 +455,15 @@ def _categories(md: Any) -> Optional[list[dict[str, Any]]]:
 async def _win_chance(md: Any, league_info: LeagueInfo, team_id: int) -> dict[str, Any]:
     """The matchup's win chance from both sides' games left priced by the pricing engine
     (`services.matchup_whatif`; a points league's finals as `win_chance_finals`, a category league's
-    from its categories' races), else guessed from the read's own projections; {} with nothing to
-    guess from."""
+    from its categories' races); {} when the features service can't price it (no guess from the
+    read's own projections since step 7d)."""
     priced = await matchup_whatif.projection(md, league_info, team_id, caller="get_matchup")
-    if priced is not None and priced.chance_before is not None:
-        if priced.categories is not None:
-            return {"win_chance": round(priced.chance_before, 3)}
-        return {"win_chance": round(priced.chance_before, 3),
-                "win_chance_finals": {"you": priced.before, "opponent": priced.opponent}}
-    chance = ai_prices.win_chance(md)
-    return {"win_chance": chance} if chance is not None else {}
+    if priced is None or priced.chance_before is None:
+        return {}
+    if priced.categories is not None:
+        return {"win_chance": round(priced.chance_before, 3)}
+    return {"win_chance": round(priced.chance_before, 3),
+            "win_chance_finals": {"you": priced.before, "opponent": priced.opponent}}
 
 
 async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str, Any]:
@@ -537,7 +536,7 @@ async def _get_free_agents(args: FreeAgentsInput, ctx: ToolContext | None) -> di
                 "positions": "/".join(pos for pos in p.valid_positions if not pos.startswith(_SLOT_PREFIXES)),
                 "avg_value_last_7": p.avg_points_last_n,
                 "avg_value_season": p.avg_points_season,
-                # off the live projection, when it prices him (services.live_prices)
+                # off the pricing engine, when it prices him (services.stream_rank)
                 **({"expected_on_day": p.live_day, "expected_rest_of_matchup": p.live_week}
                    if p.live_week is not None else {}),
                 "games_left": p.games_remaining,

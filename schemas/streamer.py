@@ -32,10 +32,10 @@ class StreamerPlayerResp(ApiModel):
     b2b_game_count: int
     game_days: list[int]
 
-    # The live projection's price under the league's scoring (services.live_prices), in
-    # expected points: his line that night times the chance he plays it. None when he is
-    # not priced (a category league, no fresh projection, a player it does not carry),
-    # and the averages above are then all there is.
+    # The pricing engine's price under the league's scoring (services/stream_rank.py), in
+    # expected points (category value in a category league): his line that night times the
+    # chance he plays it. None when he is not priced (a player it does not carry), and the
+    # averages above are then all there is.
     live_day: Optional[float] = None             # on the day the search is for; None with no game that day
     live_week: Optional[float] = None            # over `game_days`: his games left in the matchup
     live_values: Optional[list[float]] = None    # each of `game_days`, in order

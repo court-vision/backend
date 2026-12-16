@@ -327,8 +327,9 @@ def test_a_matchup_with_no_moves_is_priced_both_sides(service):
     assert sent["moves"] == [] and sent["adds"] == [] and sent["current"] == [140.0, 90.0]
     assert [p["game_days"] for p in sent["you"]] == [[1, 3, 5], [2, 4], [1, 4]]
     assert [p["counts"] for p in sent["you"]] == [True, True, False]          # IR doesn't count
-    (compared,) = [e for e in logs if e["event"] == "matchup_chance_compared"]
-    assert compared["chance"] == 0.93 and compared["python"] is not None and compared["live"] is False
+    (read,) = [e for e in logs if e["event"] == "matchup_chance"]
+    assert read["chance"] == 0.93 and read["live"] is False and read["underway"] == 0
+    assert all("tonight_left" not in p for p in (*sent["you"], *sent["opponent"]))
 
 
 def test_a_live_score_counts_tonight_once(service):
@@ -344,11 +345,37 @@ def test_a_live_score_counts_tonight_once(service):
     assert sent["you"][0]["game_days"] == [1, 3, 5]
 
 
-def test_a_live_score_with_a_game_in_progress_keeps_the_guess(service):
-    """Part of a game in progress is in the live score and what is left of it isn't known: the
-    service isn't asked until it is final."""
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
-    assert projection(_read(game_date="2026-12-15", live_rows=True, theirs_status=2), live=True) is None
+def test_a_live_score_with_a_game_in_progress_counts_what_is_left_of_it(service):
+    """Part of a game in progress is in the live score: tonight counts for the share of it still to
+    play, off the box score's period and clock."""
+    sent = {}
+    service.setattr(oc, "post", lambda path, payload, timeout: sent.update(payload) or rust_answer(
+        moves=[], players=4, priced=3, chance=(0.61, 0.61)))
+    md = _read(game_date="2026-12-15", live_rows=True, theirs_status=2)
+    md.opponent_team.roster[0].live.period, md.opponent_team.roster[0].live.game_clock = 3, "PT06M00.00S"
+    with capture_logs() as logs:
+        found = projection(md, live=True)
+    assert found.chance_before == 0.61
+    # a quarter and a half left of 48 minutes: 18 of 48
+    assert sent["opponent"][0]["game_days"] == [1, 4] and sent["opponent"][0]["tonight_left"] == 0.375
+    assert "tonight_left" not in sent["you"][0]                     # his game is final: not tonight again
+    (read,) = [e for e in logs if e["event"] == "matchup_chance"]
+    assert read["underway"] == 1 and read["live"] is True
+    # the same read off the live score counts tonight whole: nothing of it is in the score
+    projection(md)
+    assert "tonight_left" not in sent["opponent"][0]
+
+
+def test_the_share_left_of_a_game_in_progress_is_read_off_its_clock():
+    box = lambda period, clock: SimpleNamespace(period=period, game_clock=clock)  # noqa: E731
+    assert mw.share_left(box(1, "PT12M00.00S")) == 1.0
+    assert mw.share_left(box(4, "PT00M00.00S")) == 0.0
+    assert mw.share_left(box(2, "PT00M00.00S")) == 0.5
+    assert mw.share_left(box(5, "PT03M00.00S")) == 0.0625           # overtime: only the minutes on its clock
+    assert mw.share_left(box(None, None)) == 0.5                    # an unreadable clock: half
+    # what goes out is clamped and rounded
+    player = mw.SidePlayer(1, "Victor Wembanyama", "SAS", 52.0, (2,), True, None, 1 / 3)
+    assert mw._side(player)["tonight_left"] == 0.3333
 
 
 def test_a_live_score_missing_a_day_keeps_the_guess(service):
@@ -392,8 +419,8 @@ def test_a_category_matchup_with_no_moves_is_priced_both_sides(service):
         found = projection(_category_read())
     assert found.chance_before == 0.58 and found.categories.before == mw.Record(1, 2, 0)
     assert sent["categories"] == CATS["categories"] and sent["base"] == BASE and sent["moves"] == []
-    (compared,) = [e for e in logs if e["event"] == "matchup_chance_compared"]
-    assert compared["chance"] == 0.58
+    (read,) = [e for e in logs if e["event"] == "matchup_chance"]
+    assert read["chance"] == 0.58
 
 
 def test_a_matchup_with_nothing_to_guess_from_or_a_failure_is_none(service):

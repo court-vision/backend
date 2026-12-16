@@ -1,7 +1,7 @@
 """
-Who gains minutes while a regular is out, read off the live projection.
+Who gains minutes while a regular is out, read off the pricing engine.
 
-The live projection already prices this: the minutes it gives a player in his
+The engine already prices this: the minutes it gives a player in his
 next game move with the regulars missing around him (its role part). So a
 breakout candidate is a player it expects to play, on a team with a prominent
 regular out, whose minutes in his next game are above his season's. The list
@@ -20,18 +20,19 @@ team's absent regular who has supplied the most minutes a team game this
 season, since teammates' season averages already hold the games a long
 absence has cost.
 
-Pure: the snapshot and each player's next game are handed in
-(`services.breakout_service`, which reads the next game from the pricing
-engine when it answers and from the stored snapshot when it does not).
+Pure: the snapshot (the players, their teams and season minutes) and each
+player's next game are handed in (`services.breakout_service`, which reads the
+next game from the pricing engine; since step 7d of "Facts in Python, processing
+in Rust" nothing here reads it off the stored snapshot's timeline).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Mapping, Optional, Sequence
+from typing import Mapping, Optional
 
-from services.live_projection import LivePlayer, LiveSnapshot, run_on
+from services.live_projection import LivePlayer, LiveSnapshot
 
 # The chance he plays his next game, at or under which he is out of it. The
 # projection's absences sit between 0 and 0.10 and an OUT or DOUBTFUL verdict
@@ -52,7 +53,7 @@ MIN_GAIN = 1.5
 
 @dataclass(frozen=True)
 class Next:
-    """A player's next game as the projection sees it."""
+    """A player's next game as the pricing engine sees it."""
 
     day: Optional[date]                 # None: his team has no game ahead on the schedule read
     chance: float                       # that he plays it, under any verdict that limits it
@@ -90,25 +91,6 @@ class _Member:
     games: int
 
 
-def next_game(
-    player: LivePlayer,
-    game_days: Sequence[date],
-    today: date,
-    caps: Optional[Mapping[date, float]] = None,
-) -> Next:
-    """His next game: the first of `game_days` (his team's, from `today` on), the chance and
-    minutes of the timeline's run it falls in, and the chance under `caps` (an out's limit on
-    that game, `live_price_service.out_caps`)."""
-    day = game_days[0] if game_days else None
-    run = run_on(player.timeline, day or today)
-    if run is None:
-        return Next(day=day, chance=0.0, minutes=None)
-    chance = run.chance
-    if day is not None and caps and day in caps:
-        chance = min(chance, caps[day])
-    return Next(day=day, chance=chance, minutes=run.minutes)
-
-
 def _number(value: object) -> Optional[float]:
     try:
         number = float(value)  # type: ignore[arg-type]
@@ -135,7 +117,7 @@ def pick(
     team: Optional[str] = None,
 ) -> list[Candidate]:
     """The candidates of `snapshot`, most minutes gained first, at most `limit` of them.
-    `nexts` is each player's next game (`next_game`), `team` one team's abbreviation as the
+    `nexts` is each player's next game (the engine's), `team` one team's abbreviation as the
     snapshot spells it. A player without a next game or a season's minutes is not read."""
     by_team: dict[str, list[_Member]] = {}
     for player in snapshot.players.values():

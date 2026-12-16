@@ -1,15 +1,15 @@
 """
 The matchup's what-if and win chance from the features service ("Facts in Python, processing in
 Rust", step 4c): Dime's `project_matchup` (and the move proposals that quote it), Dime's
-`get_matchup` win chance and the Home desk's guess at one where the league projection has none,
-priced by the pricing engine (`POST /v1/matchup/whatif`, the features repo's
+`get_matchup` win chance and the Home desk's where the league projection has none, priced by the
+pricing engine (`POST /v1/matchup/whatif`, the features repo's
 `fantasy/src/matchup.rs`).
 
 A points matchup is the score so far plus each counting player's games left. The service counts
 each game at the engine's expected points that night, his line under the league's weights times the
 chance he plays, the price the streamer list and the day's lineup already use. A player it doesn't
-price on every game day counts his stored average for each, until step 7d. Both sides are priced the same way, so the margin and the win chance
-compare like with like.
+price on every game day counts his stored average for each, until step 7e. Both sides are priced
+the same way, so the margin and the win chance compare like with like.
 
 The backend keeps every rule that is a fact or a choice: the matchup read (the scores so far, both
 rosters, who counts: off IR and not injured), the calendar's game days, each move's day, the drop
@@ -27,11 +27,11 @@ prices the line's chance of one.
   logged and a `failed` row on the Latency page) it raises `fantasy_client.unavailable()` and Dime
   says it couldn't price; the Python figures that answered before are gone (step 7c).
 - `projection` answers a matchup with no moves the same way: both finals and the win chance, for
-  Dime's `get_matchup` and the Home desk. None: the guess at the chance from the matchup read's
-  own numbers (`team_overview_service.guessed_chance`). On a live score a final game counts once
-  (in the score, not again in the projection); while any game on either roster is in progress the
-  service isn't asked. Logged `matchup_chance_compared`. The guess goes with the read's own
-  projected scores, the stored averages it reads (step 7d).
+  Dime's `get_matchup` and the Home desk. None: no chance is shown (the guess from the matchup
+  read's own projected scores, the stored averages, is gone since step 7d). On a live score a final
+  game counts once (in the score, not again in the projection), and a game in progress counts for
+  the share of it still to play (`tonight_left`, off its period and clock: what he has scored is in
+  the score). Logged `matchup_chance`.
 - A timeout pauses the asks for a minute, as `services.stream_rank` does.
 """
 
@@ -41,7 +41,7 @@ import asyncio
 import math
 import time
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import httpx
@@ -50,7 +50,6 @@ from core.logging import get_logger
 from db.base import run_db
 from schemas.common import FantasyProvider
 from services import fantasy_client
-from services.matchup_odds import points_chance
 from services.matchup_projection import Move, SidePlayer
 from services.scoring.models import StatLine
 
@@ -83,25 +82,34 @@ def counts(p: Any, provider: FantasyProvider) -> bool:
 IN_PROGRESS, FINAL = 2, 3
 
 
-def _underway(roster: Iterable[Any]) -> bool:
-    """A player's game is in progress: the score so far holds part of it, and what is left of it
-    isn't known here."""
-    return any(getattr(getattr(p, "live", None), "game_status", None) == IN_PROGRESS for p in roster)
+def share_left(overlay: Any) -> float:
+    """The share of a game in progress still to play, off its period and clock
+    (`league_projection_service.game_left`: overtime counts as almost none, an unreadable clock as
+    half)."""
+    from services.league_projection_service import game_left
+
+    left = game_left("in_progress", getattr(overlay, "period", None), getattr(overlay, "game_clock", None),
+                     None, datetime.now(timezone.utc))
+    return 0.5 if left is None else float(left)
 
 
 def side_of(roster: Iterable[Any], week: Mapping[str, Any], today_index: int, provider: FantasyProvider, *,
             live: bool = False) -> list[SidePlayer]:
     """A matchup read's roster as the projection sees it. `live`: the roster carries today's box
     scores (`LiveMatchupPlayer.live`), and the score so far counts them, so a player whose game is
-    final doesn't count tonight again. (A game still in progress is never sent: `projection`.)"""
+    final doesn't count tonight again, and one whose game is in progress counts what is left of it
+    (`share_left`)."""
     out = []
     for p in roster:
         days = game_days(week, p.team, today_index)
         overlay = getattr(p, "live", None) if live else None
+        tonight_left: Optional[float] = None
         if overlay is not None and overlay.game_status >= FINAL:
             days = tuple(d for d in days if d != today_index)
+        elif overlay is not None and overlay.game_status == IN_PROGRESS and today_index in days:
+            tonight_left = share_left(overlay)
         out.append(SidePlayer(p.nba_player_id, p.name, p.team, float(p.avg_points or 0.0), days, counts(p, provider),
-                              getattr(p, "_avg_line", None)))
+                              getattr(p, "_avg_line", None), tonight_left))
     return out
 
 
@@ -117,6 +125,8 @@ def _side(p: SidePlayer, categories: bool = False) -> dict[str, Any]:
            "game_days": [int(d) for d in p.game_days], "counts": bool(p.counts)}
     if categories:
         out["line"] = _line(p.line)
+    if p.tonight_left is not None:
+        out["tonight_left"] = round(min(max(float(p.tonight_left), 0.0), 1.0), 4)
     return out
 
 
@@ -349,9 +359,10 @@ async def what_if(league_info: Any, team_id: int, *, start: date, today: date, l
 async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, live: bool = False,
                      week: Optional[Mapping[str, Any]] = None, today: Optional[date] = None) -> Optional[WhatIf]:
     """A matchup with both rosters priced by the service and no moves: each side's projected final
-    (a category league's totals) and the chance it is won (`chance_before`). None: guess the chance
-    from the matchup read's own numbers (`team_overview_service.guessed_chance`). `md` is a matchup
-    read (`MatchupData`, or `LiveMatchupData` with `live`). Never raises."""
+    (a category league's totals) and the chance it is won (`chance_before`). None: no chance to
+    show (the service couldn't price it, or the read can't be priced: another week, another
+    scoring, a live score knowably short). `md` is a matchup read (`MatchupData`, or
+    `LiveMatchupData` with `live`). Never raises."""
     try:
         if md is None or _paused():
             return None
@@ -373,16 +384,12 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
             return None
         if getattr(md, "baseline_stale_days", 0) > 0:
             # the live score is knowably short (a day's games are missing from it) and the request
-            # holds only the games left: the guess from the read's own numbers stands
+            # holds only the games left: no chance rather than one off a short score
             return None
         provider = league_info.provider
         today_index = int(week["current_day_index"])
         # today's box scores count in the score so far only when they are today's
         live = live and getattr(md, "game_date", None) == today.isoformat()
-        if live and (_underway(md.your_team.roster) or _underway(md.opponent_team.roster)):
-            # part of a game is in the score and the rest is unknown: the guess from the read's own
-            # numbers stands until it is final
-            return None
         you = side_of(md.your_team.roster, week, today_index, provider, live=live)
         opponent = side_of(md.opponent_team.roster, week, today_index, provider, live=live)
         current = (float(md.your_team.current_score or 0.0), float(md.opponent_team.current_score or 0.0))
@@ -391,18 +398,10 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
         found = await _ask(body, ctx)
         if found.chance_before is None:
             return None
-        if categories:
-            from services.team_overview_service import guessed_chance
-
-            guessed = guessed_chance(md, getattr(md, "projected_category_comparison", None))
-        else:
-            guessed = points_chance(current[0], current[1], md.your_team.projected_score,
-                                    md.opponent_team.projected_score)
-        log.info("matchup_chance_compared", team_id=team_id, caller=caller, live=live,
-                 python=round(guessed, 3) if guessed is not None else None, chance=round(found.chance_before, 3),
-                 python_you=md.your_team.projected_score, python_opponent=md.opponent_team.projected_score,
-                 you=found.before, opponent=found.opponent, priced=found.priced, players=found.players,
-                 as_of=found.as_of.isoformat())
+        underway = sum(1 for p in (*you, *opponent) if p.tonight_left is not None)
+        log.info("matchup_chance", team_id=team_id, caller=caller, live=live, underway=underway,
+                 chance=round(found.chance_before, 3), you=found.before, opponent=found.opponent,
+                 priced=found.priced, players=found.players, as_of=found.as_of.isoformat())
         return found
     except Exception as exc:          # the chance sharpens a read, never a reason to fail it
         log.warning("matchup_chance_failed", team_id=team_id, caller=caller, error=f"{type(exc).__name__}: {exc}")

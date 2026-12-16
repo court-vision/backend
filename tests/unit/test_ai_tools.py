@@ -384,7 +384,7 @@ class TestAgentTeamTools:
 
     def test_a_points_matchups_win_chance_comes_from_the_engine_priced_finals(self, owns_22, monkeypatch):
         """Rust plan step 4c: both rosters' games left priced by the service, those finals beside the
-        chance; without the service the guess from the read's own projections."""
+        chance; without the service no chance (step 7d: no guess from the read's own projections)."""
         from services import matchup_whatif
         from services.matchup_service import MatchupService
 
@@ -418,7 +418,7 @@ class TestAgentTeamTools:
             return None
         monkeypatch.setattr(matchup_whatif, "projection", unpriced)
         body = json.loads(_agent("get_matchup", {"team_id": 22}).content)
-        assert "win_chance_finals" not in body and 0.5 < body["win_chance"] < 1
+        assert "win_chance" not in body and "win_chance_finals" not in body           # no guess since step 7d
 
     def test_free_agents_are_cut_to_the_limit_with_nba_ids(self, owns_22, monkeypatch):
         from services.streamer_service import StreamerService

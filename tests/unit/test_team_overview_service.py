@@ -371,37 +371,11 @@ def test_the_matchup_line_carries_the_live_score_and_the_projections_win_chance(
     assert (cats.categories.wins, cats.categories.losses, cats.categories.ties, cats.win_chance) == (3, 5, 1, None)
 
 
-def _cat(key, you, opp, *, higher=True, rate=False):
-    return SimpleNamespace(key=key, you=you, opp=opp, higher_is_better=higher, is_rate=rate)
-
-
-def test_a_matchup_the_projection_has_no_chance_for_gets_a_guess_from_its_own_numbers():
-    # points: ahead 412.5 to 399 and projected to end 980 to 955
-    guess = svc.matchup_of(_live(), None).win_chance
-    assert 0.5 < guess < 0.75
-    # nothing scored or projected: nothing to guess from
-    blank = _live()
-    for side in (blank.your_team, blank.opponent_team):
-        side.current_score = side.projected_score = 0.0
-    assert svc.matchup_of(blank, None).win_chance is None
-    # categories: the live totals beside the projected finals, a rate with its attempts so far
-    now = SimpleNamespace(wins=2, losses=1, ties=0, items=[
-        _cat("pts", 300.0, 280.0), _cat("tov", 40.0, 30.0, higher=False), _cat("fg_pct", 0.48, 0.45, rate=True)])
-    projected = SimpleNamespace(items=[
-        _cat("pts", 640.0, 600.0), _cat("tov", 85.0, 70.0, higher=False), _cat("fg_pct", 0.47, 0.455, rate=True),
-        _cat("blk", 30.0, 20.0)])                                      # a category the live read doesn't have is left out
-    live = _live("categories", now)
-    live.your_team.categories = SimpleNamespace(raw={"fgm": 96.0, "fga": 200.0})
-    races = svc.category_races(live, projected)
-    assert [(r.key, r.now, r.final, r.attempts) for r in races] == [
-        ("pts", (300.0, 280.0), (640.0, 600.0), (None, None)),
-        ("tov", (40.0, 30.0), (85.0, 70.0), (None, None)),
-        ("fg_pct", (0.48, 0.45), (0.47, 0.455), (200.0, None)),
-    ]
-    cats = svc.matchup_of(live, None, projected)
-    assert 0.5 < cats.win_chance < 0.9 and cats.categories.wins == 2
-    # the league projection's chance stands where there is one
-    assert svc.matchup_of(live, 0.31, projected).win_chance == 0.31
+def test_a_matchup_the_projections_have_no_chance_for_shows_none():
+    # no guess from the read's own projected scores (the stored averages) since step 7d
+    assert svc.matchup_of(_live(), None).win_chance is None
+    m = svc.matchup_of(_live(), 0.31)
+    assert (m.win_chance, m.your_projected, m.opponent_projected) == (0.31, 980.0, 955.0)
 
 
 def test_the_week_counts_who_started_who_starts_and_who_could():
@@ -735,8 +709,8 @@ def test_one_team_that_cannot_be_read_never_fails_the_others(monkeypatch):
 
 def test_without_the_league_projections_chance_the_engine_priced_rosters_give_one(monkeypatch):
     """Rust plan step 4c: a points matchup the league projection has no chance for asks the service
-    for one on both rosters' games left (the live score, tonight counted once), before the guess
-    from the read's own numbers; one the projection has a chance for never asks."""
+    for one on both rosters' games left (the live score, tonight counted once); one the projection
+    has a chance for never asks. No answer shows no chance (step 7d: no guess)."""
     svc.clear()
     h = Harness(monkeypatch, [team_ctx(21, "Finest"), team_ctx(24, "Minomjep")], account())
     h.boards = {21: _actions(), 24: _actions()}
@@ -762,7 +736,7 @@ def test_without_the_league_projections_chance_the_engine_priced_rosters_give_on
     monkeypatch.setattr(svc.matchup_whatif, "projection", unpriced)
     svc.clear()                                                          # the overview is kept a while
     by_id = {t.team_id: t for t in h.overview().teams}
-    assert by_id[21].matchup.win_chance == svc.guessed_chance(_live())
+    assert by_id[21].matchup.win_chance is None
 
 
 def _team(team_id, state, chance=0.5, *, due=None, matchup=True):

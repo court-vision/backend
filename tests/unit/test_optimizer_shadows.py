@@ -27,7 +27,7 @@ def test_a_comparison_is_queued_as_one_row():
                    context={"caller": "streaming_line", "league_id": 123}, detail={"mismatched": [1], "solves": 9})
     [row] = shadows._take(10)
     assert (row["endpoint"], row["outcome"], row["answered"], row["fields"]) == \
-        ("stream_line", "mismatch", "python", ["base"])
+        ("stream_line", "mismatch", "rust", ["base"])                  # the service answers since step 7c
     assert (row["python_ms"], row["rust_ms"], row["service_ms"], row["error"]) == (80.0, 12.4, 9.0, None)
     assert row["context"] == {"caller": "streaming_line", "league_id": 123}
     assert row["detail"] == {"mismatched": [1], "solves": 9}
