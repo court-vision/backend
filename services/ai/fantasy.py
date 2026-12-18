@@ -25,7 +25,7 @@ Known simplification (v1): lineup slots are ignored, as in the matchup projectio
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
@@ -42,7 +42,7 @@ from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp
 from services import fantasy_client, matchup_whatif, roster_protection, schedule_service
 from services.daily_actions_service import (
-    BOARD_WINDOW_DAYS, MIN_SAMPLE_GAMES, DropEvidence, DropValue, season_prices, weigh_drop,
+    DropEvidence, DropValue, season_prices, weigh_drop,
 )
 from services.espn_service import EspnService, PoolEntry
 from services.lineup_editor_service import _roster_slots
@@ -57,7 +57,6 @@ from services.matchup_projection import (
     games_counted,
 )
 from services.matchup_service import MatchupService
-from services.player_service import _normalize_name
 from services.player_value_service import PlayerValueService
 from services.providers import get_provider_adapter
 from services.providers.identity import nba_ids_by_espn_id
@@ -102,8 +101,8 @@ MAX_NAMED = 30
 # Free agents the planner sees: the best under the value function (`_pool_cut`), plus the ones named.
 POOL_CAP = 80
 NBA_TEAMS = 30
-# What the add's value and line are read over when the matchup read has none for him.
-ADD_LINE_DAYS = 7
+# The window a category league's stream plan reads its matchup and per-category values over (the
+# `value_by` options other than the league's own value; stored lines, not a price of the engine's)
 MATCHUP_DAYS = 14
 
 
@@ -280,25 +279,12 @@ def _first_open_day(today: date, today_index: int, now: datetime) -> int:
 _game_days = matchup_whatif.game_days
 
 
-def _drop_evidence(league_info: LeagueInfo, espn_ids: list[int]) -> DropEvidence:
-    scoring = PlayerValueService.scoring_for(league_info)
-    return DropEvidence(
-        games=PlayerValueService.rolling_games_by_espn_id(espn_ids, BOARD_WINDOW_DAYS),
-        projected=PlayerValueService.projected_value_by_espn_id(scoring, espn_ids, days=BOARD_WINDOW_DAYS),
-    )
-
-
 async def _evidence_for(league_info: LeagueInfo, espn_ids: list[int]) -> Optional[DropEvidence]:
-    """The roster's samples and projections (ESPN leagues), and its rest-of-season prices off the
-    pricing engine (`season_prices`); None when the lookup fails, never a failure."""
+    """The roster's rest-of-season prices off the pricing engine (`season_prices`; ESPN leagues, None
+    for another provider). A player it doesn't price is never the drop (step 7e)."""
     if league_info.provider != FantasyProvider.ESPN or not espn_ids:
         return None
-    try:
-        found = await run_db("ai.drop_evidence", _drop_evidence, league_info, espn_ids)
-    except Exception as exc:
-        log.warning("ai_drop_evidence_unavailable", error=str(exc))
-        return None
-    return replace(found, season=await season_prices(league_info, espn_ids, context={"caller": "dime"}))
+    return DropEvidence(season=await season_prices(league_info, espn_ids, context={"caller": "dime"}))
 
 
 # The injury slots, which a healthy add can't take: ESPN's IR, Yahoo's IL and IL+.
@@ -344,33 +330,15 @@ def _availability_of(entry: Optional[PoolEntry], own_team_id: int) -> Optional[s
 _counts = matchup_whatif.counts
 
 
-def _add_values(scoring: Any, adds: Sequence[_Identity]) -> dict[int, tuple[Optional[float], Optional[str], Optional[StatLine]]]:
-    """Each add's per-game value and its source under the league's scoring, and his per-game line
-    (last `ADD_LINE_DAYS` days, last season's before the season has them), by NBA id."""
-    by_espn = [a for a in adds if a.espn_id is not None]
-    by_name = [a for a in adds if a.espn_id is None]
-    values: dict[int, tuple[Optional[float], Optional[str]]] = {}
-    lines: dict[int, Optional[StatLine]] = {}
-    if by_espn:
-        ids = [a.espn_id for a in by_espn]
-        valued = PlayerValueService.avg_points_for(scoring, espn_ids=ids)
-        rolling = PlayerValueService.rolling_lines_by_espn_id(ids, ADD_LINE_DAYS)
-        baseline = PlayerValueService.baseline_lines_by_espn_id([e for e in ids if rolling.get(e) is None])
-        for a in by_espn:
-            v = valued.get(a.espn_id)
-            values[a.nba_id] = (v.value, v.source) if v is not None else (None, None)
-            lines[a.nba_id] = rolling.get(a.espn_id) or baseline.get(a.espn_id)
-    if by_name:
-        names = [(a.name, a.team or "") for a in by_name]
-        valued = PlayerValueService.avg_points_for(scoring, names=names)
-        rolling = PlayerValueService.rolling_lines_by_name(names, ADD_LINE_DAYS)
-        baseline = PlayerValueService.baseline_lines_by_name(names)
-        for a in by_name:
-            key = _normalize_name(a.name)
-            v = valued.get(key)
-            values[a.nba_id] = (v.value, v.source) if v is not None else (None, None)
-            lines[a.nba_id] = rolling.get(key) or baseline.get(key)
-    return {pid: (*values[pid], lines.get(pid)) for pid in values}
+async def _add_prices(league_info: LeagueInfo, team_id: int, adds: Sequence[_Identity]) -> dict[int, float]:
+    """Each add's per-game price off the pricing engine (`stream_rank.player_prices`), by NBA id; one
+    it doesn't price is absent (no stored average stands in since step 7e). Raises `unavailable()`
+    when the service can't answer, as the what-if itself would."""
+    from services import stream_rank
+
+    found = await stream_rank.player_prices(league_info, [a.nba_id for a in adds], team_id=team_id,
+                                            context={"caller": "dime_add_prices"})
+    return {pid: p.per_game for pid, p in found.items() if p.per_game is not None}
 
 
 async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args: ProjectMatchupInput,
@@ -378,8 +346,8 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     """Each game is priced by the features service (`services.matchup_whatif`, both sides alike): in a
     points league at the pricing engine's expected points, in a category league as the night's line
     times the chance he plays it (each category's totals, the records and the races' win chance).
-    Python's figures (each game at the player's average or average line, the matchup read's own
-    projection of the opponent) are the fallback."""
+    Nothing works the figures out in Python: without the service the what-if is an error. The adds'
+    per-game figures are the engine's too (`_add_prices`), 0 for one it doesn't price."""
     now = now or datetime.now(timezone.utc)
     resp = await MatchupService.get_matchup_by_team_id(user_id, team.team_id, args.window)
     md = resp.data
@@ -400,7 +368,7 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     categories = scoring.categories if md.scoring_format == "categories" and scoring.categories is not None else None
 
     roster = [SidePlayer(p.nba_player_id, p.name, p.team, float(p.avg_points or 0.0),
-                         _game_days(week, p.team, today_index), _counts(p, provider), p._avg_line)
+                         _game_days(week, p.team, today_index), _counts(p, provider))
               for p in md.your_team.roster]
     by_nba = {p.player_id: p for p in roster if p.player_id is not None}
     # The players in an injury slot: dropping one frees no active spot, so the rule never picks him
@@ -425,7 +393,7 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
     if mine := next((who for pid, who in identities.items() if pid in theirs), None):
         raise AppError("AI_MOVE_INVALID", f"{mine.name} is on your opponent's roster, so this matchup's what-if "
                                           "can't add him: he would count for both sides")
-    valued = await run_db("ai.add_values", _add_values, scoring, list(identities.values())) if identities else {}
+    valued = await _add_prices(league_info, team.team_id, list(identities.values())) if identities else {}
     entries = await _availability(league_info, [who.espn_id for who in identities.values() if who.espn_id is not None])
     adds: dict[int, SidePlayer] = {}
     availability: dict[int, Optional[str]] = {}
@@ -433,13 +401,14 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
         "Every counting player (off IR, not injured) starts every game he has, as in the matchup projection.",
     ]
     for pid, who in identities.items():
-        value, source, line = valued.get(pid, (None, None, None))
+        value = valued.get(pid)
         if who.team is None:
             assumes.append(f"{who.name}'s NBA team is unknown to Court Vision, so he is projected for no games.")
         if value is None:
-            assumes.append(f"Court Vision has no per-game value for {who.name}; he is projected at 0 per game.")
+            assumes.append(f"The pricing engine doesn't price {who.name} (no NBA roster spot or projection); "
+                           "he is projected at 0 per game.")
         adds[pid] = SidePlayer(pid, who.name, who.team or "", float(value or 0.0),
-                               _game_days(week, who.team, today_index), True, line)
+                               _game_days(week, who.team, today_index), True)
         status = _availability_of(entries.get(who.espn_id) if who.espn_id is not None else None, md.your_team.team_id)
         availability[pid] = status
         if status == "on another team's roster":
@@ -522,8 +491,7 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
                         passed_over.add(p.name)
                         continue
                     w = weighed.get(pid)
-                    candidates.append(DropCandidate(p, w.value if w else None, bool(w and w.projected),
-                                                    bool(w and w.season)))
+                    candidates.append(DropCandidate(p, w.value if w else None, season=bool(w and w.season)))
                 choice = choose_drop(candidates, day=day, last_day=last_day)
                 if choice is None:
                     raise AppError("AI_MOVE_INVALID", "The roster is full and nobody on it can be dropped by the rule; name the drop"
@@ -535,7 +503,6 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
                     if choice.candidate.season else
                     f"the rule's drop: {choice.games_lost} game(s) left at "
                     f"{choice.candidate.weighed:.1f} per game"
-                    + (" (his season projection)" if choice.candidate.projected else "")
                 )
         elif add is not None and drop_id in on_ir:
             dropped = holdings[drop_id].name
@@ -554,7 +521,8 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
                 room += 1
         if add is not None:
             holdings[add.player_id] = add
-            weighed[add.player_id] = weigh_drop(add.player_id, add.value, valued.get(add.player_id, (None, None))[1], None)
+            weighed[add.player_id] = weigh_drop(add.player_id, add.value,
+                                                "engine" if add.player_id in valued else None, None)
         moves.append(Move(day, add, drop_id))
 
     try:
@@ -719,7 +687,7 @@ async def _scheduled_pool(league_info: LeagueInfo, espn_ids: list[int]) -> tuple
 
 
 def _category_lines(espn_ids: list[int]) -> dict[int, Optional[StatLine]]:
-    rolling = PlayerValueService.rolling_lines_by_espn_id(espn_ids, BOARD_WINDOW_DAYS)
+    rolling = PlayerValueService.rolling_lines_by_espn_id(espn_ids, MATCHUP_DAYS)
     baseline = PlayerValueService.baseline_lines_by_espn_id([e for e in espn_ids if rolling.get(e) is None])
     return {e: rolling.get(e) or baseline.get(e) for e in espn_ids}
 
@@ -901,9 +869,7 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
             if values is None:
                 w = weigh_drop(p.player_id, p.avg_points, p.value_source, evidence)
             else:
-                sample = evidence.games.get(p.player_id, 0) if evidence is not None else None
-                enough = p.value_source == "baseline" or sample is None or sample >= MIN_SAMPLE_GAMES
-                w = DropValue(value_of(p.player_id, p.avg_points), False) if p.value_source is not None and enough else None
+                w = DropValue(value_of(p.player_id, p.avg_points)) if p.value_source is not None else None
             if w is None:
                 continue
             games = games_of(p)
@@ -918,8 +884,7 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
             chosen_by[p.player_id] = (
                 f"the drop rule: the roster's lowest rest-of-season price, {value:.1f} a game "
                 f"({games} game(s) left this matchup)" if w.season else
-                f"the drop rule: {games} game(s) left at {value:.1f} per game"
-                + (" (his season projection)" if w.projected else ""))
+                f"the drop rule: {games} game(s) left at {value:.1f} per game")
         if not holders:
             raise AppError("AI_NO_HOLDER", "Nobody on the roster can be dropped by the rule; name the holders")
         if len(holders) < args.spots:

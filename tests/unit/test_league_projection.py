@@ -168,11 +168,10 @@ def test_without_a_settled_score_the_current_matchup_never_takes_the_live_one(mo
     assert err.value.error_code == "LEAGUE_PROJECTION_NO_SETTLED_SCORE" and err.value.status_code == 502
 
 
-def test_players_are_valued_off_the_live_projection_and_else_off_stored_stats(monkeypatch):
+def test_players_are_valued_off_the_live_projection_and_else_play_no_games(monkeypatch):
     from services import live_projection
-    from services.espn_service import EspnService
     from services.lineup_read_service import ParsedEntry
-    from services.player_value_service import PlayerValueService, ValueResult
+    from services.player_value_service import PlayerValueService
     from services.providers import identity
     from services.scoring.models import StatLine
 
@@ -190,14 +189,6 @@ def test_players_are_valued_off_the_live_projection_and_else_off_stored_stats(mo
         1: live_projection.LivePlayer(player_id=1, name="Live", espn_id=101, name_normalized="live", team="DEN",
                                       line=StatLine(pts=30.0), games=27.0, timeline=timeline)})
     monkeypatch.setattr(live_projection, "load", lambda season, day: snapshot)
-    asked = []
-
-    def stored(scoring, ids):
-        asked.extend(ids)
-        return {102: ValueResult(value=22.0, source="rolling"), 103: ValueResult(value=18.0, source="rolling"),
-                104: ValueResult(value=41.0, source="baseline")}
-
-    monkeypatch.setattr(EspnService, "_values_for", staticmethod(stored))
     entries = (
         ParsedEntry(101, "Live", "DEN", 0, (0, 5, 11, 12), False, None, False),
         ParsedEntry(102, "Stored", "BOS", 0, (4, 11, 12), False, None, False),
@@ -209,15 +200,14 @@ def test_players_are_valued_off_the_live_projection_and_else_off_stored_stats(mo
     rosters, snap = lps.value_players([(1, "Atlas", entries)], shown_as_categories, MON)
     live, kept, hurt, idle = rosters[0].players
     assert previews == [None]                    # the league's own points, not the team's preview
-    assert snap is snapshot and sorted(asked) == [102, 103, 104]
+    assert snap is snapshot
     assert (live.value, live.team, live.timeline, live.projected) == (30.0, "DEN", timeline, True)
     assert live.slots == {"PG", "G", "UT", "BE"}
-    assert (kept.value, kept.chance, kept.projected, kept.team) == (22.0, 1.0, False, "BOS")
-    assert (hurt.chance, hurt.team, hurt.unplayed) == (0.0, None, False)
-    # left out of the projection, which carries everyone who has played, and valued off last
-    # season: he hasn't played this season, so he counts for no games
-    assert (idle.value, idle.chance, idle.projected, idle.unplayed) == (41.0, 0.0, False, True)
-    assert not kept.unplayed
+    # one the morning's projection doesn't carry plays no games: no stored average stands in
+    # (Rust plan step 7e), whether he has played this season or not
+    assert (kept.value, kept.chance, kept.projected, kept.team, kept.player_id) == (0.0, 0.0, False, "BOS", 2)
+    assert (hurt.value, hurt.chance, hurt.team, hurt.player_id) == (0.0, 0.0, None, None)
+    assert (idle.value, idle.chance, idle.projected, idle.player_id) == (0.0, 0.0, False, 4)
 
 
 def test_the_notes_name_the_calendar_s_gaps_and_the_unprojected():
@@ -226,7 +216,7 @@ def test_the_notes_name_the_calendar_s_gaps_and_the_unprojected():
               "teams": [{"players_unprojected": ["X"]}, {"players_unprojected": []}]}
     notes = lps.notes_for(result, MON, mine=1)
     assert notes[0].startswith("The calendar is missing games in weeks 7 and 8")
-    assert notes[1] == "1 rostered player had no live projection and is valued off stored stats."
+    assert notes[1] == "1 rostered player had no live projection, so he counts for no games."
     assert lps.notes_for(result, None, mine=None)[1].startswith("No live projection this morning")
     assert lps.notes_for(result, None, mine=None)[-1].startswith("Court Vision could not tell")
     assert lps.notes_for(result, MON, mine=1, divisions=2)[-1].startswith("This league has 2 divisions")

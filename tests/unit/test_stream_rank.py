@@ -135,7 +135,8 @@ def test_the_list_goes_as_the_service_takes_it(service):
     assert (body["mode"], body["start"], body["today"], body["on_day"], body["target_day"]) == (
         "daily", "2026-12-14", "2026-12-15", "2026-12-15", 1)
     assert body["weights"] == {"pts": 1.0, "reb": 1.2} and body["swap"] is None
-    assert body["players"][0] == {"espn_id": 901, "nba_id": 1641705, "game_days": [1, 2, 4], "value": 30.0,
+    # no stored average for a free agent the engine doesn't price since step 7e: he counts nothing
+    assert body["players"][0] == {"espn_id": 901, "nba_id": 1641705, "game_days": [1, 2, 4], "value": None,
                                   "free_agent": True, "default_position": 5}
     assert [p["free_agent"] for p in body["players"]] == [True, True, False]
     assert body["players"][2]["nba_id"] is None
@@ -329,7 +330,7 @@ def daily_pool(streamers, value_kind="fpts"):
                         target_day=1, teams_with_b2b=[], streamers=streamers, value_kind=value_kind)
 
 
-EVIDENCE = das.DropEvidence(games={12: 6, 13: 1}, projected={13: 19.0}, season={12: 17.5, 13: 21.0})
+EVIDENCE = das.DropEvidence(season={12: 17.5, 13: 21.0})
 
 
 def swap(state=None, streamers=None, evidence=EVIDENCE, protected=frozenset(), value_kind="fpts", **kw):
@@ -349,8 +350,9 @@ def test_the_swap_goes_as_the_service_takes_it(service):
     ask = body["swap"]
     assert ask["open_seat"] is False and ask["roster"] == [1, 2, 5, 8, 12, 13]
     # the drop candidates are the backend's: no-game bench players, never a protected one
+    # no sample or projection behind one since step 7e: the service weighs him at his season price
     assert ask["drops"] == [{"espn_id": 12, "nba_id": 120, "name": "P12", "value": 18.0, "source": "rolling",
-                             "games": 6, "projected": None, "default_position": 1}]
+                             "default_position": 1}]
     assert ask["limits"] == {"1": 3, "5": 3}                               # a 0 limit is no limit
     assert ask["held"] == {"5": 3, "1": 2, "2": 1}
     assert (ask["ratio"], ask["evidence"], ask["min_games"]) == (das.STREAMABLE_RATIO, True, das.MIN_SAMPLE_GAMES)
@@ -370,22 +372,24 @@ def test_the_service_s_swap_is_the_swap(service):
     assert got.pickup.player_id == 902 and got.drop.player_id == 13
     # the pickup carries the prices the swap was picked on
     assert (got.pickup.live_day, got.pickup.live_values, got.pickup.streamer_score) == (22.0, [22.0, 21.0], 22.0)
-    assert got.drop_value == das.DropValue(21.0, False, True) and got.drop_value.basis == "season"
+    assert got.drop_value == das.DropValue(21.0, True) and got.drop_value.basis == "season"
 
 
-@pytest.mark.parametrize("basis, projected, season", [("projection", True, False), ("average", False, False)])
-def test_a_drop_weighed_on_another_basis_reads_back(service, basis, projected, season):
-    """...when the backend holds no rest-of-season price for him either."""
-    found = {"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": basis}
+def test_without_evidence_a_drop_weighed_at_his_board_price_reads_back(service):
+    """The evidence lookup failed: the service weighs a drop at his board price (the engine's per-game
+    figure since step 7e)."""
+    found = {"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "average"}
     service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(swap=found))
-    evidence = das.DropEvidence(games={12: 6, 13: 1}, projected={13: 19.0}, season={13: 21.0})
-    assert swap(evidence=evidence).drop_value == das.DropValue(18.0, projected, season)
+    got = swap(evidence=None).drop_value
+    assert got == das.DropValue(18.0) and (got.basis, got.words) == ("average", "18.0")
 
 
 @pytest.mark.parametrize("answer", [
     # P12's rest-of-season price is 17.5 here: weighed at his average instead, a pickup could pass a
     # floor the known price holds him to
     rust_answer(swap={"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "average"}),
+    # with the evidence asked, a drop with no rest-of-season price is never the drop (step 7e)
+    rust_answer(swap={"pickup": 901, "drop": 13, "drop_value": 4.0, "drop_basis": "average"}),
     # no engine state: the service has no prices to pick on
     rust_answer(players=[rust_row(901, score=60.0), rust_row(902, score=25.0), rust_row(903, score=12.0)],
                 swap={"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "average"}, engine=None),
@@ -416,6 +420,7 @@ def test_an_open_seat_takes_a_pickup_alone(service):
     {"pickup": 901, "drop": 2, "drop_value": 30.0, "drop_basis": "season"},        # plays tonight: no candidate
     {"pickup": 901, "drop": None, "drop_value": None, "drop_basis": None},         # no drop on a full roster
     {"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "vibes"},
+    {"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "projection"},   # retired in step 7e
     {"pickup": 901, "drop": 12, "drop_value": None, "drop_basis": "season"},
 ])
 def test_a_swap_that_can_t_be_used_is_an_error(service, found):

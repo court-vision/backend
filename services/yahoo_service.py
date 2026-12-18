@@ -38,13 +38,10 @@ class YahooService(YahooMatchupService):
         return (start, end) if start <= end else None
 
     @staticmethod
-    def _value_players(league_info: LeagueInfo, team_id: int | None, player_lookups: list[tuple[str, str]]):
+    def _scoring_and_kind(league_info: LeagueInfo, team_id: int | None):
+        """The league's resolved scoring and what its player figures measure. Sync: run_db."""
         scoring = PlayerValueService.scoring_for(league_info, team_id)
-        return (
-            scoring,
-            PlayerValueService.value_kind_for(scoring),
-            PlayerValueService.avg_points_for(scoring, names=player_lookups),
-        )
+        return scoring, PlayerValueService.value_kind_for(scoring)
 
     @staticmethod
     async def _ensure_valid_token(league_info: LeagueInfo, team_id: int | None = None) -> str:

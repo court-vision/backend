@@ -6,6 +6,8 @@ from schemas.common import ApiStatus, LeagueInfo
 from schemas.matchup import (
     CategoryTeamScore, MatchupData, MatchupPlayerResp, MatchupResp, MatchupTeamResp,
 )
+from datetime import timedelta
+
 from services.nba_id_resolver import nba_ids_by_name
 from services.player_service import _normalize_name
 from services.player_value_service import PlayerValueService
@@ -157,25 +159,31 @@ class YahooMatchupService(YahooRosterService):
         matchup_end = matchup_dates[1].isoformat() if matchup_dates else ""
         _week = get_current_matchup(matchup_dates[0]) if matchup_dates else None
         schedule_week = _week["matchup_number"] if _week else None
+        # The matchup's days still to play, which the pricing engine prices each player on
+        today = get_nba_today()
+        days_left = [] if not matchup_dates else [
+            matchup_dates[0] + timedelta(days=i)
+            for i in range((matchup_dates[1] - matchup_dates[0]).days + 1)
+            if matchup_dates[0] + timedelta(days=i) >= today]
 
         # Fetch our team roster
         our_roster = await cls._fetch_roster_for_matchup(
-            team_key, access_token, avg_window, scoring
+            team_key, access_token, avg_window, scoring, days_left
         )
 
         # Fetch opponent roster if we have their team key
         opponent_roster = []
         if opponent_team_key:
             opponent_roster = await cls._fetch_roster_for_matchup(
-                opponent_team_key, access_token, avg_window, scoring
+                opponent_team_key, access_token, avg_window, scoring, days_left
             )
 
-        # Calculate projected scores
+        # Projected scores: each starter's expected points on the days left (the pricing engine's)
         def calc_projected(roster: list[MatchupPlayerResp], current: float) -> float:
             future_pts = 0.0
             for p in roster:
                 if p.lineup_slot not in ("IR", "IL", "IL+", "BE") and not p.injured:
-                    future_pts += p.avg_points * p.games_remaining
+                    future_pts += p.projected_points
             return current + future_pts
 
         category_comparison = projected_category_comparison = None
@@ -287,6 +295,7 @@ class YahooMatchupService(YahooRosterService):
         access_token: str,
         avg_window: str,
         scoring: ResolvedScoring | None = None,
+        days_left: list | tuple = (),
     ) -> list[MatchupPlayerResp]:
         """
         Fetch a team's roster with stats for matchup display.
@@ -296,6 +305,8 @@ class YahooMatchupService(YahooRosterService):
             access_token: Valid Yahoo access token
             avg_window: Averaging window for stats
             scoring: The league's resolved scoring (default points scoring when omitted)
+            days_left: The matchup's days still to play; each player's projected points are
+                the pricing engine's expected points summed over them
 
         Returns:
             List of MatchupPlayerResp for the team roster
@@ -387,17 +398,13 @@ class YahooMatchupService(YahooRosterService):
                             "injury_status": injury_status,
                         })
 
-        # Value players from our stored stats under the league's scoring (see get_team_data)
-        player_lookups = [(p["name"], p["team"]) for p in parsed_players]
+        # Players priced by the pricing engine under the league's scoring (Rust plan step 7e):
+        # the per-game figure, and the expected points on each day left that the projection sums.
+        # Yahoo ids share no namespace with `nba.players.espn_id`, so players resolve by name.
         scoring = scoring or resolve_scoring(None)
-        name_to_value = await run_db(
-            "yahoo.value_matchup_roster", PlayerValueService.avg_points_for,
-            scoring, names=player_lookups,
-        )
-
-        # Terminal panels navigate by NBA player ID. Yahoo IDs share no
-        # namespace with `nba.players.espn_id`, so these resolve by name.
-        nba_id_map = await run_db(
+        prices = await cls._name_prices([p["name"] for p in parsed_players], scoring,
+                                        days=days_left, caller="matchup")
+        nba_id_map = prices.nba_ids if prices is not None else await run_db(
             "yahoo.matchup_nba_ids", nba_ids_by_name,
             [_normalize_name(p["name"]) for p in parsed_players],
         )
@@ -406,8 +413,8 @@ class YahooMatchupService(YahooRosterService):
         roster = []
         for p in parsed_players:
             normalized_name = _normalize_name(p["name"])
-            valued = name_to_value.get(normalized_name)
-            avg_points = valued.value if valued is not None and valued.value is not None else 0.0
+            per_game = prices.per_game(normalized_name) if prices is not None else None
+            avg_points = per_game if per_game is not None else 0.0
             games_remaining = get_remaining_games(p["team"])
 
             player = MatchupPlayerResp(
@@ -418,13 +425,13 @@ class YahooMatchupService(YahooRosterService):
                 position=p["position"],
                 lineup_slot=p["lineup_slot"],
                 avg_points=avg_points,
-                projected_points=round(avg_points * games_remaining, 2),
+                projected_points=round(prices.left(normalized_name), 2) if prices is not None else 0.0,
                 games_remaining=games_remaining,
                 injured=p["injured"],
                 injury_status=p["injury_status"],
             )
             # Where avg_points came from, for the what-if projection's drop choice
-            player._value_source = valued.source if valued is not None and valued.value is not None else None
+            player._value_source = "engine" if per_game is not None else None
             roster.append(player)
 
         return roster

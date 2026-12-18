@@ -3,8 +3,10 @@ A day's lineup as ESPN sees it: slots, eligibility, per-game locks, game times.
 
 `parse_espn_lineup` is pure (payload in, dataclasses out). `LineupReadService.read`
 does the one ESPN call (mTeam + mRoster + mSettings) and the small DB lookups
-around it — today's games for lock times, our player values for tie-breaks,
-NBA ids for navigation — and returns the `LineupState` every consumer shares:
+around it — today's games for lock times, NBA ids for navigation — and the
+players' prices off the pricing engine (`services.stream_rank.roster_prices`: each
+one's per-game figure and his price on the board's day), and returns the
+`LineupState` every consumer shares:
 the manual editor, the write proxy (before and after a write) and the pipeline
 evaluate route.
 
@@ -18,10 +20,9 @@ roster as set for that day, and edits to it go out as FUTURE_ROSTER
 the next day that has its own edit.
 
 A caller that needs only the slots, the version and the locks (the write proxy's
-read before a write) passes `with_values=False` and skips our values, which for a
-category league re-score the whole player pool (~250-400 ms, PERF_AUDIT_2026-10).
-`add_values` gives such a board the values a full read would have carried, for
-when it is handed back to the client after all.
+read before a write) passes `with_values=False` and skips the prices (a call to the
+features service). `add_values` gives such a board the prices a full read would have
+carried, for when it is handed back to the client after all.
 """
 
 from __future__ import annotations
@@ -47,7 +48,6 @@ from services.espn_service import EspnService
 from services.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID, IR_SLOT_ID, OUT_STATUSES
 from services.matchup_days import index_games
 from services.nba_id_resolver import nba_ids_by_espn_id
-from services.player_value_service import PlayerValueService
 from services import espn_trim, schedule_service
 from utils.constants import ESPN_FANTASY_ENDPOINT
 from utils.espn_helpers import POSITION_MAP, PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
@@ -223,50 +223,43 @@ def _games_on(nba_date: date) -> list[Any]:
     return Game.get_games_on_date(nba_date)
 
 
-def _values_for(league_info: LeagueInfo, espn_ids: list[int]) -> tuple[str, dict[int, Any], dict[int, int]]:
-    scoring = EspnService._scoring_for(league_info)
-    value_kind = PlayerValueService.value_kind_for(scoring)
-    values = EspnService._values_for(scoring, espn_ids)
-    return value_kind, values, nba_ids_by_espn_id(espn_ids)
-
-
-async def _lookup_values(team_id: int, league_info: LeagueInfo,
-                         espn_ids: list[int]) -> tuple[str, dict[int, Any], dict[int, int]]:
-    """(value_kind, values, nba_ids) for a board's players; no values when the lookup fails."""
-    try:
-        return await run_db("lineup.values", _values_for, league_info, espn_ids)
-    except Exception as exc:  # values are a tie-break, never a reason to fail the read
-        log.warning("lineup_values_lookup_failed", team_id=team_id, error=str(exc))
-        return "fpts", {}, {}
-
-
-async def _lookup_season(team_id: int, league_info: LeagueInfo, espn_ids: list[int],
-                         nba_ids: Mapping[int, int]) -> dict[int, float]:
-    """A board's players' rest-of-season prices: the pricing engine's, on the features service
-    (`services.stream_rank.season_prices`, Rust plan step 4b); none when it can't answer (the
-    prices sharpen a drop choice, never a reason to fail the read)."""
+async def _lookup_prices(team_id: int, league_info: LeagueInfo, espn_ids: list[int],
+                         day: Optional[date]) -> Any:
+    """A board's players priced by the pricing engine (`services.stream_rank.roster_prices`, Rust plan
+    steps 4b and 7e): each one's per-game figure over the rest of the season and his price on the
+    board's day. When the features service can't answer, only the NBA ids: the board is read without
+    figures (the prices sharpen a choice, never a reason to fail the read)."""
     from services import stream_rank   # here: it reads daily_actions_service, which reads this module
 
     try:
-        return await stream_rank.season_prices(
-            league_info, {e: nba_ids[e] for e in espn_ids if nba_ids.get(e) is not None},
+        return await stream_rank.roster_prices(
+            league_info, espn_ids, team_id=team_id, days=[day] if day is not None else [],
             context={"team_id": team_id, "caller": "lineup_read"},
         )
     except Exception as exc:
-        log.warning("lineup_season_prices_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
-        return {}
+        log.warning("lineup_prices_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
+    try:
+        nba_ids = await run_db("lineup.nba_ids", nba_ids_by_espn_id, espn_ids)
+    except Exception as exc:
+        log.warning("lineup_nba_ids_failed", team_id=team_id, error=str(exc))
+        nba_ids = {}
+    return stream_rank.RosterPrices("fpts", nba_ids, {})
 
 
-def _value_fields(player_id: int, value_kind: str, values: Mapping[int, Any],
-                  nba_ids: Mapping[int, int], season: Optional[Mapping[int, float]] = None) -> dict[str, Any]:
-    """The LineupPlayer fields that come from our stored stats, not from ESPN."""
-    valued = values.get(player_id)
+def _value_fields(player_id: int, prices: Any) -> dict[str, Any]:
+    """The LineupPlayer fields that come from the pricing engine, not from ESPN (`prices`: a
+    `stream_rank.RosterPrices`; None on a board read `with_values=False`, which has none)."""
+    if prices is None:
+        return {"nba_player_id": None, "avg_points": 0.0, "value_kind": "fpts", "value_source": None,
+                "live_season": None, "live_night": None}
+    per_game = prices.per_game(player_id)
     return {
-        "nba_player_id": nba_ids.get(player_id),
-        "avg_points": float(valued.value) if valued is not None and valued.value is not None else 0.0,
-        "value_kind": value_kind,
-        "value_source": valued.source if valued is not None else None,
-        "live_season": (season or {}).get(player_id),
+        "nba_player_id": prices.nba_ids.get(player_id),
+        "avg_points": float(per_game) if per_game is not None else 0.0,
+        "value_kind": prices.value_kind,
+        "value_source": "engine" if per_game is not None else None,
+        "live_season": per_game,
+        "live_night": prices.night(player_id),
     }
 
 
@@ -335,11 +328,9 @@ class LineupReadService:
             tips = [g.start_time_et for g in games if g.start_time_et]
             first_tip = min(tips) if tips else None
 
-        value_kind, values, nba_ids, season = "fpts", {}, {}, {}
+        prices = None
         if with_values:
-            espn_ids = [e.player_id for e in parsed.entries]
-            value_kind, values, nba_ids = await _lookup_values(team_id, league_info, espn_ids)
-            season = await _lookup_season(team_id, league_info, espn_ids, nba_ids)
+            prices = await _lookup_prices(team_id, league_info, [e.player_id for e in parsed.entries], nba_date)
 
         players: list[LineupPlayer] = []
         for e in parsed.entries:
@@ -371,7 +362,7 @@ class LineupReadService:
                 game_started=started,
                 locked=e.lineup_locked or started,
                 playable=game is not None and not is_out,
-                **_value_fields(e.player_id, value_kind, values, nba_ids, season),
+                **_value_fields(e.player_id, prices),
             ))
 
         can_write, reason = LineupReadService._write_gate(league_info, period, parsed)
@@ -409,13 +400,11 @@ class LineupReadService:
 
     @staticmethod
     async def add_values(team_id: int, league_info: LeagueInfo, state: LineupState) -> LineupState:
-        """A board read `with_values=False`, with the values a full read gives it: the
+        """A board read `with_values=False`, with the prices a full read gives it: the
         same lookup and the same fields; everything ESPN said is left as it was."""
-        espn_ids = [p.player_id for p in state.players]
-        value_kind, values, nba_ids = await _lookup_values(team_id, league_info, espn_ids)
-        season = await _lookup_season(team_id, league_info, espn_ids, nba_ids)
-        players = [p.model_copy(update=_value_fields(p.player_id, value_kind, values, nba_ids, season))
-                   for p in state.players]
+        day = date.fromisoformat(state.nba_date) if state.nba_date else None
+        prices = await _lookup_prices(team_id, league_info, [p.player_id for p in state.players], day)
+        players = [p.model_copy(update=_value_fields(p.player_id, prices)) for p in state.players]
         return state.model_copy(update={"players": players})
 
     @staticmethod

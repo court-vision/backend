@@ -64,13 +64,18 @@ class LineupPlayer(ApiModel):
     game_started: bool = False                   # derived from nba.games + now (ET)
     locked: bool = False                         # lineup_locked or game_started
     playable: bool = False                       # has a game and is not OUT
+    # His per-game figure: the pricing engine's rest-of-season price (`live_season`), 0 when it
+    # doesn't price him (no stored average stands in since Rust plan step 7e)
     avg_points: float = 0.0
     value_kind: ValueKind = "fpts"
-    value_source: Optional[str] = None
+    value_source: Optional[str] = None           # "engine"; None = not priced
     # His rest-of-season price off the pricing engine (services/stream_rank.py): expected
     # points per game on his team's schedule, a game he is likely to miss counting for
     # less. What a drop is weighed at. None when he is not priced.
     live_season: Optional[float] = None
+    # His expected points on the board's day (`nba_date`): the engine's line that night times the
+    # chance he plays it. None when he has no game that day or is not priced.
+    live_night: Optional[float] = None
 
 
 class AcquisitionState(ApiModel):

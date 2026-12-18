@@ -169,8 +169,7 @@ def notes_for(snapshot_as_of, listed, acq, season_left, asked_adds, incomplete, 
         notes.append(f"The calendar is missing games in week{'s' if len(incomplete) > 1 else ''} {weeks} that the "
                      "NBA hasn't scheduled yet, so streams there are undercounted.")
     if snapshot_as_of is None:
-        notes.append("No live projection this morning: players are valued off stored stats and expected to "
-                     "play every game.")
+        notes.append("No live projection this morning, so no player is priced.")
     if listed is None:
         notes.append("ESPN's free agent list didn't load, so no lane has anyone to add and there is no line.")
     if acq is None:

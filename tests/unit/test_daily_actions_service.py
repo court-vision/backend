@@ -130,7 +130,6 @@ def harness(monkeypatch):
     from services import stream_rank
 
     h = SimpleNamespace(board=None, pool=NO_POOL, find_calls=[], games=[], game_days={},
-                        sample={}, projected={}, evidence_calls=[], evidence_error=None,
                         verdicts=[], verdicts_error=None, verdict_calls=[], pending=[], pending_error=None,
                         plan=planned(), plan_calls=[], swap=None, swap_calls=[])
 
@@ -159,13 +158,6 @@ def harness(monkeypatch):
             raise h.pending_error
         return list(h.pending)
 
-    def fake_evidence(league_info, espn_ids):
-        h.evidence_calls.append(list(espn_ids))
-        if h.evidence_error is not None:
-            raise h.evidence_error
-        return svc.DropEvidence(games={i: h.sample.get(i, 7) for i in espn_ids},     # a full window unless told
-                                projected={i: v for i, v in h.projected.items() if i in espn_ids})
-
     async def fake_plan(state_, league_info, **kwargs):
         h.plan_calls.append(kwargs)
         if kwargs.get("day") is None and not state_.nba_date:   # as the service: no day, nothing to plan
@@ -189,7 +181,6 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(fake_find))
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(svc, "_games_on", lambda nba_date: h.games)
-    monkeypatch.setattr(svc, "_drop_evidence", fake_evidence)
     monkeypatch.setattr(svc, "_pending_days", fake_pending)
     monkeypatch.setattr(svc.AvailabilityService, "today", staticmethod(fake_today))
     monkeypatch.setattr(svc.schedule_service, "get_remaining_game_days",
@@ -416,7 +407,7 @@ def test_the_swap_is_the_one_priced_on_the_engine(harness):
     priced = player(12, "P12", BE, game=False, value=18.0, team="MIA").model_copy(update={"live_season": 17.5})
     harness.board = state(full_board({12: priced}))
     harness.pool = pool(pick(99, "Kawhi", value=20.0), pick(98, "Other", value=19.0))
-    harness.swap = (98, 12, svc.DropValue(17.5, False, True))
+    harness.swap = (98, 12, svc.DropValue(17.5, True))
     resp = read()
     assert rows(resp) == [("add_drop", 98, 12)]
     assert resp.data.actions[0].detail.endswith("17.5 rest of season vs 19.0 avg")
@@ -455,7 +446,7 @@ def test_an_open_seat_means_a_pickup_with_nobody_to_drop(harness):
     row = resp.data.actions[0]
     assert row.id == "add:99" and row.title == "Pick up Kawhi" and row.detail == "Open roster seat · Kawhi plays tonight · 5.0 avg"
     assert row.transaction.drop_player_id is None
-    assert harness.evidence_calls == []                     # nobody to drop, nothing to look up
+    assert harness.swap_calls[0]["evidence"] is None         # nobody to drop, nothing to weigh
 
 
 @pytest.mark.unit
@@ -463,7 +454,7 @@ def test_with_everyone_on_the_roster_playing_today_there_is_no_drop_to_weigh(har
     harness.board = state(full_board())
     harness.pool = pool(pick(99, "Kawhi", value=60.0))
     assert rows(read()) == []
-    assert harness.evidence_calls == [] and harness.swap_calls[0]["evidence"] is None
+    assert harness.swap_calls[0]["evidence"] is None
 
 
 @pytest.mark.unit
@@ -525,7 +516,7 @@ def test_no_pickup_is_offered_once_the_matchups_adds_are_used(harness):
     harness.pool = pool(pick(99, "Kawhi", value=20.0))
     resp = read()
     assert rows(resp) == [] and resp.data.adds_blocked == "Every add this matchup allows is used (7 of 7)"
-    assert harness.evidence_calls == [] and harness.swap_calls == []   # no swap asked for a pickup that can't count
+    assert harness.swap_calls == []                         # no swap asked for a pickup that can't count
     assert resp.message == "All set for today"
 
 
@@ -585,61 +576,35 @@ def test_unreadable_pending_pickups_leave_the_counter_to_decide(harness):
 
 
 @pytest.mark.unit
-def test_the_idle_candidates_and_their_evidence_go_to_the_swap(harness):
-    """2026-10-12, dev DB, Lvl. 3 Goblins: "Drop Tyrese Haliburton, pick up Isaiah
-    Hartenstein · ... · 0.0 vs 30.0". Haliburton missed all of 2025-26, so before his
-    first game this season the board has nothing to average and shows 0.0: the swap hears his
-    projection beside it."""
-    harness.board = state(full_board({11: returning(11, "Tyrese Haliburton"),
-                                      12: player(12, "P12", BE, game=False, value=18.0, team="MIA")}))
+def test_the_idle_candidates_and_their_season_prices_go_to_the_swap(harness):
+    """The evidence is the candidates' rest-of-season prices off the board (the pricing engine's,
+    read with it). A candidate it doesn't price has none: no stored average or season projection
+    stands in since Rust plan step 7e, so the service never makes him the drop."""
+    harness.board = state(full_board({
+        11: returning(11, "Tyrese Haliburton"),
+        12: player(12, "P12", BE, game=False, value=18.0, team="MIA").model_copy(update={"live_season": 18.0}),
+    }))
     harness.pool = pool(pick(99, "Isaiah Hartenstein", value=30.0))
-    harness.projected = {11: 41.0}
     harness.game_days = {"MIA": [0, 3]}
-    harness.swap = (99, 12)
+    harness.swap = (99, 12, svc.DropValue(18.0, True))
     resp = read()
     assert rows(resp) == [("add_drop", 99, 12)]
-    assert resp.data.actions[0].detail.endswith(" · 18.0 vs 30.0")
-    assert harness.evidence_calls == [[11, 12]]             # the idle candidates, nobody else
-    evidence_sent = harness.swap_calls[0]["evidence"]
-    assert evidence_sent.projected == {11: 41.0} and evidence_sent.games == {11: 7, 12: 7}
-
-
-@pytest.mark.unit
-def test_a_failed_lookup_sends_the_swap_no_evidence(harness):
-    harness.board = state(full_board({11: returning(11, "Tyrese Haliburton"),
-                                      12: player(12, "P12", BE, game=False, value=18.0)}))
-    harness.pool = pool(pick(99, "Isaiah Hartenstein", value=30.0))
-    harness.evidence_error = RuntimeError("db down")
-    harness.swap = (99, 12)
-    resp = read()
-    assert rows(resp) == [("add_drop", 99, 12)] and resp.data.streamers_error is None
-    assert harness.swap_calls[0]["evidence"] is None
-
-
-@pytest.mark.unit
-def test_a_projected_drop_says_so(harness):
-    harness.board = state(full_board({11: returning(11, "Rookie"),
-                                      12: player(12, "P12", BE, game=False, value=25.0)}))
-    harness.projected = {11: 20.0}
-    harness.pool = pool(pick(99, "Kawhi", value=17.0))
-    harness.game_days = {"IND": [0, 2]}
-    harness.swap = (99, 11, svc.DropValue(20.0, True))
-    resp = read()
-    assert rows(resp) == [("add_drop", 99, 11)]
-    assert resp.data.actions[0].detail == ("Rookie has no game today (next plays Thu) · Kawhi plays tonight · "
-                                           "20.0 projected vs 17.0")
+    assert resp.data.actions[0].detail.endswith(" · 18.0 rest of season vs 30.0 avg")
+    assert harness.swap_calls[0]["evidence"] == svc.DropEvidence(season={12: 18.0})
 
 
 @pytest.mark.unit
 def test_a_protected_player_is_neither_sent_as_a_drop_nor_weighed(harness, protect):
-    harness.board = state(full_board({11: player(11, "P11", BE, game=False, value=8.0),
-                                      12: player(12, "P12", BE, game=False, value=18.0)}))
+    harness.board = state(full_board({
+        11: player(11, "P11", BE, game=False, value=8.0).model_copy(update={"live_season": 8.0}),
+        12: player(12, "P12", BE, game=False, value=18.0).model_copy(update={"live_season": 18.0}),
+    }))
     harness.pool = pool(pick(99, "Kawhi", value=30.0))
     harness.swap = (99, 12)
     protect({21: [11]})
     assert rows(read()) == [("add_drop", 99, 12)]
     assert harness.swap_calls[-1]["protected"] == frozenset({11})
-    assert 11 not in harness.evidence_calls[-1]
+    assert harness.swap_calls[-1]["evidence"].season == {12: 18.0}
 
 
 # ---- what each figure is: the drop on the season, the pickup on its night -------------------------------
@@ -653,7 +618,7 @@ def test_a_row_says_what_each_figure_is_once_either_side_is_a_live_price(harness
     harness.swap = (99, 12)
     assert read().data.actions[0].detail.endswith("· 18.0 avg vs 21.5 tonight")      # the drop is not priced
     harness.pool = pool(pick(99, "Kawhi", value=20.0))
-    harness.swap = (99, 12, svc.DropValue(17.0, False, True))
+    harness.swap = (99, 12, svc.DropValue(17.0, True))
     assert read().data.actions[0].detail.endswith("· 17.0 rest of season vs 20.0 avg")   # the pickup is not
     harness.board = state([p for p in full_board() if p.player_id != 12])
     harness.pool = pool(pick(99, "Kawhi", value=20.0, live=(21.5,), game_days=(0,)))
@@ -663,22 +628,11 @@ def test_a_row_says_what_each_figure_is_once_either_side_is_a_live_price(harness
 
 
 @pytest.mark.unit
-def test_the_evidence_carries_the_candidates_season_prices_off_the_board(monkeypatch):
-    from services.scoring.resolver import ResolvedScoring
-
-    scoring = ResolvedScoring("points", None, True, {"pts": 1.0})
-    monkeypatch.setattr(svc.EspnService, "_scoring_for", staticmethod(lambda league_info: scoring))
-    monkeypatch.setattr(svc.PlayerValueService, "rolling_games_by_espn_id", staticmethod(lambda ids, days: {11: 5}))
-    monkeypatch.setattr(svc.PlayerValueService, "projected_value_by_espn_id",
-                        staticmethod(lambda scoring_, ids, days: {11: 20.0}))
-    monkeypatch.setattr(svc, "run_db", _direct_run_db)
+def test_the_evidence_carries_the_candidates_season_prices_off_the_board():
     priced = player(11, "Wemby", BE).model_copy(update={"live_season": 31.2})
     unpriced = player(12, "Bench", BE)
-
-    ev = asyncio.run(svc._drop_evidence_for(LEAGUE, [priced, unpriced]))
-
     # the rest-of-season price is the board's own (the pricing engine's, read with the board)
-    assert ev == svc.DropEvidence(games={11: 5}, projected={11: 20.0}, season={11: 31.2})
+    assert svc.drop_evidence([priced, unpriced]) == svc.DropEvidence(season={11: 31.2})
 
 
 @pytest.mark.unit
@@ -717,52 +671,20 @@ def svc_unavailable():
 # ---- the rules that stay ours (pure) ---------------------------------------------------------------------------
 
 
-def evidence(games=None, projected=None, season=None):
-    return svc.DropEvidence(games=games or {}, projected=projected or {}, season=season or {})
-
-
 @pytest.mark.unit
-def test_weigh_drop_reads_the_season_price_first_and_the_old_rule_without_one():
-    ev = evidence({11: 1, 12: 7}, {11: 35.0}, season={11: 28.4})
-    assert svc.weigh_drop(11, 6.0, "rolling", ev) == svc.DropValue(28.4, False, True)
-    assert svc.weigh_drop(11, 99.0, "baseline", ev).basis == svc.SEASON
-    assert svc.weigh_drop(12, 18.0, "rolling", ev) == svc.DropValue(18.0, False)     # not priced: his average
+def test_weigh_drop_is_the_season_price_and_a_player_without_one_is_unknown():
+    """Since Rust plan step 7e no stored average or season projection stands in for the price."""
+    ev = svc.DropEvidence(season={11: 28.4})
+    assert svc.weigh_drop(11, 6.0, "engine", ev) == svc.DropValue(28.4, True)
+    assert svc.weigh_drop(12, 18.0, "engine", ev) is None              # not priced: never the drop
     assert svc.weigh_drop(13, 0.0, None, ev) is None
-    assert [svc.DropValue(28.4, False, True).words, svc.DropValue(35.0, True).words, svc.DropValue(18.0, False).words] == [
-        "28.4 rest of season", "35.0 projected", "18.0"]
-    assert [svc.DropValue(35.0, True).basis, svc.DropValue(18.0, False).basis] == [svc.PROJECTION, svc.AVERAGE]
+    assert [svc.DropValue(28.4, True).words, svc.DropValue(18.0).words] == ["28.4 rest of season", "18.0"]
+    assert [svc.DropValue(28.4, True).basis, svc.DropValue(18.0).basis] == [svc.SEASON, svc.AVERAGE]
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("value, source, games, projected, expected", [
-    (15.0, "baseline", None, None, (15.0, False)),          # last season, >= 10 games: a real sample
-    (18.0, "rolling", 7, 40.0, (18.0, False)),              # a full window: the board's average
-    (18.0, "rolling", 3, None, (18.0, False)),              # MIN_SAMPLE_GAMES is enough
-    (6.0, "rolling", 1, 35.0, (35.0, True)),                # one quiet game: the projection
-    (30.0, "rolling", 2, 25.0, (30.0, False)),              # two hot games: the higher of the two
-    (6.0, "rolling", 2, None, None),                        # too few games and no projection: unknown
-    (0.0, None, None, 41.0, (41.0, True)),                  # no games at all: the projection
-    (0.0, None, None, None, None),                          # nothing at all: unknown
-])
-def test_a_drop_candidate_is_worth_his_average_only_on_a_real_sample(value, source, games, projected, expected):
-    ev = evidence({11: games} if games is not None else {}, {11: projected} if projected is not None else {})
-    assert svc.weigh_drop(11, value, source, ev) == (svc.DropValue(*expected) if expected else None)
-
-
-@pytest.mark.unit
-def test_weigh_drop_is_the_rule_by_id_value_and_source():
-    """The what-if projection's drop choice weighs roster players through the same rule, keyed by
-    whatever id its evidence is keyed by."""
-    ev = evidence({11: 1}, {11: 35.0})
-    assert svc.weigh_drop(11, 6.0, "rolling", ev) == svc.DropValue(35.0, True)
-    assert svc.weigh_drop(11, 6.0, "baseline", ev) == svc.DropValue(6.0, False)
-    assert svc.weigh_drop(12, 0.0, None, ev) is None
-    assert svc.weigh_drop(12, 9.0, "provider", None) == svc.DropValue(9.0, False)
-
-
-@pytest.mark.unit
-def test_without_evidence_the_board_stands_except_for_an_empty_average():
-    assert svc.weigh_drop(11, 6.0, "rolling", None) == svc.DropValue(6.0, False)
+def test_without_evidence_the_board_stands_except_for_a_player_with_no_figure():
+    assert svc.weigh_drop(11, 6.0, "engine", None) == svc.DropValue(6.0)
     assert svc.weigh_drop(11, 0.0, None, None) is None
 
 

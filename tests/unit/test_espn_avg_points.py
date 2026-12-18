@@ -1,8 +1,9 @@
 """
-ESPN free agents / matchups carry `avg_points` computed from our stored
-stats under the league's scoring; ESPN's own appliedAverage (or the default-formula
-proxy over its raw averages) is only the last resort. The ESPN HTTP layer
-(`provider_get`) and the value dispatcher are stubbed.
+ESPN free agents / matchups carry `avg_points` priced by the pricing engine under the
+league's scoring (`services.stream_rank.roster_prices`, Rust plan step 7e): a player it
+doesn't price has none, and no stored average or ESPN figure stands in. A matchup's
+projected score is each counting player's expected points on the matchup's days left.
+The ESPN HTTP layer (`provider_get`) and the engine's prices are stubbed.
 """
 
 import asyncio
@@ -14,10 +15,10 @@ import pytest
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from services import espn_service
 from services.espn_service import EspnService
-from services.player_value_service import PlayerValueService, ValueResult
-from services.scoring.points import DEFAULT_POINTS
-from services.scoring.providers.espn_settings import statline_from_espn_stats
-from services.scoring.resolver import ResolvedScoring, resolve_scoring
+from services import optimizer_client, stream_rank
+from services.player_value_service import PlayerValueService
+from services.scoring.resolver import resolve_scoring
+from services.stream_rank import PlayerPrices, RosterPrices
 from tests.conftest import espn_roster_filter
 
 YEAR = 2027
@@ -56,8 +57,9 @@ FA_PAYLOAD = {"players": [
 
 @pytest.fixture
 def espn(monkeypatch):
-    """Stub ESPN HTTP + scoring resolution; `dispatch` controls what our value service returns."""
-    state = {"payload": None, "scoring": POINTS, "values": {}, "calls": []}
+    """Stub ESPN HTTP + scoring resolution; `values` (ESPN id -> per-game price, or an exception) and
+    `nights` (ESPN id -> his price on each day asked) are what the pricing engine answers."""
+    state = {"payload": None, "scoring": POINTS, "values": {}, "nights": {}, "calls": [], "nba_ids": {}}
 
     async def provider_get(*args, **kwargs):
         return state["payload"]
@@ -69,16 +71,19 @@ def espn(monkeypatch):
     monkeypatch.setattr(espn_service, "run_db", direct_run_db)
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda li, team_id=None: state["scoring"]))
 
-    def fake_avg_points_for(scoring, *, espn_ids=None, names=None, days=14, recent=False):
-        state["calls"].append((scoring, list(espn_ids or []), days, recent))
+    async def fake_roster_prices(league_info, espn_ids, *, team_id=None, days=(), today=None, context=None,
+                                 resolved=None):
+        ids = list(espn_ids)
+        state["calls"].append((resolved, ids, list(days), (context or {}).get("caller")))
         if isinstance(state["values"], Exception):
             raise state["values"]
-        return {eid: state["values"].get(eid, ValueResult(None, None)) for eid in espn_ids}
+        return RosterPrices("cat_value" if resolved.is_categories else "fpts",
+                            {e: state["nba_ids"][e] for e in ids if e in state["nba_ids"]},
+                            {e: PlayerPrices(v, state["nights"].get(e)) for e, v in state["values"].items() if e in ids})
 
-    monkeypatch.setattr(PlayerValueService, "avg_points_for", staticmethod(fake_avg_points_for))
+    monkeypatch.setattr(stream_rank, "roster_prices", fake_roster_prices)
 
-    # Matchup rosters batch-resolve ESPN IDs -> NBA IDs; `nba_ids` controls the map.
-    state["nba_ids"] = {}
+    # Without the engine's answer, matchup rosters resolve ESPN IDs -> NBA IDs on their own
     monkeypatch.setattr(
         espn_service, "nba_ids_by_espn_id",
         lambda espn_ids: {eid: state["nba_ids"][eid] for eid in espn_ids if eid in state["nba_ids"]},
@@ -87,58 +92,37 @@ def espn(monkeypatch):
 
 
 @pytest.mark.unit
-def test_avg_points_come_from_the_dispatcher_with_espn_as_last_resort(espn):
+def test_free_agents_are_priced_by_the_engine_and_one_it_doesn_t_price_has_none(espn):
     espn["payload"] = POOL_PAYLOAD
     espn["scoring"] = CATEGORY
-    espn["values"] = {1: ValueResult(61.5, "rolling"), 3: ValueResult(27.0, "baseline")}
+    espn["values"] = {1: 61.5, 3: 27.0}
 
     resp = asyncio.run(EspnService.get_free_agents(LEAGUE, 50))
 
     assert resp.status == ApiStatus.SUCCESS, resp.message
-    assert espn["calls"] == [(CATEGORY, [1, 2, 3], 14, False)]
+    assert espn["calls"] == [(CATEGORY, [1, 2, 3], [], "free_agents")]
     by_id = {p.player_id: p for p in resp.data}
-    assert by_id[1].avg_points == 61.5 and by_id[1].value_source == "rolling"
-    assert by_id[3].avg_points == 27.0 and by_id[3].value_source == "baseline"
-    assert by_id[2].avg_points == 12.5 and by_id[2].value_source == "provider"     # we know nothing: ESPN's number
+    assert by_id[1].avg_points == 61.5 and by_id[1].value_source == "engine"
+    assert by_id[3].avg_points == 27.0 and by_id[3].value_source == "engine"
+    # not priced: no stored average and no ESPN figure stands in (Rust plan step 7e)
+    assert by_id[2].avg_points == 0.0 and by_id[2].value_source is None
     assert all(p.value_kind == "cat_value" for p in resp.data)
     assert by_id[1].team == "DEN" and by_id[1].valid_positions == ["PG", "G", "UT1", "UT2", "UT3"]
 
 
 @pytest.mark.unit
-def test_free_agents_keep_the_default_formula_proxy_only_when_we_have_nothing(espn):
-    espn["payload"] = FA_PAYLOAD
-    espn["scoring"] = CATEGORY
-    espn["values"] = {1: ValueResult(61.5, "rolling")}
-
-    resp = asyncio.run(EspnService.get_free_agents(LEAGUE, 50))
-
-    assert resp.status == ApiStatus.SUCCESS, resp.message
-    assert espn["calls"][0][1] == [1, 3]
-    by_id = {p.player_id: p for p in resp.data}
-    assert by_id[1].avg_points == 61.5 and by_id[1].value_source == "rolling"
-    # ESPN reports appliedAverage=0 for category leagues; with no stored value the
-    # pre-existing proxy (default points formula over ESPN's raw averages) survives
-    assert by_id[3].avg_points == round(DEFAULT_POINTS.score(statline_from_espn_stats(RAW_AVG)), 2) > 0
-    assert by_id[3].value_source == "provider" and by_id[3].value_kind == "cat_value"
-
-
-@pytest.mark.unit
-def test_points_league_values_are_fpts_and_lookup_failures_fall_back_to_espn(espn):
+def test_free_agents_the_engine_can_t_price_are_served_without_figures(espn):
     espn["payload"] = POOL_PAYLOAD
-    espn["scoring"] = POINTS
-    espn["values"] = {1: ValueResult(58.0, "rolling"), 2: ValueResult(11.0, "baseline")}
-
+    espn["values"] = {1: 58.0, 2: 11.0}
     resp = asyncio.run(EspnService.get_free_agents(LEAGUE, 50))
     by_id = {p.player_id: p for p in resp.data}
     assert (by_id[1].avg_points, by_id[2].avg_points) == (58.0, 11.0)
     assert all(p.value_kind == "fpts" for p in resp.data)
 
-    espn["values"] = RuntimeError("database unavailable")
+    espn["values"] = optimizer_client.unavailable()
     resp = asyncio.run(EspnService.get_free_agents(LEAGUE, 50))
     assert resp.status == ApiStatus.SUCCESS                                       # ESPN data is still served
-    by_id = {p.player_id: p for p in resp.data}
-    assert by_id[1].avg_points == 30.0 and by_id[2].avg_points == 12.5
-    assert all(p.value_source == "provider" for p in resp.data)
+    assert all((p.avg_points, p.value_source, p.value_kind) == (0.0, None, "fpts") for p in resp.data)
 
 
 @pytest.mark.unit
@@ -148,7 +132,7 @@ def test_scoring_preview_survives_a_failed_league_lookup(espn, monkeypatch):
 
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(boom))
     espn["payload"] = POOL_PAYLOAD
-    espn["values"] = {1: ValueResult(61.5, "rolling")}
+    espn["values"] = {1: 61.5}
 
     preview = LEAGUE.model_copy(update={"scoring_preview": "categories"})
     resp = asyncio.run(EspnService.get_free_agents(preview, 50))
@@ -288,7 +272,9 @@ MATCHUP_PAYLOAD = {
 def matchup(espn, monkeypatch):
     espn["payload"] = MATCHUP_PAYLOAD
     monkeypatch.setattr(espn_service, "get_espn_matchup_dates", lambda *a, **k: (date(2026, 10, 20), date(2026, 10, 26)))
-    monkeypatch.setattr(espn_service, "get_current_matchup", lambda *a, **k: {"matchup_number": 1})
+    monkeypatch.setattr(espn_service, "get_current_matchup", lambda *a, **k: {
+        "matchup_number": 1, "start_date": date(2026, 10, 20), "end_date": date(2026, 10, 26)})
+    monkeypatch.setattr(espn_service, "get_nba_today", lambda: date(2026, 10, 24))
     monkeypatch.setattr(espn_service, "get_remaining_games", lambda *a, **k: 3)
     return espn
 
@@ -365,31 +351,39 @@ def test_a_week_without_a_matchup_forgets_the_pair_so_later_reads_go_straight_to
     assert [params.get("rosterForTeamId") for params, _ in espn_reads] == [None, [1, 2], None, None]
 
 
+DAYS_LEFT = [date(2026, 10, 24), date(2026, 10, 25), date(2026, 10, 26)]
+
+
 @pytest.mark.unit
 def test_category_matchup_player_values_are_category_values(matchup):
-    matchup["values"] = {1: ValueResult(80.0, "baseline"), 3: ValueResult(18.0, "baseline"), 4: ValueResult(40.0, "baseline")}
+    matchup["values"] = {1: 80.0, 3: 18.0, 4: 40.0}
 
     resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=CATEGORY))
 
     assert resp.status == ApiStatus.SUCCESS, resp.message
-    assert matchup["calls"][0][1] == [1, 2, 3, 4]                                # both rosters, one lookup
+    # both rosters in one ask, on the matchup's days from today
+    assert matchup["calls"] == [(CATEGORY, [1, 2, 3, 4], DAYS_LEFT, "matchup")]
     ours = {p.player_id: p.avg_points for p in resp.data.your_team.roster}
-    assert ours == {1: 80.0, 2: 12.5, 3: 18.0}                                    # ours wins; ESPN only for the unknown
+    assert ours == {1: 80.0, 2: 0.0, 3: 18.0}                                     # 2 isn't priced: none
     assert resp.data.opponent_team.roster[0].avg_points == 40.0
     assert resp.data.scoring_format == "categories"
 
 
 @pytest.mark.unit
-def test_points_matchup_keeps_espn_window_average_and_fills_opening_week_zeros(matchup):
-    matchup["values"] = {1: ValueResult(58.0, "rolling"), 3: ValueResult(18.0, "baseline")}
+def test_a_points_matchup_projects_each_counting_player_s_nights_off_the_engine(matchup):
+    """The projected score is the score so far plus each counting player's expected points on the
+    days left (the engine's: his line that night times the chance he plays it); one it doesn't price
+    adds nothing. ESPN's averages no longer stand in."""
+    matchup["values"] = {1: 58.0, 3: 18.0, 4: 20.0}
+    matchup["nights"] = {1: (20.0, None, 21.0), 3: (6.0, 6.0, 6.0), 4: (10.0, 10.0, None)}
 
     resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS))
 
     assert resp.status == ApiStatus.SUCCESS, resp.message
     ours = {p.player_id: p.avg_points for p in resp.data.your_team.roster}
-    assert ours == {1: 30.0, 2: 12.5, 3: 18.0}                                    # ESPN's window average when it has one
-    assert resp.data.your_team.projected_score == round(100.0 + (30.0 + 12.5 + 18.0) * 3, 2)
-    assert resp.data.opponent_team.projected_score == round(90.0 + 20.0 * 3, 2)
+    assert ours == {1: 58.0, 2: 0.0, 3: 18.0}
+    assert resp.data.your_team.projected_score == 100.0 + 41.0 + 18.0
+    assert resp.data.opponent_team.projected_score == 90.0 + 20.0
 
 
 @pytest.mark.unit
@@ -397,28 +391,31 @@ def test_matchup_rosters_carry_resolved_nba_player_ids(matchup):
     """Terminal panels navigate by NBA ID, so matchup rows must carry one.
 
     Players the lookup does not know stay None rather than falling back to the
-    ESPN ID, which would point at an unrelated player.
+    ESPN ID, which would point at an unrelated player. They come with the engine's prices,
+    and are read on their own when it can't answer.
     """
     matchup["nba_ids"] = {1: 2544, 2: 203999, 4: 201142}
 
-    resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS))
+    for values in ({}, optimizer_client.unavailable()):
+        matchup["values"] = values
+        resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS))
 
-    assert resp.status == ApiStatus.SUCCESS, resp.message
-    ours = {p.player_id: p.nba_player_id for p in resp.data.your_team.roster}
-    assert ours == {1: 2544, 2: 203999, 3: None}
-    assert resp.data.opponent_team.roster[0].nba_player_id == 201142
+        assert resp.status == ApiStatus.SUCCESS, resp.message
+        ours = {p.player_id: p.nba_player_id for p in resp.data.your_team.roster}
+        assert ours == {1: 2544, 2: 203999, 3: None}
+        assert resp.data.opponent_team.roster[0].nba_player_id == 201142
 
 
 @pytest.mark.unit
 def test_matchup_rosters_keep_the_projections_inputs_for_the_what_if(matchup):
     """services.matchup_projection re-runs the projection with moves applied, from each player's
     per-game line and where his value came from; both ride along off the wire."""
-    matchup["values"] = {3: ValueResult(18.0, "baseline")}
+    matchup["values"] = {3: 18.0}
 
     resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS))
 
     by_id = {p.player_id: p for p in resp.data.your_team.roster}
-    assert by_id[1]._value_source == "provider" and by_id[1]._avg_line.pts == 20.0 and by_id[1]._avg_line.fga == 16.0
-    assert by_id[2]._value_source == "provider" and by_id[2]._avg_line.pts == 10.0
-    assert by_id[3]._value_source == "baseline"
+    assert by_id[1]._value_source is None and by_id[1]._avg_line.pts == 20.0 and by_id[1]._avg_line.fga == 16.0
+    assert by_id[2]._value_source is None and by_id[2]._avg_line.pts == 10.0
+    assert by_id[3]._value_source == "engine"
     assert "_avg_line" not in by_id[1].model_dump() and "_value_source" not in resp.model_dump_json()
