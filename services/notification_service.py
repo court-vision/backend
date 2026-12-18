@@ -8,8 +8,16 @@ Emails users about today's lineup: either the fill plan the backend suggested
 that paused or missed a day (`send_stream_lane_notice`), and the late-scratch
 swap a verdict change made or suggests (`send_late_scratch_result`), and what
 Daily actions at Act made (`send_daily_actions_result`: IR moves and open-spot
-pickups). Sends through Resend when configured; otherwise logs the email and
-reports success (the stub path for dev and tests).
+pickups), and any other message (`send_message`: Dime pausing itself). Sends
+through Resend when configured; otherwise logs the email and reports success
+(the stub path for dev and tests).
+
+Push (migration 0074): each alert goes out the way the account chose in
+`usr.notification_preferences.delivery`: email, push (a web push notification to
+each device in `usr.push_subscriptions`, through cv_core.web_push) or both. Push
+with no device left, or with every push failing, emails instead, so an alert is
+never lost. A device a push service reports gone is dropped. Without a VAPID key
+(settings.vapid_private_key) everything emails and the database is not read.
 
 Mirrored byte-for-byte between backend and data-platform
 (scripts/check_backend_mirror.py) — keep it free of service-specific imports.
@@ -22,10 +30,13 @@ and `reason`.
 """
 
 import json
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
+
+from cv_core.web_push import notification_payload, send_push
 
 from core.logging import get_logger
 from core.settings import settings
@@ -44,23 +55,55 @@ VERDICT_SOURCES = {
     "espn_fantasy": "ESPN fantasy",
     "news_claim": "a news report",
 }
+# Where a tap on a push opens: a team's alerts on Home (every team, its moves), Dime's pause
+# where it is resumed
+PUSH_URL_TEAM = "/home"
+PUSH_URL_AUTOMATION = "/account?v=automation"
+# A push's text comes from the email's: these lines only frame it
+PUSH_SKIP_PREFIXES = ("Team:", "First game today:", "Pickup for:", "Stream lane on:")
+PUSH_MOVES_SHOWN = 3
+# A push's lead when the moves it lists were made but ESPN's re-read didn't confirm them
+PUSH_UNVERIFIED = "Not yet confirmed by ESPN. "
+
+
+@contextmanager
+def _db():
+    """A connection for the push bookkeeping: the caller's when it holds one on this thread (a
+    data-platform pipeline), else one from the pool for just these queries (the backend sends from
+    a worker thread)."""
+    from db.base import db
+
+    opened = db.is_closed()
+    if opened:
+        db.connect()
+    try:
+        yield
+    finally:
+        if opened:
+            db.close()
 
 
 @dataclass
 class NotificationResult:
+    """`success`: the alert reached the user (the email went, or a push service took a push).
+    `pushed`: how many devices a push service accepted it for."""
+
     success: bool
     message_id: Optional[str] = None
     error: Optional[str] = None
+    pushed: int = 0
 
 
 class NotificationService:
-    """Sends lineup alert, auto-lineup summary, scheduled-pickup result and stream lane emails."""
+    """Sends the alerts (lineup, auto-lineup, pickups, lanes, late scratches, daily actions, Dime's
+    pause) by email, push or both, as the account chose."""
 
     def __init__(self):
         self.log = get_logger("notification_service")
         self.resend_api_key = getattr(settings, "resend_api_key", None)
         if not self.resend_api_key:
             self.log.warning("resend_api_key_not_configured_emails_will_not_be_sent")
+        self.vapid_private_key = getattr(settings, "vapid_private_key", None)
 
     # ---- public API -------------------------------------------------------------
 
@@ -101,7 +144,17 @@ class NotificationService:
             subject=subject,
         )
 
-        return self._send_email(email, subject, body)
+        text = self._moves_text(moves)
+        # Why auto-lineup couldn't apply them, and what to do (reconnect ESPN), comes first: a
+        # push-only account gets no email to read it in
+        lead = " ".join(line if line[-1] in ".!?" else f"{line}." for line in
+                        (line.strip() for line in extra_lines or []) if line)
+        text = " ".join(part for part in (lead, f"{self._team_name(team)}: {text}" if text else "") if part)
+        payload = self._push_payload(
+            subject, body, kind="lineup_alert", team_id=self._team_id(team), tag=self._lineup_tag(team),
+            text=text or None,
+        )
+        return self._deliver(email, self._user_id(user), subject, body, payload)
 
     def send_auto_lineup_summary(
         self,
@@ -134,7 +187,14 @@ class NotificationService:
             subject=subject,
         )
 
-        return self._send_email(email, subject, body)
+        text = self._moves_text(moves)
+        if text and verified is False:
+            text = f"{PUSH_UNVERIFIED}{text}"
+        payload = self._push_payload(
+            subject, body, kind="auto_lineup", team_id=self._team_id(team), tag=self._lineup_tag(team),
+            text=text or None,
+        )
+        return self._deliver(email, self._user_id(user), subject, body, payload)
 
     def send_scheduled_pickup_result(
         self,
@@ -163,7 +223,8 @@ class NotificationService:
             subject=subject,
         )
 
-        return self._send_email(email, subject, body)
+        payload = self._push_payload(subject, body, kind="scheduled_pickup", team_id=self._team_id(team))
+        return self._deliver(email, self._user_id(user), subject, body, payload)
 
     def send_stream_lane_notice(
         self,
@@ -191,7 +252,8 @@ class NotificationService:
             subject=subject,
         )
 
-        return self._send_email(email, subject, body)
+        payload = self._push_payload(subject, body, kind="stream_lane", team_id=self._team_id(team))
+        return self._deliver(email, self._user_id(user), subject, body, payload)
 
     def send_late_scratch_result(
         self,
@@ -222,7 +284,20 @@ class NotificationService:
             subject=subject,
         )
 
-        return self._send_email(email, subject, body)
+        # Led as the email heads its moves: unconfirmed, a write that may have gone, or a suggestion
+        text = self._moves_text(result.get("moves") or [])
+        if text and result.get("outcome") == "applied":
+            if result.get("verified") is False:
+                text = f"{PUSH_UNVERIFIED}{text}"
+        elif text and result.get("outcome") == "failed" and result.get("reason") == "write_uncertain":
+            text = f"Tried on ESPN, not confirmed: {text}"
+        elif text:
+            text = f"Suggested: {text}"
+        payload = self._push_payload(
+            subject, body, kind="late_scratch", team_id=self._team_id(team), tag=self._lineup_tag(team),
+            text=text or None,
+        )
+        return self._deliver(email, self._user_id(user), subject, body, payload)
 
     def send_daily_actions_result(
         self,
@@ -253,7 +328,40 @@ class NotificationService:
             subject=subject,
         )
 
-        return self._send_email(email, subject, body)
+        # What was made, as the email lists it ("  - Moved X to IR"); a refusal's first line otherwise
+        made = [line[4:] for line in body.splitlines() if line.startswith("  - ")]
+        text = self._join([line.removesuffix(UNVERIFIED_SUFFIX) for line in made])
+        if text and any(add.get("verified") is False for add in result.get("adds") or []):
+            # Said first, so a cut text or "and N more" never hides it
+            text = f"{PUSH_UNVERIFIED}{text}"
+        payload = self._push_payload(
+            subject, body, kind="daily_actions", team_id=self._team_id(team), text=text or None,
+        )
+        return self._deliver(email, self._user_id(user), subject, body, payload)
+
+    def send_message(
+        self,
+        to: str,
+        subject: str,
+        body: str,
+        *,
+        user_id: Optional[int] = None,
+        url: str = PUSH_URL_TEAM,
+        kind: str = "message",
+        team_id: Optional[int] = None,
+    ) -> NotificationResult:
+        """
+        Any other alert (Dime pausing itself): emailed, pushed or both, as the account chose.
+
+        Args:
+            to: The address the email goes to
+            subject, body: The email; the push's title is the subject and its text the body's first line
+            user_id: Whose devices a push goes to; without it the alert only emails
+            url: The page a tap on the push opens
+            kind, team_id: What the alert is about, for the page the push opens
+        """
+        payload = self._push_payload(subject, body, url=url, kind=kind, team_id=team_id)
+        return self._deliver(to, user_id, subject, body, payload)
 
     # ---- body rendering ---------------------------------------------------------
 
@@ -656,6 +764,155 @@ class NotificationService:
         if hasattr(first_game_time, "strftime"):
             return first_game_time.strftime("%I:%M %p ET")
         return str(first_game_time)
+
+    # ---- delivery: email, push or both -------------------------------------------
+
+    def _deliver(self, to: str, user_id: Optional[int], subject: str, body: str, payload: dict) -> NotificationResult:
+        """Send one alert the way the account chose: email, push to each of its devices, or both.
+        Push with no device left, or with no push taken, emails instead, so an alert is never lost.
+        `success` is a push service taking the push for Push, and the email going otherwise: with Both,
+        a failed email stays a failure whatever the push did, so a caller that retries one still does
+        (a push service taking a push is no proof the device showed it)."""
+        mode, devices = self._push_targets(user_id)
+        pushed = sum(1 for outcome in self.push_to(devices, payload) if outcome.ok) if devices else 0
+        if mode == "push" and pushed:
+            self.log.info("alert_pushed", user_id=user_id, kind=payload.get("kind"), pushed=pushed,
+                          devices=len(devices))
+            return NotificationResult(success=True, pushed=pushed)
+        if mode == "push":
+            self.log.info("push_fell_back_to_email", user_id=user_id, kind=payload.get("kind"), devices=len(devices))
+        result = self._send_email(to, subject, body)
+        result.pushed = pushed
+        return result
+
+    def _push_targets(self, user_id: Optional[int]) -> tuple[str, list]:
+        """(delivery, devices) for an account: ("email", []) without a VAPID key, without a user, for
+        an account that chose email, and when the rows can't be read (the alert still emails)."""
+        if not self.vapid_private_key or user_id is None:
+            return "email", []
+        try:
+            from db.models.notifications import NotificationPreference, PushSubscription
+
+            with _db():
+                prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)
+                mode = getattr(prefs, "delivery", None) or "email"
+                if mode not in ("push", "both"):
+                    return "email", []
+                devices = list(
+                    PushSubscription.select()
+                    .where(PushSubscription.user == user_id)
+                    .order_by(PushSubscription.id)
+                )
+            return mode, devices
+        except Exception as e:
+            self.log.warning("push_targets_unreadable", user_id=user_id, error=f"{type(e).__name__}: {e}")
+            return "email", []
+
+    def push_to(self, devices: list, payload: dict) -> list:
+        """Push one notification to each device (`usr.push_subscriptions` rows), and keep the rows
+        true: a device the push service reports gone (404/410) is deleted; one that took it has its
+        failures cleared; one that failed otherwise counts the failure. Never raises. Returns each
+        device's cv_core.web_push.PushOutcome, in order."""
+        if not devices:
+            return []
+        if not self.vapid_private_key:
+            from cv_core.web_push import PushOutcome
+
+            return [PushOutcome(ok=False, error="VAPID key not configured") for _ in devices]
+        key = self.vapid_private_key.get_secret_value() if hasattr(self.vapid_private_key, "get_secret_value") \
+            else str(self.vapid_private_key)
+        subject = getattr(settings, "vapid_subject", None) or "https://www.courtvision.dev"
+        outcomes = [
+            send_push(device.endpoint, device.p256dh, device.auth, payload, private_key=key, subject=subject)
+            for device in devices
+        ]
+        for device, outcome in zip(devices, outcomes):
+            if not outcome.ok:
+                self.log.info("push_failed", device_id=device.id, user_id=getattr(device, "user_id", None),
+                              status=outcome.status, gone=outcome.gone, error=outcome.error)
+        self._record_pushes(devices, outcomes)
+        return outcomes
+
+    def _record_pushes(self, devices: list, outcomes: list) -> None:
+        try:
+            from db.models.notifications import PushSubscription
+
+            now = datetime.now(timezone.utc).replace(tzinfo=None)
+            with _db():
+                for device, outcome in zip(devices, outcomes):
+                    # The row as it was sent to: one re-subscribed since (new keys) or taken over by
+                    # another account is a new enrollment this answer says nothing about
+                    sent_to = ((PushSubscription.id == device.id) & (PushSubscription.user == device.user_id)
+                               & (PushSubscription.p256dh == device.p256dh))
+                    if outcome.gone:
+                        PushSubscription.delete().where(sent_to).execute()
+                    elif outcome.ok:
+                        PushSubscription.update(last_sent_at=now, failures=0, last_error=None).where(sent_to).execute()
+                    else:
+                        PushSubscription.update(
+                            failures=PushSubscription.failures + 1,
+                            last_error=(outcome.error or f"HTTP {outcome.status}")[:500],
+                        ).where(sent_to).execute()
+        except Exception as e:
+            self.log.warning("push_bookkeeping_failed", error=f"{type(e).__name__}: {e}")
+
+    @staticmethod
+    def test_payload(url: str = PUSH_URL_TEAM) -> dict:
+        """The Account desk's test push."""
+        return notification_payload("Court Vision", "Push alerts are on for this device.", url=url, tag="test",
+                                    kind="test")
+
+    def _push_payload(
+        self,
+        subject: str,
+        body: str,
+        *,
+        kind: str,
+        team_id: Optional[int] = None,
+        url: str = PUSH_URL_TEAM,
+        tag: Optional[str] = None,
+        text: Optional[str] = None,
+    ) -> dict:
+        """What a push shows: the subject (without "Court Vision: ") as its title, `text` or the
+        email's first line that says something as its body, and the page a tap opens."""
+        title = subject.removeprefix("Court Vision: ")
+        return notification_payload(title, text or self._first_line(body), url=url, tag=tag, kind=kind,
+                                    team_id=team_id)
+
+    @staticmethod
+    def _first_line(body: str) -> str:
+        for line in body.splitlines():
+            line = line.strip()
+            if line and line != SIGNATURE and not line.startswith(PUSH_SKIP_PREFIXES):
+                return line
+        return ""
+
+    @staticmethod
+    def _join(items: list[str]) -> str:
+        """The first few items joined, "and N more" for the rest."""
+        shown = [item for item in items if item][:PUSH_MOVES_SHOWN]
+        if not shown:
+            return ""
+        rest = len([item for item in items if item]) - len(shown)
+        return "; ".join(shown) + (f" and {rest} more" if rest > 0 else "")
+
+    @classmethod
+    def _moves_text(cls, moves: list[dict]) -> str:
+        return cls._join([cls._describe_move(move) for move in moves])
+
+    @staticmethod
+    def _user_id(user) -> Optional[int]:
+        return getattr(user, "user_id", None)
+
+    @staticmethod
+    def _team_id(team) -> Optional[int]:
+        return getattr(team, "team_id", None)
+
+    @staticmethod
+    def _lineup_tag(team) -> Optional[str]:
+        """One lineup notification per team on a device: a newer one replaces the last."""
+        team_id = getattr(team, "team_id", None)
+        return f"lineup:{team_id}" if team_id is not None else None
 
     # ---- transport --------------------------------------------------------------
 

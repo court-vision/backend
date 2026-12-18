@@ -231,6 +231,7 @@ refused.
 | `REDIS_URL` | On Railway | — | Shared Redis storage for rate-limit counters (local development falls back to memory) |
 | `FRONTEND_URL` | No | `http://localhost:3000` | Frontend URL (used for OAuth redirects) |
 | `RESEND_API_KEY` | No | — | [Resend](https://resend.com) API key for email notifications |
+| `VAPID_PRIVATE_KEY` | No | — | Web push key (base64url P-256 scalar, the same on backend and data-platform); unset, alerts only email. The browser's public key is derived from it (`GET /v1/internal/notifications/push`) |
 | `NOTIFICATION_FROM_EMAIL` | No | `alerts@courtvision.dev` | From address for notification emails |
 | `LOG_LEVEL` | No | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `LOG_FORMAT` | No | `json` | Log format: `json` (production) or `console` (development) |
