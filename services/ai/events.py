@@ -384,13 +384,18 @@ async def roster_ids(team_id: int, user_id: int) -> Optional[frozenset[int]]:
 
 
 def forget_roster(team_id: int) -> None:
-    """A check-in that may have changed the roster drops its cached read."""
-    _ROSTERS.pop(team_id, None)
+    """A move that may have changed the roster expires its cached read: the next ask reads ESPN
+    again. The old read is kept only as the fallback for when ESPN can't be reached, so an outage
+    right after a move still finds a roster (and the facts it brings aren't dropped)."""
+    cached = _ROSTERS.get(team_id)
+    if cached is not None:
+        _ROSTERS[team_id] = (float("-inf"), cached[1])
 
 
 async def refresh_roster(team_id: int, user_id: int) -> None:
     """Read the team's roster from ESPN now (not the cached read) and store it: a check-in look of
-    a team that listens, so a move made on ESPN itself is followed. Never raises."""
+    a team that listens, so a move made on ESPN itself is followed. A failed read keeps the last
+    one, cached and stored. Never raises."""
     forget_roster(team_id)
     try:
         await roster_ids(team_id, user_id)

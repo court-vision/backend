@@ -391,8 +391,18 @@ class TestRoster:
         monkeypatch.setattr(events, "_ROSTERS", {23: (0.0, frozenset({5}))})
         down.append(True)
         assert run(events.roster_ids(23, 42)) == frozenset({5})
-        # Never read, and ESPN fails: no roster
+        # A move expires the read, but an outage right after it still finds the last one
+        down.clear()
+        assert run(events.roster_ids(23, 42)) == frozenset({1628973})
         events.forget_roster(23)
+        down.append(True)
+        assert run(events.roster_ids(23, 42)) == frozenset({1628973})
+        down.clear()
+        events.forget_roster(23)
+        assert run(events.roster_ids(23, 42)) == frozenset({1628973}) and calls[-2:] == [23, 23]
+        # Never read, and ESPN fails: no roster
+        monkeypatch.setattr(events, "_ROSTERS", {})
+        down.append(True)
         assert run(events.roster_ids(23, 42)) is None
 
     def test_each_fresh_read_is_stored_for_the_bus_and_a_cached_or_failed_one_is_not(self, monkeypatch):
@@ -422,10 +432,12 @@ class TestRoster:
         reads.append([1641705])
         run(events.refresh_roster(23, 42))
         assert stored[-1] == (23, [1641705])
-        # A failed read stores nothing and never raises out of a look
+        # A failed read stores nothing, never raises out of a look, and keeps the last read for the
+        # facts that come in meanwhile
         down.append(True)
         run(events.refresh_roster(23, 42))
         assert len(stored) == 2
+        assert run(events.roster_ids(23, 42)) == frozenset({1641705})
 
     def test_the_migration_records_dime_news_for_the_kinds_and_freshness_read_here(self):
         """Migration 0075's trigger repeats NEWS_KINDS and NEWS_FRESH in SQL: a change to one alone

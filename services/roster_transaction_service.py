@@ -374,10 +374,17 @@ class RosterTransactionService:
             raise RosterWriteUnavailable() from exc
 
         # ESPN took it: the roster Dime's events are recorded for (usr.autopilot_rosters, migration
-        # 0075) follows at once, and Dime's cached read of the team is dropped
+        # 0075) follows at once, and Dime's cached read of the team expires. A move that lands on a
+        # later day (after today's first tip, or the executor's swap the day before) leaves today's
+        # roster as it is: the dropped player plays out today, so his news and verdicts still count.
+        # The added one is heard from now on; the drop leaves the stored roster with the first read
+        # of a day that no longer shows him.
         from services.ai import events as ai_events, rosters as ai_rosters
+        later_day = verify_scoring_period_id is not None and verify_scoring_period_id != state.scoring_period_id
         ai_events.forget_roster(team_id)
-        await ai_rosters.moved(team_id, add, drop)
+        dropped = None if later_day else drop
+        if add is not None or dropped is not None:
+            await ai_rosters.moved(team_id, add, dropped)
 
         def read() -> Awaitable[LineupState]:
             return get_provider_adapter(league_info.provider).read_lineup(

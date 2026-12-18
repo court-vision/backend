@@ -567,6 +567,8 @@ def test_an_add_after_the_first_tip_goes_now_and_is_checked_on_tomorrows_board(h
     assert harness.writer_calls[0]["scoring_period_id"] == 1                  # sent on today's board, as ESPN takes it
     assert harness.audits[0]["period"] == 1 and harness.updates == [(1, "applied", 200, None)]
     assert resp.message == "Added Kawhi Leonard, Dropped Anthony Edwards — sent to ESPN, counts from Wed Oct 21"
+    # Dime hears Kawhi from now on; Edwards plays out tonight, so his news still counts
+    assert harness.moved == [(21, KAWHI, None)]
 
 
 @pytest.mark.unit
@@ -656,6 +658,8 @@ def test_after_the_first_tip_a_drop_alone_goes_now_and_he_plays_out_today(harnes
     assert d.verified is True and d.counts_from == "2026-10-21" and d.lineup.scoring_period_id == 1
     assert harness.writer_calls[0]["scoring_period_id"] == 1
     assert resp.message == "Dropped Nikola Jokic — sent to ESPN, counts from Wed Oct 21"
+    # Still on today's roster: Dime keeps hearing his news until a read of a day without him
+    assert harness.moved == []
 
 
 @pytest.mark.unit
@@ -666,6 +670,8 @@ def test_a_drop_espn_took_for_today_right_at_the_tip_counts_today(harness, monke
                      state(left, period=2, nba_date="2026-10-21"), state(left, version="v2")]
     d = apply(req(drop=JOKIC)).data
     assert d.verified is True and d.counts_from == "2026-10-20"
+    # Sent past the tip, it might have landed tomorrow: he stays heard until a read without him
+    assert harness.moved == []
 
 
 @pytest.mark.unit
