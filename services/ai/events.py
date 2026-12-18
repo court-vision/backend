@@ -369,6 +369,7 @@ async def roster_ids(team_id: int, user_id: int) -> Optional[frozenset[int]]:
     if cached is not None and cached[0] > _time.monotonic():
         return cached[1]
     from services.ai import acting, proposals
+    began = datetime.now(timezone.utc)
     try:
         team, league_info = await acting._team(team_id, user_id)
         if team is None:
@@ -379,7 +380,7 @@ async def roster_ids(team_id: int, user_id: int) -> Optional[frozenset[int]]:
         get_logger().warning("ai_event_roster_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
         return cached[1] if cached is not None else None
     _ROSTERS[team_id] = (_time.monotonic() + settings.autopilot_event_roster_ttl_seconds, ids)
-    await rosters.remember(team_id, ids)
+    await rosters.remember(team_id, ids, read_since=began)
     return ids
 
 
@@ -393,10 +394,10 @@ def forget_roster(team_id: int) -> None:
 
 
 async def refresh_roster(team_id: int, user_id: int) -> None:
-    """Read the team's roster from ESPN now (not the cached read) and store it: a check-in look of
-    a team that listens, so a move made on ESPN itself is followed. A failed read keeps the last
-    one, cached and stored. Never raises."""
-    forget_roster(team_id)
+    """At a check-in look of a team that listens: read the team's roster from ESPN unless the cached
+    read is younger than AUTOPILOT_EVENT_ROSTER_TTL_SECONDS, and store it, so a move made on ESPN
+    itself is followed within a look. A failed read keeps the last one, cached and stored. Never
+    raises."""
     try:
         await roster_ids(team_id, user_id)
     except Exception as exc:

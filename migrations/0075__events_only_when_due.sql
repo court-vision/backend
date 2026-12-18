@@ -7,7 +7,8 @@
 --   125 calls on 2026-12-17: the players were on no roster Dime runs. Dime reads each team's roster
 --   from ESPN, so nothing at the write could tell. usr.autopilot_rosters now holds each team's players
 --   as Dime last read them (services/ai/events.py writes it on every fresh read, at each check-in look
---   of a team that listens, and on every add or drop Court Vision sends), and two kinds are recorded
+--   of a team that listens, and on every add or drop Court Vision sends that counts today), and two
+--   kinds are recorded
 --   only for players on the roster of a team that listens:
 --     dime.news {items}               a news item of the kinds Dime reacts to (injury, availability,
 --                                     lineup, transaction; services/ai/events.NEWS_KINDS), published in
@@ -16,6 +17,8 @@
 --     dime.verdicts {players, changes}  the changes of a verdict.reaction about such players.
 --   A team listens while its usr.autopilot row is unpaused and still its owner's, and its Late
 --   scratches row is at AI (the autopilot switch, or the row itself; services/ai/autonomy.at_ai).
+--   Both triggers never abort the write they follow: an error in one is a warning, and the item or
+--   the verdict.reaction lands without Dime's event.
 -- - The news reader took every news.stored and asked nothing on 54 of 114 calls: the item was not of a
 --   kind it reads. The news feed now records news.to_read itself, for the items the reader reads
 --   (data-platform's pipelines/news_claims.py has the rule), so news.stored has no reader left and its
@@ -78,6 +81,10 @@ BEGIN
         PERFORM ops.emit_event('dime.news', jsonb_build_object('items', ids));
     END IF;
     RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+    -- Dime's event is a side effect: the news feed's links land without it
+    RAISE WARNING USING MESSAGE = 'dime.news not recorded: ' || SQLERRM || ' (' || SQLSTATE || ')';
+    RETURN NULL;
 END;
 $$;
 
@@ -99,18 +106,28 @@ DECLARE
     heard   jsonb;
     players jsonb;
 BEGIN
-    SELECT jsonb_agg(x.c ORDER BY x.n),
-           jsonb_agg(DISTINCT (x.c ->> 'player_id')::integer ORDER BY (x.c ->> 'player_id')::integer)
+    -- The cast sits inside its own guard (a CASE), since Postgres doesn't promise the order a WHERE's
+    -- conditions run in: a change whose player_id isn't a small whole number is no one's
+    WITH x AS (
+        SELECT e.c, e.n,
+               CASE WHEN jsonb_typeof(e.c) = 'object' AND (e.c ->> 'player_id') ~ '^[0-9]{1,9}$'
+                    THEN (e.c ->> 'player_id')::integer END AS player_id
+          FROM jsonb_array_elements(
+                   CASE WHEN jsonb_typeof(NEW.keys -> 'changes') = 'array' THEN NEW.keys -> 'changes' ELSE '[]'::jsonb END
+               ) WITH ORDINALITY AS e(c, n)
+    )
+    SELECT jsonb_agg(x.c ORDER BY x.n), jsonb_agg(DISTINCT x.player_id ORDER BY x.player_id)
       INTO heard, players
-      FROM jsonb_array_elements(
-               CASE WHEN jsonb_typeof(NEW.keys -> 'changes') = 'array' THEN NEW.keys -> 'changes' ELSE '[]'::jsonb END
-           ) WITH ORDINALITY AS x(c, n)
-     WHERE jsonb_typeof(x.c) = 'object'
-       AND (x.c ->> 'player_id') ~ '^[0-9]{1,9}$'
-       AND ops.dime_hears((x.c ->> 'player_id')::integer);
+      FROM x
+     WHERE x.player_id IS NOT NULL
+       AND ops.dime_hears(x.player_id);
     IF heard IS NOT NULL THEN
         PERFORM ops.emit_event('dime.verdicts', jsonb_build_object('players', players, 'changes', heard));
     END IF;
+    RETURN NULL;
+EXCEPTION WHEN OTHERS THEN
+    -- Dime's event is a side effect: the availability run's verdict.reaction lands without it
+    RAISE WARNING USING MESSAGE = 'dime.verdicts not recorded: ' || SQLERRM || ' (' || SQLSTATE || ')';
     RETURN NULL;
 END;
 $$;

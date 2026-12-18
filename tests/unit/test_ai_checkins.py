@@ -256,12 +256,22 @@ class TestTick:
         async def refresh_roster(team_id, user_id):
             refreshed.append((team_id, user_id))
 
+        ticked = []
+        real_tick_team = checkins._tick_team
+
+        async def tick_team(row, *args, **kwargs):
+            ticked.append((row.team_id_id, list(refreshed)))
+            return await real_tick_team(row, *args, **kwargs)
+
         monkeypatch.setattr(events, "refresh_roster", refresh_roster)
+        monkeypatch.setattr(checkins, "_tick_team", tick_team)
         tick.rows[0].ai_rows, tick.rows[0].autopilot = ["late_scratch"], False
         tick.rows.append(SimpleNamespace(team_id_id=24, user_id_id=42, active_since=et(MON, 23), paused_at=None,
                                          next_checkin_at=None, ai_rows=["lineup"], autopilot=False))
         run(checkins.run_due(et(TUE, 9, 30)))
         assert refreshed == [(23, 42)]
+        # Read once every team's check-in has had its turn: a due check-in never waits on ESPN reads
+        assert ticked == [(23, []), (24, [])]
         # Off, nothing is read: the rosters are dropped while the switches are off
         monkeypatch.setattr(settings, "autopilot_enabled", False)
         run(checkins.run_due(et(TUE, 9, 30), answering=[23]))

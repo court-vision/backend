@@ -1048,10 +1048,6 @@ async def run_due(now: Optional[datetime] = None, *, team_ids: Optional[Sequence
     from services.ai import events
     for row in rows:
         if not off:
-            if events.watches(row):
-                # The roster Dime's events are recorded for (usr.autopilot_rosters) follows ESPN at
-                # each look: a move made on ESPN itself, or a team that just started to listen
-                await events.refresh_roster(row.team_id_id, row.user_id_id)
             try:
                 await _tick_team(row, slots, days, now, out)
             except Exception:
@@ -1063,6 +1059,14 @@ async def run_due(now: Optional[datetime] = None, *, team_ids: Optional[Sequence
         except Exception:
             get_logger().exception("ai_checkins_look_failed", team_id=row.team_id_id)
             failed.append(row.team_id_id)
+    if not off:
+        # The roster Dime's events are recorded for (usr.autopilot_rosters) follows ESPN at each look:
+        # a move made on ESPN itself, or a team that just started to listen. After every team's
+        # check-in has had its turn, and only past the cached read's time, so a look at many teams
+        # doesn't hold a due check-in behind ESPN reads
+        for row in rows:
+            if events.watches(row):
+                await events.refresh_roster(row.team_id_id, row.user_id_id)
     get_logger().info("ai_checkins_tick", teams=out["teams"], started=len(out["started"]), missed=out["missed"],
                       skipped=out["skipped"], stale=out["stale"], named=team_ids is not None, off=off)
     if failed:

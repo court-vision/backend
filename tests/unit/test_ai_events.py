@@ -419,7 +419,8 @@ class TestRoster:
                 raise RuntimeError("ESPN down")
             return SimpleNamespace(players=[SimpleNamespace(nba_player_id=p) for p in reads[-1]])
 
-        async def remember(team_id, ids):
+        async def remember(team_id, ids, read_since=None):
+            assert read_since is not None and read_since.tzinfo is not None   # when the read began
             stored.append((team_id, sorted(ids)))
 
         monkeypatch.setattr(acting, "_team", team)
@@ -428,13 +429,18 @@ class TestRoster:
         run(events.roster_ids(23, 42))
         run(events.roster_ids(23, 42))                             # cached: read once, stored once
         assert stored == [(23, [1630162, 1641705])]
-        # A look reads it again whatever the cache holds (a move made on ESPN itself shows there)
+        # A look within the cached read's time reads nothing; past it, it reads and stores (a move
+        # made on ESPN itself shows there)
         reads.append([1641705])
+        run(events.refresh_roster(23, 42))
+        assert stored == [(23, [1630162, 1641705])]
+        events.forget_roster(23)                                   # as a move or the TTL would
         run(events.refresh_roster(23, 42))
         assert stored[-1] == (23, [1641705])
         # A failed read stores nothing, never raises out of a look, and keeps the last read for the
         # facts that come in meanwhile
         down.append(True)
+        events.forget_roster(23)
         run(events.refresh_roster(23, 42))
         assert len(stored) == 2
         assert run(events.roster_ids(23, 42)) == frozenset({1641705})

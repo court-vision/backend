@@ -183,7 +183,9 @@ def test_a_verdict_reaction_is_dime_s_for_the_changes_about_players_it_hears(use
     _autopilot(user, team)
     _roster(team, WEMBY, CASTLE)
     first, second = _change(CASTLE, at="2026-12-18T23:05:00+00:00"), _change(WEMBY, verdict="doubtful")
-    _reaction(first, _change(FOX), "not a change", {"player_id": "x"}, second)
+    # Ids that aren't small whole numbers are no one's, and never break the cast
+    _reaction(first, _change(FOX), "not a change", {"player_id": "x"}, {"player_id": "99999999999"},
+              {"player_id": [WEMBY]}, second)
     reaction, dime = _events()
     assert reaction[0] == "verdict.reaction"
     assert dime == ("dime.verdicts", {"players": [WEMBY, CASTLE], "changes": [first, second]})
@@ -197,6 +199,23 @@ def test_a_reaction_about_no_one_dime_hears_is_only_the_reaction(user, team):
         db.execute_sql("SELECT ops.emit_event('verdict.changed', %s::jsonb)",
                        (json.dumps({"changes": [_change(WEMBY)]}),))
     assert [k for k, _ in _events()] == ["verdict.reaction", "verdict.changed"]
+
+
+def test_a_failing_dime_check_never_aborts_the_write_it_follows(user, team):
+    """Dime's events are a side effect: an error in either trigger is a warning, and the news feed's
+    links and the availability run's verdict.reaction land without them."""
+    _autopilot(user, team)
+    _roster(team, WEMBY)
+    try:
+        db.execute_sql("CREATE OR REPLACE FUNCTION ops.dime_hears(p_player integer) RETURNS boolean"
+                       " LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken on purpose'; END; $$")
+        item = _news(WEMBY)
+        _reaction(_change(WEMBY))
+        assert db.execute_sql("SELECT count(*) FROM nba.news_item_players WHERE news_item_id = %s",
+                              (item,)).fetchone()[0] == 1
+        assert [k for k, _ in _events()] == ["verdict.reaction"]
+    finally:
+        db.execute_sql(FORWARD)
 
 
 def test_news_stored_is_gone(user, team):
@@ -215,6 +234,19 @@ def test_a_read_replaces_the_roster_and_an_empty_one_changes_nothing(user, team)
     assert _stored(team) == [WEMBY, CASTLE]
     _roster(team)
     assert _stored(team) == [WEMBY, CASTLE]
+
+
+def test_a_read_keeps_a_player_stored_after_it_began(user, team):
+    # An add sent while the read was out: the read may predate ESPN taking it, so he stays until a
+    # read that began after him
+    _roster(team, WEMBY, FOX)
+    began = db.execute_sql("SELECT now()").fetchone()[0]
+    run(rosters.moved(team.team_id, ESPN[CASTLE], None))
+    run(rosters.remember(team.team_id, [WEMBY, FOX], read_since=began))
+    assert _stored(team) == [WEMBY, CASTLE, FOX]
+    later = db.execute_sql("SELECT clock_timestamp()").fetchone()[0]
+    run(rosters.remember(team.team_id, [WEMBY, FOX], read_since=later))
+    assert _stored(team) == [WEMBY, FOX]
 
 
 def test_a_move_follows_a_stored_roster_and_leaves_an_unread_one_alone(user, team):

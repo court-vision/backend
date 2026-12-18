@@ -25,6 +25,7 @@ None of these raises: a failed write is logged, and the roster is written again 
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Iterable, Optional
 
 from core.logging import get_logger
@@ -33,13 +34,17 @@ from db.base import db, db_operation
 log = get_logger("ai_rosters")
 
 
-def _remember(team_id: int, player_ids: Iterable[int]) -> int:
+def _remember(team_id: int, player_ids: Iterable[int], read_since: Optional[datetime] = None) -> int:
     ids = sorted({int(p) for p in player_ids if p})
     if not ids:
         return 0        # an empty read is a bad read: the last good roster stands
     with db.atomic():
+        # A player stored after the read began (an add Court Vision sent meanwhile) stays: the read
+        # may have been made before ESPN took it
         db.execute_sql(
-            "DELETE FROM usr.autopilot_rosters WHERE team_id = %s AND NOT (player_id = ANY (%s))", (team_id, ids))
+            "DELETE FROM usr.autopilot_rosters WHERE team_id = %s AND NOT (player_id = ANY (%s))"
+            " AND (%s::timestamptz IS NULL OR read_at < %s::timestamptz)",
+            (team_id, ids, read_since, read_since))
         db.execute_sql(
             "INSERT INTO usr.autopilot_rosters (team_id, player_id, read_at)"
             " SELECT %s, p, now() FROM unnest(%s::integer[]) AS p"
@@ -49,14 +54,15 @@ def _remember(team_id: int, player_ids: Iterable[int]) -> int:
 
 
 @db_operation("ai.rosters_remember")
-def _remember_op(team_id: int, player_ids: list[int]) -> int:
-    return _remember(team_id, player_ids)
+def _remember_op(team_id: int, player_ids: list[int], read_since: Optional[datetime] = None) -> int:
+    return _remember(team_id, player_ids, read_since)
 
 
-async def remember(team_id: int, player_ids: Iterable[int]) -> None:
-    """Store the team's roster as just read (NBA ids). An empty read changes nothing."""
+async def remember(team_id: int, player_ids: Iterable[int], read_since: Optional[datetime] = None) -> None:
+    """Store the team's roster as just read (NBA ids). An empty read changes nothing. `read_since`, when
+    the read began: a player stored after it (an add sent meanwhile) is kept though the read lacks him."""
     try:
-        await _remember_op(team_id, list(player_ids))
+        await _remember_op(team_id, list(player_ids), read_since)
     except Exception as exc:
         log.warning("ai_roster_remember_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
 
