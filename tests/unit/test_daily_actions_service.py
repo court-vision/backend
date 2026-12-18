@@ -684,7 +684,8 @@ def test_weigh_drop_is_the_season_price_and_a_player_without_one_is_unknown():
 
 @pytest.mark.unit
 def test_without_evidence_the_board_stands_except_for_a_player_with_no_figure():
-    assert svc.weigh_drop(11, 6.0, "engine", None) == svc.DropValue(6.0)
+    # the engine's per-game figure on a board is his rest-of-season price, so it weighs as one
+    assert svc.weigh_drop(11, 6.0, "engine", None) == svc.DropValue(6.0, True)
     assert svc.weigh_drop(11, 0.0, None, None) is None
 
 

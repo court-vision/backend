@@ -8,7 +8,7 @@ The ESPN HTTP layer (`provider_get`) and the engine's prices are stubbed.
 
 import asyncio
 import json
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 
@@ -367,6 +367,20 @@ def test_category_matchup_player_values_are_category_values(matchup):
     assert ours == {1: 80.0, 2: 0.0, 3: 18.0}                                     # 2 isn't priced: none
     assert resp.data.opponent_team.roster[0].avg_points == 40.0
     assert resp.data.scoring_format == "categories"
+
+
+@pytest.mark.unit
+def test_a_matchup_spanning_two_weeks_is_priced_to_its_last_day(matchup, monkeypatch):
+    """A playoff round is one matchup period over two calendar weeks: its days left run to the
+    period's end, not to the end of this week."""
+    monkeypatch.setattr(espn_service, "get_espn_matchup_dates", lambda *a, **k: (date(2026, 10, 20), date(2026, 11, 2)))
+    matchup["values"] = {1: 80.0, 3: 18.0, 4: 40.0}
+
+    resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=CATEGORY))
+
+    assert resp.status == ApiStatus.SUCCESS, resp.message
+    assert matchup["calls"] == [(CATEGORY, [1, 2, 3, 4], [date(2026, 10, 24) + timedelta(days=i) for i in range(10)],
+                                 "matchup")]
 
 
 @pytest.mark.unit

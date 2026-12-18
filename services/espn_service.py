@@ -573,12 +573,13 @@ class EspnService:
 
         # Both rosters priced by the pricing engine in one call (Rust plan step 7e): each player's
         # per-game figure (the category value in a category league) and his expected points on each
-        # day left in our calendar's matchup, which the projection sums.
+        # day left in the matchup period (a playoff round can span two weeks), which the projection sums.
         today = get_nba_today()
-        week = get_current_matchup(today)
-        days_left = [] if week is None else [
-            week["start_date"] + timedelta(days=i) for i in range((week["end_date"] - week["start_date"]).days + 1)
-            if week["start_date"] + timedelta(days=i) >= today]
+        week = get_current_matchup(today) if matchup_dates is None else None
+        span = matchup_dates or ((week["start_date"], week["end_date"]) if week else None)
+        days_left = [] if span is None else [
+            span[0] + timedelta(days=i) for i in range((span[1] - span[0]).days + 1)
+            if span[0] + timedelta(days=i) >= today]
         prices = await EspnService._prices(
             league_info,
             [

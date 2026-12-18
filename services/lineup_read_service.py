@@ -227,8 +227,9 @@ async def _lookup_prices(team_id: int, league_info: LeagueInfo, espn_ids: list[i
                          day: Optional[date]) -> Any:
     """A board's players priced by the pricing engine (`services.stream_rank.roster_prices`, Rust plan
     steps 4b and 7e): each one's per-game figure over the rest of the season and his price on the
-    board's day. When the features service can't answer, only the NBA ids: the board is read without
-    figures (the prices sharpen a choice, never a reason to fail the read)."""
+    board's day. When the features service can't answer, only the NBA ids and the league's scale
+    (points, or a category league's category value): the board is read without figures, in its own
+    units (the prices sharpen a choice, never a reason to fail the read)."""
     from services import stream_rank   # here: it reads daily_actions_service, which reads this module
 
     try:
@@ -243,7 +244,13 @@ async def _lookup_prices(team_id: int, league_info: LeagueInfo, espn_ids: list[i
     except Exception as exc:
         log.warning("lineup_nba_ids_failed", team_id=team_id, error=str(exc))
         nba_ids = {}
-    return stream_rank.RosterPrices("fpts", nba_ids, {})
+    try:
+        scoring = await run_db("lineup.scoring", stream_rank._scoring, league_info, team_id)
+        value_kind = "cat_value" if "categories" in scoring else "fpts"
+    except Exception as exc:
+        log.warning("lineup_scoring_failed", team_id=team_id, error=str(exc))
+        value_kind = "fpts"
+    return stream_rank.RosterPrices(value_kind, nba_ids, {})
 
 
 def _value_fields(player_id: int, prices: Any) -> dict[str, Any]:

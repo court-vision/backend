@@ -247,6 +247,9 @@ def test_a_board_the_engine_can_t_price_is_the_board_it_was(espn, monkeypatch):
     assert (p.avg_points, p.value_source, p.live_season, p.nba_player_id) == (0.0, None, None, 1641705)
     valued = asyncio.run(svc.LineupReadService.add_values(1, LEAGUE, bare))
     assert valued.model_dump() == full.model_dump()
+    # a category league's board stays in category value without its prices (the planner's units)
+    monkeypatch.setattr(stream_rank, "_scoring", lambda league_info, team_id: {"categories": [{"key": "pts"}]})
+    assert {p.value_kind for p in read().players} == {"cat_value"}
 
     def down(ids):
         raise RuntimeError("database unavailable")

@@ -54,7 +54,6 @@ from services.matchup_projection import (
     SidePlayer,
     apply_moves,
     choose_drop,
-    games_counted,
 )
 from services.matchup_service import MatchupService
 from services.player_value_service import PlayerValueService
@@ -529,7 +528,6 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
         what_if = apply_moves(roster, moves, last_day=last_day)
     except MoveInvalid as exc:
         raise AppError("AI_MOVE_INVALID", str(exc)) from exc
-    before_counted = games_counted(roster, last_day=last_day)
 
     start = week["start_date"]
     points: dict[str, Any] = {}
@@ -547,9 +545,8 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
         chance = (priced.chance_before, priced.chance_after)
         assumes.append(
             "Each game left is priced at the pricing engine's expected points (the player's line that night "
-            "times the chance he plays), both sides alike, so these figures can differ from get_matchup's "
-            "projected scores, which count each game at the player's average; a player the engine doesn't "
-            "price counts his average for each game.")
+            "times the chance he plays), both sides alike, as get_matchup's projected scores are (these ignore "
+            "lineup slots, so the two can differ); a player the engine doesn't price counts for nothing.")
         points = {
             "before": {"you": before, "opponent": opp_projected, "margin": round(before - opp_projected, 2)},
             "after": {"you": after, "opponent": opp_projected, "margin": round(after - opp_projected, 2)},
@@ -605,8 +602,8 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
         assumes.append(
             "Each game left adds the player's line that night from the pricing engine times the chance he "
             "plays, both sides alike, so these totals can differ from get_matchup's projected totals, which "
-            "count each game at the player's average line; a player the engine doesn't price adds his "
-            "average line for each game. The win chance comes from how close each category's race is.")
+            "count each game at the player's average line; a player the engine doesn't price adds nothing. "
+            "The win chance comes from how close each category's race is.")
         rows = []
         for b, a in zip(cmp_before.items, cmp_after.items):
             rows.append({
@@ -622,8 +619,6 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
             "win_chance": {"before": _rounded(cat_chance[0]), "after": _rounded(cat_chance[1])},
             "categories": rows,
         })
-        if any(p.line is None for p, g in before_counted if p.counts and g):
-            assumes.append("Some roster players have no per-game line in this read; they add nothing to the category totals.")
     if passed_over:
         assumes.append(f"The rule's drop passed over {_names(passed_over)}: protected by the user, never a drop.")
     out["assumes"] = assumes

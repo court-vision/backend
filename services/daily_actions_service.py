@@ -182,13 +182,13 @@ def weigh_drop(player_id: int, avg_points: float, value_source: Optional[str],
 
     His rest-of-season price off the pricing engine (`evidence.season`): a drop is priced on the
     season whatever the pickup is priced on. A player it doesn't price is unknown: no stored
-    average or projection stands in (step 7e). Without the prices (`evidence` None) the board's
-    per-game figure stands (the engine's too, `value_source` "engine"), and a player with none is
-    unknown.
+    average or projection stands in (step 7e). Without the prices (`evidence` None, as on a Yahoo
+    roster) the board's per-game figure stands, and it is the same rest-of-season price when the
+    engine set it (`value_source` "engine"), so it weighs as one; a player with none is unknown.
 
     `player_id` is the key `evidence` is read by (the ESPN id on a board)."""
     if evidence is None:
-        return DropValue(avg_points) if value_source is not None else None
+        return DropValue(avg_points, value_source == "engine") if value_source is not None else None
     season = evidence.season.get(player_id)
     return DropValue(season, True) if season is not None else None
 
