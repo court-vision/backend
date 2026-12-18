@@ -378,6 +378,14 @@ def test_a_matchup_the_projections_have_no_chance_for_shows_none():
     assert (m.win_chance, m.your_projected, m.opponent_projected) == (0.31, 980.0, 955.0)
 
 
+def test_a_matchup_the_engine_couldn_t_price_shows_no_projected_score():
+    """A points projection with no prices would only be the score so far: none is shown."""
+    live = _live()
+    live.projection_available = False
+    m = svc.matchup_of(live, None)
+    assert (m.your_score, m.opponent_score, m.your_projected, m.opponent_projected) == (412.5, 399.0, None, None)
+
+
 def test_the_week_counts_who_started_who_starts_and_who_could():
     days = [
         # a day with both lineups on file: starters with a game, bench and IR left out

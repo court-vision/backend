@@ -398,6 +398,22 @@ def test_a_points_matchup_projects_each_counting_player_s_nights_off_the_engine(
     assert ours == {1: 58.0, 2: 0.0, 3: 18.0}
     assert resp.data.your_team.projected_score == 100.0 + 41.0 + 18.0
     assert resp.data.opponent_team.projected_score == 90.0 + 20.0
+    assert resp.data.projection_available
+
+
+@pytest.mark.unit
+def test_a_points_matchup_the_engine_can_t_price_says_it_has_no_projection(matchup):
+    """With no prices the projected score would only repeat the score so far, so the matchup says
+    there is no projection rather than show it as one. A category league projects on ESPN's own
+    lines and keeps its projection."""
+    matchup["values"] = optimizer_client.unavailable()
+
+    points = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS))
+    category = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=CATEGORY))
+
+    assert points.status == ApiStatus.SUCCESS, points.message
+    assert not points.data.projection_available
+    assert category.status == ApiStatus.SUCCESS and category.data.projection_available
 
 
 @pytest.mark.unit

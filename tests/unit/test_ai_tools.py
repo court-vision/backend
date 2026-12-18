@@ -420,6 +420,13 @@ class TestAgentTeamTools:
         body = json.loads(_agent("get_matchup", {"team_id": 22}).content)
         assert "win_chance" not in body and "win_chance_finals" not in body           # no guess since step 7d
 
+        # Rosters the engine couldn't price: no projected score (it would only be the score so far)
+        md.projection_available = False
+        body = json.loads(_agent("get_matchup", {"team_id": 22}).content)
+        assert (body["you"]["projected"], body["opponent"]["projected"], body["projected_margin"]) == (None, None, None)
+        assert (body["you"]["score"], body["opponent"]["score"]) == (400.0, 390.0)
+        assert "couldn't price" in body["projection_note"]
+
     def test_free_agents_are_cut_to_the_limit_with_nba_ids(self, owns_22, monkeypatch):
         from services.streamer_service import StreamerService
         seen = []

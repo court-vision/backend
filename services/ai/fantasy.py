@@ -280,10 +280,13 @@ _game_days = matchup_whatif.game_days
 
 async def _evidence_for(league_info: LeagueInfo, espn_ids: list[int]) -> Optional[DropEvidence]:
     """The roster's rest-of-season prices off the pricing engine (`season_prices`; ESPN leagues, None
-    for another provider). A player it doesn't price is never the drop (step 7e)."""
+    for another provider). A player it doesn't price is never the drop (step 7e). None too when the
+    service can't answer (`season_prices` gives {}): the board's figures stand, which are the
+    engine's own when the board was priced (`weigh_drop`), so a failed read empties no drop."""
     if league_info.provider != FantasyProvider.ESPN or not espn_ids:
         return None
-    return DropEvidence(season=await season_prices(league_info, espn_ids, context={"caller": "dime"}))
+    season = await season_prices(league_info, espn_ids, context={"caller": "dime"})
+    return DropEvidence(season=season) if season else None
 
 
 # The injury slots, which a healthy add can't take: ESPN's IR, Yahoo's IL and IL+.

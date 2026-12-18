@@ -742,6 +742,8 @@ class EspnService:
             settings_synced=scoring.settings_synced,
             category_comparison=category_comparison,
             projected_category_comparison=projected_category_comparison,
+            # a category league projects on ESPN's own lines; a points league on the engine's prices
+            projection_available=prices is not None or scoring.is_categories,
         )
 
         return MatchupResp(

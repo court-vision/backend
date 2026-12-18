@@ -454,25 +454,31 @@ async def roster_prices(league_info: Any, espn_ids: Iterable[int], *, team_id: O
     return RosterPrices(value_kind, nba_ids, {e: found[n] for e, n in nba_ids.items() if n in found})
 
 
-def _name_ids_and_scoring(names: list[str], resolved: Any) -> tuple[dict[str, int], dict]:
-    from services.providers.identity import nba_ids_by_name
+def _name_ids_and_scoring(players: list[tuple[str, Optional[str]]], resolved: Any) -> tuple[dict[str, int], dict]:
+    from services.providers.identity import nba_ids_by_name_and_team
 
-    return nba_ids_by_name(names), fantasy_client.scoring_body(resolved)
+    return nba_ids_by_name_and_team(players), fantasy_client.scoring_body(resolved)
 
 
-async def name_prices(names: Iterable[str], resolved: Any, *, days: Sequence[date] = (),
+async def name_prices(players: Iterable[tuple[str, Optional[str]]], resolved: Any, *, days: Sequence[date] = (),
                       today: Optional[date] = None,
                       context: Optional[Mapping[str, Any]] = None) -> RosterPrices:
     """`roster_prices` for a provider with no ESPN ids (Yahoo): players by normalized name
-    (`player_service._normalize_name`), under the league's resolved scoring. A name shared by two
-    players in play has no NBA id (`nba_ids_by_name`), so no price. Raises `unavailable()` when the
-    service can't answer."""
-    keys = sorted({n for n in names if n})
+    (`player_service._normalize_name`) with their NBA team, under the league's resolved scoring,
+    keyed by the name. A name shared by two players in play resolves by the team
+    (`nba_ids_by_name_and_team`); one the team doesn't settle has no NBA id, so no price. Raises
+    `unavailable()` when the service can't answer."""
+    teams: dict[str, Optional[str]] = {}
+    for name, team in players:
+        if name:
+            teams[name] = teams.get(name) or team
+    keys = sorted(teams)
     if not keys:
         return RosterPrices("fpts", {}, {})
     ctx = {"players": len(keys), **(context or {})}
     try:
-        nba_ids, scoring = await run_db("prices.name_ids", _name_ids_and_scoring, keys, resolved)
+        nba_ids, scoring = await run_db("prices.name_ids", _name_ids_and_scoring,
+                                        [(k, teams[k]) for k in keys], resolved)
     except Exception as exc:
         raise fantasy_client.failed(SEASON_KIND, exc, ctx) from None
     found = await player_prices(None, nba_ids.values(), days=days, today=today, context=context,

@@ -8,7 +8,7 @@ from schemas.matchup import (
 )
 from datetime import timedelta
 
-from services.nba_id_resolver import nba_ids_by_name
+from services.providers.identity import nba_ids_by_name_and_team
 from services.player_service import _normalize_name
 from services.player_value_service import PlayerValueService
 from services.providers.http import provider_get
@@ -167,14 +167,14 @@ class YahooMatchupService(YahooRosterService):
             if matchup_dates[0] + timedelta(days=i) >= today]
 
         # Fetch our team roster
-        our_roster = await cls._fetch_roster_for_matchup(
+        our_roster, our_priced = await cls._fetch_roster_for_matchup(
             team_key, access_token, avg_window, scoring, days_left
         )
 
         # Fetch opponent roster if we have their team key
-        opponent_roster = []
+        opponent_roster, opponent_priced = [], True
         if opponent_team_key:
-            opponent_roster = await cls._fetch_roster_for_matchup(
+            opponent_roster, opponent_priced = await cls._fetch_roster_for_matchup(
                 opponent_team_key, access_token, avg_window, scoring, days_left
             )
 
@@ -280,6 +280,9 @@ class YahooMatchupService(YahooRosterService):
             settings_synced=scoring.settings_synced,
             category_comparison=category_comparison,
             projected_category_comparison=projected_category_comparison,
+            # a category league projects on stored stat lines; a points league on the engine's
+            # prices, and only when both rosters were priced (each is its own call)
+            projection_available=scoring.is_categories or (our_priced and opponent_priced),
         )
 
         return MatchupResp(
@@ -296,7 +299,7 @@ class YahooMatchupService(YahooRosterService):
         avg_window: str,
         scoring: ResolvedScoring | None = None,
         days_left: list | tuple = (),
-    ) -> list[MatchupPlayerResp]:
+    ) -> tuple[list[MatchupPlayerResp], bool]:
         """
         Fetch a team's roster with stats for matchup display.
 
@@ -309,7 +312,7 @@ class YahooMatchupService(YahooRosterService):
                 the pricing engine's expected points summed over them
 
         Returns:
-            List of MatchupPlayerResp for the team roster
+            The roster as MatchupPlayerResp, and whether the pricing engine priced it
         """
         endpoint = f"{YAHOO_API_BASE}/team/{team_key}/roster/players?format=json"
         headers = cls._get_headers(access_token)
@@ -402,11 +405,10 @@ class YahooMatchupService(YahooRosterService):
         # the per-game figure, and the expected points on each day left that the projection sums.
         # Yahoo ids share no namespace with `nba.players.espn_id`, so players resolve by name.
         scoring = scoring or resolve_scoring(None)
-        prices = await cls._name_prices([p["name"] for p in parsed_players], scoring,
-                                        days=days_left, caller="matchup")
+        prices = await cls._name_prices(parsed_players, scoring, days=days_left, caller="matchup")
         nba_id_map = prices.nba_ids if prices is not None else await run_db(
-            "yahoo.matchup_nba_ids", nba_ids_by_name,
-            [_normalize_name(p["name"]) for p in parsed_players],
+            "yahoo.matchup_nba_ids", nba_ids_by_name_and_team,
+            [(_normalize_name(p["name"]), p["team"]) for p in parsed_players],
         )
 
         # Build MatchupPlayerResp list
@@ -434,4 +436,4 @@ class YahooMatchupService(YahooRosterService):
             player._value_source = "engine" if per_game is not None else None
             roster.append(player)
 
-        return roster
+        return roster, prices is not None

@@ -478,6 +478,8 @@ async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str,
     prices = await ai_prices.roster_prices(
         league_info, args.team_id, [p.nba_player_id for p in [*md.your_team.roster, *md.opponent_team.roster]])
     mine = [_roster_row(p, protected, prices) for p in md.your_team.roster]
+    # A points projection the pricing engine couldn't make is no projection: not the score so far
+    projected = getattr(md, "projection_available", True)
     return {
         "team_id": args.team_id,
         "matchup_period": md.matchup_period,
@@ -486,10 +488,12 @@ async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str,
         "scoring": md.scoring_format,
         "window": args.window,
         "you": {"team_name": md.your_team.team_name, "score": md.your_team.current_score,
-                "projected": md.your_team.projected_score},
+                "projected": md.your_team.projected_score if projected else None},
         "opponent": {"team_name": md.opponent_team.team_name, "score": md.opponent_team.current_score,
-                     "projected": md.opponent_team.projected_score},
-        "projected_margin": md.projected_margin,
+                     "projected": md.opponent_team.projected_score if projected else None},
+        "projected_margin": md.projected_margin if projected else None,
+        **({} if projected else {"projection_note": "The pricing engine couldn't price the rosters just now, "
+                                                    "so there is no projected score; try again shortly."}),
         **(await _win_chance(md, league_info, args.team_id)),
         "categories": _categories(md),
         "your_roster": mine,

@@ -38,9 +38,11 @@ def draft(*picks, kind="SNAKE"):
     return {"settings": {"draftSettings": {"type": kind}}, "draftDetail": {"picks": list(picks)}}
 
 
-def player(pid, name, value=0.0):
+def player(pid, name, value=None):
+    """A value is the pricing engine's (step 7e); none, a player it didn't price."""
     return LineupPlayer(player_id=pid, nba_player_id=pid + 1000, name=name, team="MIN", lineup_slot_id=12,
-                        lineup_slot="BE", eligible_slot_ids=[12], eligible_slots=["BE"], avg_points=value)
+                        lineup_slot="BE", eligible_slot_ids=[12], eligible_slots=["BE"], avg_points=value or 0.0,
+                        value_source="engine" if value is not None else None)
 
 
 def board(players, acq=None, espn_team_id=1):
@@ -117,6 +119,18 @@ def test_a_league_with_no_draft_on_espn_takes_the_roster_s_top_by_value(espn):
                         player(40, "Leaving", 35.0)])
     espn.moving = frozenset({40})
     assert run(roster_protection.seed(TEAM, ESPN, n=2)) == ["Best", "Next"]
+
+
+def test_with_no_draft_a_board_the_engine_couldn_t_price_seeds_nothing_until_the_next_check_in(espn):
+    """Its players carry no prices to order by, so any order would be roster order: the seed fails,
+    nothing is stored, and the check-in tries again next time. A draft order needs no prices."""
+    espn.board = board([player(10, "Jokic"), player(20, "Bench")])
+    with pytest.raises(RuntimeError, match="no prices"):
+        run(roster_protection.seed(TEAM, ESPN, n=2))
+    assert espn.stored is None
+
+    espn.payload = draft(pick(3, 1, 20), pick(18, 1, 10))
+    assert run(roster_protection.seed(TEAM, ESPN, n=1)) == ["Bench"]
 
 
 def test_after_the_first_tip_a_pick_added_tonight_is_found_on_tomorrow_s_board(espn):

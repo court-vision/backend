@@ -312,8 +312,20 @@ async def plan(state: Any, league_info: Any, *, day: Optional[date] = None,
     parts = dict(espn=espn, counts=counts, pinned=pinned, fill=fill is not None, ir_first_=ir_first_,
                  ir=ir is not None, reaction=reaction)
     answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, ctx,
-                                     check=lambda a: read_answer(a, **parts), on_failure=_pause_on_timeout)
+                                     check=lambda a: read_answer(priced(a, state), **parts),
+                                     on_failure=_pause_on_timeout)
     return read_answer(answer, **parts)
+
+
+def priced(answer: Mapping[str, Any], state: Any) -> Mapping[str, Any]:
+    """`answer` when its order rests on prices. Without its engine state the service plans on the
+    board's values, which are the engine's own since step 7e (`value_source` "engine"); a board
+    whose prices couldn't be read has none, so that plan would order its players by nothing and
+    could bench a star. It is a failed call: nothing is written from it, and a job leaves the
+    team for its next run."""
+    if answer.get("engine") is None and not any(getattr(p, "value_source", None) for p in state.players):
+        raise ValueError("a plan on no prices: the engine had no state and the board has none")
+    return answer
 
 
 # A service that times out is not asked again for a while: a late-scratch pass answers its teams one

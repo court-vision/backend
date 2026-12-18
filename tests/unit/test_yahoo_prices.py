@@ -39,18 +39,24 @@ def engine(monkeypatch):
         return {1641705: PlayerPrices(52.5, (41.0, None))}
 
     monkeypatch.setattr(stream_rank, "run_db", _direct)
-    monkeypatch.setattr("services.providers.identity.nba_ids_by_name",
-                        lambda names: {n: i for n, i in {"victor wembanyama": 1641705, "role player": 7}.items()
-                                       if n in names})
+    def by_name_and_team(players):
+        seen.setdefault("players", []).append(list(players))
+        return {n: i for n, i in {"victor wembanyama": 1641705, "role player": 7}.items()
+                if n in {name for name, _ in players}}
+
+    monkeypatch.setattr("services.providers.identity.nba_ids_by_name_and_team", by_name_and_team)
     monkeypatch.setattr(stream_rank, "player_prices", player_prices)
     return seen
 
 
 @pytest.mark.unit
 def test_names_are_priced_by_their_nba_ids_under_the_league_s_scoring(engine):
-    prices = asyncio.run(stream_rank.name_prices(["victor wembanyama", "role player", "nobody", ""], CATEGORY,
-                                                 days=DAYS, context={"caller": "test"}))
+    prices = asyncio.run(stream_rank.name_prices(
+        [("victor wembanyama", "SA"), ("role player", "BOS"), ("nobody", None), ("", "LAL")], CATEGORY,
+        days=DAYS, context={"caller": "test"}))
 
+    # each name goes with its team, so a name two players share resolves by the team
+    assert engine["players"] == [[("nobody", None), ("role player", "BOS"), ("victor wembanyama", "SA")]]
     assert engine["ids"] == [7, 1641705] and engine["days"] == DAYS and engine["context"] == {"caller": "test"}
     assert engine["scoring"]["categories"] and prices.value_kind == "cat_value"
     assert prices.nba_ids == {"victor wembanyama": 1641705, "role player": 7}
@@ -64,12 +70,12 @@ def test_names_are_priced_by_their_nba_ids_under_the_league_s_scoring(engine):
 def test_no_names_ask_nothing_and_a_failed_id_read_is_the_engine_s_failure(engine, monkeypatch):
     assert asyncio.run(stream_rank.name_prices([], POINTS)) == RosterPrices("fpts", {}, {}) and engine == {}
 
-    def down(names):
+    def down(players):
         raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr("services.providers.identity.nba_ids_by_name", down)
+    monkeypatch.setattr("services.providers.identity.nba_ids_by_name_and_team", down)
     with pytest.raises(ServiceUnavailableError):
-        asyncio.run(stream_rank.name_prices(["victor wembanyama"], POINTS))
+        asyncio.run(stream_rank.name_prices([("victor wembanyama", "SAS")], POINTS))
 
 
 # ---- the Yahoo reads ------------------------------------------------------------------------
@@ -97,8 +103,8 @@ def yahoo(monkeypatch):
     async def provider_get(provider, url, **kwargs):
         return ROSTER
 
-    async def name_prices(names, resolved, *, days=(), today=None, context=None):
-        seen["asked"].append((list(names), resolved, list(days), context))
+    async def name_prices(players, resolved, *, days=(), today=None, context=None):
+        seen["asked"].append((list(players), resolved, list(days), context))
         if isinstance(seen.get("answer"), Exception):
             raise seen["answer"]
         return RosterPrices("fpts", {"victor wembanyama": 1641705, "role player": 7},
@@ -107,21 +113,27 @@ def yahoo(monkeypatch):
     monkeypatch.setattr("services.yahoo.matchups.provider_get", provider_get)
     monkeypatch.setattr("services.yahoo.matchups.run_db", _direct)
     monkeypatch.setattr("services.yahoo.matchups.get_remaining_games", lambda team: 2)
-    monkeypatch.setattr("services.yahoo.matchups.nba_ids_by_name", lambda names: {"victor wembanyama": 1641705})
+    def by_name_and_team(players):
+        seen["fallback"] = list(players)
+        return {"victor wembanyama": 1641705}
+
+    monkeypatch.setattr("services.yahoo.matchups.nba_ids_by_name_and_team", by_name_and_team)
     monkeypatch.setattr(stream_rank, "name_prices", name_prices)
     return seen
 
 
 def _roster():
+    """The roster and whether the engine priced it."""
     return asyncio.run(YahooMatchupService._fetch_roster_for_matchup("t.1", "token", "season", POINTS, DAYS))
 
 
 @pytest.mark.unit
 def test_a_matchup_roster_is_priced_by_the_engine_on_the_days_left(yahoo):
-    wemby, role = _roster()
+    (wemby, role), priced = _roster()
 
-    (names, resolved, days, context) = yahoo["asked"][0]
-    assert names == ["victor wembanyama", "role player"] and resolved is POINTS and days == DAYS
+    (players, resolved, days, context) = yahoo["asked"][0]
+    assert players == [("victor wembanyama", "SAS"), ("role player", "BOS")] and resolved is POINTS and days == DAYS
+    assert priced
     assert context == {"caller": "yahoo_matchup"}
     assert (wemby.avg_points, wemby.projected_points, wemby.nba_player_id, wemby._value_source) \
         == (52.5, 85.5, 1641705, "engine")
@@ -133,19 +145,66 @@ def test_a_matchup_roster_is_priced_by_the_engine_on_the_days_left(yahoo):
 @pytest.mark.unit
 def test_a_matchup_roster_the_engine_can_t_price_is_read_without_figures(yahoo):
     yahoo["answer"] = optimizer_client.unavailable()
-    wemby, role = _roster()
+    (wemby, role), priced = _roster()
+    assert not priced                                   # so the matchup says it has no projection
     assert (wemby.avg_points, wemby.projected_points, wemby._value_source) == (0.0, 0.0, None)
     assert (wemby.nba_player_id, role.nba_player_id) == (1641705, None)          # read on their own
+    assert yahoo["fallback"] == [("victor wembanyama", "SAS"), ("role player", "BOS")]   # by name and team
 
 
 @pytest.mark.unit
 def test_the_yahoo_price_read_is_soft_and_asks_by_normalized_name(monkeypatch):
     asked = []
 
-    async def name_prices(names, resolved, *, days=(), today=None, context=None):
-        asked.append((list(names), context))
+    async def name_prices(players, resolved, *, days=(), today=None, context=None):
+        asked.append((list(players), context))
         raise RuntimeError("features down")
 
     monkeypatch.setattr(stream_rank, "name_prices", name_prices)
-    assert asyncio.run(YahooRosterService._name_prices(["Víctor Wembanyama"], POINTS, caller="free_agents")) is None
-    assert asked == [(["victor wembanyama"], {"caller": "yahoo_free_agents"})]
+    rows = [{"name": "Víctor Wembanyama", "team": "SAS"}]
+    assert asyncio.run(YahooRosterService._name_prices(rows, POINTS, caller="free_agents")) is None
+    assert asked == [([("victor wembanyama", "SAS")], {"caller": "yahoo_free_agents"})]
+
+
+def _yahoo_team(key, name, points):
+    return {"team": [[{"team_key": key}, {"name": name}], {"team_points": {"total": str(points)}}]}
+
+
+MATCHUPS = {"fantasy_content": {"team": [[{"team_key": "428.l.55.t.1"}], {"matchups": {
+    "0": {"matchup": {"week": "9", "status": "midevent", "week_start": "2026-12-15", "week_end": "2026-12-21",
+                      "0": {"teams": {"0": _yahoo_team("428.l.55.t.1", "Mine", 100), "1": _yahoo_team("428.l.55.t.2", "Theirs", 90),
+                                      "count": 2}}}},
+    "count": 1,
+}}]}}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("priced, available", [((True, True), True), ((True, False), False), ((False, True), False)])
+def test_a_yahoo_points_matchup_without_prices_on_a_roster_says_it_has_no_projection(monkeypatch, priced, available):
+    """A roster the engine couldn't price projects only its score so far, so the matchup says
+    there is no projection rather than show a lopsided one."""
+    from schemas.common import FantasyProvider, LeagueInfo
+    from services.yahoo_service import YahooService
+
+    answers = iter(priced)
+
+    async def token(cls, league_info, team_id):
+        return "token"
+
+    async def provider_get(provider, url, **kwargs):
+        return MATCHUPS
+
+    async def roster(cls, team_key, access_token, avg_window, scoring, days_left):
+        return [], next(answers)
+
+    monkeypatch.setattr(YahooService, "_ensure_valid_token", classmethod(token))
+    monkeypatch.setattr(YahooService, "_fetch_roster_for_matchup", classmethod(roster))
+    monkeypatch.setattr("services.yahoo.matchups.provider_get", provider_get)
+    monkeypatch.setattr("services.yahoo.matchups.get_nba_today", lambda: date(2026, 12, 18))
+    league = LeagueInfo(provider=FantasyProvider.YAHOO, league_id=1, team_name="Mine", year=2027,
+                        yahoo_team_key="428.l.55.t.1")
+
+    resp = asyncio.run(YahooService.get_matchup_data(league, scoring=POINTS))
+
+    assert (resp.data.your_team.current_score, resp.data.opponent_team.current_score) == (100.0, 90.0)
+    assert resp.data.projection_available is available

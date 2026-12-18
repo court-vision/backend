@@ -28,6 +28,7 @@ from schemas.matchup import (
 )
 from services import fantasy_client, matchup_projection, matchup_whatif, optimizer_client
 from services.ai import fantasy
+from services import daily_actions_service as svc
 from services.daily_actions_service import DropEvidence
 from services.espn_service import PoolEntry
 from services.player_value_service import PlayerValueService
@@ -873,3 +874,18 @@ def test_dime_s_drop_evidence_is_the_engine_s_season_prices(monkeypatch):
     assert asked == {"ids": [11, 12], "context": {"caller": "dime"}}
     yahoo = ESPN.model_copy(update={"provider": FantasyProvider.YAHOO})
     assert asyncio.run(fantasy._evidence_for(yahoo, [11])) is None           # a Yahoo roster has none
+
+
+@pytest.mark.unit
+def test_with_no_season_prices_dime_s_drop_falls_back_on_the_board_s_figures(monkeypatch):
+    """A read that failed ({}) is no evidence, so no drop is weighed on it (evidence with no price
+    would make every player "not the drop"): the board's figures stand, the engine's own when the
+    board was priced."""
+    async def season_prices(league_info, espn_ids, *, context=None):
+        return {}
+
+    monkeypatch.setattr(fantasy, "season_prices", season_prices)
+
+    assert asyncio.run(fantasy._evidence_for(ESPN, [11, 12])) is None
+    assert svc.weigh_drop(11, 6.0, "engine", None) == svc.DropValue(6.0, True)
+    assert svc.weigh_drop(11, 6.0, "engine", DropEvidence(season={})) is None

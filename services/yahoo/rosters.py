@@ -16,16 +16,17 @@ YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
 class YahooRosterService(YahooDiscoveryService):
 
     @staticmethod
-    async def _name_prices(names: list[str], scoring, *, caller: str, days=()):
-        """Players' prices off the pricing engine by normalized name
+    async def _name_prices(players: list[dict], scoring, *, caller: str, days=()):
+        """Players' prices off the pricing engine by normalized name and NBA team
         (`services.stream_rank.name_prices`; Yahoo ids share no namespace with ESPN's): the
-        per-game figure every Yahoo read shows (Rust plan step 7e). None when the features service
-        can't answer: the read goes on without figures, never fails on them."""
+        per-game figure every Yahoo read shows (Rust plan step 7e). `players`: parsed rows with
+        `name` and `team`. None when the features service can't answer: the read goes on without
+        figures, never fails on them."""
         from services import stream_rank
 
         try:
-            return await stream_rank.name_prices([_normalize_name(n) for n in names], scoring, days=days,
-                                                 context={"caller": f"yahoo_{caller}"})
+            return await stream_rank.name_prices([(_normalize_name(p["name"]), p.get("team")) for p in players],
+                                                 scoring, days=days, context={"caller": f"yahoo_{caller}"})
         except Exception as exc:
             get_logger().warning("yahoo_prices_failed", caller=caller, error=f"{type(exc).__name__}: {exc}")
             return None
@@ -128,7 +129,7 @@ class YahooRosterService(YahooDiscoveryService):
         scoring, value_kind = await run_db(
             "yahoo.free_agent_scoring", cls._scoring_and_kind, league_info, team_id
         )
-        prices = await cls._name_prices([p["name"] for p in parsed_players], scoring, caller="free_agents")
+        prices = await cls._name_prices(parsed_players, scoring, caller="free_agents")
 
         # Build final player list with stats
         players = []

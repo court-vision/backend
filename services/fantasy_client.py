@@ -23,7 +23,8 @@ matchup's `streaming_line.MatchupLine`, with your players' points per game besid
 - Blocks on the network: call it off the event loop (`asyncio.to_thread`).
 - Step 4a adds the day's lineup (`day_plan`, asked by `services.day_plan`) and step 4b the
   streamer list and the day's swap (`streamers_rank`, asked by `services.stream_rank`), the kinds
-  answered without engine state too (`ENGINE_OPTIONAL`): they then work on the stored averages.
+  answered without engine state too (`ENGINE_OPTIONAL`): they then work on the values sent
+  (a day plan only on a board the engine priced before, `day_plan.priced`, since step 7e).
 - Step 4c adds the matchup's what-if and win chance (`matchup_whatif`, asked by
   `services.matchup_whatif`): it needs engine state, since without it the figures are Python's own.
 - Step 7b prices every league (`board_scoring`): a category league sends its categories (the service

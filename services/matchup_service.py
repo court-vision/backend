@@ -419,5 +419,6 @@ class MatchupService(MatchupHistoryService):
                 category_comparison=category_comparison,
                 live_age_ms=live_age_ms(row.last_updated for row in live_rows.values()),
                 provider_read_ms=kept.read_ms,
+                projection_available=matchup.data.projection_available,
             ),
         )
