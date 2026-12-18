@@ -50,7 +50,7 @@ season projection instead (`weigh_drop`), and one we know nothing about is never
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Collection, Mapping, NamedTuple, Optional, Sequence
 
@@ -67,7 +67,7 @@ from schemas.daily_actions import (
 from schemas.availability import Verdict
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
-from services import day_plan, live_price_service, roster_protection, schedule_service, steering
+from services import day_plan, roster_protection, schedule_service, steering
 from services.acquisitions import budget_block
 from services.availability_service import SITS, SOURCE_WORDS, AvailabilityService, planner_verdicts
 from services.espn_service import EspnService
@@ -102,7 +102,7 @@ ROSTER_FULL_DETAIL = "Roster full — drop a player first"
 # What a drop candidate's weighed value is (`DropValue.basis`)
 AVERAGE = "average"                       # the board's recent average
 PROJECTION = "projection"                 # his preseason projection (a thin sample)
-SEASON = "season"                         # his rest-of-season price off the live projection
+SEASON = "season"                         # his rest-of-season price off the pricing engine
 
 
 @dataclass(frozen=True)
@@ -110,15 +110,15 @@ class DropEvidence:
     """What stands behind the drop candidates' board values, by ESPN id."""
     games: Mapping[int, int]              # games in the board's rolling window (absent = none)
     projected: Mapping[int, float]        # season projection, on the board's value scale
-    # rest-of-season price off the live projection: expected points per game on his team's
-    # schedule (`services.live_prices`); absent = not priced
+    # rest-of-season price off the pricing engine: expected points per game on his team's
+    # schedule (`services.stream_rank.season_prices`, the board's `live_season`); absent = not priced
     season: Mapping[int, float] = field(default_factory=dict)
 
 
 class DropValue(NamedTuple):
     value: float
     projected: bool                       # the season projection, not the board's average
-    season: bool = False                  # his rest-of-season price off the live projection
+    season: bool = False                  # his rest-of-season price off the pricing engine
 
     @property
     def basis(self) -> str:
@@ -189,7 +189,7 @@ def weigh_drop(player_id: int, avg_points: float, value_source: Optional[str],
                evidence: Optional[DropEvidence]) -> Optional[DropValue]:
     """What a drop candidate is weighed at; None = unknown, so never the drop.
 
-    His rest-of-season price when the live projection has one (`evidence.season`): a
+    His rest-of-season price when the pricing engine has one (`evidence.season`): a
     drop is priced on the season whatever the pickup is priced on. The rest is the
     rule for a player it does not price.
 
@@ -348,11 +348,21 @@ async def _verdicts_for(team_id: int, state: LineupState, today: Optional[date])
 
 
 
-def season_prices(scoring, espn_ids: Sequence[int]) -> dict[int, float]:
-    """Each player's rest-of-season price off the live projection, by ESPN id (`DropEvidence.season`);
-    {} when there are none to read. Sync: inside `run_db`."""
-    found = live_price_service.prices_soft(scoring, espn_ids=espn_ids)
-    return found.season_by_espn_id() if found is not None else {}
+async def season_prices(league_info: LeagueInfo, espn_ids: Sequence[int], *,
+                        context: Optional[Mapping[str, object]] = None) -> dict[int, float]:
+    """Each player's rest-of-season price off the pricing engine, by ESPN id (`DropEvidence.season`,
+    `services.stream_rank.season_prices`); {} when the features service can't answer (logged), and
+    the drop is weighed on the board's values."""
+    from services import stream_rank   # here: it reads this module's rules
+    from services.providers.identity import nba_ids_by_espn_id
+
+    try:
+        ids = sorted({int(e) for e in espn_ids})
+        nba_ids = await run_db("drop.nba_ids", nba_ids_by_espn_id, ids) if ids else {}
+        return await stream_rank.season_prices(league_info, nba_ids, context=context)
+    except Exception as exc:
+        log.warning("drop_season_prices_failed", error=f"{type(exc).__name__}: {exc}", **(context or {}))
+        return {}
 
 
 def _drop_evidence(league_info: LeagueInfo, espn_ids: list[int]) -> DropEvidence:
@@ -361,18 +371,19 @@ def _drop_evidence(league_info: LeagueInfo, espn_ids: list[int]) -> DropEvidence
     return DropEvidence(
         games=PlayerValueService.rolling_games_by_espn_id(espn_ids, BOARD_WINDOW_DAYS),
         projected=PlayerValueService.projected_value_by_espn_id(scoring, espn_ids, days=BOARD_WINDOW_DAYS),
-        season=season_prices(scoring, espn_ids),
     )
 
 
 async def _drop_evidence_for(league_info: LeagueInfo, candidates: Sequence[LineupPlayer]) -> Optional[DropEvidence]:
-    """The candidates' samples and projections; None when the lookup fails, never a failure."""
+    """The candidates' samples and projections, and their rest-of-season prices: the board's own
+    (`LineupPlayer.live_season`, the pricing engine's); None when the lookup fails, never a failure."""
     try:
-        return await run_db("daily_actions.drop_evidence", _drop_evidence, league_info,
-                            [p.player_id for p in candidates])
+        found = await run_db("daily_actions.drop_evidence", _drop_evidence, league_info,
+                             [p.player_id for p in candidates])
     except Exception as exc:
         log.warning("daily_actions_drop_evidence_failed", error=str(exc))
         return None
+    return replace(found, season={p.player_id: p.live_season for p in candidates if p.live_season is not None})
 
 
 async def _pickup_game(pick: StreamerPlayerResp, nba_date: date) -> Optional[tuple[str, Optional[str]]]:

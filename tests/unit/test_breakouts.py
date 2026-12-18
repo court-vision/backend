@@ -1,22 +1,22 @@
 """
-The Breakouts list read off the live projection (`services.breakouts`) and the service that
-hands it each player's next game, from the pricing engine when it answers and from the stored
-snapshot when it does not (`services.breakout_service`).
+The Breakouts list (`services.breakouts`) and the service that hands it the stored snapshot's
+players and each one's next game off the pricing engine (`services.breakout_service`); an engine
+that can't be read is an error since step 7d ("Facts in Python, processing in Rust").
 
 The data platform writes the snapshot rows and the engine answers the nights; these are the same
 shapes, built by hand.
 """
 
-from dataclasses import replace
+from collections import deque
 from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from core.errors import ServiceUnavailableError
 from services import breakout_service as service
-from services import breakouts
+from services import breakouts, optimizer_shadows
 from services import live_projection as live
-from services.live_price_service import LiveReads
 from services.scoring.models import StatLine
 
 pytestmark = pytest.mark.unit
@@ -42,8 +42,14 @@ def snapshot(*players):
     return live.LiveSnapshot(as_of=TUE, version="v", players={p.player_id: p for p in players}, run_id="run-1")
 
 
+def next_of(p, day=WED):
+    """His next game as the engine would answer it: the snapshot row's chance and minutes."""
+    run = p.timeline[0] if p.timeline else None
+    return breakouts.Next(day=day, chance=run.chance if run else 0.0, minutes=run.minutes if run else None)
+
+
 def nexts(snap, **over):
-    out = {pid: breakouts.next_game(p, (WED,), TUE) for pid, p in snap.players.items()}
+    out = {pid: next_of(p) for pid, p in snap.players.items()}
     out.update({int(k[1:]): v for k, v in over.items()})
     return out
 
@@ -57,25 +63,6 @@ def spurs(**wemby):
         player(4, 12.0, 15.0),
         player(5, 6.0, 12.0),                        # too few minutes to list
     )
-
-
-# ---- his next game --------------------------------------------------------------------------
-
-
-def test_his_next_game_is_the_first_day_ahead_at_its_runs_chance_and_minutes_under_a_cap():
-    p = live.LivePlayer(
-        player_id=1, name="P1", espn_id=None, name_normalized=None, team="SAS", line=StatLine(), games=0.0,
-        timeline=live.parse_timeline([["2026-12-08", "2026-12-09", 1, 0.9, 30.0, 1.0],
-                                      ["2026-12-10", "2026-12-20", 5, 0.8, 26.0, 1.0]]))
-    thu = TUE + timedelta(days=2)
-    assert breakouts.next_game(p, (WED, thu), TUE) == breakouts.Next(day=WED, chance=0.9, minutes=30.0)
-    assert breakouts.next_game(p, (thu,), TUE) == breakouts.Next(day=thu, chance=0.8, minutes=26.0)
-    assert breakouts.next_game(p, (WED,), TUE, {WED: 0.05}).chance == 0.05          # a doubtful tag since
-    assert breakouts.next_game(p, (WED,), TUE, {thu: 0.0}).chance == 0.9            # a verdict on another game
-    assert breakouts.next_game(p, (), TUE) == breakouts.Next(day=None, chance=0.9, minutes=30.0)
-    bare = live.LivePlayer(player_id=2, name="P2", espn_id=None, name_normalized=None, team="SAS",
-                           line=StatLine(), games=0.0, timeline=())
-    assert breakouts.next_game(bare, (WED,), TUE) == breakouts.Next(day=WED, chance=0.0, minutes=None)
 
 
 # ---- who is listed ---------------------------------------------------------------------------
@@ -116,7 +103,7 @@ def test_a_candidate_is_expected_to_play_and_has_played_enough():
 
 def test_a_team_with_no_game_ahead_lists_no_one():
     snap = spurs()
-    done = {pid: breakouts.next_game(p, (), TUE) for pid, p in snap.players.items()}
+    done = {pid: next_of(p, None) for pid, p in snap.players.items()}
     assert done[3] == breakouts.Next(day=None, chance=0.97, minutes=24.5)      # today's run, no night
     assert breakouts.pick(snap, done, TUE, 10) == []
     # nor is a regular with no game ahead the absence the others fill in for
@@ -168,17 +155,19 @@ def wired(monkeypatch):
     state = SimpleNamespace(snapshot=spurs(), verdicts={}, engine=None, asked=[])
 
     def reads():
-        return LiveReads(today=TUE, snapshot=state.snapshot, game_days={"SAS": (WED,)}, verdicts=state.verdicts)
+        return service.Reads(today=TUE, snapshot=state.snapshot, game_days={"SAS": (WED,)}, verdicts=state.verdicts)
 
     def post(path, payload, timeout):
+        assert path == "/v1/lines"
         state.asked.append(payload)
         if isinstance(state.engine, Exception):
             raise state.engine
         return state.engine
 
-    monkeypatch.setattr(service.live_price_service, "reads", reads)
+    monkeypatch.setattr(service, "reads", reads)
     monkeypatch.setattr(service.optimizer_client, "enabled", lambda: state.engine is not None)
     monkeypatch.setattr(service.optimizer_client, "post", post)
+    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     monkeypatch.setattr(service, "_season_rows", lambda ids: {3: (21.5, "C"), 4: (11.0, "F")})
     monkeypatch.setattr(service, "get_remaining_games", lambda team: 3)
     monkeypatch.setattr(service, "has_remaining_b2b", lambda team: True)
@@ -200,9 +189,15 @@ def night(chance, minutes, **more):
     return {"date": WED.isoformat(), "chance": chance, "minutes": minutes, **more}
 
 
-def test_the_list_off_the_snapshot_when_no_engine_is_set_up(wired):
+# the morning's nights, as the snapshot rows above have them
+MORNING = {WEMBY: night(0.0, 33.0), 2: night(0.97, 31.5), 3: night(0.97, 24.5), 4: night(0.97, 15.0),
+           5: night(0.97, 12.0)}
+
+
+def test_the_list_reads_the_engine_s_next_games(wired):
+    wired.engine = engine_answer(MORNING)
     resp = read(limit=20)
-    assert resp.data.as_of_date == TUE and wired.asked == []
+    assert resp.data.as_of_date == TUE and len(wired.asked) == 1
     first, second = resp.data.candidates
     assert (first.beneficiary.nba_player_id, first.beneficiary.player_id) == (3, 3)
     assert (first.beneficiary.depth_rank, first.beneficiary.avg_min, first.beneficiary.avg_fpts) == (2, 18.0, 21.5)
@@ -230,22 +225,7 @@ def test_the_engines_nights_are_read_when_it_answers_and_kept_a_minute(wired):
     assert len(wired.asked) == 1                                   # the same answer for a minute
 
 
-def test_a_rerun_the_prices_have_picked_up_is_read_at_once(wired):
-    # the morning's state: the backup's boost is the morning's
-    wired.snapshot = replace(spurs(), engine_version=7)
-    wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: night(0.97, 24.5), 4: night(0.97, 12.5)})
-    assert [(c.beneficiary.nba_player_id, c.signals.projected_min_boost) for c in read().data.candidates] == [(3, 6.5)]
-    # the engine reruns on a ruling and the prices read its new state: the list asks again
-    # within the minute and shows the rerun's minutes
-    wired.snapshot = replace(spurs(), engine_version=8)
-    wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: night(0.97, 27.0), 4: night(0.97, 12.5)})
-    assert [(c.beneficiary.nba_player_id, c.signals.projected_min_boost) for c in read().data.candidates] == [(3, 9.0)]
-    assert len(wired.asked) == 2
-    read()
-    assert len(wired.asked) == 2                                   # and that answer is kept in turn
-
-
-def test_an_out_since_the_morning_caps_the_engines_chance_too(wired):
+def test_an_out_caps_the_engines_chance_too(wired):
     wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: night(0.97, 24.5), 4: night(0.97, 15.0)})
     wired.verdicts = {3: ((TUE, "out"),)}
     assert [c.beneficiary.nba_player_id for c in read().data.candidates] == [4]
@@ -268,24 +248,41 @@ def test_no_status_but_out_caps_the_engines_chance(wired):
 
 
 @pytest.mark.parametrize("engine", [
+    None,                                                          # the features service not set up
     RuntimeError("503"),                                           # down, slow, or no state yet
     engine_answer({3: night(0.97, 40.0)}, as_of=TUE - timedelta(days=1)),   # not caught up with the morning
     {"players": [{"player_id": 3, "nights": [night(0.97, 40.0)]}]},        # an answer with no state
 ])
-def test_the_snapshot_stands_in_when_the_engine_cannot_be_read(wired, engine):
+def test_an_engine_that_cannot_be_read_is_an_error(wired, engine):
+    from structlog.testing import capture_logs
+
     wired.engine = engine
-    assert [(c.beneficiary.nba_player_id, c.signals.projected_min_boost) for c in read().data.candidates] == [
-        (3, 6.5), (4, 3.0)]
-    read()
-    assert len(wired.asked) == 1                                   # a failure is not retried on every open
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError, match="pricing engine couldn't answer"):
+        read()
+    with pytest.raises(ServiceUnavailableError):
+        read()
+    assert len(wired.asked) == (0 if engine is None else 1)        # a failure is not retried on every open
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["breakouts"]
 
 
-def test_a_player_the_engine_leaves_out_or_answers_oddly_keeps_his_snapshot_night(wired):
+def test_a_player_the_engine_leaves_out_or_answers_oddly_is_left_out(wired):
     wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: {"date": "soon", "chance": 0.97, "minutes": 40.0},
-                                  4: night(1.7, 40.0)})
+                                  4: night(0.97, 15.0), 5: night(1.7, 40.0)})
     wired.engine["players"].append({"player_id": 2, "absent": "no games this season", "nights": []})
     assert [(c.beneficiary.nba_player_id, c.signals.projected_min_boost) for c in read().data.candidates] == [
-        (3, 6.5), (4, 3.0)]
+        (4, 3.0)]
+
+
+def test_an_out_regular_the_engine_leaves_out_still_opens_his_team(wired):
+    """His absence is the verdict's, not the engine's: without his night his team's gains still
+    list, beside him as Out; without the verdict nothing says he is absent."""
+    wired.engine = engine_answer({3: night(0.97, 24.5), 4: night(0.97, 15.0)})
+    wired.verdicts = {WEMBY: ((TUE, "out"),)}
+    resp = read()
+    assert [c.beneficiary.nba_player_id for c in resp.data.candidates] == [3, 4]
+    assert {(c.injured_player.player_id, c.injured_player.status) for c in resp.data.candidates} == {(WEMBY, "Out")}
+    wired.verdicts = {}
+    assert read().data.candidates == []
 
 
 def test_an_engine_night_on_another_date_than_his_next_game_here_is_not_read(wired):
@@ -293,14 +290,20 @@ def test_an_engine_night_on_another_date_than_his_next_game_here_is_not_read(wir
     thu = (WED + timedelta(days=1)).isoformat()
     wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: {**night(0.97, 40.0), "date": thu}, 4: night(0.97, 15.0)})
     assert [(c.beneficiary.nba_player_id, c.signals.projected_min_boost) for c in read().data.candidates] == [
-        (3, 6.5), (4, 3.0)]
-    # so a verdict on his next game here still takes him off the list
-    wired.verdicts = {3: ((TUE, "out"),)}
-    assert [c.beneficiary.nba_player_id for c in read().data.candidates] == [4]
+        (4, 3.0)]
 
 
 def test_no_fresh_projection_is_an_empty_list(wired, monkeypatch):
-    monkeypatch.setattr(service.live_price_service, "reads", lambda: None)
+    monkeypatch.setattr(service, "reads", lambda: None)
     monkeypatch.setattr(service.schedule_service, "get_nba_today", lambda: TUE)
     resp = read()
     assert resp.data.candidates == [] and resp.data.as_of_date == TUE and "no live projection" in resp.message
+    assert wired.asked == []
+
+
+def test_only_an_out_caps_a_next_game():
+    days = (WED, WED + timedelta(days=1))
+    assert service.out_caps([(TUE, "out")], days, TUE) == {WED: 0.0}
+    assert service.out_caps([(TUE, "questionable")], days, TUE) == {}
+    # the later-dated verdict on a game stands: a later tag lifts an earlier out
+    assert service.out_caps([(TUE, "out"), (WED, "probable")], days, TUE) == {}

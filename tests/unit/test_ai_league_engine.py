@@ -232,19 +232,26 @@ def _live(pid, team="SAS", timeline=(("2026-12-07", "2026-12-31", 10, 1.0, 30.0,
                            timeline=live.parse_timeline([list(t) for t in timeline]), parts=parts or {})
 
 
-def test_roster_prices_are_the_live_projection_s_under_the_league_s_scoring(live_prices, monkeypatch):
-    from services.player_value_service import PlayerValueService
+def test_roster_prices_are_the_engine_s_under_the_team_s_scoring(monkeypatch):
+    from services import stream_rank
 
-    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda li, team_id=None: POINTS))
-    monkeypatch.setattr(ai_prices, "run_db", lambda name, fn, *a: _sync(fn(*a)))
-    live_prices([_live(1), _live(2, timeline=(("2026-12-07", "2026-12-31", 10, 0.5, 30.0, 1.0),))],
-                {"SAS": [MON, MON + timedelta(days=2)]}, as_of=MON)
+    asked = {}
 
-    found = run(ai_prices.roster_prices(SimpleNamespace(), 22, [1, 2, None, 3], today=MON))
+    async def player_prices(league_info, nba_ids, *, team_id=None, days=(), points_only=False, context=None, **kw):
+        asked.update(ids=list(nba_ids), team_id=team_id, days=list(days), points_only=points_only)
+        return {1: stream_rank.PlayerPrices(30.0, (30.0, None)), 2: stream_rank.PlayerPrices(15.0, (15.0, None))}
 
+    monkeypatch.setattr(stream_rank, "player_prices", player_prices)
+    tue = MON + timedelta(days=1)
+
+    found = run(ai_prices.roster_prices(SimpleNamespace(), 22, [1, 2, None, 3], days=[MON, tue]))
+
+    # points leagues only, as the tools describe the fields; the team's own scoring
+    assert asked == {"ids": [1, 2, 3], "team_id": 22, "days": [MON, tue], "points_only": True}
     assert ai_prices.on_day(found, 1, MON) == 30.0
-    assert ai_prices.on_day(found, 1, MON + timedelta(days=1)) is None          # no game that day
-    assert ai_prices.ros_per_game(found, 2) == 15.0                               # half a chance to play
+    assert ai_prices.on_day(found, 1, tue) is None                                # no game that day
+    assert ai_prices.on_day(found, 1, MON + timedelta(days=2)) is None            # a day not asked
+    assert ai_prices.ros_per_game(found, 2) == 15.0
     assert ai_prices.ros_per_game(found, 3) is None and ai_prices.ros_per_game(None, 1) is None
 
 
@@ -253,21 +260,26 @@ async def _sync(value):
 
 
 def test_a_failed_price_read_is_no_prices(monkeypatch):
-    async def down(*a):
-        raise RuntimeError("db down")
-    monkeypatch.setattr(ai_prices, "run_db", down)
-    assert run(ai_prices.roster_prices(SimpleNamespace(), 22, [1], today=MON)) is None
-    assert run(ai_prices.roster_prices(SimpleNamespace(), 22, [None], today=MON)) is None
+    from services import stream_rank
+    from services.optimizer_client import unavailable
+
+    async def down(*a, **k):
+        raise unavailable()
+
+    monkeypatch.setattr(stream_rank, "player_prices", down)
+    assert run(ai_prices.roster_prices(SimpleNamespace(), 22, [1])) is None
+    assert run(ai_prices.roster_prices(SimpleNamespace(), 22, [None])) is None
 
 
 class _Prices:
     def __init__(self, ros, day):
         self.ros, self.day = ros, day
 
-    def get(self, nba_id):
-        if nba_id not in self.ros:
-            return None
-        return SimpleNamespace(season=SimpleNamespace(per_game=self.ros[nba_id]), on=lambda d: self.day.get(nba_id))
+    def season(self, nba_id):
+        return self.ros.get(nba_id)
+
+    def on(self, nba_id, day):
+        return self.day.get(nba_id)
 
 
 def test_the_matchup_carries_both_rosters_rest_of_season_prices_and_a_win_chance(monkeypatch):
@@ -294,12 +306,19 @@ def test_the_matchup_carries_both_rosters_rest_of_season_prices_and_a_win_chance
 
     seen = {}
 
-    async def roster_prices(league_info, team_id, nba_ids, today=None):
+    async def roster_prices(league_info, team_id, nba_ids, days=()):
         seen["ids"] = list(nba_ids)
         return _Prices({1641705: 51.3, 7: 20.0}, {})
+
+    priced = [SimpleNamespace(before=1010.0, opponent=940.0, chance_before=0.7184, categories=None)]
+
+    async def projection(md_, league_info, team_id, *, caller):
+        return priced[0]
+
     monkeypatch.setattr(MatchupService, "get_matchup_by_team_id", staticmethod(matchup))
     monkeypatch.setattr(tools, "_owned", owned)
     monkeypatch.setattr(ai_prices, "roster_prices", roster_prices)
+    monkeypatch.setattr(tools.matchup_whatif, "projection", projection)
 
     out = run(tools.run_tool("get_matchup", {"team_id": 22}, ctx=tools.ToolContext(user_id=42)))
     body = json.loads(out.content)
@@ -308,24 +327,23 @@ def test_the_matchup_carries_both_rosters_rest_of_season_prices_and_a_win_chance
     assert body["your_roster"][0]["ros_per_game"] == 51.3 and body["your_roster"][0]["avg_value"] == 48.0
     assert body["opponent_roster"][0]["ros_per_game"] == 20.0
     assert "ros_per_game" not in body["opponent_roster"][1]
-    assert 0.5 < body["win_chance"] < 1                                            # ahead and projected ahead
+    # the pricing engine's chance and finals (services/matchup_whatif.py)
+    assert body["win_chance"] == 0.718 and body["win_chance_finals"] == {"you": 1010.0, "opponent": 940.0}
 
-    for side in (md.your_team, md.opponent_team):                                 # nothing to guess from
-        side.current_score = side.projected_score = 0.0
+    priced[0] = None                                       # the features service couldn't price it: no guess
     body = json.loads(run(tools.run_tool("get_matchup", {"team_id": 22}, ctx=tools.ToolContext(user_id=42))).content)
-    assert "win_chance" not in body
+    assert "win_chance" not in body and "win_chance_finals" not in body
 
 
-def test_no_prices_leave_the_rows_as_they_were_and_a_bad_matchup_read_has_no_chance():
+def test_no_prices_leave_the_rows_as_they_were():
     row = ai_prices.priced({"player_id": 1}, ros_per_game=None, expected_on_day=None)
     assert row == {"player_id": 1}
-    assert ai_prices.win_chance(SimpleNamespace(scoring_format="points")) is None
 
 
-def test_the_projection_s_note_is_its_one_line_reason(live_prices, monkeypatch):
+def test_the_projection_s_note_is_its_one_line_reason(live_snapshot, monkeypatch):
     monkeypatch.setattr(ai_prices, "run_db", lambda name, fn, *a: _sync(fn(*a)))
     out_until = {"known": {"return_date": "2026-12-15"}}
-    live_prices([_live(1, parts=out_until), _live(2)], {"SAS": [MON]}, as_of=MON)
+    live_snapshot([_live(1, parts=out_until), _live(2)], as_of=MON)
 
     note = run(ai_prices.projection_note(1, today=MON))
     assert note["as_of"] == "2026-12-07" and note["reason"].startswith("Out until about")

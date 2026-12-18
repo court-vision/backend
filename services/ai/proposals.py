@@ -809,9 +809,9 @@ def lineup_view(board: _DayBoard, team_id: int, planned: day_plan.DayPlan, holds
     sit, into IR's open seats, where who plays that day is read with our availability verdicts
     (`verdicts_on`), so a player we cleared before ESPN stays off IR, as the Week desk does. IR
     wins over a start, which the note says, since auto-lineup's fill never moves anyone to IR and
-    may start one of them. `prices` (the live projection's, `services.ai.prices.roster_prices`)
-    give each player his expected points on the board's day; his rest-of-season price is the
-    board's own (`live_season`)."""
+    may start one of them. `prices` (the pricing engine's, `services.ai.prices.roster_prices`, asked
+    on the board's day) give each player his expected points that day; his rest-of-season price is
+    the board's own (`live_season`)."""
     state = board.state
     planners = {pp.player_id: pp for pp in planner_players(state)}
     plan = planned.fill
@@ -872,7 +872,7 @@ async def verdicts_on(board: _DayBoard) -> Optional[dict[int, tuple[str, Optiona
 async def get_lineup(team: Any, league_info: LeagueInfo, args: GetLineupInput) -> dict[str, Any]:
     board = await _day_board(team, league_info, args.day)
     prices = await ai_prices.roster_prices(league_info, team.team_id,
-                                           [p.nba_player_id for p in board.state.players])
+                                           [p.nba_player_id for p in board.state.players], days=[board.nba_date])
     holds = await steering.holds_for(team.team_id)
     # The fill on ESPN's statuses with the holds, IR with who plays by our verdicts: planned on the
     # engine's prices for the board's day (services/day_plan.py)

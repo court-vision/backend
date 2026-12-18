@@ -25,7 +25,7 @@ def table(integration_db, monkeypatch):
 
 def test_queued_rows_land_in_the_table(table):
     shadows.record("stream_plan", "same", python_ms=410.2, rust_ms=38.7, context={"caller": "stream_lanes"},
-                   detail={"spots": 2, "python_value": 101.5, "rust_value": float("nan")})
+                   detail={"spots": 2, "python_value": 101.5, "rust_value": float("nan")}, answered=shadows.PYTHON)
     shadows.record("trades_find", "failed", python_ms=900.0, error="ReadTimeout",
                    context={"league_id": 1234, "team_id": 7}, detail={"message": "too slow"})
     shadows.record("stream_line", "skipped", context={"caller": "streaming_line", "window": "6-9"},
@@ -35,7 +35,7 @@ def test_queued_rows_land_in_the_table(table):
 
     rows = list(OptimizerShadow.select().order_by(OptimizerShadow.id))
     assert [(r.endpoint, r.outcome, r.answered) for r in rows] == [
-        ("stream_plan", "same", "python"), ("trades_find", "failed", "python"), ("stream_line", "skipped", "python")]
+        ("stream_plan", "same", "python"), ("trades_find", "failed", "rust"), ("stream_line", "skipped", "rust")]
     plan, trades, line = rows
     assert (plan.python_ms, plan.rust_ms, plan.service_ms, plan.fields) == (410.2, 38.7, None, [])
     assert plan.detail == {"spots": 2, "python_value": 101.5, "rust_value": None}

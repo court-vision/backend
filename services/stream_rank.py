@@ -22,7 +22,9 @@ the position limits and the evidence behind a drop.
 - `swap` answers the day's swap on the same prices.
 - `season_prices` prices a board's players over the rest of the season (`POST /v1/players/season`):
   the Week grid's figure beside each roster player (`LineupPlayer.live_season`), the one a drop is
-  weighed at.
+  weighed at. `player_prices` asks the same route for players by NBA id, with each one's expected
+  points on given days too (`PlayerPrices.nights`): what the stream lanes price a night at, and
+  Dime's roster reads (step 7d; the Python price reader, `live_price_service`, is gone).
 - A question the service can't answer (not set up, a failure, an answer that doesn't read back)
   raises `fantasy_client.unavailable()` (503; logged and a `failed` row on the Latency page). The
   Python order, swap and season prices that answered before are gone (step 7c). A timeout pauses
@@ -37,7 +39,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Collection, Mapping, Optional, Sequence
+from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
 import httpx
 
@@ -64,6 +66,9 @@ log = get_logger("stream_rank")
 KIND = "streamers_rank"
 SEASON_KIND = "players_season"
 BASES = (SEASON, PROJECTION, AVERAGE)
+# How far ahead the service prices a day (its `stream::REACH_DAYS`): a later day is never priced, so
+# it isn't asked for
+REACH_DAYS = 21
 
 
 @dataclass(frozen=True)
@@ -304,16 +309,79 @@ async def swap(state: LineupState, pool: StreamerData, league_info: Any, *, team
     return found
 
 
-# --------------------------- a board's season prices --------------------------- #
+# --------------------------- players' prices --------------------------- #
 
 
-def read_season(answer: Mapping[str, Any], asked: Sequence[int]) -> dict[int, float]:
-    """The priced players' rest-of-season prices by NBA id. Raises unless it is every player asked,
-    in order, each price a number or none."""
+@dataclass(frozen=True)
+class PlayerPrices:
+    """A player priced by the service (`POST /v1/players/season`)."""
+
+    per_game: Optional[float]                              # rest of season: expected points a game
+    # each day asked for: his expected points (the line that night times the chance he plays it),
+    # None on a day his team is off or past the service's reach; None when no days were asked
+    nights: Optional[tuple[Optional[float], ...]] = None
+
+    def on(self, i: int) -> Optional[float]:
+        """His expected points on the `i`th day asked for."""
+        return self.nights[i] if self.nights is not None and 0 <= i < len(self.nights) else None
+
+
+def read_prices(answer: Mapping[str, Any], asked: Sequence[int], days: Sequence[date] = ()) -> dict[int, PlayerPrices]:
+    """The priced players by NBA id. Raises unless it is every player asked, in order, each price a
+    number or none, and his nights one for each day asked (none when no day was). A player priced
+    with no nights when days were asked is a service that didn't read them (one from before step
+    7d): an error, not a player with no nights. The service prices nights for every player it prices
+    (one with no team or no night left is unpriced)."""
     rows = _list(answer["players"], "the players")
     if [int(r["nba_id"]) for r in rows] != list(asked):
-        raise ValueError("prices for other players than the board's")
-    return {int(r["nba_id"]): v for r in rows if (v := _maybe(r["per_game"], "a season price")) is not None}
+        raise ValueError("prices for other players than the ones asked")
+    out: dict[int, PlayerPrices] = {}
+    for r in rows:
+        per_game = _maybe(r["per_game"], "a season price")
+        nights = r.get("nights")
+        if nights is not None:
+            nights = tuple(_maybe(v, "a night's price") for v in _list(nights, "the nights"))
+            if len(nights) != len(days):
+                raise ValueError(f"player {r['nba_id']} priced on other days than the ones asked")
+        elif days and per_game is not None:
+            raise ValueError(f"player {r['nba_id']} priced but not on the days asked")
+        if per_game is not None or nights is not None:
+            out[int(r["nba_id"])] = PlayerPrices(per_game, nights)
+    return out
+
+
+async def player_prices(league_info: Any, nba_ids: Iterable[Optional[int]], *, team_id: Optional[int] = None,
+                        days: Sequence[date] = (), today: Optional[date] = None, points_only: bool = False,
+                        context: Optional[Mapping[str, Any]] = None) -> dict[int, PlayerPrices]:
+    """Each player the service prices, by NBA id, under the scoring the team's board values are
+    under (category value in a category league): his rest-of-season price and, for each of `days`,
+    his expected points (`nights`, in the order of `days`). Only the days from the fantasy day to the
+    service's reach are asked; the rest are None. `points_only`: none in a category league (nothing
+    asked). Raises `unavailable()` when the service can't answer."""
+    asked = sorted({int(i) for i in nba_ids if i is not None})
+    if not asked:
+        return {}
+    today = today or get_nba_today()
+    priceable = sorted({d for d in days if today <= d <= today + timedelta(days=REACH_DAYS)})
+    ctx = {"players": len(asked), **({"days": len(priceable)} if days else {}), **(context or {})}
+    _check_paused(SEASON_KIND, ctx)
+    scoring = await _league_scoring(league_info, team_id, ctx, SEASON_KIND)
+    if points_only and "categories" in scoring:
+        return {}
+    body = {"today": today.isoformat(), **scoring, "players": asked,
+            **({"days": [d.isoformat() for d in priceable]} if priceable else {})}
+    answer = await _ask(body, ctx, lambda a: read_prices(a, asked, priceable), SEASON_KIND)
+    priced = read_prices(answer, asked, priceable)
+    if not days:
+        return priced
+    # back onto the days asked for, in their order (`read_prices` checked one night a day asked)
+    at = {d: i for i, d in enumerate(priceable)}
+
+    def spread(nights: tuple[Optional[float], ...]) -> tuple[Optional[float], ...]:
+        return tuple(nights[at[d]] if d in at else None for d in days)
+
+    return {nba: PlayerPrices(found.per_game, spread(found.nights) if found.nights is not None else None)
+            for nba, found in priced.items()}
 
 
 async def season_prices(league_info: Any, nba_ids: Mapping[int, int], *, today: Optional[date] = None,
@@ -321,13 +389,6 @@ async def season_prices(league_info: Any, nba_ids: Mapping[int, int], *, today: 
     """Each board player's rest-of-season price per game by ESPN id (`nba_ids`: ESPN id -> NBA id),
     under the scoring the board's values are under (category value in a category league); only the
     ones the engine prices. Raises `unavailable()` when the service can't answer."""
-    asked = sorted(set(nba_ids.values()))
-    if not asked:
-        return {}
-    ctx = {"players": len(asked), **(context or {})}
-    _check_paused(SEASON_KIND, ctx)
-    scoring = await _league_scoring(league_info, None, ctx, SEASON_KIND)
-    body = {"today": (today or get_nba_today()).isoformat(), **scoring, "players": asked}
-    answer = await _ask(body, ctx, lambda a: read_season(a, asked), SEASON_KIND)
-    priced = read_season(answer, asked)
-    return {espn: priced[nba] for espn, nba in nba_ids.items() if nba in priced}
+    priced = await player_prices(league_info, nba_ids.values(), today=today, context=context)
+    return {espn: found.per_game for espn, nba in nba_ids.items()
+            if (found := priced.get(nba)) is not None and found.per_game is not None}

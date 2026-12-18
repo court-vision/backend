@@ -108,58 +108,34 @@ def empty_matchup_pairs():
     clear()
 
 
-# ---- The live prices ----
+# ---- The stored live projection ----
 
 @pytest.fixture(autouse=True)
-def no_live_prices(request, monkeypatch):
-    """Every free-agent list, board and drop choice asks for the players' live prices
-    (services/live_price_service.py), which are kept per process. Outside the database-backed
-    suite a test sees none unless it stubs its own (`live_prices` below), so no unit test
-    reaches for a database through them; and one test's kept read never answers for the next."""
-    import sys
+def no_live_projection(request, monkeypatch):
+    """The Breakouts list and Dime's projection notes read the morning's stored live projection,
+    kept per process (`live_projection.kept`). Outside the database-backed suite a test sees none
+    unless it stubs its own (`live_snapshot` below), so no unit test reaches for a database through
+    it; and one test's kept read never answers for the next."""
+    from services import live_projection
 
-    def clear():
-        module = sys.modules.get("services.live_price_service")
-        if module is not None:
-            module.clear_cache()
-
-    clear()
+    live_projection.forget()
     if not request.node.get_closest_marker("integration"):
-        from services import live_price_service
-
-        monkeypatch.setattr(live_price_service, "_load", lambda today: live_price_service._Inputs(None, {}))
-        monkeypatch.setattr(live_price_service, "_load_verdicts", lambda today: {})
-
-        # and prices never look for the pricing engine's rows over the network
-        from services import engine_client
-
-        def unreachable():
-            raise ConnectionError("no pricing engine in the unit suite")
-
-        monkeypatch.setattr(engine_client, "request_state", unreachable)
+        monkeypatch.setattr(live_projection, "kept", lambda season, day: None)
     yield
-    clear()
+    live_projection.forget()
 
 
 @pytest.fixture
-def live_prices(monkeypatch):
-    """`live_prices(players, game_days, as_of=..., verdicts=...)` makes those the morning's
-    projection for the reads above: `players` are `live_projection.LivePlayer`s, `game_days`
-    each NBA team's game days ({"DEN": [date, ...]}), `verdicts` the availability verdicts
-    standing on them ({nba_id: [(date, "questionable"), ...]})."""
-    from services import live_price_service, live_projection
+def live_snapshot(monkeypatch):
+    """`live_snapshot(players, as_of=...)` makes those the morning's stored projection
+    (`live_projection.kept`): `players` are `live_projection.LivePlayer`s."""
+    from services import live_projection
 
-    def apply(players, game_days, as_of=None, verdicts=None):
+    def apply(players, as_of=None):
         snapshot = live_projection.LiveSnapshot(
             as_of=as_of or date(2026, 11, 4), version="test", players={p.player_id: p for p in players})
-        nba_of = {p.espn_id: p.player_id for p in players if p.espn_id is not None}
-        days = {team: tuple(sorted(ds)) for team, ds in game_days.items()}
-        live_price_service.clear_cache()
-        monkeypatch.setattr(live_price_service, "_load",
-                            lambda today: live_price_service._Inputs(snapshot, {
-                                t: tuple(d for d in ds if d >= today) for t, ds in days.items()}, nba_of))
-        standing = {pid: tuple(found) for pid, found in (verdicts or {}).items()}
-        monkeypatch.setattr(live_price_service, "_load_verdicts", lambda today: standing)
+        monkeypatch.setattr(live_projection, "kept", lambda season, day: snapshot)
+        return snapshot
 
     return apply
 

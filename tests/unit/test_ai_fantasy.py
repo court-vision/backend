@@ -546,7 +546,7 @@ def lanes(monkeypatch):
         return DropEvidence(games={i: 7 for i in espn_ids}, projected={},
                             season={i: v for i, v in st.season.items() if i in espn_ids})
 
-    async def day_values(league_info, espn_ids, days):
+    async def day_values(league_info, espn_ids, days, *, context=None):
         st.day_values_asked = (list(espn_ids), list(days))
         return st.day_values
 
@@ -574,7 +574,7 @@ def lanes(monkeypatch):
     monkeypatch.setattr(fantasy, "nba_ids_by_espn_id", lambda ids: {e: 1000 + e for e in ids})
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda li, team_id=None: st.scoring))
     monkeypatch.setattr(fantasy, "_evidence_for", evidence_for)
-    monkeypatch.setattr(fantasy, "lane_day_values_soft", day_values)
+    monkeypatch.setattr(fantasy, "lane_day_values", day_values)
     monkeypatch.setattr(fantasy, "_category_values",
                         lambda key, ids: fantasy._Valued({e: st.category_values.get(e, 0.0) for e in ids}, key, [], []))
     monkeypatch.setattr(fantasy.MatchupService, "get_matchup_by_team_id", staticmethod(get_matchup))
@@ -851,3 +851,29 @@ def test_a_free_agents_night_is_his_price_that_night_else_his_average_and_nothin
     # A value function answers for itself, and a hold scales the night it is on.
     assert pool_night(f, 1, days, {10: 3.0}, {10: (9.0, 41.0, None)}) == 3.0
     assert pool_night(f, 1, days, None, {10: (9.0, 41.0, None)}, LaneSteer({10: (1.0, 0.5, 1.0)}, {}, {})) == 20.5
+
+
+@pytest.mark.unit
+def test_dime_s_drop_evidence_carries_the_engine_s_season_prices(monkeypatch):
+    """The roster's samples and projections, and its rest-of-season prices off the pricing engine
+    (`daily_actions_service.season_prices`, soft: {} when the service can't answer)."""
+    asked = {}
+
+    async def direct(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    async def season_prices(league_info, espn_ids, *, context=None):
+        asked.update(ids=list(espn_ids), context=context)
+        return {11: 31.2}
+
+    monkeypatch.setattr(fantasy, "run_db", direct)
+    monkeypatch.setattr(fantasy, "_drop_evidence",
+                        lambda league_info, ids: DropEvidence(games={11: 5}, projected={12: 20.0}))
+    monkeypatch.setattr(fantasy, "season_prices", season_prices)
+
+    found = asyncio.run(fantasy._evidence_for(ESPN, [11, 12]))
+
+    assert found == DropEvidence(games={11: 5}, projected={12: 20.0}, season={11: 31.2})
+    assert asked == {"ids": [11, 12], "context": {"caller": "dime"}}
+    yahoo = ESPN.model_copy(update={"provider": FantasyProvider.YAHOO})
+    assert asyncio.run(fantasy._evidence_for(yahoo, [11])) is None           # a Yahoo roster has none

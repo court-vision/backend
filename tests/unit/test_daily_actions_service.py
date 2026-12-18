@@ -130,7 +130,7 @@ def harness(monkeypatch):
     from services import stream_rank
 
     h = SimpleNamespace(board=None, pool=NO_POOL, find_calls=[], games=[], game_days={},
-                        sample={}, projected={}, season={}, evidence_calls=[], evidence_error=None,
+                        sample={}, projected={}, evidence_calls=[], evidence_error=None,
                         verdicts=[], verdicts_error=None, verdict_calls=[], pending=[], pending_error=None,
                         plan=planned(), plan_calls=[], swap=None, swap_calls=[])
 
@@ -164,8 +164,7 @@ def harness(monkeypatch):
         if h.evidence_error is not None:
             raise h.evidence_error
         return svc.DropEvidence(games={i: h.sample.get(i, 7) for i in espn_ids},     # a full window unless told
-                                projected={i: v for i, v in h.projected.items() if i in espn_ids},
-                                season={i: v for i, v in h.season.items() if i in espn_ids})
+                                projected={i: v for i, v in h.projected.items() if i in espn_ids})
 
     async def fake_plan(state_, league_info, **kwargs):
         h.plan_calls.append(kwargs)
@@ -413,9 +412,10 @@ def test_a_no_game_player_is_swapped_for_a_free_agent_playing_tonight(harness):
 def test_the_swap_is_the_one_priced_on_the_engine(harness):
     """The features service's swap (services/stream_rank.py) is the row; it hears the team, the
     drop candidates' evidence, the protected players and the ratio."""
-    harness.board = state(full_board({12: player(12, "P12", BE, game=False, value=18.0, team="MIA")}))
+    # his rest-of-season price is the board's own (the engine's, read with the board)
+    priced = player(12, "P12", BE, game=False, value=18.0, team="MIA").model_copy(update={"live_season": 17.5})
+    harness.board = state(full_board({12: priced}))
     harness.pool = pool(pick(99, "Kawhi", value=20.0), pick(98, "Other", value=19.0))
-    harness.season = {12: 17.5}
     harness.swap = (98, 12, svc.DropValue(17.5, False, True))
     resp = read()
     assert rows(resp) == [("add_drop", 98, 12)]
@@ -663,32 +663,55 @@ def test_a_row_says_what_each_figure_is_once_either_side_is_a_live_price(harness
 
 
 @pytest.mark.unit
-def test_the_evidence_carries_the_candidates_season_prices(monkeypatch):
+def test_the_evidence_carries_the_candidates_season_prices_off_the_board(monkeypatch):
     from services.scoring.resolver import ResolvedScoring
 
     scoring = ResolvedScoring("points", None, True, {"pts": 1.0})
-    seen = {}
-
-    class Found:
-        def season_by_espn_id(self):
-            return {11: 31.2}
-
-    def prices_soft(scoring_, nba_ids=(), *, espn_ids=(), today=None):
-        seen["asked"] = (scoring_, list(espn_ids))
-        return Found()
-
-    monkeypatch.setattr(svc.live_price_service, "prices_soft", prices_soft)
     monkeypatch.setattr(svc.EspnService, "_scoring_for", staticmethod(lambda league_info: scoring))
     monkeypatch.setattr(svc.PlayerValueService, "rolling_games_by_espn_id", staticmethod(lambda ids, days: {11: 5}))
     monkeypatch.setattr(svc.PlayerValueService, "projected_value_by_espn_id",
                         staticmethod(lambda scoring_, ids, days: {11: 20.0}))
+    monkeypatch.setattr(svc, "run_db", _direct_run_db)
+    priced = player(11, "Wemby", BE).model_copy(update={"live_season": 31.2})
+    unpriced = player(12, "Bench", BE)
 
-    ev = svc._drop_evidence(LEAGUE, [11, 12])
+    ev = asyncio.run(svc._drop_evidence_for(LEAGUE, [priced, unpriced]))
 
+    # the rest-of-season price is the board's own (the pricing engine's, read with the board)
     assert ev == svc.DropEvidence(games={11: 5}, projected={11: 20.0}, season={11: 31.2})
-    assert seen["asked"] == (scoring, [11, 12])
-    monkeypatch.setattr(svc.live_price_service, "prices_soft", lambda *a, **k: None)
-    assert svc._drop_evidence(LEAGUE, [11]).season == {}
+
+
+@pytest.mark.unit
+def test_a_drop_s_season_prices_off_the_engine_are_soft(monkeypatch):
+    from services import stream_rank
+
+    asked = {}
+
+    async def season_prices(league_info, nba_ids, *, today=None, context=None):
+        asked["ids"] = dict(nba_ids)
+        return {11: 31.2}
+
+    monkeypatch.setattr(stream_rank, "season_prices", season_prices)
+    monkeypatch.setattr("services.providers.identity.nba_ids_by_espn_id", lambda ids: {i: i * 10 for i in ids})
+    monkeypatch.setattr(svc, "run_db", _direct_run_db)
+    assert asyncio.run(svc.season_prices(LEAGUE, [12, 11])) == {11: 31.2}
+    assert asked["ids"] == {11: 110, 12: 120}
+
+    async def down(*a, **k):
+        raise svc_unavailable()
+
+    monkeypatch.setattr(stream_rank, "season_prices", down)
+    assert asyncio.run(svc.season_prices(LEAGUE, [11])) == {}
+
+
+async def _direct_run_db(name, fn, *args, **kwargs):
+    return fn(*args, **kwargs)
+
+
+def svc_unavailable():
+    from services.optimizer_client import unavailable
+
+    return unavailable()
 
 
 # ---- the rules that stay ours (pure) ---------------------------------------------------------------------------

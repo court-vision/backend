@@ -3,12 +3,12 @@ Writes what came of each call to the Rust service that is a row for the dashboar
 ops.optimizer_shadows.
 
 Every question the features service answers (services/optimizer_client.py,
-services/fantasy_client.py): a call that fails is a `failed` row (`optimizer_answer_failed`), and
-since "Facts in Python, processing in Rust" step 7c nothing answers it in Python (its `answered`
-column still says python, the default; the user got the error). The pricing engine is still asked in shadow
-(services/engine_client.py): each comparison is a row with its verdict. Each of those is handed to
-`record`, which only puts a row on a bounded queue: it runs on the shadow thread or the request's
-own, and must never wait on the database.
+services/fantasy_client.py): a call that fails is a `failed` row (`optimizer_answer_failed`).
+Since "Facts in Python, processing in Rust" step 7c nothing answers it in Python, so its
+`answered` column says rust (the service's answer, its error here, is the one the user got;
+python on the rows from before), and since step 7d nothing is compared in shadow any more (the
+price reader's `engine_lines` rows stopped). Each row is handed to `record`, which only puts it
+on a bounded queue: it runs on the request's thread, and must never wait on the database.
 `keep_writing()` (started by main.py's lifespan) inserts what is queued every FLUSH_SECONDS
 through the DB runtime, and once an hour deletes rows older than RETENTION_DAYS. The
 data-platform dashboard's Latency page reads the table.
@@ -34,7 +34,8 @@ from db.base import db_operation
 from db.models.optimizer_shadow import OptimizerShadow
 
 OUTCOMES = frozenset({"same", "tie", "mismatch", "failed", "skipped"})
-# Whose answer the user got: Python's on every row, a shadow's or a failed Rust answer's.
+# Whose answer the user got: the features service's since step 7c (its error, on a failed row);
+# python on the rows from before, while a Python twin answered.
 PYTHON, RUST = "python", "rust"
 
 FLUSH_SECONDS = 10.0
@@ -76,7 +77,7 @@ def _ms(value: Optional[float]) -> Optional[float]:
 def record(endpoint: str, outcome: str, *, fields: Sequence[str] = (), python_ms: Optional[float] = None,
            rust_ms: Optional[float] = None, service_ms: Optional[float] = None, error: Optional[str] = None,
            context: Optional[Mapping[str, Any]] = None, detail: Optional[Mapping[str, Any]] = None,
-           answered: str = PYTHON) -> None:
+           answered: str = RUST) -> None:
     """Queue one comparison's row. Never raises and never waits: a row it can't keep is dropped."""
     global _dropped
     try:

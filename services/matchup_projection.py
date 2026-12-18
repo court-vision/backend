@@ -57,6 +57,9 @@ class SidePlayer:
     game_days: tuple[int, ...]         # matchup days (0-based), today on, with a game
     counts: bool = True                # off IR and not injured: counts toward the projection
     line: Optional[StatLine] = None    # per game, category leagues
+    # his game on the fantasy day is in progress: the share of it still to play (it counts for
+    # that much; what he has scored is in the score so far). None: it counts in full
+    tonight_left: Optional[float] = None
 
     def games_from(self, day: int, until: Optional[int] = None) -> int:
         """His games on days >= `day` (and < `until`)."""

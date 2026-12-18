@@ -21,7 +21,8 @@ first day; with none, it keeps the blend it used before
 (`services.draft_in_season`). `MODEL` names the valuation built on it, as
 `draft_in_season.MODEL` names the blend's.
 
-`load` is the one read; everything else is pure.
+`load` is the one read (`kept`: the same, kept a few minutes per process); everything else is
+pure.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from dataclasses import dataclass, field, fields, replace
 from datetime import date, timedelta
 from typing import TYPE_CHECKING, Mapping, Optional, Sequence
 
+from core.sync_cache import SyncTTLCache
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
 from services.scoring.points import DEFAULT_POINTS
@@ -97,11 +99,8 @@ class LiveSnapshot:
     version: Optional[str]                  # the coefficients that built it
     players: dict[int, LivePlayer]
     # The data platform's run that stored it (`pipeline_run_id`): a rebuild the same morning
-    # is another run. The pricing engine's shadow reads it to compare the same snapshot.
+    # is another run.
     run_id: Optional[str] = None
-    # Built from the pricing engine's rows: the engine's state (`services.engine_client.served`).
-    # None for the stored snapshot.
-    engine_version: Optional[int] = None
 
 
 def parse_timeline(raw: object) -> tuple[Run, ...]:
@@ -336,3 +335,20 @@ def load(season: str, day: date, fresh_days: int = FRESH_DAYS, source: str = SOU
     if not players:
         return None
     return LiveSnapshot(as_of=latest, version=version, players=players, run_id=run_id)
+
+
+# The snapshot is written once a morning (and once more when the analyst's notes land), so a few
+# minutes is as stale as a reader may hold it
+KEPT_SECONDS = 300.0
+_KEPT = SyncTTLCache("live_projection", ttl_seconds=KEPT_SECONDS, max_entries=4)
+
+
+def kept(season: str, day: date) -> Optional[LiveSnapshot]:
+    """`load`, kept `KEPT_SECONDS` per process: the Breakouts list's players and Dime's projection
+    notes. Sync: call through `run_db`."""
+    return _KEPT.get_or_build((season, day), lambda: load(season, day))
+
+
+def forget() -> None:
+    """Drop the snapshots kept (tests)."""
+    _KEPT.clear()
