@@ -59,6 +59,10 @@ AS $$
     )
 $$;
 
+-- Only the triggers below call it (as the migration's owner, SECURITY DEFINER): no other role
+-- learns from it whether a player is on a stored roster.
+REVOKE EXECUTE ON FUNCTION ops.dime_hears(integer) FROM PUBLIC;
+
 -- nba.news_item_players: the news feed links an item to its players in the statement after the
 -- item's own insert, so the item's kind and time are there to read.
 CREATE OR REPLACE FUNCTION ops.news_item_players_stored()

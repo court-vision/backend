@@ -396,9 +396,12 @@ def forget_roster(team_id: int) -> None:
 async def refresh_roster(team_id: int, user_id: int) -> None:
     """At a check-in look of a team that listens: read the team's roster from ESPN unless the cached
     read is younger than AUTOPILOT_EVENT_ROSTER_TTL_SECONDS, and store it, so a move made on ESPN
-    itself is followed within a look. A failed read keeps the last one, cached and stored. Never
-    raises."""
+    itself is followed within a look. A roster that isn't stored (dropped while the team couldn't run,
+    or a first write that failed) is read whatever this worker's cache holds: the bus reads the stored
+    one. A failed read keeps the last one, cached and stored. Never raises."""
     try:
+        if not await rosters.stored(team_id):
+            forget_roster(team_id)
         await roster_ids(team_id, user_id)
     except Exception as exc:
         get_logger().warning("ai_event_roster_refresh_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")

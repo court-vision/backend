@@ -146,7 +146,11 @@ async def _dime_roster_follows(team_id: int, add: Optional[int], drop: Optional[
     ESPN took, once its audit row is settled. A move that lands on a later day (after today's first
     tip, or the executor's swap the day before) leaves it as it is: today's board still has the
     dropped player, who plays out today, and lacks the added one, whose news Dime couldn't act on
-    today; the first read of the day it lands brings the roster up. Never raises (`rosters.moved`)."""
+    today; the first read of the day it lands brings the roster up. Dime's cached read expires again
+    first: a read made while the move was being checked may hold the board from before it. Never
+    raises (`rosters.moved`)."""
+    from services.ai import events as ai_events
+    ai_events.forget_roster(team_id)
     if later_day or (add is None and drop is None):
         return
     from services.ai import rosters as ai_rosters
@@ -409,6 +413,7 @@ class RosterTransactionService:
             # the same way before the cancellation goes on (same as the lineup chain).
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "applied_unverified",
                          provider_status=result.espn_status, error="verify_read_cancelled")
+            await _dime_roster_follows(team_id, add, drop, later_day)
             raise
         except Exception as exc:
             # ESPN took the transaction and only the read-back failed: settle the row as applied,

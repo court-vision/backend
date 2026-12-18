@@ -134,6 +134,10 @@ def harness(monkeypatch):
     h.moved = []
     h.moved_after_updates = []
     monkeypatch.setattr(ai_rosters, "moved", moved)
+
+    from services.ai import events as ai_events
+    h.forgot_after_updates = []
+    monkeypatch.setattr(ai_events, "forget_roster", lambda team_id: h.forgot_after_updates.append(len(h.updates)))
     return h
 
 
@@ -338,6 +342,9 @@ def test_the_roster_dime_s_events_follow_moves_once_espn_takes_it_and_never_befo
     apply(req(add=KAWHI, drop=EDWARDS))
     assert harness.moved == [(21, KAWHI, EDWARDS)]
     assert harness.moved_after_updates == [len(harness.updates)] and harness.updates[-1][1] == "applied_unverified"
+    # Dime's cached read expires when ESPN takes it, and again once it is settled (a read made while it
+    # was being checked may hold the board from before it)
+    assert harness.forgot_after_updates == [0, 1]
     # Refused by ESPN: nothing moved
     harness.reads = [state(board())]
     harness.writer = [FantasyWriterRejected("Roster is full.", espn_status=400, espn_error_code="TRAN_ROSTER_FULL")]
@@ -510,6 +517,8 @@ def test_an_add_drop_cancelled_while_waiting_to_show_still_settles_the_audit(har
     with pytest.raises(TimeoutError):
         asyncio.run(turn())
     assert harness.updates == [(1, "applied_unverified", 200, "verify_read_cancelled")]
+    # The move is today's and ESPN took it: Dime's stored roster follows it too, after the settle
+    assert harness.moved == [(21, KAWHI, EDWARDS)] and harness.moved_after_updates == [1]
 
 
 @pytest.mark.unit

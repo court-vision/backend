@@ -423,9 +423,15 @@ class TestRoster:
             assert read_since is not None and read_since.tzinfo is not None   # when the read began
             stored.append((team_id, sorted(ids)))
 
+        gone = []
+
+        async def is_stored(team_id):
+            return not gone
+
         monkeypatch.setattr(acting, "_team", team)
         monkeypatch.setattr(proposals, "_board", board)
         monkeypatch.setattr(events.rosters, "remember", remember)
+        monkeypatch.setattr(events.rosters, "stored", is_stored)
         run(events.roster_ids(23, 42))
         run(events.roster_ids(23, 42))                             # cached: read once, stored once
         assert stored == [(23, [1630162, 1641705])]
@@ -444,6 +450,16 @@ class TestRoster:
         run(events.refresh_roster(23, 42))
         assert len(stored) == 2
         assert run(events.roster_ids(23, 42)) == frozenset({1641705})
+        # A roster no longer stored (dropped while the team couldn't run) is read at the next look
+        # though this worker's cached read is fresh: the bus reads the stored one
+        down.clear()
+        events.forget_roster(23)
+        run(events.refresh_roster(23, 42))
+        run(events.refresh_roster(23, 42))
+        assert len(stored) == 3
+        gone.append(True)
+        run(events.refresh_roster(23, 42))
+        assert len(stored) == 4
 
     def test_the_migration_records_dime_news_for_the_kinds_and_freshness_read_here(self):
         """Migration 0075's trigger repeats NEWS_KINDS and NEWS_FRESH in SQL: a change to one alone

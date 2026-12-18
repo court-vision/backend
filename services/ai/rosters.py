@@ -67,21 +67,29 @@ async def remember(team_id: int, player_ids: Iterable[int], read_since: Optional
         log.warning("ai_roster_remember_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
 
 
+def _is_stored(team_id: int) -> bool:
+    return bool(db.execute_sql(
+        "SELECT EXISTS (SELECT 1 FROM usr.autopilot_rosters WHERE team_id = %s)", (team_id,)).fetchone()[0])
+
+
 def _moved(team_id: int, added_espn: Optional[int], dropped_espn: Optional[int]) -> None:
     """An add or drop sent for the team (ESPN ids), on a team whose roster is stored here."""
     with db.atomic():
+        # Read before the drop: a swap of the last stored player still stores the one added
+        stored = _is_stored(team_id)
         if dropped_espn:
             db.execute_sql(
                 "DELETE FROM usr.autopilot_rosters r USING nba.players p"
                 " WHERE r.team_id = %s AND r.player_id = p.id AND p.espn_id = %s",
                 (team_id, dropped_espn))
-        if added_espn:
+        if added_espn and stored:
+            # A player already stored (a drop made on ESPN itself that no read has seen yet) takes the
+            # add's time too, so a read that began before the add can't take him away
             db.execute_sql(
                 "INSERT INTO usr.autopilot_rosters (team_id, player_id, read_at)"
-                " SELECT %s, p.id, now() FROM nba.players p"
-                " WHERE p.espn_id = %s AND EXISTS (SELECT 1 FROM usr.autopilot_rosters r WHERE r.team_id = %s)"
-                " ON CONFLICT (team_id, player_id) DO NOTHING",
-                (team_id, added_espn, team_id))
+                " SELECT %s, p.id, now() FROM nba.players p WHERE p.espn_id = %s"
+                " ON CONFLICT (team_id, player_id) DO UPDATE SET read_at = EXCLUDED.read_at",
+                (team_id, added_espn))
 
 
 @db_operation("ai.rosters_moved")
@@ -99,6 +107,21 @@ async def moved(team_id: int, added_espn: Optional[int], dropped_espn: Optional[
     except Exception as exc:
         log.warning("ai_roster_move_failed", team_id=team_id, add=added_espn, drop=dropped_espn,
                     error=f"{type(exc).__name__}: {exc}")
+
+
+@db_operation("ai.rosters_stored")
+def _stored_op(team_id: int) -> bool:
+    return _is_stored(team_id)
+
+
+async def stored(team_id: int) -> bool:
+    """Whether the team's roster is stored. True when the database can't say (a look then reads only
+    as it would have)."""
+    try:
+        return await _stored_op(team_id)
+    except Exception as exc:
+        log.warning("ai_roster_stored_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
+        return True
 
 
 @db_operation("ai.rosters_drop")

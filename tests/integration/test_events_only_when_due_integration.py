@@ -260,6 +260,31 @@ def test_a_move_follows_a_stored_roster_and_leaves_an_unread_one_alone(user, tea
     assert _stored(team) == [CASTLE]
 
 
+def test_a_swap_of_the_last_stored_player_stores_the_one_added(user, team):
+    # Read before the drop: the roster was stored, so the add is stored too
+    _roster(team, WEMBY)
+    run(rosters.moved(team.team_id, ESPN[CASTLE], ESPN[WEMBY]))
+    assert _stored(team) == [CASTLE]
+
+
+def test_an_add_already_stored_takes_the_add_s_time(user, team):
+    # Fox is still stored though ESPN dropped him (no read since): re-added here while a read is out,
+    # that read (begun before the add) can't take him away
+    _roster(team, WEMBY, FOX)
+    began = db.execute_sql("SELECT now()").fetchone()[0]
+    run(rosters.moved(team.team_id, ESPN[FOX], None))
+    run(rosters.remember(team.team_id, [WEMBY], read_since=began))
+    assert _stored(team) == [WEMBY, FOX]
+
+
+def test_only_the_triggers_ask_whether_dime_hears_a_player(user, team):
+    assert db.execute_sql(
+        "SELECT has_function_privilege('public', 'ops.dime_hears(integer)', 'EXECUTE')").fetchone()[0] is False
+    assert run(rosters.stored(team.team_id)) is False
+    _roster(team, WEMBY)
+    assert run(rosters.stored(team.team_id)) is True
+
+
 def test_dropped_rosters_hear_nothing(user, team):
     other = _team(user, "Finest")
     _roster(team, WEMBY)
