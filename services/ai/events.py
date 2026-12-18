@@ -5,12 +5,14 @@ step 6).
 The scheduled check-ins (services/ai/checkins.py) run on a clock. This is what
 starts one when something happens instead: a player's availability verdict
 changes before his game, or the news feed stores an item about his health, role
-or roster spot. Both are events on the trigger runner's bus: the availability
-pipeline's verdict.reaction (a verdict change for a game not yet tipped, its
-late-scratch events) and news.stored (each item the news feed stored), which
-cron-runner's dime-events job sends to POST /v1/internal/jobs/events/dime
-(services/event_jobs.py). They carry keys only; the facts are read here from the
-tables the pipelines wrote.
+or roster spot. Both are events on the trigger runner's bus, recorded only for
+players on the roster of a team that listens, as Dime last read it
+(usr.autopilot_rosters, services/ai/rosters.py; migration 0075): dime.verdicts
+(the changes of the availability run's verdict.reaction, a verdict change for a
+game not yet tipped) and dime.news (an item of the kinds below, published in the
+last three hours), which cron-runner's dime-events job sends to POST
+/v1/internal/jobs/events/dime (services/event_jobs.py). They carry keys only; the
+facts are read here from the tables the pipelines wrote, and the roster from ESPN.
 
 For each team Dime runs (live, allowlisted) whose Late scratches row is at AI
 (the user put it there, or the autopilot switch is on; services/ai/autonomy.py),
@@ -57,7 +59,7 @@ from db.models.nba.availability import PlayerAvailability
 from db.models.nba.games import Game
 from db.models.nba.players import Player
 from services import news_service
-from services.ai import autonomy
+from services.ai import autonomy, rosters
 from services.scheduled_pickup_service import et_at
 
 AVAILABILITY, NEWS = "availability", "news"
@@ -65,7 +67,9 @@ PENDING, TAKEN, DROPPED = "pending", "taken", "dropped"
 # The verdict changes worth a check-in: the late-scratch reactor's (data-platform's
 # `is_reaction_event`): ruled out, doubtful, or cleared
 VERDICTS = ("out", "doubtful", "available")
-# News about a player's health, role or roster spot; a box score recap or a rumor is not an event
+# News about a player's health, role or roster spot; a box score recap or a rumor is not an event.
+# Migration 0075's ops.news_item_players_stored records dime.news for these kinds and this freshness
+# only: change both together (tests/unit/test_ai_events.py checks they agree).
 NEWS_KINDS = ("injury", "availability", "lineup", "transaction")
 # An item older than this when it arrives is not news (a feed's first run fills its backlog)
 NEWS_FRESH = timedelta(hours=3)
@@ -358,7 +362,9 @@ _ROSTERS: dict[int, tuple[float, frozenset[int]]] = {}
 
 async def roster_ids(team_id: int, user_id: int) -> Optional[frozenset[int]]:
     """The team's players (NBA ids) on ESPN's board, read at most once per
-    AUTOPILOT_EVENT_ROSTER_TTL_SECONDS; the last read when ESPN can't be reached, else None."""
+    AUTOPILOT_EVENT_ROSTER_TTL_SECONDS; the last read when ESPN can't be reached, else None.
+    Each fresh read is also stored (usr.autopilot_rosters, services/ai/rosters.py): it is what says
+    which players' news and verdicts start Dime's events job."""
     cached = _ROSTERS.get(team_id)
     if cached is not None and cached[0] > _time.monotonic():
         return cached[1]
@@ -373,12 +379,23 @@ async def roster_ids(team_id: int, user_id: int) -> Optional[frozenset[int]]:
         get_logger().warning("ai_event_roster_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
         return cached[1] if cached is not None else None
     _ROSTERS[team_id] = (_time.monotonic() + settings.autopilot_event_roster_ttl_seconds, ids)
+    await rosters.remember(team_id, ids)
     return ids
 
 
 def forget_roster(team_id: int) -> None:
     """A check-in that may have changed the roster drops its cached read."""
     _ROSTERS.pop(team_id, None)
+
+
+async def refresh_roster(team_id: int, user_id: int) -> None:
+    """Read the team's roster from ESPN now (not the cached read) and store it: a check-in look of
+    a team that listens, so a move made on ESPN itself is followed. Never raises."""
+    forget_roster(team_id)
+    try:
+        await roster_ids(team_id, user_id)
+    except Exception as exc:
+        get_logger().warning("ai_event_roster_refresh_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
 
 
 # ------------------------------- receiving and kicking ------------------------------- #
@@ -393,9 +410,16 @@ async def receive(availability: Sequence[tuple[int, date]], news: Sequence[int],
     out: dict[str, Any] = {"off": False, "teams": 0, "facts": 0, "recorded": 0, "started": []}
     if not enabled():
         out["off"] = True
+        # Nothing is answered while the server's switches are off: no stored roster starts the job
+        # again until each team's first look once they are back on
+        await rosters.drop_all()
         return out
     # Teams Dime runs whose Late scratches row is at AI; the others hear nothing
-    rows = [r for r in await checkins._live() if checkins.allowed(r.team_id_id, r.user_id_id) and watches(r)]
+    live = await checkins._live()
+    rows = [r for r in live if checkins.allowed(r.team_id_id, r.user_id_id) and watches(r)]
+    # A team the database still counts as listening that the server won't run (its owner without
+    # CV AI access): its stored roster goes, so its players start nothing more
+    await rosters.drop([r.team_id_id for r in live if watches(r) and not checkins.allowed(r.team_id_id, r.user_id_id)])
     out["teams"] = len(rows)
     if not rows or (not availability and not news):
         return out

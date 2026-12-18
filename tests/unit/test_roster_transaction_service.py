@@ -124,6 +124,14 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc, "_audit_update", audit_update)
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     monkeypatch.setattr(svc, "_now", lambda: MORNING)                         # before the first tip unless a test moves it
+
+    from services.ai import rosters as ai_rosters
+
+    async def moved(team_id, added, dropped):
+        h.moved.append((team_id, added, dropped))
+
+    h.moved = []
+    monkeypatch.setattr(ai_rosters, "moved", moved)
     return h
 
 
@@ -316,6 +324,22 @@ def test_writer_down_is_unavailable_and_audited_failed(harness):
 
 
 # ---- applied ----------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_the_roster_dime_s_events_follow_moves_once_espn_takes_it_and_never_before(harness):
+    """usr.autopilot_rosters (migration 0075) says whose news and verdicts start Dime's events job: an
+    add/drop ESPN took moves it at once, even when the read-back can't confirm it yet."""
+    harness.reads = [state(board()), RuntimeError("ESPN read failed")]
+    harness.pool = {KAWHI: pool()}
+    apply(req(add=KAWHI, drop=EDWARDS))
+    assert harness.moved == [(21, KAWHI, EDWARDS)]
+    # Refused by ESPN: nothing moved
+    harness.reads = [state(board())]
+    harness.writer = [FantasyWriterRejected("Roster is full.", espn_status=400, espn_error_code="TRAN_ROSTER_FULL")]
+    with pytest.raises(svc.RosterWriteRejected):
+        apply(req(add=KAWHI))
+    assert harness.moved == [(21, KAWHI, EDWARDS)]
 
 
 @pytest.mark.unit

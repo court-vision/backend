@@ -247,7 +247,18 @@ def apply(team_id: int, user_id: int, change: Change, now: datetime) -> Autopilo
         elif checkins is False and row.paused_at is None:
             (Autopilot.update(paused_at=now, paused_by="user", paused_reason=None, updated_at=now)
              .where(Autopilot.team_id == team_id).execute())
-        return Autopilot.get(Autopilot.team_id == team_id)
+        after = Autopilot.get(Autopilot.team_id == team_id)
+        if _listens(after) and not _listens(row):
+            # It starts to take Dime's events (Late scratches at AI, check-ins on): the schedule looks
+            # at it now, and the look reads the roster those events are recorded for (migration 0075)
+            Autopilot.update(next_checkin_at=now).where(Autopilot.team_id == team_id).execute()
+            after = Autopilot.get(Autopilot.team_id == team_id)
+        return after
+
+
+def _listens(row: Autopilot) -> bool:
+    """The team takes Dime's events (ops.dime_hears): check-ins on and Late scratches at AI."""
+    return row.paused_at is None and autonomy.at_ai(row, autonomy.LATE_SCRATCH)
 
 
 def _now() -> datetime:

@@ -6,9 +6,11 @@ tick's new items to Dime's event check-ins, and the availability run posted its 
 Dime's events and, one change at a time, to the late-scratch swap, then emailed the owners. Now the
 writes are events (migration 0067) and cron-runner sends them here:
 
-- `dime`: news.stored {items} and verdict.reaction {changes} become Dime's events
-  (services/ai/events.py reads the facts itself and records each once, so an event sent twice
-  records nothing new).
+- `dime`: dime.news {items} and dime.verdicts {changes} become Dime's events (services/ai/events.py
+  reads the facts itself and records each once, so an event sent twice records nothing new). The bus
+  records them only for players on the roster of a team Dime listens on (migration 0075). The kinds
+  they replaced, news.stored and verdict.reaction, are still read, so a call made across the switch
+  loses nothing.
 - `late_scratch`: verdict.reaction {changes}, each answered on every team at notify or act
   (LateScratchService.react) in the order the verdicts changed, and the owner emailed what it did
   or suggests. Each change is claimed in ops.event_answers before it is answered and marked answered
@@ -54,6 +56,9 @@ log = get_logger("event_jobs")
 
 NEWS_STORED = "news.stored"
 VERDICT_REACTION = "verdict.reaction"
+# What the dime-events job takes since migration 0075, and the kinds those replaced
+DIME_NEWS = (NEWS_STORED, "dime.news")
+DIME_VERDICTS = (VERDICT_REACTION, "dime.verdicts")
 LATE_SCRATCH_JOB = "late-scratch"
 
 # The outcomes an owner hears about: a swap made, or one to make (suggested at notify, or one act
@@ -70,14 +75,14 @@ CLAIM_LEASE_MINUTES = 15
 RETRIED = frozenset({("failed", "read_failed"), ("failed", "unexpected_error"), ("skipped", "busy")})
 
 
-def _of(events: Iterable[EventIn], kind: str) -> list[EventIn]:
-    return sorted((e for e in events if e.kind == kind), key=lambda e: e.id)
+def _of(events: Iterable[EventIn], *kinds: str) -> list[EventIn]:
+    return sorted((e for e in events if e.kind in kinds), key=lambda e: e.id)
 
 
 def news_ids(events: Iterable[EventIn]) -> list[int]:
-    """Every item a news.stored event carries, once, in order."""
+    """Every item the news events carry (dime.news, or news.stored before it), once, in order."""
     out: list[int] = []
-    for e in _of(events, NEWS_STORED):
+    for e in _of(events, *DIME_NEWS):
         for item in e.keys.get("items") or []:
             if isinstance(item, int) and item > 0 and item not in out:
                 out.append(item)
@@ -91,9 +96,10 @@ def changes(event: EventIn) -> list[dict[str, Any]]:
 
 
 def verdict_keys(events: Iterable[EventIn]) -> list[tuple[int, date]]:
-    """The (player, game date) of every change the verdict.reaction events carry, once each."""
+    """The (player, game date) of every change the verdict events carry (dime.verdicts, or
+    verdict.reaction itself), once each."""
     out: list[tuple[int, date]] = []
-    for e in _of(events, VERDICT_REACTION):
+    for e in _of(events, *DIME_VERDICTS):
         for c in changes(e):
             try:
                 key = (int(c["player_id"]), date.fromisoformat(str(c["game_date"])))

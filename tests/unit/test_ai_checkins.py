@@ -247,6 +247,26 @@ class TestTick:
         monkeypatch.setattr(settings, "autopilot_enabled", False)
         assert run(checkins.run_due(et(TUE, 9, 30)))["off"] is True and tick.started == []
 
+    def test_each_look_of_a_team_that_listens_reads_its_roster_again(self, tick, monkeypatch):
+        """The roster Dime's events are recorded for (usr.autopilot_rosters, migration 0075) follows a
+        move made on ESPN itself at the team's next look; a team that doesn't listen isn't read."""
+        from services.ai import events
+        refreshed = []
+
+        async def refresh_roster(team_id, user_id):
+            refreshed.append((team_id, user_id))
+
+        monkeypatch.setattr(events, "refresh_roster", refresh_roster)
+        tick.rows[0].ai_rows, tick.rows[0].autopilot = ["late_scratch"], False
+        tick.rows.append(SimpleNamespace(team_id_id=24, user_id_id=42, active_since=et(MON, 23), paused_at=None,
+                                         next_checkin_at=None, ai_rows=["lineup"], autopilot=False))
+        run(checkins.run_due(et(TUE, 9, 30)))
+        assert refreshed == [(23, 42)]
+        # Off, nothing is read: the rosters are dropped while the switches are off
+        monkeypatch.setattr(settings, "autopilot_enabled", False)
+        run(checkins.run_due(et(TUE, 9, 30), answering=[23]))
+        assert refreshed == [(23, 42)]
+
     def test_the_day_s_cap_counts_scheduled_runs_only(self, tick):
         # Runs from the desk never use up a scheduled slot: the tick asks for scheduled ones alone
         run(checkins.run_due(et(TUE, 9, 30)))

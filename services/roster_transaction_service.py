@@ -373,6 +373,12 @@ class RosterTransactionService:
                          provider_status=exc.espn_status, error=exc.message)
             raise RosterWriteUnavailable() from exc
 
+        # ESPN took it: the roster Dime's events are recorded for (usr.autopilot_rosters, migration
+        # 0075) follows at once, and Dime's cached read of the team is dropped
+        from services.ai import events as ai_events, rosters as ai_rosters
+        ai_events.forget_roster(team_id)
+        await ai_rosters.moved(team_id, add, drop)
+
         def read() -> Awaitable[LineupState]:
             return get_provider_adapter(league_info.provider).read_lineup(
                 team_id, league_info, fallback_slot_counts=fallback_slot_counts,

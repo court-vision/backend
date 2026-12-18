@@ -14,14 +14,15 @@ holds included, is an `AiDecision`, which the user marks agree or disagree; a
 change Dime was allowed to act on is an `AutopilotAction`, with the policy's
 verdict and the write's outcome; a verdict change or news item about a rostered player
 is an `AutopilotEvent`, pending until a check-in takes it; an ask is an `AiAsk`, which runs
-as a check-in of kind ask when it falls due. Backend-only.
+as a check-in of kind ask when it falls due. `AutopilotRoster` is each team's roster as Dime last
+read it (migration 0075), which says which players' news and verdicts are its events. Backend-only.
 """
 
 from datetime import datetime, timezone
 
 from peewee import (
-    BigAutoField, BigIntegerField, BooleanField, DateField, DateTimeField, ForeignKeyField, IntegerField,
-    SmallIntegerField, TextField,
+    BigAutoField, BigIntegerField, BooleanField, CompositeKey, DateField, DateTimeField, ForeignKeyField,
+    IntegerField, SmallIntegerField, TextField,
 )
 from playhouse.postgres_ext import ArrayField, BinaryJSONField
 
@@ -186,6 +187,21 @@ class AutopilotEvent(BaseModel):
     class Meta:
         table_name = "autopilot_events"
         schema = "usr"
+
+
+class AutopilotRoster(BaseModel):
+    """One player (nba.players.id) on a team's roster as Dime last read it from ESPN (migration 0075;
+    services/ai/events.py writes it). The news and verdict events Dime hears are recorded only for
+    players on the roster of a team that listens (ops.dime_hears)."""
+
+    team_id = ForeignKeyField(Team, column_name="team_id", on_delete="CASCADE")
+    player_id = IntegerField()
+    read_at = DateTimeField(default=_now)
+
+    class Meta:
+        table_name = "autopilot_rosters"
+        schema = "usr"
+        primary_key = CompositeKey("team_id", "player_id")
 
 
 class AiAsk(BaseModel):

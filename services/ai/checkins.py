@@ -1045,8 +1045,13 @@ async def run_due(now: Optional[datetime] = None, *, team_ids: Optional[Sequence
     upcoming = cal.upcoming(now)
     later = _Later(cal.today)
     failed: list[int] = []
+    from services.ai import events
     for row in rows:
         if not off:
+            if events.watches(row):
+                # The roster Dime's events are recorded for (usr.autopilot_rosters) follows ESPN at
+                # each look: a move made on ESPN itself, or a team that just started to listen
+                await events.refresh_roster(row.team_id_id, row.user_id_id)
             try:
                 await _tick_team(row, slots, days, now, out)
             except Exception:
