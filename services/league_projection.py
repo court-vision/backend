@@ -81,7 +81,7 @@ class ProjPlayer:
     timeline: tuple[Run, ...] = ()          # chance per game (live projection); empty = `chance`
     chance: float = 1.0                     # chance per game when there is no timeline
     player_id: Optional[int] = None         # NBA id
-    projected: bool = True                  # False: valued off stored stats, no live projection
+    projected: bool = True                  # False: no live projection, so he plays no games
     slot: Optional[str] = None              # the ESPN lineup slot he's in now; None when not known
     unplayed: bool = False                  # True: hasn't played this season, so plays no games
     espn_id: Optional[int] = None           # ESPN id, which names him in a move

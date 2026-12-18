@@ -28,6 +28,7 @@ from schemas.matchup import (
 )
 from services import fantasy_client, matchup_projection, matchup_whatif, optimizer_client
 from services.ai import fantasy
+from services import daily_actions_service as svc
 from services.daily_actions_service import DropEvidence
 from services.espn_service import PoolEntry
 from services.player_value_service import PlayerValueService
@@ -120,7 +121,7 @@ def what_if(monkeypatch):
         resp=matchup([roster_player(*A), roster_player(*B), roster_player(*HURT, injured=True)]),
         first_open=1, scoring=POINTS, evidence=None, entries={}, asked=None, service=on_averages, priced=[],
         players={2001: fantasy._Identity(2001, "FA", 201, "LAL"), 2002: fantasy._Identity(2002, "Nobody", None, None)},
-        values={2001: (25.0, "rolling", StatLine(pts=15))},
+        values={2001: 25.0},                                      # the adds' per-game prices off the engine
     )
 
     async def priced(league_info, team_id, **kw):
@@ -150,8 +151,10 @@ def what_if(monkeypatch):
     monkeypatch.setattr(fantasy, "_first_open_day", lambda today, idx, now: st.first_open)
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda li, team_id=None: st.scoring))
     monkeypatch.setattr(fantasy, "_identities", lambda ids: {i: st.players[i] for i in ids if i in st.players})
-    monkeypatch.setattr(fantasy, "_add_values",
-                        lambda scoring, adds: {a.nba_id: st.values.get(a.nba_id, (None, None, None)) for a in adds})
+    async def add_prices(league_info, team_id, adds):
+        return {a.nba_id: st.values[a.nba_id] for a in adds if st.values.get(a.nba_id) is not None}
+
+    monkeypatch.setattr(fantasy, "_add_prices", add_prices)
     monkeypatch.setattr(fantasy, "_evidence_for", evidence_for)
     monkeypatch.setattr(fantasy, "_availability", availability)
     monkeypatch.setattr(fantasy.matchup_whatif, "what_if", priced)
@@ -239,7 +242,8 @@ def test_a_categories_what_if_sends_both_sides_totals_so_far_and_each_player_s_l
     (asked,) = what_if.priced
     assert asked["base"] == [{"totals": {"pts": 100.0}, "raw": None}, {"totals": {"pts": 90.0}, "raw": None}]
     assert asked["scoring"] == fantasy_client.scoring_body(CATEGORY)  # the categories compared below
-    assert [p.line for p in asked["you"]][:2] == [StatLine(pts=20), StatLine(pts=10)]
+    # no stored line since Rust plan step 7e: the engine prices each night's line itself
+    assert [p.line for p in asked["you"]][:2] == [None, None]
 
 
 @pytest.mark.unit
@@ -290,7 +294,6 @@ def test_the_default_day_is_the_first_open_one_and_an_earlier_day_moves_to_it(wh
 
 @pytest.mark.unit
 def test_an_add_without_a_drop_on_a_full_roster_gets_the_rules_drop(what_if):
-    what_if.evidence = DropEvidence(games={101: 7, 102: 7, 103: 7}, projected={})
     out = project([{"add": 2001, "day": 1}], team_=team(slots=3))
     (move,) = out["moves"]
     # From day 1: A 30 x 3 = 90, B 20 x 3 = 60; Hurt is on IR, so dropping him frees nothing: B goes.
@@ -305,7 +308,7 @@ def test_an_add_without_a_drop_on_a_full_roster_gets_the_rules_drop(what_if):
 def test_the_rules_drop_is_the_lowest_rest_of_season_price_once_the_roster_is_priced(what_if):
     """A drop is priced on the season: B's three games left here cost less than A's, but A is the
     lesser player over the season, so A is the one given up."""
-    what_if.evidence = DropEvidence(games={101: 7, 102: 7, 103: 7}, projected={}, season={101: 12.5, 102: 31.0})
+    what_if.evidence = DropEvidence(season={101: 12.5, 102: 31.0})
     out = project([{"add": 2001, "day": 1}], team_=team(slots=3))
     (move,) = out["moves"]
     assert move["drop"] == "A"
@@ -316,7 +319,6 @@ def test_the_rules_drop_is_the_lowest_rest_of_season_price_once_the_roster_is_pr
 @pytest.mark.unit
 def test_the_rules_drop_passes_over_a_protected_player_and_says_so(what_if, protect):
     """The roster lock: B would be the rule's drop; protected, A goes, and the answer says why."""
-    what_if.evidence = DropEvidence(games={101: 7, 102: 7, 103: 7}, projected={})
     protect({7: [102]})
     out = project([{"add": 2001, "day": 1}], team_=team(slots=3))
     assert out["moves"][0]["drop"] == "A"
@@ -335,7 +337,6 @@ def test_a_what_if_naming_a_protected_drop_is_refused_in_words_that_say_what_to_
 def test_an_ir_player_is_never_the_rules_drop_and_dropping_him_frees_no_spot(what_if):
     cheap_ir = (103, 1003, "Hurt", "BOS", 1.0, "IR")
     what_if.resp = matchup([roster_player(*A), roster_player(*B), roster_player(*cheap_ir, injured=True)])
-    what_if.evidence = DropEvidence(games={101: 7, 102: 7, 103: 7}, projected={})
     out = project([{"add": 2001, "day": 1}], team_=team(slots=3))
     assert out["moves"][0]["drop"] == "B"                                    # Hurt's 4 games at 1.0 would be cheapest
     with pytest.raises(AppError, match="frees no active spot"):
@@ -352,7 +353,6 @@ def test_an_ir_player_is_never_the_rules_drop_and_dropping_him_frees_no_spot(wha
 def test_a_chain_is_read_as_a_whole_before_the_rule_drops_anyone(what_if):
     """A drop listed later the same day opens the spot for an add listed first (with or without an IR
     drop of its own), and a player a later move drops is spoken for: the rule picks someone else."""
-    what_if.evidence = DropEvidence(games={101: 7, 102: 7, 103: 7}, projected={})
     out = project([{"add": 2001, "day": 1}, {"drop": 1001, "day": 1}], team_=team(slots=3))
     assert [(m["add"], m["drop"]) for m in out["moves"]] == [("FA", None), (None, "A")]
     assert any("a drop later on day 1 opens" in a for a in out["assumes"])
@@ -362,7 +362,7 @@ def test_a_chain_is_read_as_a_whole_before_the_rule_drops_anyone(what_if):
     assert [(m["day"], m["add"], m["drop"]) for m in out["moves"]] == [(1, "FA", "A"), (3, None, "B")]
     # A spot opened by one drop is taken once: the second add that day still needs the rule.
     what_if.players[2003] = fantasy._Identity(2003, "Second", 203, "BOS")
-    what_if.values[2003] = (10.0, "rolling", None)
+    what_if.values[2003] = 10.0
     out = project([{"add": 2001, "day": 1}, {"add": 2003, "day": 1}, {"drop": 1001, "day": 1}], team_=team(slots=3))
     assert [(m["add"], m["drop"]) for m in out["moves"]] == [("FA", None), ("Second", "B"), (None, "A")]
 
@@ -373,9 +373,8 @@ def test_a_player_dropped_and_brought_back_is_the_rules_to_drop_first(what_if):
     the re-added A, so it reserves nothing, and the rule drops A (the cheapest) on day 1 as before."""
     what_if.resp = matchup([roster_player(101, 1001, "A", "DEN", 10.0, "PG"), roster_player(*B),
                             roster_player(*HURT, injured=True)])
-    what_if.evidence = DropEvidence(games={101: 7, 102: 7, 103: 7}, projected={})
     what_if.players[1001] = fantasy._Identity(1001, "A", 101, "DEN")
-    what_if.values[1001] = (10.0, "rolling", None)
+    what_if.values[1001] = 10.0
     out = project([{"add": 2001, "day": 1}, {"add": 1001, "drop": 2001, "day": 4}, {"drop": 1001, "day": 6}],
                   team_=team(slots=3))
     assert [(m["day"], m["add"], m["drop"]) for m in out["moves"]] == [(1, "FA", "A"), (4, "A", "FA"), (6, None, "A")]
@@ -386,7 +385,6 @@ def test_an_empty_ir_slot_is_not_an_open_spot(what_if):
     """Three active players fill the three active slots; the empty IR slot is no room for a healthy add,
     so the rule drops someone. A player on IR takes no active seat either."""
     what_if.resp = matchup([roster_player(*A), roster_player(*B), roster_player(*X)])
-    what_if.evidence = DropEvidence(games={101: 7, 102: 7, 104: 7}, projected={})
     out = project([{"add": 2001, "day": 1}], team_=team(slots=4))
     # From day 1: A 30 x 3 = 90, B 20 x 3 = 60, X 10 x 4 (BOS days 2, 3, 5, 6) = 40: X goes.
     assert out["moves"][0]["drop"] == "X"
@@ -398,9 +396,9 @@ def test_an_empty_ir_slot_is_not_an_open_spot(what_if):
 @pytest.mark.unit
 def test_an_adds_availability_is_reported_not_refused(what_if):
     what_if.players[2003] = fantasy._Identity(2003, "Claim", 203, "BOS")
-    what_if.values[2003] = (10.0, "rolling", None)
+    what_if.values[2003] = 10.0
     what_if.players[2004] = fantasy._Identity(2004, "Free", 204, "BOS")
-    what_if.values[2004] = (10.0, "rolling", None)
+    what_if.values[2004] = 10.0
     what_if.entries = {
         201: PoolEntry(201, "ONTEAM", 2, False, "FA", "LAL"),
         203: PoolEntry(203, "WAIVERS", 0, False, "Claim", "BOS", waivers_until=date(2026, 10, 22)),
@@ -433,18 +431,22 @@ def test_availability_is_espn_only_and_never_a_failure(monkeypatch):
 @pytest.mark.unit
 def test_a_player_whose_value_is_unknown_is_never_the_rules_drop(what_if):
     what_if.resp = matchup([roster_player(*A), roster_player(*B, source=None), roster_player(*HURT, injured=True)])
-    what_if.evidence = DropEvidence(games={101: 7, 103: 7}, projected={})
     out = project([{"add": 2001, "day": 1}], team_=team(slots=3))
     assert out["moves"][0]["drop"] == "A"
     what_if.resp = matchup([roster_player(*B, source=None)])
     with pytest.raises(AppError, match="nobody on it can be dropped"):
         project([{"add": 2001, "day": 1}], team_=team(slots=1))
+    # With the roster priced on the season, one the engine doesn't price is never the drop either
+    # (no stored average stands in since Rust plan step 7e)
+    what_if.resp = matchup([roster_player(*A), roster_player(*B), roster_player(*HURT, injured=True)])
+    what_if.evidence = DropEvidence(season={102: 31.0})
+    assert project([{"add": 2001, "day": 1}], team_=team(slots=3))["moves"][0]["drop"] == "B"
 
 
 @pytest.mark.unit
 def test_moves_chain_and_bad_ones_are_refused(what_if):
     what_if.players[2003] = fantasy._Identity(2003, "Second", 203, "BOS")
-    what_if.values[2003] = (10.0, "rolling", None)
+    what_if.values[2003] = 10.0
     out = project([{"add": 2003, "drop": 2001, "day": 5}, {"add": 2001, "drop": 1002, "day": 1}])
     assert [(m["day"], m["add"], m["drop"]) for m in out["moves"]] == [(1, "FA", "B"), (5, "Second", "FA")]
     # 100 + A 90 + B 0 + FA days 1 and 3 (50) + Second days 5 and 6 (20)
@@ -468,7 +470,8 @@ def test_adding_the_opponents_player_is_refused_he_would_count_for_both_sides(wh
 def test_an_add_the_data_cannot_place_is_said_so(what_if):
     out = project([{"add": 2002, "drop": 1002, "day": 1}])
     assert out["moves"][0]["add_games"] == 0
-    assert any("NBA team is unknown" in a for a in out["assumes"]) and any("no per-game value" in a for a in out["assumes"])
+    assert any("NBA team is unknown" in a for a in out["assumes"])
+    assert any(a.startswith("The pricing engine doesn't price Nobody") for a in out["assumes"])
 
 
 @pytest.mark.unit
@@ -543,8 +546,8 @@ def lanes(monkeypatch):
         return st.pool
 
     async def evidence_for(league_info, espn_ids):
-        return DropEvidence(games={i: 7 for i in espn_ids}, projected={},
-                            season={i: v for i, v in st.season.items() if i in espn_ids})
+        # the board's figures stand unless a test prices the roster on the season
+        return DropEvidence(season={i: v for i, v in st.season.items() if i in espn_ids}) if st.season else None
 
     async def day_values(league_info, espn_ids, days, *, context=None):
         st.day_values_asked = (list(espn_ids), list(days))
@@ -854,26 +857,35 @@ def test_a_free_agents_night_is_his_price_that_night_else_his_average_and_nothin
 
 
 @pytest.mark.unit
-def test_dime_s_drop_evidence_carries_the_engine_s_season_prices(monkeypatch):
-    """The roster's samples and projections, and its rest-of-season prices off the pricing engine
-    (`daily_actions_service.season_prices`, soft: {} when the service can't answer)."""
+def test_dime_s_drop_evidence_is_the_engine_s_season_prices(monkeypatch):
+    """The roster's rest-of-season prices off the pricing engine (`daily_actions_service.season_prices`,
+    soft: {} when the service can't answer); no samples or projections since Rust plan step 7e."""
     asked = {}
-
-    async def direct(name, fn, *args, **kwargs):
-        return fn(*args, **kwargs)
 
     async def season_prices(league_info, espn_ids, *, context=None):
         asked.update(ids=list(espn_ids), context=context)
         return {11: 31.2}
 
-    monkeypatch.setattr(fantasy, "run_db", direct)
-    monkeypatch.setattr(fantasy, "_drop_evidence",
-                        lambda league_info, ids: DropEvidence(games={11: 5}, projected={12: 20.0}))
     monkeypatch.setattr(fantasy, "season_prices", season_prices)
 
     found = asyncio.run(fantasy._evidence_for(ESPN, [11, 12]))
 
-    assert found == DropEvidence(games={11: 5}, projected={12: 20.0}, season={11: 31.2})
+    assert found == DropEvidence(season={11: 31.2})
     assert asked == {"ids": [11, 12], "context": {"caller": "dime"}}
     yahoo = ESPN.model_copy(update={"provider": FantasyProvider.YAHOO})
     assert asyncio.run(fantasy._evidence_for(yahoo, [11])) is None           # a Yahoo roster has none
+
+
+@pytest.mark.unit
+def test_with_no_season_prices_dime_s_drop_falls_back_on_the_board_s_figures(monkeypatch):
+    """A read that failed ({}) is no evidence, so no drop is weighed on it (evidence with no price
+    would make every player "not the drop"): the board's figures stand, the engine's own when the
+    board was priced."""
+    async def season_prices(league_info, espn_ids, *, context=None):
+        return {}
+
+    monkeypatch.setattr(fantasy, "season_prices", season_prices)
+
+    assert asyncio.run(fantasy._evidence_for(ESPN, [11, 12])) is None
+    assert svc.weigh_drop(11, 6.0, "engine", None) == svc.DropValue(6.0, True)
+    assert svc.weigh_drop(11, 6.0, "engine", DropEvidence(season={})) is None

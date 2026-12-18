@@ -8,18 +8,18 @@ pricing engine (`POST /v1/matchup/whatif`, the features repo's
 A points matchup is the score so far plus each counting player's games left. The service counts
 each game at the engine's expected points that night, his line under the league's weights times the
 chance he plays, the price the streamer list and the day's lineup already use. A player it doesn't
-price on every game day counts his stored average for each, until step 7e. Both sides are priced
-the same way, so the margin and the win chance compare like with like.
+price counts his per-game figure, the engine's own price or 0 (no stored average since step 7e).
+Both sides are priced the same way, so the margin and the win chance compare like with like.
 
 The backend keeps every rule that is a fact or a choice: the matchup read (the scores so far, both
 rosters, who counts: off IR and not injured), the calendar's game days, each move's day, the drop
 the rule picks, the protected players, and the words for a refused move. The moves are checked and
 applied here first (`apply_moves`), so a move the service refuses never reaches it.
 
-A category league (step 7b) sends its categories, each side's totals so far (the read's
-`categories`: totals, and the makes and attempts behind the rates) and each player's stored line
-per game. Every counting player's games add to his side's totals: the night's line times the chance
-he plays it where the engine prices every game day, his stored line a game otherwise. The service answers each category's projected totals, the records
+A category league (step 7b) sends its categories and each side's totals so far (the read's
+`categories`: totals, and the makes and attempts behind the rates). Every counting player's games
+add to his side's totals: the night's line times the chance he plays it where the engine prices
+him; one it doesn't price adds nothing (no stored line since step 7e). The service answers each category's projected totals, the records
 before and after, and the chance from the categories' races. A league that scores double-doubles
 prices the line's chance of one.
 
@@ -108,8 +108,9 @@ def side_of(roster: Iterable[Any], week: Mapping[str, Any], today_index: int, pr
             days = tuple(d for d in days if d != today_index)
         elif overlay is not None and overlay.game_status == IN_PROGRESS and today_index in days:
             tonight_left = share_left(overlay)
+        # `avg_points`: the engine's per-game price, 0 when it doesn't price him (step 7e); no line
         out.append(SidePlayer(p.nba_player_id, p.name, p.team, float(p.avg_points or 0.0), days, counts(p, provider),
-                              getattr(p, "_avg_line", None), tonight_left))
+                              None, tonight_left))
     return out
 
 
@@ -148,7 +149,8 @@ def request(*, start: date, today: date, last_day: int, scoring: Mapping[str, An
             base: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
     """A matchup as the service takes it (`fantasy::matchup::MatchupRequest`): the moves' adds once
     each, by NBA id. `scoring` is `fantasy_client.scoring_body`'s; a category league also sends `base`,
-    each side's totals so far (`base_of`), and each player's stored line."""
+    each side's totals so far (`base_of`); no stored line since step 7e (the engine prices each
+    night's line itself)."""
     adds: dict[int, SidePlayer] = {}
     for m in moves:
         if m.add is not None and m.add.player_id is not None:

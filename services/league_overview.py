@@ -423,17 +423,20 @@ async def read_league(league_info: LeagueInfo, *, roster_ids: Iterable[int] = ()
         parsed = {tid: roster_rows(payload, tid) for tid in ids}
         espn_ids = sorted({p["_espn"] for _, rows in parsed.values() for p in rows})
         scoring = await run_db("league.scoring", PlayerValueService.scoring_for, league_info)
-        nba_ids = await run_db("league.nba_ids", nba_ids_by_espn_id, espn_ids)
-        values = await run_db("league.values", EspnService._values_for, scoring, espn_ids)
+        # each player's per-game price off the pricing engine (Rust plan step 7e); none when it
+        # can't answer or doesn't price him
+        prices = await EspnService._prices(league_info, espn_ids, caller="league_rosters", scoring=scoring)
+        nba_ids = prices.nba_ids if prices is not None else await run_db("league.nba_ids", nba_ids_by_espn_id,
+                                                                         espn_ids)
         rosters = []
         for tid in ids:
             name, rows = parsed[tid]
             players = []
             for p in rows:
                 espn = p.pop("_espn")
-                valued = values.get(espn)
+                per_game = prices.per_game(espn) if prices is not None else None
                 players.append({"player_id": nba_ids.get(espn), **p,
-                                "avg_value": round(valued.value, 1) if valued and valued.value is not None else None})
+                                "avg_value": round(per_game, 1) if per_game is not None else None})
             rosters.append({"league_team_id": tid, "team_name": names.get(tid, name), "mine": tid == mine,
                             "as_of": "now", "players": players})
         out["rosters"] = rosters

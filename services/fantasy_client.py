@@ -9,8 +9,8 @@ The backend reads the league as it did (ESPN with every roster, the calendar's w
 so far, the morning's stored snapshot to know who it carries) and sends it as one league request
 (`league_request`). The service prices every player from the engine's newest state: each of his
 team's nights from `nba.games` at the engine's line under the league's weights, and its chance he
-plays. A player the stored snapshot doesn't carry goes with the value the backend gives him off
-stored stats, as a `fallback`. The answers carry the fields the desks read (the line's are each
+plays. One it doesn't carry plays no games: no stored-stats value goes with him (Rust plan step
+7e). The answers carry the fields the desks read (the line's are each
 matchup's `streaming_line.MatchupLine`, with your players' points per game beside them).
 
 - `answer(kind, body)` asks the service. When the service isn't set up (`optimizer_client.enabled`),
@@ -23,7 +23,8 @@ matchup's `streaming_line.MatchupLine`, with your players' points per game besid
 - Blocks on the network: call it off the event loop (`asyncio.to_thread`).
 - Step 4a adds the day's lineup (`day_plan`, asked by `services.day_plan`) and step 4b the
   streamer list and the day's swap (`streamers_rank`, asked by `services.stream_rank`), the kinds
-  answered without engine state too (`ENGINE_OPTIONAL`): they then work on the stored averages.
+  answered without engine state too (`ENGINE_OPTIONAL`): they then work on the values sent
+  (a day plan only on a board the engine priced before, `day_plan.priced`, since step 7e).
 - Step 4c adds the matchup's what-if and win chance (`matchup_whatif`, asked by
   `services.matchup_whatif`): it needs engine state, since without it the figures are Python's own.
 - Step 7b prices every league (`board_scoring`): a category league sends its categories (the service
@@ -138,15 +139,11 @@ def _team(team: Optional[str]) -> Optional[str]:
 
 
 def player_in(p: lp.ProjPlayer) -> dict[str, Any]:
-    """A player as the league request names him; one the stored snapshot doesn't carry goes with
-    the value Python gives him."""
-    out: dict[str, Any] = {
+    """A player as the league request names him: the engine prices him, or he plays no games."""
+    return {
         "name": p.name, "espn_id": p.espn_id, "player_id": p.player_id, "team": _team(p.team),
         "slots": sorted(p.slots), "slot": p.slot,
     }
-    if not p.projected:
-        out["fallback"] = {"value": float(p.value), "chance": float(p.chance), "unplayed": bool(p.unplayed)}
-    return out
 
 
 def league_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date, weights: Mapping[str, float],

@@ -1,6 +1,7 @@
 """Yahoo roster and free-agent retrieval."""
 
 from core.errors import BadRequestError
+from core.logging import get_logger
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.espn import PlayerResp, TeamDataResp
@@ -14,6 +15,21 @@ YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
 
 class YahooRosterService(YahooDiscoveryService):
 
+    @staticmethod
+    async def _name_prices(players: list[dict], scoring, *, caller: str, days=()):
+        """Players' prices off the pricing engine by normalized name and NBA team
+        (`services.stream_rank.name_prices`; Yahoo ids share no namespace with ESPN's): the
+        per-game figure every Yahoo read shows (Rust plan step 7e). `players`: parsed rows with
+        `name` and `team`. None when the features service can't answer: the read goes on without
+        figures, never fails on them."""
+        from services import stream_rank
+
+        try:
+            return await stream_rank.name_prices([(_normalize_name(p["name"]), p.get("team")) for p in players],
+                                                 scoring, days=days, context={"caller": f"yahoo_{caller}"})
+        except Exception as exc:
+            get_logger().warning("yahoo_prices_failed", caller=caller, error=f"{type(exc).__name__}: {exc}")
+            return None
 
     @classmethod
     async def get_free_agents(cls, league_info: LeagueInfo, fa_count: int, team_id: int | None = None) -> TeamDataResp:
@@ -107,20 +123,20 @@ class YahooRosterService(YahooDiscoveryService):
                             "injury_status": status if status else None,
                         })
 
-        # Value players from our stored stats under the league's scoring: fantasy
-        # points under its weights, or the category value for H2H-category leagues
-        # (rolling window, then last season's baseline). Same window as ESPN.
-        player_lookups = [(p["name"], p["team"]) for p in parsed_players]
-        scoring, value_kind, name_to_value = await run_db(
-            "yahoo.value_free_agents", cls._value_players, league_info, team_id, player_lookups
+        # Players priced by the pricing engine under the league's scoring: fantasy points under
+        # its weights, or the category value for H2H-category leagues (Rust plan step 7e). One
+        # the engine doesn't price shows none.
+        scoring, value_kind = await run_db(
+            "yahoo.free_agent_scoring", cls._scoring_and_kind, league_info, team_id
         )
+        prices = await cls._name_prices(parsed_players, scoring, caller="free_agents")
 
         # Build final player list with stats
         players = []
         for p in parsed_players:
             normalized_name = _normalize_name(p["name"])
-            valued = name_to_value.get(normalized_name)
-            avg_points = valued.value if valued is not None and valued.value is not None else 0.0
+            per_game = prices.per_game(normalized_name) if prices is not None else None
+            avg_points = per_game if per_game is not None else 0.0
 
             players.append(PlayerResp(
                 player_id=p["player_id"],
@@ -131,7 +147,7 @@ class YahooRosterService(YahooDiscoveryService):
                 injured=p["injured"],
                 injury_status=p["injury_status"],
                 value_kind=value_kind,
-                value_source=valued.source if valued is not None else None,
+                value_source="engine" if per_game is not None else None,
             ))
 
         return TeamDataResp(

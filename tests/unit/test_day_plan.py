@@ -434,13 +434,31 @@ def test_bad_telemetry_never_costs_the_plan(service):
 
 
 def test_with_no_engine_state_the_service_still_plans(service):
-    """The day's plan is the one answer taken without engine state: the board's values order it."""
+    """The day's plan is the one answer taken without engine state: the board's values order it,
+    which are the engine's own prices (step 7e)."""
     service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(engine=None, fill=BENCH_THE_STARTER))
-    planned = run(day_plan.plan(wemby_board(), None, fill="espn"))
+    priced = wemby_board()
+    priced = priced.model_copy(update={"players": [p.model_copy(update={"value_source": "engine"})
+                                                   for p in priced.players]})
+    planned = run(day_plan.plan(priced, None, fill="espn"))
     assert planned.engine_as_of is None and len(planned.fill.moves) == 2
     service.setattr(oc, "post", lambda path, payload, timeout: {"teams": [], "engine": None})
     with unavailable():                                                   # the league's answers still need one
         fc.answer("league_projection", {"rosters": []})
+
+
+def test_a_plan_on_a_board_with_no_prices_and_no_engine_state_is_an_error(service):
+    """A board whose prices couldn't be read carries none, and with no engine state either the plan
+    would order its players by nothing and could bench a star: nothing is written from it, and a
+    job leaves the team for its next run. With engine state the service prices the board itself."""
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(engine=None, fill=BENCH_THE_STARTER))
+    with unavailable():
+        run(day_plan.plan(wemby_board(), None, fill="espn"))
+    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
+    assert day_plan._paused_until == 0.0                                   # not a timeout: no pause
+
+    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(fill=BENCH_THE_STARTER))
+    assert len(run(day_plan.plan(wemby_board(), None, fill="espn")).fill.moves) == 2
 
 
 def test_a_scoring_read_that_fails_is_an_error(service):

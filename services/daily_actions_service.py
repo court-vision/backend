@@ -41,16 +41,14 @@ is weighed at his rest-of-season price: a slow fortnight or a week on the injury
 report barely moves it. The pickup is here for tonight, so he is weighed at what he
 is expected to score tonight, his role and his chance of playing included.
 
-Where the engine has no price for a drop candidate, his value is the board's recent
-average only when that average rests on a real sample; a player with no games behind it
-(back from a lost season, a rookie before his debut) or only a couple is weighed at his
-season projection instead (`weigh_drop`), and one we know nothing about is never the drop.
+A player the engine doesn't price (not on an NBA roster, no game left this season) is never the
+drop: no stored average or projection stands in for the price (Rust plan step 7e, `weigh_drop`).
 """
 
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Collection, Mapping, NamedTuple, Optional, Sequence
 
@@ -70,7 +68,6 @@ from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from services import day_plan, roster_protection, schedule_service, steering
 from services.acquisitions import budget_block
 from services.availability_service import SITS, SOURCE_WORDS, AvailabilityService, planner_verdicts
-from services.espn_service import EspnService
 from services.lineup_editor_service import (
     _clock,
     _roster_slots,
@@ -83,7 +80,6 @@ from services.lineup_editor_service import (
 from services.lineup_planner import IR_SLOT_ID, IrAction, Move, Plan
 from services.lineup_read_service import LineupReadService, _games_on  # noqa: F401  (tests stand in for its read here)
 from services.matchup_days import index_games
-from services.player_value_service import PlayerValueService
 from services.providers import get_provider_adapter, unavailable_message
 from services.streamer_service import StreamerService
 
@@ -91,43 +87,38 @@ log = get_logger("daily_actions")
 # The drop candidate is "streamable" only when the day's pool holds a comparable player.
 STREAMABLE_RATIO = 0.85
 DEFAULT_FA_COUNT = 100
-# A recent average on fewer games than this is no reason to drop a player.
+# The features service's swap still takes a sample floor (`SwapAsk.min_games`); with no samples
+# sent it never applies (step 7e).
 MIN_SAMPLE_GAMES = 3
-# The rolling window the board's values come from (`PlayerValueService.avg_points_for`'s default).
-BOARD_WINDOW_DAYS = 14
 KIND_ORDER = {"scratch": -1, "ir_out": 0, "ir_in": 1, "start": 2, "add_drop": 3, "add": 3}
 ROSTER_FULL_DETAIL = "Roster full — drop a player first"
 
 
 # What a drop candidate's weighed value is (`DropValue.basis`)
-AVERAGE = "average"                       # the board's recent average
-PROJECTION = "projection"                 # his preseason projection (a thin sample)
+AVERAGE = "average"                       # the board's per-game figure (the prices couldn't be read)
 SEASON = "season"                         # his rest-of-season price off the pricing engine
 
 
 @dataclass(frozen=True)
 class DropEvidence:
-    """What stands behind the drop candidates' board values, by ESPN id."""
-    games: Mapping[int, int]              # games in the board's rolling window (absent = none)
-    projected: Mapping[int, float]        # season projection, on the board's value scale
-    # rest-of-season price off the pricing engine: expected points per game on his team's
-    # schedule (`services.stream_rank.season_prices`, the board's `live_season`); absent = not priced
+    """The drop candidates' rest-of-season prices off the pricing engine, by ESPN id: expected
+    points per game on his team's schedule (`services.stream_rank.season_prices`, the board's
+    `live_season`); absent = not priced."""
     season: Mapping[int, float] = field(default_factory=dict)
 
 
 class DropValue(NamedTuple):
     value: float
-    projected: bool                       # the season projection, not the board's average
     season: bool = False                  # his rest-of-season price off the pricing engine
 
     @property
     def basis(self) -> str:
-        return SEASON if self.season else PROJECTION if self.projected else AVERAGE
+        return SEASON if self.season else AVERAGE
 
     @property
     def words(self) -> str:
-        """The value as a row says it: "18.2 rest of season", "21.0 projected", "24.5"."""
-        return f"{self.value:.1f}" + {SEASON: " rest of season", PROJECTION: " projected"}.get(self.basis, "")
+        """The value as a row says it: "18.2 rest of season", "24.5"."""
+        return f"{self.value:.1f}" + (" rest of season" if self.season else "")
 
 
 @dataclass(frozen=True)
@@ -189,33 +180,17 @@ def weigh_drop(player_id: int, avg_points: float, value_source: Optional[str],
                evidence: Optional[DropEvidence]) -> Optional[DropValue]:
     """What a drop candidate is weighed at; None = unknown, so never the drop.
 
-    His rest-of-season price when the pricing engine has one (`evidence.season`): a
-    drop is priced on the season whatever the pickup is priced on. The rest is the
-    rule for a player it does not price.
+    His rest-of-season price off the pricing engine (`evidence.season`): a drop is priced on the
+    season whatever the pickup is priced on. A player it doesn't price is unknown: no stored
+    average or projection stands in (step 7e). Without the prices (`evidence` None, as on a Yahoo
+    roster) the board's per-game figure stands, and it is the same rest-of-season price when the
+    engine set it (`value_source` "engine"), so it weighs as one; a player with none is unknown.
 
-    Last season's line (`baseline`) already rests on a real sample. A recent
-    average on fewer than MIN_SAMPLE_GAMES games counts at the higher of itself
-    and the season projection: a drop is the move that cannot be taken back, so a
-    couple of quiet games never make a player look worse than projected. No value
-    at all (0.0 on the board) is the projection, and without one a thin or empty
-    sample is unknown. If the lookup failed (`evidence` None) the board's averages
-    stand, but an empty one still never makes a player the weakest.
-
-    The rule the what-if projection's drop choice shares (`services.matchup_projection`);
     `player_id` is the key `evidence` is read by (the ESPN id on a board)."""
-    season = evidence.season.get(player_id) if evidence is not None else None
-    if season is not None:
-        return DropValue(season, False, True)
-    if value_source == "baseline":
-        return DropValue(avg_points, False)
-    if value_source is not None and (evidence is None or evidence.games.get(player_id, 0) >= MIN_SAMPLE_GAMES):
-        return DropValue(avg_points, False)
-    prior = evidence.projected.get(player_id) if evidence is not None else None
-    if prior is None:
-        return None
-    if value_source is not None and avg_points >= prior:
-        return DropValue(avg_points, False)
-    return DropValue(prior, True)
+    if evidence is None:
+        return DropValue(avg_points, value_source == "engine") if value_source is not None else None
+    season = evidence.season.get(player_id)
+    return DropValue(season, True) if season is not None else None
 
 
 def _of_roster(p: LineupPlayer) -> DailyActionPlayer:
@@ -310,7 +285,7 @@ def build_actions(
         else:
             drop = suggestion.drop
             idle = f"{drop.name} has no game today" + (f" ({drop_next})" if drop_next else "")
-            weighed = suggestion.drop_value or DropValue(drop.avg_points, False)
+            weighed = suggestion.drop_value or DropValue(drop.avg_points)
             if pick.live_day is not None or weighed.season:
                 # a live price on either side: say what each figure is
                 dropped = weighed.words if weighed.basis != AVERAGE else f"{weighed.value:.1f} avg"
@@ -365,25 +340,10 @@ async def season_prices(league_info: LeagueInfo, espn_ids: Sequence[int], *,
         return {}
 
 
-def _drop_evidence(league_info: LeagueInfo, espn_ids: list[int]) -> DropEvidence:
-    # The scoring the board's values were computed under (`lineup_read_service._values_for`).
-    scoring = EspnService._scoring_for(league_info)
-    return DropEvidence(
-        games=PlayerValueService.rolling_games_by_espn_id(espn_ids, BOARD_WINDOW_DAYS),
-        projected=PlayerValueService.projected_value_by_espn_id(scoring, espn_ids, days=BOARD_WINDOW_DAYS),
-    )
-
-
-async def _drop_evidence_for(league_info: LeagueInfo, candidates: Sequence[LineupPlayer]) -> Optional[DropEvidence]:
-    """The candidates' samples and projections, and their rest-of-season prices: the board's own
-    (`LineupPlayer.live_season`, the pricing engine's); None when the lookup fails, never a failure."""
-    try:
-        found = await run_db("daily_actions.drop_evidence", _drop_evidence, league_info,
-                             [p.player_id for p in candidates])
-    except Exception as exc:
-        log.warning("daily_actions_drop_evidence_failed", error=str(exc))
-        return None
-    return replace(found, season={p.player_id: p.live_season for p in candidates if p.live_season is not None})
+def drop_evidence(candidates: Sequence[LineupPlayer]) -> DropEvidence:
+    """The candidates' rest-of-season prices: the board's own (`LineupPlayer.live_season`, the
+    pricing engine's). A candidate the board couldn't price has none, so he is never the drop."""
+    return DropEvidence(season={p.player_id: p.live_season for p in candidates if p.live_season is not None})
 
 
 async def _pickup_game(pick: StreamerPlayerResp, nba_date: date) -> Optional[tuple[str, Optional[str]]]:
@@ -526,7 +486,7 @@ class DailyActionsService:
         if pool_fits:
             ir_eligible = {p.player_id: p.ir_eligible for p in players}
             candidates = [] if has_open_seat(state) else drop_candidates(state, ir_eligible, protected)
-            evidence = await _drop_evidence_for(league_info, candidates) if candidates else None
+            evidence = drop_evidence(candidates) if candidates else None
             # On the engine's prices (services/stream_rank.py: the pickup at tonight's expected
             # points, the drop at his rest-of-season price); raises when the service can't answer
             from services import stream_rank   # here: it reads this module's rules

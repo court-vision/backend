@@ -30,7 +30,8 @@ from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq, LineupMoveReq
 from services import fantasy_writer_client, lineup_editor_service as svc, lineup_read_service as reader
 from services.fantasy_writer_client import FantasyWriterRejected, WriterResult
-from services.player_value_service import ValueResult
+from services import stream_rank
+from services.stream_rank import PlayerPrices, RosterPrices
 from services.providers.adapters import EspnAdapter
 from utils.espn_helpers import PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 from tests.conftest import espn_roster_filter
@@ -98,10 +99,10 @@ def world(monkeypatch):
     espn = FakeEspn()
     w = SimpleNamespace(espn=espn, valuations=[], writes=[], writer=[], audits=[], updates=[])
 
-    def values_for(league_info, espn_ids):
+    async def values_for(league_info, espn_ids, **kwargs):
         w.valuations.append(list(espn_ids))
-        return ("cat_value", {8: ValueResult(1.75, "rolling"), 11: ValueResult(0.5, "baseline")},
-                {8: 203999, 11: 1629029})
+        return RosterPrices("cat_value", {8: 203999, 11: 1629029},
+                            {8: PlayerPrices(1.75, (1.5,)), 11: PlayerPrices(0.5, (None,))})
 
     async def write(payload):
         w.writes.append(payload)
@@ -123,7 +124,7 @@ def world(monkeypatch):
 
     game = SimpleNamespace(home_team_id=DEN, away_team_id="LAL", start_time_et=time(19, 30))
     monkeypatch.setattr(reader.EspnService, "fetch_league", staticmethod(espn.fetch))
-    monkeypatch.setattr(reader, "_values_for", values_for)
+    monkeypatch.setattr(stream_rank, "roster_prices", values_for)
     monkeypatch.setattr(reader, "_games_on", lambda nba_date: [game])
     monkeypatch.setattr(reader, "run_db", direct_run_db)
     monkeypatch.setattr(reader.schedule_service, "get_nba_today", lambda: _day(TODAY))

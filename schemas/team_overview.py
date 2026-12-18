@@ -112,8 +112,9 @@ class OverviewMatchup(ApiModel):
     opponent_name: str
     your_score: float                            # live; a categories league: categories won
     opponent_score: float
-    your_projected: float
-    opponent_projected: float
+    # The projected finals; None when the pricing engine couldn't price a points league's rosters
+    your_projected: Optional[float]
+    opponent_projected: Optional[float]
     scoring_format: ScoringFormat = "points"
     categories: Optional[OverviewCategories] = None   # categories leagues only
     # The chance the week is won: the league projection's (`season`) where it has one, else the pricing

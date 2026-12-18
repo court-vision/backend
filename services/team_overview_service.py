@@ -390,11 +390,14 @@ def matchup_of(live: Any, win_chance: Optional[float]) -> OverviewMatchup:
     """`win_chance` is the league projection's, or the pricing engine's (`services.matchup_whatif`);
     None shows none."""
     cats = live.category_comparison
+    projected = getattr(live, "projection_available", True)
     return OverviewMatchup(
         matchup_period=live.matchup_period, start=live.matchup_period_start, end=live.matchup_period_end,
         opponent_name=live.opponent_team.team_name, your_score=live.your_team.current_score,
-        opponent_score=live.opponent_team.current_score, your_projected=live.your_team.projected_score,
-        opponent_projected=live.opponent_team.projected_score, scoring_format=live.scoring_format,
+        opponent_score=live.opponent_team.current_score,
+        your_projected=live.your_team.projected_score if projected else None,
+        opponent_projected=live.opponent_team.projected_score if projected else None,
+        scoring_format=live.scoring_format,
         categories=OverviewCategories(wins=cats.wins, losses=cats.losses, ties=cats.ties) if cats else None,
         win_chance=win_chance,
     )

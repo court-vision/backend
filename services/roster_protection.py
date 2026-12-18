@@ -383,8 +383,9 @@ async def seed(team, league_info: LeagueInfo, *, n: Optional[int] = None,
                now: Optional[datetime] = None) -> list[str]:
     """Protect the team's first `n` draft picks still on its roster (AUTOPILOT_SEED_PROTECTED),
     once, and return the names newly protected. The picks are taken in order past those no longer
-    rostered or being moved out, so up to `n` are protected. Raises when ESPN can't be read, so the
-    next check-in tries again; a team not on ESPN (Dime moves no one there) is marked with none."""
+    rostered or being moved out, so up to `n` are protected (with no draft order, the `n` the
+    pricing engine prices highest). Raises when ESPN can't be read, or the board has no prices to
+    order by, so the next check-in tries again; a team not on ESPN (Dime moves no one there) is marked with none."""
     from core.settings import settings
     from schemas.common import FantasyProvider
     from services.lineup_editor_service import _roster_slots
@@ -416,6 +417,10 @@ async def seed(team, league_info: LeagueInfo, *, n: Optional[int] = None,
             for p in later.players:
                 rostered.setdefault(p.player_id, p)
     if not order:
+        # By value: the board's prices, the pricing engine's (step 7e). A board it couldn't price
+        # has none to order by, so nothing is stored and the next check-in seeds again.
+        if board.players and not any(p.value_source for p in board.players):
+            raise RuntimeError("the board has no prices to seed protections by value")
         order = [p.player_id for p in sorted(board.players, key=lambda p: p.avg_points or 0.0, reverse=True)]
     moving = await run_db("protections.moving_out", _moving_out, team.team_id)
     chosen = [rostered[pid] for pid in order if pid in rostered and pid not in moving][:n]

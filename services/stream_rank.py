@@ -6,25 +6,26 @@ and the daily actions' pickup and drop, priced and ordered by the pricing engine
 
 The service prices each free agent on his game days in the matchup (our calendar's) at the
 engine's expected points: his line under the league's weights times the chance he plays. One it
-doesn't price on every game day counts his stored average for each. The list is ordered by what one
+doesn't price on every game day counts nothing (no stored average stands in since step 7e; the
+list still shows his recent average, a stat, `avg_points_last_n`). The list is ordered by what one
 pickup is expected to score: every game he has left in the week's list; that day, and the next too
 on a back-to-back, in a day's list. `streamer_score` carries that figure. The swap is the daily
 actions' rule on the same prices, a drop weighed at his rest-of-season price per game when the
 engine prices him (`weigh_drop`).
 
 The backend keeps what is a fact or a rule: the free agents and their status from ESPN, the
-calendar's game days, our stored averages, who may be dropped (`drop_candidates`), the open seat,
-the position limits and the evidence behind a drop.
+calendar's game days, who may be dropped (`drop_candidates`), the open seat and the position limits.
 
 - `rank` prices and orders a list in place. A category league is priced at the category value of
-  the engine's line (step 7b), the scale of its stored category values, and a league that scores
-  double-doubles at the line's chance of one.
+  the engine's line (step 7b), and a league that scores double-doubles at the line's chance of one.
 - `swap` answers the day's swap on the same prices.
 - `season_prices` prices a board's players over the rest of the season (`POST /v1/players/season`):
   the Week grid's figure beside each roster player (`LineupPlayer.live_season`), the one a drop is
   weighed at. `player_prices` asks the same route for players by NBA id, with each one's expected
   points on given days too (`PlayerPrices.nights`): what the stream lanes price a night at, and
   Dime's roster reads (step 7d; the Python price reader, `live_price_service`, is gone).
+  `roster_prices` asks it for players by ESPN id: every per-game figure a desk or Dime shows for a
+  rostered player or a free agent (`avg_points`), and each Week board's night (step 7e).
 - A question the service can't answer (not set up, a failure, an answer that doesn't read back)
   raises `fantasy_client.unavailable()` (503; logged and a `failed` row on the Latency page). The
   Python order, swap and season prices that answered before are gone (step 7c). A timeout pauses
@@ -51,7 +52,6 @@ from services import fantasy_client
 from services.schedule_service import get_nba_today
 from services.daily_actions_service import (
     MIN_SAMPLE_GAMES,
-    PROJECTION,
     SEASON,
     AVERAGE,
     DropEvidence,
@@ -65,7 +65,7 @@ log = get_logger("stream_rank")
 
 KIND = "streamers_rank"
 SEASON_KIND = "players_season"
-BASES = (SEASON, PROJECTION, AVERAGE)
+BASES = (SEASON, AVERAGE)
 # How far ahead the service prices a day (its `stream::REACH_DAYS`): a later day is never priced, so
 # it isn't asked for
 REACH_DAYS = 21
@@ -80,13 +80,13 @@ class Ranked:
 
 
 def _scoring(league_info: Any, team_id: Optional[int]) -> dict[str, Any]:
-    """The scoring the list's stored averages are under, as the service takes it (points weights,
-    or a category league's categories). Sync."""
+    """The league's scoring as the service takes it (points weights, or a category league's
+    categories), the one the boards' figures are priced under. Sync."""
     return fantasy_client.board_scoring(league_info, team_id)
 
 
 def _fits(scoring: Mapping[str, Any], value_kind: str) -> bool:
-    """Whether the scoring read for the service is the one the stored values were read under (a
+    """Whether the scoring read for the service is the one the figures sent were priced under (a
     category league's category value, else points). A team whose scoring changed between the two
     reads is a failed call, so one request never mixes the two scales."""
     return ("categories" in scoring) == (value_kind == "cat_value")
@@ -94,7 +94,7 @@ def _fits(scoring: Mapping[str, Any], value_kind: str) -> bool:
 
 def _players(streamers: Sequence[StreamerPlayerResp]) -> list[dict[str, Any]]:
     return [{"espn_id": s.player_id, "nba_id": s.nba_player_id, "game_days": list(s.game_days),
-             "value": s.avg_points_last_n, "free_agent": s.acquisition_status == "free_agent",
+             "value": None, "free_agent": s.acquisition_status == "free_agent",
              "default_position": s.default_position_id} for s in streamers]
 
 
@@ -197,8 +197,8 @@ async def _ask(body: Mapping[str, Any], ctx: Mapping[str, Any], check, kind: str
 
 async def _league_scoring(league_info: Any, team_id: Optional[int], ctx: Mapping[str, Any], kind: str = KIND,
                           value_kind: Optional[str] = None) -> dict[str, Any]:
-    """The league's scoring as the service takes it, checked against `value_kind` (what the stored
-    values sent measure) when given. Raises `unavailable()` when it can't be read (a failed call)."""
+    """The league's scoring as the service takes it, checked against `value_kind` (what the figures
+    sent measure) when given. Raises `unavailable()` when it can't be read (a failed call)."""
     try:
         scoring = await run_db("stream_rank.scoring", _scoring, league_info, team_id)
     except Exception as exc:
@@ -237,11 +237,10 @@ def swap_ask(state: LineupState, *, ir_eligible: Mapping[int, bool], evidence: O
     drops = [] if open_seat else drop_candidates(state, ir_eligible, protected)
     return {
         "open_seat": open_seat,
+        # no sample or projection behind a drop since step 7e: the service weighs one at his
+        # rest-of-season price, and one it doesn't price is never the drop
         "drops": [{"espn_id": p.player_id, "nba_id": p.nba_player_id, "name": p.name, "value": p.avg_points,
-                   "source": p.value_source,
-                   "games": evidence.games.get(p.player_id) if evidence is not None else None,
-                   "projected": evidence.projected.get(p.player_id) if evidence is not None else None,
-                   "default_position": p.default_position_id} for p in drops],
+                   "source": p.value_source, "default_position": p.default_position_id} for p in drops],
         "roster": [p.player_id for p in state.players],
         "limits": {str(int(k)): int(v) for k, v in state.position_limits.items() if int(v) > 0},
         "held": {str(k): n for k, n in Counter(p.default_position_id for p in state.players
@@ -259,7 +258,7 @@ def read_swap(answer: Mapping[str, Any], pool: Sequence[StreamerPlayerResp], sta
     the pool off the roster, and the drop one of the candidates sent (none with a seat open), weighed
     on a basis the backend knows, and at his rest-of-season price whenever the backend holds one
     (`season`, `DropEvidence.season`): a drop weighed lower would let a pickup through that the
-    known price refuses."""
+    known price refuses. With the evidence asked, only that price counts (step 7e)."""
     read_list(answer, pool)
     if answer.get("engine") is None:
         raise ValueError("a swap without the engine's prices")
@@ -282,7 +281,10 @@ def read_swap(answer: Mapping[str, Any], pool: Sequence[StreamerPlayerResp], sta
         raise ValueError(f"a drop weighed on {basis!r}")
     if int(drop_id) in season and basis != SEASON:
         raise ValueError(f"a drop ({drop_id}) weighed on {basis!r} though his rest-of-season price is known")
-    value = DropValue(_number(found["drop_value"], "the drop's value"), basis == PROJECTION, basis == SEASON)
+    if ask["evidence"] and basis != SEASON:
+        # with the evidence asked, a drop the engine has no rest-of-season price for is never the drop
+        raise ValueError(f"a drop ({drop_id}) weighed on {basis!r} though only his rest-of-season price counts")
+    value = DropValue(_number(found["drop_value"], "the drop's value"), basis == SEASON)
     return TransactionSuggestion(pickup, roster[int(drop_id)], value)
 
 
@@ -352,12 +354,14 @@ def read_prices(answer: Mapping[str, Any], asked: Sequence[int], days: Sequence[
 
 async def player_prices(league_info: Any, nba_ids: Iterable[Optional[int]], *, team_id: Optional[int] = None,
                         days: Sequence[date] = (), today: Optional[date] = None, points_only: bool = False,
-                        context: Optional[Mapping[str, Any]] = None) -> dict[int, PlayerPrices]:
+                        context: Optional[Mapping[str, Any]] = None,
+                        scoring: Optional[Mapping[str, Any]] = None) -> dict[int, PlayerPrices]:
     """Each player the service prices, by NBA id, under the scoring the team's board values are
     under (category value in a category league): his rest-of-season price and, for each of `days`,
     his expected points (`nights`, in the order of `days`). Only the days from the fantasy day to the
     service's reach are asked; the rest are None. `points_only`: none in a category league (nothing
-    asked). Raises `unavailable()` when the service can't answer."""
+    asked). `scoring`: the league's, already read (`_scoring`). Raises `unavailable()` when the service
+    can't answer."""
     asked = sorted({int(i) for i in nba_ids if i is not None})
     if not asked:
         return {}
@@ -365,7 +369,8 @@ async def player_prices(league_info: Any, nba_ids: Iterable[Optional[int]], *, t
     priceable = sorted({d for d in days if today <= d <= today + timedelta(days=REACH_DAYS)})
     ctx = {"players": len(asked), **({"days": len(priceable)} if days else {}), **(context or {})}
     _check_paused(SEASON_KIND, ctx)
-    scoring = await _league_scoring(league_info, team_id, ctx, SEASON_KIND)
+    if scoring is None:
+        scoring = await _league_scoring(league_info, team_id, ctx, SEASON_KIND)
     if points_only and "categories" in scoring:
         return {}
     body = {"today": today.isoformat(), **scoring, "players": asked,
@@ -392,3 +397,91 @@ async def season_prices(league_info: Any, nba_ids: Mapping[int, int], *, today: 
     priced = await player_prices(league_info, nba_ids.values(), today=today, context=context)
     return {espn: found.per_game for espn, nba in nba_ids.items()
             if (found := priced.get(nba)) is not None and found.per_game is not None}
+
+
+@dataclass(frozen=True)
+class RosterPrices:
+    """Players priced by their provider key: ESPN id (`roster_prices`) or normalized name
+    (`name_prices`, Yahoo)."""
+
+    value_kind: str                     # what the prices measure: "fpts", or "cat_value" in a category league
+    nba_ids: dict[Any, int]             # key -> NBA id, for every player asked that has one
+    priced: dict[Any, PlayerPrices]     # key -> his prices; absent = the engine doesn't price him
+
+    def per_game(self, key: Any) -> Optional[float]:
+        found = self.priced.get(key)
+        return found.per_game if found is not None else None
+
+    def night(self, key: Any, i: int = 0) -> Optional[float]:
+        found = self.priced.get(key)
+        return found.on(i) if found is not None else None
+
+    def left(self, key: Any) -> float:
+        """His expected points summed over the days asked (0 when the engine doesn't price him)."""
+        found = self.priced.get(key)
+        if found is None or found.nights is None:
+            return 0.0
+        return sum(v for v in found.nights if v is not None)
+
+
+def _ids_and_scoring(league_info: Any, team_id: Optional[int], espn_ids: list[int],
+                     resolved: Any = None) -> tuple[dict[int, int], dict]:
+    from services.providers.identity import nba_ids_by_espn_id
+
+    scoring = fantasy_client.scoring_body(resolved) if resolved is not None else _scoring(league_info, team_id)
+    return nba_ids_by_espn_id(espn_ids), scoring
+
+
+async def roster_prices(league_info: Any, espn_ids: Iterable[int], *, team_id: Optional[int] = None,
+                        days: Sequence[date] = (), today: Optional[date] = None,
+                        context: Optional[Mapping[str, Any]] = None, resolved: Any = None) -> RosterPrices:
+    """Players by ESPN id priced by the service (`player_prices`): each one's per-game price over the
+    rest of the season, and his expected points on each of `days`, under the scoring the team's
+    figures are under (`value_kind`; `resolved`: a `ResolvedScoring` the caller already holds). A player with no NBA id, or one the engine doesn't price, has
+    none: no stored average stands in (step 7e). Raises `unavailable()` when the service can't
+    answer."""
+    ids = sorted({int(e) for e in espn_ids})
+    if not ids:
+        return RosterPrices("fpts", {}, {})
+    ctx = {"players": len(ids), **(context or {})}
+    try:
+        nba_ids, scoring = await run_db("prices.ids", _ids_and_scoring, league_info, team_id, ids, resolved)
+    except Exception as exc:
+        raise fantasy_client.failed(SEASON_KIND, exc, ctx) from None
+    found = await player_prices(league_info, nba_ids.values(), team_id=team_id, days=days, today=today,
+                                context=context, scoring=scoring)
+    value_kind = "cat_value" if "categories" in scoring else "fpts"
+    return RosterPrices(value_kind, nba_ids, {e: found[n] for e, n in nba_ids.items() if n in found})
+
+
+def _name_ids_and_scoring(players: list[tuple[str, Optional[str]]], resolved: Any) -> tuple[dict[str, int], dict]:
+    from services.providers.identity import nba_ids_by_name_and_team
+
+    return nba_ids_by_name_and_team(players), fantasy_client.scoring_body(resolved)
+
+
+async def name_prices(players: Iterable[tuple[str, Optional[str]]], resolved: Any, *, days: Sequence[date] = (),
+                      today: Optional[date] = None,
+                      context: Optional[Mapping[str, Any]] = None) -> RosterPrices:
+    """`roster_prices` for a provider with no ESPN ids (Yahoo): players by normalized name
+    (`player_service._normalize_name`) with their NBA team, under the league's resolved scoring,
+    keyed by the name. A name shared by two players in play resolves by the team
+    (`nba_ids_by_name_and_team`); one the team doesn't settle has no NBA id, so no price. Raises
+    `unavailable()` when the service can't answer."""
+    teams: dict[str, Optional[str]] = {}
+    for name, team in players:
+        if name:
+            teams[name] = teams.get(name) or team
+    keys = sorted(teams)
+    if not keys:
+        return RosterPrices("fpts", {}, {})
+    ctx = {"players": len(keys), **(context or {})}
+    try:
+        nba_ids, scoring = await run_db("prices.name_ids", _name_ids_and_scoring,
+                                        [(k, teams[k]) for k in keys], resolved)
+    except Exception as exc:
+        raise fantasy_client.failed(SEASON_KIND, exc, ctx) from None
+    found = await player_prices(None, nba_ids.values(), days=days, today=today, context=context,
+                                scoring=scoring)
+    value_kind = "cat_value" if "categories" in scoring else "fpts"
+    return RosterPrices(value_kind, nba_ids, {k: found[n] for k, n in nba_ids.items() if n in found})

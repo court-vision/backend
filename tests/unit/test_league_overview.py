@@ -231,7 +231,8 @@ def espn(monkeypatch):
     """Stub the one ESPN read and the DB lookups around it."""
     from services import schedule_service
     from services.espn_service import EspnService
-    from services.player_value_service import PlayerValueService, ValueResult
+    from services.player_value_service import PlayerValueService
+    from services.stream_rank import PlayerPrices, RosterPrices
     from services.scoring.resolver import resolve_scoring
 
     calls = []
@@ -249,8 +250,10 @@ def espn(monkeypatch):
     monkeypatch.setattr(EspnService, "fetch_league", fetch)
     monkeypatch.setattr(lo, "run_db", run_db)
     monkeypatch.setattr(PlayerValueService, "scoring_for", lambda info, team_id=None: resolve_scoring(None))
-    monkeypatch.setattr(EspnService, "_values_for",
-                        lambda scoring, ids, **kw: {801: ValueResult(31.26, "rolling"), 901: ValueResult(None, None)})
+    async def prices(league_info, espn_ids, **kw):     # the pricing engine's; it doesn't price 901
+        return RosterPrices("fpts", {801: 1001, 901: 1002}, {801: PlayerPrices(31.26)})
+
+    monkeypatch.setattr(EspnService, "_prices", staticmethod(prices))
     monkeypatch.setattr("services.providers.identity.nba_ids_by_espn_id", lambda ids: {801: 1001, 901: 1002})
     monkeypatch.setattr(schedule_service, "get_espn_matchup_dates", lambda periods, mp, latest=None: weeks(mp))
     return calls

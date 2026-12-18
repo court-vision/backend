@@ -19,7 +19,8 @@ import pytz
 from core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
 from services import lineup_read_service as svc
-from services.player_value_service import ValueResult
+from services import stream_rank
+from services.stream_rank import PlayerPrices, RosterPrices
 from utils.espn_helpers import PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 from tests.conftest import espn_roster_filter
 
@@ -59,6 +60,10 @@ def _payload(requested, *, latest=TODAY, final=FINAL):
     }
 
 
+async def no_prices(league_info, espn_ids, **kwargs):
+    return RosterPrices("fpts", {}, {})
+
+
 @pytest.fixture
 def espn(monkeypatch):
     h = SimpleNamespace(calls=[], roster_for=[], latest=TODAY, final=FINAL)
@@ -76,7 +81,7 @@ def espn(monkeypatch):
     monkeypatch.setattr(svc.EspnService, "fetch_league", staticmethod(fake_fetch))
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(svc, "_games_on", lambda nba_date: [game])
-    monkeypatch.setattr(svc, "_values_for", lambda league_info, ids: ("fpts", {}, {}))
+    monkeypatch.setattr(stream_rank, "roster_prices", no_prices)
     monkeypatch.setattr(svc.schedule_service, "get_nba_today", lambda: _day(TODAY))
     monkeypatch.setattr(svc.schedule_service, "season_day", lambda d=None, season=None: (d - OPENING).days + 1)
     monkeypatch.setattr(svc.schedule_service, "date_for_espn_scoring_period", lambda p, season=None: _day(p))
@@ -192,73 +197,62 @@ def bare_read(period=None):
 
 @pytest.mark.unit
 def test_a_read_without_values_is_the_same_board_and_add_values_completes_it(espn, monkeypatch):
-    lookups = []
-
-    def values_for(league_info, espn_ids):
-        lookups.append(list(espn_ids))
-        return "cat_value", {1: ValueResult(1.75, "rolling")}, {1: 203999}
-
-    monkeypatch.setattr(svc, "_values_for", values_for)
-    full, bare = read(TODAY + 3), bare_read(TODAY + 3)
-
-    assert lookups == [[1]]                                          # the bare read asked for none
-    p = bare.players[0]
-    assert (p.avg_points, p.value_kind, p.value_source, p.nba_player_id) == (0.0, "fpts", None, None)
-    assert bare.model_dump(exclude={"players"}) == full.model_dump(exclude={"players"})
-    valued = asyncio.run(svc.LineupReadService.add_values(1, LEAGUE, bare))
-    assert lookups == [[1], [1]] and valued.model_dump() == full.model_dump()
-    p = valued.players[0]
-    assert (p.avg_points, p.value_kind, p.value_source, p.nba_player_id) == (1.75, "cat_value", "rolling", 203999)
-
-
-@pytest.mark.unit
-def test_a_failed_value_lookup_fails_neither_the_read_nor_add_values(espn, monkeypatch):
-    def down(league_info, espn_ids):
-        raise RuntimeError("database unavailable")
-
-    monkeypatch.setattr(svc, "_values_for", down)
-    full, bare = read(), bare_read()
-    valued = asyncio.run(svc.LineupReadService.add_values(1, LEAGUE, bare))
-    assert valued.model_dump() == full.model_dump() == bare.model_dump()
-
-
-# ---- the rest-of-season price (the Live rankings plan, step 8) --------------------------------
-
-
-@pytest.mark.unit
-def test_a_board_row_carries_the_players_rest_of_season_price(espn, monkeypatch):
-    """Rust plan step 4b: the figure is the pricing engine's (services/stream_rank.py), asked by the
-    board's NBA ids; a bare read asks for none."""
-    from services import stream_rank
-
+    """Rust plan step 7e: every figure on a row is the pricing engine's (services/stream_rank.py),
+    asked by ESPN id for the board's own day; a bare read asks for none."""
     asked = []
 
-    async def engine(league_info, nba_ids, **kwargs):
-        asked.append((dict(nba_ids), kwargs["context"]))
-        return {1: 31.25}
+    async def engine(league_info, espn_ids, **kwargs):
+        asked.append((list(espn_ids), kwargs["days"], kwargs["context"]))
+        return RosterPrices("cat_value", {1: 203999}, {1: PlayerPrices(1.75, (1.5,))})
 
-    monkeypatch.setattr(svc, "_values_for", lambda league_info, ids: ("fpts", {}, {1: 1641705}))
-    monkeypatch.setattr(stream_rank, "season_prices", engine)
-    full, bare = read(), bare_read()
+    monkeypatch.setattr(stream_rank, "roster_prices", engine)
+    full, bare = read(TODAY + 3), bare_read(TODAY + 3)
 
-    assert asked == [({1: 1641705}, {"team_id": 1, "caller": "lineup_read"})]
-    assert full.players[0].live_season == 31.25 and bare.players[0].live_season is None
+    assert asked == [([1], [_day(TODAY + 3)], {"team_id": 1, "caller": "lineup_read"})]   # the bare read asked for none
+    p = bare.players[0]
+    assert (p.avg_points, p.value_kind, p.value_source, p.nba_player_id) == (0.0, "fpts", None, None)
+    assert (p.live_season, p.live_night) == (None, None)
+    assert bare.model_dump(exclude={"players"}) == full.model_dump(exclude={"players"})
     valued = asyncio.run(svc.LineupReadService.add_values(1, LEAGUE, bare))
-    assert valued.players[0].live_season == 31.25 and valued.model_dump() == full.model_dump()
+    assert len(asked) == 2 and asked[1] == asked[0] and valued.model_dump() == full.model_dump()
+    p = valued.players[0]
+    assert (p.avg_points, p.value_kind, p.value_source, p.nba_player_id) == (1.75, "cat_value", "engine", 203999)
+    assert (p.live_season, p.live_night) == (1.75, 1.5)
+
+
+@pytest.mark.unit
+def test_a_player_the_engine_doesn_t_price_has_no_figure(espn, monkeypatch):
+    """No stored average stands in (step 7e): 0, with no source, and his NBA id still."""
+    async def engine(league_info, espn_ids, **kwargs):
+        return RosterPrices("fpts", {1: 1641705}, {})
+
+    monkeypatch.setattr(stream_rank, "roster_prices", engine)
+    p = read().players[0]
+    assert (p.avg_points, p.value_source, p.live_season, p.live_night, p.nba_player_id) == (0.0, None, None, None, 1641705)
 
 
 @pytest.mark.unit
 def test_a_board_the_engine_can_t_price_is_the_board_it_was(espn, monkeypatch):
-    """The prices sharpen a drop choice: one the service can't answer leaves them off, and the read
-    stands. Nothing prices them in Python."""
-    from services import optimizer_client, stream_rank
+    """The prices are never a reason to fail the read: one the service can't answer leaves them off,
+    the NBA ids read on their own, and the read stands. Nothing prices them in Python."""
+    from services import optimizer_client
 
-    assert read().players[0].live_season is None                     # nothing stored: the suite's default
-
-    async def cannot(league_info, nba_ids, **kwargs):
+    async def cannot(league_info, espn_ids, **kwargs):
         raise optimizer_client.unavailable()
 
-    monkeypatch.setattr(svc, "_values_for", lambda league_info, ids: ("fpts", {}, {1: 1641705}))
-    monkeypatch.setattr(stream_rank, "season_prices", cannot)
-    board = read()
-    assert board.players[0].live_season is None and board.players[0].nba_player_id == 1641705
+    monkeypatch.setattr(stream_rank, "roster_prices", cannot)
+    monkeypatch.setattr(svc, "nba_ids_by_espn_id", lambda ids: {1: 1641705})
+    full, bare = read(), bare_read()
+    p = full.players[0]
+    assert (p.avg_points, p.value_source, p.live_season, p.nba_player_id) == (0.0, None, None, 1641705)
+    valued = asyncio.run(svc.LineupReadService.add_values(1, LEAGUE, bare))
+    assert valued.model_dump() == full.model_dump()
+    # a category league's board stays in category value without its prices (the planner's units)
+    monkeypatch.setattr(stream_rank, "_scoring", lambda league_info, team_id: {"categories": [{"key": "pts"}]})
+    assert {p.value_kind for p in read().players} == {"cat_value"}
+
+    def down(ids):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(svc, "nba_ids_by_espn_id", down)
+    assert read().players[0].nba_player_id is None

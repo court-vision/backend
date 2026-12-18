@@ -6,19 +6,16 @@ matchups (`services.league_values`).
 The reads are the league projection's (`services.league_projection_service`): one ESPN
 league read with every roster, the morning's live projection, the season calendar, and
 today's games so far. Beside them, ESPN's free agents and waiver claims for the league,
-most-owned first (the Week desk market's read), valued the same way: off the live
-projection when the morning's snapshot carries them, else off stored stats with a full
-chance (none when ESPN lists them OUT, or when they haven't played this season:
-`league_projection_service.unplayed`; ESPN's list still prices such a player off last
-season). Every player is valued under the league's own point weights, never the team's
-display preview.
+most-owned first (the Week desk market's read), priced the same way: by the engine,
+and one it doesn't carry counts for no games (no stored-stats value stands in since Rust
+plan step 7e). Every player is valued under the league's own point weights, never the
+team's display preview.
 
 A free agent list that doesn't load prices the rosters alone, and says so. ESPN points
 leagues only, as the league projection: the same 400 codes for anything else.
 
 The features service prices the window (`league_projection_service.rust_answer`): every player's
-nights from the pricing engine's newest state, those the snapshot doesn't carry at the values
-above. When it can't, the desk shows the error.
+nights from the pricing engine's newest state. When it can't, the desk shows the error.
 """
 
 from __future__ import annotations
@@ -82,11 +79,8 @@ def value_free_agents(free_agents: list, league_info: LeagueInfo, snapshot, rost
                               slots=slots, timeline=row.timeline, player_id=nba, projected=True,
                               espn_id=f.player_id)
         else:
-            idle = lps.unplayed(nba, snapshot, f.value_source)
-            out_now = idle or (f.injury_status or "").upper() == "OUT"
-            p = lp.ProjPlayer(name=f.name, team=team, value=max(f.avg_points or 0.0, 0.0), slots=slots,
-                              chance=0.0 if out_now else 1.0, player_id=nba, projected=False, unplayed=idle,
-                              espn_id=f.player_id)
+            p = lp.ProjPlayer(name=f.name, team=team, value=0.0, slots=slots, chance=0.0, player_id=nba,
+                              projected=False, espn_id=f.player_id)
         out.append((f, p))
     return out
 
@@ -109,7 +103,7 @@ def _named(names: Sequence[str], shown: int = 3) -> str:
 
 def notes_for(result: dict[str, Any], snapshot_as_of: Optional[date], unprojected: int,
               free_agents_read: Optional[int], mine: Optional[int], unplayed: Sequence[str] = ()) -> list[str]:
-    """`unprojected` counts the players valued off stored stats; `unplayed` names those
+    """`unprojected` counts the players the engine doesn't price; `unplayed` names those
     who haven't played this season, counted for no games."""
     notes = []
     gaps = result["window"]["incomplete_weeks"]
@@ -118,12 +112,11 @@ def notes_for(result: dict[str, Any], snapshot_as_of: Optional[date], unprojecte
         notes.append(f"The calendar is missing games in week{'s' if len(gaps) > 1 else ''} {weeks} that the NBA "
                      "hasn't scheduled yet, so every player is undercounted there alike.")
     if snapshot_as_of is None:
-        notes.append("No live projection this morning: players are valued off stored stats and expected to "
-                     "play every game.")
+        notes.append("No live projection this morning, so no player is priced.")
     elif unprojected:
         one = unprojected == 1
-        notes.append(f"{unprojected} player{'' if one else 's'} had no live projection and "
-                     f"{'is' if one else 'are'} valued off stored stats.")
+        notes.append(f"{unprojected} player{'' if one else 's'} had no live projection, so "
+                     f"{'he counts' if one else 'they count'} for no games.")
     if unplayed:
         one = len(unplayed) == 1
         notes.append(f"{_named(unplayed)} {'hasn' if one else 'haven'}'t played this season, so "

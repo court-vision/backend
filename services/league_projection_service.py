@@ -6,10 +6,10 @@ then the features service's league projection, priced by the pricing engine ther
 the error (`fantasy_client.unavailable`).
 
 The read is the same one Dime's get_league makes with all rosters. Each rostered
-player is valued under the league's own point weights: his live-projection line per
-game and his chance to play each game when the morning's snapshot carries him, else
-his stored-stats value with a full chance (none when ESPN lists him OUT, or when he
-hasn't played this season: `unplayed`), and he is counted in `players_unprojected`.
+player is priced by the engine under the league's own point weights: his line per game
+and his chance to play each game. One it doesn't carry (not on an NBA roster, no
+preseason projection) counts for no games, with no stored-stats value standing in (Rust
+plan step 7e), and he is counted in `players_unprojected`.
 
 The current matchup starts from the live score when today's games can be read
 (`GamesService`, the same live overlay the schedule shows): ESPN's settled score
@@ -297,36 +297,20 @@ def parse_inputs(payload: Mapping[str, Any], mine: Optional[int]) -> tuple[list,
     return standings, pairings, rosters
 
 
-# PlayerValueService's sources off this season's games (the rolling window, or its recent
-# average); "baseline" is last season's per game, "provider" is ESPN's own number
-THIS_SEASON_SOURCES = frozenset({"rolling", "recent"})
-
-
-def unplayed(nba: Optional[int], snapshot, source: Optional[str]) -> bool:
-    """Whether a player the morning's live projection leaves out hasn't played this season.
-    It carries every player who has played (and those its preseason priors expect to), so
-    one it would know by his NBA id and leaves out hasn't, unless our stored games have him
-    playing lately (a debut since an older snapshot). His stored value is then last
-    season's, or ESPN's, so he counts for no games until he plays."""
-    return (snapshot is not None and nba is not None and nba not in snapshot.players
-            and source not in THIS_SEASON_SOURCES)
-
-
 def value_players(rosters: list, league_info: LeagueInfo, today: date):
-    """Every rostered player as a ProjPlayer. Sync: runs through run_db."""
-    from services.espn_service import EspnService
+    """Every rostered player as a ProjPlayer: one the morning's snapshot doesn't carry plays no
+    games (the engine prices whom it carries now, `projected` is the snapshot's word). Sync: runs
+    through run_db."""
     from services.player_value_service import PlayerValueService
     from services.providers.identity import nba_ids_by_espn_id
 
     # the league's own points, never the team's display preview: a points team shown as
-    # categories would otherwise value its stored-stats players in category units
+    # categories would otherwise value its players in category units
     scoring = PlayerValueService.scoring_for(league_info.model_copy(update={"scoring_preview": None}))
     espn_ids = sorted({e.player_id for _, _, entries in rosters for e in entries})
     nba_ids = nba_ids_by_espn_id(espn_ids)
     snapshot = live_projection.load(settings.nba_season, today)
     live = snapshot.players if snapshot is not None else {}
-    missing = [e for e in espn_ids if nba_ids.get(e) not in live]
-    stored = EspnService._values_for(scoring, missing) if missing else {}
 
     out = []
     for tid, name, entries in rosters:
@@ -344,14 +328,9 @@ def value_players(rosters: list, league_info: LeagueInfo, today: date):
                     espn_id=e.player_id,
                 ))
             else:
-                valued = stored.get(e.player_id)
-                value = valued.value if valued is not None and valued.value is not None else 0.0
-                idle = unplayed(nba, snapshot, valued.source if valued is not None else None)
-                out_now = idle or (e.injury_status or "").upper() == "OUT"
                 players.append(lp.ProjPlayer(
-                    name=e.name, team=espn_team, value=max(value, 0.0), slots=slots,
-                    chance=0.0 if out_now else 1.0, player_id=nba, projected=False, slot=slot,
-                    unplayed=idle, espn_id=e.player_id,
+                    name=e.name, team=espn_team, value=0.0, slots=slots, chance=0.0, player_id=nba,
+                    projected=False, slot=slot, espn_id=e.player_id,
                 ))
         out.append(lp.Roster(league_team_id=tid, team_name=name, players=tuple(players)))
     return tuple(out), snapshot
@@ -368,13 +347,12 @@ def notes_for(result: Mapping[str, Any], snapshot_as_of: Optional[date], mine: O
                      "hasn't scheduled yet, so every roster is undercounted there; the weekly averages leave "
                      "them out.")
     if snapshot_as_of is None:
-        notes.append("No live projection this morning: players are valued off stored stats and expected to "
-                     "play every game.")
+        notes.append("No live projection this morning, so no player is priced.")
     unprojected = sum(len(t["players_unprojected"]) for t in result["teams"])
     if snapshot_as_of is not None and unprojected:
         one = unprojected == 1
-        notes.append(f"{unprojected} rostered player{'' if one else 's'} had no live projection and "
-                     f"{'is' if one else 'are'} valued off stored stats.")
+        notes.append(f"{unprojected} rostered player{'' if one else 's'} had no live projection, so "
+                     f"{'he counts' if one else 'they count'} for no games.")
     if mine is None:
         notes.append("Court Vision could not tell which team in this league is yours.")
     if tiebreaker == "head_to_head" and not result["in_playoffs"]:

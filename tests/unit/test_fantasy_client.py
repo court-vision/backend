@@ -96,9 +96,10 @@ def test_the_request_names_each_player_as_the_engine_knows_him():
     wemby, out, rookie = req["rosters"][0]["players"]
     assert wemby == {"name": "Victor Wembanyama", "espn_id": 5104157, "player_id": 1641705, "team": "SAS",
                      "slots": ["PG", "UT"], "slot": "UT"}            # the engine prices him
-    assert (out["team"], out["fallback"]) == ("NOP", {"value": 20.0, "chance": 0.0, "unplayed": False})
-    assert (rookie["team"], rookie["fallback"]) == ("GSW", {"value": 15.0, "chance": 0.0, "unplayed": True})
-    assert req["free_agents"][0]["team"] == "PHX" and "fallback" not in req["free_agents"][0]
+    # one the engine doesn't price plays no games: no stored figure goes with him (Rust plan step 7e)
+    assert (out["team"], rookie["team"]) == ("NOP", "GSW")
+    assert not any("fallback" in p for p in (wemby, out, rookie, req["free_agents"][0]))
+    assert req["free_agents"][0]["team"] == "PHX"
     assert req["standings"][0]["points_against"] == 0.0
     assert req["schedule"][0] == {"matchup": 1, "home": 1, "away": None, "home_score": 120.5, "away_score": None,
                                   "winner": None}

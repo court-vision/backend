@@ -88,6 +88,9 @@ class MatchupData(ApiModel):
     settings_synced: bool = False
     category_comparison: Optional[CategoryComparison] = None
     projected_category_comparison: Optional[CategoryComparison] = None
+    # False when the pricing engine couldn't price a points league's rosters (Rust plan step 7e):
+    # the projected scores are then only the scores so far, and the winner and margin follow them
+    projection_available: bool = True
 
 
 # ------------------------------- Request/Response Models ------------------------------- #
@@ -186,6 +189,7 @@ class LiveMatchupData(ApiModel):
     # hands it back as `reuse_from` to let its next answer stand on a read no
     # older than this one (services/matchup_hold.py).
     provider_read_ms: Optional[int] = None
+    projection_available: bool = True   # as MatchupData's: False when the engine couldn't price it
 
 
 class LiveMatchupResp(BaseResponse):

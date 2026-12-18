@@ -123,7 +123,7 @@ def test_a_free_agent_list_that_doesn_t_load_is_none(monkeypatch):
     assert asyncio.run(lvs.read_free_agents(info)) is None
 
 
-def test_free_agents_are_valued_off_the_live_projection_and_else_off_stored_stats(monkeypatch):
+def test_free_agents_are_valued_off_the_live_projection_and_else_play_no_games(monkeypatch):
     from services import live_projection
     from services.player_value_service import PlayerValueService
     from services.providers import identity
@@ -148,15 +148,12 @@ def test_free_agents_are_valued_off_the_live_projection_and_else_off_stored_stat
     live, stored, hurt, idle, debut = (p for _, p in out)
     assert (live.value, live.team, live.timeline, live.projected, live.player_id) == (24.0, "DEN", timeline, True, 1)
     assert live.slots == {"PG", "G", "UT"} and lv.positions(live.slots) == ["PG"]
-    assert (stored.value, stored.chance, stored.projected, stored.unplayed) == (15.0, 1.0, False, False)
-    assert (hurt.chance, hurt.unplayed) == (0.0, False)
-    # the projection carries everyone who has played: one it leaves out, valued off last season, hasn't
-    assert (idle.value, idle.chance, idle.projected, idle.unplayed) == (42.1, 0.0, False, True)
-    # ...unless our own games have him playing lately (a debut since the snapshot)
-    assert (debut.chance, debut.unplayed) == (1.0, False)
-    # with no snapshot this morning there is nothing to tell by: stored stats, every game
-    idle = next(p for f, p in lvs.value_free_agents(listed, info, None, {101}) if f.name == "Idle")
-    assert (idle.chance, idle.unplayed) == (1.0, False)
+    # one the morning's projection doesn't carry plays no games: no stored average stands in
+    # (Rust plan step 7e), whatever ESPN lists him at
+    for p, nba in ((stored, None), (hurt, None), (idle, 4), (debut, 5)):
+        assert (p.value, p.chance, p.projected, p.player_id) == (0.0, 0.0, False, nba)
+    # with no snapshot this morning nobody is priced
+    assert all(p.value == 0.0 and p.chance == 0.0 for _, p in lvs.value_free_agents(listed, info, None, {101}))
 
 
 def _fake_reads(monkeypatch, listed, today_left=None):
@@ -247,7 +244,7 @@ def test_a_free_agent_who_hasn_t_played_counts_for_no_games_and_is_named(monkeyp
 def test_the_notes_count_the_unprojected_apart_from_the_unplayed():
     result = {"window": {"incomplete_weeks": []}}
     assert lvs.notes_for(result, MON, 2, 150, 1, ["Kevin Porter Jr."]) == [
-        "2 players had no live projection and are valued off stored stats.",
+        "2 players had no live projection, so they count for no games.",
         "Kevin Porter Jr. hasn't played this season, so he counts for no games."]
     assert lvs.notes_for(result, MON, 0, 150, 1, ["A", "B"]) == [
         "A and B haven't played this season, so they count for no games."]

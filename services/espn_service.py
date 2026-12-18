@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Sequence
 
 import pytz
@@ -11,7 +11,7 @@ from services import espn_trim
 from services.espn_team_match import find_espn_team
 from services.nba_id_resolver import nba_ids_by_espn_id
 from services.providers.http import provider_get
-from services.player_value_service import PlayerValueService, ValueResult
+from services.player_value_service import PlayerValueService
 from services.scoring.models import CategoryTeamScoreData, StatLine
 from services.scoring.providers.espn_settings import parse_espn_category_score, statline_from_espn_stats
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
@@ -25,6 +25,7 @@ from schemas.common import ApiStatus
 from services.schedule_service import (
     get_current_matchup,
     get_espn_matchup_dates,
+    get_nba_today,
     get_remaining_games,
 )
 
@@ -137,14 +138,8 @@ class Player(object):
                         self.stats[id]['avg'] = None
                         self.stats[id]['total'] = {STATS_MAP.get(i, i): split['stats'][i] for i in split['stats'].keys() if STATS_MAP.get(i) != ''}
         self.total_points = self.stats.get(f'{year}_total', {}).get('applied_total', 0)
+        # ESPN's own average (not what we show: `EspnService._to_player_resps` prices off the engine)
         self.avg_points = self.stats.get(f'{year}_total', {}).get('applied_avg', 0)
-        if not self.avg_points and self.stats.get(f'{year}_total', {}).get('avg_raw'):
-            # Category leagues: ESPN's appliedAverage is 0, so value the player with the default
-            # points formula over their raw per-game averages. This is only the last-resort
-            # fallback: EspnService._to_player_resps overwrites avg_points from our stored stats.
-            from services.scoring.points import DEFAULT_POINTS
-            from services.scoring.providers.espn_settings import statline_from_espn_stats
-            self.avg_points = round(DEFAULT_POINTS.score(statline_from_espn_stats(self.stats[f'{year}_total']['avg_raw'])), 2)
         self.projected_total_points= self.stats.get(f'{year}_projected', {}).get('applied_total', 0)
         self.projected_avg_points = self.stats.get(f'{year}_projected', {}).get('applied_avg', 0)
 
@@ -289,36 +284,33 @@ class EspnService:
             return resolve_scoring(None, getattr(league_info, "scoring_preview", None))
 
     @staticmethod
-    def _values_for(scoring: ResolvedScoring, espn_ids: list[int], **kwargs) -> dict[int, ValueResult]:
-        """avg_points from our stored stats for a set of ESPN ids; {} if the lookup fails."""
+    async def _prices(league_info: LeagueInfo, espn_ids: list[int], *, caller: str, days=(),
+                      scoring: Optional[ResolvedScoring] = None):
+        """Players' prices off the pricing engine by ESPN id (`services.stream_rank.roster_prices`):
+        the per-game figure every read here shows (Rust plan step 7e). None when the features
+        service can't answer: the read goes on without figures, never fails on them."""
+        from services import stream_rank
+
         try:
-            return PlayerValueService.avg_points_for(scoring, espn_ids=espn_ids, **kwargs)
+            return await stream_rank.roster_prices(league_info, espn_ids, days=days, resolved=scoring,
+                                                   context={"caller": caller})
         except Exception as exc:
-            get_logger().warning("espn_avg_points_lookup_failed", error=str(exc))
-            return {}
+            get_logger().warning("espn_prices_failed", caller=caller, error=f"{type(exc).__name__}: {exc}")
+            return None
 
     @staticmethod
-    def _to_player_resps(players: list["Player"], league_info: LeagueInfo) -> list[PlayerResp]:
-        """PlayerResps with `avg_points` computed the same way for every provider:
-        fantasy points under the league's weights, or the category value proxy for
-        H2H-category leagues, from our stored stats (rolling window, then last
-        season's baseline). ESPN's own number -- appliedAverage, or the default
-        formula over its raw averages -- is only the last resort for a player we
-        know nothing about.
+    def _to_player_resps(players: list["Player"], prices, value_kind: str) -> list[PlayerResp]:
+        """PlayerResps with `avg_points` the pricing engine's per-game price, the same for every
+        provider: fantasy points under the league's weights, or the category value in an H2H
+        category league (`value_kind`; `prices`: a `stream_rank.RosterPrices`, None when it couldn't
+        answer). A player it doesn't price has none: no stored average stands in (step 7e).
         """
-        scoring = EspnService._scoring_for(league_info)
-        value_kind = PlayerValueService.value_kind_for(scoring)
-        values = EspnService._values_for(scoring, [p.playerId for p in players])
-
         team_abbrev_corrections = TEAM_ABBREV_CORRECTIONS
         pos_to_keep = {"PG", "SG", "SF", "PF", "C", "G", "F"}
         out: list[PlayerResp] = []
         for player in players:
-            valued = values.get(player.playerId)
-            if valued is not None and valued.value is not None:
-                avg_points, source = valued.value, valued.source
-            else:
-                avg_points, source = player.avg_points, "provider"
+            per_game = prices.per_game(player.playerId) if prices is not None else None
+            avg_points, source = (per_game, "engine") if per_game is not None else (0.0, None)
             out.append(PlayerResp(
                 player_id=player.playerId,
                 name=player.name,
@@ -379,7 +371,10 @@ class EspnService:
         data = await provider_get("espn", endpoint, params=params, headers=headers,
                             cookies=EspnService._cookies(league_info), expect_key="players")
         players = [Player(player, league_info.year) for player in data['players']]
-        return await run_db("espn.value_free_agents", EspnService._to_player_resps, players, league_info)
+        scoring = await run_db("espn.free_agent_scoring", EspnService._scoring_for, league_info)
+        prices = await EspnService._prices(league_info, [p.playerId for p in players], caller="free_agents",
+                                           scoring=scoring)
+        return EspnService._to_player_resps(players, prices, PlayerValueService.value_kind_for(scoring))
 
     @staticmethod
     async def get_player_pool_entries(
@@ -576,19 +571,23 @@ class EspnService:
         def _entry_player(entry: dict) -> dict:
             return entry.get('playerPoolEntry', {}).get('player', {}) or entry.get('player', {})
 
-        # Our own per-player values for both rosters in one lookup: the category value
-        # for category leagues (so matchup figures agree with the streamer finder and the
-        # optimizer), and the rolling/baseline fpts that stands in when ESPN has no
-        # average yet (opening week) for points leagues.
-        our_values = await run_db(
-            "espn.value_matchup_players",
-            EspnService._values_for,
-            scoring,
+        # Both rosters priced by the pricing engine in one call (Rust plan step 7e): each player's
+        # per-game figure (the category value in a category league) and his expected points on each
+        # day left in the matchup period (a playoff round can span two weeks), which the projection sums.
+        today = get_nba_today()
+        week = get_current_matchup(today) if matchup_dates is None else None
+        span = matchup_dates or ((week["start_date"], week["end_date"]) if week else None)
+        days_left = [] if span is None else [
+            span[0] + timedelta(days=i) for i in range((span[1] - span[0]).days + 1)
+            if span[0] + timedelta(days=i) >= today]
+        prices = await EspnService._prices(
+            league_info,
             [
                 _entry_player(entry).get('id', 0)
                 for team_data in (our_team, opponent_team)
                 for entry in team_data.get('roster', {}).get('entries', [])
             ],
+            caller="matchup", days=days_left, scoring=scoring,
         )
 
         def build_roster(team_data: dict) -> tuple[list[MatchupPlayerResp], float, list]:
@@ -616,9 +615,9 @@ class EspnService:
                 injured = player_data.get('injured', False)
                 injury_status = player_data.get('injuryStatus')
 
-                # Get stats for the selected window
+                # ESPN's own figures: its average line for the selected window (a category
+                # league's projected comparison) and its projected total
                 stats = player_data.get('stats', [])
-                avg_points = 0.0
                 projected_points = 0.0
 
                 avg_line = StatLine()
@@ -626,29 +625,24 @@ class EspnService:
                     if stat_split.get('seasonId') == league_info.year:
                         stat_id = str(stat_split.get('id', ''))
                         if stat_id.startswith(window_prefix):
-                            avg_points = round(stat_split.get('appliedAverage', 0) or 0, 2)
                             avg_line = statline_from_espn_stats(stat_split.get('averageStats'))
                         elif stat_id.startswith('10'):  # Projected
                             projected_points = round(stat_split.get('appliedTotal', 0), 2)
-                ours = our_values.get(player_id)
-                if ours is not None and ours.value is not None and (scoring.is_categories or not avg_points):
-                    avg_points = ours.value
-                    value_source = ours.source
-                elif not avg_points and any(getattr(avg_line, k) for k in StatLine.ROW_KEYS):
-                    # Last resort (no stored stats for this player): value the player with the
-                    # league's point weights (default formula) over ESPN's raw averages.
-                    avg_points = round(scoring.points.score(avg_line), 2)
-                    value_source = "provider"
-                else:
-                    value_source = "provider" if avg_points else None
+                # His price off the pricing engine; one it doesn't price counts nothing
+                priced = prices.priced.get(player_id) if prices is not None else None
+                per_game = priced.per_game if priced is not None else None
+                avg_points = per_game if per_game is not None else 0.0
+                value_source = "engine" if per_game is not None else None
+                left = prices.left(player_id) if prices is not None else 0.0
 
                 # Calculate games remaining for this player using schedule service
                 games_remaining = get_remaining_games(team_abbrev)
 
-                # Only add to projection if not on IR and not injured
+                # Only add to projection if not on IR and not injured: each game left at what
+                # the engine expects him to score that night
                 counts_toward_projection = lineup_slot not in ('IR', '') and not injured
                 if counts_toward_projection:
-                    projected_total += avg_points * games_remaining
+                    projected_total += left
                 proj_inputs.append((avg_line, games_remaining, counts_toward_projection))
 
                 player = MatchupPlayerResp(
@@ -675,7 +669,7 @@ class EspnService:
         opponent_roster, opponent_projected, opp_inputs = build_roster(opponent_team)
 
         # Terminal panels navigate by NBA player ID; ESPN rosters carry ESPN's.
-        nba_id_map = await run_db(
+        nba_id_map = prices.nba_ids if prices is not None else await run_db(
             "espn.matchup_nba_ids",
             nba_ids_by_espn_id,
             [p.player_id for p in (*our_roster, *opponent_roster)],
@@ -748,6 +742,8 @@ class EspnService:
             settings_synced=scoring.settings_synced,
             category_comparison=category_comparison,
             projected_category_comparison=projected_category_comparison,
+            # a category league projects on ESPN's own lines; a points league on the engine's prices
+            projection_available=prices is not None or scoring.is_categories,
         )
 
         return MatchupResp(

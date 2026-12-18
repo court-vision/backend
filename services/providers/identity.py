@@ -90,3 +90,37 @@ def nba_ids_by_name(names: list[str]) -> dict[str, int]:
             None if row.name_normalized in resolved else row.id
         )
     return {name: pid for name, pid in resolved.items() if pid is not None}
+
+
+def nba_ids_by_name_and_team(players: list[tuple[str, Optional[str]]]) -> dict[str, int]:
+    """`nba_ids_by_name` for players given with their NBA team (normalized name, team
+    abbreviation), as a Yahoo roster gives them: a name two players in play share resolves to the
+    one whose latest season row is on that team, as the stored-value lookups did before Rust plan
+    step 7e. A shared name the team doesn't settle (no team given, or not exactly one on it) stays
+    unresolved, for the reason `nba_ids_by_name` gives."""
+    from db.models.nba.player_season_stats import PlayerSeasonStats
+    from utils.espn_helpers import normalize_nba_abbrev
+
+    names = sorted({n for n, _ in players if n})
+    if not names:
+        return {}
+    found: dict[str, list[int]] = {}
+    for row in (
+        PlayerModel.select(PlayerModel.id, PlayerModel.name_normalized)
+        .where(PlayerModel.name_normalized.in_(names) & PlayerModel.in_play())
+    ):
+        found.setdefault(row.name_normalized, []).append(row.id)
+    out = {n: ids[0] for n, ids in found.items() if len(ids) == 1}
+    teams = {n: normalize_nba_abbrev(t) for n, t in players if t and len(found.get(n, ())) > 1}
+    if teams:
+        shared = [i for n in teams for i in found[n]]
+        season = PlayerSeasonStats.available_season()
+        team_of = {
+            row.player_id: normalize_nba_abbrev(row.team_id) if row.team_id else None
+            for row in PlayerSeasonStats.latest_per_player(season).where(PlayerSeasonStats.player.in_(shared))
+        }
+        for n, team in teams.items():
+            on_team = [i for i in found[n] if team_of.get(i) == team]
+            if len(on_team) == 1:
+                out[n] = on_team[0]
+    return out

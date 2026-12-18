@@ -478,6 +478,8 @@ async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str,
     prices = await ai_prices.roster_prices(
         league_info, args.team_id, [p.nba_player_id for p in [*md.your_team.roster, *md.opponent_team.roster]])
     mine = [_roster_row(p, protected, prices) for p in md.your_team.roster]
+    # A points projection the pricing engine couldn't make is no projection: not the score so far
+    projected = getattr(md, "projection_available", True)
     return {
         "team_id": args.team_id,
         "matchup_period": md.matchup_period,
@@ -486,10 +488,12 @@ async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str,
         "scoring": md.scoring_format,
         "window": args.window,
         "you": {"team_name": md.your_team.team_name, "score": md.your_team.current_score,
-                "projected": md.your_team.projected_score},
+                "projected": md.your_team.projected_score if projected else None},
         "opponent": {"team_name": md.opponent_team.team_name, "score": md.opponent_team.current_score,
-                     "projected": md.opponent_team.projected_score},
-        "projected_margin": md.projected_margin,
+                     "projected": md.opponent_team.projected_score if projected else None},
+        "projected_margin": md.projected_margin if projected else None,
+        **({} if projected else {"projection_note": "The pricing engine couldn't price the rosters just now, "
+                                                    "so there is no projected score; try again shortly."}),
         **(await _win_chance(md, league_info, args.team_id)),
         "categories": _categories(md),
         "your_roster": mine,
@@ -903,11 +907,12 @@ AGENT_READ_TOOLS: list[dict[str, Any]] = [
             "score so far and both projected finals, as the Home desk shows it; in a points league those "
             "finals price each game left at the pricing engine's expected points and are given as "
             "win_chance_finals, which can differ from `projected`), and both rosters (slot, "
-            "games left this matchup, injury, avg_value over the window). In a points league a player "
+            "games left this matchup, injury, avg_value: the pricing engine's expected value a game "
+            "over the rest of the season, 0 for a player it doesn't price). In a points league a player "
             "also carries ros_per_game where the live projection prices him: expected points a game "
             "over the rest of the season on his team's schedule, games he is likely to miss counted "
             "against him. It is the price a drop is weighed at, in the same units as get_free_agents' "
-            "expected figures, so weigh a pickup against a drop on those, not on avg_value. In a "
+            "expected figures, so weigh a pickup against a drop on those. In a "
             "categories league, `categories` gives each category's current and projected totals for "
             "both sides and who leads; `score` and `projected` are then categories won. avg_value is "
             "fantasy points in a points league and a category value score in a categories league."
@@ -917,7 +922,7 @@ AGENT_READ_TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "team_id": _TEAM_ID,
                 "window": {"type": "string", "enum": ["season", "last_7", "last_14", "last_30"],
-                           "description": "The window avg_value is averaged over (default season)"},
+                           "description": "The window a categories league's projected totals are averaged over (default season)"},
             },
             "required": ["team_id"],
             "additionalProperties": False,

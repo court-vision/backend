@@ -208,38 +208,27 @@ def test_values_scored_late_in_a_loads_life_refresh_with_the_load(pools, monkeyp
     """A scored entry is tied to the load it came from: the 8-cat values scored at
     TTL-1 off the 9-cat league's load must move to the new snapshot when that load
     does (TTL+1), not a whole TTL after they were scored."""
-    from types import SimpleNamespace
-
     now = [1000.0]
     for cache in (pvs._POOL_CACHE, pvs._SCORED_CACHE):
         monkeypatch.setattr(cache, "_clock", lambda: now[0])
-    proj = SimpleNamespace(player_id=ROLLING[3].id, projected_gp=60,
-                           player=SimpleNamespace(name="Player 3", name_normalized="player 3"),
-                           **{k: getattr(ROLLING[0].line, k) * 1.2 for k in StatLine.ROW_KEYS})
-    monkeypatch.setattr(PlayerValueService, "projections_by_espn_id",
-                        staticmethod(lambda espn_ids, season=None: {50003: proj}))
-    eight_league = _league_scoring(EIGHT_CAT)
     ttl = settings.category_value_cache_ttl_seconds
 
     PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)                 # t=0: the load, 9-cat scored
     now[0] += ttl - 1
     eight_before = PlayerValueService.category_value_by_espn_id(ESPN_IDS, EIGHT_CAT)  # t=TTL-1: 8-cat scored off it
-    projected_before = PlayerValueService.projected_value_by_espn_id(eight_league, [50003])
     assert eight_before == _expected(ROLLING, EIGHT_CAT)
 
     pools.state["rolling"] = list(reversed(_pool(40, seed=11)))     # post-game writes a new snapshot
     now[0] += 2                                                      # t=TTL+1: the load has expired
     eight_after = PlayerValueService.category_value_by_espn_id(ESPN_IDS, EIGHT_CAT)
-    projected_after = PlayerValueService.projected_value_by_espn_id(eight_league, [50003])
     nine_after = PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)
 
     assert eight_after != eight_before and eight_after == _expected(pools.state["rolling"], EIGHT_CAT)
     assert nine_after == _expected(pools.state["rolling"], NINE_CAT)
     assert pools.calls == {"rolling": 2, "baseline": 0, "scored": 4}   # one reload, each category set rescored once
 
-    _disable_cache(monkeypatch)                                      # board values and projection: one snapshot
+    _disable_cache(monkeypatch)                                      # the cache serves what a fresh read would
     assert PlayerValueService.category_value_by_espn_id(ESPN_IDS, EIGHT_CAT) == eight_after
-    assert PlayerValueService.projected_value_by_espn_id(eight_league, [50003]) == projected_after != projected_before
 
 
 # ---- a snapshot still being written: served, never kept -------------------------------------
@@ -376,29 +365,6 @@ def test_callers_cannot_corrupt_the_cached_pool_or_values(pools):
     assert PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS) == reference
     assert len(PlayerValueService._category_pool(14)[1]) == len(ROLLING)
     assert pools.calls["rolling"] == 1
-
-
-# ---- the projection path reads the same pool -------------------------------------------------
-
-
-@pytest.mark.unit
-def test_the_projection_path_reuses_the_cached_pool(pools, monkeypatch):
-    from types import SimpleNamespace
-
-    proj = SimpleNamespace(player_id=ROLLING[3].id, projected_gp=60,
-                           player=SimpleNamespace(name="Player 3", name_normalized="player 3"),
-                           **{k: getattr(ROLLING[0].line, k) * 1.2 for k in StatLine.ROW_KEYS})
-    monkeypatch.setattr(PlayerValueService, "projections_by_espn_id",
-                        staticmethod(lambda espn_ids, season=None: {50003: proj}))
-    scoring = _league_scoring()
-
-    PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS)
-    cached = PlayerValueService.projected_value_by_espn_id(scoring, [50003])
-    assert pools.calls["rolling"] == 1           # no second load for the projection
-
-    _disable_cache(monkeypatch)
-    assert PlayerValueService.projected_value_by_espn_id(scoring, [50003]) == cached
-    assert pools.calls["rolling"] == 2 and cached[50003] > 0
 
 
 @pytest.mark.unit
