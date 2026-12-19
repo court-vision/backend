@@ -97,6 +97,19 @@ def test_the_account_picks_round_trip_and_stay_when_left_out(integration_db):
     assert stored(user) is None
 
 
+def test_a_channels_save_keeps_every_other_setting(integration_db):
+    user = _user(1)
+    put(user, lineup_alerts_enabled=False, alert_minutes_before=60, auto_lineup_enabled=True,
+        late_scratch_level="act", email="wemby@courtvision.dev", delivery="push")
+    data = put(user, channels={"late_scratch": "push"})
+    assert (data.lineup_alerts_enabled, data.alert_minutes_before, data.auto_lineup_enabled) == (False, 60, True)
+    assert (data.late_scratch_level, data.email, data.delivery) == ("act", "wemby@courtvision.dev", "push")
+    assert data.channels == {"late_scratch": "push"}
+    # A null level or delivery keeps the stored one; a null email clears the address
+    data = put(user, late_scratch_level=None, delivery=None, email=None)
+    assert (data.late_scratch_level, data.delivery, data.email) == ("act", "push", None)
+
+
 def test_an_account_without_a_row_has_no_picks(integration_db):
     assert route.get_preferences.__wrapped__(_user(1)).data.channels == {}
 

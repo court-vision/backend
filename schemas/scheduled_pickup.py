@@ -123,6 +123,7 @@ class PickupResult(ApiModel):
     verified: Optional[bool] = None              # executed: the re-read showed the add (and the drop gone)
     audit_id: Optional[int] = None
     next_attempt_at: Optional[datetime] = None   # deferred: when it is tried again
+    lane_id: Optional[int] = None                # a stream lane's pickup, even when `lane` couldn't be read
     lane: Optional[PickupLane] = None            # a stream lane's pickup
 
 

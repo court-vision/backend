@@ -8,6 +8,7 @@ against Postgres is tests/integration/test_push_devices_integration.py.
 
 import contextlib
 import json
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -155,8 +156,22 @@ def test_a_lanes_pickup_goes_by_the_stream_lane_pick(account):
     service = NotificationService()
     service.send_scheduled_pickup_result(USER, TEAM, result)
     service.send_scheduled_pickup_result(USER, TEAM, {**result, "lane": {"last_day": False}})
-    assert [kind for kind, _ in account.routed] == ["scheduled_pickup", "stream_lane"]
-    assert [p["kind"] for _, p in account.pushed[::2]] == ["scheduled_pickup", "stream_lane"]
+    # The lane's bookkeeping failed, so only its id came through: still the lane's
+    service.send_scheduled_pickup_result(USER, TEAM, {**result, "lane_id": 3, "lane": None})
+    assert [kind for kind, _ in account.routed] == ["scheduled_pickup", "stream_lane", "stream_lane"]
+    assert [p["kind"] for _, p in account.pushed[::2]] == ["scheduled_pickup", "stream_lane", "stream_lane"]
+
+
+def test_a_pickup_result_carries_its_lane_even_when_the_lanes_details_failed():
+    from services.scheduled_pickup_service import ScheduledPickupService
+
+    row = SimpleNamespace(id=1, team_id=7, user_id=42, add_player_id=5, add_name="Victor Wembanyama",
+                          add_team="SAS", drop_player_id=None, drop_name=None, drop_team=None,
+                          nba_date=date(2026, 12, 19), scoring_period_id=60, lane_id=3)
+    result = ScheduledPickupService._result(row, "executed", None, lane=None)
+    assert result.lane_id == 3 and result.lane is None
+    assert ScheduledPickupService._result(SimpleNamespace(**{**vars(row), "lane_id": None}), "executed",
+                                          None).lane_id is None
 
 
 def test_auto_lineup_that_could_not_apply_goes_by_the_auto_lineup_pick(account):

@@ -120,18 +120,17 @@ def update_preferences(
     )
 
     if prefs:
-        prefs.lineup_alerts_enabled = req.lineup_alerts_enabled
-        prefs.alert_minutes_before = req.alert_minutes_before
-        prefs.auto_lineup_enabled = req.auto_lineup_enabled
-        if req.late_scratch_level is not None:
-            prefs.late_scratch_level = req.late_scratch_level
-        if req.daily_actions_level is not None:
-            prefs.daily_actions_level = req.daily_actions_level
-        if req.delivery is not None:
-            prefs.delivery = req.delivery
-        if req.channels is not None:
-            prefs.channels = _stored(req.channels)
-        prefs.email = req.email
+        # Only the fields the caller sent are written, so a save of one setting (the channels
+        # table's) leaves the rest as stored. A null level, delivery or channels keeps the stored
+        # value too, as before; a null email clears the address.
+        supplied = req.model_dump(exclude_unset=True)
+        for keep_on_null in ("late_scratch_level", "daily_actions_level", "delivery", "channels"):
+            if keep_on_null in supplied and supplied[keep_on_null] is None:
+                del supplied[keep_on_null]
+        if "channels" in supplied:
+            supplied["channels"] = _stored(supplied["channels"])
+        for field, value in supplied.items():
+            setattr(prefs, field, value)
         prefs.save()
     else:
         prefs = NotificationPreference.create(
