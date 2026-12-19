@@ -55,7 +55,7 @@ class NotificationPreference(BaseModel):
     delivery = CharField(max_length=8, null=True)
     # A channel per kind of alert (migration 0076): {kind: off | email | push | both}, the kinds
     # being cv_core.alert_channels.KINDS. A kind left out (or NULL) goes by `delivery`.
-    channels = BinaryJSONField(null=True)
+    channels = BinaryJSONField(null=True, index=False)
     created_at = DateTimeField(default=datetime.utcnow)
     updated_at = DateTimeField(default=datetime.utcnow)
 
@@ -134,7 +134,7 @@ class NotificationTeamPreference(BaseModel):
     email = CharField(max_length=255, null=True, default=None)
     # The team's own channel per kind of alert (migration 0076); a kind left out (or NULL) goes by
     # the account's pick for it
-    channels = BinaryJSONField(null=True)
+    channels = BinaryJSONField(null=True, index=False)
     created_at = DateTimeField(default=datetime.utcnow)
     updated_at = DateTimeField(default=datetime.utcnow)
 
