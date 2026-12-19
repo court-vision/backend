@@ -759,13 +759,35 @@ def test_a_scheduled_pickups_player_listed_out_is_worth_nothing_under_any_value(
 
 
 @pytest.mark.unit
-def test_a_category_value_drives_both_the_holder_choice_and_the_plan(lanes):
+def test_a_category_value_drives_the_plan_and_the_drop_rule_picks_the_holder(lanes):
     lanes.category_values = {HOLDER: 0.5, GUARD: 0.1, BIG: 2.0, 10: 3.0, 11: 0.0}
     out = plan(value="blk")
-    # Under blocks: Holder 0.5 x 2 = 1, Guard 0.1 x 1, Big 2 x 0 = 0: the big's spot; FA 10 (3 blocks) takes it.
+    # Unpriced on the season, the board's figure x games left: Big's 25 x 0 is the least. FA 10 (3 blocks) takes it.
     assert out["holders"][0]["player_id"] == 1003 and out["holders"][0]["value_per_game"] == 2.0
+    assert out["holders"][0]["chosen_by"].startswith("the drop rule: 0 game(s) left at 25.0")
     assert out["switches"][0]["add_player_id"] == 1010 and out["value_label"] == "blocks per game"
     assert out["projected_value"] == 6.0
+
+
+@pytest.mark.unit
+def test_streaming_for_a_category_drops_the_lowest_rest_of_season_price_not_the_weakest_in_it(lanes):
+    """Under blocks the guard is the roster's weakest (0.1 a game), but priced on the season he is
+    worth more than the holder: the holder's spot is streamed, as under the league's own value."""
+    lanes.season = {HOLDER: 13.5, GUARD: 30.0, BIG: 36.0}
+    lanes.category_values = {HOLDER: 0.5, GUARD: 0.1, BIG: 2.0, 10: 3.0, 11: 0.0}
+    for value in ("blk", "league"):
+        (holder,) = plan(value=value)["holders"]
+        assert holder["name"] == "Holder"
+        assert holder["chosen_by"] == ("the drop rule: the roster's lowest rest-of-season price, 13.5 a game "
+                                       "(2 game(s) left this matchup)")
+    out = plan(value="blk")
+    # The holder's own blocks are what the plan weighs his days at, and FA 10's three take his spot.
+    assert out["holders"][0]["value_per_game"] == 0.5
+    assert out["switches"][0]["add_player_id"] == 1010
+    assert [h["name"] for h in plan(value="blk", spots=2)["holders"]] == ["Holder", "Guard"]
+    # A player the season prices don't reach is never the drop, whatever his blocks.
+    lanes.season = {GUARD: 30.0, BIG: 36.0}
+    assert [h["name"] for h in plan(value="blk")["holders"]] == ["Guard"]
 
 
 @pytest.mark.unit
