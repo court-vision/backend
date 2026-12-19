@@ -131,7 +131,10 @@ def update_preferences(
             supplied["channels"] = _stored(supplied["channels"])
         for field, value in supplied.items():
             setattr(prefs, field, value)
-        prefs.save()
+        # Only those columns go in the UPDATE: a request that left `channels` out can't write
+        # back the picks it loaded over ones another request saved in between
+        if supplied:
+            prefs.save(only=[*supplied, "updated_at"])
     else:
         prefs = NotificationPreference.create(
             user=user_id,
@@ -218,7 +221,8 @@ def upsert_team_preference(
     if existing:
         for field, value in supplied.items():
             setattr(existing, field, value)
-        existing.save()
+        if supplied:  # only the columns sent, as on the account's row
+            existing.save(only=[*supplied, "updated_at"])
         row = existing
     else:
         row = NotificationTeamPreference.create(user=user_id, team_id=team_id, **supplied)

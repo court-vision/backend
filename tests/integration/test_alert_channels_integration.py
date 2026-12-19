@@ -110,6 +110,42 @@ def test_a_channels_save_keeps_every_other_setting(integration_db):
     assert (data.late_scratch_level, data.delivery, data.email) == ("act", "push", None)
 
 
+def test_a_save_without_channels_never_writes_back_older_picks(integration_db, monkeypatch):
+    # Two requests at once: one loads the row, the other saves Off, then the first saves another
+    # setting. Only the columns the first one sent are written, so Off stays.
+    user = _user(1)
+    team = _team(user, "Wemby's Team")
+    put(user, channels={"late_scratch": "push"})
+    put_team(user, team, channels={"late_scratch": "push"}, alert_minutes_before=60)
+    stale = NotificationPreference.get(NotificationPreference.user == user.user_id)
+    stale_team = NotificationTeamPreference.get(NotificationTeamPreference.team_id == team.team_id)
+    put(user, channels={"late_scratch": "off"})
+    put_team(user, team, channels={"late_scratch": "off"})
+    real_select = NotificationPreference.select
+    monkeypatch.setattr(NotificationPreference, "select", classmethod(lambda cls, *a: _Rows(stale, real_select())))
+    real_team_select = NotificationTeamPreference.select
+    monkeypatch.setattr(NotificationTeamPreference, "select",
+                        classmethod(lambda cls, *a: _Rows(stale_team, real_team_select())))
+    put(user, alert_minutes_before=45)
+    put_team(user, team, alert_minutes_before=45)
+    monkeypatch.undo()
+    assert stored(user) == {"late_scratch": "off"} and stored(user, team) == {"late_scratch": "off"}
+    assert NotificationPreference.get(NotificationPreference.user == user.user_id).alert_minutes_before == 45
+
+
+class _Rows:
+    """A select whose first() hands back a row loaded earlier (the other request's view)."""
+
+    def __init__(self, row, query):
+        self.row, self.query = row, query
+
+    def where(self, *a):
+        return self
+
+    def first(self):
+        return self.row
+
+
 def test_an_account_without_a_row_has_no_picks(integration_db):
     assert route.get_preferences.__wrapped__(_user(1)).data.channels == {}
 
@@ -154,18 +190,14 @@ def test_the_column_refuses_anything_but_an_object(integration_db):
                            (user.user_id,))
 
 
-def test_rollback_drops_the_picks_and_forward_restores_the_columns(integration_db):
+def test_rollback_keeps_the_picks_and_forward_again_changes_nothing(integration_db):
     user = _user(1)
     put(user, channels={"late_scratch": "push"})
     db.execute_sql(ROLLBACK)
-    try:
-        cols = {r[0] for r in db.execute_sql(
-            "SELECT column_name FROM information_schema.columns WHERE table_schema = 'usr'"
-            " AND table_name IN ('notification_preferences', 'notification_team_preferences')").fetchall()}
-        assert "channels" not in cols
-    finally:
-        db.execute_sql(FORWARD)
-    assert stored(user) is None
+    # Code from before 0076 never names the column, so it stays, picks and all
+    assert stored(user) == {"late_scratch": "push"}
+    db.execute_sql(FORWARD)
+    assert stored(user) == {"late_scratch": "push"}
 
 
 # ---- sending ----

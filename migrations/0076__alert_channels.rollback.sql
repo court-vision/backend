@@ -1,9 +1,9 @@
--- Rollback 0076: every alert goes by the account's `delivery` again. The three
+-- Rollback 0076: nothing is dropped. Code from before 0076 never names `channels`, so the
+-- columns are harmless under it, and keeping them keeps every owner's picks: a rollback and
+-- 0076 again (its statements are idempotent) brings the same picks back, and a service still
+-- running the 0076 code keeps reading them while the rollback happens. Code from before 0076
+-- sends every alert by the account's `delivery`, whatever the picks say. The three
 -- lineup-check toggles keep their defaults (harmless; the previous models write them).
---
--- Order: roll the code back first (backend AND data-platform on images from before
--- 0076), then run this. Both services' models select `channels`; while either still
--- runs the 0076 code, a read of the preferences fails without the column, and every
--- alert then emails (an Off pick is not honoured, a push pick is not pushed).
-ALTER TABLE usr.notification_team_preferences DROP COLUMN IF EXISTS channels;
-ALTER TABLE usr.notification_preferences DROP COLUMN IF EXISTS channels;
+-- Dropping `channels` for good is a forward migration, once neither service's image names it
+-- (a drop takes two releases: README).
+SELECT 1;
