@@ -296,11 +296,20 @@ def receiving(on, monkeypatch):
         state.kicked.append(team_id)
         return checkins.Started(80, team_id, checkins.EVENT, TUE)
 
+    async def drop(team_ids):
+        state.dropped.append(sorted(team_ids))
+
+    async def drop_all():
+        state.dropped.append("all")
+
+    state.dropped = []
     monkeypatch.setattr(checkins, "_live", live)
     monkeypatch.setattr(events, "facts", facts)
     monkeypatch.setattr(events, "roster_ids", roster_ids)
     monkeypatch.setattr(events, "record", record)
     monkeypatch.setattr(events, "kick", kick)
+    monkeypatch.setattr(events.rosters, "drop", drop)
+    monkeypatch.setattr(events.rosters, "drop_all", drop_all)
     return state
 
 
@@ -327,6 +336,19 @@ class TestReceive:
         monkeypatch.setattr(settings, "autopilot_enabled", False)
         out = run(events.receive([(1628973, TUE)], [9], et(TUE, 18, 5)))
         assert out["off"] is True and receiving.asked == [] and receiving.recorded == []
+        # Every stored roster goes, so nothing starts the job again until the teams' looks read them
+        assert receiving.dropped == ["all"]
+
+    def test_a_listening_team_the_server_won_t_run_has_its_stored_roster_dropped(self, receiving, monkeypatch):
+        receiving.rows[1].user_id_id = 77                          # team 24's owner has no CV AI access
+        out = run(events.receive([(1641705, TUE)], [], et(TUE, 18, 5)))
+        assert out["teams"] == 1 and receiving.dropped == [[24]]
+
+    def test_a_team_that_does_not_listen_has_nothing_to_drop(self, receiving):
+        receiving.rows[0].ai_rows = ["lineup"]                     # team 23 doesn't listen, and its owner
+        receiving.rows[0].user_id_id = 77                          # has no access: it was never stored
+        run(events.receive([(1641705, TUE)], [], et(TUE, 18, 5)))
+        assert receiving.dropped == [[]]
 
     def test_an_empty_post_reads_nothing(self, receiving):
         out = run(events.receive([], [], et(TUE, 18, 5)))
@@ -369,9 +391,88 @@ class TestRoster:
         monkeypatch.setattr(events, "_ROSTERS", {23: (0.0, frozenset({5}))})
         down.append(True)
         assert run(events.roster_ids(23, 42)) == frozenset({5})
-        # Never read, and ESPN fails: no roster
+        # A move expires the read, but an outage right after it still finds the last one
+        down.clear()
+        assert run(events.roster_ids(23, 42)) == frozenset({1628973})
         events.forget_roster(23)
+        down.append(True)
+        assert run(events.roster_ids(23, 42)) == frozenset({1628973})
+        down.clear()
+        events.forget_roster(23)
+        assert run(events.roster_ids(23, 42)) == frozenset({1628973}) and calls[-2:] == [23, 23]
+        # Never read, and ESPN fails: no roster
+        monkeypatch.setattr(events, "_ROSTERS", {})
+        down.append(True)
         assert run(events.roster_ids(23, 42)) is None
+
+    def test_each_fresh_read_is_stored_for_the_bus_and_a_cached_or_failed_one_is_not(self, monkeypatch):
+        from services.ai import acting, proposals
+        monkeypatch.setattr(events, "_ROSTERS", {})
+        monkeypatch.setattr(settings, "autopilot_event_roster_ttl_seconds", 600)
+        stored, reads, down = [], [[1641705, 1630162]], []
+
+        async def team(team_id, user_id):
+            return SimpleNamespace(team_id=team_id), {}
+
+        async def board(team, league_info):
+            if down:
+                raise RuntimeError("ESPN down")
+            return SimpleNamespace(players=[SimpleNamespace(nba_player_id=p) for p in reads[-1]])
+
+        async def remember(team_id, ids, read_since=None):
+            assert read_since is not None and read_since.tzinfo is not None   # when the read began
+            stored.append((team_id, sorted(ids)))
+
+        gone = []
+
+        async def is_stored(team_id):
+            return not gone
+
+        monkeypatch.setattr(acting, "_team", team)
+        monkeypatch.setattr(proposals, "_board", board)
+        monkeypatch.setattr(events.rosters, "remember", remember)
+        monkeypatch.setattr(events.rosters, "stored", is_stored)
+        run(events.roster_ids(23, 42))
+        run(events.roster_ids(23, 42))                             # cached: read once, stored once
+        assert stored == [(23, [1630162, 1641705])]
+        # A look within the cached read's time reads nothing; past it, it reads and stores (a move
+        # made on ESPN itself shows there)
+        reads.append([1641705])
+        run(events.refresh_roster(23, 42))
+        assert stored == [(23, [1630162, 1641705])]
+        events.forget_roster(23)                                   # as a move or the TTL would
+        run(events.refresh_roster(23, 42))
+        assert stored[-1] == (23, [1641705])
+        # A failed read stores nothing, never raises out of a look, and keeps the last read for the
+        # facts that come in meanwhile
+        down.append(True)
+        events.forget_roster(23)
+        run(events.refresh_roster(23, 42))
+        assert len(stored) == 2
+        assert run(events.roster_ids(23, 42)) == frozenset({1641705})
+        # A roster no longer stored (dropped while the team couldn't run) is read at the next look
+        # though this worker's cached read is fresh: the bus reads the stored one
+        down.clear()
+        events.forget_roster(23)
+        run(events.refresh_roster(23, 42))
+        run(events.refresh_roster(23, 42))
+        assert len(stored) == 3
+        gone.append(True)
+        run(events.refresh_roster(23, 42))
+        assert len(stored) == 4
+
+    def test_the_migration_records_dime_news_for_the_kinds_and_freshness_read_here(self):
+        """Migration 0075's trigger repeats NEWS_KINDS and NEWS_FRESH in SQL: a change to one alone
+        would start the job for news it ignores, or miss news it reads."""
+        import pathlib
+        import re
+        sql = (pathlib.Path(__file__).resolve().parents[2] / "migrations" / "0075__events_only_when_due.sql").read_text()
+        body = sql[sql.index("FUNCTION ops.news_item_players_stored"):]
+        body = body[:body.index("$$;")]
+        kinds = re.search(r"\w\.kind IN \(([^)]*)\)", body).group(1)
+        assert tuple(k.strip().strip("'") for k in kinds.split(",")) == events.NEWS_KINDS
+        hours = int(re.search(r"interval '(\d+) hours'", body).group(1))
+        assert timedelta(hours=hours) == events.NEWS_FRESH
 
 
 # ------------------------------- a check-in takes them ------------------------------- #

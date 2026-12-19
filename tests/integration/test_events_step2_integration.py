@@ -1,7 +1,8 @@
 """
 Migration 0067 against Postgres: news.stored and boards.stored, ops.event_answers, and a writer that
 records its own event (the availability run's verdict.reaction) through ops.emit_event. Migration
-0071: the analyst's own board writes record none.
+0071: the analyst's own board writes record none. Migration 0075 dropped news.stored (its readers
+take dime.news and news.to_read; tests/integration/test_events_only_when_due_integration.py).
 """
 
 from datetime import date
@@ -15,6 +16,9 @@ from services import event_jobs
 pytestmark = pytest.mark.integration
 
 QUIET = (Path(MIGRATIONS_DIR) / "0071__analyst_boards_quiet.sql").read_text()  # 0067's function, as 0071 left it
+# What 0075 did to 0067's news.stored: gone (re-applying 0067 here brings it back)
+NEWS_GONE = ("DROP TRIGGER IF EXISTS news_items_stored ON nba.news_items;"
+             " DROP FUNCTION IF EXISTS ops.news_items_stored();")
 
 P = 990011  # a test player, deleted after each test with what references them
 
@@ -34,6 +38,7 @@ def bus(integration_db):
     db.execute_sql((Path(MIGRATIONS_DIR) / "0067__news_and_boards_events.sql").read_text())
     db.execute_sql(QUIET)
     db.execute_sql((Path(MIGRATIONS_DIR) / "0072__batch_finished_not_an_event.sql").read_text())  # 0066's batch trigger stays gone
+    db.execute_sql(NEWS_GONE)
     clear()
     db.execute_sql(
         "INSERT INTO nba.players (id, name, name_normalized, created_at, updated_at)"
@@ -58,13 +63,13 @@ def _item(db, source_item_id: str) -> int:
     return row[0] if row else 0
 
 
-def test_each_stored_news_item_is_an_event_and_a_repeat_is_not(bus):
+def test_a_stored_news_item_is_no_event_of_its_own_since_0075(bus):
+    # Its readers take dime.news (from the item's player links) and news.to_read (the feed's own)
     with bus.atomic():
-        a = _item(bus, "a")
-        b = _item(bus, "b")
-    _item(bus, "a")  # the next tick reads it again: skipped by the insert
+        _item(bus, "a")
+        _item(bus, "b")
 
-    assert _events(bus) == [("news.stored", {"items": [a]}), ("news.stored", {"items": [b]})]
+    assert _events(bus) == []
 
 
 def test_a_board_stored_in_batches_is_one_event(bus):
@@ -193,6 +198,12 @@ def test_0067_rollback_applies_and_the_forward_file_restores_it(bus):
     finally:
         bus.execute_sql(forward)
         bus.execute_sql(QUIET)  # the forward file is 0067's function; 0071 replaced it
-    assert triggers() == {"news_items_stored", "daily_rankings_inserted", "daily_rankings_updated"}
-    _item(bus, "restored")
-    assert [kind for kind, _ in _events(bus)] == ["news.stored"]
+    try:
+        assert triggers() == {"news_items_stored", "daily_rankings_inserted", "daily_rankings_updated"}
+        with bus.atomic():
+            a = _item(bus, "restored")
+            b = _item(bus, "restored-2")
+        _item(bus, "restored")  # the next tick reads it again: skipped by the insert
+        assert _events(bus) == [("news.stored", {"items": [a]}), ("news.stored", {"items": [b]})]
+    finally:
+        bus.execute_sql(NEWS_GONE)

@@ -59,6 +59,20 @@ def test_dime_hears_the_verdicts_and_the_news(monkeypatch):
     assert resp.status == ApiStatus.SUCCESS and resp.data.recorded == 1 and resp.data.verdicts == 1
 
 
+def test_dime_reads_the_kinds_of_migration_0075_and_the_kinds_they_replace():
+    """dime.news and dime.verdicts are what the bus records for Dime since 0075 (only for players on a
+    listening team's stored roster); news.stored and verdict.reaction are still read, so a call made
+    across the switch loses nothing. The keys are the same shape."""
+    new = [EventIn(id=7, kind="dime.news", keys={"items": [13, 14]}),
+           EventIn(id=8, kind="dime.verdicts", keys={"players": [WEMBY], "changes": [change(day="2026-12-11")]})]
+    old = [news(3, 12, 13), reaction(2, change())]
+
+    assert event_jobs.news_ids(old + new) == [12, 13, 14]
+    assert event_jobs.verdict_keys(old + new) == [(WEMBY, date(2026, 12, 10)), (WEMBY, date(2026, 12, 11))]
+    # The late-scratch job still takes the availability run's own event, never Dime's copy of it
+    assert [e.id for e in event_jobs._of(new, event_jobs.VERDICT_REACTION)] == []
+
+
 @pytest.fixture
 def swap(monkeypatch):
     """The swap, the claims and the emails, stubbed: what was answered, claimed and mailed."""

@@ -130,6 +130,9 @@ async def redact_questions():
                                          data=QuestionRetentionData(redacted=rows)))
 
 
+# Since migration 0075 the job takes dime.news and dime.verdicts, recorded only for players on a
+# listening team's stored roster (services/ai/rosters.py); the kinds the docstring names (the
+# OpenAPI description, kept as the frontend's snapshot has it) are still read across the switch.
 @router.post("/events/dime", response_model=DimeEventsResp)
 async def dime_events(req: EventsReq):
     """cron-runner's dime-events job: news.stored and verdict.reaction events become Dime's events

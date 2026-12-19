@@ -141,6 +141,22 @@ def idempotency_key(team_id: int, state: LineupState, add: Optional[int], drop: 
     return f"{team_id}:txn:{state.scoring_period_id}:{state.roster_version}:{add or 0}:{drop or 0}"
 
 
+async def _dime_roster_follows(team_id: int, add: Optional[int], drop: Optional[int], later_day: bool) -> None:
+    """The roster Dime's events are recorded for (usr.autopilot_rosters, migration 0075) follows a move
+    ESPN took, once its audit row is settled. A move that lands on a later day (after today's first
+    tip, or the executor's swap the day before) leaves it as it is: today's board still has the
+    dropped player, who plays out today, and lacks the added one, whose news Dime couldn't act on
+    today; the first read of the day it lands brings the roster up. Dime's cached read expires again
+    first: a read made while the move was being checked may hold the board from before it. Never
+    raises (`rosters.moved`)."""
+    from services.ai import events as ai_events
+    ai_events.forget_roster(team_id)
+    if later_day or (add is None and drop is None):
+        return
+    from services.ai import rosters as ai_rosters
+    await ai_rosters.moved(team_id, add, drop)
+
+
 def _moves_json(add: Optional[int], drop: Optional[int], names: dict[int, str]) -> list[dict[str, Any]]:
     moves: list[dict[str, Any]] = []
     if add is not None:
@@ -373,6 +389,12 @@ class RosterTransactionService:
                          provider_status=exc.espn_status, error=exc.message)
             raise RosterWriteUnavailable() from exc
 
+        # ESPN took it: Dime's cached read of the team expires at once (the roster its events are
+        # recorded for follows once the audit row is settled, `_dime_roster_follows`)
+        from services.ai import events as ai_events
+        ai_events.forget_roster(team_id)
+        later_day = verify_scoring_period_id is not None and verify_scoring_period_id != state.scoring_period_id
+
         def read() -> Awaitable[LineupState]:
             return get_provider_adapter(league_info.provider).read_lineup(
                 team_id, league_info, fallback_slot_counts=fallback_slot_counts,
@@ -391,6 +413,7 @@ class RosterTransactionService:
             # the same way before the cancellation goes on (same as the lineup chain).
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "applied_unverified",
                          provider_status=result.espn_status, error="verify_read_cancelled")
+            await _dime_roster_follows(team_id, add, drop, later_day)
             raise
         except Exception as exc:
             # ESPN took the transaction and only the read-back failed: settle the row as applied,
@@ -399,10 +422,12 @@ class RosterTransactionService:
                          provider_status=result.espn_status, error=f"verify_read_failed: {exc}")
             log.warning("roster_transaction_unverified", team_id=team_id, add=add, drop=drop,
                         espn_status=result.espn_status, error=str(exc))
+            await _dime_roster_follows(team_id, add, drop, later_day)
             return state, False, audit_id
 
         await run_db("roster_txn.audit_update", _audit_update, audit_id,
                      "applied" if verified else "applied_unverified", provider_status=result.espn_status)
         log.info("roster_transaction_applied", team_id=team_id, add=add, drop=drop, verified=verified,
                  reads=reads, espn_status=result.espn_status, idempotent_replay=result.idempotent_replay)
+        await _dime_roster_follows(team_id, add, drop, later_day)
         return fresh, verified, audit_id

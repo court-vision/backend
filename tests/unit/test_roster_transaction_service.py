@@ -124,6 +124,20 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc, "_audit_update", audit_update)
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     monkeypatch.setattr(svc, "_now", lambda: MORNING)                         # before the first tip unless a test moves it
+
+    from services.ai import rosters as ai_rosters
+
+    async def moved(team_id, added, dropped):
+        h.moved.append((team_id, added, dropped))
+        h.moved_after_updates.append(len(h.updates))
+
+    h.moved = []
+    h.moved_after_updates = []
+    monkeypatch.setattr(ai_rosters, "moved", moved)
+
+    from services.ai import events as ai_events
+    h.forgot_after_updates = []
+    monkeypatch.setattr(ai_events, "forget_roster", lambda team_id: h.forgot_after_updates.append(len(h.updates)))
     return h
 
 
@@ -319,6 +333,27 @@ def test_writer_down_is_unavailable_and_audited_failed(harness):
 
 
 @pytest.mark.unit
+def test_the_roster_dime_s_events_follow_moves_once_espn_takes_it_and_never_before(harness):
+    """usr.autopilot_rosters (migration 0075) says whose news and verdicts start Dime's events job: an
+    add/drop ESPN took moves it, even when the read-back can't confirm it yet, and only once the audit
+    row is settled (a cancel in between would leave the row open for a resend)."""
+    harness.reads = [state(board()), RuntimeError("ESPN read failed")]
+    harness.pool = {KAWHI: pool()}
+    apply(req(add=KAWHI, drop=EDWARDS))
+    assert harness.moved == [(21, KAWHI, EDWARDS)]
+    assert harness.moved_after_updates == [len(harness.updates)] and harness.updates[-1][1] == "applied_unverified"
+    # Dime's cached read expires when ESPN takes it, and again once it is settled (a read made while it
+    # was being checked may hold the board from before it)
+    assert harness.forgot_after_updates == [0, 1]
+    # Refused by ESPN: nothing moved
+    harness.reads = [state(board())]
+    harness.writer = [FantasyWriterRejected("Roster is full.", espn_status=400, espn_error_code="TRAN_ROSTER_FULL")]
+    with pytest.raises(svc.RosterWriteRejected):
+        apply(req(add=KAWHI))
+    assert harness.moved == [(21, KAWHI, EDWARDS)]
+
+
+@pytest.mark.unit
 def test_add_and_drop_are_one_transaction_verified_by_the_reread(harness):
     after = [player(JOKIC, "Nikola Jokic"), player(KAWHI, "Kawhi Leonard", BE, team="LAC")]
     harness.reads = [state(board()), state(after, version="v2")]
@@ -482,6 +517,8 @@ def test_an_add_drop_cancelled_while_waiting_to_show_still_settles_the_audit(har
     with pytest.raises(TimeoutError):
         asyncio.run(turn())
     assert harness.updates == [(1, "applied_unverified", 200, "verify_read_cancelled")]
+    # The move is today's and ESPN took it: Dime's stored roster follows it too, after the settle
+    assert harness.moved == [(21, KAWHI, EDWARDS)] and harness.moved_after_updates == [1]
 
 
 @pytest.mark.unit
@@ -543,6 +580,9 @@ def test_an_add_after_the_first_tip_goes_now_and_is_checked_on_tomorrows_board(h
     assert harness.writer_calls[0]["scoring_period_id"] == 1                  # sent on today's board, as ESPN takes it
     assert harness.audits[0]["period"] == 1 and harness.updates == [(1, "applied", 200, None)]
     assert resp.message == "Added Kawhi Leonard, Dropped Anthony Edwards — sent to ESPN, counts from Wed Oct 21"
+    # Lands tomorrow: today's board still has Edwards (he plays out tonight) and lacks Kawhi, so the
+    # roster Dime hears is left to the first read of tomorrow
+    assert harness.moved == []
 
 
 @pytest.mark.unit
@@ -632,6 +672,8 @@ def test_after_the_first_tip_a_drop_alone_goes_now_and_he_plays_out_today(harnes
     assert d.verified is True and d.counts_from == "2026-10-21" and d.lineup.scoring_period_id == 1
     assert harness.writer_calls[0]["scoring_period_id"] == 1
     assert resp.message == "Dropped Nikola Jokic — sent to ESPN, counts from Wed Oct 21"
+    # Still on today's roster: Dime keeps hearing his news until a read of a day without him
+    assert harness.moved == []
 
 
 @pytest.mark.unit
@@ -642,6 +684,8 @@ def test_a_drop_espn_took_for_today_right_at_the_tip_counts_today(harness, monke
                      state(left, period=2, nba_date="2026-10-21"), state(left, version="v2")]
     d = apply(req(drop=JOKIC)).data
     assert d.verified is True and d.counts_from == "2026-10-20"
+    # Sent past the tip, it might have landed tomorrow: he stays heard until a read without him
+    assert harness.moved == []
 
 
 @pytest.mark.unit
