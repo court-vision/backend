@@ -11,6 +11,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from cv_core import notifications as sender
 from cv_core.web_push import PushOutcome
 from cv_core.alert_channels import pushes
 from pydantic import SecretStr
@@ -58,7 +59,7 @@ def account(monkeypatch):
     monkeypatch.setattr(NotificationService, "_route", route)
     monkeypatch.setattr(NotificationService, "_record_pushes", lambda self, d, o: state.recorded.append(o))
     monkeypatch.setattr(NotificationService, "_send_email", email)
-    monkeypatch.setattr(notification_service, "send_push", push)
+    monkeypatch.setattr(sender, "send_push", push)
     return state
 
 

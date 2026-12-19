@@ -14,6 +14,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from cv_core import notifications as sender
 from cv_core.web_push import PushOutcome, generate_vapid_keys
 from pydantic import SecretStr, ValidationError
 
@@ -25,7 +26,6 @@ from db.models.notifications import NotificationPreference, NotificationTeamPref
 from db.models.teams import Team
 from db.models.users import User
 from schemas.notifications import NotificationPreferenceReq, NotificationTeamPreferenceReq
-from services import notification_service
 from services.notification_service import NotificationResult, NotificationService
 
 pytestmark = [pytest.mark.integration]
@@ -75,7 +75,7 @@ def sent(integration_db, monkeypatch):
         out.emails.append(subject)
         return NotificationResult(success=True, message_id="m1")
 
-    monkeypatch.setattr(notification_service, "send_push", push)
+    monkeypatch.setattr(sender, "send_push", push)
     monkeypatch.setattr(NotificationService, "_send_email", email)
     return out
 
