@@ -579,15 +579,20 @@ async def board(
     body = await run_cpu("draft_board.request", request_of, scoring, picked, mine, facts, session)
     answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, context, check=_check)
     try:
-        # A player the engine values whom nothing here named yet (it priced him since the
-        # stored snapshot was written)
+        # A player the engine values whom nothing here named yet (it priced him since the stored
+        # snapshot was written). The service valued him with no position to go by, so read who he
+        # is and ask once more with him among the people: a position cap, his lineup seats and
+        # his team's games then count for him as for everyone else.
         unnamed = answer_ids(answer) - set(facts.names)
         if unnamed:
             positions, names, current_team = await db_base.run_db(
                 "draft_board.names", DraftBoardService._read_people, unnamed)
-            facts.positions.update(positions)
-            facts.names.update(names)
-            facts.current_team.update(current_team)
+            if names:
+                facts.positions.update(positions)
+                facts.names.update(names)
+                facts.current_team.update(current_team)
+                body = await run_cpu("draft_board.request", request_of, scoring, picked, mine, facts, session)
+                answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, context, check=_check)
         return await run_cpu("draft_board.layout", response_of, scoring, picked, mine, facts, session, answer)
-    except (KeyError, TypeError, ValueError, ValidationError) as exc:
+    except (KeyError, TypeError, ValueError, OverflowError, ValidationError) as exc:
         raise fantasy_client.failed(KIND, exc, context) from None

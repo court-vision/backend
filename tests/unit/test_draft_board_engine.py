@@ -468,10 +468,16 @@ def test_the_board_is_the_services_answer(service):
     assert resp.meta.session_id == 7 and shadow_rows() == []
 
 
-def test_a_player_only_the_engine_carries_is_named_afterwards(service):
+def test_a_player_only_the_engine_carries_is_read_and_asked_about_again(service):
     found = answer()
     found["players"].append(valued(NEWCOMER, 4, 12.0, source="live", team="T09", room_rank=3, room_score=-40.0))
-    service.setattr(oc, "post", lambda *a, **k: found)
+    asked = []
+
+    def post(path, payload, timeout):
+        asked.append(payload)
+        return found
+
+    service.setattr(oc, "post", post)
     read = []
 
     def read_people(wanted):
@@ -482,8 +488,30 @@ def test_a_player_only_the_engine_carries_is_named_afterwards(service):
     resp = board()
 
     assert read == [{NEWCOMER}]
+    # the first ask didn't know him; the second carries his position and team, so the service
+    # can hold him to a position cap and seat him
+    first, second = ({person["player_id"]: person for person in payload["people"]} for payload in asked)
+    assert NEWCOMER not in first
+    assert (second[NEWCOMER]["coarse"], second[NEWCOMER]["current_team"]) == ("F", "T09")
     newcomer = {r.player_id: r for r in resp.data}[NEWCOMER]
     assert (newcomer.name, newcomer.espn_id, newcomer.position, newcomer.team) == ("Made-up Newcomer", 509, "F", "T09")
+
+
+def test_a_player_nobody_can_name_is_left_off_without_a_second_ask(service):
+    found = answer()
+    found["players"].append(valued(NEWCOMER, 4, 12.0, source="live", team="T09", room_rank=3, room_score=-40.0))
+    asked = []
+
+    def post(path, payload, timeout):
+        asked.append(payload)
+        return found
+
+    service.setattr(oc, "post", post)
+    service.setattr(DraftBoardService, "_read_people", staticmethod(lambda wanted: ({}, {}, {})))
+    resp = board()
+
+    assert len(asked) == 1
+    assert NEWCOMER not in {r.player_id for r in resp.data}
 
 
 @pytest.mark.parametrize("failure", [
@@ -513,6 +541,7 @@ def test_python_answers_when_the_service_cant(service, failure):
     {"players": None},                                  # not a board at all
     {"recommendations": [{"player_id": WEMBY}]},        # a card without its terms
     {"congestion": {"benched_per_week": 0.0}},          # a part without its fields
+    {"market_only": [{"player_id": float("inf")}]},     # an id that is no number
 ])
 def test_python_answers_when_the_answer_cant_be_laid_out(service, broken):
     service.setattr(oc, "post", lambda *a, **k: answer(**broken))
