@@ -1,0 +1,535 @@
+"""
+services.draft_board_engine: the Draft lab's board worked out by the features service (Rust plan
+step 5a), with the reads stubbed (no database) and the service stood in for.
+
+The backend sends one room's facts as the service takes them (`request_of`), lays the answer out in
+rows (`response_of`: names, ESPN's ranks, the stored boards' moves, the order the room asked for),
+and `DraftBoardService.get_board` asks the service first. When the service isn't set up, can't
+answer, or answers something that can't be laid out, the Python board still answers (until step 5d).
+The numbers themselves are checked against the Python in the features repo (`fantasy/tests/draft.rs`).
+"""
+
+import asyncio
+import json
+from collections import deque
+from datetime import date, datetime
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from pydantic import SecretStr
+from structlog.testing import capture_logs
+
+from core.settings import settings
+from db import base as db_base
+from db.models.nba.daily_rankings import BOARD_CATEGORIES, BOARD_POINTS
+from services import draft_board_engine as engine
+from services import draft_live
+from services import optimizer_client as oc
+from services import optimizer_shadows
+from services.draft_board_service import (
+    BoardInputs,
+    BoardSession,
+    DraftBoardService,
+    _Picks,
+    _Priors,
+    _SeasonReads,
+)
+from services.draft_congestion import SampleWeek
+from services.draft_in_season import DatedWeek
+from services.scoring.category_rank import PoolRow
+from services.scoring.models import StatLine
+from services.scoring.resolver import resolve_scoring
+
+pytestmark = pytest.mark.unit
+
+SEASON = "2026-27"
+TODAY = date(2026, 12, 11)
+WEMBY, GUARD, WING, ROOKIE, STRANGER, NEWCOMER = 1, 2, 3, 7, 8, 9
+ENGINE = {"version": 1765267200000, "as_of": "2026-12-11", "built_at": "2026-12-11T08:00:20", "stored_run": "abc"}
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def league(**overrides):
+    base = dict(
+        id=3, provider="espn", provider_league_id="1", season=2027, name="Made-up League",
+        scoring_type="points", category_win_mode=None, categories=[],
+        point_weights={"pts": 1.0, "reb": 1.2, "ejections": -3.0},
+        matchup_periods={"period_count": 19, "playoff_team_count": 4},
+        roster_slots={"PG": 1, "C": 1, "UT": 1, "BE": 2, "IR": 1}, position_limits={"C": 2},
+        draft_settings={"pick_order": [1, 2, 3, 4]}, raw_settings={},
+        settings_synced_at=datetime(2026, 8, 24, 12, 0, 0),
+    )
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def nine_cat():
+    return [{"key": k, "label": k.upper(), "higher_is_better": k != "tov", "is_rate": k.endswith("_pct")}
+            for k in ("fg_pct", "ft_pct", "fg3m", "pts", "reb", "ast", "stl", "blk", "tov")]
+
+
+def row(pid, name, fpts, team, **stats) -> PoolRow:
+    return PoolRow(id=pid, name=name, team=team, gp=60, line=StatLine.from_dict({**stats, "gp": 1.0}),
+                   fpts_avg=fpts, fpts_total=round(fpts * 60, 1), espn_id=pid + 500, name_normalized=name.lower())
+
+
+def facts(reads=None) -> engine.BoardFacts:
+    """Wemby and a wing on a projection, a guard on his 2024-25 line, a rookie only ESPN ranks, and
+    a player I drafted whom neither the pool nor ESPN carries. The wing is drafted by seat 2."""
+    pool = {
+        GUARD: row(GUARD, "Made-up Guard", 31.5, "T01", pts=18.0, reb=4.0, ast=7.0),
+        WEMBY: row(WEMBY, "Victor Wembanyama", 55.2, None, pts=26.0, reb=11.0, blk=3.5),
+        WING: row(WING, "Made-up Wing", 40.1, "T02", pts=22.0, reb=6.0),
+    }
+    return engine.BoardFacts(
+        season=SEASON,
+        picks=_Picks(session_picked=frozenset({WING, STRANGER}), session_mine=frozenset({STRANGER}),
+                     used_picks=(1, 2), keeper_picks=(),
+                     seat_players={1: frozenset({STRANGER}), 2: frozenset({WING})}),
+        priors=_Priors(
+            pool=pool, source={GUARD: "baseline", WEMBY: "projection", WING: "projection"},
+            value_season={GUARD: "2024-25"}, last_season_gp={GUARD: 61},
+            projected_gp={WEMBY: 72, WING: None}, game_rates={WEMBY: (0.6, 0.05)},
+            projections_as_of=date(2026, 10, 15), projection_source="espn",
+        ),
+        market={
+            WEMBY: {"overall_rank": 2, "roto_rank": 1, "adp": 1.8, "auction_value": 62.0, "roto_auction_value": 70.0,
+                    "default_position_id": 5, "eligible_slot_ids": [4, 9, 10, 11, 12, 13], "injury_status": "ACTIVE"},
+            ROOKIE: {"overall_rank": 1, "roto_rank": None, "adp": None, "auction_value": None,
+                     "roto_auction_value": None, "default_position_id": 1, "eligible_slot_ids": [0, 5, 11],
+                     "injury_status": "OUT"},
+            WING: {"overall_rank": 3, "roto_rank": 2, "adp": 3.4, "auction_value": 40.0, "roto_auction_value": None,
+                   "default_position_id": None, "eligible_slot_ids": None, "injury_status": None},
+        },
+        market_as_of=date(2026, 10, 31),
+        positions={WEMBY: "C", GUARD: "G", WING: "F", ROOKIE: "G", STRANGER: None},
+        names={WEMBY: ("Victor Wembanyama", 501), GUARD: ("Made-up Guard", 502), WING: ("Made-up Wing", 503),
+               ROOKIE: ("Made-up Rookie", 507), STRANGER: ("Made-up Stranger", None)},
+        current_team={WEMBY: "SAS", WING: "T03", ROOKIE: "T04", STRANGER: "T05"},
+        calendar=(
+            DatedWeek(start=date(2026, 12, 7),
+                      week=SampleWeek(number=8, days=(frozenset({"SAS", "T01"}), frozenset(), frozenset({"T02"})))),
+        ),
+        reads=reads,
+    )
+
+
+def in_season_reads() -> _SeasonReads:
+    """Dec 11: Wemby four games in, today's injury report, and this morning's stored boards."""
+    espn = {WEMBY: draft_live.EspnNow(rank=1, value=65.0, since=date(2026, 12, 9), since_first_stored=False),
+            GUARD: draft_live.EspnNow(rank=4, value=None, since=date(2026, 11, 20), since_first_stored=True)}
+    boards = {BOARD_POINTS: draft_live.BoardRanks(moves={WEMBY: (1, 6), GUARD: (None, None)}, espn_as_of=TODAY,
+                                                  espn=espn),
+              BOARD_CATEGORIES: draft_live.BoardRanks()}
+    return _SeasonReads(
+        first_day=TODAY, rows=[row(WEMBY, "Victor Wembanyama", 58.0, "SAS", pts=28.0, reb=12.0)],
+        as_of=date(2026, 12, 10), injuries={GUARD: "DAY_TO_DAY"},
+        calendar=facts().calendar, live=None,
+        ranks=draft_live.StoredRanks(as_of=TODAY, day=date(2026, 12, 10), week=date(2026, 12, 4), boards=boards),
+    )
+
+
+def session(**fields) -> BoardSession:
+    base = dict(session_id=7, my_slot=1, rounds=5, league_size=4, draft_type="snake", draft_front=3,
+                my_next_pick=4)
+    base.update(fields)
+    return BoardSession(**base)
+
+
+def valued(pid, cv_rank, value, source="projection", **fields) -> dict:
+    """One valued player as the service answers him."""
+    base = {
+        "player_id": pid, "cv_rank": cv_rank, "available": True, "value": value, "season_value": value * 65,
+        "value_source": source, "team": "SAS", "season_games": 65.0, "fpts_avg": value, "season_gp": None,
+        "season_fpts_avg": None, "playoff": {"games": 13, "light": 4, "per_week": [3, 4, 3, 3]},
+        "market_delta": None, "fit_value": None, "fit_rank": None, "availability": "likely", "cap_blocked": False,
+        "room_rank": cv_rank, "room_score": 100.0 - cv_rank, "injury_status": None, "categories": None,
+        "category_z": None, "score": None,
+    }
+    base.update(fields)
+    return base
+
+
+def answer(**fields) -> dict:
+    """The service's answer for `facts()`: Wemby first, the drafted wing, then the guard."""
+    base = {
+        "players": [
+            valued(WEMBY, 1, 55.2, market_delta=1, room_rank=1, room_score=1234.5),
+            valued(WING, 2, 40.1, available=False, team="T03", room_rank=None, room_score=None, playoff=None),
+            valued(GUARD, 3, 31.5, source="baseline", team="T01", room_rank=2, room_score=-12.0,
+                   availability=None, injury_status="DAY_TO_DAY"),
+        ],
+        "market_only": [{"player_id": ROOKIE, "team": "T04", "playoff": None, "availability": "tossup",
+                         "cap_blocked": False, "injury_status": "OUT"}],
+        "recommendations": [{
+            "player_id": WEMBY, "primary_position": "C", "value": 55.2, "season_value": 3588.0, "vorp": 1300.0,
+            "score": 1234.5, "source": "cv", "market_rank": 2, "cv_rank": 1,
+            "components": [
+                {"key": "season_value", "label": "Season value", "value": 3588.0, "in_score": False,
+                 "detail": "55.2 per game over a projected season"},
+                {"key": "vorp", "label": "Value over replacement", "value": 1300.0, "in_score": True,
+                 "detail": "replacement is 2288.0, the last starter in a 4-team league"},
+            ],
+            "reason": "+1300.0 over replacement; ESPN has him #2",
+        }],
+        "rank_source": "cv",
+        "fit": None,
+        "congestion": {"benched_per_week": 0.0, "benched_season": 0.0, "sample_weeks": [8], "season_weeks": 1,
+                       "slots": 3, "stacks": [{"team": "SAS", "count": 2, "player_ids": [1, 8]}], "no_team": [],
+                       "evaluated": 2},
+        "playoffs": {"weeks": [20, 21, 22, 23], "rounds": [[20, 21], [22, 23]], "label": "weeks 20-23",
+                     "source": "espn_default", "weight": 2.0, "weights": [1.0, 2.0, 3.0, 4.0], "games_min": 11,
+                     "games_max": 15, "games_mean": 13.2},
+        "playoff_weight": 2.0,
+        "in_season": None,
+        "counts": {"pool": 3, "projection": 2, "baseline": 1},
+        "engine": None,
+        "ms": 4.2,
+    }
+    base.update(fields)
+    return base
+
+
+# ---- the request -------------------------------------------------------------------------------
+
+
+def test_a_room_goes_as_the_service_takes_it():
+    scoring = resolve_scoring(league())
+    body = engine.request_of(scoring, frozenset({GUARD}), frozenset(), facts(), session(punts=("tov",)))
+
+    json.dumps(body, allow_nan=False)       # nothing in it the wire can't carry
+    assert body["season"] == SEASON and body["first_day"] is None and body["live_injury"] is None
+    assert body["calendar"] == [{"number": 8, "start": "2026-12-07", "days": [["SAS", "T01"], [], ["T02"]]}]
+    assert body["league"] == {
+        "format": "points",
+        # the league's own weights in its order, less the one no stat line carries
+        "weights": [["pts", 1.0], ["reb", 1.2]],
+        "default_weights": [[k, float(w)] for k, w in scoring_defaults().items()],
+        "categories": [],
+        "league_size": 4, "rounds": 5,
+        "roster_slots": [["PG", 1], ["C", 1], ["UT", 1], ["BE", 2], ["IR", 1]],
+        "position_limits": {"C": 2},
+        "provider": "espn",
+        "matchup_periods": {"period_count": 19, "playoff_team_count": 4},
+        "playoff_weight": 2.0,
+    }
+    # the pool in its own order; a baseline row carries its stored points per game, a projection's
+    # is the service's to work out
+    players = {p["player_id"]: p for p in body["players"]}
+    assert [p["player_id"] for p in body["players"]] == [GUARD, WEMBY, WING]
+    assert players[GUARD]["source"] == "baseline" and players[GUARD]["fpts_avg"] == 31.5
+    assert players[WEMBY]["source"] == "projection" and players[WEMBY]["fpts_avg"] is None
+    assert (players[WEMBY]["projected_gp"], players[WEMBY]["dd_rate"], players[WEMBY]["td_rate"]) == (72, 0.6, 0.05)
+    assert players[WING]["projected_gp"] is None and players[WING]["dd_rate"] is None
+    assert players[WEMBY]["line"]["blk"] == 3.5 and players[WEMBY]["line"]["gp"] == 1.0
+    assert players[GUARD]["team"] == "T01" and players[WEMBY]["team"] is None
+    assert body["season_rows"] == []
+    # ESPN's players first, in its order, then everyone else known
+    people = {p["player_id"]: p for p in body["people"]}
+    assert [p["player_id"] for p in body["people"]] == [WEMBY, ROOKIE, WING, GUARD, STRANGER]
+    assert people[WEMBY] == {
+        "player_id": WEMBY, "current_team": "SAS", "coarse": "C", "in_market": True, "rank": 2,
+        "snapshot_rank": 2, "adp": 1.8, "primary": "C", "slots": ["C", "PF/C", "F/C", "UT"], "injury": None,
+    }
+    assert people[ROOKIE]["injury"] == "OUT" and people[ROOKIE]["primary"] == "PG"
+    assert people[GUARD] == {
+        "player_id": GUARD, "current_team": None, "coarse": "G", "in_market": False, "rank": None,
+        "snapshot_rank": None, "adp": None, "primary": None, "slots": None, "injury": None,
+    }
+    # the caller's picks joined with the room's own
+    assert body["room"] == {
+        "my_slot": 1, "punts": ["tov"], "rank_source": "cv", "has_market": True, "front": 3, "my_next_pick": 4,
+        "picked": [GUARD, WING, STRANGER], "mine": [STRANGER], "seats": {"1": [STRANGER], "2": [WING]},
+    }
+
+
+def scoring_defaults():
+    from services.scoring.points import DEFAULT_POINTS
+    return DEFAULT_POINTS.weights
+
+
+def test_a_category_room_sends_its_categories_and_no_weights():
+    scoring = resolve_scoring(league(scoring_type="categories", category_win_mode="each_category",
+                                     categories=nine_cat(), provider="yahoo"))
+    body = engine.request_of(scoring, frozenset(), frozenset(), facts(), session())
+
+    assert body["league"]["format"] == "categories" and body["league"]["weights"] == []
+    assert body["league"]["provider"] == "yahoo"
+    cats = {c["key"]: c for c in body["league"]["categories"]}
+    assert list(cats) == ["fg_pct", "ft_pct", "fg3m", "pts", "reb", "ast", "stl", "blk", "tov"]
+    assert cats["fg_pct"] == {"key": "fg_pct", "label": "FG_PCT", "higher_is_better": True, "numerator": "fgm",
+                              "denominator": "fga"}
+    assert cats["tov"] == {"key": "tov", "label": "TOV", "higher_is_better": False, "numerator": None,
+                           "denominator": None}
+    # a category league drafts off ESPN's roto board, the standard one where it ranks nobody
+    people = {p["player_id"]: p for p in body["people"]}
+    assert people[WEMBY]["rank"] == 1 and people[ROOKIE]["rank"] == 1 and people[WING]["rank"] == 2
+
+    roto = resolve_scoring(league(scoring_type="roto", categories=nine_cat()), roto=True)
+    assert engine.request_of(roto, frozenset(), frozenset(), facts(), session())["league"]["format"] == "roto"
+
+
+def test_in_season_the_request_carries_this_season_and_today():
+    body = engine.request_of(resolve_scoring(league()), frozenset(), frozenset(), facts(in_season_reads()), session())
+
+    json.dumps(body, allow_nan=False)
+    assert body["first_day"] == "2026-12-11"
+    assert body["live_injury"] == {str(GUARD): "DAY_TO_DAY"}
+    [season] = body["season_rows"]
+    assert (season["player_id"], season["gp"], season["fpts_avg"], season["team"]) == (WEMBY, 60, 58.0, "SAS")
+    assert season["line"]["pts"] == 28.0
+    # ESPN's rank is this morning's, the snapshot's stays for availability
+    people = {p["player_id"]: p for p in body["people"]}
+    assert (people[WEMBY]["rank"], people[WEMBY]["snapshot_rank"]) == (1, 2)
+    assert (people[GUARD]["rank"], people[GUARD]["snapshot_rank"]) == (4, None)
+    assert (people[ROOKIE]["rank"], people[ROOKIE]["snapshot_rank"]) == (None, 1)
+
+
+# ---- the answer --------------------------------------------------------------------------------
+
+
+def test_the_answer_is_laid_out_in_rows():
+    scoring = resolve_scoring(league())
+    resp = engine.response_of(scoring, frozenset(), frozenset(), facts(), session(), answer())
+
+    # an ESPN league: the rows on ESPN's board, the rookie nothing values at his ESPN rank, the
+    # guard ESPN doesn't rank after everyone it does. The drafted wing is off it.
+    assert [(r.player_id, r.board_rank) for r in resp.data] == [(ROOKIE, 1), (WEMBY, 2), (GUARD, None)]
+    by_id = {r.player_id: r for r in resp.data}
+    wemby = by_id[WEMBY]
+    assert (wemby.name, wemby.espn_id, wemby.team, wemby.position) == ("Victor Wembanyama", 501, "SAS", "C")
+    assert (wemby.primary_position, wemby.positions) == ("C", ["C", "PF/C", "F/C", "UT"])
+    assert (wemby.cv_rank, wemby.value, wemby.value_source, wemby.season_games) == (1, 55.2, "projection", 65.0)
+    assert (wemby.market_rank, wemby.adp, wemby.auction_value, wemby.market_delta) == (2, 1.8, 62.0, 1)
+    assert (wemby.playoff_games, wemby.playoff_light_games, wemby.playoff_games_by_week) == (13, 4, [3, 4, 3, 3])
+    assert (wemby.projected_gp, wemby.last_season_gp, wemby.value_season) == (72, None, None)
+    assert (wemby.room_rank, wemby.room_score, wemby.availability) == (1, 1234.5, "likely")
+    assert wemby.rank_reason is None and wemby.move_1d is None
+    guard = by_id[GUARD]
+    assert (guard.value_source, guard.value_season, guard.last_season_gp) == ("baseline", "2024-25", 61)
+    assert (guard.market_rank, guard.adp, guard.injury_status) == (None, None, "DAY_TO_DAY")
+    rookie = by_id[ROOKIE]
+    assert (rookie.value, rookie.value_source, rookie.cv_rank, rookie.market_rank) == (None, "market", None, 1)
+    assert (rookie.team, rookie.injury_status, rookie.availability) == ("T04", "OUT", "tossup")
+
+    # the card names him in front of the sentence the service wrote
+    [card] = resp.recommendations
+    assert card.name == "Victor Wembanyama"
+    assert card.reason == "Victor Wembanyama: +1300.0 over replacement; ESPN has him #2"
+    assert [c.key for c in card.components] == ["season_value", "vorp"]
+
+    # my roster: a drafted player neither the pool nor ESPN carries is still on it
+    assert [(e.player_id, e.value, e.value_source, e.team) for e in resp.roster] == [
+        (STRANGER, None, "baseline", "T05")]
+
+    meta = resp.meta
+    assert (meta.pool_size, meta.available, meta.market_only_count) == (3, 3, 1)
+    assert (meta.projection_count, meta.baseline_count) == (2, 1)
+    assert (meta.rank_basis, meta.rank_basis_reason, meta.rank_source) == ("espn", "espn_league", "cv")
+    assert (meta.format, meta.value_kind, meta.market_rank_type) == ("points", "fpts", "standard")
+    assert (meta.league_size, meta.position_limits, meta.position_source) == (4, {"C": 2}, "espn")
+    assert (meta.projections_as_of, meta.market_as_of, meta.projection_source) == (
+        date(2026, 10, 15), date(2026, 10, 31), "espn")
+    assert meta.congestion.stacks[0].player_ids == [1, 8] and meta.congestion.evaluated == 2
+    assert meta.playoffs.label == "weeks 20-23" and meta.playoffs.games_mean == 13.2
+    assert meta.in_season is None and meta.live_ranks is None and meta.category_need == []
+    assert "3 available of 4" in resp.message
+
+
+def test_the_callers_own_picks_come_off_the_board_and_onto_the_roster():
+    # the stateless board names its picks itself: Wemby mine, the rookie mine too
+    resp = engine.response_of(resolve_scoring(league()), frozenset({WEMBY}), frozenset({WEMBY, ROOKIE}), facts(),
+                              session(), answer())
+
+    assert [r.player_id for r in resp.data] == [GUARD]
+    assert [(e.player_id, e.value, e.value_source) for e in resp.roster] == [
+        (WEMBY, 55.2, "projection"), (ROOKIE, None, "market"), (STRANGER, None, "baseline")]
+
+
+def test_the_room_asks_for_its_own_order():
+    scoring = resolve_scoring(league())
+    cv = engine.response_of(scoring, frozenset(), frozenset(), facts(), session(board_source="cv"), answer())
+    assert [(r.player_id, r.board_rank) for r in cv.data] == [(WEMBY, 1), (GUARD, 3), (ROOKIE, None)]
+
+    mine = engine.response_of(scoring, frozenset(), frozenset(), facts(), session(board_source="my_team"), answer())
+    assert [(r.player_id, r.board_rank) for r in mine.data] == [(WEMBY, 1), (GUARD, 2), (ROOKIE, None)]
+    assert mine.meta.rank_basis == "my_team"
+
+
+def test_in_season_the_rows_carry_the_stored_boards_and_a_reason():
+    found = answer(
+        players=[
+            valued(WEMBY, 1, 57.0, source="live", season_gp=4, season_fpts_avg=58.0, market_delta=0,
+                   live_parts={"season_minutes": 33.0, "recent_minutes": 34.0,
+                               "known": {"out_next": True, "out_for_season": False, "return_date": "2026-12-20"}}),
+            valued(WING, 2, 40.1, available=False),
+            valued(GUARD, 3, 30.0, source="live", injury_status="DAY_TO_DAY"),
+        ],
+        in_season={"games_from": "2026-12-11", "model": "three-part-1", "live_as_of": "2026-12-11",
+                   "live_version": "c9", "live": 2, "prior_games": 10, "blended": 1, "season_only": 0,
+                   "injured_since_projection": 0},
+        engine=ENGINE,
+    )
+    resp = engine.response_of(resolve_scoring(league()), frozenset(), frozenset(), facts(in_season_reads()),
+                              session(), found)
+
+    by_id = {r.player_id: r for r in resp.data}
+    wemby = by_id[WEMBY]
+    # ESPN's rank and auction value this morning, with the day the rank became it
+    assert (wemby.market_rank, wemby.auction_value, wemby.espn_rank_since) == (1, 65.0, date(2026, 12, 9))
+    assert (wemby.move_1d, wemby.move_7d) == (1, 6)
+    assert wemby.rank_reason == "Out until about Dec 20"
+    assert (wemby.value_source, wemby.season_gp, wemby.season_fpts_avg) == ("live", 4, 58.0)
+    # the live projection's line is this season's, whatever season the baseline was
+    assert by_id[GUARD].value_season is None and by_id[GUARD].espn_rank_since_first_stored is True
+    # the rookie has no rank this morning: he trails the board
+    assert [r.player_id for r in resp.data] == [WEMBY, GUARD, ROOKIE]
+    season = resp.meta.in_season
+    assert (season.games_from, season.model, season.live_as_of, season.live) == (TODAY, "three-part-1", TODAY, 2)
+    assert (season.season_as_of, season.injured, season.blended) == (date(2026, 12, 10), 1, 1)
+    assert resp.meta.live_ranks.board == "points" and resp.meta.live_ranks.espn_as_of == TODAY
+
+
+def test_a_category_board_carries_its_needs_and_punts():
+    fit = {"needs": [{"key": "blk", "label": "BLK", "mine": 1.5, "pace": 0.4, "need": -1.1, "weight": 0.725,
+                      "punted": False, "my_rank": 1, "seats": 4},
+                     {"key": "tov", "label": "TOV", "mine": 0.0, "pace": 0.1, "need": 0.0, "weight": 0.0,
+                      "punted": True, "my_rank": None, "seats": None}],
+           "punts": ["tov"], "pace_source": "seats", "seats_drafted": 4}
+    scoring = resolve_scoring(league(scoring_type="categories", category_win_mode="each_category",
+                                     categories=nine_cat()))
+    resp = engine.response_of(scoring, frozenset(), frozenset(), facts(), session(punts=("tov", "nope")),
+                              answer(fit=fit))
+
+    assert resp.meta.punts == ["tov"] and resp.meta.pace_source == "seats" and resp.meta.seats_drafted == 4
+    assert [(n.key, n.punted, n.my_rank) for n in resp.meta.category_need] == [("blk", False, 1), ("tov", True, None)]
+    assert [c.key for c in resp.meta.categories][:2] == ["fg_pct", "ft_pct"]
+    assert resp.meta.market_rank_type == "roto" and resp.meta.value_kind == "cat_value"
+
+
+# ---- the whole trip, and the Python behind it ---------------------------------------------------
+
+
+def python_inputs() -> BoardInputs:
+    """The same room as the Python board reads it (one player is enough to tell the two apart)."""
+    found = facts()
+    return BoardInputs(
+        season=SEASON, pool=[found.priors.pool[GUARD]], source={GUARD: "baseline"},
+        market=found.market, positions=found.positions, names=found.names,
+    )
+
+
+@pytest.fixture
+def service(monkeypatch):
+    """The service set up, an empty dashboard queue, and both paths' reads stubbed."""
+    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
+    monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
+    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
+
+    async def run_db(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(db_base, "run_db", run_db)
+    monkeypatch.setattr(engine, "fetch_facts", lambda my_ids, session_id=None: facts())
+    monkeypatch.setattr(DraftBoardService, "_fetch_inputs",
+                        staticmethod(lambda my_ids, session_id=None: python_inputs()))
+    return monkeypatch
+
+
+def board(**kwargs):
+    return run(DraftBoardService.get_board(resolve_scoring(league()), session=BoardSession(session_id=7, my_slot=1,
+                                                                                         league_size=4, rounds=5),
+                                           **kwargs))
+
+
+def shadow_rows():
+    return [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)]
+
+
+def test_the_board_is_the_services_answer(service):
+    asked = []
+
+    def post(path, payload, timeout):
+        asked.append((path, payload, timeout))
+        return answer()
+
+    service.setattr(oc, "post", post)
+    resp = board()
+
+    [(path, payload, timeout)] = asked
+    assert path == "/v1/draft/board" and timeout.read == 5.0
+    # where the draft has got to is worked out from the room's picks before the service is asked
+    assert (payload["room"]["front"], payload["room"]["my_next_pick"]) == (3, 8)
+    assert [r.player_id for r in resp.data] == [ROOKIE, WEMBY, GUARD]
+    assert resp.meta.session_id == 7 and shadow_rows() == []
+
+
+def test_a_player_only_the_engine_carries_is_named_afterwards(service):
+    found = answer()
+    found["players"].append(valued(NEWCOMER, 4, 12.0, source="live", team="T09", room_rank=3, room_score=-40.0))
+    service.setattr(oc, "post", lambda *a, **k: found)
+    read = []
+
+    def read_people(wanted):
+        read.append(set(wanted))
+        return {NEWCOMER: "F"}, {NEWCOMER: ("Made-up Newcomer", 509)}, {NEWCOMER: "T09"}
+
+    service.setattr(DraftBoardService, "_read_people", staticmethod(read_people))
+    resp = board()
+
+    assert read == [{NEWCOMER}]
+    newcomer = {r.player_id: r for r in resp.data}[NEWCOMER]
+    assert (newcomer.name, newcomer.espn_id, newcomer.position, newcomer.team) == ("Made-up Newcomer", 509, "F", "T09")
+
+
+@pytest.mark.parametrize("failure", [
+    httpx.ConnectError("no route"),
+    httpx.ReadTimeout("slow"),
+    httpx.HTTPStatusError("503", request=httpx.Request("POST", "http://features.test/v1/draft/board"),
+                          response=httpx.Response(503, json={"error": "an in-season board needs the engine's state"})),
+    httpx.HTTPStatusError("400", request=httpx.Request("POST", "http://features.test/v1/draft/board"),
+                          response=httpx.Response(400, json={"error": "no", "code": "DRAFT_BAD_REQUEST"})),
+])
+def test_python_answers_when_the_service_cant(service, failure):
+    def post(*args, **kwargs):
+        raise failure
+
+    service.setattr(oc, "post", post)
+    with capture_logs() as logs:
+        resp = board()
+
+    # the Python board: its one player
+    assert [r.player_id for r in resp.data if r.value is not None] == [GUARD]
+    events = [entry["event"] for entry in logs]
+    assert "optimizer_answer_failed" in events and "draft_board_python_answered" in events
+    assert shadow_rows() == [("draft_board", "failed")]
+
+
+@pytest.mark.parametrize("broken", [
+    {"players": None},                                  # not a board at all
+    {"recommendations": [{"player_id": WEMBY}]},        # a card without its terms
+    {"congestion": {"benched_per_week": 0.0}},          # a part without its fields
+])
+def test_python_answers_when_the_answer_cant_be_laid_out(service, broken):
+    service.setattr(oc, "post", lambda *a, **k: answer(**broken))
+    with capture_logs() as logs:
+        resp = board()
+
+    assert [r.player_id for r in resp.data if r.value is not None] == [GUARD]
+    assert "draft_board_python_answered" in [entry["event"] for entry in logs]
+    assert shadow_rows() == [("draft_board", "failed")]
+
+
+def test_without_the_service_the_board_is_pythons_and_nothing_is_asked(service):
+    service.setattr(settings, "features_token", None)
+    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    service.setattr(engine, "fetch_facts", lambda *a, **k: pytest.fail("read for the service"))
+
+    resp = board()
+
+    assert [r.player_id for r in resp.data if r.value is not None] == [GUARD]
+    assert shadow_rows() == []

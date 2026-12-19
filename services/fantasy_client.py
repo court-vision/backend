@@ -32,6 +32,8 @@ matchup's `streaming_line.MatchupLine`, with your players' points per game besid
   values), and a points league that scores double-doubles sends their weights (the service prices the
   line's chance of one).
 - Step 7c deleted the Python twins: every one of these questions is the service's alone.
+- Step 5a adds the Draft lab's board (`draft_board`, asked by `services.draft_board_engine`). It is
+  the one kind Python still answers when the service can't, until its own twins are deleted (5d).
 """
 
 from __future__ import annotations
@@ -60,6 +62,7 @@ PATHS = {
     "streamers_rank": "/v1/streamers/rank",
     "players_season": "/v1/players/season",
     "matchup_whatif": "/v1/matchup/whatif",
+    "draft_board": "/v1/draft/board",
 }
 # A projection plays 10,000 runs in tens of milliseconds; a move plays two. A user waits on these.
 TIMEOUT = httpx.Timeout(10.0, connect=0.5)
@@ -73,10 +76,15 @@ TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
             # A board's players price in well under a millisecond; every lineup read waits on it
             "players_season": httpx.Timeout(2.0, connect=0.5),
             # Two rosters' games left price in well under a millisecond; Dime and the Home desk wait on it
-            "matchup_whatif": httpx.Timeout(2.0, connect=0.5)}
+            "matchup_whatif": httpx.Timeout(2.0, connect=0.5),
+            # A room's board values in a few tens of milliseconds; the room refetches it on every pick,
+            # and Python still answers when the service can't (`services.draft_board_engine`)
+            "draft_board": httpx.Timeout(5.0, connect=0.5)}
 # Answered with or without engine state: the day's plan orders by the board's own values when the
 # engine has none (`services.day_plan`), the streamer list by the stored averages (`services.stream_rank`).
-ENGINE_OPTIONAL = frozenset({"day_plan", "streamers_rank"})
+# A draft board before opening night carries every fact itself, and one in season stands on the
+# blend when the engine's state is too old to price the day (`services.draft_board_engine`).
+ENGINE_OPTIONAL = frozenset({"day_plan", "streamers_rank", "draft_board"})
 # The engine's stat keys and minutes, the stats its line carries, and the double-double and
 # triple-double, which the service prices as the line's chance of one (`fantasy::scoring::tens`).
 ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min",

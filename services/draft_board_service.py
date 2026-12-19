@@ -55,6 +55,13 @@ One `run_db` fetch materializes every input; one `run_cpu` call scores and
 assembles the response (the rankings-service split — z-scoring a pool and
 building hundreds of pydantic rows must not hold a DB permit).
 
+Since step 5a of the "Facts in Python, processing in Rust" plan the features
+service works the board out (`services.draft_board_engine`: the same reads, one
+request, the answer laid out in rows), priced in season from the pricing
+engine's own state. `get_board` asks it first. What is below still answers when
+the service isn't set up or can't answer, and is what the mock autopicker and
+the recap read (`rank_pool`), until each moves and step 5d deletes it.
+
 Recommendations rank the available, non-cap-blocked pool by one of two orderings,
 chosen by `rank_source`:
 
@@ -121,6 +128,8 @@ from datetime import date
 from typing import TYPE_CHECKING, Iterable, Mapping, Optional, Sequence
 
 from core.compute import run_cpu
+from core.errors import ServiceUnavailableError
+from core.logging import get_logger
 from core.nba_calendar import nba_date_et
 from core.settings import settings
 from db import base as db_base
@@ -157,7 +166,7 @@ from services.draft_congestion import (
     build_congestion_model,
     week_from_calendar,
 )
-from services import draft_in_season, draft_live, live_projection
+from services import draft_in_season, draft_live, live_projection, optimizer_client
 from services.draft_fit import FitModel, build_fit_model, draftable_tier_size
 from services.draft_market import market_auction_of, market_rank_of, rank_basis_for, rank_type_for
 from services.draft_service import (
@@ -196,6 +205,8 @@ from utils.espn_helpers import POSITION_MAP
 if TYPE_CHECKING:  # pragma: no cover
     from api.deps import OwnedDraftSessionContext
     from services.scoring.resolver import ResolvedScoring
+
+log = get_logger("draft_board")
 
 # ESPN cap position -> the coarse nba_api position group it belongs to, and how
 # many ESPN positions each group holds (see `_enforceable_caps`).
@@ -380,6 +391,31 @@ class _SeasonReads:
     ranks: Optional[draft_live.StoredRanks] = None      # the stored daily boards beside it
 
 
+@dataclass(frozen=True)
+class _Picks:
+    """What `_read_picks` returns: a room's recorded picks."""
+
+    session_picked: frozenset[int] = frozenset()        # drafted by anyone
+    session_mine: frozenset[int] = frozenset()          # drafted by the caller
+    used_picks: tuple[int, ...] = ()                    # pick numbers recorded in the session
+    keeper_picks: tuple[int, ...] = ()                  # the subset spent before the draft started
+    seat_players: dict[int, frozenset[int]] = field(default_factory=dict)   # seat -> its players
+
+
+@dataclass
+class _Priors:
+    """What `_read_priors` returns: the pool before this season's games."""
+
+    pool: dict[int, PoolRow]
+    source: dict[int, str]                              # player id -> projection | baseline
+    value_season: dict[int, str]
+    last_season_gp: dict[int, int]
+    projected_gp: dict[int, Optional[int]]
+    game_rates: dict[int, tuple[float, float]]
+    projections_as_of: Optional[date]
+    projection_source: Optional[str]                    # cv | espn; None with no projection at all
+
+
 @dataclass
 class _Terms:
     """One candidate's room score, term by term, with everything a detail line
@@ -422,6 +458,15 @@ class DraftBoardService:
         """
         picked, mine = frozenset(picked_ids), frozenset(my_ids)
         board_session = session or BoardSession()
+        # The features service works the board out (services.draft_board_engine,
+        # Rust plan step 5a). When it isn't set up or can't answer, the Python
+        # below still does, until its twins are deleted in step 5d.
+        if optimizer_client.enabled():
+            from services import draft_board_engine
+            try:
+                return await draft_board_engine.board(scoring, picked, mine, board_session)
+            except ServiceUnavailableError:
+                log.warning("draft_board_python_answered", session_id=board_session.session_id)
         inputs = await db_base.run_db(
             "draft_board.fetch", DraftBoardService._fetch_inputs, mine, board_session.session_id
         )
@@ -435,12 +480,15 @@ class DraftBoardService:
 
     @staticmethod
     def _season_reads(session_id: Optional[int], season: str,
-                      live_source: str = live_projection.SOURCE) -> Optional["_SeasonReads"]:
+                      live_source: str = live_projection.SOURCE, *, snapshot: bool = True
+                      ) -> Optional["_SeasonReads"]:
         """What a draft held in season reads on top of the preseason inputs, or None
         when the room drafts on the preseason valuation (services.draft_in_season):
         before opening night or after the regular season, an imported room, or a
         room whose draft started before opening night. `live_source` is which
-        live projection: the shadow boards read the one with the analyst's notes."""
+        live projection: the shadow boards read the one with the analyst's notes.
+        `snapshot=False` leaves the stored live projection unread: the features
+        service prices the board from the engine's own state (`_fetch_facts`)."""
         today = schedule_service.get_nba_today()
         try:
             bounds = schedule_service.get_season_bounds(season)
@@ -466,16 +514,14 @@ class DraftBoardService:
                             calendar=calendar,
                             # Priced on the calendar's game days: without one, the blend
                             live=(live_projection.load(season, first_day, source=live_source)
-                                  if calendar else None),
+                                  if (calendar and snapshot) else None),
                             # The boards a user sees: the shadow ones are graded, never shown
                             ranks=(draft_live.load(season, first_day)
                                    if live_source == live_projection.SOURCE else None))
 
     @staticmethod
-    def _fetch_inputs(my_ids: frozenset[int], session_id: Optional[int] = None,
-                      live_source: str = live_projection.SOURCE) -> BoardInputs:
-        season = settings.nba_season
-
+    def _read_picks(session_id: Optional[int]) -> "_Picks":
+        """The room's recorded picks: who is drafted, by whom, and which pick numbers are spent."""
         session_picked: set[int] = set()
         session_mine: set[int] = set()
         used_picks: list[int] = []
@@ -509,7 +555,16 @@ class DraftBoardService:
                 # eleven rosters the fit model can pace against.
                 if pick.slot is not None:
                     seat_players.setdefault(int(pick.slot), set()).add(pick.player_id)
+        return _Picks(
+            session_picked=frozenset(session_picked), session_mine=frozenset(session_mine),
+            used_picks=tuple(sorted(used_picks)), keeper_picks=tuple(sorted(keeper_picks)),
+            seat_players={seat: frozenset(ids) for seat, ids in seat_players.items()},
+        )
 
+    @staticmethod
+    def _read_priors(season: str) -> "_Priors":
+        """The pool before this season's games: a projection where one exists, each
+        player's last season otherwise."""
         # walk_back: a player who missed last season is valued off the most
         # recent one he played rather than dropping off the board entirely.
         baseline = {row.id: row for row in load_baseline_pool(walk_back=True)}
@@ -563,6 +618,70 @@ class DraftBoardService:
                 value_season.pop(pid, None)
                 last_season_gp.pop(pid, None)
 
+        return _Priors(
+            pool=pool, source=source, value_season=value_season, last_season_gp=last_season_gp,
+            projected_gp=projected_gp, game_rates=game_rates, projections_as_of=projections_as_of,
+            projection_source=projection_source if projections else None,
+        )
+
+    @staticmethod
+    def _read_market(season: str) -> tuple[dict[int, dict], Optional[date]]:
+        """ESPN's latest draft-market snapshot by player id, and its day."""
+        market: dict[int, dict] = {}
+        market_as_of: Optional[date] = None
+        for rec in DraftMarket.latest_for_season(season):
+            market_as_of = rec.as_of_date
+            market[rec.player_id] = {
+                "overall_rank": int(rec.overall_rank) if rec.overall_rank is not None else None,
+                "roto_rank": int(rec.roto_rank) if rec.roto_rank is not None else None,
+                "adp": round(float(rec.adp), 2) if rec.adp is not None else None,
+                "auction_value": float(rec.auction_value) if rec.auction_value is not None else None,
+                "roto_auction_value": (float(rec.roto_auction_value)
+                                       if rec.roto_auction_value is not None else None),
+                "default_position_id": rec.default_position_id,
+                "eligible_slot_ids": list(rec.eligible_slot_ids) if rec.eligible_slot_ids else None,
+                "injury_status": rec.injury_status,
+            }
+        return market, market_as_of
+
+    @staticmethod
+    def _read_people(
+        wanted: Iterable[int],
+    ) -> tuple[dict[int, Optional[str]], dict[int, tuple[str, Optional[int]]], dict[int, Optional[str]]]:
+        """Each wanted player's coarse position, his name and ESPN id, and where he plays now."""
+        wanted = set(wanted)
+        positions: dict[int, Optional[str]] = {}
+        names: dict[int, tuple[str, Optional[int]]] = {}
+        if wanted:
+            for rec in Player.select(Player.id, Player.name, Player.position, Player.espn_id).where(
+                Player.id.in_(list(wanted))
+            ):
+                positions[rec.id] = rec.position
+                names[rec.id] = (rec.name, rec.espn_id)
+
+        # Where each player plays now. The pool's team is last season's stats
+        # row and goes stale with every offseason move; the profile is what the
+        # congestion matching and the roster zone's stacks read. Raw FK values:
+        # `rec.team` would fetch a team row per player.
+        current_team: dict[int, Optional[str]] = {}
+        if wanted:
+            for rec in PlayerProfile.select(PlayerProfile.player, PlayerProfile.team).where(
+                PlayerProfile.player.in_(list(wanted))
+            ):
+                current_team[rec.player_id] = rec.team_id
+        return positions, names, current_team
+
+    @staticmethod
+    def _fetch_inputs(my_ids: frozenset[int], session_id: Optional[int] = None,
+                      live_source: str = live_projection.SOURCE) -> BoardInputs:
+        season = settings.nba_season
+        picks = DraftBoardService._read_picks(session_id)
+        session_picked = picks.session_picked
+        priors = DraftBoardService._read_priors(season)
+        pool, source, value_season = priors.pool, priors.source, priors.value_season
+        last_season_gp, projected_gp, game_rates = priors.last_season_gp, priors.projected_gp, priors.game_rates
+        projections_as_of, projection_source = priors.projections_as_of, priors.projection_source
+
         # A draft held in season: this season's games folded into every line,
         # before the market-only rows are found, so a player valued off this
         # season alone is no longer one of them.
@@ -584,46 +703,14 @@ class DraftBoardService:
             for pid in live.games_left:
                 value_season.pop(pid, None)     # the line is this season's, whatever the baseline was
 
-        market: dict[int, dict] = {}
-        market_as_of: Optional[date] = None
-        for rec in DraftMarket.latest_for_season(season):
-            market_as_of = rec.as_of_date
-            market[rec.player_id] = {
-                "overall_rank": int(rec.overall_rank) if rec.overall_rank is not None else None,
-                "roto_rank": int(rec.roto_rank) if rec.roto_rank is not None else None,
-                "adp": round(float(rec.adp), 2) if rec.adp is not None else None,
-                "auction_value": float(rec.auction_value) if rec.auction_value is not None else None,
-                "roto_auction_value": (float(rec.roto_auction_value)
-                                       if rec.roto_auction_value is not None else None),
-                "default_position_id": rec.default_position_id,
-                "eligible_slot_ids": list(rec.eligible_slot_ids) if rec.eligible_slot_ids else None,
-                "injury_status": rec.injury_status,
-            }
+        market, market_as_of = DraftBoardService._read_market(season)
 
         # Ranked players nothing can value yet (rookies, before projections):
         # on the board as market-only rows rather than invisible.
         market_only_ids = [pid for pid in market if pid not in pool]
 
         wanted = set(pool) | set(my_ids) | set(market_only_ids) | session_picked
-        positions: dict[int, Optional[str]] = {}
-        names: dict[int, tuple[str, Optional[int]]] = {}
-        if wanted:
-            for rec in Player.select(Player.id, Player.name, Player.position, Player.espn_id).where(
-                Player.id.in_(list(wanted))
-            ):
-                positions[rec.id] = rec.position
-                names[rec.id] = (rec.name, rec.espn_id)
-
-        # Where each player plays now. The pool's team is last season's stats
-        # row and goes stale with every offseason move; the profile is what the
-        # congestion matching and the roster zone's stacks read. Raw FK values:
-        # `rec.team` would fetch a team row per player.
-        current_team: dict[int, Optional[str]] = {}
-        if wanted:
-            for rec in PlayerProfile.select(PlayerProfile.player, PlayerProfile.team).where(
-                PlayerProfile.player.in_(list(wanted))
-            ):
-                current_team[rec.player_id] = rec.team_id
+        positions, names, current_team = DraftBoardService._read_people(wanted)
 
         games_left: dict[int, float] = {}
         live_injury: Optional[dict[int, str]] = None
@@ -663,13 +750,13 @@ class DraftBoardService:
             value_season=value_season,
             last_season_gp=last_season_gp, projected_gp=projected_gp,
             projections_as_of=projections_as_of,
-            projection_source=projection_source if projections else None,
+            projection_source=projection_source,
             game_rates=game_rates,
             market=market, market_as_of=market_as_of, market_only=market_only,
             positions=positions, names=names,
-            session_picked=frozenset(session_picked), session_mine=frozenset(session_mine),
-            used_picks=tuple(sorted(used_picks)), keeper_picks=tuple(sorted(keeper_picks)),
-            seat_players={seat: frozenset(ids) for seat, ids in seat_players.items()},
+            session_picked=picks.session_picked, session_mine=picks.session_mine,
+            used_picks=picks.used_picks, keeper_picks=picks.keeper_picks,
+            seat_players=picks.seat_players,
             current_team=current_team,
             schedule_weeks=calendar, season_weeks=len(calendar),
             calendar=calendar,
@@ -739,8 +826,9 @@ class DraftBoardService:
         return latest, list(records)
 
     @staticmethod
-    def _with_geometry(session: BoardSession, inputs: BoardInputs) -> BoardSession:
-        """The session, told where the draft has got to.
+    def _with_geometry(session: BoardSession, inputs: "BoardInputs | _Picks") -> BoardSession:
+        """The session, told where the draft has got to (`inputs`: the room's
+        recorded pick numbers, on the board's inputs or as `_read_picks` read them).
 
         The front is one past the last pick made *on the clock* — not the
         lowest unused number, which an undo leaves behind — and my next two
@@ -1151,19 +1239,7 @@ class DraftBoardService:
                 if basis == "my_team":
                     row.board_rank = row.room_rank
 
-        # One ordering for the whole board, valued and market-only rows alike.
-        # Whoever the basis does not rank trails everyone it does, in the other
-        # opinion's order — never lost, never promoted.
-        if basis == "espn":
-            rows.sort(key=lambda r: (r.market_rank is None, r.market_rank or 0,
-                                     r.cv_rank is None, r.cv_rank or 0))
-        elif basis == "my_team":
-            rows.sort(key=lambda r: (r.room_rank is None, r.room_rank or 0,
-                                     r.cv_rank is None, r.cv_rank or 0,
-                                     r.market_rank is None, r.market_rank or 0))
-        else:
-            rows.sort(key=lambda r: (r.cv_rank is None, r.cv_rank or 0,
-                                     r.market_rank is None, r.market_rank or 0))
+        DraftBoardService._sort_rows(rows, basis)
 
         # `espn` needs ranks to order by; without a snapshot it degrades to the
         # CV composite rather than returning nothing, and the meta says which ran.
@@ -1259,6 +1335,22 @@ class DraftBoardService:
                 live_ranks=DraftBoardService._live_ranks_meta(inputs, scoring.is_categories),
             ),
         )
+
+    @staticmethod
+    def _sort_rows(rows: list[DraftBoardRow], basis: str) -> None:
+        """One ordering for the whole board, valued and market-only rows alike,
+        in place. Whoever the basis does not rank trails everyone it does, in
+        the other opinion's order — never lost, never promoted."""
+        if basis == "espn":
+            rows.sort(key=lambda r: (r.market_rank is None, r.market_rank or 0,
+                                     r.cv_rank is None, r.cv_rank or 0))
+        elif basis == "my_team":
+            rows.sort(key=lambda r: (r.room_rank is None, r.room_rank or 0,
+                                     r.cv_rank is None, r.cv_rank or 0,
+                                     r.market_rank is None, r.market_rank or 0))
+        else:
+            rows.sort(key=lambda r: (r.cv_rank is None, r.cv_rank or 0,
+                                     r.market_rank is None, r.market_rank or 0))
 
     # ---- positions -------------------------------------------------------------
 
