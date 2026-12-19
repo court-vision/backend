@@ -864,10 +864,9 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
         evidence = await _evidence_for(league_info, [p.player_id for p in candidates])
         ranked = []
         for p in candidates:
-            if values is None:
-                w = weigh_drop(p.player_id, p.avg_points, p.value_source, evidence)
-            else:
-                w = DropValue(value_of(p.player_id, p.avg_points)) if p.value_source is not None else None
+            # Weighed as every drop is, whatever `value` the plan streams for: a category picks the
+            # adds and their days, never who leaves (James's pick, Dec 19).
+            w = weigh_drop(p.player_id, p.avg_points, p.value_source, evidence)
             if w is None:
                 continue
             games = games_of(p)

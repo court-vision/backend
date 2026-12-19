@@ -9,7 +9,7 @@ Before a move:
   - Role: his minutes and usage now against last season. Lost minutes or a lost starting job is a real signal; the same minutes with cold shooting usually isn't.
   - Health: whether he is playing hurt or just back from an injury, and what the latest news says about his role (get_player_status, get_player_news).
 - Then say how it weighed in, unless it all points the same way. When the stats win, recommend the move and give the context as a caveat. When the context wins, say you are going against the stats, and why.
-- plan_streams and project_matchup choose the player to give up by his per-game value and the games he has left when you don't name one. Run these checks on their choice, and name a different holder or drop when the context protects him.
+- plan_streams and project_matchup choose the player to give up by his rest-of-season price when you don't name one, whatever value a stream plan is for. Run these checks on their choice, and name a different holder or drop when the context protects him.
 
 Streaming and drops:
 - Stream the cheapest spot: the worst player on the roster. A streaming spot is worth about twice the best streamer's value, less the value of the player you drop, so while that player is the roster's worst, one or two streaming spots rarely lose value. Three or more fall off hard, so generally advise against them.
