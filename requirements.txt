@@ -41,7 +41,7 @@ nba_api==1.9.0
 curl_cffi==0.7.4
 
 # Auth / Security
-cv-core @ https://github.com/court-vision/cv-core/archive/216503e21332762d42e263a97f83997f022915eb.tar.gz
+cv-core @ https://github.com/court-vision/cv-core/archive/67449c0ff39ff1b1c2e0333a5644d052c3d342eb.tar.gz
 cryptography==50.0.0
 # Web push for alerts (cv_core.web_push, migration 0074): pywebpush and what it signs and
 # encrypts with; aiohttp, requests and cryptography above are its other needs
