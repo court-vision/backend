@@ -11,7 +11,8 @@ stood at the final buzzer:
   those rows last until the next night's first live run.
 - **Score history** is the live pipeline's score snapshots, which data-platform
   keeps past their night (pre-tip snapshots excepted). A game whose night was
-  wiped before they were kept has none, and its sheet draws no margin.
+  wiped before they were kept has none, and its sheet draws no margin. Each
+  carries the home side's chance to win at that point (`services/game_chance`).
 - **Score by period** is read from the league's box score feed: nothing stores
   it. The feed keeps a finished game's box score, so one read per game, cached
   with the rest of the body, is all a past game costs.
@@ -35,6 +36,7 @@ from db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.games import GameDetailData, GameDetailResp, GameInfo, GameLine
 from schemas.teams import GameScoreSnapshot
+from services.game_chance import with_chances
 from services.providers.blocking import run_blocking_provider
 
 from core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
@@ -242,6 +244,8 @@ class GameDetailService:
                     game_clock=(box.get("gameClock") or None) if status == "in_progress" else None,
                 )
             home_periods, away_periods = line_score(box)
+            history = await with_chances(ctx["score_history"], game_id=game_id, game_date=game_date,
+                                         home=game["home_team"], away=game["away_team"])
 
             if ctx["settled"]:
                 source = "settled"
@@ -261,7 +265,7 @@ class GameDetailService:
                     game=GameInfo(**info),
                     home_periods=home_periods,
                     away_periods=away_periods,
-                    score_history=ctx["score_history"],
+                    score_history=history,
                     lines=lines,
                     lines_source=source,
                 ),

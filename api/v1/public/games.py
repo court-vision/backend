@@ -8,6 +8,7 @@ from fastapi import APIRouter, Request, Path
 from schemas.common import ApiStatus
 from schemas.games import GameDetailResp, GamesOnDateResp
 from services.game_detail_service import GameDetailService
+from services import game_chance
 from services.games_service import GamesService
 from core import public_read_cache as caches
 from core.http_cache import Uncacheable, serve_cached, serialize_model, serve_cached_envelope
@@ -81,9 +82,11 @@ async def get_game(
     async def render() -> bytes:
         resp = await produce()
         # Kept only once the game is over and whole: tonight's games move, and
-        # a final whose period line the league feed did not give is asked again.
+        # a final whose period line the league feed did not give, or whose win
+        # chance the features service did not answer, is asked again.
         game = resp.data.game if resp.status == ApiStatus.SUCCESS and resp.data else None
-        if game is None or game.status != "final" or not (resp.data.home_periods and resp.data.away_periods):
+        if (game is None or game.status != "final" or not (resp.data.home_periods and resp.data.away_periods)
+                or game_chance.missing(resp.data.score_history, game_id)):
             raise Uncacheable(resp)
         return serialize_model(resp)
 

@@ -124,6 +124,11 @@ class GameScoreSnapshot(ApiModel):
     home_score: int
     away_score: int
     game_status: int          # 1=scheduled, 2=in_progress, 3=final
+    home_win_chance: Optional[float] = Field(
+        default=None,
+        description="The home side's chance to win at this snapshot, 0 to 1 (the features service's "
+        "model); null where it couldn't be worked out",
+    )
 
 
 class TopPerformer(ApiModel):
