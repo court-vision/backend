@@ -264,7 +264,8 @@ async def _send(req: LineupReactReq, team: LineupReactTeam) -> bool:
         return False
     if not sent.success:
         log.warning("late_scratch_email_failed", team_id=team.team_id, player_id=req.player_id, error=sent.error)
-    return bool(sent.success)
+    # Off for late scratches: nothing went, so it isn't counted as emailed (and nothing failed)
+    return bool(sent.success and not sent.muted)
 
 
 def _request(change: dict[str, Any]) -> LineupReactReq:

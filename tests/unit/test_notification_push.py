@@ -1,18 +1,21 @@
 """
-NotificationService and push (migration 0074), without a database: what each alert's push says
-(title, a line of body, the page a tap opens, its tag), and the delivery modes over a faked account
-(its choice and devices) and a faked push service. Without a VAPID key nothing is read and every
-alert only emails, as before push. The rows' bookkeeping against Postgres is
-tests/integration/test_push_devices_integration.py.
+NotificationService and push (migrations 0074, 0076), without a database: what each alert's push says
+(title, a line of body, the page a tap opens, its tag), and the channels over a faked account (its
+pick per kind of alert, and devices) and a faked push service. Off sends nothing. Without a VAPID key
+the pick is still read, a push pick emails, and the devices are not read. The rows' bookkeeping
+against Postgres is tests/integration/test_push_devices_integration.py.
 """
 
+import contextlib
 import json
 from types import SimpleNamespace
 
 import pytest
 from cv_core.web_push import PushOutcome
+from cv_core.alert_channels import pushes
 from pydantic import SecretStr
 
+from db.models import notifications as models
 from services import notification_service
 from services.notification_service import NotificationResult, NotificationService
 
@@ -27,17 +30,20 @@ BENCH = {"player_id": 2, "name": "Bench Guy", "role": "bench", "note": "no game 
 
 @pytest.fixture
 def account(monkeypatch):
-    """A keyed service, the account's choice and devices, the push service's answers, the emails."""
-    state = SimpleNamespace(mode="both", devices=list(DEVICES), answers={}, pushed=[], emails=[], recorded=[],
-                            email_ok=True)
+    """A keyed service, the account's channel (`mode` for every kind, `picks` per kind) and devices, the
+    push service's answers, the emails, and which (kind, team) each alert was routed as."""
+    state = SimpleNamespace(mode="both", picks={}, devices=list(DEVICES), answers={}, pushed=[], emails=[],
+                            recorded=[], routed=[], email_ok=True)
     monkeypatch.setattr(notification_service.settings, "vapid_private_key", SecretStr("key"), raising=False)
 
-    real_targets = NotificationService._push_targets
+    real_route = NotificationService._route
 
-    def targets(self, user_id):
+    def route(self, user_id, kind, team_id):
         if user_id is None:
-            return real_targets(self, user_id)  # answers without the database
-        return (state.mode, state.devices) if state.mode != "email" else ("email", [])
+            return real_route(self, user_id, kind, team_id)  # answers without the database
+        state.routed.append((kind, team_id))
+        channel = state.picks.get(kind, state.mode)
+        return channel, (state.devices if pushes(channel) else [])
 
     def push(endpoint, p256dh, auth, payload, *, private_key, subject, **kw):
         assert private_key == "key"
@@ -49,7 +55,7 @@ def account(monkeypatch):
         return NotificationResult(success=state.email_ok, message_id="m1" if state.email_ok else None,
                                   error=None if state.email_ok else "resend down")
 
-    monkeypatch.setattr(NotificationService, "_push_targets", targets)
+    monkeypatch.setattr(NotificationService, "_route", route)
     monkeypatch.setattr(NotificationService, "_record_pushes", lambda self, d, o: state.recorded.append(o))
     monkeypatch.setattr(NotificationService, "_send_email", email)
     monkeypatch.setattr(notification_service, "send_push", push)
@@ -63,14 +69,105 @@ def payload(state):
 # ---- delivery ----
 
 
-def test_without_a_key_nothing_is_read_and_it_emails(monkeypatch):
-    monkeypatch.setattr(notification_service.settings, "vapid_private_key", None, raising=False)
-    sent = []
+@pytest.fixture
+def rows(monkeypatch):
+    """The account's and the team's preference rows as _route reads them, without a database; the
+    devices are refused unless a test lists them."""
+    state = SimpleNamespace(account=None, team=None, devices=None, sent=[])
+    monkeypatch.setattr(notification_service, "_db", contextlib.nullcontext)
+    monkeypatch.setattr(models.NotificationPreference, "get_or_none", classmethod(lambda cls, *a: state.account))
+    monkeypatch.setattr(models.NotificationTeamPreference, "get_or_none", classmethod(lambda cls, *a: state.team))
+
+    class Devices:
+        def where(self, *a):
+            return self
+
+        def order_by(self, *a):
+            if state.devices is None:
+                pytest.fail("the devices were read")
+            return state.devices
+
+    monkeypatch.setattr(models.PushSubscription, "select", classmethod(lambda cls, *a: Devices()))
     monkeypatch.setattr(NotificationService, "_send_email",
-                        lambda self, to, s, b: sent.append(to) or NotificationResult(success=True))
-    monkeypatch.setattr(notification_service, "_db", lambda: pytest.fail("the database was read"))
+                        lambda self, to, s, b: state.sent.append(to) or NotificationResult(success=True, message_id="m"))
+    return state
+
+
+def test_without_a_key_a_push_pick_emails_and_no_device_is_read(monkeypatch, rows):
+    monkeypatch.setattr(notification_service.settings, "vapid_private_key", None, raising=False)
+    rows.account = SimpleNamespace(delivery="push", channels=None)
     result = NotificationService().send_lineup_alert(USER, TEAM, [START_WEMBY], [], "7:30 PM")
-    assert result.success and result.pushed == 0 and sent == [USER.email]
+    assert result.success and result.pushed == 0 and not result.muted and rows.sent == [USER.email]
+
+
+def test_without_a_key_off_still_sends_nothing(monkeypatch, rows):
+    monkeypatch.setattr(notification_service.settings, "vapid_private_key", None, raising=False)
+    rows.account = SimpleNamespace(delivery="email", channels={"lineup_alert": "off"})
+    result = NotificationService().send_lineup_alert(USER, TEAM, [START_WEMBY], [], "7:30 PM")
+    assert result.success and result.muted and rows.sent == []
+
+
+def test_an_account_without_a_row_emails(rows):
+    assert NotificationService()._route(42, "late_scratch", 7) == ("email", [])
+
+
+def test_the_team_pick_wins_over_the_account_and_its_delivery(monkeypatch, rows):
+    monkeypatch.setattr(notification_service.settings, "vapid_private_key", SecretStr("key"), raising=False)
+    rows.account = SimpleNamespace(delivery="email", channels={"late_scratch": "off", "stream_lane": "both"})
+    rows.team = SimpleNamespace(channels={"late_scratch": "push"})
+    rows.devices = list(DEVICES)
+    service = NotificationService()
+    assert service._route(42, "late_scratch", 7) == ("push", DEVICES)
+    # A kind the team leaves out is the account's; one neither picked is the delivery
+    assert service._route(42, "stream_lane", 7) == ("both", DEVICES)
+    rows.devices = None
+    assert service._route(42, "dime_paused", 7) == ("email", [])
+
+
+def test_unreadable_rows_email(monkeypatch, rows):
+    def boom(cls, *a):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(models.NotificationPreference, "get_or_none", classmethod(boom))
+    assert NotificationService()._route(42, "late_scratch", 7) == ("email", [])
+
+
+def test_off_sends_nothing_and_is_not_a_failure(account):
+    account.picks = {"lineup_alert": "off"}
+    result = NotificationService().send_lineup_alert(USER, TEAM, [START_WEMBY], [], "7:30 PM")
+    assert result.success and result.muted and account.pushed == [] and account.emails == []
+
+
+def test_each_kind_goes_by_its_own_pick(account):
+    account.mode, account.picks = "email", {"late_scratch": "push"}
+    service = NotificationService()
+    service.send_lineup_alert(USER, TEAM, [START_WEMBY], [], "7:30 PM")
+    assert account.pushed == [] and len(account.emails) == 1
+    service.send_late_scratch_result(USER, TEAM, {"outcome": "applied", "player_name": "Victor Wembanyama",
+                                                  "verdict": "out", "moves": [BENCH]})
+    assert len(account.pushed) == 2 and len(account.emails) == 1
+    assert account.routed == [("lineup_alert", 7), ("late_scratch", 7)]
+
+
+def test_a_lanes_pickup_goes_by_the_stream_lane_pick(account):
+    result = {"outcome": "executed", "add": {"name": "Victor Wembanyama"}, "nba_date": "2026-12-15"}
+    service = NotificationService()
+    service.send_scheduled_pickup_result(USER, TEAM, result)
+    service.send_scheduled_pickup_result(USER, TEAM, {**result, "lane": {"last_day": False}})
+    assert [kind for kind, _ in account.routed] == ["scheduled_pickup", "stream_lane"]
+    assert [p["kind"] for _, p in account.pushed[::2]] == ["scheduled_pickup", "stream_lane"]
+
+
+def test_auto_lineup_that_could_not_apply_goes_by_the_auto_lineup_pick(account):
+    NotificationService().send_lineup_alert(USER, TEAM, [START_WEMBY], [], "7:30 PM",
+                                            extra_lines=["Auto-lineup could not apply these moves: x"],
+                                            kind="auto_lineup")
+    assert account.routed == [("auto_lineup", 7)] and payload(account)["kind"] == "auto_lineup"
+
+
+def test_a_message_is_dime_pausing_unless_it_says_otherwise(account):
+    NotificationService().send_message(USER.email, "Dime paused itself", "Body.", user_id=42, team_id=7)
+    assert account.routed == [("dime_paused", 7)]
 
 
 def test_both_pushes_every_device_and_emails(account):

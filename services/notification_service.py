@@ -12,12 +12,14 @@ pickups), and any other message (`send_message`: Dime pausing itself). Sends
 through Resend when configured; otherwise logs the email and reports success
 (the stub path for dev and tests).
 
-Push (migration 0074): each alert goes out the way the account chose in
-`usr.notification_preferences.delivery`: email, push (a web push notification to
-each device in `usr.push_subscriptions`, through cv_core.web_push) or both. Push
-with no device left, or with every push failing, emails instead, so an alert is
-never lost. A device a push service reports gone is dropped. Without a VAPID key
-(settings.vapid_private_key) everything emails and the database is not read.
+Channels (migrations 0074, 0076): each alert goes out the way its owner picked for its
+kind of alert (cv_core.alert_channels.channel_for: the team's pick, else the account's,
+else the account's one `delivery` choice, else email): off (nothing is sent; what the
+alert reports on still happened), email, push (a web push notification to each device
+in `usr.push_subscriptions`, through cv_core.web_push) or both. Push with no device
+left, or with every push failing, emails instead, so an alert picked for push is never
+lost. A device a push service reports gone is dropped. Without a VAPID key
+(settings.vapid_private_key) a push pick emails and the devices are not read.
 
 Mirrored byte-for-byte between backend and data-platform
 (scripts/check_backend_mirror.py) — keep it free of service-specific imports.
@@ -36,6 +38,20 @@ from datetime import datetime, timezone
 from typing import Optional
 from zoneinfo import ZoneInfo
 
+from cv_core.alert_channels import (
+    AUTO_LINEUP,
+    DAILY_ACTIONS,
+    DIME_PAUSED,
+    EMAIL,
+    LATE_SCRATCH,
+    LINEUP_ALERT,
+    OFF,
+    PUSH,
+    SCHEDULED_PICKUP,
+    STREAM_LANE,
+    channel_for,
+    pushes,
+)
 from cv_core.web_push import notification_payload, send_push
 
 from core.logging import get_logger
@@ -85,18 +101,20 @@ def _db():
 
 @dataclass
 class NotificationResult:
-    """`success`: the alert reached the user (the email went, or a push service took a push).
+    """`success`: the alert reached the user (the email went, or a push service took a push), or
+    the user picked Off for its kind (`muted`: nothing was sent, and nothing failed).
     `pushed`: how many devices a push service accepted it for."""
 
     success: bool
     message_id: Optional[str] = None
     error: Optional[str] = None
     pushed: int = 0
+    muted: bool = False
 
 
 class NotificationService:
     """Sends the alerts (lineup, auto-lineup, pickups, lanes, late scratches, daily actions, Dime's
-    pause) by email, push or both, as the account chose."""
+    pause) by email, push, both or not at all, as the owner picked for each kind."""
 
     def __init__(self):
         self.log = get_logger("notification_service")
@@ -116,6 +134,7 @@ class NotificationService:
         first_game_time,
         prefs=None,
         extra_lines: Optional[list[str]] = None,
+        kind: str = LINEUP_ALERT,
     ) -> NotificationResult:
         """
         Email the user the lineup moves the backend suggests for today.
@@ -128,6 +147,8 @@ class NotificationService:
             first_game_time: datetime.time (ET) of today's first game, or a preformatted string
             prefs: Optional NotificationPreference; its .email overrides user.email
             extra_lines: Appended before the signature (e.g. why auto-lineup could not apply)
+            kind: The alert's kind, for the channel it goes by: the suggestions (Lineup at Notify), or
+                AUTO_LINEUP when auto-lineup tried and couldn't make them (Lineup at Act or AI)
 
         Returns:
             NotificationResult with success status
@@ -151,7 +172,7 @@ class NotificationService:
                         (line.strip() for line in extra_lines or []) if line)
         text = " ".join(part for part in (lead, f"{self._team_name(team)}: {text}" if text else "") if part)
         payload = self._push_payload(
-            subject, body, kind="lineup_alert", team_id=self._team_id(team), tag=self._lineup_tag(team),
+            subject, body, kind=kind, team_id=self._team_id(team), tag=self._lineup_tag(team),
             text=text or None,
         )
         return self._deliver(email, self._user_id(user), subject, body, payload)
@@ -191,7 +212,7 @@ class NotificationService:
         if text and verified is False:
             text = f"{PUSH_UNVERIFIED}{text}"
         payload = self._push_payload(
-            subject, body, kind="auto_lineup", team_id=self._team_id(team), tag=self._lineup_tag(team),
+            subject, body, kind=AUTO_LINEUP, team_id=self._team_id(team), tag=self._lineup_tag(team),
             text=text or None,
         )
         return self._deliver(email, self._user_id(user), subject, body, payload)
@@ -204,7 +225,8 @@ class NotificationService:
         prefs=None,
     ) -> NotificationResult:
         """
-        Email the user what became of a scheduled pickup once the executor settled it.
+        Email the user what became of a scheduled pickup once the executor settled it. A stream
+        lane's pickup goes by the Stream lanes channel, any other by Scheduled pickups'.
 
         Args:
             result: The backend's PickupResult as a dict — `outcome` (executed |
@@ -223,7 +245,8 @@ class NotificationService:
             subject=subject,
         )
 
-        payload = self._push_payload(subject, body, kind="scheduled_pickup", team_id=self._team_id(team))
+        kind = STREAM_LANE if result.get("lane") else SCHEDULED_PICKUP
+        payload = self._push_payload(subject, body, kind=kind, team_id=self._team_id(team))
         return self._deliver(email, self._user_id(user), subject, body, payload)
 
     def send_stream_lane_notice(
@@ -252,7 +275,7 @@ class NotificationService:
             subject=subject,
         )
 
-        payload = self._push_payload(subject, body, kind="stream_lane", team_id=self._team_id(team))
+        payload = self._push_payload(subject, body, kind=STREAM_LANE, team_id=self._team_id(team))
         return self._deliver(email, self._user_id(user), subject, body, payload)
 
     def send_late_scratch_result(
@@ -294,7 +317,7 @@ class NotificationService:
         elif text:
             text = f"Suggested: {text}"
         payload = self._push_payload(
-            subject, body, kind="late_scratch", team_id=self._team_id(team), tag=self._lineup_tag(team),
+            subject, body, kind=LATE_SCRATCH, team_id=self._team_id(team), tag=self._lineup_tag(team),
             text=text or None,
         )
         return self._deliver(email, self._user_id(user), subject, body, payload)
@@ -335,7 +358,7 @@ class NotificationService:
             # Said first, so a cut text or "and N more" never hides it
             text = f"{PUSH_UNVERIFIED}{text}"
         payload = self._push_payload(
-            subject, body, kind="daily_actions", team_id=self._team_id(team), text=text or None,
+            subject, body, kind=DAILY_ACTIONS, team_id=self._team_id(team), text=text or None,
         )
         return self._deliver(email, self._user_id(user), subject, body, payload)
 
@@ -347,18 +370,19 @@ class NotificationService:
         *,
         user_id: Optional[int] = None,
         url: str = PUSH_URL_TEAM,
-        kind: str = "message",
+        kind: str = DIME_PAUSED,
         team_id: Optional[int] = None,
     ) -> NotificationResult:
         """
-        Any other alert (Dime pausing itself): emailed, pushed or both, as the account chose.
+        Any other alert (Dime pausing itself): emailed, pushed, both or not sent, as the owner
+        picked for its kind on the team.
 
         Args:
             to: The address the email goes to
             subject, body: The email; the push's title is the subject and its text the body's first line
-            user_id: Whose devices a push goes to; without it the alert only emails
+            user_id: Whose picks and devices it goes by; without it the alert only emails
             url: The page a tap on the push opens
-            kind, team_id: What the alert is about, for the page the push opens
+            kind, team_id: What the alert is about: the channel it goes by, and the page a tap opens
         """
         payload = self._push_payload(subject, body, url=url, kind=kind, team_id=team_id)
         return self._deliver(to, user_id, subject, body, payload)
@@ -768,45 +792,62 @@ class NotificationService:
     # ---- delivery: email, push or both -------------------------------------------
 
     def _deliver(self, to: str, user_id: Optional[int], subject: str, body: str, payload: dict) -> NotificationResult:
-        """Send one alert the way the account chose: email, push to each of its devices, or both.
-        Push with no device left, or with no push taken, emails instead, so an alert is never lost.
+        """Send one alert the way its owner picked for its kind on its team (the payload's `kind` and
+        `team_id`): nothing, email, push to each of the account's devices, or both. Push with no device
+        left, or with no push taken, emails instead, so an alert picked for push is never lost.
         `success` is a push service taking the push for Push, and the email going otherwise: with Both,
         a failed email stays a failure whatever the push did, so a caller that retries one still does
-        (a push service taking a push is no proof the device showed it)."""
-        mode, devices = self._push_targets(user_id)
+        (a push service taking a push is no proof the device showed it). Off is `muted`, and a success:
+        nothing failed, and a caller that retries a failure has nothing to retry."""
+        kind, team_id = payload.get("kind"), payload.get("team_id")
+        channel, devices = self._route(user_id, kind, team_id)
+        if channel == OFF:
+            self.log.info("alert_muted", user_id=user_id, kind=kind, team_id=team_id)
+            return NotificationResult(success=True, muted=True)
         pushed = sum(1 for outcome in self.push_to(devices, payload) if outcome.ok) if devices else 0
-        if mode == "push" and pushed:
-            self.log.info("alert_pushed", user_id=user_id, kind=payload.get("kind"), pushed=pushed,
-                          devices=len(devices))
+        if channel == PUSH and pushed:
+            self.log.info("alert_pushed", user_id=user_id, kind=kind, pushed=pushed, devices=len(devices))
             return NotificationResult(success=True, pushed=pushed)
-        if mode == "push":
-            self.log.info("push_fell_back_to_email", user_id=user_id, kind=payload.get("kind"), devices=len(devices))
+        if channel == PUSH:
+            self.log.info("push_fell_back_to_email", user_id=user_id, kind=kind, devices=len(devices))
         result = self._send_email(to, subject, body)
         result.pushed = pushed
         return result
 
-    def _push_targets(self, user_id: Optional[int]) -> tuple[str, list]:
-        """(delivery, devices) for an account: ("email", []) without a VAPID key, without a user, for
-        an account that chose email, and when the rows can't be read (the alert still emails)."""
-        if not self.vapid_private_key or user_id is None:
-            return "email", []
+    def _route(self, user_id: Optional[int], kind: Optional[str], team_id: Optional[int]) -> tuple[str, list]:
+        """(channel, devices) for one alert: the channel its owner picked for the kind on the team
+        (cv_core.alert_channels.channel_for over the team's override, the account's preferences and
+        the account's delivery), and the account's devices when that channel pushes and a VAPID key is
+        set. ("email", []) without a user, and when the rows can't be read (the alert still emails)."""
+        if user_id is None:
+            return EMAIL, []
         try:
-            from db.models.notifications import NotificationPreference, PushSubscription
+            from db.models.notifications import NotificationPreference, NotificationTeamPreference, PushSubscription
 
             with _db():
                 prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)
-                mode = getattr(prefs, "delivery", None) or "email"
-                if mode not in ("push", "both"):
-                    return "email", []
+                team = None
+                if team_id is not None:
+                    team = NotificationTeamPreference.get_or_none(
+                        (NotificationTeamPreference.user == user_id) & (NotificationTeamPreference.team_id == team_id)
+                    )
+                channel = channel_for(
+                    kind,
+                    team=getattr(team, "channels", None),
+                    account=getattr(prefs, "channels", None),
+                    delivery=getattr(prefs, "delivery", None),
+                )
+                if not (pushes(channel) and self.vapid_private_key):
+                    return channel, []
                 devices = list(
                     PushSubscription.select()
                     .where(PushSubscription.user == user_id)
                     .order_by(PushSubscription.id)
                 )
-            return mode, devices
+            return channel, devices
         except Exception as e:
-            self.log.warning("push_targets_unreadable", user_id=user_id, error=f"{type(e).__name__}: {e}")
-            return "email", []
+            self.log.warning("alert_route_unreadable", user_id=user_id, kind=kind, error=f"{type(e).__name__}: {e}")
+            return EMAIL, []
 
     def push_to(self, devices: list, payload: dict) -> list:
         """Push one notification to each device (`usr.push_subscriptions` rows), and keep the rows
