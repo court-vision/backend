@@ -409,6 +409,11 @@ def result_of(plan: MockPlan, until: str, body: Mapping[str, Any], answer: Mappi
     if stopped is not None and (stopped["at"] != turns[len(made)]
                                 or stopped["reason"] not in ("cap_blocked", "pool_exhausted")):
         raise ValueError("a stop that is not at the first turn left")
+    if stopped is not None:
+        # A cap stops the seat on the clock and nobody else; an empty pool stops no seat in particular
+        on_the_clock = body["turns"][len(made)]["seat"]
+        if stopped.get("seat") != (on_the_clock if stopped["reason"] == "cap_blocked" else None):
+            raise ValueError("a stop for a seat that is not the one on the clock")
 
     if pool.facts is None:
         known = {c.player_id: c for c in pool.candidates if c.player_id not in plan.drafted}

@@ -40,7 +40,8 @@ from db.models.nba.player_season_stats import PlayerSeasonStats
 from db.models.nba.players import Player
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp
-from services import fantasy_client, matchup_whatif, roster_protection, schedule_service
+from services import category_scores_engine, fantasy_client, matchup_whatif, roster_protection, schedule_service
+from services.category_scores_engine import Weighed
 from services.daily_actions_service import (
     DropEvidence, DropValue, season_prices, weigh_drop,
 )
@@ -60,9 +61,9 @@ from services.player_value_service import PlayerValueService
 from services.providers import get_provider_adapter
 from services.providers.identity import nba_ids_by_espn_id
 from services.scheduled_pickup_service import et_at
-from services.scoring.category_rank import compute_category_scores
+from services.scoring.category_rank import PoolRow, compute_category_scores
 from services.scoring.category_value import rankable_categories
-from services.scoring.models import StatLine
+from services.scoring.models import CategoryDef, StatLine
 from services.steering import LaneSteer, holds_for, lane_steer
 from services.stream_lane_service import (
     DayValues,
@@ -724,21 +725,40 @@ class _Valued:
     notes: list[str]
 
 
-def _matchup_values(scoring: Any, margins_by_key: Mapping[str, tuple[float, float, bool]], games: float) -> _Valued:
-    """Every pool player's category value re-weighted toward the matchup's close categories."""
-    cat_defs = [c for c in rankable_categories(scoring) if not c.is_rate and c.key in margins_by_key]
-    if not cat_defs:
-        return _Valued(None, LEAGUE, [], ["No counting category of this league is in the matchup read; valued as 'league'."])
-    _, pool = PlayerValueService._category_pool(MATCHUP_DAYS)
-    if not pool:
-        return _Valued(None, LEAGUE, [], ["No player pool is loaded yet; valued as 'league'."])
+def _weigh_matchup(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef],
+                   margins_by_key: Mapping[str, tuple[float, float, bool]], games: float) -> Weighed:
+    """The pool valued toward the matchup's close categories, worked out here: the answer when the
+    features service can't give one (`category_scores_engine.matchup_values`), until Rust plan
+    step 5d deletes it."""
     keys = [c.key for c in cat_defs]
     margins = {k: signed_margin(*margins_by_key[k]) for k in keys}
     weights = matchup_weights(margins, pool_stds(pool, keys), games)
-    scored = compute_category_scores(pool, cat_defs)
-    values = {s.row.espn_id: weighted_category_value(s.z, weights) for s in scored if s.row.espn_id is not None}
-    rows = [{"category": k, "label": next(c.label for c in cat_defs if c.key == k),
-             "margin": round(margins[k], 2), "weight": round(weights[k], 3)} for k in keys]
+    scored = compute_category_scores(list(pool), list(cat_defs))
+    return Weighed(values={s.row.id: weighted_category_value(s.z, weights) for s in scored},
+                   weights=[{"key": k, "margin": round(margins[k], 2), "weight": round(weights[k], 3)} for k in keys])
+
+
+async def _matchup_values(scoring: Any, margins_by_key: Mapping[str, tuple[float, float, bool]], games: float) -> _Valued:
+    """Every pool player's category value re-weighted toward the matchup's close categories. The
+    features service weighs and values the pool (Rust plan step 5c); the backend reads the pool
+    and lays the answer out."""
+    cat_defs = [c for c in rankable_categories(scoring) if not c.is_rate and c.key in margins_by_key]
+    if not cat_defs:
+        return _Valued(None, LEAGUE, [], ["No counting category of this league is in the matchup read; valued as 'league'."])
+    _, pool = await run_db("ai.matchup_pool", PlayerValueService._category_pool, MATCHUP_DAYS)
+    if not pool:
+        return _Valued(None, LEAGUE, [], ["No player pool is loaded yet; valued as 'league'."])
+    totals = {c.key: (margins_by_key[c.key][0], margins_by_key[c.key][1]) for c in cat_defs}
+    weighed = await category_scores_engine.matchup_values(pool, cat_defs, totals, games, caller="matchup_values")
+    if weighed is None:
+        weighed = await run_cpu("ai.matchup_values.python", _weigh_matchup, pool, cat_defs, margins_by_key, games)
+    # best first, as the Python always filled it: of two rows under one ESPN id the lower one stands
+    by_id = {row.id: row for row in pool}
+    values = {by_id[pid].espn_id: value for pid, value in weighed.values.items()
+              if by_id[pid].espn_id is not None}
+    labels = {c.key: c.label for c in cat_defs}
+    rows = [{"category": w["key"], "label": labels[w["key"]], "margin": w["margin"], "weight": w["weight"]}
+            for w in weighed.weights]
     return _Valued(values, MATCHUP, rows, [])
 
 
@@ -811,7 +831,7 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
             items = md.projected_category_comparison.items if md and md.projected_category_comparison else []
             margins = {c.key: (c.you, c.opp, c.higher_is_better) for c in items}
             games = sum(len(d.teams) for d in days) / NBA_TEAMS
-            valued = await run_db("ai.matchup_values", _matchup_values, scoring, margins, games)
+            valued = await _matchup_values(scoring, margins, games)
     else:
         valued = await run_db("ai.category_values", _category_values, args.value, sorted({*on_board, *in_pool}))
     notes.extend(valued.notes)

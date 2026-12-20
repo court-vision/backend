@@ -14,10 +14,17 @@ desk or Dime weighs is the pricing engine's (`services.stream_rank`). What reads
 here is a player's recent form (the streamer list's last-days average) and the
 stat lines a category matchup's projected totals and Dime's category modes use.
 `avg_points_for(scoring, ...)` dispatches those reads by provider key.
+
+A category league's value is the pool's z-scores on the fpts scale. Since Rust plan
+step 5c the features service scores the pool (`services.category_scores_engine`):
+`category_values_for` is `avg_points_for` for a category league with the scores asked
+there, off the database's threads. The sync category path below still scores in
+Python; nothing a user reads comes through it, and it goes in step 5d.
 """
 
 from __future__ import annotations
 
+import asyncio
 import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -29,6 +36,7 @@ from peewee import fn
 from core.nba_calendar import nba_date_et
 from core.settings import settings
 from core.sync_cache import SyncTTLCache
+from db import base as db_base
 from db.models.nba.player_game_stats import PlayerGameStats
 from db.models.nba.player_rolling_stats import PlayerRollingStats
 from db.models.nba.players import Player
@@ -482,9 +490,20 @@ class PlayerValueService:
         return loaded.source, list(loaded.rows)
 
     @staticmethod
-    def _score_category_pool(cat_defs: tuple[CategoryDef, ...], loaded: _LoadedPool) -> _ScoredPool:
+    def _score_category_pool(cat_defs: tuple[CategoryDef, ...], loaded: _LoadedPool,
+                             caller: Optional[str] = None) -> _ScoredPool:
+        """`loaded` z-scored over `cat_defs`. With `caller`, by the features service (Rust plan step
+        5c; by the Python when it can't answer): a network call, so never on a database thread."""
         pool = loaded.rows
-        values = {pid: value for pid, (value, _z) in category_values(list(pool), list(cat_defs)).items()} if pool else {}
+        if not pool:
+            scored: Mapping[int, tuple[float, float]] = {}
+        elif caller is not None:
+            from services import category_scores_engine   # here: it reads the clients that read this module
+
+            scored = category_scores_engine.pool_values(pool, cat_defs, caller=caller)
+        else:
+            scored = category_values(list(pool), list(cat_defs))
+        values = {pid: value for pid, (value, _z) in scored.items()}
         by_espn = {row.espn_id: values[row.id] for row in pool if row.espn_id is not None and row.id in values}
         by_name: dict[str, list[PoolRow]] = {}
         for row in pool:
@@ -517,13 +536,27 @@ class PlayerValueService:
         load they came from."""
         window = PlayerValueService._category_window(days)
         loaded = PlayerValueService._cached_category_pool(window)
-        fingerprint = tuple((c.key, c.higher_is_better) for c in cat_defs)
-        cats = tuple(cat_defs)
+        return PlayerValueService._scored_from(tuple(cat_defs), window, loaded)
+
+    @staticmethod
+    def _scored_from(cats: tuple[CategoryDef, ...], window: int, loaded: _LoadedPool,
+                     caller: Optional[str] = None) -> _ScoredPool:
+        """The scored entry for `loaded`, from the cache or scored now (`_score_category_pool`)."""
+        fingerprint = tuple((c.key, c.higher_is_better) for c in cats)
         return _SCORED_CACHE.get_or_build(
             (window, settings.nba_season, fingerprint),
-            lambda: PlayerValueService._score_category_pool(cats, loaded),
+            lambda: PlayerValueService._score_category_pool(cats, loaded, caller),
             valid=lambda scored: scored.pool is loaded,
         )
+
+    @staticmethod
+    async def category_scored(cat_defs: list[CategoryDef], days: int, *, caller: str) -> _ScoredPool:
+        """`_category_scored`, the pool's scores asked of the features service (Rust plan step 5c):
+        the pool is read on a database thread, and the scores are asked for on a thread that
+        holds no database permit. One ask per load of the pool and set of categories."""
+        window = PlayerValueService._category_window(days)
+        loaded = await db_base.run_db("values.category_pool", PlayerValueService._cached_category_pool, window)
+        return await asyncio.to_thread(PlayerValueService._scored_from, tuple(cat_defs), window, loaded, caller)
 
     @staticmethod
     def clear_category_cache() -> None:
@@ -537,7 +570,10 @@ class PlayerValueService:
         """Category value for each ESPN id over the rolling window (last season's baseline before then)."""
         if not espn_ids:
             return {}
-        scored = PlayerValueService._category_scored(cat_defs, days)
+        return PlayerValueService._values_by_espn_id(PlayerValueService._category_scored(cat_defs, days), espn_ids)
+
+    @staticmethod
+    def _values_by_espn_id(scored: _ScoredPool, espn_ids: list[int]) -> dict[int, ValueResult]:
         return {eid: (ValueResult(scored.by_espn[eid], scored.source) if eid in scored.by_espn else ValueResult(None, None))
                 for eid in espn_ids}
 
@@ -548,7 +584,10 @@ class PlayerValueService:
         players resolves to the one on the expected team."""
         if not players:
             return {}
-        scored = PlayerValueService._category_scored(cat_defs, days)
+        return PlayerValueService._values_by_name(PlayerValueService._category_scored(cat_defs, days), players)
+
+    @staticmethod
+    def _values_by_name(scored: _ScoredPool, players: list[tuple[str, str]]) -> dict[str, ValueResult]:
         out: dict[str, ValueResult] = {}
         for name, team in players:
             n = _normalize(name)
@@ -588,3 +627,21 @@ class PlayerValueService:
         if recent:
             return PlayerValueService.recent_value_by_espn_id(espn_ids or [], days=days, weights=weights)
         return PlayerValueService.value_by_espn_id(espn_ids or [], weights=weights, days=days)
+
+    @staticmethod
+    async def category_values_for(scoring: "ResolvedScoring", *, espn_ids: Optional[list[int]] = None,
+                                  names: Optional[list[tuple[str, str]]] = None, days: int = 14,
+                                  recent: bool = False, caller: str) -> dict:
+        """`avg_points_for` for a category league, the pool scored by the features service
+        (`category_scored`). Same keys and results as `avg_points_for` gives."""
+        cats = rankable_categories(scoring)
+        window = min(days, ROLLING_WINDOWS[0]) if recent else days
+        if names is not None:
+            if not names:
+                return {}
+            return PlayerValueService._values_by_name(
+                await PlayerValueService.category_scored(cats, window, caller=caller), names)
+        if not espn_ids:
+            return {}
+        return PlayerValueService._values_by_espn_id(
+            await PlayerValueService.category_scored(cats, window, caller=caller), espn_ids)

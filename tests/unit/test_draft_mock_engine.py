@@ -203,6 +203,9 @@ def stopped(at, reason="cap_blocked", seat=1, *pairs) -> dict:
     stopped(1, "cap_blocked", 1, (1, 2), (2, 1)),   # every turn played, and a stop as well
     stopped(3, "cap_blocked", 1, (1, 2)),           # a stop that is not at the first turn left
     stopped(2, "bored", 1, (1, 2)),                 # a reason the room has no words for
+    stopped(2, "cap_blocked", 1, (1, 2)),           # a cap stop for a seat that is not on the clock
+    stopped(2, "cap_blocked", None, (1, 2)),        # a cap stop for nobody
+    stopped(2, "pool_exhausted", 2, (1, 2)),        # an empty pool pinned on one seat
     picked((1, 2), (2, 2)),                         # one player twice
     picked((1, 2), (2, 99)),                        # a player who is not in the queue
     picked((1, 2), (2, True)),                      # an id that is no number

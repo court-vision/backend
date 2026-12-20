@@ -34,8 +34,10 @@ matchup's `streaming_line.MatchupLine`, with your players' points per game besid
 - Step 7c deleted the Python twins: every one of these questions is the service's alone.
 - Step 5a adds the Draft lab's board (`draft_board`, asked by `services.draft_board_engine`) and
   step 5b the draft recap (`draft_recap`, asked by `services.draft_recap_engine`) and the mock
-  seats' picks (`draft_mock`, asked by `services.draft_mock_service`). They are the kinds Python
-  still answers when the service can't, until their own twins are deleted (5d).
+  seats' picks (`draft_mock`, asked by `services.draft_mock_service`). Step 5c adds the category
+  scores of a pool of stat lines (`stats_categories`, asked by `services.category_scores_engine`):
+  the stats rankings, a category league's recent value and Dime's matchup-weighted values. They
+  are the kinds Python still answers when the service can't, until their own twins are deleted (5d).
 """
 
 from __future__ import annotations
@@ -67,6 +69,7 @@ PATHS = {
     "draft_board": "/v1/draft/board",
     "draft_recap": "/v1/draft/recap",
     "draft_mock": "/v1/draft/mock",
+    "stats_categories": "/v1/stats/categories",
 }
 # A projection plays 10,000 runs in tens of milliseconds; a move plays two. A user waits on these.
 TIMEOUT = httpx.Timeout(10.0, connect=0.5)
@@ -88,14 +91,19 @@ TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
             "draft_recap": httpx.Timeout(5.0, connect=0.5),
             # The mock seats' picks are a few hundred draws; the room waits on them with nothing
             # written yet, and Python still answers when the service can't (`services.draft_mock_service`)
-            "draft_mock": httpx.Timeout(3.0, connect=0.5)}
+            "draft_mock": httpx.Timeout(3.0, connect=0.5),
+            # A pool of some 500 lines scores in a few milliseconds; a rankings page, the streamer
+            # list and Dime's plan wait on it, and Python still answers when the service can't
+            # (`services.category_scores_engine`)
+            "stats_categories": httpx.Timeout(2.0, connect=0.5)}
 # Answered with or without engine state: the day's plan orders by the board's own values when the
 # engine has none (`services.day_plan`), the streamer list by the stored averages (`services.stream_rank`).
 # A draft board before opening night carries every fact itself, and one in season stands on the
 # blend when the engine's state is too old to price the day (`services.draft_board_engine`). A recap
 # values the same pool the same way, and the mock seats draft by the market's order, which needs no
-# engine at all.
-ENGINE_OPTIONAL = frozenset({"day_plan", "streamers_rank", "draft_board", "draft_recap", "draft_mock"})
+# engine at all. The category scores of a pool of stat lines read only the lines sent.
+ENGINE_OPTIONAL = frozenset({"day_plan", "streamers_rank", "draft_board", "draft_recap", "draft_mock",
+                             "stats_categories"})
 # The engine's stat keys and minutes, the stats its line carries, and the double-double and
 # triple-double, which the service prices as the line's chance of one (`fantasy::scoring::tens`).
 ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min",
