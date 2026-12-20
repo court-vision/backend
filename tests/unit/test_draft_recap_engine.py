@@ -1,13 +1,13 @@
 """
-services.draft_recap_engine: the draft recap worked out by the features service (Rust plan step
-5b), with the reads stubbed (no database) and the service stood in for.
+services.draft_recap_engine: the draft recap worked out by the features service (Rust plan steps
+5b and 5d), with the reads stubbed (no database) and the service stood in for.
 
 The backend sends a drafted room as the service takes it (`request_of`: the board's own request
 with each ranked player's auction value, the picks, whose board grades the seats), lays the answer
 out as the recap's rows (`response_of`: the picks' own columns, names, the meta), and
-`DraftRecapService.get_recap` asks the service first. When the service isn't set up, can't answer,
-or answers something that can't be laid out, the Python recap still answers (until step 5d). The
-numbers themselves are checked against the Python in the features repo (`fantasy/tests/recap.rs`).
+`DraftRecapService.get_recap` is that trip. When the service isn't set up, can't answer, or answers
+something that can't be laid out, the recap is an error (503), never one worked out in Python. The
+numbers themselves are the service's, checked in the features repo (`fantasy/tests/recap.rs`).
 """
 
 import json
@@ -20,6 +20,7 @@ from pydantic import SecretStr
 from structlog.testing import capture_logs
 
 from api.deps import OwnedDraftSessionContext
+from core.errors import ServiceUnavailableError
 from core.settings import settings
 from db import base as db_base
 from services import draft_board_engine as board_engine
@@ -39,7 +40,6 @@ from tests.unit.test_draft_board_engine import (
     facts,
     league,
     nine_cat,
-    python_inputs,
     run,
 )
 
@@ -300,7 +300,7 @@ def test_an_answer_about_another_pick_is_never_laid_out(wrong):
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and both paths' reads stubbed."""
+    """The service set up, an empty dashboard queue, and the room's reads stubbed."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(optimizer_shadows, "_rows", deque())
@@ -310,7 +310,6 @@ def service(monkeypatch):
 
     monkeypatch.setattr(db_base, "run_db", run_db)
     monkeypatch.setattr(engine, "fetch", lambda session_id: (facts(), picks()))
-    monkeypatch.setattr(DraftRecapService, "_fetch_inputs", staticmethod(lambda session_id: (python_inputs(), picks())))
     return monkeypatch
 
 
@@ -322,9 +321,11 @@ def shadow_rows():
     return [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)]
 
 
-def python_answered(resp) -> bool:
-    """The Python recap over `python_inputs()`: its pool is the guard alone, so it values no pick."""
-    return [r.value for r in resp.data] == [None] * 4 and resp.meta.unscored == 4
+def unavailable() -> None:
+    """The recap ends in the error the app answers 503 with."""
+    with pytest.raises(ServiceUnavailableError) as raised:
+        recap()
+    assert raised.value.error_code == "PRICING_UNAVAILABLE" and raised.value.status_code == 503
 
 
 def test_the_recap_is_the_services_answer(service):
@@ -344,7 +345,7 @@ def test_the_recap_is_the_services_answer(service):
     assert [r.value for r in resp.data] == [55.2, 40.1, None, None]
     assert resp.meta.graded_by == "market_value_over_slot"
     events = [entry["event"] for entry in logs]
-    assert "optimizer_answered" in events and "draft_recap_python_answered" not in events
+    assert "optimizer_answered" in events and "optimizer_answer_failed" not in events
     assert shadow_rows() == []
 
 
@@ -356,17 +357,18 @@ def test_the_recap_is_the_services_answer(service):
     httpx.HTTPStatusError("400", request=httpx.Request("POST", "http://features.test/v1/draft/recap"),
                           response=httpx.Response(400, json={"error": "no", "code": "DRAFT_BAD_REQUEST"})),
 ])
-def test_python_answers_when_the_service_cant(service, failure):
+def test_a_recap_the_service_cant_work_out_is_an_error(service, failure):
+    """No route, a slow answer, an in-season board with no engine state, a request it refuses: none
+    is worked out here."""
     def post(*args, **kwargs):
         raise failure
 
     service.setattr(oc, "post", post)
     with capture_logs() as logs:
-        resp = recap()
+        unavailable()
 
-    assert python_answered(resp)
-    events = [entry["event"] for entry in logs]
-    assert "optimizer_answer_failed" in events and "draft_recap_python_answered" in events
+    [failed] = [entry for entry in logs if entry["event"] == "optimizer_answer_failed"]
+    assert failed["endpoint"] == "draft_recap" and failed["session_id"] == 7
     assert shadow_rows() == [("draft_recap", "failed")]
 
 
@@ -379,22 +381,21 @@ def test_python_answers_when_the_service_cant(service, failure):
     {"graded_by": None},
     {"unscored": None},
 ])
-def test_python_answers_when_the_answer_cant_be_laid_out(service, broken):
+def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken):
     service.setattr(oc, "post", lambda *a, **k: answer(**broken))
     with capture_logs() as logs:
-        resp = recap()
+        unavailable()
 
-    assert python_answered(resp)
-    assert "draft_recap_python_answered" in [entry["event"] for entry in logs]
+    assert "optimizer_answer_failed" in [entry["event"] for entry in logs]
     assert shadow_rows() == [("draft_recap", "failed")]
 
 
-def test_without_the_service_the_recap_is_pythons_and_nothing_is_asked(service):
+def test_without_the_service_set_up_the_recap_is_an_error_and_nobody_is_asked(service):
     service.setattr(settings, "features_token", None)
     service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
-    service.setattr(engine, "fetch", lambda *a, **k: pytest.fail("read for the service"))
 
-    resp = recap()
+    with capture_logs() as logs:
+        unavailable()
 
-    assert python_answered(resp)
-    assert shadow_rows() == []
+    [failed] = [entry for entry in logs if entry["event"] == "optimizer_answer_failed"]
+    assert failed["endpoint"] == "draft_recap" and "isn't set up" in failed["detail"]

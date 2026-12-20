@@ -3,20 +3,28 @@ The mock autopicker against a real database, in the shape of a real draft.
 
 The league is the replay capture's own — a 4-team, 13-round snake, 52 picks,
 seat 3 mine — so the geometry the autopicker fills is the geometry a genuine
-ESPN draft had. The *players* are not the capture's: a 52-player pool for a
-52-pick draft leaves the last seat one candidate, and "no cap breach" would then
-be arithmetic rather than an assertion. A hundred ranked players gives the caps
-room to actually bind.
+ESPN draft had. The *players* are not the capture's: a hundred ranked players
+for a 52-pick draft, so a queue is longer than a draft.
 
-What this guards:
+Who each seat takes is the features service's to decide since Rust plan step
+5d, and no Rust binary runs here, so a stand-in decides for it
+(`tests.features_standin.draft_mock`: each seat takes the head of the queue its
+caps allow, no reaching). What is pinned here is the backend's half over a real
+database:
 
-- a mock advanced to the end is the whole draft, once each, my seat included
-- no seat exceeds the league's hard centre cap
-- the same room replays identically, and a different room does not
-- thirteen 'sim to my pick' presses land on the draft one 'sim to end' would
+- the service is sent the room as it stands: the turns to play, who each seat
+  holds, the caps and the market's queue (with no market snapshot, the room's
+  board to rank)
+- its picks are the draft that is written, once each, my seat included, and a
+  run that stopped short is recorded as where and why
+- 'sim to my pick' stops on the clock, and a mock can be finished on it alone
 - the rooms the autopicker refuses to touch
-- the CV-value fallback, which is the only path a database without a market
-  snapshot (every dev database today) can take
+- a room that changed while the seats were deciding is read again, never
+  written over
+- an advance the service can't decide is an error, with nothing written
+
+The seats' own rules (the draw behind a reach, a room replaying identically,
+caps never breached) are checked in the features repo (`fantasy/tests/mock.rs`).
 """
 
 from datetime import date, datetime
@@ -24,7 +32,10 @@ from pathlib import Path
 
 import pytest
 
-from core.errors import BadRequestError, ConflictError
+import httpx
+
+from api import deps
+from core.errors import BadRequestError, ConflictError, ServiceUnavailableError
 from core.settings import settings
 from db.models.drafts import DraftPick, DraftSession
 from db.models.leagues import League
@@ -41,9 +52,12 @@ from schemas.draft import (
     MockAdvanceRequest,
 )
 from services.draft_mock_service import DraftMockService
+from services.draft_recap_service import DraftRecapService
 from services.draft_service import DraftService, slot_of
 from services.draft_sync_service import DraftSyncService
 from services.scoring.pool import baseline_season
+from services.scoring.resolver import resolve_scoring
+from tests import features_standin
 from utils.espn_draft_init import strip_init_prefix
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -54,11 +68,12 @@ ROOMOPEN = strip_init_prefix((FIXTURES / "espn_draft_init_roomopen.b64").read_te
 ROSTER_SLOTS = {"PG": 1, "SG": 1, "SF": 1, "PF": 1, "C": 1, "G": 1, "F": 1,
                 "UT": 3, "BE": 3, "IR": 1}
 POSITION_LIMITS = {"C": 4}          # the plan's cap; four centres of thirteen picks
+CENTRE = 5                          # ESPN's `defaultPositionId` for one
 POSITIONS = ["PG", "SG", "SF", "PF", "C"]
 ELIGIBLE = {"PG": [0, 5, 11], "SG": [1, 5, 11], "SF": [2, 6, 11],
             "PF": [3, 6, 11], "C": [4, 11]}
 MY_SLOT = 3
-POOL_SIZE = 100                     # ranked players for a 52-pick draft: caps can bind
+POOL_SIZE = 100                     # ranked players for a 52-pick draft
 
 
 @pytest.fixture
@@ -89,8 +104,9 @@ def pool(integration_db):
     """A hundred ranked players, best first, positions cycling PG..C.
 
     ADP is the player's own rank, so "best available" reads straight off the id
-    and a mock's picks are checkable by eye. Value descends with rank too, so
-    the CV-value fallback draws the same queue by a different route.
+    and a mock's picks are checkable by eye. Stored points per game descend
+    with rank too, so the board the service ranks with no market snapshot is
+    the same queue by a different route.
     """
     ids = []
     season = baseline_season()
@@ -116,6 +132,15 @@ def pool(integration_db):
     return ids
 
 
+@pytest.fixture(autouse=True)
+def asked(monkeypatch):
+    """The features service, stood in for in every test here. What it was asked, in order."""
+    return features_standin.serve(monkeypatch, {
+        features_standin.DRAFT_MOCK: features_standin.draft_mock,
+        features_standin.DRAFT_RECAP: features_standin.draft_recap,
+    })
+
+
 async def _room(team, replay, **overrides):
     """A mock room over the captured league's shape, following nothing."""
     body = dict(team_id=team.team_id, kind="mock", my_slot=MY_SLOT)
@@ -136,19 +161,10 @@ def _sequence(session_id) -> list[tuple[int, int]]:
     ]
 
 
-def _reset(session_id) -> None:
-    """Empty the room without going through the API — a fixture step, not a
-    behaviour under test. The session id stays the same, which is the point:
-    it is in the autopicker's seed."""
-    DraftPick.delete().where(DraftPick.session == session_id).execute()
-    (DraftSession.update(status="active", completed_at=None, started_at=None)
-     .where(DraftSession.id == session_id).execute())
-
-
 # ---- a whole draft ---------------------------------------------------------
 
 
-async def test_a_mock_advanced_to_the_end_drafts_every_pick_once(team, pool, replay):
+async def test_the_services_picks_are_the_draft_that_is_written(team, pool, replay, asked):
     session = await _room(team, replay)
 
     data = await _advance(session.id, until="end")
@@ -157,12 +173,14 @@ async def test_a_mock_advanced_to_the_end_drafts_every_pick_once(team, pool, rep
     assert data.stopped_reason == "end" and data.stopped_at is None
     assert data.completed is True and data.fallback is False
     assert data.market_as_of == date(2026, 9, 1)
+    # the stand-in's draft, pick for pick: the market's queue in order (nobody meets the centre
+    # cap in thirteen picks of it)
+    assert _sequence(session.id) == [(n, pool[n - 1]) for n in range(1, 53)]
 
-    stored = list(DraftPick.select().where(DraftPick.session == session.id))
-    assert len(stored) == 52
-    assert len({p.player_id for p in stored}) == 52, "a player was drafted twice"
+    stored = list(DraftPick.select().where(DraftPick.session == session.id).order_by(DraftPick.overall_pick))
     assert all(p.source == "mock" for p in stored)
     assert all(p.espn_team_id is None for p in stored), "the autopicker is not ESPN saying anything"
+    assert (stored[0].player_name, stored[0].espn_player_id) == ("Mock 001", 500_001)
     assert all(p.slot == slot_of(p.overall_pick, 4) for p in stored)
     # My seat is played like any other, and its picks are recorded as mine.
     assert {p.overall_pick for p in stored if p.by_me} == {
@@ -173,67 +191,75 @@ async def test_a_mock_advanced_to_the_end_drafts_every_pick_once(team, pool, rep
     assert detail.status == "completed" and detail.completed_at is not None
     assert detail.pick_count == 52 and detail.started_at is not None
 
+    [(path, payload)] = asked
+    assert path == "/v1/draft/mock" and payload["session_id"] == session.id
+    assert [t["overall_pick"] for t in payload["turns"]] == list(range(1, 53))
+    assert [t["seat"] for t in payload["turns"][:8]] == [1, 2, 3, 4, 4, 3, 2, 1]
+    assert payload["position_limits"] == POSITION_LIMITS and payload["seats"] == {} and payload["drafted"] == []
+    assert len(payload["candidates"]) == POOL_SIZE and len(payload["people"]) == POOL_SIZE
+    assert payload["candidates"][:2] == [{"player_id": pool[0], "order_key": 1.0},
+                                         {"player_id": pool[1], "order_key": 2.0}]
+    assert payload["people"][4] == {"player_id": pool[4], "primary": "C", "coarse": "C"}
 
-async def test_no_seat_exceeds_the_leagues_centre_cap(team, pool, replay):
-    """The plan's `{"C": 4}`. A cap is a per-seat fact, so it is counted per
-    seat — and the autopicker stops rather than breach one."""
+
+async def test_the_service_is_sent_the_room_as_it_stands(team, pool, replay, asked):
     session = await _room(team, replay)
-    await _advance(session.id, until="end")
+    await _advance(session.id, until="my_turn")
+    await DraftService.add_pick(session.id, DraftPickCreate(player_id=pool[10], by_me=True, source="manual"))
 
-    primary = {
-        m.player_id: m.default_position_id
-        for m in DraftMarket.latest_for_season(settings.nba_season)
-    }
-    centres: dict[int, int] = {}
+    data = await _advance(session.id, until="my_turn")
+
+    # seat 4 plays twice on the turn before my pick 6
+    assert (data.from_pick, data.picks_made, data.stopped_at) == (4, 2, 6)
+    _first, (path, payload) = asked
+    assert [(t["overall_pick"], t["seat"]) for t in payload["turns"]] == [(4, 4), (5, 4)]
+    assert payload["seats"] == {"1": [pool[0]], "2": [pool[1]], "3": [pool[10]]}
+    assert payload["drafted"] == sorted([pool[0], pool[1], pool[10]])
+    assert not {pool[0], pool[1], pool[10]} & {c["player_id"] for c in payload["candidates"]}
+    assert len(payload["people"]) == POOL_SIZE
+
+
+async def test_a_run_a_cap_stops_is_recorded_as_far_as_it_got(team, pool, replay, asked):
+    """Only centres are left in the market: each seat takes its four, and the seat on the clock at
+    pick 17 can hold no fifth. The service says where it stopped and for whom; the picks before
+    the stop are written and the room stays open."""
+    DraftMarket.delete().where(DraftMarket.default_position_id != CENTRE).execute()
+    session = await _room(team, replay)
+
+    data = await _advance(session.id, until="end")
+
+    assert (data.picks_made, data.stopped_at, data.stopped_reason, data.completed) == (16, 17, "cap_blocked", False)
+    centres = [pid for index, pid in enumerate(pool) if index % 5 == 4]
+    assert _sequence(session.id) == [(n, centres[n - 1]) for n in range(1, 17)]
+    held = {}
     for pick in DraftPick.select().where(DraftPick.session == session.id):
-        if primary.get(pick.player_id) == POSITIONS.index("C") + 1:
-            centres[pick.slot] = centres.get(pick.slot, 0) + 1
-    assert centres, "the pool should put centres on some rosters"
-    assert max(centres.values()) <= POSITION_LIMITS["C"]
+        held[pick.slot] = held.get(pick.slot, 0) + 1
+    assert held == {1: 4, 2: 4, 3: 4, 4: 4}
+    assert (await DraftService.get_session(session.id)).data.status == "active"
+    # the cap is the league's, sent with each player's primary position for the service to count on
+    [(_path, payload)] = asked
+    assert payload["position_limits"] == {"C": 4} and len(payload["candidates"]) == 20
+    assert {p["primary"] for p in payload["people"] if p["player_id"] in centres} == {"C"}
 
 
-# ---- determinism -----------------------------------------------------------
-
-
-async def test_the_same_room_replays_the_same_draft(team, pool, replay):
+async def test_a_mock_the_seats_drafted_recaps_end_to_end(team, pool, replay, asked):
+    """The path a user can walk without touching ESPN: open a mock, let the seats draft, read the
+    grades. It is also the seam between the autopicker's `source: mock` picks and the recap that
+    reads them."""
     session = await _room(team, replay)
     await _advance(session.id, until="end")
-    first = _sequence(session.id)
 
-    _reset(session.id)
-    await _advance(session.id, until="end")
+    ctx = deps._owned_session(session.id, team.user_id)
+    recap = (await DraftRecapService.get_recap(resolve_scoring(ctx.league), ctx))
 
-    assert _sequence(session.id) == first
-
-
-async def test_another_room_drafts_the_same_players_in_a_different_order(team, pool, replay):
-    """The session id is in the seed on purpose: it is what makes running a
-    second mock worth anything."""
-    first = await _room(team, replay)
-    await _advance(first.id, until="end")
-    second = await _room(team, replay)
-    await _advance(second.id, until="end")
-
-    one, two = _sequence(first.id), _sequence(second.id)
-    assert one != two
-    assert len({pid for _, pid in two}) == 52
-
-
-async def test_stopping_at_my_turn_lands_on_the_draft_one_call_would_have(team, pool, replay):
-    """The property per-pick seeding exists for, through the database: a run
-    broken at my turn and resumed is the same draft as a run that was never
-    stopped. A per-advance RNG passes every other test here and fails this one.
-    """
-    session = await _room(team, replay)
-    await _advance(session.id, until="end")
-    one_shot = _sequence(session.id)
-
-    _reset(session.id)
-    first = await _advance(session.id, until="my_turn")
-    assert first.picks_made == 2
-    await _advance(session.id, until="end")
-
-    assert _sequence(session.id) == one_shot
+    assert [path for path, _payload in asked] == ["/v1/draft/mock", "/v1/draft/recap"]
+    sent = asked[1][1]["picks"]
+    assert [(p["overall_pick"], p["player_id"]) for p in sent] == _sequence(session.id)
+    assert recap.meta.picks_made == 52 and recap.meta.complete is True and recap.meta.status == "completed"
+    assert {p.source for p in recap.data} == {"mock"}
+    assert [p.player_name for p in recap.data[:2]] == ["Mock 001", "Mock 002"]
+    assert [s.picks for s in recap.seats] == [13, 13, 13, 13]
+    assert [s.is_me for s in recap.seats] == [False, False, True, False]
 
 
 async def test_my_turn_stops_exactly_on_the_clock(team, pool, replay):
@@ -378,101 +404,11 @@ async def test_a_simulated_room_refuses_to_start_following_an_espn_draft(team, p
     assert exc.value.error_code == "DRAFT_ROOM_IS_SIMULATED"
 
 
-# ---- no market snapshot ----------------------------------------------------
-
-
-async def test_the_seats_fall_back_to_cv_value_without_a_market_snapshot(team, pool, replay):
-    """Every dev database's only path: nothing has published an ADP, so the
-    autopicker drafts by the board's own ranking and says so."""
-    DraftMarket.delete().execute()
-    session = await _room(team, replay)
-
-    data = await _advance(session.id, until="end")
-
-    assert data.fallback is True and data.market_as_of is None
-    assert data.picks_made == 52 and data.completed is True
-    assert len({p.player_id for p in data.session.picks}) == 52
-
-
-# ---- the features service decides the picks (Rust plan step 5b) --------------------------------
-
-
-@pytest.fixture
-def service(monkeypatch):
-    """The features service set up and stood in for. The stand-in drafts the queue it is sent
-    strictly in order, which the real seats never do (they reach), so a draft in queue order can
-    only have come from the answer. Yields every request it was asked."""
-    from collections import deque
-
-    from pydantic import SecretStr
-
-    from services import optimizer_client, optimizer_shadows
-
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append((path, payload))
-        if payload["candidates"] is not None:
-            ordered = sorted(payload["candidates"], key=lambda c: (c["order_key"], c["player_id"]))
-            queue = [c["player_id"] for c in ordered]
-        else:
-            drafted = set(payload["drafted"])
-            queue = [p["player_id"] for p in payload["board"]["players"] if p["player_id"] not in drafted]
-        picks = [{"overall_pick": turn["overall_pick"], "player_id": pid}
-                 for turn, pid in zip(payload["turns"], queue)]
-        return {"picks": picks, "stopped": None, "by_value": payload["candidates"] is None, "live_as_of": None,
-                "engine": None, "ms": 0.3}
-
-    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
-    monkeypatch.setattr(optimizer_client, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
-    monkeypatch.setattr(optimizer_client, "post", post)
-    return asked
-
-
-async def test_the_services_picks_are_the_draft_that_is_written(team, pool, replay, service):
-    session = await _room(team, replay)
-
-    data = await _advance(session.id, until="end")
-
-    assert data.picks_made == 52 and data.stopped_reason == "end" and data.completed is True
-    assert data.fallback is False and data.market_as_of == date(2026, 9, 1)
-    # the stand-in's draft, pick for pick: the market's queue in order
-    assert _sequence(session.id) == [(n, pool[n - 1]) for n in range(1, 53)]
-    stored = list(DraftPick.select().where(DraftPick.session == session.id).order_by(DraftPick.overall_pick))
-    assert all(p.source == "mock" and p.espn_team_id is None for p in stored)
-    assert (stored[0].player_name, stored[0].espn_player_id) == ("Mock 001", 500_001)
-    assert all(p.slot == slot_of(p.overall_pick, 4) for p in stored)
-    assert {p.overall_pick for p in stored if p.by_me} == {n for n in range(1, 53) if slot_of(n, 4) == MY_SLOT}
-
-    [(path, payload)] = service
-    assert path == "/v1/draft/mock" and payload["session_id"] == session.id
-    assert [t["overall_pick"] for t in payload["turns"]] == list(range(1, 53))
-    assert [t["seat"] for t in payload["turns"][:8]] == [1, 2, 3, 4, 4, 3, 2, 1]
-    assert payload["position_limits"] == POSITION_LIMITS and payload["seats"] == {} and payload["drafted"] == []
-    assert len(payload["candidates"]) == POOL_SIZE and len(payload["people"]) == POOL_SIZE
-    assert payload["people"][4] == {"player_id": pool[4], "primary": "C", "coarse": "C"}
-
-
-async def test_the_service_is_sent_the_room_as_it_stands(team, pool, replay, service):
-    session = await _room(team, replay)
-    await _advance(session.id, until="my_turn")
-    await DraftService.add_pick(session.id, DraftPickCreate(player_id=pool[10], by_me=True, source="manual"))
-
-    data = await _advance(session.id, until="my_turn")
-
-    # seats 4, 4 again on the turn, 2 and 1 play before my pick 6
-    assert (data.from_pick, data.picks_made, data.stopped_at) == (4, 2, 6)
-    _first, (path, payload) = service
-    assert [(t["overall_pick"], t["seat"]) for t in payload["turns"]] == [(4, 4), (5, 4)]
-    assert payload["seats"] == {"1": [pool[0]], "2": [pool[1]], "3": [pool[10]]}
-    assert payload["drafted"] == sorted([pool[0], pool[1], pool[10]])
-    assert not {pool[0], pool[1], pool[10]} & {c["player_id"] for c in payload["candidates"]}
-    assert len(payload["people"]) == POOL_SIZE
+# ---- a room that moves under an advance -------------------------------------
 
 
 async def test_a_pick_entered_while_the_seats_were_deciding_is_never_written_over(
-    team, pool, replay, service, monkeypatch
+    team, pool, replay, asked, monkeypatch
 ):
     """The picks are decided outside any transaction, so somebody can enter one meanwhile. Standing
     in for that (a truly concurrent test would be timing-bound), the pick is written from inside
@@ -501,12 +437,12 @@ async def test_a_pick_entered_while_the_seats_were_deciding_is_never_written_ove
     by_hand = DraftPick.get((DraftPick.session == session.id) & (DraftPick.overall_pick == 1))
     assert (by_hand.source, by_hand.player_name) == ("manual", "Entered By Hand")
     # asked twice: once for the room as first read, once for the room with the pick in it
-    first, second = (payload for _path, payload in service)
+    first, second = (payload for _path, payload in asked)
     assert len(first["turns"]) == 52 and len(second["turns"]) == 51
     assert second["drafted"] == [pool[40]] and second["seats"] == {"1": [pool[40]]}
 
 
-async def test_a_room_that_keeps_moving_is_given_up_on_with_nothing_simulated(team, pool, replay, service, monkeypatch):
+async def test_a_room_that_keeps_moving_is_given_up_on_with_nothing_simulated(team, pool, replay, monkeypatch):
     session = await _room(team, replay)
     original = DraftMockService._decide
     entered = []
@@ -529,7 +465,13 @@ async def test_a_room_that_keeps_moving_is_given_up_on_with_nothing_simulated(te
     assert len(stored) == 3 and {p.source for p in stored} == {"manual"}
 
 
-async def test_with_no_market_the_service_ranks_the_rooms_board(team, pool, replay, service):
+# ---- no market snapshot ----------------------------------------------------
+
+
+async def test_with_no_market_the_service_ranks_the_rooms_board(team, pool, replay, asked):
+    """Every dev database's only path: nothing has published an ADP, so the seats draft by the
+    board's own ranking, which the service works out from the room's board facts, and the advance
+    says so."""
     DraftMarket.delete().execute()
     session = await _room(team, replay)
 
@@ -537,7 +479,7 @@ async def test_with_no_market_the_service_ranks_the_rooms_board(team, pool, repl
 
     assert data.fallback is True and data.market_as_of is None
     assert data.picks_made == 52 and data.completed is True
-    [(path, payload)] = service
+    [(path, payload)] = asked
     assert path == "/v1/draft/mock" and payload["candidates"] is None
     # the room's board facts: the whole pool to rank, each player's position for the caps
     board = payload["board"]
@@ -552,27 +494,53 @@ async def test_with_no_market_the_service_ranks_the_rooms_board(team, pool, repl
         assert (pick.player_name, pick.espn_player_id) == (f"Mock {index + 1:03d}", 500_001 + index)
 
 
-async def test_with_no_market_python_ranks_the_board_when_the_service_cant(team, pool, replay, monkeypatch):
-    """Both fallbacks at once: no market snapshot, and the service that would have ranked the board
-    in its place can't answer. The draft is the one this module always made."""
-    import httpx
-    from pydantic import SecretStr
+# ---- an advance the service can't decide -----------------------------------
 
-    from services import optimizer_client
 
-    DraftMarket.delete().execute()
+def _no_route(payload):
+    raise httpx.ConnectError("no route")
+
+
+def _somebody_nobody_queued(payload):
+    answer = features_standin.draft_mock(payload)
+    answer["picks"][-1]["player_id"] = 123
+    return answer
+
+
+@pytest.mark.parametrize("market", [True, False])
+@pytest.mark.parametrize("answers", [_no_route, _somebody_nobody_queued])
+async def test_an_advance_the_service_cant_decide_is_an_error_and_nothing_is_written(
+    team, pool, replay, monkeypatch, market, answers
+):
+    """Nobody else plays the seats: the room gets a 503 and stays exactly as it was."""
+    if not market:
+        DraftMarket.delete().execute()
     session = await _room(team, replay)
-    await _advance(session.id, until="end")
-    python = _sequence(session.id)
-    _reset(session.id)
+    asked = features_standin.serve(monkeypatch, {features_standin.DRAFT_MOCK: answers})
 
-    def post(path, payload, timeout):
-        raise httpx.ConnectError("no route")
+    with pytest.raises(ServiceUnavailableError) as raised:
+        await _advance(session.id, until="end")
 
-    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
-    monkeypatch.setattr(optimizer_client, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_client, "post", post)
-    data = await _advance(session.id, until="end")
+    assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
+    assert len(asked) == 1
+    assert DraftPick.select().where(DraftPick.session == session.id).count() == 0
+    assert (await DraftService.get_session(session.id)).data.status == "active"
 
-    assert data.fallback is True and data.picks_made == 52
-    assert _sequence(session.id) == python
+
+async def test_without_the_service_set_up_an_advance_is_an_error(team, pool, replay, monkeypatch):
+    session = await _room(team, replay)
+    features_standin.no_service(monkeypatch)
+
+    with pytest.raises(ServiceUnavailableError):
+        await _advance(session.id, until="my_turn")
+
+    assert DraftPick.select().where(DraftPick.session == session.id).count() == 0
+
+
+async def test_a_room_the_autopicker_refuses_is_refused_before_the_service_is_asked(team, pool, replay, asked):
+    """The room's own refusals come first: a manual room is told it is not a mock, never that the
+    seats can't be drafted."""
+    session = await _room(team, replay, kind="manual")
+    with pytest.raises(ConflictError):
+        await _advance(session.id, until="end")
+    assert asked == []

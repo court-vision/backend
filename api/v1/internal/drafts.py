@@ -357,7 +357,9 @@ async def sync_draft_init(
         "simulating over either would be fiction. Picks are recorded `source: mock` and undo one "
         "by one like any other.\n\n"
         "Before ESPN publishes a market snapshot for the season the seats fall back to CV value "
-        "and the response says so (`fallback`)."
+        "and the response says so (`fallback`).\n\n"
+        "The seats' picks are decided by the features service. When it can't answer, nothing is "
+        "simulated and the room is as it was (503)."
     ),
     responses={
         200: {"description": "Advanced — see `picks_made`, `stopped_at`, `stopped_reason`, `fallback`"},
@@ -365,6 +367,7 @@ async def sync_draft_init(
         404: {"description": "No such session, or it does not belong to the caller"},
         409: {"description": "Not a mock room, a mock room already following an ESPN draft, or a draft that is not active"},
         422: {"description": "`until` is neither `my_turn` nor `end`"},
+        503: {"description": "The features service couldn't decide the picks (PRICING_UNAVAILABLE); nothing was written"},
     },
 )
 async def advance_mock_draft(
@@ -399,6 +402,7 @@ async def advance_mock_draft(
     responses={
         200: {"description": "Recap built (empty data with a message when the room has no picks)"},
         404: {"description": "No such session, or it does not belong to the caller"},
+        503: {"description": "The features service couldn't work the recap out (PRICING_UNAVAILABLE)"},
     },
 )
 async def get_draft_recap(session: OwnedDraftSessionContext = Depends(get_owned_session)):

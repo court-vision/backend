@@ -19,6 +19,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
+import httpx
 import pytest
 
 from core.errors import ConflictError
@@ -41,6 +42,7 @@ from services.draft_service import DraftService
 from services.draft_sync_service import DraftSyncService
 from services.scoring.pool import baseline_season
 from api.deps import _owned_session
+from tests import features_standin
 from utils.espn_draft_init import strip_init_prefix
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -52,6 +54,21 @@ POSITIONS = ["PG", "SG", "SF", "PF", "C"]
 ELIGIBLE = {"PG": [0, 5, 11], "SG": [1, 5, 11], "SF": [2, 6, 11], "PF": [3, 6, 11], "C": [4, 11]}
 MY_SLOT = 3
 POOL_SIZE = 100
+
+
+def _no_route(payload):
+    raise httpx.ConnectError("no route")
+
+
+@pytest.fixture(autouse=True)
+def service(monkeypatch):
+    """The features service, stood in for: it plays the other seats of a mock and works the recap
+    out (`tests.features_standin`). The board is still Python's when the service can't answer."""
+    return features_standin.serve(monkeypatch, {
+        features_standin.DRAFT_MOCK: features_standin.draft_mock,
+        features_standin.DRAFT_RECAP: features_standin.draft_recap,
+        "/v1/draft/board": _no_route,
+    })
 
 
 @pytest.fixture
