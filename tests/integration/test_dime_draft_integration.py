@@ -277,6 +277,36 @@ async def test_with_no_board_a_pick_note_isnt_started_and_a_choice_is_refused(te
     assert DraftPick.select().where(DraftPick.session == room.session_id).count() == 0
 
 
+async def test_with_no_recap_a_recap_note_isnt_started(team, pool, monkeypatch):
+    """The recap is the features service's alone too. A recap note asked for while it can't be
+    worked out is refused before a row is claimed or a turn reserved; asked again once the
+    service answers, it carries the user's seat's grade."""
+    from services.draft_mock_service import DraftMockService
+    from schemas.draft import MockAdvanceRequest
+    room = await _room(team)
+    await DraftMockService.advance(room.session_id, MockAdvanceRequest(until="my_turn"))
+    asked = features_standin.serve(monkeypatch, {features_standin.DRAFT_RECAP: _no_route})
+    with pytest.raises(ServiceUnavailableError) as err:
+        await draft.start(team.user_id_id, room, draft.RECAP)
+    assert err.value.error_code == "PRICING_UNAVAILABLE"
+    assert [path for path, _ in asked] == [features_standin.DRAFT_RECAP]
+    assert AiDraftNote.select().count() == 0 and AiSpend.select().count() == 0
+    assert AiConversation.select().count() == 0
+
+    features_standin.serve(monkeypatch, {features_standin.DRAFT_RECAP: features_standin.draft_recap})
+
+    async def act(turn):
+        out = await _tool(turn, "get_draft_recap", {"room_id": room.session_id})
+        assert not out.is_error, out.content
+        return "A quiet start."
+
+    _fake_turn(monkeypatch, act)
+    note = await _settled(await draft.start(team.user_id_id, room, draft.RECAP))
+    assert note.state == "done" and note.text == "A quiet start."
+    # the two seats ahead of mine have drafted; mine has nothing to grade yet
+    assert note.facts["seats"] == MY_SLOT - 1 and note.facts["grade"] is None
+
+
 async def test_a_turn_that_chooses_nobody_fails_its_note(team, pool, monkeypatch):
     room = await _room(team)
 

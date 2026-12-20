@@ -57,7 +57,7 @@ from peewee import IntegrityError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from api.deps import OwnedDraftSessionContext, _owned_session
-from core.errors import AppError, ConflictError
+from core.errors import AppError, ConflictError, ServiceUnavailableError
 from core.logging import get_logger
 from core.nba_calendar import nba_date_et
 from core.settings import settings
@@ -1361,9 +1361,15 @@ async def get_draft_recap(user_id: int, args: DraftRecapInput) -> dict[str, Any]
 
 
 async def _recap_facts(room: OwnedDraftSessionContext) -> dict[str, Any]:
-    """What a recap note shows beside Dime's words: the user's seat's grade and place."""
+    """What a recap note shows beside Dime's words: the user's seat's grade and place.
+
+    A recap the features service can't work out stops the note here, before a row is claimed or a
+    turn reserved (503, as a pick note without its board): nothing else works a recap out, so the
+    turn would be spent on saying so."""
     try:
         found = await _recap_of_room(room)
+    except ServiceUnavailableError:
+        raise
     except Exception:
         get_logger().warning("ai_draft_recap_facts_failed", session_id=room.session_id)
         return {}
