@@ -266,7 +266,7 @@ def effect_of(kind: str, name: str, share: Optional[float]) -> str:
     if kind == steering.BLOCK:
         return f"Don't add {name}: no lane picks him up, and Dime won't add him"
     if kind == steering.PIN:
-        return f"Pin {name}: auto-lineup's fill leaves him in his slot"
+        return f"Pin {name}: auto-lineup's fill leaves him in his slot on days he plays"
     if share is not None and share <= 0:
         return f"Count {name} out: the lanes plan without him, and auto-lineup's fill treats him as out"
     return f"Count {name} at {round((share or 0) * 100)}% of his value in the lanes' plans"
