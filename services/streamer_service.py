@@ -32,14 +32,31 @@ class StreamerService:
 
     @staticmethod
     def _stored_values(league_info, team_id, free_agents, avg_days, adapter):
-        """Our values for the pool, keyed the way the provider keys players
-        (`adapter.player_value_key`): ESPN id, or normalized name for Yahoo."""
+        """The league's scoring and our values for the pool, keyed the way the provider keys
+        players (`adapter.player_value_key`): ESPN id, or normalized name for Yahoo. A category
+        league's values are None here: the features service scores its pool (`_values`), and no
+        database thread waits on that."""
         scoring = PlayerValueService.scoring_for(league_info, team_id)
-        value_kind = PlayerValueService.value_kind_for(scoring)
-        values = PlayerValueService.avg_points_for(
+        if scoring.is_categories:
+            return scoring, None
+        return scoring, PlayerValueService.avg_points_for(
             scoring, **adapter.player_value_keys(free_agents), days=avg_days
         )
-        return value_kind, values
+
+    @staticmethod
+    async def _values(league_info, team_id, free_agents, avg_days, adapter):
+        """What `avg_points_last_n` measures for this league, and each free agent's: fantasy points
+        under its weights, or the category value of the rolling pool, scored by the features
+        service since Rust plan step 5c (`PlayerValueService.category_values_for`)."""
+        scoring, values = await run_db(
+            "streamers.values", StreamerService._stored_values,
+            league_info, team_id, free_agents, avg_days, adapter,
+        )
+        if values is None:
+            values = await PlayerValueService.category_values_for(
+                scoring, **adapter.player_value_keys(free_agents), days=avg_days, caller="streamers"
+            )
+        return PlayerValueService.value_kind_for(scoring), values
 
     @staticmethod
     def _get_daily_b2b_metrics(game_days: list[int], pickup_day: int) -> tuple[bool, int]:
@@ -159,8 +176,7 @@ class StreamerService:
         # Value free agents from our stored stats under this league's scoring:
         # fantasy points under its weights, or the category value for H2H-category
         # leagues (rolling window, then last season's baseline).
-        value_kind, last_n_values = await run_db(
-            "streamers.values", StreamerService._stored_values,
+        value_kind, last_n_values = await StreamerService._values(
             league_info, team_id, free_agents, avg_days, adapter,
         )
 

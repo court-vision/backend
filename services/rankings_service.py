@@ -18,6 +18,11 @@ pydantic objects and z-scoring a pool are pure CPU with no database work, and
 holding a database permit for their duration is what made the category path
 degrade 3.4x faster than the points path under concurrency
 (docs/PRODUCTION_READINESS.md item 2).
+
+The category path's z-scores are the features service's since Rust plan step 5c
+(`services.category_scores_engine`): between the read and the layout the pool is
+sent there and comes back scored and ranked. The Python scores it only when the
+service can't answer, until step 5d.
 """
 
 from datetime import date
@@ -31,7 +36,8 @@ from core.compute import run_cpu
 from core.logging import get_logger
 from schemas.common import ApiStatus, CategoryDefResp
 from schemas.rankings import RankingsMeta, RankingsPlayer, RankingsResp, RankingsScoring
-from services.scoring.category_rank import RANKABLE_KEYS, PoolRow, compute_category_scores
+from services import category_scores_engine
+from services.scoring.category_rank import RANKABLE_KEYS, PoolRow, ScoredRow
 from services.scoring.category_value import rankable_categories
 from services.scoring.models import CategoryDef
 from services.scoring.points import PointsScoring
@@ -236,9 +242,11 @@ class RankingsService:
         as_of, pool, season = await db_base.run_db(
             "rankings.pool", RankingsService._fetch_category_inputs, window
         )
+        eligible = [row for row in pool if row.gp >= threshold]
+        scored = await category_scores_engine.scores(eligible, cat_defs, caller="rankings")
         return await run_cpu(
-            "rankings.categories.score", RankingsService._build_category_response,
-            window, cat_defs, threshold, as_of, pool, season, basis,
+            "rankings.categories.build", RankingsService._build_category_response,
+            window, cat_defs, threshold, as_of, pool, season, basis, scored,
         )
 
     @staticmethod
@@ -257,10 +265,10 @@ class RankingsService:
         pool: list[PoolRow],
         season: str,
         basis: RankingsScoring,
+        scored: list[ScoredRow],
     ) -> RankingsResp:
-        eligible = [row for row in pool if row.gp >= threshold]
-        scored = compute_category_scores(eligible, cat_defs)
-
+        """Lays out `scored`: the pool's rows with `threshold` games or more, scored and ranked
+        (`category_scores_engine.scores`)."""
         rankings_data = [
             RankingsPlayer(
                 id=s.row.id,
@@ -290,7 +298,7 @@ class RankingsService:
             status=ApiStatus.SUCCESS,
             message=message,
             data=rankings_data,
-            meta=RankingsService._meta("categories", window, as_of, cat_defs, len(eligible), threshold,
+            meta=RankingsService._meta("categories", window, as_of, cat_defs, len(scored), threshold,
                                        season=season, max_gp=max((r.gp for r in pool), default=None),
                                        scoring=basis),
         )

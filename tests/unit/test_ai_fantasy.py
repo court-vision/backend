@@ -804,7 +804,7 @@ def test_the_matchup_value_weighs_the_close_categories(lanes, monkeypatch):
     lanes.matchup = matchup([], scoring_format="categories", projected_categories=cats(totals, opp))
     seen = {}
 
-    def matchup_values(scoring, margins, games):
+    async def matchup_values(scoring, margins, games):
         seen.update(margins=margins, games=games)
         return fantasy._Valued({HOLDER: 1.0, GUARD: 1.0, BIG: 1.0, 10: 9.0, 11: 2.0}, "matchup",
                                [{"category": "pts", "label": "PTS", "margin": -0.5, "weight": 1.0}], [])

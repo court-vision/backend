@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import statistics
 from dataclasses import dataclass, field
+from typing import Iterable
 
 from services.scoring.models import CategoryDef, StatLine
 from services.scoring.vocab import STATS
@@ -84,16 +85,25 @@ def _clean(x: float, decimals: int) -> float:
     return round(x, decimals) or 0.0
 
 
-def compute_category_scores(pool: list[PoolRow], categories: list[CategoryDef]) -> list[ScoredRow]:
-    """Score every pool row on each category and rank by total z (ties: fpts_avg desc).
-
-    Raises ValueError for a category that is not in RANKABLE_KEYS.
-    """
+def check_rankable(categories: Iterable[CategoryDef]) -> None:
+    """Raises ValueError for a category that is not in RANKABLE_KEYS."""
     for c in categories:
         if c.key not in RANKABLE_KEYS:
             raise ValueError(
                 f"Unsupported ranking category '{c.key}'. Allowed: {', '.join(RANKABLE_KEYS)}"
             )
+
+
+def compute_category_scores(pool: list[PoolRow], categories: list[CategoryDef]) -> list[ScoredRow]:
+    """Score every pool row on each category and rank by total z (ties: fpts_avg desc).
+
+    Raises ValueError for a category that is not in RANKABLE_KEYS.
+
+    The features service works this out since Rust plan step 5c
+    (`services.category_scores_engine`, `fantasy::stats::scores`); this is the answer when the
+    service can't give one, until step 5d deletes it.
+    """
+    check_rankable(categories)
 
     scored = [ScoredRow(row=row) for row in pool]
     if not pool:
