@@ -5,6 +5,7 @@ Today is pinned to Nov 15, 2026, inside the 2026-27 calendar, so the test reads
 the same whatever day it runs.
 """
 
+import json
 from datetime import date, datetime
 
 import pytest
@@ -14,12 +15,14 @@ from core.settings import settings
 from db.models.drafts import DraftSession
 from db.models.nba.draft_market import DraftMarket
 from db.models.nba.player_injuries import PlayerInjury
+from db.models.nba.player_projections import PlayerProjection
 from db.models.nba.player_season_stats import PlayerSeasonStats
 from db.models.nba.players import Player
 from db.models.users import User
-from services import schedule_service
-from services.draft_board_service import DraftBoardService
+from services import draft_board_engine, live_projection, schedule_service
+from services.draft_board_service import BoardSession, DraftBoardService
 from services.scoring.pool import baseline_season
+from services.scoring.resolver import resolve_scoring
 
 pytestmark = pytest.mark.integration
 
@@ -92,3 +95,68 @@ def test_a_room_that_drafted_before_opening_night_keeps_its_preseason_values(pla
         assert inputs.in_season is None and inputs.live_injury is None
         assert {row.id: row.fpts_avg for row in inputs.pool}[910_001] == 30.0
         assert 910_003 not in {row.id for row in inputs.pool}
+
+
+# ---- the same facts, read for the features service's board (services/draft_board_engine.py) ----
+
+
+def _live_row(player_id, as_of):
+    return PlayerProjection.create(player=player_id, season="2026-27", source=live_projection.SOURCE,
+                                   as_of_date=as_of, pts=20, reb=5, ast=5, fgm=7, fga=15, projected_gp=60)
+
+
+def test_the_newest_fresh_morning_says_who_the_engine_values(players):
+    Player.create(id=910_004, espn_id=10_004, name="Engine Only", name_normalized="engine only", position="F")
+    _live_row(910_001, date(2026, 11, 13))
+    _live_row(910_004, date(2026, 11, 14))
+    _live_row(910_003, date(2026, 11, 14))
+
+    assert live_projection.carried("2026-27", TODAY) == frozenset({910_003, 910_004})
+    # A morning after the board's own day, an older one and another season's are not read
+    assert live_projection.carried("2026-27", date(2026, 11, 13)) == frozenset({910_001})
+    assert live_projection.carried("2026-27", date(2026, 11, 20)) == frozenset()
+    assert live_projection.carried("2025-26", TODAY) == frozenset()
+
+
+def test_the_services_board_is_asked_with_this_seasons_facts(players):
+    # A player only the pricing engine knows: no stat row, no market row, no last season
+    Player.create(id=910_004, espn_id=10_004, name="Engine Only", name_normalized="engine only", position="F")
+    _live_row(910_004, date(2026, 11, 14))
+    room = _room(players)
+
+    facts = draft_board_engine.fetch_facts(frozenset(), room.id)
+
+    assert facts.reads is not None and facts.reads.first_day == TODAY
+    # The stored snapshot's lines stay in the database: the engine's own state prices the board
+    assert facts.reads.live is None
+    assert {910_001, 910_002, 910_003, 910_004} <= set(facts.names)
+    assert facts.names[910_004] == ("Engine Only", 10_004)
+
+    scoring = resolve_scoring(None)
+    session = DraftBoardService._with_geometry(
+        BoardSession(session_id=room.id, my_slot=1, league_size=2, rounds=13), facts.picks)
+    body = draft_board_engine.request_of(scoring, frozenset(), frozenset(), facts, session)
+
+    assert body["first_day"] == TODAY.isoformat()
+    assert body["live_injury"] == {"910002": "OUT"}
+    assert {row["player_id"]: row["gp"] for row in body["season_rows"]} == {910_001: 10, 910_003: 12}
+    people = {person["player_id"] for person in body["people"]}
+    assert {910_001, 910_002, 910_003, 910_004} <= people
+    # The whole season goes, dated: the service counts from `first_day` itself
+    assert len(body["calendar"]) == len(DraftBoardService._calendar_weeks())
+    assert body["calendar"][0]["start"] < TODAY.isoformat() < body["calendar"][-1]["start"]
+    assert json.loads(json.dumps(body)) == body
+
+
+def test_a_preseason_room_is_asked_without_a_first_day(players):
+    early = _room(players, started_at=datetime(2026, 10, 12, 1))
+
+    facts = draft_board_engine.fetch_facts(frozenset(), early.id)
+
+    assert facts.reads is None
+    scoring = resolve_scoring(None)
+    session = DraftBoardService._with_geometry(
+        BoardSession(session_id=early.id, my_slot=1, league_size=2, rounds=13), facts.picks)
+    body = draft_board_engine.request_of(scoring, frozenset(), frozenset(), facts, session)
+    assert body["first_day"] is None and body["season_rows"] == [] and body["live_injury"] is None
+    assert len(body["calendar"]) == len(DraftBoardService._calendar_weeks())

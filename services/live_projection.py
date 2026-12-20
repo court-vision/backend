@@ -337,6 +337,30 @@ def load(season: str, day: date, fresh_days: int = FRESH_DAYS, source: str = SOU
     return LiveSnapshot(as_of=latest, version=version, players=players, run_id=run_id)
 
 
+def carried(season: str, day: date, fresh_days: int = FRESH_DAYS, source: str = SOURCE) -> frozenset[int]:
+    """The players the newest live snapshot a board counting from `day` may read carries: their
+    ids alone. The Draft lab reads it to know who the pricing engine values before it asks the
+    features service for a board (`services.draft_board_engine`): the engine's own state prices
+    them there, so only their names and teams are wanted here."""
+    from db.models.nba.player_projections import PlayerProjection
+
+    of_season = (PlayerProjection.season == season) & (PlayerProjection.source == source)
+    latest = (
+        PlayerProjection.select(PlayerProjection.as_of_date)
+        .where(of_season
+               & (PlayerProjection.as_of_date <= day)
+               & (PlayerProjection.as_of_date >= day - timedelta(days=fresh_days)))
+        .order_by(PlayerProjection.as_of_date.desc())
+        .limit(1)
+        .scalar()
+    )
+    if latest is None:
+        return frozenset()
+    rows = (PlayerProjection.select(PlayerProjection.player)
+            .where(of_season & (PlayerProjection.as_of_date == latest)).tuples())
+    return frozenset(int(pid) for (pid,) in rows)
+
+
 # The snapshot is written once a morning (and once more when the analyst's notes land), so a few
 # minutes is as stale as a reader may hold it
 KEPT_SECONDS = 300.0
