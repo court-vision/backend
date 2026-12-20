@@ -175,9 +175,10 @@ class AgentService:
 
     @staticmethod
     async def start_turn(conversation_id: int, user_id: int, message: str,
-                         build: Optional[str] = None) -> agent.Emitter:
+                         build: Optional[str] = None, place: Optional[str] = None) -> agent.Emitter:
         """Check everything a turn needs, claim the conversation, and start the turn.
-        Errors raised here are ordinary HTTP errors: nothing has streamed yet."""
+        Errors raised here are ordinary HTTP errors: nothing has streamed yet. `place` is
+        where in the app the user asked from (the terminal pane sends it); the header says so."""
         ensure_access(user_id)
         row = await _conversation(conversation_id, user_id)
         if _kind(row) == conversations.ROOM:
@@ -200,6 +201,8 @@ class AgentService:
             header_line = await agent.header(user_id, row.team_id_id, conversation_id=conversation_id)
             if _kind(row) == conversations.ROOM:
                 header_line = f"{header_line}\n{await draft.chat_line(user_id, conversation_id)}"
+            if place and place.strip():
+                header_line = f"{header_line}\n{agent.place_line(place)}"
         except BaseException:
             # Nothing has been spent: hand back the reservation and the claim
             if reservation_id is not None:

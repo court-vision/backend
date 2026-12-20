@@ -42,6 +42,8 @@ class AiFeedbackReq(ApiModel):
 # ---- The agent: the AI desk's conversations (docs/AI_AGENT_PLAN.md) ----
 
 AGENT_MESSAGE_MAX = 2000
+# Where the user asked from, in the client's words: a line of the turn's header, not a message
+AGENT_PLACE_MAX = 300
 
 
 class AiConversationCreateReq(ApiModel):
@@ -58,6 +60,10 @@ class AiTurnReq(ApiModel):
     build: Optional[str] = Field(None, pattern=BUILD_PATTERN,
                                  description="The frontend build the user has open, its commit's full SHA: CV AI reads "
                                              "that build's app map, or the newest when it has none yet")
+    place: Optional[str] = Field(None, max_length=AGENT_PLACE_MAX, pattern=NO_NUL,
+                                 description="Where in the app the user asked from, in the client's words (the "
+                                             "terminal pane says its desk, team, day and view): the turn's header "
+                                             "carries it, so 'this page' and 'here' mean that place")
 
 
 class AiTableColumn(ApiModel):

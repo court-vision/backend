@@ -176,7 +176,8 @@ async def send_turn(
     conversation_id: int = Path(..., gt=0),
     user: UserContext = Depends(get_db_user),
 ) -> StreamingResponse:
-    emit = await AgentService.start_turn(conversation_id, user.user_id, req.message, build=req.build)
+    emit = await AgentService.start_turn(conversation_id, user.user_id, req.message, build=req.build,
+                                          place=req.place)
     return StreamingResponse(
         _events(emit),
         media_type="text/event-stream",

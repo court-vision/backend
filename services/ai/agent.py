@@ -334,6 +334,14 @@ async def header(user_id: int, pinned: Optional[int], now: Optional[datetime] = 
     return "[" + " ".join(part for part in (line, notes, chips) if part) + "]"
 
 
+def place_line(place: str) -> str:
+    """Where the user asked from, as the client says it (the terminal pane on a desk, its team, day and
+    view), on one line under the header: what "this page" and "here" mean. The client's words, like the
+    message: whitespace folded so it stays one line."""
+    return (f"[Asked from {' '.join(place.split())}. \"This page\", \"here\" and \"on screen\" mean that "
+            "place: read what it shows with the tools.]")
+
+
 # ---- one model call, streamed ----
 
 async def _stream_call(turn: Turn, emit: Emitter, *, final: bool, messages: list[dict[str, Any]]) -> Any:
