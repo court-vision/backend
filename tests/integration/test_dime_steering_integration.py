@@ -13,6 +13,7 @@ for the players it benched, and the steering kinds' rows on usr.ai_proposals
 import asyncio
 import json
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from peewee import IntegrityError
@@ -153,8 +154,18 @@ class TestTheChips:
             {"espn_id": 4594268, "nba_player_id": 1630162, "name": "Anthony Edwards", "team": "MIN", "role": "bench",
              "from_slot_id": 0, "from_slot": "PG", "to_slot_id": 12, "to_slot": "BE"},
             {"espn_id": 6450, "name": "Kawhi Leonard", "role": "start", "from_slot_id": 12, "from_slot": "BE",
-             "to_slot_id": 0, "to_slot": "PG"}])
-        run(steering.pin_benched(chip.id))
+             "to_slot_id": 0, "to_slot": "PG"},
+            {"espn_id": 3992, "name": "Kyrie Irving", "team": "DAL", "role": "bench", "from_slot_id": 1,
+             "from_slot": "SG", "to_slot_id": 12, "to_slot": "BE"}])
+
+        def player(pid, game):
+            return SimpleNamespace(player_id=pid, name=str(pid), lineup_slot_id=12, eligible_slot_ids=[0, 1, 12],
+                                   has_game_today=game, game_time_et="19:00" if game else None, opponent=None,
+                                   injury_status="ACTIVE", nba_player_id=None, locked=False, avg_points=30.0,
+                                   injured=False)
+        # Edwards plays that day; Kyrie's team is idle, so the fill would never start him and he gets no pin
+        board = SimpleNamespace(players=[player(4594268, True), player(6450, True), player(3992, False)])
+        run(steering.pin_benched(chip.id, board))
         (pin,) = live_holds(team.team_id, DAY)
         assert (pin.kind, pin.player_id, pin.starts_on, pin.ends_on, pin.reason, pin.proposal_id_id) == \
             ("pin", 4594268, DAY, DAY, "Rest night for Edwards", chip.id)

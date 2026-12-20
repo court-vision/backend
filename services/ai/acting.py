@@ -382,7 +382,7 @@ async def _send(team: Any, league_info: Any, row: Any) -> tuple[str, Optional[in
         if not moves:
             await proposals.mark_sent(row.id)
             # Nothing to write, but the chip still says who sits: the fill mustn't start them again
-            await steering.pin_benched(row.id, by="dime")
+            await steering.pin_benched(row.id, board, by="dime")
             return "The lineup was already set this way on ESPN", None
         req = ApplyLineupMovesReq(
             moves=[LineupMoveReq(player_id=m.player_id, from_slot_id=m.from_slot_id, to_slot_id=m.to_slot_id)

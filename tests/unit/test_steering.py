@@ -104,7 +104,7 @@ def test_the_live_holds_are_read_and_a_failed_read_is_no_holds(monkeypatch):
 
 
 @pytest.mark.unit
-def test_a_sent_lineup_chip_pins_only_the_players_it_benched(monkeypatch):
+def test_a_sent_lineup_chip_pins_only_the_players_it_benched_who_play_that_day(monkeypatch):
     made = []
 
     class FakeHold:
@@ -118,12 +118,33 @@ def test_a_sent_lineup_chip_pins_only_the_players_it_benched(monkeypatch):
         {"espn_id": 1, "name": "A", "role": "bench", "team": "DEN"},
         {"espn_id": 2, "name": "B", "role": "start"},
         {"espn_id": 3, "name": "C", "role": "shift"},
+        {"espn_id": 4, "name": "D", "role": "bench"},   # no game that day, or out: the fill never starts him
     ])
-    assert steering._pin_benched.__wrapped__(row, None, "user") == 1  # the repository function, without run_db
+    playable = frozenset({1, 2, 3})
+    assert steering._pin_benched.__wrapped__(row, None, "user", playable) == 1  # the repository function, without run_db
     assert [(m["kind"], m["player_id"], m["starts_on"], m["ends_on"], m["proposal_id"], m["reason"], m["applied_by"])
             for m in made] == [(PIN, 1, D0, D0, 31, "Rest night", "user")]
-    steering._pin_benched.__wrapped__(row, None, "dime")             # a chip Dime sent itself
+    steering._pin_benched.__wrapped__(row, None, "dime", playable)             # a chip Dime sent itself
     assert made[-1]["applied_by"] == "dime"
+    # Nobody benched plays that day: no pin at all
+    assert steering._pin_benched.__wrapped__(row, None, "user", frozenset({2, 3})) == 0
+
+
+def _board_player(pid, *, game=True, status="ACTIVE"):
+    return SimpleNamespace(player_id=pid, name=f"P{pid}", lineup_slot_id=12, eligible_slot_ids=[0, 12],
+                           has_game_today=game, game_time_et="19:00" if game else None, opponent="GSW" if game else None,
+                           injury_status=status, nba_player_id=None, locked=False, avg_points=30.0, injured=False)
+
+
+@pytest.mark.unit
+def test_a_player_with_a_game_who_isnt_out_counts_as_playing():
+    board = SimpleNamespace(players=[
+        _board_player(1), _board_player(2, game=False), _board_player(3, status="OUT"),
+        _board_player(4, status="DOUBTFUL"), _board_player(5, status="QUESTIONABLE"),
+        _board_player(6, game=False, status="OUT"),
+    ])
+    # A doubtful player (4) counts: the fill can start him over an idle or out starter
+    assert steering.playable_ids(board) == frozenset({1, 4, 5})
 
 
 @pytest.mark.unit
@@ -131,7 +152,7 @@ def test_a_pin_that_cant_be_made_never_fails_the_lineup_write(monkeypatch):
     async def broken(*a, **kw):
         raise RuntimeError("db down")
     monkeypatch.setattr(steering, "run_db", broken)
-    asyncio.run(steering.pin_benched(31))
+    asyncio.run(steering.pin_benched(31, SimpleNamespace(players=[])))
 
 
 @pytest.mark.unit
@@ -142,10 +163,10 @@ def test_only_a_lineup_chip_pins(monkeypatch):
         reads.append(name)
         return SimpleNamespace(id=31, kind="transaction")
 
-    async def pin(row, now, by):
+    async def pin(row, now, by, playable):
         made.append(row.id)
         return 1
     monkeypatch.setattr(steering, "run_db", run_db)
     monkeypatch.setattr(steering, "_pin_benched", pin)
-    asyncio.run(steering.pin_benched(31))
+    asyncio.run(steering.pin_benched(31, SimpleNamespace(players=[])))
     assert reads == ["steering.pin_row"] and made == []
