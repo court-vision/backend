@@ -16,8 +16,9 @@ fantasy basketball and every hold shows up in the next plan.
               to miss, auto-lineup's fill treats him as out that day
     pin       auto-lineup's fill leaves him where he is on those days: to the
               planner he is locked, so nobody moves him or moves through his slot.
-              A lineup chip that benches a player pins him for its day when it is
-              sent (`pin_benched`), so the fill doesn't start him again
+              A lineup chip that benches a player who plays that day pins him for
+              its day when it is sent (`pin_benched`), so the fill doesn't start him
+              again; one with no game, or out, gets no pin (the fill never starts him)
 
 A hold is read only through its last day (`live_holds`), so none outlives its
 date and nothing sweeps them. Holds steer the automations and Dime's proposals,
@@ -217,12 +218,19 @@ async def clear(team_id: int, hold_id: int, *, by: str = "user", now: Optional[d
     return await _clear(team_id, hold_id, by, now or datetime.now(timezone.utc))
 
 
+def playable_ids(board: Any) -> frozenset[int]:
+    """ESPN ids of the players who play the board's day (a game, neither OUT nor doubtful): the only
+    benched players the fill could start again, so the only ones a sent lineup chip pins."""
+    from services.lineup_editor_service import planner_players  # it imports this module
+    return frozenset(p.player_id for p in planner_players(board) if p.playable)
+
+
 @db_operation("steering.pin_benched")
-def _pin_benched(row: Any, now: datetime, by: str) -> int:
+def _pin_benched(row: Any, now: datetime, by: str, playable: frozenset[int]) -> int:
     from db.models.team_holds import TeamHold
     made = 0
     for m in row.moves or []:
-        if m.get("role") != "bench":
+        if m.get("role") != "bench" or m["espn_id"] not in playable:
             continue
         TeamHold.create(team_id=row.team_id_id if hasattr(row, "team_id_id") else row.team_id,
                         user_id=row.user_id_id if hasattr(row, "user_id_id") else row.user_id,
@@ -234,16 +242,18 @@ def _pin_benched(row: Any, now: datetime, by: str) -> int:
     return made
 
 
-async def pin_benched(proposal_id: int, now: Optional[datetime] = None, *, by: str = "user") -> None:
-    """A sent lineup chip's benched players, pinned for its day: the fill won't start them again.
-    `by` is who sent the chip: 'user', or 'dime' when Dime sent it itself. Never raises (the lineup
-    write is done)."""
+async def pin_benched(proposal_id: int, board: Any, now: Optional[datetime] = None, *, by: str = "user") -> None:
+    """A sent lineup chip's benched players who play its day, pinned for that day: the fill won't start
+    them again. One with no game, or out, gets no pin: the fill would never start him over a player who
+    plays, so a pin would only be noise on the Week desk (James, 2026-12-20). `board` is the chip's day as
+    read before the write. `by` is who sent the chip: 'user', or 'dime' when Dime sent it itself. Never
+    raises (the lineup write is done)."""
     from db.models.ai_conversations import AiProposal
     try:
         row = await run_db("steering.pin_row", lambda pid: AiProposal.get_or_none(AiProposal.id == pid), proposal_id)
         if row is None or row.kind != "lineup":
             return
-        made = await _pin_benched(row, now or datetime.now(timezone.utc), by)
+        made = await _pin_benched(row, now or datetime.now(timezone.utc), by, playable_ids(board))
         if made:
             log.info("steering_pinned_benched", proposal_id=proposal_id, pins=made)
     except Exception:
