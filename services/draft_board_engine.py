@@ -186,10 +186,11 @@ def _league(scoring: "ResolvedScoring", session: BoardSession) -> dict[str, Any]
 
 def request_of(
     scoring: "ResolvedScoring", picked: frozenset[int], mine: frozenset[int], facts: BoardFacts,
-    session: BoardSession,
+    session: BoardSession, *, auction: bool = False,
 ) -> dict[str, Any]:
     """One room as the service takes it (`fantasy::draft::DraftRequest`). `session` knows where the
-    draft has got to (`DraftBoardService._with_geometry`)."""
+    draft has got to (`DraftBoardService._with_geometry`). `auction` adds the market snapshot's
+    auction value to each player ESPN ranks, which only the recap prices picks on."""
     priors, reads = facts.priors, facts.reads
     rank_type = rank_type_for(scoring.is_categories)
     espn_now = _espn_now(scoring, facts)
@@ -222,6 +223,8 @@ def request_of(
             "adp": market.get("adp"), "primary": primary.get(pid), "slots": eligible.get(pid),
             "injury": DraftBoardService._injury_of(market),
         })
+        if auction and market:
+            people[-1]["auction"] = market_auction_of(market, rank_type)
 
     return {
         "season": facts.season,
@@ -254,19 +257,25 @@ def request_of(
 
 
 def _check(answer: Mapping[str, Any]) -> None:
-    """The parts every board has: an answer without them is not one (`fantasy_client.answer`)."""
+    """The parts every board has, and a player id on every row: an answer without them is not one
+    (`fantasy_client.answer`). Every answer passes here, the second ask's too, so a row whose id
+    is no whole number sends the board to Python and is never dropped quietly by a name lookup."""
     for key in ("players", "market_only", "recommendations"):
         if not isinstance(answer.get(key), list):
             raise ValueError(f"a draft board without its {key}")
     for key in ("congestion", "counts"):
         if not isinstance(answer.get(key), Mapping):
             raise ValueError(f"a draft board without its {key}")
+    for key in ("players", "market_only"):
+        for row in answer[key]:
+            player_id = row.get("player_id") if isinstance(row, Mapping) else None
+            if not isinstance(player_id, int) or isinstance(player_id, bool):
+                raise ValueError(f"a draft board row in {key} without a player id")
 
 
 def answer_ids(answer: Mapping[str, Any]) -> set[int]:
-    """Every player the answer names."""
-    return ({int(p["player_id"]) for p in answer["players"]}
-            | {int(p["player_id"]) for p in answer["market_only"]})
+    """Every player the answer names (`_check` has seen that each id is a whole number)."""
+    return {p["player_id"] for p in answer["players"]} | {p["player_id"] for p in answer["market_only"]}
 
 
 def response_of(

@@ -36,27 +36,40 @@ I/O — so the simulation is unit-testable without Postgres. The service is the
 one place that reads and writes, and it writes `DraftPick` rows directly:
 `DraftPickCreate.source` excludes `mock` on purpose (only the server may assert
 the autopicker made a pick), so `DraftService.add_pick` is not a route in.
+
+**Who decides the picks** ("Facts in Python, processing in Rust", step 5b): the
+features service (`fantasy::mock::simulate`), from the turns to play, the queue
+and what the cap rule counts. It makes the draw this module's `mock_rng` makes,
+so a room drafts the same picks whichever side answers and old mocks replay.
+`simulate` here still answers when the service can't, until step 5d deletes it.
+Either way the picks are decided outside any transaction and written in one that
+first checks the room is still as it was read (`DraftMockService.advance`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import random
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Callable, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
 
 from peewee import IntegrityError
 
-from core.errors import BadRequestError, ConflictError
+from core.compute import run_cpu
+from core.errors import BadRequestError, ConflictError, ServiceUnavailableError
+from core.logging import get_logger
 from core.settings import settings
-from db.base import db, db_operation
+from db import base as db_base
+from db.base import db
 from db.models.drafts import DraftPick, DraftSession
 from db.models.nba.draft_market import DraftMarket
 from db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.draft import MockAdvanceRequest, MockAdvanceResp, MockAdvanceResponse
-from services.draft_board_service import DraftBoardService
+from services import fantasy_client, optimizer_client
+from services.draft_board_service import BoardSession, DraftBoardService
 from services.draft_service import (
     DraftService,
     _session_resp,
@@ -71,6 +84,17 @@ from services.draft_market import market_rank_of, rank_type_for
 from services.scoring.category_value import rankable_categories
 from services.scoring.providers.espn_settings import POSITION_ID_MAP
 from services.scoring.resolver import resolve_scoring_for_room
+
+if TYPE_CHECKING:  # pragma: no cover
+    from services.draft_board_engine import BoardFacts
+    from services.scoring.resolver import ResolvedScoring
+
+log = get_logger("draft_mock")
+
+KIND = "draft_mock"
+# How many times an advance reads the room, decides and tries to write before it gives up: the
+# write is refused when the room changed between the read and the lock.
+ATTEMPTS = 3
 
 # Reseeding namespace. Bumping it reseeds every mock in the world, on purpose:
 # it is the one switch that says "the autopicker changed, old mocks will not
@@ -193,6 +217,19 @@ def sort_candidates(candidates: Iterable[MockCandidate]) -> list[MockCandidate]:
     return sorted(candidates, key=lambda c: (c.order_key, c.player_id))
 
 
+def run_limit(geometry: MockGeometry, until: str) -> int:
+    """The last pick a run may make: the one before my next turn, else the draft's last."""
+    limit = geometry.total_picks
+    if until == "my_turn":
+        my_next = next_pick_for_slot(
+            geometry.front, geometry.my_slot, geometry.league_size, geometry.draft_type,
+            skip=geometry.keeper_picks, last=geometry.total_picks,
+        )
+        if my_next is not None:
+            limit = my_next - 1
+    return limit
+
+
 def simulate(
     geometry: MockGeometry,
     candidates: list[MockCandidate],
@@ -211,14 +248,7 @@ def simulate(
     `until="my_turn"` stops before my next turn; with no turn of mine left it
     runs to the end, which is how a mock finishes on that button alone.
     """
-    limit = geometry.total_picks
-    if until == "my_turn":
-        my_next = next_pick_for_slot(
-            geometry.front, geometry.my_slot, geometry.league_size, geometry.draft_type,
-            skip=geometry.keeper_picks, last=geometry.total_picks,
-        )
-        if my_next is not None:
-            limit = my_next - 1
+    limit = run_limit(geometry, until)
 
     rosters: dict[int, set[int]] = {
         slot: set(ids) for slot, ids in seat_rosters.items()
@@ -301,67 +331,230 @@ class MockPool:
     coarse: dict[int, Optional[str]]            # nba_api G/F/C, the cap fallback
     market_as_of: Optional[date] = None
     fallback: bool = False
+    # With no market snapshot and the features service set up: the room's board facts, which the
+    # service ranks by CV value itself. `candidates` is then empty until Python has to rank them.
+    facts: Optional["BoardFacts"] = None
+
+
+@dataclass
+class MockPlan:
+    """One room as an advance read it: everything the picks are decided from, detached."""
+
+    session_id: int
+    scoring: "ResolvedScoring"
+    limits: Mapping[str, int]
+    geometry: MockGeometry
+    seat_rosters: dict[int, frozenset[int]]
+    drafted: frozenset[int]
+    pool: MockPool
+
+
+@dataclass
+class MockDecision:
+    """The picks to write, and how the queue they came off was ordered."""
+
+    result: MockResult
+    fallback: bool
+    market_as_of: Optional[date]
+
+
+def request_of(plan: MockPlan, until: str) -> dict[str, Any]:
+    """One advance as the service takes it (`fantasy::mock::MockRequest`): the turns to play, who
+    each seat holds, what the cap rule counts, and the queue (the market's, or with no market
+    snapshot the room's board facts for the service to rank)."""
+    geometry, pool = plan.geometry, plan.pool
+    body: dict[str, Any] = {
+        "session_id": geometry.session_id,
+        "turns": [
+            {"overall_pick": overall, "seat": slot_of(overall, geometry.league_size, geometry.draft_type)}
+            for overall in range(geometry.front, run_limit(geometry, until) + 1)
+            if overall not in geometry.used
+        ],
+        "seats": {str(seat): sorted(ids) for seat, ids in plan.seat_rosters.items()},
+        "position_limits": {str(k): int(v) for k, v in plan.limits.items()},
+        "drafted": sorted(plan.drafted),
+    }
+    if pool.facts is None:
+        body["people"] = [
+            {"player_id": pid, "primary": pool.primary.get(pid), "coarse": pool.coarse.get(pid)}
+            for pid in sorted(set(pool.primary) | set(pool.coarse))
+        ]
+        body["candidates"] = [
+            {"player_id": c.player_id, "order_key": c.order_key}
+            for c in pool.candidates if c.player_id not in plan.drafted
+        ]
+    else:
+        from services import draft_board_engine
+        # The board as the recap and the old fallback rank it: the league's own size, nobody taken off
+        board = draft_board_engine.request_of(plan.scoring, frozenset(), frozenset(), pool.facts, BoardSession())
+        body["board"] = board
+        body["people"] = [
+            {"player_id": person["player_id"], "primary": person["primary"], "coarse": person["coarse"]}
+            for person in board["people"]
+        ]
+        body["candidates"] = None
+    return body
+
+
+def result_of(plan: MockPlan, until: str, body: Mapping[str, Any], answer: Mapping[str, Any]) -> MockResult:
+    """The service's picks as the rows to write. Raises ValueError (KeyError, TypeError) on an
+    answer that is not a run of the turns sent: nothing is written from one."""
+    geometry, pool = plan.geometry, plan.pool
+    turns = [turn["overall_pick"] for turn in body["turns"]]
+    made, stopped = answer["picks"], answer.get("stopped")
+    if len(made) > len(turns) or [p["overall_pick"] for p in made] != turns[:len(made)]:
+        raise ValueError("picks that are not the turns sent, in order")
+    if (stopped is None) != (len(made) == len(turns)):
+        raise ValueError("a run that neither finished its turns nor says where it stopped")
+    if stopped is not None and (stopped["at"] != turns[len(made)]
+                                or stopped["reason"] not in ("cap_blocked", "pool_exhausted")):
+        raise ValueError("a stop that is not at the first turn left")
+
+    if pool.facts is None:
+        known = {c.player_id: c for c in pool.candidates if c.player_id not in plan.drafted}
+    else:
+        known = {
+            pid: MockCandidate(player_id=pid, espn_id=espn_id, name=name)
+            for pid, (name, espn_id) in pool.facts.names.items() if pid not in plan.drafted
+        }
+    picks, taken = [], set()
+    for pick in made:
+        pid = pick["player_id"]
+        if isinstance(pid, bool) or not isinstance(pid, int) or pid not in known or pid in taken:
+            raise ValueError(f"a pick of a player ({pid!r}) who is not in the queue")
+        taken.add(pid)
+        overall = pick["overall_pick"]
+        pick_round, pick_slot = pick_placement(overall, geometry.league_size, geometry.draft_type)
+        picks.append(SimPick(
+            overall_pick=overall, round=pick_round, slot=pick_slot, candidate=known[pid],
+            by_me=pick_slot is not None and pick_slot == geometry.my_slot,
+        ))
+    if stopped is not None:
+        return MockResult(picks=tuple(picks), stopped_at=stopped["at"], stopped_reason=stopped["reason"],
+                          blocked_slot=stopped.get("seat"))
+    limit = run_limit(geometry, until)
+    ran_out = limit >= geometry.total_picks
+    return MockResult(picks=tuple(picks), stopped_at=None if ran_out else limit + 1,
+                      stopped_reason="end" if ran_out else "my_turn")
 
 
 class DraftMockService:
-    """The autopicker. One entry point, one transaction."""
+    """The autopicker. One entry point: read the room, decide the picks, write them in one
+    transaction that first checks the room is still as it was read."""
 
     @staticmethod
-    @db_operation("drafts.mock_advance")
-    def advance(session_id: int, req: MockAdvanceRequest) -> MockAdvanceResponse:
-        session = DraftService._session_or_404(session_id)
-        DraftMockService._check_simulatable(session, req.until)
+    async def advance(session_id: int, req: MockAdvanceRequest) -> MockAdvanceResponse:
+        for _ in range(ATTEMPTS):
+            plan = await db_base.run_db("drafts.mock_read", DraftMockService._read, session_id, req.until)
+            decision = await DraftMockService._decide(plan, req.until)
+            response = await db_base.run_db(
+                "drafts.mock_advance", DraftMockService._write, session_id, req.until, plan, decision
+            )
+            if response is not None:
+                return response
+        # The room kept changing under the advance: somebody is entering picks as fast as the
+        # seats draft. Nothing was written by this call.
+        raise ConflictError(
+            "DRAFT_MOCK_ROOM_MOVED",
+            "This room's picks changed while the seats were drafting; nothing was simulated — try again",
+        )
 
+    # ---- read, decide, write ----------------------------------------------
+
+    @staticmethod
+    def _read(session_id: int, until: str) -> MockPlan:
+        """The room as the picks are decided from. Sync: call through `run_db`."""
+        session = DraftService._session_or_404(session_id)
+        DraftMockService._check_simulatable(session, until)
         scoring = resolve_scoring_for_room(
             session.league if session.league_id is not None else None, session.scoring_format
         )
-        limits = DraftBoardService._position_limits(scoring)
-        league_size = len(session.pick_order or [])
-        total_picks = total_picks_of(session)
-
-        # The pool is fetched outside the transaction — it is the expensive read
-        # and nothing in it is per-room. The picks are then re-read inside, so
-        # the geometry and the candidate list come from one snapshot; a pick
-        # that lands in between is caught by the unique indexes either way.
-        pool = DraftMockService._pool(
-            session_id, scoring, DraftMockService._drafted(session_id)
+        picks = DraftService._picks_of(session_id)
+        drafted = frozenset(p.player_id for p in picks if p.player_id is not None)
+        # The pool is the expensive read and nothing in it is per-room.
+        pool = DraftMockService._pool(session_id, scoring, drafted)
+        return MockPlan(
+            session_id=session_id,
+            scoring=scoring,
+            limits=DraftBoardService._position_limits(scoring),
+            geometry=DraftMockService._geometry(session, picks),
+            seat_rosters=DraftMockService._seat_rosters(picks),
+            drafted=drafted,
+            pool=pool,
         )
+
+    @staticmethod
+    def _geometry(session: DraftSession, picks: Iterable[DraftPick]) -> MockGeometry:
+        picks = list(picks)
+        return MockGeometry(
+            session_id=session.id,
+            league_size=len(session.pick_order or []),
+            draft_type=session.draft_type,
+            total_picks=total_picks_of(session),
+            front=draft_front(
+                [p.overall_pick for p in picks],
+                [p.overall_pick for p in picks if p.source == "keeper"],
+            ),
+            my_slot=session.my_slot,
+            used=frozenset(p.overall_pick for p in picks),
+            keeper_picks=frozenset(p.overall_pick for p in picks if p.source == "keeper"),
+        )
+
+    @staticmethod
+    async def _decide(plan: MockPlan, until: str) -> MockDecision:
+        """The picks for one read of the room: the features service's, else this module's own."""
+        pool = plan.pool
+        if optimizer_client.enabled():
+            context = {"session_id": plan.session_id}
+            try:
+                body = await run_cpu("draft_mock.request", request_of, plan, until)
+                answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, context)
+                try:
+                    result = result_of(plan, until, body, answer)
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise fantasy_client.failed(KIND, exc, context) from None
+                return MockDecision(result=result, fallback=pool.fallback, market_as_of=pool.market_as_of)
+            except ServiceUnavailableError:
+                log.warning("draft_mock_python_answered", session_id=plan.session_id)
+        if pool.facts is not None:
+            # No market snapshot, and the service that would have ranked the board can't: rank it here
+            pool = await db_base.run_db(
+                "drafts.mock_value_pool", DraftMockService._value_pool, plan.session_id, plan.scoring, plan.drafted
+            )
+        limits = plan.limits
 
         def cap_check_for(roster: frozenset[int]):
             return DraftBoardService._cap_check(limits, roster, pool.primary, pool.coarse)
 
+        result = await run_cpu(
+            "draft_mock.simulate", simulate, plan.geometry,
+            [c for c in pool.candidates if c.player_id not in plan.drafted],
+            plan.seat_rosters, cap_check_for, until,
+        )
+        return MockDecision(result=result, fallback=pool.fallback, market_as_of=pool.market_as_of)
+
+    @staticmethod
+    def _write(
+        session_id: int, until: str, plan: MockPlan, decision: MockDecision,
+    ) -> Optional[MockAdvanceResponse]:
+        """Record the picks, if the room is still as it was read; None when it is not, and the
+        caller reads it again. Sync: call through `run_db`."""
+        result, geometry = decision.result, plan.geometry
         with db.atomic():
-            # The pool fetch above is a window: a live sync could link this room
-            # to an ESPN draft while it runs, and a room that both follows a
-            # draft and holds simulated picks is exactly the state the guards
-            # exist to prevent. So take the row and ask again — `sync_init`
-            # takes the same lock before it links, so one of the two sees the
-            # other's write rather than both seeing the state before it.
+            # Between the read and here a live sync could link this room to an ESPN draft, and a
+            # room that both follows a draft and holds simulated picks is exactly the state the
+            # guards exist to prevent. So take the row and ask again: `sync_init` takes the same
+            # lock before it links, so one of the two sees the other's write rather than both
+            # seeing the state before it.
             session = DraftMockService._locked_session(session_id)
-            DraftMockService._check_simulatable(session, req.until)
+            DraftMockService._check_simulatable(session, until)
             picks = DraftService._picks_of(session_id)
-            drafted = {p.player_id for p in picks if p.player_id is not None}
-            candidates = [c for c in pool.candidates if c.player_id not in drafted]
-            geometry = MockGeometry(
-                session_id=session_id,
-                league_size=league_size,
-                draft_type=session.draft_type,
-                total_picks=total_picks,
-                front=draft_front(
-                    [p.overall_pick for p in picks],
-                    [p.overall_pick for p in picks if p.source == "keeper"],
-                ),
-                my_slot=session.my_slot,
-                used=frozenset(p.overall_pick for p in picks),
-                keeper_picks=frozenset(p.overall_pick for p in picks if p.source == "keeper"),
-            )
-            result = simulate(
-                geometry,
-                candidates,
-                DraftMockService._seat_rosters(picks),
-                cap_check_for,
-                until=req.until,
-            )
+            # The picks were decided for the room as it was read: a pick entered since, a slot
+            # changed or a keeper moved makes them picks for a draft that no longer exists.
+            if (DraftMockService._geometry(session, picks) != geometry
+                    or DraftMockService._seat_rosters(picks) != plan.seat_rosters
+                    or frozenset(p.player_id for p in picks if p.player_id is not None) != plan.drafted):
+                return None
             # Nothing recorded is nothing changed: the room was active on the
             # way in (the guard says so), so it is still active on the way out.
             completed = False
@@ -379,17 +572,17 @@ class DraftMockService:
                 keeper_picks=[p.overall_pick for p in stored if p.source == "keeper"],
             ),
             picks_made=len(result.picks),
-            until=req.until,
+            until=until,
             from_pick=geometry.front,
             stopped_at=result.stopped_at,
             stopped_reason=result.stopped_reason,
             completed=completed,
-            fallback=pool.fallback,
-            market_as_of=pool.market_as_of,
+            fallback=decision.fallback,
+            market_as_of=decision.market_as_of,
         )
         return MockAdvanceResponse(
             status=ApiStatus.SUCCESS,
-            message=DraftMockService._message(result, pool.fallback),
+            message=DraftMockService._message(result, decision.fallback),
             data=data,
         )
 
@@ -456,12 +649,6 @@ class DraftMockService:
         return DraftService._session_or_404(session_id)
 
     @staticmethod
-    def _drafted(session_id: int) -> set[int]:
-        """Who is already off the board, for the pool query's sake only — the
-        transaction re-reads the picks and filters again on what it finds."""
-        return {p.player_id for p in DraftService._picks_of(session_id) if p.player_id is not None}
-
-    @staticmethod
     def _seat_rosters(picks: Iterable[DraftPick]) -> dict[int, frozenset[int]]:
         """Seat -> the players it already holds.
 
@@ -493,6 +680,12 @@ class DraftMockService:
         market = {rec.player_id: rec for rec in DraftMarket.latest_for_season(season)}
         if market:
             return DraftMockService._market_pool(market, drafted, rank_type_for(scoring.is_categories))
+        if optimizer_client.enabled():
+            # The features service ranks the board itself from the room's facts; Python ranks it
+            # (`_value_pool`) only if the service then can't answer
+            from services import draft_board_engine
+            return MockPool(candidates=[], primary={}, coarse={}, fallback=True,
+                            facts=draft_board_engine.fetch_facts(frozenset(), session_id))
         return DraftMockService._value_pool(session_id, scoring, drafted)
 
     @staticmethod
