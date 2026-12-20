@@ -47,6 +47,11 @@ async def _every_reader():
     }
 
 
+def _no_service(monkeypatch):
+    """Nobody is asked, whatever this machine's settings say: the Python scores the pool."""
+    monkeypatch.setattr(optimizer_client, "FEATURES_SERVER_ENDPOINT", "")
+
+
 def _serve(monkeypatch, post):
     """Set the features service up, with `post` standing in for it."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
@@ -58,6 +63,7 @@ def _serve(monkeypatch, post):
 @pytest.mark.parametrize("rolling", [True, False], ids=["rolling", "baseline"])
 async def test_the_services_scores_are_laid_out_as_the_pythons(integration_db, monkeypatch, rolling):
     _seed(rolling=rolling)
+    _no_service(monkeypatch)
     python = await _every_reader()
     assert python["matchup"].values and python["values"][ESPN_IDS[0]].value is not None
     assert bool(python["rankings"].data) is rolling     # the rankings never read last season's pool
@@ -96,6 +102,7 @@ async def test_the_scores_are_pythons_when_the_service_cant_answer(integration_d
     import httpx
 
     _seed()
+    _no_service(monkeypatch)
     python = await _every_reader()
 
     def post(path, payload, timeout):

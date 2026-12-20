@@ -172,7 +172,9 @@ def test_category_scoring_does_not_hold_a_database_permit(monkeypatch):
 
     monkeypatch.setattr(db_base, "run_db", tracking_run_db)
     # the pool is scored between the read and the layout (`category_scores_engine.scores`): by the
-    # features service, and here, with no service set up, by the Python
+    # features service, and here, with the service off whatever this machine's settings say, by
+    # the Python
+    monkeypatch.setattr(category_scores_engine.optimizer_client, "enabled", lambda: False)
     score = category_scores_engine.compute_category_scores
 
     def spy(eligible, cat_defs):
