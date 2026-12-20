@@ -228,13 +228,14 @@ def test_a_category_recap_carries_its_categories_and_head_to_head():
                                      categories=nine_cat()))
     line = {"key": "blk", "label": "BLK", "z_sum": 2.1, "rank": 1.0, "roto_points": 3.0}
     found = answer(standings=[{
-        "slot": 1, "categories": [line], "roto_points": 21.5, "roto_rank": 1.5, "season_value": None,
+        "slot": slot, "categories": [line], "roto_points": 21.5, "roto_rank": 1.5, "season_value": None,
         "value_rank": None, "expected_wins": 5.25,
         "h2h": [{"opponent_slot": 2, "won": 6, "lost": 2, "tied": 1}],
-    }])
+    } for slot in (1, 2, 3)])
     resp = engine.response_of(scoring, room(status="active", rounds=13), facts(), picks(), found)
 
-    [only] = resp.standings
+    only = resp.standings[0]
+    assert [s.slot for s in resp.standings] == [1, 2, 3]
     assert (only.roto_points, only.roto_rank, only.expected_wins) == (21.5, 1.5, 5.25)
     assert (only.categories[0].key, only.categories[0].z_sum, only.categories[0].roto_points) == ("blk", 2.1, 3.0)
     assert (only.h2h[0].opponent_slot, only.h2h[0].won, only.h2h[0].lost, only.h2h[0].tied) == (2, 6, 2, 1)
@@ -242,6 +243,37 @@ def test_a_category_recap_carries_its_categories_and_head_to_head():
     assert [c.key for c in resp.meta.categories][:2] == ["fg_pct", "ft_pct"]
     # four picks of fifty-two in a room still drafting
     assert (resp.meta.complete, resp.meta.total_picks) == (False, 52)
+
+
+def _seats(*changed) -> list[dict]:
+    """The answer's seats with some rewritten: (slot, fields) pairs; fields None drops the seat."""
+    rewritten = dict(changed)
+    return [dict(row, **(rewritten.get(row["slot"]) or {})) for row in answer()["seats"]
+            if rewritten.get(row["slot"], {}) is not None]
+
+
+@pytest.mark.parametrize("wrong", [
+    {"seats": _seats((3, None))},                                         # a seat that picked left out
+    {"seats": _seats() + [seat(4)]},                                      # a seat nobody picked from
+    {"seats": _seats() + [seat(2)]},                                      # one seat twice
+    {"seats": _seats((1, {"is_me": False}))},                             # my seat taken for somebody else's
+    {"seats": _seats((2, {"is_me": True}))},                              # somebody else's taken for mine
+    {"standings": [standing(1, 3588.0, 1.0), standing(2, 2606.5, 2.0)]},  # a seat with no standing
+    {"standings": [standing(1, 3588.0, 1.0), standing(2, 2606.5, 2.0), standing(4, 0.0, 3.0)]},
+])
+def test_an_answer_that_seats_the_room_wrongly_is_never_laid_out(wrong):
+    with pytest.raises(ValueError):
+        engine.response_of(resolve_scoring(league()), room(), facts(), picks(), answer(**wrong))
+
+
+def test_with_no_slot_of_mine_my_seat_is_the_one_whose_picks_are_mine():
+    # a room that never learned which seat is the user's: the picks say (pick 1, seat 1, is by me)
+    resp = engine.response_of(resolve_scoring(league()), room(my_slot=None), facts(), picks(), answer())
+    assert [s.slot for s in resp.seats if s.is_me] == [1]
+
+    with pytest.raises(ValueError):
+        engine.response_of(resolve_scoring(league()), room(my_slot=None), facts(), picks(),
+                           answer(seats=_seats((1, {"is_me": False}))))
 
 
 def test_a_room_with_no_pick_says_so():

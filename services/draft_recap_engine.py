@@ -163,6 +163,16 @@ def response_of(
         ))
 
     seats = [RecapSeatResp(**seat) for seat in answer["seats"]]
+    # Who sat where is the room's own fact: the seats are the seats that picked, each once, and the
+    # user's is the one the room says is theirs (their slot, or with none the seat whose picks are theirs)
+    slots = sorted({pick.slot for pick in picks if pick.slot is not None})
+    if sorted(seat.slot for seat in seats) != slots:
+        raise ValueError("a recap whose seats are not the seats that picked")
+    for seat in seats:
+        mine = (seat.slot == session.my_slot if session.my_slot is not None
+                else any(pick.by_me for pick in picks if pick.slot == seat.slot))
+        if seat.is_me != mine:
+            raise ValueError(f"a recap that takes seat {seat.slot} for the wrong side")
     standings = [
         RecapStandingResp(
             slot=standing["slot"],
@@ -176,6 +186,8 @@ def response_of(
         )
         for standing in answer["standings"]
     ]
+    if sorted(standing.slot for standing in standings) != slots:
+        raise ValueError("a recap whose standings are not of the seats that picked")
 
     league_size = session.league_size
     total_picks = league_size * session.rounds if league_size and session.rounds else None
