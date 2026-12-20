@@ -22,7 +22,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from core.errors import ConflictError
+from core.errors import ConflictError, ServiceUnavailableError
 from core.settings import settings
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
@@ -62,12 +62,12 @@ def _no_route(payload):
 
 @pytest.fixture(autouse=True)
 def service(monkeypatch):
-    """The features service, stood in for: it plays the other seats of a mock and works the recap
-    out (`tests.features_standin`). The board is still Python's when the service can't answer."""
+    """The features service, stood in for: it works the board out, plays the other seats of a
+    mock and works the recap out (`tests.features_standin`). No Python does any of the three."""
     return features_standin.serve(monkeypatch, {
+        features_standin.DRAFT_BOARD: features_standin.draft_board,
         features_standin.DRAFT_MOCK: features_standin.draft_mock,
         features_standin.DRAFT_RECAP: features_standin.draft_recap,
-        "/v1/draft/board": _no_route,
     })
 
 
@@ -246,6 +246,35 @@ async def test_dime_s_pick_reads_the_board_first_and_is_chosen_once(team, pool, 
     assert AiSpend.select().where(AiSpend.user_id == team.user_id_id, AiSpend.line == "desk").count() == 1
     # Not in the AI desk's chats
     assert await conversations.list_for(team.user_id_id) == []
+
+
+async def test_with_no_board_a_pick_note_isnt_started_and_a_choice_is_refused(team, pool, monkeypatch):
+    """The board is the features service's alone (Rust plan step 5d). Without it a pick note is
+    refused before anything is claimed or spent, and a choice made in a turn that lost the board
+    mid-way comes back to Dime as an error it can say."""
+    room = await _room(team)
+    features_standin.serve(monkeypatch, {features_standin.DRAFT_BOARD: _no_route})
+    with pytest.raises(ServiceUnavailableError) as err:
+        await draft.start(team.user_id_id, room, draft.PICK)
+    assert err.value.error_code == "PRICING_UNAVAILABLE"
+    assert AiDraftNote.select().count() == 0 and AiSpend.select().count() == 0
+
+    # The service is back for the note's brief, and gone again when Dime chooses
+    features_standin.serve(monkeypatch, {features_standin.DRAFT_BOARD: features_standin.draft_board})
+    outcomes = {}
+
+    async def act(turn):
+        top = _board_in(turn.message)["recommendations"][0]["player_id"]
+        features_standin.serve(monkeypatch, {features_standin.DRAFT_BOARD: _no_route})
+        outcomes["chosen"] = await _tool(turn, "recommend_pick", {
+            "room_id": room.session_id, "player_id": top, "reason": "Best on the board"})
+        return "I couldn't read the board."
+
+    _fake_turn(monkeypatch, act)
+    note = await _settled(await draft.start(team.user_id_id, room, draft.PICK))
+    assert outcomes["chosen"].is_error and "pricing engine couldn't answer" in outcomes["chosen"].content
+    assert note.state == "failed" and note.reason == "no_pick" and note.pick is None
+    assert DraftPick.select().where(DraftPick.session == room.session_id).count() == 0
 
 
 async def test_a_turn_that_chooses_nobody_fails_its_note(team, pool, monkeypatch):

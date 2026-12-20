@@ -11,15 +11,12 @@ timeline of his team's remaining games, one run of alike games per entry:
 
 The timeline is dated, so a snapshot answers for any window that starts on or
 after its morning: the games from today on, this week, the fantasy playoffs.
-That is what this module does with it. `games_by_week` walks his team's game
-days and gives each the chance of the run it falls in, so a player who is out
-until January has his games where they will be played, late, and not spread
-evenly over the calendar.
 
-A board reads the newest snapshot no older than `FRESH_DAYS` before its own
-first day; with none, it keeps the blend it used before
-(`services.draft_in_season`). `MODEL` names the valuation built on it, as
-`draft_in_season.MODEL` names the blend's.
+A reader takes the newest snapshot no older than `FRESH_DAYS` before its own
+first day. The Draft lab's board no longer reads the lines here: the features
+service prices an in-season board from the pricing engine's own state ("Facts
+in Python, processing in Rust", steps 5a and 5d), and the backend only asks who
+the snapshot carries (`carried`), to read their names.
 
 `load` is the one read (`kept`: the same, kept a few minutes per process); everything else is
 pure.
@@ -28,22 +25,14 @@ pure.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field, fields, replace
+from dataclasses import dataclass, field, fields
 from datetime import date, timedelta
-from typing import TYPE_CHECKING, Mapping, Optional, Sequence
+from typing import Mapping, Optional, Sequence
 
 from core.sync_cache import SyncTTLCache
-from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
-from services.scoring.points import DEFAULT_POINTS
-
-if TYPE_CHECKING:
-    from services.draft_in_season import DatedWeek
 
 SOURCE = "cv_live"
-MODEL = "three-part-1"
-# A board row valued by it (`value_source`, and `line_source` on the daily boards)
-SOURCE_LABEL = "live"
 
 # The stats the role part moves with his share of the offense (the data platform's
 # `live_projection_model.USAGE_LINE_KEYS`); the rest move with his minutes alone
@@ -154,12 +143,6 @@ def run_on(timeline: Sequence[Run], day: date) -> Optional[Run]:
     return chosen
 
 
-def chance_on(timeline: Sequence[Run], day: date) -> float:
-    """The chance he plays a game on `day`: that of the run the day falls in (`run_on`)."""
-    chosen = run_on(timeline, day)
-    return chosen.chance if chosen is not None else 0.0
-
-
 def run_line(player: LivePlayer, run: Optional[Run]) -> StatLine:
     """His line in a game of `run`, if he plays it: his per-minute rates over the
     run's minutes, the stats that follow the ball scaled by its share of the
@@ -178,102 +161,6 @@ def run_line(player: LivePlayer, run: Optional[Run]) -> StatLine:
 def line_on(player: LivePlayer, day: date) -> StatLine:
     """His line in a game on `day`, if he plays it (`run_line` of the day's run)."""
     return run_line(player, run_on(player.timeline, day))
-
-
-def games_by_week(timeline: Sequence[Run], days: Sequence[tuple[date, int]]) -> dict[int, float]:
-    """His expected games in each fantasy week, over his team's game days
-    (`days`: each game's date and the number of the week it falls in)."""
-    out: dict[int, float] = {}
-    if not timeline:
-        return out
-    for day, week in days:
-        out[week] = out.get(week, 0.0) + chance_on(timeline, day)
-    return out
-
-
-def games_from(timeline: Sequence[Run], first_day: date) -> float:
-    """His expected games from `first_day` on by the timeline's own count, for a
-    player whose team the calendar does not carry: each run's games at its
-    chance, a run already under way counted by the share of its days left."""
-    total = 0.0
-    for run in timeline:
-        if run.last < first_day:
-            continue
-        span = (run.last - run.first).days + 1
-        left = (run.last - max(run.first, first_day)).days + 1
-        total += run.chance * run.games * left / span
-    return total
-
-
-def team_days(weeks: Sequence["DatedWeek"], first_day: date) -> dict[str, list[tuple[date, int]]]:
-    """Each team's game days from `first_day` on, each with the number of the
-    fantasy week it falls in, off the dated calendar."""
-    out: dict[str, list[tuple[date, int]]] = {}
-    for dated in weeks:
-        for index, teams in enumerate(dated.week.days):
-            day = dated.start + timedelta(days=index)
-            if day < first_day:
-                continue
-            for team in teams:
-                out.setdefault(team, []).append((day, dated.week.number))
-    return out
-
-
-@dataclass
-class Applied:
-    """What `apply` priced, for the board's inputs."""
-
-    as_of: date
-    version: Optional[str]
-    # Every player the snapshot values: his expected games from the board's
-    # first day on, and the same by fantasy week (empty for a player whose
-    # team the calendar does not carry, who is then spread evenly).
-    games_left: dict[int, float] = field(default_factory=dict)
-    week_games: dict[int, dict[int, float]] = field(default_factory=dict)
-
-
-def apply(
-    pool: dict[int, PoolRow],
-    source: dict[int, str],
-    snapshot: LiveSnapshot,
-    first_day: date,
-    weeks: Sequence["DatedWeek"],
-) -> Applied:
-    """Value `pool` on `snapshot`, in place: every player it carries takes its
-    line and is marked `live` in `source`; one the pool did not have is added.
-    A pool row the snapshot does not carry is left as it was.
-
-    His games are priced on the game days of the team the projection placed him
-    on, which is the schedule his timeline was built for.
-    """
-    days = team_days(weeks, first_day)
-    out = Applied(as_of=snapshot.as_of, version=snapshot.version)
-    for pid, live in snapshot.players.items():
-        on = days.get(live.team) if live.team else None
-        if on is not None:
-            by_week = games_by_week(live.timeline, on)
-            games = sum(by_week.values())
-        else:
-            by_week = {}
-            games = games_from(live.timeline, first_day)
-        fpts = round(DEFAULT_POINTS.score(live.line), 1)
-        had = pool.get(pid)
-        if had is not None:
-            pool[pid] = replace(
-                had, line=live.line, fpts_avg=fpts, fpts_total=round(fpts * max(had.gp, 1), 1),
-                team=live.team or had.team, season=None,
-            )
-        else:
-            gp = int(round(games))
-            pool[pid] = PoolRow(
-                id=pid, name=live.name, team=live.team, gp=gp, line=live.line,
-                fpts_avg=fpts, fpts_total=round(fpts * gp, 1),
-                espn_id=live.espn_id, name_normalized=live.name_normalized,
-            )
-        source[pid] = SOURCE_LABEL
-        out.games_left[pid] = round(games, 2)
-        out.week_games[pid] = by_week
-    return out
 
 
 def _rates(raw: object) -> dict[str, float]:

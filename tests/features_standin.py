@@ -22,6 +22,7 @@ from core.settings import settings
 from services import optimizer_client, optimizer_shadows
 
 STATS_CATEGORIES = "/v1/stats/categories"
+DRAFT_BOARD = "/v1/draft/board"
 DRAFT_RECAP = "/v1/draft/recap"
 DRAFT_MOCK = "/v1/draft/mock"
 
@@ -246,3 +247,177 @@ def draft_mock(payload: dict) -> dict:
         picks.append({"overall_pick": turn["overall_pick"], "player_id": pid})
     return {"picks": picks, "stopped": stopped, "by_value": payload["candidates"] is None,
             "live_as_of": None, "engine": None, "ms": 0.4}
+
+
+# What a season counts in the board stand-in for a player nothing projects games for
+BOARD_SEASON_GAMES = 70.0
+BOARD_CARDS = 5
+
+
+def draft_board(payload: dict) -> dict:
+    """`POST /v1/draft/board`, by hand. A player's value is the points per game his pool row
+    carries (`fpts_avg`), and for a row that sends none (a projection, whose points the real
+    service works out) his line's points; his rank is his place by it over the whole pool, equal
+    values by id. This season's rows change no value here: in season the stand-in only says so,
+    and shows each player's games and points this season beside his value.
+
+    - He is available until somebody has picked him (the room's `picked`, or `mine`). I am capped
+      out of him when my roster holds as many players of his position (his primary one, else his
+      coarse one) as the league's cap.
+    - The room's rank is his place by value among those I can still draft, and the room score is
+      the value. He is likely to be there at my next pick when the market drafts him (ADP, else
+      ESPN's snapshot rank) at or after it, gone when before, and nothing when either is unknown.
+    - A card is one of the five best I can still draft (in ESPN's order when the room asks for it
+      and ESPN ranks anyone): the season value is the value over his projected games (70 with
+      none), and with a replacement level of 0 the value over replacement and the score are the
+      same number.
+    - ESPN's players the pool doesn't carry come back with no value.
+    - A category league's fit: each category's line summed over a seat's players (mine are the
+      room's `mine`), my place among the seats that have drafted, the pace the other seats' mean.
+      The seats pace the room once any other seat has drafted; before that it is "tier".
+    - Congestion: the starting seats, the calendar's weeks, my players stacked by team (two or
+      more), and nobody benched."""
+    league, room = payload["league"], payload["room"]
+    in_season = payload["first_day"] is not None
+    people = {p["player_id"]: p for p in payload["people"]}
+    pool = {p["player_id"]: p for p in payload["players"]}
+    this_season = {r["player_id"]: r for r in payload["season_rows"]}
+    mine = list(room["mine"])
+    picked = set(room["picked"]) | set(mine)        # my own picks needn't be named twice
+    limits = league["position_limits"]
+
+    def position(pid: int):
+        person = people.get(pid, {})
+        return person.get("primary") or person.get("coarse")
+
+    def capped(pid: int) -> bool:
+        cap = limits.get(position(pid))
+        return cap is not None and sum(1 for other in mine if position(other) == position(pid)) >= cap
+
+    def team(pid: int):
+        return people.get(pid, {}).get("current_team") or (pool[pid]["team"] if pid in pool else None)
+
+    def injury(pid: int):
+        if in_season:
+            return (payload["live_injury"] or {}).get(str(pid))
+        return people.get(pid, {}).get("injury")
+
+    def availability(pid: int):
+        person, turn = people.get(pid, {}), room["my_next_pick"]
+        drafted_at = person.get("adp") if person.get("adp") is not None else person.get("snapshot_rank")
+        if turn is None or drafted_at is None:
+            return None
+        return "likely" if drafted_at >= turn else "gone"
+
+    value = {pid: round(p["fpts_avg"] if p["fpts_avg"] is not None else p["line"]["pts"], 1)
+             for pid, p in pool.items()}
+    ladder = sorted(value, key=lambda pid: (-value[pid], pid))
+    cv_rank = {pid: place for place, pid in enumerate(ladder, start=1)}
+    open_to_me = [pid for pid in ladder if pid not in picked and not capped(pid)]
+    room_rank = {pid: place for place, pid in enumerate(open_to_me, start=1)}
+    categories = league["categories"]
+
+    players = []
+    for pid in ladder:
+        row, person, season = pool[pid], people.get(pid, {}), this_season.get(pid) if in_season else None
+        players.append({
+            "player_id": pid, "cv_rank": cv_rank[pid], "available": pid not in picked, "value": value[pid],
+            "season_value": round(value[pid] * (row["projected_gp"] or BOARD_SEASON_GAMES), 1),
+            "value_source": row["source"], "team": team(pid),
+            "season_games": float(row["projected_gp"] or BOARD_SEASON_GAMES), "fpts_avg": value[pid],
+            "season_gp": season["gp"] if season else None,
+            "season_fpts_avg": season["fpts_avg"] if season else None,
+            "playoff": None,
+            "market_delta": person["rank"] - cv_rank[pid] if person.get("rank") is not None else None,
+            "fit_value": value[pid] if categories else None,
+            "fit_rank": room_rank.get(pid) if categories else None,
+            "availability": availability(pid) if pid not in picked else None,
+            "cap_blocked": pid not in picked and capped(pid),
+            "room_rank": room_rank.get(pid), "room_score": value[pid] if pid in room_rank else None,
+            "injury_status": injury(pid), "categories": None, "category_z": None, "score": None,
+        })
+    market_only = [
+        {"player_id": pid, "team": team(pid), "playoff": None,
+         "availability": availability(pid) if pid not in picked else None,
+         "cap_blocked": pid not in picked and capped(pid), "injury_status": injury(pid)}
+        for pid, person in people.items() if person["in_market"] and pid not in pool
+    ]
+
+    by_espn = room["rank_source"] == "espn" and room["has_market"]
+    order = open_to_me
+    if by_espn:
+        order = sorted(open_to_me, key=lambda pid: (people.get(pid, {}).get("rank") is None,
+                                                    people.get(pid, {}).get("rank") or 0, cv_rank[pid]))
+    cards = []
+    for pid in order[:BOARD_CARDS]:
+        season_value = round(value[pid] * (pool[pid]["projected_gp"] or BOARD_SEASON_GAMES), 1)
+        cards.append({
+            "player_id": pid, "primary_position": people.get(pid, {}).get("primary"), "value": value[pid],
+            "season_value": season_value, "vorp": season_value, "score": season_value,
+            "source": "espn" if by_espn else "cv", "market_rank": people.get(pid, {}).get("rank"),
+            "cv_rank": cv_rank[pid],
+            "components": [
+                {"key": "season_value", "label": "Season value", "value": season_value, "in_score": False,
+                 "detail": f"{value[pid]} per game over a projected season"},
+                {"key": "vorp", "label": "Value over replacement", "value": season_value, "in_score": True,
+                 "detail": "replacement is 0.0 in the stand-in"},
+            ],
+            "reason": f"+{season_value} over replacement",
+        })
+
+    fit = None
+    if categories:
+        seats = {int(seat): list(ids) for seat, ids in room["seats"].items()}
+        my_slot = room["my_slot"]
+        others = {seat: ids for seat, ids in seats.items() if seat != my_slot and ids}
+        punts = [c["key"] for c in categories if c["key"] in room["punts"]]
+
+        def summed(ids, c: dict) -> float:
+            lines = [pool[pid]["line"] for pid in ids if pid in pool]
+            if c["numerator"] is None:
+                return round(sum(line[c["key"]] for line in lines), 3)
+            return round(sum(line[c["numerator"]] for line in lines)
+                         / (sum(line[c["denominator"]] for line in lines) or 1.0), 3)
+
+        needs = []
+        for c in categories:
+            sign = 1.0 if c["higher_is_better"] else -1.0
+            held = summed(mine, c)
+            theirs = [summed(ids, c) for ids in others.values()]
+            pace = round(sum(theirs) / len(theirs), 3) if theirs else 0.0
+            needs.append({
+                "key": c["key"], "label": c["label"], "mine": held, "pace": pace,
+                "need": round(sign * (pace - held), 3), "weight": 0.0 if c["key"] in punts else 1.0,
+                "punted": c["key"] in punts,
+                "my_rank": 1 + sum(1 for other in theirs if sign * other > sign * held) if theirs else None,
+                "seats": len(theirs) + 1 if theirs else None,
+            })
+        fit = {"punts": punts, "needs": needs, "pace_source": "seats" if others else "tier",
+               "seats_drafted": len(others)}
+
+    by_team: dict = {}
+    for pid in sorted(mine, key=lambda pid: (cv_rank.get(pid, len(ladder) + 1), pid)):
+        if team(pid) is not None:
+            by_team.setdefault(team(pid), []).append(pid)
+    stacks = sorted(({"team": name, "count": len(ids), "player_ids": ids} for name, ids in by_team.items()
+                     if len(ids) >= 2), key=lambda stack: (-stack["count"], stack["team"]))
+    return {
+        "players": players, "market_only": market_only, "recommendations": cards,
+        "rank_source": "espn" if by_espn else "cv", "fit": fit,
+        "congestion": {
+            "benched_per_week": 0.0, "benched_season": 0.0,
+            "sample_weeks": [week["number"] for week in payload["calendar"]],
+            "season_weeks": len(payload["calendar"]),
+            "slots": sum(count for slot, count in league["roster_slots"] if slot not in ("BE", "IR")),
+            "stacks": stacks, "no_team": [pid for pid in mine if team(pid) is None],
+            "evaluated": len(open_to_me),
+        },
+        "playoffs": None, "playoff_weight": league["playoff_weight"],
+        "in_season": ({"games_from": payload["first_day"], "model": "stand-in", "live_as_of": None,
+                       "live_version": None, "live": 0, "prior_games": 0,
+                       "blended": sum(1 for pid in pool if this_season.get(pid, {}).get("gp")),
+                       "season_only": 0, "injured_since_projection": 0} if in_season else None),
+        "counts": {"pool": len(pool), "projection": sum(1 for p in pool.values() if p["source"] == "projection"),
+                   "baseline": sum(1 for p in pool.values() if p["source"] == "baseline")},
+        "engine": None, "ms": 3.1,
+    }

@@ -8,83 +8,43 @@ Oct 31 (data-platform's `preseason_market_window`). A league that drafts in
 November would draft on October's opinion of every player and price a full
 season of games, weeks already played included.
 
-This module holds what changes once a draft starts after opening night. The
-season's box scores, the live injury feed and the calendar are already in the
-database; only the board never read them.
+Once a draft starts after opening night the board is valued on what the season
+has shown since. The features service does that ("Facts in Python, processing
+in Rust", steps 5a and 5d: `fantasy::draft`): it prices the board from the
+pricing engine's own state, each player's line and a chance for each game left,
+and when that state is too old to price the day it blends each player's line
+with this season's games by games played. This module holds the backend's part:
 
-- **This season's games.** Each player's per-game line is blended with this
-  season's per-game line, weighted by games played against
-  `SEASON_PRIOR_GAMES` of the prior's:
-
-      line = (n · this_season + K · prior) / (n + K)
-
-  K was fitted on eight seasons (2017-18 to 2025-26, 2020-21 left out for its
-  December start) with last season's line as the prior. It predicted each
-  player's rest-of-season fantasy points per game from his games to a cutoff,
-  for the top 200 by last season's line, with at least 10 games on each side.
-  K = 10 was best at every cutoff tried (26, 45 and 70 days after opening night;
-  anything from 8 to 12 is within 0.01 of it). At 26 days, about where
-  2026-27 is on Nov 15, the error was 3.72 fantasy points per game, against
-  4.65 for last season's line alone and 4.58 for this season's alone. The
-  board's prior is usually Court Vision's projection, which beat last season's
-  line by about 5% in its own backtest, so the same K is a slightly cautious
-  weight on this season. It is one weight for the whole line: the backtest
-  scored points, and a category's own noise is still priced by the valuation
-  engine's G-score.
-- **The games left.** The calendar keeps only today and later, so a player's
-  value is built on the games his team still plays, and the lineup congestion
-  term only charges nights still to come. His expected games are his
-  projection's share of a full season applied to what is left.
-- **Today's injuries.** The injury flag is today's report (nba.player_injuries,
-  from ESPN, refreshed before every slate), not the Oct 31 snapshot. A
-  projection prices the injuries known when it was made, so the injury term
-  also charges a player whose injury is new since the market snapshot, even
-  where his games are projected.
+- **Which rooms** (`games_from`, `drafted_on`): a live, mock or hand-entered
+  room that started on or after opening night, and the stateless board in
+  season. An imported room, and a room that started before opening night, keeps
+  the preseason valuation, so the recap of a preseason draft still grades it on
+  what was known when it was drafted.
+- **This season's games** (`load_season_rows`): each player's per-game line so
+  far, sent with the request.
+- **Today's injuries** (`load_live_injuries`): the injury flag is today's
+  report (nba.player_injuries, from ESPN, refreshed before every slate), not
+  the Oct 31 snapshot.
+- **The dated calendar** (`DatedWeek`): each fantasy week with the date of its
+  first day, so the service keeps only today and later.
 
 What it can't fix: ESPN's ADP is October's crowd. Availability (whether a player
 lasts to the next pick) still reads it, and the board's meta says how old it is.
-
-Which rooms: a live, mock or hand-entered room that started on or after opening
-night, and the stateless board in season. An imported room, and a room that
-started before opening night, keeps the preseason valuation, so the recap of a
-preseason draft still grades it on what was known when it was drafted.
-
-Since the live projection (the Live rankings plan, step 2) this blend is the
-fallback. Every morning the data platform reprices every player, and a board
-with a fresh snapshot takes its lines and its games from that instead
-(`services.live_projection`): a weight per stat rather than one for the whole
-line, minutes that move with who is out, and a chance for each game left. The
-blend still runs first, for the players the snapshot does not carry and for the
-morning there is none; `InSeason.model` says which built the board.
 
 Pure, apart from `load_season_rows` and `load_live_injuries`.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
-from datetime import date, datetime, timedelta, timezone
-from typing import Iterable, Mapping, Optional, Sequence
+from dataclasses import dataclass
+from datetime import date, datetime, timezone
+from typing import Optional
 
 from cv_core.espn_vocab import report_status
 
 from core import nba_calendar
-from services.draft_congestion import SampleWeek
+from services.fantasy_weeks import SampleWeek
 from services.scoring.category_rank import PoolRow
-
-# What a board built on this module's blend is called (nba.daily_rankings.model);
-# one built on the live projection carries `live_projection.MODEL` instead.
-MODEL = "season-blend-1"
-
-# The prior's weight, in games of this season (see the module docstring)
-SEASON_PRIOR_GAMES = 10
-
-# A player with no projection and no qualifying last season is valued off this
-# season alone only once his games outweigh what a prior would have counted
-SEASON_ONLY_MIN_GP = SEASON_PRIOR_GAMES
-
-# Games assumed when nothing projects a player's (engine.DEFAULT_GAMES)
-DEFAULT_SEASON_GAMES = 65.0
 
 # Rooms that keep the preseason valuation whenever they were made: an import
 # records a draft that already happened, on the day it was imported
@@ -97,30 +57,6 @@ class DatedWeek:
 
     start: date
     week: SampleWeek
-
-
-@dataclass
-class InSeason:
-    """What `apply` changed, for the board's rows and meta."""
-
-    games_from: date                                    # the first day counted
-    season_gp: dict[int, int] = field(default_factory=dict)        # games played this season
-    season_fpts: dict[int, float] = field(default_factory=dict)    # this season's fantasy points per game
-    season_as_of: Optional[date] = None                 # the newest season row read
-    blended: int = 0                                    # pool rows whose line took this season's games
-    season_only: int = 0                                # players valued off this season alone
-    # The live projection, when a fresh snapshot priced the board
-    # (services.live_projection): its morning, the coefficients that built it,
-    # and how many players it values. None and 0 on the blend alone.
-    live_as_of: Optional[date] = None
-    live_version: Optional[str] = None
-    live: int = 0
-
-    @property
-    def model(self) -> str:
-        """What built the in-season values: the live projection's name, or the blend's."""
-        from services import live_projection
-        return live_projection.MODEL if self.live_as_of is not None else MODEL
 
 
 def games_from(
@@ -145,96 +81,6 @@ def games_from(
     if started is not None and started < opening_night:
         return None
     return today
-
-
-def blend_line(prior: PoolRow, current: PoolRow, k: float = SEASON_PRIOR_GAMES) -> PoolRow:
-    """`prior` with this season's per-game line folded in by games played."""
-    n = max(int(current.gp or 0), 0)
-    if n <= 0:
-        return prior
-    w = n / (n + k)
-    line = prior.line.scaled(1.0 - w) + current.line.scaled(w)
-    line.gp = 1.0
-    fpts_avg = round((1.0 - w) * prior.fpts_avg + w * current.fpts_avg, 2)
-    return replace(
-        prior, line=line, fpts_avg=fpts_avg, fpts_total=round(fpts_avg * max(prior.gp, 1), 1),
-        team=current.team or prior.team,
-    )
-
-
-def trim_calendar(weeks: Sequence[DatedWeek], first_day: Optional[date]) -> tuple[SampleWeek, ...]:
-    """The calendar from `first_day` on. A day before it is dropped, so a week
-    already played keeps its number with no days left in it: week numbers place
-    the playoffs, and the congestion term scales by the count of weeks."""
-    out: list[SampleWeek] = []
-    for dw in weeks:
-        if first_day is None:
-            out.append(dw.week)
-            continue
-        days = tuple(
-            teams for index, teams in enumerate(dw.week.days)
-            if dw.start + timedelta(days=index) >= first_day
-        )
-        out.append(SampleWeek(number=dw.week.number, days=days))
-    return tuple(out)
-
-
-def team_games(weeks: Iterable[SampleWeek]) -> dict[str, int]:
-    """Each team's games over `weeks`."""
-    counts: dict[str, int] = {}
-    for week in weeks:
-        for day in week.days:
-            for team in day:
-                counts[team] = counts.get(team, 0) + 1
-    return counts
-
-
-def games_left(
-    projected: Optional[float],
-    team: Optional[str],
-    full: Mapping[str, int],
-    left: Mapping[str, int],
-) -> float:
-    """His expected games from here: his projection's share of a full season
-    (`DEFAULT_SEASON_GAMES` when nothing projects him) times what his team has
-    left. A team the calendar doesn't know takes the league's average share."""
-    games = float(projected) if projected else DEFAULT_SEASON_GAMES
-    if team and full.get(team):
-        fraction = left.get(team, 0) / full[team]
-    elif full:
-        fraction = sum(left.get(t, 0) for t in full) / sum(full.values())
-    else:
-        return games
-    return round(games * fraction, 2)
-
-
-def apply(
-    pool: dict[int, PoolRow],
-    source: dict[int, str],
-    current: Sequence[PoolRow],
-    first_day: date,
-    *,
-    season_as_of: Optional[date] = None,
-    k: float = SEASON_PRIOR_GAMES,
-) -> InSeason:
-    """Fold this season's lines into `pool` in place (and `source` for players
-    valued off this season alone); returns what changed."""
-    out = InSeason(games_from=first_day, season_as_of=season_as_of)
-    for row in current:
-        n = int(row.gp or 0)
-        if n <= 0:
-            continue
-        out.season_gp[row.id] = n
-        out.season_fpts[row.id] = round(row.fpts_avg, 1)
-        prior = pool.get(row.id)
-        if prior is not None:
-            pool[row.id] = blend_line(prior, row, k)
-            out.blended += 1
-        elif n >= SEASON_ONLY_MIN_GP:
-            pool[row.id] = replace(row, season=None)
-            source[row.id] = "season"
-            out.season_only += 1
-    return out
 
 
 # ---- the two reads ----------------------------------------------------------

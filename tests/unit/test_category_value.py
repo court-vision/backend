@@ -1,19 +1,13 @@
-"""Category value: the fpts-scale scalar that stands in for avg_points in H2H-category leagues, and
-the categories of a league that can be ranked. A pool's values are the features service's since
-Rust plan step 5d (`services.category_scores_engine`); its own suite checks them."""
+"""Category value: the categories of a league that can be ranked. The fpts-scale scalar that stands
+in for avg_points in H2H-category leagues is the features service's since Rust plan step 5d
+(`services.category_scores_engine`, and the Draft lab's board); its own suite checks it."""
 
-import math
 from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
 
-from services.scoring.category_value import (
-    CATEGORY_VALUE_OFFSET,
-    CATEGORY_VALUE_SCALE,
-    category_value,
-    rankable_categories,
-)
+from services.scoring.category_value import rankable_categories
 from services.scoring.resolver import resolve_scoring
 from services.scoring.vocab import DEFAULT_CATEGORIES
 
@@ -29,34 +23,6 @@ def _league(scoring_type="points", categories=None, weights=None):
 
 def _cat_json(*keys):
     return [{"key": k, "label": k.upper(), "higher_is_better": k != "tov", "is_rate": k.endswith("_pct")} for k in keys]
-
-
-@pytest.mark.unit
-def test_anchors_on_the_fpts_scale():
-    assert category_value(0.0) == CATEGORY_VALUE_OFFSET == 25.0          # a pool-average player
-    assert category_value(15.0) == 100.0                                 # a +15 z-sum star
-    assert category_value(-5.0) == 0.0                                   # the floor
-    assert CATEGORY_VALUE_SCALE == 5.0
-
-
-@pytest.mark.unit
-def test_monotonic_in_z_and_never_negative():
-    zs = [-40, -8, -5.01, -5, -4.8, -2.5, 0, 0.25, 1.234, 7.77, 15, 22]
-    values = [category_value(z) for z in zs]
-    assert values == sorted(values)
-    assert all(v >= 0.0 for v in values)
-    assert values[zs.index(-4.8)] == 1.0
-    assert values[zs.index(22)] == 135.0                                 # no ceiling, only a floor
-
-
-@pytest.mark.unit
-def test_clamps_at_zero_without_negative_zero_and_rounds_to_a_tenth():
-    for z in (-5.0, -5.02, -6.0, -100.0):
-        v = category_value(z)
-        assert v == 0.0 and math.copysign(1.0, v) == 1.0                 # "0.0", never "-0.0"
-    assert category_value(1.234) == 31.2 == round(25 + 5 * 1.234, 1)
-    assert category_value(0.123456) == 25.6
-    assert category_value(-0.01) == 24.9
 
 
 @pytest.mark.unit

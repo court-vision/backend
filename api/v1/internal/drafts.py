@@ -36,8 +36,7 @@ from schemas.draft import (
     MockAdvanceRequest,
     MockAdvanceResponse,
 )
-from services.draft_board_service import BoardSession, DraftBoardService
-from services.valuation.engine import playoff_weight_of
+from services.draft_board_service import BoardSession, DraftBoardService, playoff_weight_of
 from services.draft_import_service import DraftImportService
 from services.draft_mock_service import DraftMockService
 from services.draft_recap_service import DraftRecapService
@@ -202,6 +201,7 @@ async def delete_draft_session(session: OwnedDraftSessionContext = Depends(get_o
     responses={
         200: {"description": "Board retrieved successfully (empty data with a message before any season data exists)"},
         404: {"description": "No such session, or it does not belong to the caller"},
+        503: {"description": "The features service couldn't work the board out (PRICING_UNAVAILABLE)"},
     },
 )
 async def get_draft_session_board(

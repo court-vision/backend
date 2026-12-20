@@ -44,7 +44,7 @@ from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
 from services import fantasy_client, league_overview, live_projection, schedule_service
 from services import league_projection as lp
-from services.draft_congestion import NON_STARTING_SLOTS, week_from_calendar
+from services.fantasy_weeks import NON_STARTING_SLOTS, week_from_calendar
 from utils.espn_helpers import POSITION_MAP
 
 log = get_logger("league_projection")
