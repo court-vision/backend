@@ -89,10 +89,13 @@ def rules() -> dict[str, Any]:
 def held(holds: Sequence[steering.Hold], players: Sequence[PlannerPlayer],
          day: Optional[date]) -> tuple[list[int], list[int]]:
     """Dime's holds as the fill reads them on `day`: (pinned, sitting) ESPN ids (a pin wins over
-    an expected miss, and the service keeps that order)."""
+    an expected miss, and the service keeps that order). A pin binds only a player who has a game
+    that day and isn't out: on an off night, or once he is ruled out, it would only stop the fill
+    filling his spot (a starter) or do nothing (a bench player), so the fill is free to move him."""
     if day is None or not holds:
         return [], []
-    pinned = sorted({h.player_id for h in steering.on_day(holds, day, steering.PIN)})
+    plays = {p.player_id for p in players if p.has_game and not p.is_out}
+    pinned = sorted({h.player_id for h in steering.on_day(holds, day, steering.PIN)} & plays)
     sitting = [p.player_id for p in players if steering.share_on(holds, p.player_id, day) <= 0]
     return pinned, sitting
 

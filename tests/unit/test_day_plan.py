@@ -145,6 +145,10 @@ def test_dime_s_holds_are_the_fill_s_two_lists():
     assert day_plan.held(holds, espn, DAY) == ([1], [2])
     assert day_plan.held(holds, espn, None) == ([], [])
     assert day_plan.held([], espn, DAY) == ([], [])
+    # A pin binds only a player who plays that day: the starter with no game (3) and the OUT
+    # bench player (4) are left to the fill, so a pinned starter's spot can still be filled
+    pins = [hold(6, steering.PIN, 3, DAY, DAY), hold(7, steering.PIN, 4, DAY, DAY), hold(8, steering.PIN, 2, DAY, DAY)]
+    assert day_plan.held(pins, espn, DAY) == ([2], [])
 
 
 # ---- the service's answer ---------------------------------------------------------------------

@@ -14,8 +14,10 @@ fantasy basketball and every hold shows up in the next plan.
     override  his value on those days is a share of his usual one: the lanes plan
               with it (roster and pool alike), and at share 0, Dime expecting him
               to miss, auto-lineup's fill treats him as out that day
-    pin       auto-lineup's fill leaves him where he is on those days: to the
-              planner he is locked, so nobody moves him or moves through his slot.
+    pin       auto-lineup's fill leaves him where he is on those days he has a game
+              and isn't out: to the planner he is locked, so nobody moves him or moves
+              through his slot (`day_plan.held`). On an off night, or once he is ruled
+              out, the fill is free to move him.
               A lineup chip that benches a player who plays that day pins him for
               its day when it is sent (`pin_benched`), so the fill doesn't start him
               again; one with no game, or out, gets no pin (the fill never starts him)

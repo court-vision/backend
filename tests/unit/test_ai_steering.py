@@ -170,6 +170,19 @@ def test_a_hold_that_cant_be_set_is_refused_and_nothing_is_stored(chips):
 
 
 @pytest.mark.unit
+def test_a_pin_on_a_player_who_doesnt_play_today_is_refused_as_doing_nothing(chips):
+    jokic, edwards = board()
+    for idle, words in ((jokic.model_copy(update={"has_game_today": False}), "has no game today"),
+                        (jokic.model_copy(update={"injury_status": "OUT"}), "is out today")):
+        chips.board = state([idle, edwards])
+        with pytest.raises(AppError, match=f"Nikola Jokic {words}, so a pin would do nothing"):
+            steer(holds=[{"kind": "pin", "player_id": NBA_JOKIC}])
+        # A pin that reaches a later day is set: he may play then, and on his off days it doesn't bind
+        steer(holds=[{"kind": "pin", "player_id": NBA_JOKIC, "until": "2026-10-22"}])
+    assert len(chips.inserted) == 2
+
+
+@pytest.mark.unit
 def test_a_steer_chip_clears_live_holds_and_notes_what_it_overlaps(chips):
     chips.live = [live(), live(id=6, kind="block", player_id=KAWHI, nba_player_id=NBA_KAWHI, player_name="Kawhi Leonard",
                            player_team="LAC")]

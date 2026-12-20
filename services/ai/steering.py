@@ -49,6 +49,7 @@ from services import roster_protection, schedule_service, steering
 from services.ai import proposals
 from services.ai.fantasy import _identities
 from services.ai.proposals import CANCEL_PICKUP, CHIP_KEY, LANE, PROPOSED, SENT, SHADOW, STEER, SHADOW_WORDS
+from services.lineup_planner import OUT_STATUSES
 from services.scheduled_pickup_service import rollover_at
 
 log = get_logger("ai.steering")
@@ -158,8 +159,9 @@ STEER_TOOL: dict[str, Any] = {
         "no lane picks him up those days, nor will your proposals), override (his value those days as a "
         "share of his usual one, 0 when you expect him to miss, 0.5 for limited minutes: the lanes plan "
         "with it, roster and free agents alike, and at 0 auto-lineup's fill treats him as out), pin "
-        "(auto-lineup's fill leaves him in his slot those days). A lineup chip that benches a player who "
-        "plays that day pins him for its day once the user sends it, so the fill won't start him again. "
+        "(auto-lineup's fill leaves him in his slot on the days he has a game and isn't out; on any other "
+        "day the fill is free to move him). A lineup chip that benches a player who plays that day pins him "
+        "for its day once the user sends it, so the fill won't start him again. "
         "clear ends live holds by hold_id (get_automations lists them with their reasons). The server checks each hold (keep and "
         "pin need a player on the roster, block one who isn't) and refuses what it can't set, saying why. "
         "Days are dates from today on (default today only), at most 28 days from a hold's start. Holds "
@@ -386,6 +388,12 @@ async def steer(user_id: int, conversation_id: int, team: Any, league_info: Leag
         if h.kind in (steering.KEEP, steering.PIN) and held is None:
             raise AppError("AI_PROPOSAL_INVALID", f"{who.name} is not on the roster, so he can't be "
                                                   f"{'kept' if h.kind == steering.KEEP else 'pinned'}")
+        if h.kind == steering.PIN and held is not None and start == until == date.fromisoformat(state.nba_date) \
+                and (not held.has_game_today or (held.injury_status or "ACTIVE").upper() in OUT_STATUSES):
+            # A pin binds only on a day he plays (services.day_plan.held), so this one would do nothing
+            raise AppError("AI_PROPOSAL_INVALID", f"{who.name} {'has no game' if not held.has_game_today else 'is out'} "
+                                                  "today, so a pin would do nothing: auto-lineup's fill never starts "
+                                                  "him over a player who plays, and a pin binds only on days he plays")
         if h.kind == steering.BLOCK and held is not None:
             raise AppError("AI_PROPOSAL_INVALID", f"{who.name} is on the roster: block is for a player you won't "
                                                   "add (keep him, or override his value, instead)")
