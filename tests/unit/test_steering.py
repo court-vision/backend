@@ -137,13 +137,14 @@ def _board_player(pid, *, game=True, status="ACTIVE"):
 
 
 @pytest.mark.unit
-def test_only_a_player_with_a_game_who_isnt_out_or_doubtful_counts_as_playing():
+def test_a_player_with_a_game_who_isnt_out_counts_as_playing():
     board = SimpleNamespace(players=[
         _board_player(1), _board_player(2, game=False), _board_player(3, status="OUT"),
         _board_player(4, status="DOUBTFUL"), _board_player(5, status="QUESTIONABLE"),
         _board_player(6, game=False, status="OUT"),
     ])
-    assert steering.playable_ids(board) == frozenset({1, 5})
+    # A doubtful player (4) counts: the fill can start him over an idle or out starter
+    assert steering.playable_ids(board) == frozenset({1, 4, 5})
 
 
 @pytest.mark.unit

@@ -20,7 +20,8 @@ fantasy basketball and every hold shows up in the next plan.
               out, the fill is free to move him.
               A lineup chip that benches a player who plays that day pins him for
               its day when it is sent (`pin_benched`), so the fill doesn't start him
-              again; one with no game, or out, gets no pin (the fill never starts him)
+              again; one with no game, or out, gets no pin (the fill never starts him,
+              and a pin wouldn't bind him)
 
 A hold is read only through its last day (`live_holds`), so none outlives its
 date and nothing sweeps them. Holds steer the automations and Dime's proposals,
@@ -221,10 +222,11 @@ async def clear(team_id: int, hold_id: int, *, by: str = "user", now: Optional[d
 
 
 def playable_ids(board: Any) -> frozenset[int]:
-    """ESPN ids of the players who play the board's day (a game, neither OUT nor doubtful): the only
-    benched players the fill could start again, so the only ones a sent lineup chip pins."""
+    """ESPN ids of the players who play the board's day (a game, and not OUT; a doubtful player counts,
+    since the fill can start him over an idle or out starter): the only benched players the fill could
+    start again, so the only ones a sent lineup chip pins, and the ones a pin binds (`day_plan.held`)."""
     from services.lineup_editor_service import planner_players  # it imports this module
-    return frozenset(p.player_id for p in planner_players(board) if p.playable)
+    return frozenset(p.player_id for p in planner_players(board) if p.has_game and not p.is_out)
 
 
 @db_operation("steering.pin_benched")

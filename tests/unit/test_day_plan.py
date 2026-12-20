@@ -207,6 +207,19 @@ NINE = [{"key": "pts", "higher_is_better": True, "numerator": None, "denominator
         {"key": "fg_pct", "higher_is_better": True, "numerator": "fgm", "denominator": "fga"}]
 
 
+def test_a_pin_binds_by_the_statuses_the_fill_plans_with(service):
+    """A starter ESPN still lists active but our verdict rules out is free to be replaced when the
+    fill plans on verdicts; on ESPN's statuses he stays pinned."""
+    pin = [steering.Hold(1, steering.PIN, 2, DAY, DAY)]
+    ruled_out = {202: ("out", None)}
+    sent = {}
+    service.setattr(fc, "answer", answered(sent))
+    run(day_plan.plan(wemby_board(), None, day=DAY, holds=pin, verdicts=ruled_out, fill="verdicts"))
+    assert sent["body"]["pinned"] == []
+    run(day_plan.plan(wemby_board(), None, day=DAY, holds=pin, verdicts=ruled_out, fill="espn"))
+    assert sent["body"]["pinned"] == [2]
+
+
 def test_a_category_board_sends_its_categories(service):
     service.setattr(fc, "board_scoring", lambda info: {"weights": {}, "categories": NINE})
     state = board(player(1, 1641705, BENCH_SLOT_ID, 1.4, kind="cat_value"), player(2, 202, C, 0.3, kind="cat_value"))
