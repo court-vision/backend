@@ -201,6 +201,8 @@ async def _email(out: PickupRunData, what: str, team_id: int, user_id: int,
         log.warning(f"{what}_email_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}", **ids)
         out.email_failed += 1
         return
+    if sent.muted:
+        return  # the owner picked Off for this kind of alert: nothing was sent, and nothing failed
     if sent.success:
         out.emailed += 1
     else:

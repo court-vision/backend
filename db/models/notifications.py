@@ -20,6 +20,8 @@ from peewee import (
     UUIDField,
 )
 
+from playhouse.postgres_ext import BinaryJSONField
+
 from db.base import BaseModel
 from db.models.users import User
 
@@ -35,9 +37,6 @@ class NotificationPreference(BaseModel):
     id = AutoField(primary_key=True)
     user = ForeignKeyField(User, unique=True, on_delete="CASCADE", backref="notification_prefs")
     lineup_alerts_enabled = BooleanField(default=True)
-    alert_benched_starters = BooleanField(default=True)
-    alert_active_non_playing = BooleanField(default=True)
-    alert_injured_active = BooleanField(default=True)
     alert_minutes_before = IntegerField(default=90)
     # Auto-set my lineup: apply the fill plan before tip-off instead of only emailing it.
     # Since migration 0049 the Account desk sets this and the levels below per team only
@@ -54,6 +53,9 @@ class NotificationPreference(BaseModel):
     # account picks (it emails). The first device to turn push on for an account that never
     # picked sets both; push with no device left emails.
     delivery = CharField(max_length=8, null=True)
+    # A channel per kind of alert (migration 0076): {kind: off | email | push | both}, the kinds
+    # being cv_core.alert_channels.KINDS. A kind left out (or NULL) goes by `delivery`.
+    channels = BinaryJSONField(null=True, index=False)
     created_at = DateTimeField(default=datetime.utcnow)
     updated_at = DateTimeField(default=datetime.utcnow)
 
@@ -125,14 +127,14 @@ class NotificationTeamPreference(BaseModel):
     team_id = IntegerField()
     # All nullable — None = inherit from global NotificationPreference
     lineup_alerts_enabled = BooleanField(null=True, default=None)
-    alert_benched_starters = BooleanField(null=True, default=None)
-    alert_active_non_playing = BooleanField(null=True, default=None)
-    alert_injured_active = BooleanField(null=True, default=None)
     alert_minutes_before = IntegerField(null=True, default=None)
     auto_lineup_enabled = BooleanField(null=True, default=None)
     late_scratch_level = CharField(max_length=8, null=True, default=None)   # null = the account's
     daily_actions_level = CharField(max_length=8, null=True, default=None)  # null = the account's
     email = CharField(max_length=255, null=True, default=None)
+    # The team's own channel per kind of alert (migration 0076); a kind left out (or NULL) goes by
+    # the account's pick for it
+    channels = BinaryJSONField(null=True, index=False)
     created_at = DateTimeField(default=datetime.utcnow)
     updated_at = DateTimeField(default=datetime.utcnow)
 

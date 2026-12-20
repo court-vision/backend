@@ -18,8 +18,18 @@ LateScratchLevel = Literal["off", "notify", "act"]
 # moves and fill open roster spots, never dropping anyone). Its notify isn't built yet
 DailyActionsLevel = Literal["off", "act"]
 # How the account's alerts go out (migration 0074): email, push (to the devices that turned it
-# on; with none left, email) or both
+# on; with none left, email) or both. Since 0076 it is the choice for every kind of alert the
+# account hasn't picked a channel for
 Delivery = Literal["email", "push", "both"]
+# The kinds of alert (cv_core.alert_channels.KINDS, in the Notifications table's order) and the way
+# one goes (migration 0076): off sends nothing; what the alert reports on still happens
+AlertKind = Literal[
+    "lineup_alert", "auto_lineup", "daily_actions", "scheduled_pickup", "stream_lane", "late_scratch", "dime_paused",
+]
+AlertChannel = Literal["off", "email", "push", "both"]
+# A channel per kind; a kind left out goes by the next level (a team's: the account's pick; the
+# account's: its delivery)
+AlertChannels = dict[AlertKind, AlertChannel]
 
 
 # ------------------------------- Request Models ------------------------------- #
@@ -28,9 +38,6 @@ Delivery = Literal["email", "push", "both"]
 class NotificationPreferenceReq(ApiModel):
     """Request model for creating/updating notification preferences."""
     lineup_alerts_enabled: bool = True
-    alert_benched_starters: bool = True
-    alert_active_non_playing: bool = True
-    alert_injured_active: bool = True
     alert_minutes_before: int = Field(default=90, ge=15, le=150)
     # Auto-set my lineup: apply the fill plan before tip-off instead of emailing it
     auto_lineup_enabled: bool = False
@@ -40,6 +47,9 @@ class NotificationPreferenceReq(ApiModel):
     email: Optional[str] = None
     # Left out, the stored choice stays (a client that predates push can't reset it)
     delivery: Optional[Delivery] = None
+    # The account's channel per kind of alert. Left out, the stored picks stay; sent, they replace
+    # them ({} clears every pick, so every alert goes by `delivery`)
+    channels: Optional[AlertChannels] = None
 
 
 class PushDeviceReq(ApiModel):
@@ -67,15 +77,14 @@ class PushTestReq(ApiModel):
 class NotificationPreferenceResp(ApiModel):
     """Notification preference data."""
     lineup_alerts_enabled: bool = False
-    alert_benched_starters: bool = True
-    alert_active_non_playing: bool = True
-    alert_injured_active: bool = True
     alert_minutes_before: int = Field(default=90, ge=15, le=150)
     auto_lineup_enabled: bool = False
     late_scratch_level: LateScratchLevel = "off"
     daily_actions_level: DailyActionsLevel = "off"
     email: Optional[str] = None
     delivery: Delivery = "email"
+    # The kinds the account picked a channel for; the rest go by `delivery`
+    channels: AlertChannels = Field(default_factory=dict)
 
 
 class PushDeviceResp(ApiModel):
@@ -111,14 +120,14 @@ class PushTestResp(ApiModel):
 class NotificationTeamPreferenceReq(ApiModel):
     """Request model — all fields optional; only supplied fields are overridden."""
     lineup_alerts_enabled: Optional[bool] = None
-    alert_benched_starters: Optional[bool] = None
-    alert_active_non_playing: Optional[bool] = None
-    alert_injured_active: Optional[bool] = None
     alert_minutes_before: Optional[int] = Field(default=None, ge=15, le=150)
     auto_lineup_enabled: Optional[bool] = None
     late_scratch_level: Optional[LateScratchLevel] = None
     daily_actions_level: Optional[DailyActionsLevel] = None
     email: Optional[str] = None
+    # The team's own channel per kind of alert; sent, it replaces the team's picks (null or {}: every
+    # alert goes by the account's picks again)
+    channels: Optional[AlertChannels] = None
 
 
 class NotificationTeamPreferenceResp(ApiModel):
@@ -126,14 +135,13 @@ class NotificationTeamPreferenceResp(ApiModel):
     team_id: int
     has_override: bool
     lineup_alerts_enabled: Optional[bool] = None
-    alert_benched_starters: Optional[bool] = None
-    alert_active_non_playing: Optional[bool] = None
-    alert_injured_active: Optional[bool] = None
     alert_minutes_before: Optional[int] = None
     auto_lineup_enabled: Optional[bool] = None
     late_scratch_level: Optional[LateScratchLevel] = None
     daily_actions_level: Optional[DailyActionsLevel] = None
     email: Optional[str] = None
+    # The kinds the team picked its own channel for (null: none, every alert goes by the account's)
+    channels: Optional[AlertChannels] = None
 
 
 # ------------------------------- Response Wrappers ------------------------------- #

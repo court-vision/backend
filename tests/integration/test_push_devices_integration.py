@@ -6,7 +6,7 @@ push on in a browser (an account's first device switches Email to Both; the same
 replaces its row, whoever's it was; ten devices kept), turning it off, a test push, and the
 delivery choice on the preferences routes. Then NotificationService sending an alert the way the
 account chose, keeping the rows true: a gone device dropped, one that took the push stamped, one
-that failed counted. Only the push service's answer is faked (cv_core.web_push.send_push).
+that failed counted. Only the push service's answer is faked (send_push, as the sender in cv_core.notifications calls it).
 """
 
 import asyncio
@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from cv_core import notifications as sender
 from cv_core.web_push import PushOutcome, generate_vapid_keys
 from pydantic import SecretStr
 
@@ -68,7 +69,7 @@ def pushes(monkeypatch):
         sent.append((ep, payload))
         return answers.get(ep, PushOutcome(ok=True, status=201))
 
-    monkeypatch.setattr(notification_service, "send_push", fake)
+    monkeypatch.setattr(sender, "send_push", fake)
     return SimpleNamespace(answers=answers, sent=sent)
 
 

@@ -10,6 +10,7 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Optional
 
+from cv_core.alert_channels import check_channels, parse_channels
 from cv_core.web_push import is_push_endpoint, vapid_public_key
 from fastapi import APIRouter, Depends
 
@@ -46,6 +47,41 @@ MAX_PUSH_DEVICES = 10
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 
+def _stored(channels: Optional[dict]) -> Optional[dict]:
+    """Picks as the `channels` column keeps them: in the table's order, and NULL for none (every
+    alert goes by the next level)."""
+    if channels is None:
+        return None
+    return check_channels(channels) or None
+
+
+def _prefs_resp(prefs: NotificationPreference) -> NotificationPreferenceResp:
+    return NotificationPreferenceResp(
+        lineup_alerts_enabled=prefs.lineup_alerts_enabled,
+        alert_minutes_before=prefs.alert_minutes_before,
+        auto_lineup_enabled=prefs.auto_lineup_enabled,
+        late_scratch_level=prefs.late_scratch_level,
+        daily_actions_level=prefs.daily_actions_level,
+        email=prefs.email,
+        delivery=prefs.delivery or "email",
+        channels=parse_channels(prefs.channels),
+    )
+
+
+def _team_resp(row: NotificationTeamPreference) -> NotificationTeamPreferenceResp:
+    return NotificationTeamPreferenceResp(
+        team_id=row.team_id,
+        has_override=True,
+        lineup_alerts_enabled=row.lineup_alerts_enabled,
+        alert_minutes_before=row.alert_minutes_before,
+        auto_lineup_enabled=row.auto_lineup_enabled,
+        late_scratch_level=row.late_scratch_level,
+        daily_actions_level=row.daily_actions_level,
+        email=row.email,
+        channels=parse_channels(row.channels) or None,
+    )
+
+
 @router.get("/preferences", response_model=NotificationPreferenceResponse)
 @db_operation("notifications.get_preferences")
 def get_preferences(user: UserContext = Depends(get_db_user)):
@@ -58,22 +94,8 @@ def get_preferences(user: UserContext = Depends(get_db_user)):
         .first()
     )
 
-    if prefs:
-        data = NotificationPreferenceResp(
-            lineup_alerts_enabled=prefs.lineup_alerts_enabled,
-            alert_benched_starters=prefs.alert_benched_starters,
-            alert_active_non_playing=prefs.alert_active_non_playing,
-            alert_injured_active=prefs.alert_injured_active,
-            alert_minutes_before=prefs.alert_minutes_before,
-            auto_lineup_enabled=prefs.auto_lineup_enabled,
-            late_scratch_level=prefs.late_scratch_level,
-            daily_actions_level=prefs.daily_actions_level,
-            email=prefs.email,
-            delivery=prefs.delivery or "email",
-        )
-    else:
-        # Return defaults
-        data = NotificationPreferenceResp()
+    # No row: the defaults
+    data = _prefs_resp(prefs) if prefs else NotificationPreferenceResp()
 
     return NotificationPreferenceResponse(
         status=ApiStatus.SUCCESS,
@@ -98,27 +120,25 @@ def update_preferences(
     )
 
     if prefs:
-        prefs.lineup_alerts_enabled = req.lineup_alerts_enabled
-        prefs.alert_benched_starters = req.alert_benched_starters
-        prefs.alert_active_non_playing = req.alert_active_non_playing
-        prefs.alert_injured_active = req.alert_injured_active
-        prefs.alert_minutes_before = req.alert_minutes_before
-        prefs.auto_lineup_enabled = req.auto_lineup_enabled
-        if req.late_scratch_level is not None:
-            prefs.late_scratch_level = req.late_scratch_level
-        if req.daily_actions_level is not None:
-            prefs.daily_actions_level = req.daily_actions_level
-        if req.delivery is not None:
-            prefs.delivery = req.delivery
-        prefs.email = req.email
-        prefs.save()
+        # Only the fields the caller sent are written, so a save of one setting (the channels
+        # table's) leaves the rest as stored. A null level, delivery or channels keeps the stored
+        # value too, as before; a null email clears the address.
+        supplied = req.model_dump(exclude_unset=True)
+        for keep_on_null in ("late_scratch_level", "daily_actions_level", "delivery", "channels"):
+            if keep_on_null in supplied and supplied[keep_on_null] is None:
+                del supplied[keep_on_null]
+        if "channels" in supplied:
+            supplied["channels"] = _stored(supplied["channels"])
+        for field, value in supplied.items():
+            setattr(prefs, field, value)
+        # Only those columns go in the UPDATE: a request that left `channels` out can't write
+        # back the picks it loaded over ones another request saved in between
+        if supplied:
+            prefs.save(only=[*supplied, "updated_at"])
     else:
         prefs = NotificationPreference.create(
             user=user_id,
             lineup_alerts_enabled=req.lineup_alerts_enabled,
-            alert_benched_starters=req.alert_benched_starters,
-            alert_active_non_playing=req.alert_active_non_playing,
-            alert_injured_active=req.alert_injured_active,
             alert_minutes_before=req.alert_minutes_before,
             auto_lineup_enabled=req.auto_lineup_enabled,
             late_scratch_level=req.late_scratch_level or "off",
@@ -126,20 +146,10 @@ def update_preferences(
             email=req.email,
             # Left out: not picked yet, so the first device still sets Both
             delivery=req.delivery,
+            channels=_stored(req.channels),
         )
 
-    data = NotificationPreferenceResp(
-        lineup_alerts_enabled=prefs.lineup_alerts_enabled,
-        alert_benched_starters=prefs.alert_benched_starters,
-        alert_active_non_playing=prefs.alert_active_non_playing,
-        alert_injured_active=prefs.alert_injured_active,
-        alert_minutes_before=prefs.alert_minutes_before,
-        auto_lineup_enabled=prefs.auto_lineup_enabled,
-        late_scratch_level=prefs.late_scratch_level,
-        daily_actions_level=prefs.daily_actions_level,
-        email=prefs.email,
-        delivery=prefs.delivery or "email",
-    )
+    data = _prefs_resp(prefs)
 
     return NotificationPreferenceResponse(
         status=ApiStatus.SUCCESS,
@@ -159,22 +169,7 @@ def get_team_preferences(user: UserContext = Depends(get_db_user)):
         .where(NotificationTeamPreference.user == user_id)
     )
 
-    data = [
-        NotificationTeamPreferenceResp(
-            team_id=row.team_id,
-            has_override=True,
-            lineup_alerts_enabled=row.lineup_alerts_enabled,
-            alert_benched_starters=row.alert_benched_starters,
-            alert_active_non_playing=row.alert_active_non_playing,
-            alert_injured_active=row.alert_injured_active,
-            alert_minutes_before=row.alert_minutes_before,
-            auto_lineup_enabled=row.auto_lineup_enabled,
-            late_scratch_level=row.late_scratch_level,
-            daily_actions_level=row.daily_actions_level,
-            email=row.email,
-        )
-        for row in rows
-    ]
+    data = [_team_resp(row) for row in rows]
 
     return NotificationTeamPreferenceListResponse(
         status=ApiStatus.SUCCESS,
@@ -220,28 +215,19 @@ def upsert_team_preference(
     # omitted field keeps whatever the override already held, while an explicit null clears it
     # back to the global preference.
     supplied = req.model_dump(exclude_unset=True)
+    if "channels" in supplied:
+        supplied["channels"] = _stored(supplied["channels"])
 
     if existing:
         for field, value in supplied.items():
             setattr(existing, field, value)
-        existing.save()
+        if supplied:  # only the columns sent, as on the account's row
+            existing.save(only=[*supplied, "updated_at"])
         row = existing
     else:
         row = NotificationTeamPreference.create(user=user_id, team_id=team_id, **supplied)
 
-    data = NotificationTeamPreferenceResp(
-        team_id=row.team_id,
-        has_override=True,
-        lineup_alerts_enabled=row.lineup_alerts_enabled,
-        alert_benched_starters=row.alert_benched_starters,
-        alert_active_non_playing=row.alert_active_non_playing,
-        alert_injured_active=row.alert_injured_active,
-        alert_minutes_before=row.alert_minutes_before,
-        auto_lineup_enabled=row.auto_lineup_enabled,
-        late_scratch_level=row.late_scratch_level,
-        daily_actions_level=row.daily_actions_level,
-        email=row.email,
-    )
+    data = _team_resp(row)
 
     return NotificationTeamPreferenceSingleResponse(
         status=ApiStatus.SUCCESS,

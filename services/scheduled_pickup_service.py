@@ -997,7 +997,7 @@ class ScheduledPickupService:
             drop=_player(row.drop_player_id, row.drop_name, row.drop_team),
             nba_date=row.nba_date, scoring_period_id=row.scoring_period_id,
             seated_slot=seated_slot, verified=verified, audit_id=audit_id, next_attempt_at=next_attempt_at,
-            lane=lane,
+            lane_id=getattr(row, "lane_id", None), lane=lane,
         )
 
     @staticmethod
