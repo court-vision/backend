@@ -1,10 +1,13 @@
 """
 The per-process category value cache in `PlayerValueService`: a category Week
 open values players 10-13 times against the same ~506-row pool, so the pool is
-loaded once per window and z-scored once per (window, category set), then every
-valuation is a lookup. No DB: the pool loaders are stubbed and counted.
+loaded once per window and scored once per (window, category set), then every
+valuation is a lookup. No DB: the pool loaders are stubbed and counted. The
+scores are the features service's (Rust plan step 5d: no Python scores a pool),
+stood in for here by `hand_values`, counted too.
 """
 
+import asyncio
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
@@ -12,13 +15,14 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from core.settings import settings
+from db import base as db_base
+from services import category_scores_engine
 from services import player_value_service as pvs
 from services.player_value_service import PlayerValueService, ValueResult
 from services.scoring.category_rank import PoolRow
-from services.scoring.category_value import category_values as real_category_values
 from services.scoring.models import CategoryDef, StatLine
 from services.scoring.resolver import resolve_scoring
-from services.scoring.vocab import DEFAULT_CATEGORIES
+from services.scoring.vocab import DEFAULT_CATEGORIES, STATS
 
 NINE_CAT = [CategoryDef.for_key(k) for k in DEFAULT_CATEGORIES]
 EIGHT_CAT = [c for c in NINE_CAT if c.key != "tov"]
@@ -60,6 +64,36 @@ def _league_scoring(cats=NINE_CAT):
     return resolve_scoring(league)
 
 
+def _figure(row: PoolRow, c: CategoryDef) -> float:
+    d = STATS[c.key]
+    if not d.is_rate:
+        return row.line.get(c.key)
+    attempts = row.line.get(d.denominator)
+    return row.line.get(d.numerator) / attempts if attempts else 0.0
+
+
+def hand_values(pool, cat_defs) -> dict[int, tuple[float, float]]:
+    """The features service stood in for: a player's score is his figures added up over the
+    categories (one where lower is better taken away), and his value that score, never below
+    zero. Not the service's arithmetic: only scores that move with the pool's lines, the
+    categories and their sides, which is all the cache's tests ask of them."""
+    out = {}
+    for row in pool:
+        if row.gp >= 1:
+            score = round(sum((1 if c.higher_is_better else -1) * _figure(row, c) for c in cat_defs), 3)
+            out[row.id] = (max(0.0, round(score, 1)), score)
+    return out
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def _values(cats=NINE_CAT, *, scoring=None, **kwargs):
+    """A category league's values as its readers ask for them (`category_values_for`)."""
+    return run(PlayerValueService.category_values_for(scoring or _league_scoring(cats), caller="streamers", **kwargs))
+
+
 def _written_ago(seconds: float) -> datetime:
     """A row's updated_at as data-platform stores it: naive UTC."""
     return datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(seconds=seconds)
@@ -67,8 +101,8 @@ def _written_ago(seconds: float) -> datetime:
 
 @pytest.fixture
 def pools(monkeypatch):
-    """Stub the loaders and count loads and z-scorings. The rolling snapshot's
-    newest row was written an hour ago unless a test says otherwise."""
+    """Stub the loaders and the service, and count loads and scorings. The rolling
+    snapshot's newest row was written an hour ago unless a test says otherwise."""
     calls = {"rolling": 0, "baseline": 0, "scored": 0}
     state = {"rolling": list(ROLLING), "baseline": list(BASELINE), "hold": None, "written_at": _written_ago(3600)}
 
@@ -82,13 +116,17 @@ def pools(monkeypatch):
         calls["baseline"] += 1
         return list(state["baseline"])
 
-    def counted_category_values(pool, cat_defs, min_games=1):
+    def counted_pool_values(pool, cat_defs, *, caller):
         calls["scored"] += 1
-        return real_category_values(pool, cat_defs, min_games)
+        return hand_values(pool, cat_defs)
+
+    async def run_db(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
 
     monkeypatch.setattr(pvs, "load_pool", fake_load_pool)
     monkeypatch.setattr(pvs, "load_baseline_pool", fake_baseline)
-    monkeypatch.setattr(pvs, "category_values", counted_category_values)
+    monkeypatch.setattr(category_scores_engine, "pool_values", counted_pool_values)
+    monkeypatch.setattr(db_base, "run_db", run_db)
     monkeypatch.setattr(PlayerValueService, "_rolling_snapshot_written_at",
                         staticmethod(lambda window, as_of: state["written_at"]))
     return type("Pools", (), {"calls": calls, "state": state})
@@ -103,24 +141,23 @@ def _every_valuation(scoring):
     """Each shape a provider asks for: ESPN ids and names, the window, `recent`."""
     names = [("Twin Name", "MIA"), ("Twin Name", "BOS"), ("twin name", "XXX"), ("Player 7", "LAL"), ("Nobody", "SAS")]
     return {
-        "espn": PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS),
-        "espn_7": PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS, days=7),
-        "espn_recent": PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS, recent=True),
-        "names": PlayerValueService.avg_points_for(scoring, names=names),
-        "by_team": {t: PlayerValueService.category_value_by_name([("Twin Name", t)], NINE_CAT)
-                    for t in ("MIA", "BOS", "XXX")},
+        "espn": _values(scoring=scoring, espn_ids=ESPN_IDS),
+        "espn_7": _values(scoring=scoring, espn_ids=ESPN_IDS, days=7),
+        "espn_recent": _values(scoring=scoring, espn_ids=ESPN_IDS, recent=True),
+        "names": _values(scoring=scoring, names=names),
+        "by_team": {t: _values(names=[("Twin Name", t)]) for t in ("MIA", "BOS", "XXX")},
     }
 
 
-# ---- one load and one z-scoring per Week open ----------------------------------------
+# ---- one load and one scoring per Week open ------------------------------------------
 
 
 @pytest.mark.unit
 def test_a_week_opens_valuations_load_and_score_the_pool_once(pools):
     scoring = _league_scoring()
-    first = PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS)
+    first = _values(scoring=scoring, espn_ids=ESPN_IDS)
     for i in range(11):                          # /lineup per day, the matchup trio, /actions, streamers
-        out = PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS[i % 4:])
+        out = _values(scoring=scoring, espn_ids=ESPN_IDS[i % 4:])
         assert out == {eid: first[eid] for eid in ESPN_IDS[i % 4:]}
     assert pools.calls == {"rolling": 1, "baseline": 0, "scored": 1}
 
@@ -150,16 +187,16 @@ def test_cached_values_are_identical_to_the_uncached_path(pools, monkeypatch, so
 
 @pytest.mark.unit
 def test_category_sets_share_one_pool_and_are_scored_separately(pools):
-    nine = PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)
-    eight = PlayerValueService.category_value_by_espn_id(ESPN_IDS, EIGHT_CAT)
+    nine = _values(NINE_CAT, espn_ids=ESPN_IDS)
+    eight = _values(EIGHT_CAT, espn_ids=ESPN_IDS)
     relabelled = [CategoryDef(c.key, c.label.lower(), c.higher_is_better, c.is_rate) for c in NINE_CAT]
-    assert PlayerValueService.category_value_by_espn_id(ESPN_IDS, relabelled) == nine   # labels do not matter
+    assert _values(relabelled, espn_ids=ESPN_IDS) == nine                               # labels do not matter
     flipped = [CategoryDef.for_key(c.key, higher_is_better=True) if c.key == "tov" else c for c in NINE_CAT]
-    punt_tov = PlayerValueService.category_value_by_espn_id(ESPN_IDS, flipped)          # direction does
+    punt_tov = _values(flipped, espn_ids=ESPN_IDS)                                      # direction does
 
     assert nine != eight and nine != punt_tov
     assert pools.calls == {"rolling": 1, "baseline": 0, "scored": 3}
-    expected = real_category_values(ROLLING, EIGHT_CAT)
+    expected = hand_values(ROLLING, EIGHT_CAT)
     by_espn = {row.espn_id: expected[row.id][0] for row in ROLLING}
     assert {eid: r.value for eid, r in eight.items()} == {eid: by_espn.get(eid) for eid in ESPN_IDS}
 
@@ -167,11 +204,11 @@ def test_category_sets_share_one_pool_and_are_scored_separately(pools):
 @pytest.mark.unit
 def test_windows_and_seasons_are_separate_entries(pools, monkeypatch):
     for days in (7, 14, 30, 3, 10, 22):
-        PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT, days=days)
+        _values(espn_ids=ESPN_IDS, days=days)
     assert pools.calls["rolling"] == 3           # 3 and 10 snap to 7, 22 to 14
 
     monkeypatch.setattr(settings, "nba_season", "2027-28")
-    PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)
+    _values(espn_ids=ESPN_IDS)
     assert pools.calls["rolling"] == 4           # the baseline pool is the season before this one
 
 
@@ -183,22 +220,22 @@ def test_a_new_snapshot_is_picked_up_once_the_ttl_runs_out(pools, monkeypatch):
     now = [1000.0]
     for cache in (pvs._POOL_CACHE, pvs._SCORED_CACHE):
         monkeypatch.setattr(cache, "_clock", lambda: now[0])
-    before = PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)
+    before = _values(NINE_CAT, espn_ids=ESPN_IDS)
 
     pools.state["rolling"] = list(reversed(_pool(40, seed=11)))     # post-game wrote a new snapshot
     now[0] += settings.category_value_cache_ttl_seconds - 1
-    assert PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT) == before
+    assert _values(NINE_CAT, espn_ids=ESPN_IDS) == before
     now[0] += 1
-    after = PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)
+    after = _values(NINE_CAT, espn_ids=ESPN_IDS)
 
     assert after != before
-    expected = real_category_values(pools.state["rolling"], NINE_CAT)
+    expected = hand_values(pools.state["rolling"], NINE_CAT)
     assert after[50003].value == expected[1003][0]
     assert pools.calls["rolling"] == 2
 
 
 def _expected(pool, cats, espn_ids=ESPN_IDS):
-    values = real_category_values(pool, cats)
+    values = hand_values(pool, cats)
     by_espn = {row.espn_id: values[row.id][0] for row in pool if row.id in values}
     return {eid: ValueResult(by_espn[eid], "rolling") if eid in by_espn else ValueResult(None, None) for eid in espn_ids}
 
@@ -213,22 +250,22 @@ def test_values_scored_late_in_a_loads_life_refresh_with_the_load(pools, monkeyp
         monkeypatch.setattr(cache, "_clock", lambda: now[0])
     ttl = settings.category_value_cache_ttl_seconds
 
-    PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)                 # t=0: the load, 9-cat scored
+    _values(NINE_CAT, espn_ids=ESPN_IDS)                 # t=0: the load, 9-cat scored
     now[0] += ttl - 1
-    eight_before = PlayerValueService.category_value_by_espn_id(ESPN_IDS, EIGHT_CAT)  # t=TTL-1: 8-cat scored off it
+    eight_before = _values(EIGHT_CAT, espn_ids=ESPN_IDS)  # t=TTL-1: 8-cat scored off it
     assert eight_before == _expected(ROLLING, EIGHT_CAT)
 
     pools.state["rolling"] = list(reversed(_pool(40, seed=11)))     # post-game writes a new snapshot
     now[0] += 2                                                      # t=TTL+1: the load has expired
-    eight_after = PlayerValueService.category_value_by_espn_id(ESPN_IDS, EIGHT_CAT)
-    nine_after = PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)
+    eight_after = _values(EIGHT_CAT, espn_ids=ESPN_IDS)
+    nine_after = _values(NINE_CAT, espn_ids=ESPN_IDS)
 
     assert eight_after != eight_before and eight_after == _expected(pools.state["rolling"], EIGHT_CAT)
     assert nine_after == _expected(pools.state["rolling"], NINE_CAT)
     assert pools.calls == {"rolling": 2, "baseline": 0, "scored": 4}   # one reload, each category set rescored once
 
     _disable_cache(monkeypatch)                                      # the cache serves what a fresh read would
-    assert PlayerValueService.category_value_by_espn_id(ESPN_IDS, EIGHT_CAT) == eight_after
+    assert _values(EIGHT_CAT, espn_ids=ESPN_IDS) == eight_after
 
 
 # ---- a snapshot still being written: served, never kept -------------------------------------
@@ -241,18 +278,18 @@ def test_a_snapshot_written_under_a_minute_ago_is_served_but_not_kept(pools):
     served (as it would be uncached) but the next valuation loads again."""
     partial = ROLLING[:10]                       # the write so far: players not yet written have no value
     pools.state.update(rolling=list(partial), written_at=_written_ago(5))
-    during = PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)
+    during = _values(NINE_CAT, espn_ids=ESPN_IDS)
     assert during == _expected(partial, NINE_CAT)
     assert during[50012] == ValueResult(None, None)
 
     pools.state.update(rolling=list(ROLLING), written_at=_written_ago(1))   # the write goes on, then finishes
-    done = PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)
+    done = _values(NINE_CAT, espn_ids=ESPN_IDS)
     assert done == _expected(ROLLING, NINE_CAT)                            # not the partial pool, kept for a TTL
     assert pools.calls["rolling"] == 2
 
     pools.state["written_at"] = _written_ago(61)                           # a minute later: settled
     for _ in range(3):
-        assert PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT) == done
+        assert _values(NINE_CAT, espn_ids=ESPN_IDS) == done
     assert pools.calls["rolling"] == 3                                     # loaded once more, then kept
 
 
@@ -276,7 +313,7 @@ def test_the_baseline_pool_is_kept_without_asking_when_it_was_written(pools, mon
     monkeypatch.setattr(PlayerValueService, "_rolling_snapshot_written_at",
                         staticmethod(lambda window, as_of: pytest.fail("baseline pools are not being written")))
     for _ in range(3):
-        PlayerValueService.category_value_by_espn_id(ESPN_IDS, NINE_CAT)
+        _values(NINE_CAT, espn_ids=ESPN_IDS)
     assert pools.calls == {"rolling": 1, "baseline": 1, "scored": 1}
 
 
@@ -285,7 +322,7 @@ def test_the_kill_switch_loads_and_scores_on_every_call(pools, monkeypatch):
     _disable_cache(monkeypatch)
     scoring = _league_scoring()
     for _ in range(3):
-        PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS)
+        _values(scoring=scoring, espn_ids=ESPN_IDS)
     assert pools.calls == {"rolling": 3, "baseline": 0, "scored": 3}
 
 
@@ -306,7 +343,7 @@ def test_the_settings_reach_the_caches_and_cannot_be_negative():
         Settings(category_value_cache_max_entries=-1)
 
 
-# ---- concurrency: callers are DB-executor threads ------------------------------------------
+# ---- concurrency: many requests value the same pool at once --------------------------------
 
 
 @pytest.mark.unit
@@ -327,7 +364,7 @@ def test_concurrent_valuations_build_the_pool_once(pools):
 
     def worker(i):
         barrier.wait()
-        results[i] = PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS)
+        results[i] = _values(scoring=scoring, espn_ids=ESPN_IDS)
 
     threads = [threading.Thread(target=worker, args=(i,)) for i in range(n)]
     for t in threads:
@@ -348,7 +385,7 @@ def test_concurrent_valuations_build_the_pool_once(pools):
 @pytest.mark.unit
 def test_callers_cannot_corrupt_the_cached_pool_or_values(pools):
     scoring = _league_scoring()
-    first = PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS)
+    first = _values(scoring=scoring, espn_ids=ESPN_IDS)
     reference = dict(first)
     first.clear()                                # a caller reusing its result dict
 
@@ -356,13 +393,13 @@ def test_callers_cannot_corrupt_the_cached_pool_or_values(pools):
     assert source == "rolling" and len(pool) == len(ROLLING)
     pool.clear()                                 # ...or the pool list
 
-    scored = PlayerValueService._category_scored(NINE_CAT, 14)
+    scored = run(PlayerValueService.category_scored(NINE_CAT, 14, caller="streamers"))
     with pytest.raises(TypeError):
         scored.values[1000] = 99.0               # the shared mappings are read-only
     with pytest.raises(TypeError):
         scored.by_espn[50000] = 99.0
 
-    assert PlayerValueService.avg_points_for(scoring, espn_ids=ESPN_IDS) == reference
+    assert _values(scoring=scoring, espn_ids=ESPN_IDS) == reference
     assert len(PlayerValueService._category_pool(14)[1]) == len(ROLLING)
     assert pools.calls["rolling"] == 1
 

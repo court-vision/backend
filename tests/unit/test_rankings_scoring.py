@@ -23,6 +23,8 @@ from services.scoring.models import StatLine
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
 from services.scoring.vocab import DEFAULT_CATEGORIES, DEFAULT_POINT_WEIGHTS
 
+from tests import features_standin
+
 NINE_CAT = [
     {"key": k, "label": k.upper(), "higher_is_better": k != "tov", "is_rate": k.endswith("_pct")}
     for k in DEFAULT_CATEGORIES
@@ -64,6 +66,8 @@ def direct_db_boundary(monkeypatch):
 
 @pytest.fixture
 def stub_pool(monkeypatch):
+    # a category league's board is scored by the features service, stood in for here
+    features_standin.serve(monkeypatch, {features_standin.STATS_CATEGORIES: features_standin.stats_categories})
     monkeypatch.setattr(RankingsService, "_load_pool",
                         staticmethod(lambda window: (date(2026, 3, 4), list(POOL))))
     monkeypatch.setattr(RankingsService, "_data_season", staticmethod(lambda: "2026-27"))
@@ -170,6 +174,7 @@ def test_a_category_league_is_ranked_on_its_own_categories(stub_pool):
 
     assert resp.meta.format == "categories"
     assert [c.key for c in resp.meta.categories] == [c["key"] for c in NINE_CAT[:3]]
+    assert resp.data and all(set(p.categories) == {c["key"] for c in NINE_CAT[:3]} for p in resp.data)
     assert resp.meta.scoring.basis == "categories"
     assert resp.meta.scoring.league_name == "Dunk Dynasty"
 

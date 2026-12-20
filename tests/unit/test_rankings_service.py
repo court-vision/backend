@@ -1,6 +1,7 @@
 """
 RankingsService category path with the pool loader stubbed (no DB): min_games
-defaults, response assembly, and bad-input handling.
+defaults, response assembly, and bad-input handling. The scores are the features
+service's (Rust plan step 5d), stood in for (`tests.features_standin`).
 """
 
 import asyncio
@@ -13,6 +14,8 @@ from services.rankings_service import DEFAULT_MIN_GAMES, RankingsService
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
 from services.scoring.vocab import DEFAULT_CATEGORIES
+
+from tests import features_standin
 
 
 def _row(id: int, gp: int, fpts: float, **stats) -> PoolRow:
@@ -40,6 +43,7 @@ def direct_db_boundary(monkeypatch):
 
 @pytest.fixture
 def stub_pool(monkeypatch):
+    features_standin.serve(monkeypatch, {features_standin.STATS_CATEGORIES: features_standin.stats_categories})
     calls = []
 
     def fake_load_pool(window):

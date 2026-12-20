@@ -134,6 +134,31 @@ def test_an_error_envelope_is_never_cached(client, service_calls):
 
 
 @pytest.mark.api
+def test_a_board_the_features_service_couldnt_score_is_a_503_and_never_cached(client, service_calls, monkeypatch):
+    """A category board is the features service's or it is an error (Rust plan step 5d): the client is
+    told to try again, and the next request asks again instead of reading a kept failure."""
+    from services import optimizer_client, rankings_service
+
+    url = "/v1/rankings/?format=categories&window=14"
+    answering = rankings_service.RankingsService.get_rankings
+
+    async def down(**kwargs):
+        raise optimizer_client.unavailable()
+
+    monkeypatch.setattr(rankings_service.RankingsService, "get_rankings", staticmethod(down))
+    failed = client.get(url)
+
+    assert failed.status_code == 503 and failed.json()["error_code"] == "PRICING_UNAVAILABLE"
+    assert failed.json()["status"] == "server_error" and "x-cache" not in failed.headers
+
+    service_calls["response"] = CATEGORY_RESP
+    monkeypatch.setattr(rankings_service.RankingsService, "get_rankings", staticmethod(answering))
+    back = client.get(url)
+    assert back.status_code == 200 and back.headers["x-cache"] == "MISS"
+    assert len(service_calls["calls"]) == 1
+
+
+@pytest.mark.api
 def test_etag_round_trip_answers_304_without_a_body(client, service_calls):
     first = client.get("/v1/rankings/")
     etag = first.headers["etag"]

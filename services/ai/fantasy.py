@@ -41,7 +41,6 @@ from db.models.nba.players import Player
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp
 from services import category_scores_engine, fantasy_client, matchup_whatif, roster_protection, schedule_service
-from services.category_scores_engine import Weighed
 from services.daily_actions_service import (
     DropEvidence, DropValue, season_prices, weigh_drop,
 )
@@ -61,9 +60,8 @@ from services.player_value_service import PlayerValueService
 from services.providers import get_provider_adapter
 from services.providers.identity import nba_ids_by_espn_id
 from services.scheduled_pickup_service import et_at
-from services.scoring.category_rank import PoolRow, compute_category_scores
 from services.scoring.category_value import rankable_categories
-from services.scoring.models import CategoryDef, StatLine
+from services.scoring.models import StatLine
 from services.steering import LaneSteer, holds_for, lane_steer
 from services.stream_lane_service import (
     DayValues,
@@ -86,10 +84,6 @@ from services.stream_value import (
     VALUE_KINDS,
     VALUE_LABELS,
     category_rate,
-    matchup_weights,
-    pool_stds,
-    signed_margin,
-    weighted_category_value,
 )
 from utils.espn_helpers import normalize_nba_abbrev
 
@@ -725,23 +719,11 @@ class _Valued:
     notes: list[str]
 
 
-def _weigh_matchup(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef],
-                   margins_by_key: Mapping[str, tuple[float, float, bool]], games: float) -> Weighed:
-    """The pool valued toward the matchup's close categories, worked out here: the answer when the
-    features service can't give one (`category_scores_engine.matchup_values`), until Rust plan
-    step 5d deletes it."""
-    keys = [c.key for c in cat_defs]
-    margins = {k: signed_margin(*margins_by_key[k]) for k in keys}
-    weights = matchup_weights(margins, pool_stds(pool, keys), games)
-    scored = compute_category_scores(list(pool), list(cat_defs))
-    return Weighed(values={s.row.id: weighted_category_value(s.z, weights) for s in scored},
-                   weights=[{"key": k, "margin": round(margins[k], 2), "weight": round(weights[k], 3)} for k in keys])
-
-
 async def _matchup_values(scoring: Any, margins_by_key: Mapping[str, tuple[float, float, bool]], games: float) -> _Valued:
     """Every pool player's category value re-weighted toward the matchup's close categories. The
-    features service weighs and values the pool (Rust plan step 5c); the backend reads the pool
-    and lays the answer out."""
+    features service weighs and values the pool (Rust plan steps 5c and 5d); the backend reads the
+    pool and lays the answer out. When the service can't answer this raises 503, which the tool
+    runner hands Dime as an error: no plan is made on values worked out here."""
     cat_defs = [c for c in rankable_categories(scoring) if not c.is_rate and c.key in margins_by_key]
     if not cat_defs:
         return _Valued(None, LEAGUE, [], ["No counting category of this league is in the matchup read; valued as 'league'."])
@@ -750,9 +732,7 @@ async def _matchup_values(scoring: Any, margins_by_key: Mapping[str, tuple[float
         return _Valued(None, LEAGUE, [], ["No player pool is loaded yet; valued as 'league'."])
     totals = {c.key: (margins_by_key[c.key][0], margins_by_key[c.key][1]) for c in cat_defs}
     weighed = await category_scores_engine.matchup_values(pool, cat_defs, totals, games, caller="matchup_values")
-    if weighed is None:
-        weighed = await run_cpu("ai.matchup_values.python", _weigh_matchup, pool, cat_defs, margins_by_key, games)
-    # best first, as the Python always filled it: of two rows under one ESPN id the lower one stands
+    # the answer is best first: of two rows under one ESPN id the lower one stands
     by_id = {row.id: row for row in pool}
     values = {by_id[pid].espn_id: value for pid, value in weighed.values.items()
               if by_id[pid].espn_id is not None}

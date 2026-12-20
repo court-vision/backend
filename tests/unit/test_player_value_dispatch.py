@@ -1,24 +1,31 @@
 """
-`PlayerValueService.avg_points_for`: one dispatcher for every provider's avg_points.
-Category leagues (including a scoring_preview) get the category value over the
-rolling pool (last season's baseline pool before opening night); points leagues
-get fantasy points under the league's weights. No DB: the pool loaders are stubbed.
+`PlayerValueService`'s two reads of a player's `avg_points`, each keyed the way the
+provider keys players. Points leagues (`avg_points_for`) get fantasy points under the
+league's weights. Category leagues, including a scoring_preview (`category_values_for`),
+get the category value over the rolling pool (last season's baseline pool before
+opening night), scored by the features service: no Python scores a pool since Rust
+plan step 5d. No DB: the pool loaders are stubbed and the service is stood in for
+(`hand_values`).
 """
 
+import asyncio
 from datetime import date, datetime
 from types import SimpleNamespace
 
 import pytest
 
+from db import base as db_base
 from schemas.common import FantasyProvider, LeagueInfo
+from services import category_scores_engine
 from services import player_value_service as pvs
 from services.player_value_service import PlayerValueService, ValueResult
-from services.scoring.category_rank import PoolRow, compute_category_scores
-from services.scoring.category_value import category_value
+from services.scoring.category_rank import PoolRow
 from services.scoring.models import CategoryDef, StatLine
 from services.scoring.points import PointsScoring
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
 from services.scoring.vocab import DEFAULT_CATEGORIES, DEFAULT_POINT_WEIGHTS
+
+from tests.unit.test_category_value_cache import hand_values
 
 NINE_CAT = [CategoryDef.for_key(k) for k in DEFAULT_CATEGORIES]
 
@@ -57,8 +64,9 @@ NINE_CAT_JSON = [{"key": k, "label": k.upper(), "higher_is_better": k != "tov", 
 
 @pytest.fixture
 def pools(monkeypatch):
-    """Stub the pool loaders; `calls` records which windows were requested."""
-    calls = {"rolling": [], "baseline": 0}
+    """Stub the pool loaders and stand in for the service; `calls` records which windows were
+    requested and which categories each pool was scored on."""
+    calls = {"rolling": [], "baseline": 0, "scored": []}
     state = {"rolling": list(ROLLING), "baseline": list(BASELINE)}
 
     def fake_load_pool(window, season=None):
@@ -69,14 +77,27 @@ def pools(monkeypatch):
         calls["baseline"] += 1
         return list(state["baseline"])
 
+    def pool_values(pool, cat_defs, *, caller):
+        calls["scored"].append([c.key for c in cat_defs])
+        return hand_values(pool, cat_defs)
+
+    async def run_db(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
     monkeypatch.setattr(pvs, "load_pool", fake_load_pool)
     monkeypatch.setattr(pvs, "load_baseline_pool", fake_baseline)
+    monkeypatch.setattr(category_scores_engine, "pool_values", pool_values)
+    monkeypatch.setattr(db_base, "run_db", run_db)
     monkeypatch.setattr(PlayerValueService, "_rolling_snapshot_settled", staticmethod(lambda window, as_of: True))
     return SimpleNamespace(calls=calls, state=state)
 
 
+def _category_values(scoring, **kwargs):
+    return asyncio.run(PlayerValueService.category_values_for(scoring, caller="streamers", **kwargs))
+
+
 def _expected_values(pool, cats):
-    return {s.row.id: category_value(s.score) for s in compute_category_scores(pool, cats)}
+    return {pid: value for pid, (value, _score) in hand_values(pool, cats).items()}
 
 
 # ---- category leagues ---------------------------------------------------------------
@@ -87,7 +108,7 @@ def test_category_league_gets_category_values_keyed_by_espn_id(pools):
     scoring = resolve_scoring(_league("categories", NINE_CAT_JSON))
     assert PlayerValueService.value_kind_for(scoring) == "cat_value"
 
-    out = PlayerValueService.avg_points_for(scoring, espn_ids=[3112335, 4066648, 5550003, 999])
+    out = _category_values(scoring, espn_ids=[3112335, 4066648, 5550003, 999])
 
     expected = _expected_values(ROLLING, NINE_CAT)
     assert out[3112335] == ValueResult(expected[101], "rolling")
@@ -95,19 +116,32 @@ def test_category_league_gets_category_values_keyed_by_espn_id(pools):
     assert out[5550003] == ValueResult(expected[105], "rolling")
     assert out[999] == ValueResult(None, None)                           # not in the pool
     assert out[3112335].value > out[4066648].value > out[5550003].value
-    assert all(0.0 <= r.value <= 100.0 for r in out.values() if r.value is not None)
     assert pools.calls["rolling"] == [14] and pools.calls["baseline"] == 0
+    assert pools.calls["scored"] == [list(DEFAULT_CATEGORIES)]
+
+
+@pytest.mark.unit
+def test_the_points_read_refuses_a_category_league(pools):
+    """Nothing in the backend scores a pool: a category league sent to the points leagues' read is
+    a mistake in the caller, said out loud, never a value worked out here."""
+    scoring = resolve_scoring(_league("categories", NINE_CAT_JSON))
+    with pytest.raises(ValueError, match="category_values_for"):
+        PlayerValueService.avg_points_for(scoring, espn_ids=[3112335])
+    with pytest.raises(ValueError, match="category_values_for"):
+        PlayerValueService.avg_points_for(scoring, names=[("Twin Name", "BOS")])
+    assert pools.calls == {"rolling": [], "baseline": 0, "scored": []}
 
 
 @pytest.mark.unit
 def test_category_league_uses_only_its_rankable_categories(pools):
     eight = [c for c in NINE_CAT_JSON if c["key"] != "tov"] + [{"key": "dd", "label": "DD", "higher_is_better": True, "is_rate": False}]
     scoring = resolve_scoring(_league("categories", eight))
-    out = PlayerValueService.avg_points_for(scoring, espn_ids=[3112335, 5550003])
+    out = _category_values(scoring, espn_ids=[3112335, 5550003])
 
     expected = _expected_values(ROLLING, [CategoryDef.for_key(k) for k in DEFAULT_CATEGORIES if k != "tov"])
     assert out[3112335].value == expected[101] and out[5550003].value == expected[105]
     assert out[3112335].value != _expected_values(ROLLING, NINE_CAT)[101]
+    assert pools.calls["scored"] == [[k for k in DEFAULT_CATEGORIES if k != "tov"]]     # dd is never sent
 
 
 @pytest.mark.unit
@@ -119,7 +153,7 @@ def test_scoring_preview_categories_on_a_points_league_takes_the_category_path(p
     scoring = resolve_scoring(_league(weights={"pts": 2.0}), preview="categories")
     assert scoring.is_categories and PlayerValueService.value_kind_for(scoring) == "cat_value"
 
-    out = PlayerValueService.avg_points_for(scoring, espn_ids=[3112335])
+    out = _category_values(scoring, espn_ids=[3112335])
     assert out[3112335] == ValueResult(_expected_values(ROLLING, NINE_CAT)[101], "rolling")
     assert "points_path" not in seen
 
@@ -129,7 +163,7 @@ def test_category_value_falls_back_to_last_seasons_baseline_pool(pools):
     pools.state["rolling"] = []                                          # August: no fresh snapshot
     scoring = resolve_scoring(_league("categories", NINE_CAT_JSON))
 
-    out = PlayerValueService.avg_points_for(scoring, espn_ids=[3112335, 4066648, 5550001])
+    out = _category_values(scoring, espn_ids=[3112335, 4066648, 5550001])
 
     expected = _expected_values(BASELINE, NINE_CAT)
     assert out[3112335] == ValueResult(expected[101], "baseline")
@@ -140,7 +174,8 @@ def test_category_value_falls_back_to_last_seasons_baseline_pool(pools):
 
     pools.state["baseline"] = []
     PlayerValueService.clear_category_cache()                            # a new pool is seen once the cached one goes
-    assert PlayerValueService.avg_points_for(scoring, espn_ids=[3112335]) == {3112335: ValueResult(None, None)}
+    assert _category_values(scoring, espn_ids=[3112335]) == {3112335: ValueResult(None, None)}
+    assert len(pools.calls["scored"]) == 1                               # an empty pool asks nobody
 
 
 @pytest.mark.unit
@@ -148,14 +183,14 @@ def test_category_value_by_name_normalizes_and_disambiguates_by_team(pools):
     scoring = resolve_scoring(_league("categories", NINE_CAT_JSON))
     names = [("Nikola Jokić", "DEN"), ("Twin Name", "MIA"), ("Twin Name", "BOS"), ("twin name", "XXX"), ("Nobody", "SAS")]
 
-    out = PlayerValueService.avg_points_for(scoring, names=names)
+    out = _category_values(scoring, names=names)
 
     expected = _expected_values(ROLLING, NINE_CAT)
     assert out["nikola jokic"] == ValueResult(expected[101], "rolling")  # accent-stripped key
     assert out["twin name"].value in (expected[103], expected[104])       # same key, last write wins...
     assert out["nobody"] == ValueResult(None, None)
     # ...but each lookup resolved to the player on the expected team
-    by_team = {t: PlayerValueService.category_value_by_name([("Twin Name", t)], NINE_CAT)["twin name"].value
+    by_team = {t: _category_values(scoring, names=[("Twin Name", t)])["twin name"].value
                for t in ("MIA", "BOS", "XXX")}
     assert by_team["MIA"] == expected[104] and by_team["BOS"] == expected[103]
     assert by_team["XXX"] in (expected[103], expected[104])              # unknown team: first candidate
@@ -166,10 +201,10 @@ def test_arbitrary_day_counts_snap_to_a_stored_window_and_recent_means_the_short
     scoring = resolve_scoring(_league("categories", NINE_CAT_JSON))
     for days, window in ((3, 7), (7, 7), (10, 7), (14, 14), (22, 14), (30, 30)):
         PlayerValueService.clear_category_cache()                        # load every time, so the window shows
-        PlayerValueService.avg_points_for(scoring, espn_ids=[3112335], days=days)
+        _category_values(scoring, espn_ids=[3112335], days=days)
         assert pools.calls["rolling"][-1] == window, days
     PlayerValueService.clear_category_cache()
-    PlayerValueService.avg_points_for(scoring, espn_ids=[3112335], days=14, recent=True)
+    _category_values(scoring, espn_ids=[3112335], days=14, recent=True)
     assert pools.calls["rolling"][-1] == 7
 
 
@@ -230,11 +265,11 @@ def test_points_preview_on_a_category_league_scores_points(monkeypatch):
 @pytest.mark.unit
 def test_empty_inputs_never_touch_the_pool(pools):
     cat = resolve_scoring(_league("categories", NINE_CAT_JSON))
-    assert PlayerValueService.avg_points_for(cat, espn_ids=[]) == {}
-    assert PlayerValueService.avg_points_for(cat, names=[]) == {}
-    assert PlayerValueService.avg_points_for(cat) == {}
+    assert _category_values(cat, espn_ids=[]) == {}
+    assert _category_values(cat, names=[]) == {}
+    assert _category_values(cat) == {}
     assert PlayerValueService.avg_points_for(resolve_scoring(None), espn_ids=[]) == {}
-    assert pools.calls["rolling"] == [] and pools.calls["baseline"] == 0
+    assert pools.calls == {"rolling": [], "baseline": 0, "scored": []}
 
 
 @pytest.mark.unit
