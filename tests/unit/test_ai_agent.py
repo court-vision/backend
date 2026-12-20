@@ -1290,6 +1290,16 @@ class TestStartTurn:
         assert (pending["message"], pending["status"], pending["parts"]) == ("hello", "Thinking", [])
         assert datetime.fromisoformat(pending["started_at"]) == turn.pending_since
 
+    def test_a_place_adds_its_line_under_the_header(self, service_stubs):
+        asyncio.run(agent_service.AgentService.start_turn(
+            7, 42, "what is the page telling me", place="the terminal pane on the Week desk,\n  team 22,  Tue 11/10"))
+        _, line = service_stubs.started[0]
+        assert line == ('[pinned 22 in 7]\n[Asked from the terminal pane on the Week desk, team 22, Tue 11/10. '
+                        '"This page", "here" and "on screen" mean that place: read what it shows with the tools.]')
+        # None, or only blanks: the header alone
+        asyncio.run(agent_service.AgentService.start_turn(7, 42, "hello", place="   "))
+        assert service_stubs.started[1][1] == "[pinned 22 in 7]"
+
     def test_a_chat_has_the_desk_s_tools_and_a_check_in_s_conversation_keeps_its_own(self, service_stubs):
         _start()
         chat, _ = service_stubs.started[0]

@@ -96,8 +96,8 @@ def test_create_takes_an_optional_team(authed_client, user, invited, monkeypatch
 def test_a_turn_streams_its_events_in_order(authed_client, user, invited, monkeypatch):
     seen = []
 
-    async def start(conversation_id, user_id, message, build=None):
-        seen.append((conversation_id, user_id, message, build))
+    async def start(conversation_id, user_id, message, build=None, place=None):
+        seen.append((conversation_id, user_id, message, build, place))
         emit = agent.Emitter()
         emit("status", {"text": "Reading your matchup", "kind": "tool", "tool": "get_matchup"})
         emit("text", {"delta": "You trail in blocks."})
@@ -115,12 +115,17 @@ def test_a_turn_streams_its_events_in_order(authed_client, user, invited, monkey
     assert [name for name, _ in _sse(r.text)] == ["status", "text", "block", "done"]
     assert _sse(r.text)[2][1]["rows"] == [["Jalen Duren", 1.8]]
     # The build the user has open goes to the turn, for find_in_app's map
-    assert seen == [(3, 42, "How are my blocks?", "dbe2069000000000000000000000000000000000")]
+    assert seen == [(3, 42, "How are my blocks?", "dbe2069000000000000000000000000000000000", None)]
+
+    # Where the user asked from (the terminal pane) goes to the turn too, for its header
+    place = "the terminal pane on the Week desk, team 22, Tuesday 2026-11-10, daily lineups view"
+    authed_client.post(f"{BASE}/conversations/3/turns", json={"message": "what is the page telling me", "place": place})
+    assert seen[-1] == (3, 42, "what is the page telling me", None, place)
 
 
 @pytest.mark.api
 def test_errors_before_the_stream_are_json(authed_client, user, invited, monkeypatch):
-    async def busy(conversation_id, user_id, message, build=None):
+    async def busy(conversation_id, user_id, message, build=None, place=None):
         raise ConflictError("AI_CONVERSATION_BUSY", "This conversation is still answering")
     monkeypatch.setattr(AgentService, "start_turn", staticmethod(busy))
 
@@ -133,7 +138,9 @@ def test_errors_before_the_stream_are_json(authed_client, user, invited, monkeyp
 @pytest.mark.parametrize("body", [{"message": ""}, {"message": "x" * 2001}, {"message": "a\x00b"}, {},
                                   {"message": "hi", "build": "main"}, {"message": "hi", "build": "DBE2069"},
                                   # A short SHA: the maps are stored under full ones
-                                  {"message": "hi", "build": "dbe2069"}])
+                                  {"message": "hi", "build": "dbe2069"},
+                                  # A place is a line of the header: short, and no NUL
+                                  {"message": "hi", "place": "x" * 301}, {"message": "hi", "place": "a\x00b"}])
 def test_bad_messages_are_refused_before_anything_runs(authed_client, user, invited, monkeypatch, body):
     async def never(*a, **kw):
         raise AssertionError("must not start")
