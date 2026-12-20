@@ -392,3 +392,187 @@ async def test_the_seats_fall_back_to_cv_value_without_a_market_snapshot(team, p
     assert data.fallback is True and data.market_as_of is None
     assert data.picks_made == 52 and data.completed is True
     assert len({p.player_id for p in data.session.picks}) == 52
+
+
+# ---- the features service decides the picks (Rust plan step 5b) --------------------------------
+
+
+@pytest.fixture
+def service(monkeypatch):
+    """The features service set up and stood in for. The stand-in drafts the queue it is sent
+    strictly in order, which the real seats never do (they reach), so a draft in queue order can
+    only have come from the answer. Yields every request it was asked."""
+    from collections import deque
+
+    from pydantic import SecretStr
+
+    from services import optimizer_client, optimizer_shadows
+
+    asked = []
+
+    def post(path, payload, timeout):
+        asked.append((path, payload))
+        if payload["candidates"] is not None:
+            ordered = sorted(payload["candidates"], key=lambda c: (c["order_key"], c["player_id"]))
+            queue = [c["player_id"] for c in ordered]
+        else:
+            drafted = set(payload["drafted"])
+            queue = [p["player_id"] for p in payload["board"]["players"] if p["player_id"] not in drafted]
+        picks = [{"overall_pick": turn["overall_pick"], "player_id": pid}
+                 for turn, pid in zip(payload["turns"], queue)]
+        return {"picks": picks, "stopped": None, "by_value": payload["candidates"] is None, "live_as_of": None,
+                "engine": None, "ms": 0.3}
+
+    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
+    monkeypatch.setattr(optimizer_client, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
+    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
+    monkeypatch.setattr(optimizer_client, "post", post)
+    return asked
+
+
+async def test_the_services_picks_are_the_draft_that_is_written(team, pool, replay, service):
+    session = await _room(team, replay)
+
+    data = await _advance(session.id, until="end")
+
+    assert data.picks_made == 52 and data.stopped_reason == "end" and data.completed is True
+    assert data.fallback is False and data.market_as_of == date(2026, 9, 1)
+    # the stand-in's draft, pick for pick: the market's queue in order
+    assert _sequence(session.id) == [(n, pool[n - 1]) for n in range(1, 53)]
+    stored = list(DraftPick.select().where(DraftPick.session == session.id).order_by(DraftPick.overall_pick))
+    assert all(p.source == "mock" and p.espn_team_id is None for p in stored)
+    assert (stored[0].player_name, stored[0].espn_player_id) == ("Mock 001", 500_001)
+    assert all(p.slot == slot_of(p.overall_pick, 4) for p in stored)
+    assert {p.overall_pick for p in stored if p.by_me} == {n for n in range(1, 53) if slot_of(n, 4) == MY_SLOT}
+
+    [(path, payload)] = service
+    assert path == "/v1/draft/mock" and payload["session_id"] == session.id
+    assert [t["overall_pick"] for t in payload["turns"]] == list(range(1, 53))
+    assert [t["seat"] for t in payload["turns"][:8]] == [1, 2, 3, 4, 4, 3, 2, 1]
+    assert payload["position_limits"] == POSITION_LIMITS and payload["seats"] == {} and payload["drafted"] == []
+    assert len(payload["candidates"]) == POOL_SIZE and len(payload["people"]) == POOL_SIZE
+    assert payload["people"][4] == {"player_id": pool[4], "primary": "C", "coarse": "C"}
+
+
+async def test_the_service_is_sent_the_room_as_it_stands(team, pool, replay, service):
+    session = await _room(team, replay)
+    await _advance(session.id, until="my_turn")
+    await DraftService.add_pick(session.id, DraftPickCreate(player_id=pool[10], by_me=True, source="manual"))
+
+    data = await _advance(session.id, until="my_turn")
+
+    # seats 4, 4 again on the turn, 2 and 1 play before my pick 6
+    assert (data.from_pick, data.picks_made, data.stopped_at) == (4, 2, 6)
+    _first, (path, payload) = service
+    assert [(t["overall_pick"], t["seat"]) for t in payload["turns"]] == [(4, 4), (5, 4)]
+    assert payload["seats"] == {"1": [pool[0]], "2": [pool[1]], "3": [pool[10]]}
+    assert payload["drafted"] == sorted([pool[0], pool[1], pool[10]])
+    assert not {pool[0], pool[1], pool[10]} & {c["player_id"] for c in payload["candidates"]}
+    assert len(payload["people"]) == POOL_SIZE
+
+
+async def test_a_pick_entered_while_the_seats_were_deciding_is_never_written_over(
+    team, pool, replay, service, monkeypatch
+):
+    """The picks are decided outside any transaction, so somebody can enter one meanwhile. Standing
+    in for that (a truly concurrent test would be timing-bound), the pick is written from inside
+    the first decision. The write sees the room is not the one that was read, nothing of the first
+    decision is written, and the seats draft again around the pick that was entered."""
+    session = await _room(team, replay)
+    original = DraftMockService._decide
+    entered = []
+
+    async def enter_then_decide(plan, until):
+        if not entered:
+            entered.append(DraftPick.create(
+                session=session.id, overall_pick=1, round=1, slot=1, player=pool[40], espn_player_id=500_041,
+                player_name="Entered By Hand", by_me=False, source="manual", created_at=datetime.utcnow(),
+            ))
+        return await original(plan, until)
+
+    monkeypatch.setattr(DraftMockService, "_decide", staticmethod(enter_then_decide))
+    data = await _advance(session.id, until="end")
+
+    assert (data.from_pick, data.picks_made, data.completed) == (2, 51, True)
+    sequence = _sequence(session.id)
+    assert sequence[0] == (1, pool[40])
+    assert [n for n, _ in sequence] == list(range(1, 53))
+    assert len({pid for _, pid in sequence}) == 52, "the entered player was drafted again"
+    by_hand = DraftPick.get((DraftPick.session == session.id) & (DraftPick.overall_pick == 1))
+    assert (by_hand.source, by_hand.player_name) == ("manual", "Entered By Hand")
+    # asked twice: once for the room as first read, once for the room with the pick in it
+    first, second = (payload for _path, payload in service)
+    assert len(first["turns"]) == 52 and len(second["turns"]) == 51
+    assert second["drafted"] == [pool[40]] and second["seats"] == {"1": [pool[40]]}
+
+
+async def test_a_room_that_keeps_moving_is_given_up_on_with_nothing_simulated(team, pool, replay, service, monkeypatch):
+    session = await _room(team, replay)
+    original = DraftMockService._decide
+    entered = []
+
+    async def enter_then_decide(plan, until):
+        number = len(entered) + 1
+        entered.append(DraftPick.create(
+            session=session.id, overall_pick=number, round=1, slot=number, player=pool[60 + number],
+            espn_player_id=None, player_name=f"Entered {number}", by_me=False, source="manual",
+            created_at=datetime.utcnow(),
+        ))
+        return await original(plan, until)
+
+    monkeypatch.setattr(DraftMockService, "_decide", staticmethod(enter_then_decide))
+    with pytest.raises(ConflictError) as exc:
+        await _advance(session.id, until="end")
+
+    assert exc.value.error_code == "DRAFT_MOCK_ROOM_MOVED"
+    stored = list(DraftPick.select().where(DraftPick.session == session.id))
+    assert len(stored) == 3 and {p.source for p in stored} == {"manual"}
+
+
+async def test_with_no_market_the_service_ranks_the_rooms_board(team, pool, replay, service):
+    DraftMarket.delete().execute()
+    session = await _room(team, replay)
+
+    data = await _advance(session.id, until="end")
+
+    assert data.fallback is True and data.market_as_of is None
+    assert data.picks_made == 52 and data.completed is True
+    [(path, payload)] = service
+    assert path == "/v1/draft/mock" and payload["candidates"] is None
+    # the room's board facts: the whole pool to rank, each player's position for the caps
+    board = payload["board"]
+    assert {p["player_id"] for p in board["players"]} == set(pool)
+    assert board["league"]["league_size"] == 4 and board["room"]["picked"] == []
+    assert {p["player_id"] for p in payload["people"]} == set(pool)
+    # the picks are named as the board names them
+    stored = {p.player_id: p for p in DraftPick.select().where(DraftPick.session == session.id)}
+    assert len(stored) == 52
+    for pid, pick in stored.items():
+        index = pool.index(pid)
+        assert (pick.player_name, pick.espn_player_id) == (f"Mock {index + 1:03d}", 500_001 + index)
+
+
+async def test_with_no_market_python_ranks_the_board_when_the_service_cant(team, pool, replay, monkeypatch):
+    """Both fallbacks at once: no market snapshot, and the service that would have ranked the board
+    in its place can't answer. The draft is the one this module always made."""
+    import httpx
+    from pydantic import SecretStr
+
+    from services import optimizer_client
+
+    DraftMarket.delete().execute()
+    session = await _room(team, replay)
+    await _advance(session.id, until="end")
+    python = _sequence(session.id)
+    _reset(session.id)
+
+    def post(path, payload, timeout):
+        raise httpx.ConnectError("no route")
+
+    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
+    monkeypatch.setattr(optimizer_client, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
+    monkeypatch.setattr(optimizer_client, "post", post)
+    data = await _advance(session.id, until="end")
+
+    assert data.fallback is True and data.picks_made == 52
+    assert _sequence(session.id) == python

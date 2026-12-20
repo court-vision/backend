@@ -514,6 +514,29 @@ def test_a_player_nobody_can_name_is_left_off_without_a_second_ask(service):
     assert NEWCOMER not in {r.player_id for r in resp.data}
 
 
+@pytest.mark.parametrize("bad_id", ["9", None, True, 9.5])
+def test_a_second_answer_is_checked_like_the_first(service, bad_id):
+    """The second ask's answer passes the same check: a row whose id is no whole number sends the
+    board to Python, where a name lookup would have dropped the row without a word."""
+    first = answer()
+    first["players"].append(valued(NEWCOMER, 4, 12.0, source="live", team="T09", room_rank=3, room_score=-40.0))
+    second = answer()
+    second["players"].append(valued(NEWCOMER, 4, 12.0, source="live", team="T09", room_rank=3, room_score=-40.0))
+    second["market_only"].append({"player_id": bad_id, "team": None, "playoff": None, "availability": None,
+                                  "cap_blocked": False, "injury_status": None})
+    answers = [first, second]
+    service.setattr(oc, "post", lambda *a, **k: answers.pop(0))
+    service.setattr(DraftBoardService, "_read_people", staticmethod(
+        lambda wanted: ({NEWCOMER: "F"}, {NEWCOMER: ("Made-up Newcomer", 509)}, {NEWCOMER: "T09"})))
+    with capture_logs() as logs:
+        resp = board()
+
+    assert answers == []
+    assert [r.player_id for r in resp.data if r.value is not None] == [GUARD]
+    assert "draft_board_python_answered" in [entry["event"] for entry in logs]
+    assert shadow_rows() == [("draft_board", "failed")]
+
+
 @pytest.mark.parametrize("failure", [
     httpx.ConnectError("no route"),
     httpx.ReadTimeout("slow"),
@@ -542,6 +565,8 @@ def test_python_answers_when_the_service_cant(service, failure):
     {"recommendations": [{"player_id": WEMBY}]},        # a card without its terms
     {"congestion": {"benched_per_week": 0.0}},          # a part without its fields
     {"market_only": [{"player_id": float("inf")}]},     # an id that is no number
+    {"players": [{"cv_rank": 1, "value": 55.2}]},       # a row that names nobody
+    {"players": ["Victor Wembanyama"]},                 # a row that is no row
 ])
 def test_python_answers_when_the_answer_cant_be_laid_out(service, broken):
     service.setattr(oc, "post", lambda *a, **k: answer(**broken))

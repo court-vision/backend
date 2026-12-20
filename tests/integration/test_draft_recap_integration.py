@@ -258,3 +258,104 @@ async def test_a_mock_the_autopicker_played_recaps_end_to_end(team, board_player
     # seats end up close: nothing separates them by more than a round's worth.
     spread = max(s.value_over_slot for s in recap.seats) - min(s.value_over_slot for s in recap.seats)
     assert spread < max(p.value for p in recap.data if p.value)
+
+
+# ---- the features service works the recap out (Rust plan step 5b) -----------------------------
+
+PICK_FIELDS = (
+    "overall_pick", "player_id", "team", "value", "cv_rank", "market_rank", "adp", "surplus_cv", "surplus_market",
+    "value_over_slot", "market_value", "surplus_espn", "market_value_over_slot", "market_value_over_bid",
+)
+
+
+def _as_answered(recap) -> dict:
+    """A Python recap written the way the features service answers one (`fantasy::recap::RecapAnswer`).
+    The numbers are the Python's own, so laying this out must give the Python recap back."""
+    return {
+        "picks": [{field: getattr(pick, field) for field in PICK_FIELDS} for pick in recap.data],
+        "seats": [seat.model_dump() for seat in recap.seats],
+        "standings": [standing.model_dump() for standing in recap.standings],
+        "graded_by": recap.meta.graded_by,
+        "unscored": recap.meta.unscored,
+        "unattributed": recap.meta.unattributed,
+        "live_as_of": None,
+        "engine": None,
+        "ms": 1.0,
+    }
+
+
+def _serve(monkeypatch, post):
+    """Set the features service up, with `post` standing in for it."""
+    from collections import deque
+
+    from pydantic import SecretStr
+
+    from core.settings import settings
+    from services import optimizer_client, optimizer_shadows
+
+    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
+    monkeypatch.setattr(optimizer_client, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
+    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
+    monkeypatch.setattr(optimizer_client, "post", post)
+
+
+@pytest.mark.parametrize("scored", ["points", "categories"])
+async def test_the_services_answer_is_laid_out_as_the_python_recap(
+    team, board_players, replay, league, monkeypatch, scored
+):
+    """What the backend reads for the service and how it lays the answer out, against the Python
+    recap of the same room: a reach and a steal, an ESPN-priced board, a pick whose player never
+    resolved. The arithmetic itself is checked in the features repo."""
+    import json
+
+    if scored == "categories":
+        League.update(
+            scoring_type="categories", categories=[c.to_json() for c in default_category_defs()],
+        ).where(League.id == league.id).execute()
+    DraftMarket.update(auction_value=100 - DraftMarket.overall_rank).execute()
+    picks = copy.deepcopy(replay["picks"][:30])
+    first, last = picks[0]["espn_player_id"], picks[-1]["espn_player_id"]
+    picks[0]["espn_player_id"], picks[-1]["espn_player_id"] = last, first
+    session = await _replay_all(team, replay, board_players, picks=picks)
+    await DraftService.add_pick(session.id, DraftPickCreate(espn_player_id=987654, player_name="Not In The Pool"))
+
+    python = await _recap(session.id, team.user_id)
+    assert python.meta.unscored == 1 and python.meta.grade_basis == "espn"
+
+    asked = []
+
+    def post(path, payload, timeout):
+        asked.append((path, payload))
+        return _as_answered(python)
+
+    _serve(monkeypatch, post)
+    served = await _recap(session.id, team.user_id)
+
+    assert served == python
+    [(path, payload)] = asked
+    assert path == "/v1/draft/recap"
+    json.dumps(payload, allow_nan=False)
+    # every pick in pick order, the unresolved one with no player
+    assert [p["overall_pick"] for p in payload["picks"]] == list(range(1, 32))
+    assert payload["picks"][-1]["player_id"] is None
+    assert [p["player_id"] for p in payload["picks"][:-1]] == [p.player_id for p in python.data[:-1]]
+    assert (payload["grade_basis"], payload["draft_type"]) == ("espn", "snake")
+    # the board the room drafted off, each ranked player with ESPN's price for him
+    board = payload["board"]
+    assert board["league"]["league_size"] == 4 and board["league"]["format"] == scored
+    priced = [p for p in board["people"] if p.get("auction") is not None]
+    assert len(priced) == DraftMarket.select().count()
+    assert {p["player_id"] for p in board["players"]} >= {p.player_id for p in python.data if p.value is not None}
+
+
+async def test_the_recap_is_pythons_when_the_service_cant_answer(team, board_players, replay, monkeypatch):
+    import httpx
+
+    session = await _replay_all(team, replay, board_players)
+    python = await _recap(session.id, team.user_id)
+
+    def post(path, payload, timeout):
+        raise httpx.ConnectError("no route")
+
+    _serve(monkeypatch, post)
+    assert await _recap(session.id, team.user_id) == python

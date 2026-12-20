@@ -16,6 +16,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Optional
 
 from core.compute import run_cpu
+from core.errors import ServiceUnavailableError
+from core.logging import get_logger
 from db import base as db_base
 from schemas.common import ApiStatus, CategoryDefResp
 from schemas.draft import (
@@ -32,6 +34,7 @@ from services.draft_board_service import (
     BoardSession,
     DraftBoardService,
 )
+from services import optimizer_client
 from services.draft_recap import Recap, RecapPick, build_recap, grade_basis_for
 from services.draft_service import DraftService
 from services.player_value_service import PlayerValueService
@@ -40,6 +43,9 @@ from services.scoring.category_value import rankable_categories
 if TYPE_CHECKING:  # pragma: no cover
     from api.deps import OwnedDraftSessionContext
     from services.scoring.resolver import ResolvedScoring
+
+
+log = get_logger("draft_recap")
 
 
 class DraftRecapService:
@@ -53,6 +59,15 @@ class DraftRecapService:
         response says how far the draft got (`complete`, `picks_made`) and the
         page caveats itself.
         """
+        # The features service works the recap out (services.draft_recap_engine,
+        # Rust plan step 5b). When it isn't set up or can't answer, the Python
+        # below still does, until its twins are deleted in step 5d.
+        if optimizer_client.enabled():
+            from services import draft_recap_engine
+            try:
+                return await draft_recap_engine.recap(scoring, session)
+            except ServiceUnavailableError:
+                log.warning("draft_recap_python_answered", session_id=session.session_id)
         inputs, picks = await db_base.run_db(
             "draft_recap.fetch", DraftRecapService._fetch_inputs, session.session_id
         )
