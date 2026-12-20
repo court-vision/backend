@@ -329,6 +329,15 @@ async def test_the_services_answer_is_laid_out_as_the_python_recap(
         return _as_answered(python)
 
     _serve(monkeypatch, post)
+
+    # The Python recap answers when the service's can't be laid out, and it would equal itself:
+    # make it fail, so what is compared is the layout of the service's answer.
+    def no_python(*args, **kwargs):
+        raise AssertionError("the Python recap answered")
+
+    from services import draft_recap_service
+
+    monkeypatch.setattr(draft_recap_service, "build_recap", no_python)
     served = await _recap(session.id, team.user_id)
 
     assert served == python
