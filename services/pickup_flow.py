@@ -22,7 +22,10 @@ a rerun finds it settled, or held by the attempt that is still running, and says
 A command whose answer never comes back (Restate unreachable, or still retrying the write when the
 wait runs out) is settled here, in one statement: the row stays if the write got in, and otherwise
 a cancelled row takes its id, so a write that lands later finds it and times nothing (`_settle`).
-The desk's answer and what the Pickup object does then always agree.
+The desk's answer and what the Pickup object does then always agree. The settle runs in a task of
+its own, so a caller cancelled meanwhile can't skip it, and the desk gets the row back only when it
+is this command's. A cancel Restate doesn't answer cancels the row here (`cancel_step`): the
+object's timer then finds it ended.
 
 The step routes take the pipeline token, and hold the pilot's bounds by themselves. `write` stores
 only while the pilot is on and only for its teams (so switching it off fences a command still in
@@ -117,9 +120,11 @@ def _fields(pickup_id: int, req: PickupFlowWriteReq, now: datetime) -> dict[str,
 
 def _same(row: Any, req: PickupFlowWriteReq) -> bool:
     """Whether a stored row is this command's: a rerun of the write, or the cancelled row `_settle`
-    left for it, never another team's or user's pickup under the same id."""
+    left for it, never another pickup under the same id (another team's or user's, other players,
+    another day, or one Dime made where the owner didn't)."""
     return (row.team_id == req.team_id and row.user_id == req.user_id and row.add_player_id == req.add_player_id
-            and row.timed_by == RESTATE)
+            and row.drop_player_id == req.drop_player_id and row.scoring_period_id == req.scoring_period_id
+            and bool(row.made_by_autopilot) == req.made_by_autopilot and row.timed_by == RESTATE)
 
 
 def _store(pickup_id: int, req: PickupFlowWriteReq, now: datetime):
@@ -149,6 +154,12 @@ def _tombstone(row: Any) -> bool:
     return row.status == CANCELLED and row.reason == "flows_unavailable"
 
 
+def _kept(row: Any, req: PickupFlowWriteReq) -> bool:
+    """Whether the row `_settle` found is this command's pickup, stored: not its cancelled row, and
+    not another pickup that took its id."""
+    return _same(row, req) and not _tombstone(row)
+
+
 def _settle(pickup_id: int, req: PickupFlowWriteReq, now: datetime):
     """Decide a command whose answer was lost: the row the write stored, if it got in, and
     otherwise a cancelled row under its id (reason flows_unavailable), which a later write finds and
@@ -157,6 +168,31 @@ def _settle(pickup_id: int, req: PickupFlowWriteReq, now: datetime):
     Row.insert(**{**_fields(pickup_id, req, now), "status": CANCELLED, "reason": "flows_unavailable"}) \
         .on_conflict_ignore().execute()
     return Row.get_by_id(pickup_id)
+
+
+_settling: set[asyncio.Task] = set()
+
+
+def _settle_soon(pickup_id: int, req: PickupFlowWriteReq, why: str) -> asyncio.Task:
+    """`_settle` in a task of its own, so a caller cancelled while it waits for the database (a
+    check-in's deadline) leaves it running: a lost answer is always settled. The task logs what it
+    found, since its caller may be gone by then."""
+    task = asyncio.ensure_future(run_db("pickup_flow.settle", _settle, pickup_id, req, datetime.now(timezone.utc)))
+    _settling.add(task)
+
+    def done(t: asyncio.Task) -> None:
+        _settling.discard(t)
+        if t.cancelled() or t.exception() is not None:
+            log.error("scheduled_pickup_settle_failed", pickup_id=pickup_id, team_id=req.team_id, why=why,
+                      error=None if t.cancelled() else repr(t.exception()))
+            return
+        row = t.result()
+        if not _same(row, req):
+            log.error("scheduled_pickup_id_taken", pickup_id=pickup_id, team_id=req.team_id, why=why)
+        log.warning(f"scheduled_pickup_{why}", pickup_id=pickup_id, team_id=req.team_id, kept=_kept(row, req),
+                    status=row.status)
+    task.add_done_callback(done)
+    return task
 
 
 def _hold_back(pickup_id: int, now: datetime, until: datetime) -> int:
@@ -197,19 +233,15 @@ async def schedule(req: PickupFlowWriteReq) -> ScheduledPickup:
             OBJECT, pickup_id, "schedule", req.model_dump(mode="json"),
             idempotency_key=f"pickup-{pickup_id}-schedule"))
     except flows_client.FlowsUnavailable:
-        row = await run_db("pickup_flow.settle", _settle, pickup_id, req, datetime.now(timezone.utc))
-        if _tombstone(row):
-            log.warning("scheduled_pickup_unanswered", pickup_id=pickup_id, team_id=req.team_id, kept=False)
-            raise
+        row = await asyncio.shield(_settle_soon(pickup_id, req, "unanswered"))
+        if not _kept(row, req):
+            raise   # it never got in (or another pickup took the id), and now never will
         # The write got in: the Pickup object times it, or has already made it. Either way it's stored.
-        log.warning("scheduled_pickup_unanswered", pickup_id=pickup_id, team_id=req.team_id, kept=True,
-                    status=row.status)
         return to_schema(row)
     except asyncio.CancelledError:
         # The caller gave up with the command out (a check-in's deadline). Settle it all the same, so a
         # write that lands later finds the cancelled row, or the row it stored stays timed.
-        row = await asyncio.shield(run_db("pickup_flow.settle", _settle, pickup_id, req, datetime.now(timezone.utc)))
-        log.warning("scheduled_pickup_abandoned", pickup_id=pickup_id, team_id=req.team_id, kept=not _tombstone(row))
+        await asyncio.shield(_settle_soon(pickup_id, req, "abandoned"))
         raise
     if got.outcome == "duplicate":
         raise ScheduledPickupDuplicate()
@@ -221,9 +253,16 @@ async def schedule(req: PickupFlowWriteReq) -> ScheduledPickup:
 
 
 async def cancel(team_id: int, pickup_id: int) -> PickupStepAnswer:
-    """Cancel through the Pickup object, which drops its timer once the row is cancelled."""
-    return PickupStepAnswer.model_validate(await flows_client.call(
-        OBJECT, pickup_id, "cancel", {"team_id": team_id}, idempotency_key=f"pickup-{pickup_id}-cancel-{uuid.uuid4()}"))
+    """Cancel through the Pickup object, which drops its timer once the row is cancelled. When Restate
+    doesn't answer, the row is cancelled here, as the object's own step would: the owner can always
+    call a pickup off, and a timer the object still holds then finds it ended and stops."""
+    try:
+        return PickupStepAnswer.model_validate(await flows_client.call(
+            OBJECT, pickup_id, "cancel", {"team_id": team_id},
+            idempotency_key=f"pickup-{pickup_id}-cancel-{uuid.uuid4()}"))
+    except flows_client.FlowsUnavailable:
+        log.warning("scheduled_pickup_cancel_unanswered", pickup_id=pickup_id, team_id=team_id)
+        return await cancel_step(pickup_id, team_id)
 
 
 # ------------------------------- steps (flows -> the backend) ------------------------------- #

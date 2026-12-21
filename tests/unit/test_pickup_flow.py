@@ -30,7 +30,7 @@ def row(**kw):
                 add_team="SA", drop_name=None, drop_team=None, scoring_period_id=62, nba_date=DAY,
                 not_before_at=NOW + timedelta(hours=2), deadline_at=None, next_attempt_at=None, attempts=0,
                 status="pending", reason=None, detail=None, audit_id=None, lineup_audit_id=None, seated_slot_id=None,
-                created_at=NOW, updated_at=NOW, executed_at=None, timed_by="restate")
+                created_at=NOW, updated_at=NOW, executed_at=None, timed_by="restate", made_by_autopilot=False)
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -182,6 +182,55 @@ def test_a_lost_answer_is_settled_in_the_database(direct_db, monkeypatch, settle
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("found", [row(id=43, team_id=24), row(id=43, drop_player_id=7),
+                                   row(id=43, scoring_period_id=63), row(id=43, made_by_autopilot=True)])
+def test_a_lost_answer_never_hands_back_another_pickup_under_its_id(direct_db, monkeypatch, found):
+    """Another pickup took the id before this command's write got in: the desk is told it wasn't
+    stored, never given (or a Dime chip linked to) that pickup."""
+    async def call(*a, **kw):
+        raise flows_client.FlowsUnavailable()
+    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 43)
+    monkeypatch.setattr(flows_client, "call", call)
+    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: found)
+    with pytest.raises(flows_client.FlowsUnavailable):
+        run(pickup_flow.schedule(write_req()))
+
+
+@pytest.mark.unit
+def test_a_caller_cancelled_while_the_settle_waits_for_the_database_leaves_it_running(monkeypatch):
+    """The answer was lost, and the check-in's deadline cancels the schedule while the settle waits
+    for a database slot: the settle runs once the slot comes."""
+    waiting, slot = asyncio.Event(), asyncio.Event()
+
+    async def run_db(name, fn, *args, **kwargs):
+        if name == "pickup_flow.settle":
+            waiting.set()
+            await slot.wait()
+        return fn(*args, **kwargs)
+
+    async def call(*a, **kw):
+        raise flows_client.FlowsUnavailable()
+    seen = []
+    monkeypatch.setattr(pickup_flow, "run_db", run_db)
+    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 46)
+    monkeypatch.setattr(flows_client, "call", call)
+    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: seen.append(pickup_id) or row(
+        id=pickup_id, status="cancelled", reason="flows_unavailable"))
+
+    async def give_up():
+        task = asyncio.create_task(pickup_flow.schedule(write_req()))
+        await waiting.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert seen == []
+        slot.set()
+        await asyncio.gather(*pickup_flow._settling)
+    run(give_up())
+    assert seen == [46] and not pickup_flow._settling
+
+
+@pytest.mark.unit
 def test_a_command_the_caller_gave_up_on_is_settled_all_the_same(direct_db, monkeypatch):
     """A check-in's deadline cancels the schedule with the command out: the settle still runs."""
     out = asyncio.Event()
@@ -279,7 +328,8 @@ def test_write_answers_a_refusal_for_a_lane_holder(pilot, monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("found", [row(id=41, team_id=24), row(id=41, user_id=36), row(id=41, add_player_id=1),
-                                   row(id=41, timed_by="events")])
+                                   row(id=41, drop_player_id=7), row(id=41, scoring_period_id=63),
+                                   row(id=41, made_by_autopilot=True), row(id=41, timed_by="events")])
 def test_write_answers_conflict_for_an_id_stored_for_someone_else(pilot, monkeypatch, found):
     monkeypatch.setattr(pickup_flow, "_store", lambda pickup_id, req, now: found)
     got = run(pickup_flow.write(41, write_req()))
@@ -325,6 +375,31 @@ def test_cancel_step_leaves_rows_the_object_does_not_time(direct_db, monkeypatch
     monkeypatch.setattr(pickup_flow, "_timed_by", lambda team_id, pickup_id: timed_by)
     monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("cancelled"))
     assert run(pickup_flow.cancel_step(9, 21)).outcome == "not_found"
+
+
+@pytest.mark.unit
+def test_a_cancel_restate_does_not_answer_cancels_the_row_here(direct_db, monkeypatch):
+    """The owner can always call a pickup off: with Restate's door down, the row is cancelled as the
+    object's step would, and the timer the object still holds finds it ended."""
+    async def call(*a, **kw):
+        raise flows_client.FlowsUnavailable()
+    cancelled = []
+    monkeypatch.setattr(flows_client, "call", call)
+    monkeypatch.setattr(pickup_flow, "_timed_by", lambda team_id, pickup_id: "restate")
+    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda team_id, pickup_id, now: cancelled.append(
+        (team_id, pickup_id)) or ("pending", row(status="cancelled")))
+    got = run(pickup_flow.cancel(21, 9))
+    assert cancelled == [(21, 9)] and got.outcome == "cancelled" and got.due_at is None
+
+
+@pytest.mark.unit
+def test_a_cancel_restate_answers_is_its_answer(direct_db, monkeypatch):
+    async def call(obj, key, handler, body, *, idempotency_key):
+        assert (obj, key, handler, body) == ("Pickup", 9, "cancel", {"team_id": 21})
+        return pickup_flow.answer("cancelled", row(status="cancelled")).model_dump(mode="json")
+    monkeypatch.setattr(flows_client, "call", call)
+    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("cancelled here"))
+    assert run(pickup_flow.cancel(21, 9)).outcome == "cancelled"
 
 
 @pytest.fixture
