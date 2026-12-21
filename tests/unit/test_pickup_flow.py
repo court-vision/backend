@@ -49,6 +49,13 @@ def direct_db(monkeypatch):
     monkeypatch.setattr(pickup_flow, "run_db", direct_run_db)
 
 
+@pytest.fixture
+def pilot(direct_db, monkeypatch):
+    """The pilot switched on, and every id one the sequence handed out."""
+    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
+    monkeypatch.setattr(pickup_flow, "_handed_out", lambda pickup_id: True)
+
+
 # ---- flows_client ----------------------------------------------------------------------------
 
 
@@ -152,21 +159,62 @@ def test_schedule_raises_the_duplicate_the_write_step_found(direct_db, monkeypat
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("settled, kept", [("pending", True), ("cancelled", False)])
-def test_a_lost_answer_is_settled_in_the_database(direct_db, monkeypatch, settled, kept):
+@pytest.mark.parametrize("settled, reason, kept", [
+    ("pending", None, True),                    # the write got in: the Pickup object times it
+    ("executed", None, True),                   # ... and already made it, inside the wait
+    ("cancelled", "user", True),                # ... and the owner already cancelled it
+    ("cancelled", "flows_unavailable", False),  # it didn't, and now never will
+])
+def test_a_lost_answer_is_settled_in_the_database(direct_db, monkeypatch, settled, reason, kept):
     async def call(*a, **kw):
         raise flows_client.FlowsUnavailable()
     seen = []
     monkeypatch.setattr(pickup_flow, "_next_id", lambda: 43)
     monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(pickup_flow, "_settle",
-                        lambda pickup_id, req, now: seen.append(pickup_id) or row(id=pickup_id, status=settled))
-    if kept:   # the write got in: the desk gets the row, and the Pickup object times it
+    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: seen.append(pickup_id) or row(
+        id=pickup_id, status=settled, reason=reason))
+    if kept:   # the desk gets the stored row
         assert run(pickup_flow.schedule(write_req())).id == 43
     else:      # it didn't, and now never will
         with pytest.raises(flows_client.FlowsUnavailable):
             run(pickup_flow.schedule(write_req()))
     assert seen == [43]
+
+
+@pytest.mark.unit
+def test_a_command_the_caller_gave_up_on_is_settled_all_the_same(direct_db, monkeypatch):
+    """A check-in's deadline cancels the schedule with the command out: the settle still runs."""
+    out = asyncio.Event()
+
+    async def call(*a, **kw):
+        out.set()
+        await asyncio.sleep(60)
+    seen = []
+    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 44)
+    monkeypatch.setattr(flows_client, "call", call)
+    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: seen.append(pickup_id) or row(
+        id=pickup_id, status="cancelled", reason="flows_unavailable"))
+
+    async def give_up():
+        task = asyncio.create_task(pickup_flow.schedule(write_req()))
+        await out.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    run(give_up())
+    assert seen == [44]
+
+
+@pytest.mark.unit
+def test_schedule_raises_the_refusal_the_write_step_found(direct_db, monkeypatch):
+    async def call(*a, **kw):
+        return {"outcome": "refused", "error": {"error_code": "SCHEDULED_PICKUP_INVALID", "message": "lane",
+                                                "data": {"reason": "drop_is_lane_holder", "player_id": 7}}}
+    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 45)
+    monkeypatch.setattr(flows_client, "call", call)
+    with pytest.raises(svc.ScheduledPickupInvalid) as got:
+        run(pickup_flow.schedule(write_req()))
+    assert got.value.data == {"reason": "drop_is_lane_holder", "player_id": 7}
 
 
 # ---- steps -----------------------------------------------------------------------------------
@@ -183,7 +231,7 @@ def test_due_at_is_the_later_of_the_first_attempt_and_the_retry():
 
 
 @pytest.mark.unit
-def test_write_stores_and_answers_when_to_fire(direct_db, monkeypatch):
+def test_write_stores_and_answers_when_to_fire(pilot, monkeypatch):
     stored = []
     monkeypatch.setattr(pickup_flow, "_store", lambda pickup_id, req, now: stored.append(pickup_id) or row(id=pickup_id))
     got = run(pickup_flow.write(41, write_req()))
@@ -192,7 +240,7 @@ def test_write_stores_and_answers_when_to_fire(direct_db, monkeypatch):
 
 
 @pytest.mark.unit
-def test_write_refuses_a_team_outside_the_pilot(direct_db, monkeypatch):
+def test_write_refuses_a_team_outside_the_pilot(pilot, monkeypatch):
     from core.errors import AuthorizationError
     monkeypatch.setattr(pickup_flow, "_store", lambda *a: pytest.fail("stored"))
     for team in (23, 25, 30):
@@ -201,16 +249,45 @@ def test_write_refuses_a_team_outside_the_pilot(direct_db, monkeypatch):
 
 
 @pytest.mark.unit
+def test_write_refuses_everyone_once_the_pilot_is_off(pilot, monkeypatch):
+    """Removing RESTATE_INGRESS_URL fences a command still in flight: its write stores nothing."""
+    from core.errors import AuthorizationError
+    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", None)
+    monkeypatch.setattr(pickup_flow, "_store", lambda *a: pytest.fail("stored"))
+    with pytest.raises(AuthorizationError):
+        run(pickup_flow.write(41, write_req(team_id=21)))
+
+
+@pytest.mark.unit
+def test_write_answers_conflict_for_an_id_the_sequence_never_handed_out(pilot, monkeypatch):
+    monkeypatch.setattr(pickup_flow, "_handed_out", lambda pickup_id: False)
+    monkeypatch.setattr(pickup_flow, "_store", lambda *a: pytest.fail("stored"))
+    got = run(pickup_flow.write(10**9, write_req()))
+    assert got.outcome == "conflict" and got.error.error_code == "SCHEDULED_PICKUP_ID_TAKEN"
+
+
+@pytest.mark.unit
+def test_write_answers_a_refusal_for_a_lane_holder(pilot, monkeypatch):
+    def refuse(pickup_id, req, now):
+        raise svc._invalid("drop_is_lane_holder", "lane", req.drop_player_id)
+    monkeypatch.setattr(pickup_flow, "_store", refuse)
+    got = run(pickup_flow.write(41, write_req(drop_player_id=4594268)))
+    assert got.outcome == "refused" and got.pickup is None and got.due_at is None
+    assert got.error.error_code == "SCHEDULED_PICKUP_INVALID"
+    assert got.error.data == {"reason": "drop_is_lane_holder", "player_id": 4594268}
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("found", [row(id=41, team_id=24), row(id=41, user_id=36), row(id=41, add_player_id=1),
                                    row(id=41, timed_by="events")])
-def test_write_answers_conflict_for_an_id_stored_for_someone_else(direct_db, monkeypatch, found):
+def test_write_answers_conflict_for_an_id_stored_for_someone_else(pilot, monkeypatch, found):
     monkeypatch.setattr(pickup_flow, "_store", lambda pickup_id, req, now: found)
     got = run(pickup_flow.write(41, write_req()))
     assert got.outcome == "conflict" and got.pickup is None and got.due_at is None
 
 
 @pytest.mark.unit
-def test_write_keeps_the_cancelled_row_a_lost_answer_left(direct_db, monkeypatch):
+def test_write_keeps_the_cancelled_row_a_lost_answer_left(pilot, monkeypatch):
     monkeypatch.setattr(pickup_flow, "_store",
                         lambda pickup_id, req, now: row(id=41, status="cancelled", reason="flows_unavailable"))
     got = run(pickup_flow.write(41, write_req()))
@@ -218,7 +295,7 @@ def test_write_keeps_the_cancelled_row_a_lost_answer_left(direct_db, monkeypatch
 
 
 @pytest.mark.unit
-def test_write_answers_a_duplicate_instead_of_raising(direct_db, monkeypatch):
+def test_write_answers_a_duplicate_instead_of_raising(pilot, monkeypatch):
     def dup(pickup_id, req, now):
         raise svc.ScheduledPickupDuplicate()
     monkeypatch.setattr(pickup_flow, "_store", dup)

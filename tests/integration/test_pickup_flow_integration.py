@@ -136,6 +136,28 @@ def test_a_lost_answer_before_the_write_leaves_a_cancelled_row_the_write_keeps(u
     assert again.status == "pending"
 
 
+def test_the_steps_only_touch_the_pilots_rows_and_ids(user, team):
+    """`write` takes only an id the sequence handed out; `attempt`'s read finds only object rows; a drop
+    of a player an active stream lane holds is refused at the write, as at the desk."""
+    from db.models.stream_lanes import StreamLane
+
+    handed = pickup_flow._next_id()
+    assert pickup_flow._handed_out(handed) and not pickup_flow._handed_out(handed + 1000)
+    plain = ScheduledPickup.create(user=user.user_id, team=team.team_id, add_player_id=6450, add_name="Kawhi Leonard",
+                                   scoring_period_id=62, nba_date=DAY, not_before_at=NOW, created_at=NOW,
+                                   updated_at=NOW)
+    assert pickup_flow._get(plain.id) is None                                 # an event-timed row: not the object's
+    stored = pickup_flow._store(handed, _req(user, team), NOW)
+    assert pickup_flow._get(handed).id == stored.id
+
+    StreamLane.create(user=user.user_id, team=team.team_id, holder_player_id=HOLDER, holder_name="Anthony Edwards",
+                      original_player_id=HOLDER, original_name="Anthony Edwards", start_period=62, end_period=68,
+                      end_date=DAY + timedelta(days=6), next_period=62)
+    with pytest.raises(pickups.ScheduledPickupInvalid):
+        pickup_flow._store(pickup_flow._next_id(), _req(user, team, add_player_id=6450 + 1), NOW)
+    assert pickup_flow._store(handed, _req(user, team), NOW).id == handed      # a rerun of a stored write still answers
+
+
 def test_a_cancel_and_the_timed_by_lookup_on_an_object_row(user, team):
     pickup_id = pickup_flow._next_id()
     pickup_flow._store(pickup_id, _req(user, team), NOW)
@@ -173,5 +195,6 @@ def test_0077_rollback_and_forward(user, team):
     assert "timed_by" not in cols
     assert _pickup_due() == {pickup_id: NOW - timedelta(minutes=1)}           # back on the bus, at its time
     db.execute_sql(FORWARD)
-    row = pickup_flow._get(pickup_id)
+    row = ScheduledPickup.get_by_id(pickup_id)
+    assert pickup_flow._get(pickup_id) is None                                # an event-timed row now
     assert row.timed_by == "events" and _pickup_due() == {pickup_id: NOW - timedelta(minutes=1)}

@@ -179,7 +179,8 @@ class PickupRunResp(BaseResponse):
 # step that answered is never retried for one.
 
 PickupStepOutcome = Literal[
-    "stored", "duplicate", "conflict",                      # write (conflict: the id is another pickup's)
+    "stored", "duplicate", "refused", "conflict",           # write (refused: the drop is a lane's holder;
+                                                            # conflict: the id is another pickup's, or never handed out)
     "cancelled", "not_pending", "in_progress", "not_found",  # cancel
     "attempted", "waiting", "settled",                      # attempt (and not_found)
 ]
@@ -222,7 +223,7 @@ class PickupStepAnswer(ApiModel):
     outcome: PickupStepOutcome
     pickup: Optional[ScheduledPickup] = None       # the row as the desk shows it
     due_at: Optional[datetime] = None              # pending: when the next attempt is due (the object's timer)
-    error: Optional[PickupStepError] = None        # duplicate: the refusal, for the desk
+    error: Optional[PickupStepError] = None        # duplicate, refused, conflict: the refusal, for the desk
 
 
 class PickupStepResp(BaseResponse):

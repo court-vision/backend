@@ -24,13 +24,21 @@ wait runs out) is settled here, in one statement: the row stays if the write got
 a cancelled row takes its id, so a write that lands later finds it and times nothing (`_settle`).
 The desk's answer and what the Pickup object does then always agree.
 
-The step routes take the pipeline token. They only touch the pilot's rows: `write` refuses a team
-outside the pilot and an id stored for anyone else, and `cancel_step` only cancels rows the Pickup
-object times.
+The step routes take the pipeline token, and hold the pilot's bounds by themselves. `write` stores
+only while the pilot is on and only for its teams (so switching it off fences a command still in
+flight), only under an id the sequence has handed out (it never takes one a later insert needs),
+never for an id stored for anyone else, and never a drop of a player an active stream lane holds
+(the desk checked that first; the write checks again). `cancel_step` and `attempt` only touch rows
+the Pickup object times, and answer not_found for any other id.
+
+To switch the pilot off: remove RESTATE_INGRESS_URL from the api and wait for that deploy, so no
+write is taken any more; then the update in migration 0077's header puts pending rows back on the
+events, and the attempts their timers still make find no row of theirs.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -57,9 +65,12 @@ from services.scheduled_pickup_service import (
     RESTATE,
     RETRY,
     ScheduledPickupDuplicate,
+    ScheduledPickupInvalid,
     ScheduledPickupService,
     _cancel_pickup,
     _claim_due,
+    _invalid,
+    _lane_holders,
     _model,
     _timed_by,
     to_schema,
@@ -79,9 +90,18 @@ def _next_id() -> int:
     return int(db.execute_sql("SELECT nextval(pg_get_serial_sequence('usr.scheduled_pickups', 'id'))").fetchone()[0])
 
 
+def _handed_out(pickup_id: int) -> bool:
+    """Whether the table's sequence has given out `pickup_id` (`_next_id`), so storing it can never
+    take an id a later insert will be given."""
+    last = db.execute_sql(
+        "SELECT pg_sequence_last_value(pg_get_serial_sequence('usr.scheduled_pickups', 'id')::regclass)").fetchone()[0]
+    return last is not None and 0 < pickup_id <= int(last)
+
+
 def _get(pickup_id: int):
+    """The row under `pickup_id`, if the Pickup object times it."""
     Row = _model()
-    return Row.get_or_none(Row.id == pickup_id)
+    return Row.get_or_none((Row.id == pickup_id) & (Row.timed_by == RESTATE))
 
 
 def _fields(pickup_id: int, req: PickupFlowWriteReq, now: datetime) -> dict[str, Any]:
@@ -105,11 +125,15 @@ def _same(row: Any, req: PickupFlowWriteReq) -> bool:
 def _store(pickup_id: int, req: PickupFlowWriteReq, now: datetime):
     """The row under `pickup_id`: the one already stored (a rerun of the step, or `_settle`'s
     cancelled row), or a new one. Raises ScheduledPickupDuplicate when that player already has a
-    pending pickup on the team."""
+    pending pickup on the team, and ScheduledPickupInvalid when the drop is a player an active stream
+    lane holds (as the desk checks before the command)."""
     Row = _model()
     found = Row.get_or_none(Row.id == pickup_id)
     if found is not None:
         return found
+    if req.drop_player_id is not None and req.drop_player_id in _lane_holders(req.team_id):
+        raise _invalid("drop_is_lane_holder", "A stream lane holds its spot with that player — stop the lane to "
+                                              "drop them", req.drop_player_id)
     try:
         with db.atomic():
             return Row.create(**_fields(pickup_id, req, now))
@@ -118,6 +142,11 @@ def _store(pickup_id: int, req: PickupFlowWriteReq, now: datetime):
         if found is not None:
             return found
         raise ScheduledPickupDuplicate() from exc
+
+
+def _tombstone(row: Any) -> bool:
+    """Whether `row` is `_settle`'s cancelled row: the command's write never got in."""
+    return row.status == CANCELLED and row.reason == "flows_unavailable"
 
 
 def _settle(pickup_id: int, req: PickupFlowWriteReq, now: datetime):
@@ -160,8 +189,8 @@ def answer(outcome: str, row: Any = None, error: Optional[PickupStepError] = Non
 
 async def schedule(req: PickupFlowWriteReq) -> ScheduledPickup:
     """Store a checked pickup through the Pickup object and return the stored row. Raises
-    ScheduledPickupDuplicate as the insert would, and FlowsUnavailable when the answer never came and
-    the pickup isn't stored (it never will be: `_settle`)."""
+    ScheduledPickupDuplicate and ScheduledPickupInvalid as the insert would, and FlowsUnavailable when
+    the answer never came and the pickup isn't stored (it never will be: `_settle`)."""
     pickup_id = await run_db("pickup_flow.next_id", _next_id)
     try:
         got = PickupStepAnswer.model_validate(await flows_client.call(
@@ -169,14 +198,23 @@ async def schedule(req: PickupFlowWriteReq) -> ScheduledPickup:
             idempotency_key=f"pickup-{pickup_id}-schedule"))
     except flows_client.FlowsUnavailable:
         row = await run_db("pickup_flow.settle", _settle, pickup_id, req, datetime.now(timezone.utc))
-        if row.status != PENDING:
+        if _tombstone(row):
             log.warning("scheduled_pickup_unanswered", pickup_id=pickup_id, team_id=req.team_id, kept=False)
             raise
-        # The write got in, so the Pickup object goes on to time it (Restate keeps running the command).
-        log.warning("scheduled_pickup_unanswered", pickup_id=pickup_id, team_id=req.team_id, kept=True)
+        # The write got in: the Pickup object times it, or has already made it. Either way it's stored.
+        log.warning("scheduled_pickup_unanswered", pickup_id=pickup_id, team_id=req.team_id, kept=True,
+                    status=row.status)
         return to_schema(row)
+    except asyncio.CancelledError:
+        # The caller gave up with the command out (a check-in's deadline). Settle it all the same, so a
+        # write that lands later finds the cancelled row, or the row it stored stays timed.
+        row = await asyncio.shield(run_db("pickup_flow.settle", _settle, pickup_id, req, datetime.now(timezone.utc)))
+        log.warning("scheduled_pickup_abandoned", pickup_id=pickup_id, team_id=req.team_id, kept=not _tombstone(row))
+        raise
     if got.outcome == "duplicate":
         raise ScheduledPickupDuplicate()
+    if got.outcome == "refused" and got.error is not None:
+        raise ScheduledPickupInvalid(message=got.error.message, data=got.error.data)
     if got.outcome != "stored" or got.pickup is None:
         raise RuntimeError(f"Pickup/{pickup_id}/schedule answered {got.outcome}")
     return got.pickup
@@ -192,13 +230,20 @@ async def cancel(team_id: int, pickup_id: int) -> PickupStepAnswer:
 
 
 async def write(pickup_id: int, req: PickupFlowWriteReq) -> PickupStepAnswer:
-    if req.team_id not in flows_client.PILOT_TEAM_IDS:
+    if not flows_client.pickups_in_flows(req.team_id):
         raise AuthorizationError("NOT_IN_FLOWS", "This team's pickups aren't timed by the flows service")
+    if not await run_db("pickup_flow.handed_out", _handed_out, pickup_id):
+        log.error("scheduled_pickup_id_not_handed_out", pickup_id=pickup_id, team_id=req.team_id)
+        return answer("conflict", error=PickupStepError(error_code="SCHEDULED_PICKUP_ID_TAKEN",
+                                                        message="That id was never handed out for a pickup"))
     now = datetime.now(timezone.utc)
     try:
         row = await run_db("pickup_flow.write", _store, pickup_id, req, now)
     except ScheduledPickupDuplicate as exc:
         return answer("duplicate", error=PickupStepError(error_code=exc.error_code, message=exc.message))
+    except ScheduledPickupInvalid as exc:
+        return answer("refused", error=PickupStepError(error_code=exc.error_code, message=exc.message,
+                                                       data=exc.data))
     if not _same(row, req):
         log.error("scheduled_pickup_id_taken", pickup_id=pickup_id, team_id=req.team_id)
         return answer("conflict", error=PickupStepError(error_code="SCHEDULED_PICKUP_ID_TAKEN",
