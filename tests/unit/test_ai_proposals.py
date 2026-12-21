@@ -722,10 +722,10 @@ def test_get_lineup_lists_the_board_with_eligibility_game_lock_and_the_fill(boar
     ]
     assert out["fill"]["summary"] == "2 move(s): start Anthony Edwards, bench Nikola Jokic (no game today)"
     assert out["notes"] == [] and "espn" not in str(out) and boards.reads == [None]
-    # The fill on ESPN's statuses with the team's holds, IR on our verdicts (none here)
+    # The fill as auto-lineup makes it (our verdicts, the team's holds), IR on our verdicts (none here)
     (asked,) = boards.plans
     assert (asked["day"], asked["fill"], asked["ir"], asked["verdicts"], asked["holds"], asked["context"]) == \
-        (TODAY, "espn", "verdicts", None, [], {"team_id": 21, "caller": "dime_get_lineup"})
+        (TODAY, "verdicts", "verdicts", None, [], {"team_id": 21, "caller": "dime_get_lineup"})
 
 
 @pytest.mark.unit
@@ -822,8 +822,9 @@ def test_propose_lineup_with_fill_proposes_the_server_s_plan_and_refuses_a_set_l
     out = propose_lineup(fill=True)
     assert boards.inserted[0]["moves"] == SWAP_JSON and out[mod.CHIP_KEY]["moves"] == SWAP_JSON
     (asked,) = boards.plans
-    assert (asked["day"], asked["fill"], asked["holds"], asked["context"]) == \
-        (TODAY, "espn", [], {"team_id": 21, "caller": "dime_propose_lineup"}) and "ir" not in asked
+    # the fill as auto-lineup makes it: on our verdicts (none held on this board)
+    assert (asked["day"], asked["fill"], asked["verdicts"], asked["holds"], asked["context"]) == \
+        (TODAY, "verdicts", None, [], {"team_id": 21, "caller": "dime_propose_lineup"}) and "ir" not in asked
     # Jokic plays too: Edwards can't displace an equal, so there is nothing to fill
     boards.today = state(lineup_board(jokic_plays=True))
     with pytest.raises(AppError, match="Nothing to fill: .* \\(Wed Oct 21\\)"):

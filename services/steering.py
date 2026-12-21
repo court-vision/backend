@@ -190,12 +190,20 @@ async def holds_for(team_id: int, today: Optional[date] = None) -> list[Hold]:
 async def team_fill(team_id: int, state: Any, league_info: Any, *, caller: str = "fill") -> Plan:
     """The fill for a team's board with its holds, as auto-lineup's write and email and "Optimize
     today" read it: planned by the features service on the engine's prices for the board's day,
-    or `fantasy_client.unavailable()` when it can't (`services.day_plan`)."""
+    or `fantasy_client.unavailable()` when it can't (`services.day_plan`).
+
+    It plans on our availability verdicts where we hold one, as daily actions and the late-scratch
+    swap do, and on ESPN's statuses where we don't or they can't be read. ESPN's tag lags the
+    NBA's report: on Dec 14 it still had Kyrie Irving day-to-day at yoyo mama's run while the
+    report had him doubtful, so the fill kept him over a bench guard who played (James, 2026-12-21)."""
     from services import day_plan
+    from services.availability_service import board_verdicts
     day = date.fromisoformat(state.nba_date) if getattr(state, "nba_date", None) else None
+    context = {"team_id": team_id, "caller": caller}
     holds = await holds_for(team_id, day) if day is not None else []
-    planned = await day_plan.plan(state, league_info, day=day, holds=holds, fill="espn",
-                                  context={"team_id": team_id, "caller": caller})
+    verdicts = await board_verdicts(state, day, context=context)
+    planned = await day_plan.plan(state, league_info, day=day, verdicts=verdicts, holds=holds, fill="verdicts",
+                                  context=context)
     assert planned.fill is not None
     return planned.fill
 

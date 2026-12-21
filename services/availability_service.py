@@ -7,20 +7,23 @@ written by data-platform's availability pipeline; the news plan's steps 3b and 6
 One row per player per game date: out, doubtful, questionable, day_to_day, probable or
 available, the source that decided it (`decided_by`), the reason and when it last changed. The
 Week desk paints its cells from these, with ESPN's status string as the fallback for a
-player we hold no verdict on. Daily actions (services/daily_actions_service.py) and the
-late-scratch swap (services/late_scratch_service.py) put them in place of ESPN's status
-when planning slots; IR moves stay on ESPN's own injury flag, since ESPN decides who may
-go on IR.
+player we hold no verdict on. Auto-lineup and "Optimize today" (`steering.team_fill`), daily
+actions (services/daily_actions_service.py) and the late-scratch swap
+(services/late_scratch_service.py) put them in place of ESPN's status when planning slots
+(`board_verdicts`); IR moves stay on ESPN's own injury flag, since ESPN decides who may go on IR.
 """
 
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
-from typing import Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
+from core.logging import get_logger
 from db.base import run_db
 from schemas.availability import TeamAvailabilityData, TeamAvailabilityResp, Verdict
 from schemas.common import ApiStatus
+
+log = get_logger("availability")
 
 # The verdicts that keep a player off the floor, or likely do
 SITS = frozenset({"out", "doubtful"})
@@ -70,6 +73,22 @@ def planner_verdicts(found: Sequence[Verdict], game_date: date) -> dict[int, tup
     """NBA id -> (verdict, the one before it) on that day, as `planner_players` takes them."""
     day = game_date.isoformat()
     return {v.nba_player_id: (v.verdict, v.previous_verdict) for v in found if v.game_date == day}
+
+
+async def board_verdicts(state: Any, day: Optional[date], *,
+                         context: Optional[Mapping[str, Any]] = None) -> Optional[dict[int, tuple[str, Optional[str]]]]:
+    """Our verdicts on a lineup board's players for `day`, as the fill plans on them
+    (`planner_verdicts`). None when we hold none or they can't be read (logged), and ESPN's
+    statuses stand: a failed read must never stop auto-lineup."""
+    ids = [p.nba_player_id for p in getattr(state, "players", ()) if getattr(p, "nba_player_id", None) is not None]
+    if day is None or not ids:
+        return None
+    try:
+        found = await AvailabilityService.today(ids, day)
+    except Exception as exc:
+        log.warning("board_verdicts_failed", error=f"{type(exc).__name__}: {exc}", **dict(context or {}))
+        return None
+    return planner_verdicts(found, day) or None
 
 
 class AvailabilityService:

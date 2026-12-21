@@ -73,7 +73,7 @@ from services import day_plan, roster_protection, schedule_service, steering
 from services.acquisitions import budget_block
 from services.ai import prices as ai_prices
 from services.ai.fantasy import MoveInput, ProjectMatchupInput, _first_open_day, _identities, project_matchup
-from services.availability_service import AvailabilityService, planner_verdicts
+from services.availability_service import AvailabilityService, board_verdicts  # noqa: F401  (tests stand in for its read here)
 from services.daily_actions_service import has_open_seat
 from services.lineup_editor_service import _roster_slots, _slot_name, planner_players, slot_counts_of
 from services.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID, IR_SLOT_ID, Move, validate_moves
@@ -855,18 +855,9 @@ def lineup_view(board: _DayBoard, team_id: int, planned: day_plan.DayPlan, holds
 
 async def verdicts_on(board: _DayBoard) -> Optional[dict[int, tuple[str, Optional[str]]]]:
     """Our availability verdicts on the board's day (`planner_verdicts`), which say who plays it
-    in place of ESPN's statuses, as the Week desk's daily actions read them; None (ESPN's statuses
-    stand) when there are none or they can't be read."""
-    state = board.state
-    ids = [p.nba_player_id for p in state.players if p.nba_player_id is not None]
-    if not ids:
-        return None
-    try:
-        found = await AvailabilityService.today(ids, board.nba_date)
-    except Exception as exc:  # the verdicts sharpen to_ir; without them it is on ESPN's statuses
-        log.warning("ai_lineup_verdicts_failed", error=f"{type(exc).__name__}: {exc}")
-        return None
-    return planner_verdicts(found, board.nba_date) or None
+    in place of ESPN's statuses, as auto-lineup and the Week desk's daily actions read them; None
+    (ESPN's statuses stand) when there are none or they can't be read."""
+    return await board_verdicts(board.state, board.nba_date, context={"caller": "dime_lineup"})
 
 
 async def get_lineup(team: Any, league_info: LeagueInfo, args: GetLineupInput) -> dict[str, Any]:
@@ -874,10 +865,10 @@ async def get_lineup(team: Any, league_info: LeagueInfo, args: GetLineupInput) -
     prices = await ai_prices.roster_prices(league_info, team.team_id,
                                            [p.nba_player_id for p in board.state.players], days=[board.nba_date])
     holds = await steering.holds_for(team.team_id)
-    # The fill on ESPN's statuses with the holds, IR with who plays by our verdicts: planned on the
-    # engine's prices for the board's day (services/day_plan.py)
+    # The fill as auto-lineup makes it (our verdicts, the holds), IR with who plays by our verdicts:
+    # planned on the engine's prices for the board's day (services/day_plan.py)
     planned = await day_plan.plan(board.state, league_info, day=board.nba_date, verdicts=await verdicts_on(board),
-                                  holds=holds, fill="espn", ir="verdicts",
+                                  holds=holds, fill="verdicts", ir="verdicts",
                                   context={"team_id": team.team_id, "caller": "dime_get_lineup"})
     return lineup_view(board, team.team_id, planned, holds, await roster_protection.ids_soft(team.team_id), prices)
 
@@ -921,8 +912,8 @@ async def propose_lineup(user_id: int, conversation_id: int, team: Any, league_i
     board = await _day_board(team, league_info, args.day)
     state = board.state
     if args.fill:
-        planned = await day_plan.plan(state, league_info, day=board.nba_date,
-                                      holds=await steering.holds_for(team.team_id), fill="espn",
+        planned = await day_plan.plan(state, league_info, day=board.nba_date, verdicts=await verdicts_on(board),
+                                      holds=await steering.holds_for(team.team_id), fill="verdicts",
                                       context={"team_id": team.team_id, "caller": "dime_propose_lineup"})
         plan = planned.fill
         assert plan is not None
