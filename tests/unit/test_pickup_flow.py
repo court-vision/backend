@@ -1,0 +1,248 @@
+"""
+The Restate pilot's backend side (Backboard row `restate-flows`, step 1): the commands the desk's
+routes send to the Pickup object (services/flows_client.py, services/pickup_flow.py) and the steps
+the flows service calls back (api/v1/internal/flows.py). The database and Restate are faked here;
+tests/integration/test_pickup_flow_integration.py runs the steps on a real Postgres.
+"""
+
+import asyncio
+from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from schemas.scheduled_pickup import PickupFlowWriteReq, PickupResult, ScheduledPickupPlayer
+from services import flows_client, pickup_flow
+from services import scheduled_pickup_service as svc
+
+WEMBY = 5104157            # Victor Wembanyama's ESPN id
+NOW = datetime(2026, 12, 21, 20, 0, tzinfo=timezone.utc)
+DAY = date(2026, 12, 22)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def row(**kw):
+    base = dict(id=9, team_id=21, user_id=11, add_player_id=WEMBY, drop_player_id=None, add_name="Victor Wembanyama",
+                add_team="SA", drop_name=None, drop_team=None, scoring_period_id=62, nba_date=DAY,
+                not_before_at=NOW + timedelta(hours=2), deadline_at=None, next_attempt_at=None, attempts=0,
+                status="pending", reason=None, detail=None, audit_id=None, lineup_audit_id=None, seated_slot_id=None,
+                created_at=NOW, updated_at=NOW, executed_at=None, timed_by="restate")
+    base.update(kw)
+    return SimpleNamespace(**base)
+
+
+def write_req(**kw):
+    base = dict(user_id=11, team_id=21, add_player_id=WEMBY, add_name="Victor Wembanyama", add_team="SA",
+                scoring_period_id=62, nba_date=DAY, not_before_at=NOW + timedelta(hours=2))
+    base.update(kw)
+    return PickupFlowWriteReq(**base)
+
+
+@pytest.fixture
+def direct_db(monkeypatch):
+    async def direct_run_db(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+    monkeypatch.setattr(pickup_flow, "run_db", direct_run_db)
+
+
+# ---- flows_client ----------------------------------------------------------------------------
+
+
+@pytest.fixture
+def restate(monkeypatch):
+    """Restate's ingress, answering from `answers` in turn (an exception is raised as a transport error)."""
+    seen = SimpleNamespace(requests=[], answers=[])
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.requests.append(request)
+        nxt = seen.answers.pop(0)
+        if isinstance(nxt, Exception):
+            raise nxt
+        status, body = nxt
+        return httpx.Response(status, json=body)
+
+    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080/")
+    monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+    return seen
+
+
+@pytest.mark.unit
+def test_only_the_two_test_teams_are_in_the_pilot_and_only_with_restate_set(monkeypatch):
+    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", None)
+    assert not flows_client.pickups_in_flows(21)
+    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
+    assert flows_client.pickups_in_flows(21) and flows_client.pickups_in_flows(24)
+    assert not any(flows_client.pickups_in_flows(t) for t in (23, 25, 30))   # James's real teams, Dime's
+
+
+@pytest.mark.unit
+def test_a_call_waits_for_the_answer_and_resends_with_the_same_key(restate):
+    restate.answers = [httpx.ConnectError("refused"), (503, {"message": "starting"}), (200, {"outcome": "stored"})]
+    got = run(flows_client.call("Pickup", 9, "schedule", {"team_id": 21}, idempotency_key="pickup-9-schedule"))
+    assert got == {"outcome": "stored"}
+    assert [str(r.url) for r in restate.requests] == ["http://restate:8080/Pickup/9/schedule"] * 3
+    assert {r.headers["idempotency-key"] for r in restate.requests} == {"pickup-9-schedule"}
+
+
+@pytest.mark.unit
+def test_a_flow_that_gave_up_is_503_and_not_sent_again(restate):
+    restate.answers = [(500, {"message": "write gave up after 3 attempts"})]
+    with pytest.raises(flows_client.FlowsUnavailable) as exc:
+        run(flows_client.call("Pickup", 9, "schedule", {}, idempotency_key="k"))
+    assert exc.value.status_code == 503 and exc.value.error_code == "FLOWS_UNAVAILABLE"
+    assert len(restate.requests) == 1
+
+
+@pytest.mark.unit
+def test_restate_out_of_reach_is_503_after_three_sends(restate):
+    restate.answers = [httpx.ConnectError("refused")] * 3
+    with pytest.raises(flows_client.FlowsUnavailable):
+        run(flows_client.call("Pickup", 9, "cancel", {}, idempotency_key="k"))
+    assert len(restate.requests) == 3
+
+
+# ---- commands --------------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_schedule_takes_an_id_first_and_returns_the_stored_row(direct_db, monkeypatch):
+    calls = []
+
+    async def call(obj, key, handler, body, *, idempotency_key):
+        calls.append((obj, key, handler, body["add_player_id"], idempotency_key))
+        return pickup_flow.answer("stored", row(id=key)).model_dump(mode="json")
+    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 41)
+    monkeypatch.setattr(flows_client, "call", call)
+    stored = run(pickup_flow.schedule(write_req()))
+    assert calls == [("Pickup", 41, "schedule", WEMBY, "pickup-41-schedule")]
+    assert stored.id == 41 and stored.add.name == "Victor Wembanyama" and stored.status == "pending"
+
+
+@pytest.mark.unit
+def test_schedule_raises_the_duplicate_the_write_step_found(direct_db, monkeypatch):
+    async def call(*a, **kw):
+        return {"outcome": "duplicate", "error": {"error_code": "SCHEDULED_PICKUP_DUPLICATE", "message": "x"}}
+    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 42)
+    monkeypatch.setattr(flows_client, "call", call)
+    with pytest.raises(svc.ScheduledPickupDuplicate):
+        run(pickup_flow.schedule(write_req()))
+
+
+# ---- steps -----------------------------------------------------------------------------------
+
+
+@pytest.mark.unit
+def test_due_at_is_the_later_of_the_first_attempt_and_the_retry():
+    first = NOW + timedelta(hours=2)
+    assert pickup_flow.due_at(row(not_before_at=first)) == first
+    assert pickup_flow.due_at(row(not_before_at=first, next_attempt_at=first + timedelta(minutes=10))) == (
+        first + timedelta(minutes=10))
+    assert pickup_flow.due_at(row(not_before_at=first, next_attempt_at=NOW)) == first
+    assert pickup_flow.due_at(row(status="executed")) is None
+
+
+@pytest.mark.unit
+def test_write_stores_and_answers_when_to_fire(direct_db, monkeypatch):
+    stored = []
+    monkeypatch.setattr(pickup_flow, "_store", lambda pickup_id, req, now: stored.append(pickup_id) or row(id=pickup_id))
+    got = run(pickup_flow.write(41, write_req()))
+    assert stored == [41] and got.outcome == "stored" and got.pickup.id == 41
+    assert got.due_at == NOW + timedelta(hours=2)
+
+
+@pytest.mark.unit
+def test_write_answers_a_duplicate_instead_of_raising(direct_db, monkeypatch):
+    def dup(pickup_id, req, now):
+        raise svc.ScheduledPickupDuplicate()
+    monkeypatch.setattr(pickup_flow, "_store", dup)
+    got = run(pickup_flow.write(41, write_req()))
+    assert got.outcome == "duplicate" and got.pickup is None and got.due_at is None
+    assert got.error.error_code == "SCHEDULED_PICKUP_DUPLICATE"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("found, outcome", [
+    (("pending", row(status="cancelled")), "cancelled"),
+    (("executed", row(status="executed")), "not_pending"),
+    (("in_progress", row(reason="in_progress")), "in_progress"),
+    (None, "not_found"),
+])
+def test_cancel_step_answers_what_the_cancel_found(direct_db, monkeypatch, found, outcome):
+    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda team_id, pickup_id, now: found)
+    got = run(pickup_flow.cancel_step(9, 21))
+    assert got.outcome == outcome
+    assert got.due_at == (NOW + timedelta(hours=2) if outcome == "in_progress" else None)
+
+
+@pytest.fixture
+def attempts(direct_db, monkeypatch):
+    from services import clock_jobs
+    h = SimpleNamespace(claims=[], claimed=[], attempted=[], emailed=[], held_back=[], after=row(), result="executed")
+
+    def claim(now, limit, ids=None, lane_ids=(), timed_by="events"):
+        h.claims.append((ids, timed_by))
+        return list(h.claimed)
+
+    async def attempt_claimed(r, now):
+        h.attempted.append(r.id)
+        if h.result is None:
+            return None
+        return PickupResult(pickup_id=r.id, team_id=r.team_id, user_id=r.user_id, outcome=h.result,
+                            add=ScheduledPickupPlayer(player_id=WEMBY, name="Victor Wembanyama"),
+                            nba_date=DAY, scoring_period_id=62)
+
+    async def email_settled(out, results, service=None):
+        h.emailed.append([r.outcome for r in results])
+
+    monkeypatch.setattr(pickup_flow, "_claim_due", claim)
+    monkeypatch.setattr(pickup_flow, "_get", lambda pickup_id: h.after)
+    monkeypatch.setattr(pickup_flow, "_hold_back", lambda pickup_id, now, until: h.held_back.append(pickup_id) or 1)
+    monkeypatch.setattr(svc.ScheduledPickupService, "attempt_claimed", staticmethod(attempt_claimed))
+    monkeypatch.setattr(clock_jobs, "email_settled", email_settled)
+    monkeypatch.setattr(pickup_flow.settings, "roster_writes_enabled", True)
+    return h
+
+
+@pytest.mark.unit
+def test_attempt_claims_only_its_own_row_as_restate_and_emails_what_settled(attempts):
+    h = attempts
+    h.claimed, h.after = [row(attempts=1)], row(status="executed", attempts=1)
+    got = run(pickup_flow.attempt(9))
+    assert h.claims == [([9], "restate")] and h.attempted == [9] and h.emailed == [["executed"]]
+    assert got.outcome == "attempted" and got.due_at is None and got.pickup.status == "executed"
+
+
+@pytest.mark.unit
+def test_a_deferred_attempt_answers_its_retry_time(attempts):
+    h = attempts
+    retry = NOW + timedelta(hours=2, minutes=10)
+    h.claimed, h.result = [row(attempts=1)], "deferred"
+    h.after = row(attempts=1, next_attempt_at=retry, reason="espn_busy")
+    got = run(pickup_flow.attempt(9))
+    assert got.outcome == "attempted" and got.due_at == retry
+
+
+@pytest.mark.unit
+def test_nothing_claimed_answers_waiting_or_settled(attempts):
+    h = attempts
+    h.after = row(next_attempt_at=NOW + timedelta(hours=3))   # not due yet, or another attempt holds it
+    got = run(pickup_flow.attempt(9))
+    assert (got.outcome, got.due_at, h.attempted, h.emailed) == ("waiting", NOW + timedelta(hours=3), [], [])
+    h.after = row(status="executed")                          # a rerun of the step after it settled
+    got = run(pickup_flow.attempt(9))
+    assert (got.outcome, got.due_at, h.emailed) == ("settled", None, [])
+    h.after = None
+    assert run(pickup_flow.attempt(9)).outcome == "not_found"
+
+
+@pytest.mark.unit
+def test_with_roster_writes_off_the_row_waits_without_an_attempt(attempts, monkeypatch):
+    h = attempts
+    monkeypatch.setattr(pickup_flow.settings, "roster_writes_enabled", False)
+    h.after = row(next_attempt_at=NOW + timedelta(minutes=10), reason="writes_disabled")
+    got = run(pickup_flow.attempt(9))
+    assert h.held_back == [9] and h.claims == [] and got.outcome == "waiting"

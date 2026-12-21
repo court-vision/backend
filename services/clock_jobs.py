@@ -40,7 +40,7 @@ from schemas.autopilot import (AskRunData, AskRunResp, AskStarted, CheckinRunDat
                                CheckinStarted)
 from schemas.common import ApiStatus
 from schemas.events import EventsReq
-from schemas.scheduled_pickup import MAX_NAMED, PickupExecuteReq, PickupRunData, PickupRunResp
+from schemas.scheduled_pickup import MAX_NAMED, PickupExecuteReq, PickupResult, PickupRunData, PickupRunResp
 from services.event_jobs import recipient
 from services.notification_service import NotificationService
 
@@ -56,9 +56,10 @@ ASK_DUE, CHECKIN_DUE, CHECKIN_STALE = "ask.due", "checkin.due", "checkin.stale"
 SCHEDULE_CHANGED = "schedule.changed"
 
 # A hand call's check: a pending pickup at or past its first attempt and its retry time, or an active
-# stream lane whose next decision is due. Both read partial indexes.
+# stream lane whose next decision is due. Both read partial indexes. A pickup the flows service times
+# (timed_by restate, migration 0077) is its Pickup object's to try, never this run's.
 DUE_PICKUPS_SQL = (
-    "SELECT EXISTS (SELECT 1 FROM usr.scheduled_pickups WHERE status = 'pending' "
+    "SELECT EXISTS (SELECT 1 FROM usr.scheduled_pickups WHERE status = 'pending' AND timed_by = 'events' "
     "AND not_before_at <= now() AND (next_attempt_at IS NULL OR next_attempt_at <= now())) "
     "OR EXISTS (SELECT 1 FROM usr.stream_lanes WHERE status = 'active' AND next_decision_at <= now())"
 )
@@ -119,11 +120,7 @@ async def pickups(limit: int, req: Optional[EventsReq] = None) -> PickupRunResp:
     out = PickupRunData(ran=True, events=len(req.events) if req is not None else 0, due=data.due,
                         results=data.results, lanes=data.lanes, requeued=data.requeued)
     service = NotificationService()
-    for result in data.results:
-        if result.outcome in SETTLED_OUTCOMES and not desk_only(result.lane):
-            await _email(out, "scheduled_pickup", result.team_id, result.user_id,
-                         service.send_scheduled_pickup_result, result.model_dump(mode="json"),
-                         pickup_id=result.pickup_id)
+    await email_settled(out, data.results, service)
     for notice in data.lanes:
         if notice.notify != "desk":
             await _email(out, "stream_lane", notice.team_id, notice.user_id,
@@ -132,6 +129,19 @@ async def pickups(limit: int, req: Optional[EventsReq] = None) -> PickupRunResp:
     log.info("scheduled_pickups_tick", events=out.events, due=out.due, results=len(out.results),
              lanes=len(out.lanes), requeued=out.requeued, emailed=out.emailed, email_failed=out.email_failed)
     return PickupRunResp(status=ApiStatus.SUCCESS, message=run.message, data=out)
+
+
+async def email_settled(out: PickupRunData, results: list[PickupResult],
+                        service: Optional[NotificationService] = None) -> None:
+    """Email each owner what became of their pickup: one that settled (executed, skipped, failed,
+    expired), unless its lane is desk-only. A deferred one waits silently. Also the Pickup flow's
+    attempt (services/pickup_flow.py), so an owner hears the same whichever times the pickup."""
+    service = service or NotificationService()
+    for result in results:
+        if result.outcome in SETTLED_OUTCOMES and not desk_only(result.lane):
+            await _email(out, "scheduled_pickup", result.team_id, result.user_id,
+                         service.send_scheduled_pickup_result, result.model_dump(mode="json"),
+                         pickup_id=result.pickup_id)
 
 
 async def checkins(req: Optional[EventsReq] = None) -> CheckinRunResp:

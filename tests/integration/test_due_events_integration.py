@@ -28,7 +28,10 @@ pytestmark = [pytest.mark.integration]
 NOW = datetime(2026, 12, 13, 20, 0, tzinfo=timezone.utc)
 DAY = date(2026, 12, 14)
 WEMBY, HOLDER, FA = 5104157, 4594268, 6450
-FORWARD = (Path(MIGRATIONS_DIR) / "0069__due_events.sql").read_text()
+# 0069's forward file, then 0077's, which redefines the pickup trigger (a row the flows service times
+# has no due event): running 0069's alone would leave the old trigger for every later test.
+FORWARD = (Path(MIGRATIONS_DIR) / "0069__due_events.sql").read_text() \
+    + (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.sql").read_text()
 ROLLBACK = (Path(MIGRATIONS_DIR) / "0069__due_events.rollback.sql").read_text()
 
 
