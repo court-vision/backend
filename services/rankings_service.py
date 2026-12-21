@@ -14,15 +14,16 @@ universal when it is not.
 
 Every path is split the same way: one `run_db` call that materializes rows,
 then one `run_cpu` call that turns them into the response. Building 582
-pydantic objects and z-scoring a pool are pure CPU with no database work, and
-holding a database permit for their duration is what made the category path
-degrade 3.4x faster than the points path under concurrency
+pydantic objects is pure CPU with no database work, and holding a database
+permit for its duration (and, then, for z-scoring the pool) is what made the
+category path degrade 3.4x faster than the points path under concurrency
 (docs/PRODUCTION_READINESS.md item 2).
 
-The category path's z-scores are the features service's since Rust plan step 5c
-(`services.category_scores_engine`): between the read and the layout the pool is
-sent there and comes back scored and ranked. The Python scores it only when the
-service can't answer, until step 5d.
+The category path's z-scores are the features service's
+(`services.category_scores_engine`; Rust plan steps 5c and 5d): between the read
+and the layout the pool is sent there and comes back scored and ranked. No
+Python scores a pool: when the service can't answer, the ranking is an error
+(503 `PRICING_UNAVAILABLE`), which the app's error handler answers with.
 """
 
 from datetime import date

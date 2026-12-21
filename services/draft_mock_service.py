@@ -12,11 +12,22 @@ modelling: league-mate modelling is a v2 question, and an autopicker that
 "knows" needs would be a worse copy of it while reading as though the mock's
 standings meant something. The seats are a clock, not opponents.
 
-Three properties are worth stating outright, because the tests are built on
-them and the room's copy promises them:
+**Who decides the picks** ("Facts in Python, processing in Rust", steps 5b and
+5d): the features service (`fantasy::mock::simulate`), from the turns to play,
+the queue and what the cap rule counts. This module reads the room, writes it
+as the service takes it (`request_of`), checks the answer is a run of the turns
+it sent (`result_of`) and records the picks. No Python plays a seat since step
+5d: when the service isn't set up, can't answer, or answers something that is
+not such a run, the advance is an error (503 `PRICING_UNAVAILABLE`) and nothing
+is written.
 
-1. **Deterministic per pick.** The RNG is seeded from `(session_id,
-   overall_pick)` — one RNG per *pick*, never per advance. So advancing a room
+Three properties are worth stating outright, because the room's copy promises
+them. The first two are the service's to keep, and its tests pin them
+(`fantasy/tests/mock.rs`, against rooms the Python autopicker drafted before it
+was deleted):
+
+1. **Deterministic per pick.** The draw is seeded from `(session_id,
+   overall_pick)` — one draw per *pick*, never per advance. So advancing a room
    turn by turn produces exactly the draft advancing it in one call would, and
    a mock replays identically. Two different rooms deliberately draft
    differently: the session id is in the seed, which is what makes "run another
@@ -26,40 +37,30 @@ them and the room's copy promises them:
    Silently relaxing a cap would make the room's own `CAP` badges a lie.
 3. **The pool is the market snapshot** (~450 ranked players in production) —
    which is also where primary positions come from, so the exact ESPN cap rule
-   applies. Only when the season has no market snapshot at all does the
-   autopicker fall back to CV value (`cv_rank`), which costs a board-sized
-   fetch; the response flags it, because "drafted by ADP" and "drafted by our
-   own ranking" are not the same claim.
+   applies. Only when the season has no market snapshot at all are the seats
+   drafted by CV value: the service is sent the room's board facts and ranks
+   them itself, and the response flags it, because "drafted by ADP" and
+   "drafted by our own ranking" are not the same claim.
 
-Everything above the `DraftMockService` class is pure — no database, no ORM, no
-I/O — so the simulation is unit-testable without Postgres. The service is the
-one place that reads and writes, and it writes `DraftPick` rows directly:
-`DraftPickCreate.source` excludes `mock` on purpose (only the server may assert
-the autopicker made a pick), so `DraftService.add_pick` is not a route in.
-
-**Who decides the picks** ("Facts in Python, processing in Rust", step 5b): the
-features service (`fantasy::mock::simulate`), from the turns to play, the queue
-and what the cap rule counts. It makes the draw this module's `mock_rng` makes,
-so a room drafts the same picks whichever side answers and old mocks replay.
-`simulate` here still answers when the service can't, until step 5d deletes it.
-Either way the picks are decided outside any transaction and written in one that
-first checks the room is still as it was read (`DraftMockService.advance`).
+`DraftMockService` is the one place that reads and writes, and it writes
+`DraftPick` rows directly: `DraftPickCreate.source` excludes `mock` on purpose (only the
+server may assert the autopicker made a pick), so `DraftService.add_pick` is
+not a route in. The picks are decided outside any transaction and written in
+one that first checks the room is still as it was read
+(`DraftMockService.advance`).
 """
 
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import random
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional
 
 from peewee import IntegrityError
 
 from core.compute import run_cpu
-from core.errors import BadRequestError, ConflictError, ServiceUnavailableError
-from core.logging import get_logger
+from core.errors import BadRequestError, ConflictError
 from core.settings import settings
 from db import base as db_base
 from db.base import db
@@ -68,7 +69,7 @@ from db.models.nba.draft_market import DraftMarket
 from db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.draft import MockAdvanceRequest, MockAdvanceResp, MockAdvanceResponse
-from services import fantasy_client, optimizer_client
+from services import fantasy_client
 from services.draft_board_service import BoardSession, DraftBoardService
 from services.draft_service import (
     DraftService,
@@ -81,7 +82,6 @@ from services.draft_service import (
     total_picks_of,
 )
 from services.draft_market import market_rank_of, rank_type_for
-from services.scoring.category_value import rankable_categories
 from services.scoring.providers.espn_settings import POSITION_ID_MAP
 from services.scoring.resolver import resolve_scoring_for_room
 
@@ -89,39 +89,18 @@ if TYPE_CHECKING:  # pragma: no cover
     from services.draft_board_engine import BoardFacts
     from services.scoring.resolver import ResolvedScoring
 
-log = get_logger("draft_mock")
-
 KIND = "draft_mock"
 # How many times an advance reads the room, decides and tries to write before it gives up: the
 # write is refused when the room changed between the read and the lock.
 ATTEMPTS = 3
 
-# Reseeding namespace. Bumping it reseeds every mock in the world, on purpose:
-# it is the one switch that says "the autopicker changed, old mocks will not
-# replay". The digest is explicit rather than handing a string to
-# `random.Random` — the determinism promise must not rest on CPython's internal
-# seeding, and `hash()` is out entirely (PYTHONHASHSEED randomizes it per
-# process, so the same room would replay differently after a restart).
-SEED_NAMESPACE = "court-vision/draft-mock/v1"
-
-# How far past the best available a seat will reach, and how sharply the
-# preference decays. 0.6^k over five offsets puts ~43% on the top of the board
-# and ~6% on the fifth name: enough that two mocks differ, not so much that the
-# board's ordering stops meaning anything. Reaching is what real drafters do —
-# it is deliberately not a needs model.
-REACH_DECAY = 0.6
-REACH_DEPTH = 5
-REACH_WEIGHTS = tuple(REACH_DECAY ** k for k in range(REACH_DEPTH))
-
-
-# ---- pure simulation -------------------------------------------------------
+# ---- the room as the picks are decided from ---------------------------------
 
 
 @dataclass(frozen=True)
 class MockCandidate:
     """One draftable player, as the autopicker sees him: an identity and a place
-    in the queue. Nothing about value, position or need — the cap rule is
-    injected, and there is no need model."""
+    in the queue. Nothing about value, position or need: there is no need model."""
 
     player_id: int
     espn_id: Optional[int] = None
@@ -164,34 +143,6 @@ class MockResult:
     blocked_slot: Optional[int] = None  # the seat a cap stop was for
 
 
-def mock_rng(session_id: int, overall_pick: int) -> random.Random:
-    """The RNG for one pick — a pure function of the room and the pick number."""
-    digest = hashlib.blake2b(
-        f"{SEED_NAMESPACE}:{session_id}:{overall_pick}".encode(), digest_size=8
-    ).digest()
-    return random.Random(int.from_bytes(digest, "big"))
-
-
-def reach_index(rng: random.Random, count: int) -> int:
-    """Which of the top `count` eligible candidates this seat takes.
-
-    Exactly one draw per pick whatever `count` is, so a seed maps to an outcome
-    the same way at the head of the board as at its tail. The weights
-    renormalize when fewer than `REACH_DEPTH` candidates remain, so the last
-    picks of a draft are still a choice rather than a forced take.
-    """
-    if count <= 1:
-        return 0
-    weights = REACH_WEIGHTS[:count]
-    target = rng.random() * sum(weights)
-    cumulative = 0.0
-    for index, weight in enumerate(weights):
-        cumulative += weight
-        if target < cumulative:
-            return index
-    return len(weights) - 1
-
-
 def order_key_of(adp: Optional[float], market_rank: Optional[int]) -> Optional[float]:
     """Where the market expects a player to go: ADP, else the editorial rank.
 
@@ -230,95 +181,6 @@ def run_limit(geometry: MockGeometry, until: str) -> int:
     return limit
 
 
-def simulate(
-    geometry: MockGeometry,
-    candidates: list[MockCandidate],
-    seat_rosters: Mapping[int, frozenset[int]],
-    cap_check_for: Callable[[frozenset[int]], Callable[[int], bool]],
-    until: str = "my_turn",
-) -> MockResult:
-    """Play the draft forward from the front. Pure: decides, never writes.
-
-    `candidates` must already be in draft order (`sort_candidates`) and must
-    exclude everyone already drafted. `cap_check_for` builds the cap predicate
-    for one roster — production passes `DraftBoardService._cap_check` bound to
-    the league's limits, so the autopicker enforces the same rule the board
-    greys players out with rather than a second opinion about it.
-
-    `until="my_turn"` stops before my next turn; with no turn of mine left it
-    runs to the end, which is how a mock finishes on that button alone.
-    """
-    limit = run_limit(geometry, until)
-
-    rosters: dict[int, set[int]] = {
-        slot: set(ids) for slot, ids in seat_rosters.items()
-    }
-    remaining = list(candidates)
-    taken: set[int] = set()
-    picks: list[SimPick] = []
-
-    overall = geometry.front
-    while overall <= limit:
-        # A keeper, or a pick a live sync placed ahead of the front: spent
-        # already, and not a turn for anyone.
-        if overall in geometry.used:
-            overall += 1
-            continue
-
-        seat = slot_of(overall, geometry.league_size, geometry.draft_type)
-        roster = frozenset(rosters.get(seat, set())) if seat is not None else frozenset()
-        blocked = cap_check_for(roster)
-
-        # The window is the top REACH_DEPTH *eligible* names, so a reach never
-        # lands on a player this seat cannot draft.
-        eligible: list[int] = []
-        any_left = False
-        for index, candidate in enumerate(remaining):
-            if candidate.player_id in taken:
-                continue
-            any_left = True
-            if blocked(candidate.player_id):
-                continue
-            eligible.append(index)
-            if len(eligible) == REACH_DEPTH:
-                break
-
-        if not eligible:
-            return MockResult(
-                picks=tuple(picks),
-                stopped_at=overall,
-                stopped_reason="cap_blocked" if any_left else "pool_exhausted",
-                blocked_slot=seat if any_left else None,
-            )
-
-        chosen = remaining[eligible[reach_index(mock_rng(geometry.session_id, overall), len(eligible))]]
-        pick_round, pick_slot = pick_placement(
-            overall, geometry.league_size, geometry.draft_type
-        )
-        picks.append(SimPick(
-            overall_pick=overall,
-            round=pick_round,
-            slot=pick_slot,
-            candidate=chosen,
-            by_me=pick_slot is not None and pick_slot == geometry.my_slot,
-        ))
-        taken.add(chosen.player_id)
-        if seat is not None:
-            rosters.setdefault(seat, set()).add(chosen.player_id)
-        # Drop what has been taken off the head so the scan stays short; a
-        # player capped for this seat stays in the queue for the next one.
-        while remaining and remaining[0].player_id in taken:
-            remaining.pop(0)
-        overall += 1
-
-    ran_out = limit >= geometry.total_picks
-    return MockResult(
-        picks=tuple(picks),
-        stopped_at=None if ran_out else limit + 1,
-        stopped_reason="end" if ran_out else "my_turn",
-    )
-
-
 # ---- the service -----------------------------------------------------------
 
 
@@ -331,8 +193,8 @@ class MockPool:
     coarse: dict[int, Optional[str]]            # nba_api G/F/C, the cap fallback
     market_as_of: Optional[date] = None
     fallback: bool = False
-    # With no market snapshot and the features service set up: the room's board facts, which the
-    # service ranks by CV value itself. `candidates` is then empty until Python has to rank them.
+    # With no market snapshot: the room's board facts, which the service ranks by CV value itself.
+    # `candidates` is then empty.
     facts: Optional["BoardFacts"] = None
 
 
@@ -385,7 +247,7 @@ def request_of(plan: MockPlan, until: str) -> dict[str, Any]:
         ]
     else:
         from services import draft_board_engine
-        # The board as the recap and the old fallback rank it: the league's own size, nobody taken off
+        # The board as the recap ranks it: the league's own size, nobody taken off
         board = draft_board_engine.request_of(plan.scoring, frozenset(), frozenset(), pool.facts, BoardSession())
         body["board"] = board
         body["people"] = [
@@ -507,35 +369,17 @@ class DraftMockService:
 
     @staticmethod
     async def _decide(plan: MockPlan, until: str) -> MockDecision:
-        """The picks for one read of the room: the features service's, else this module's own."""
+        """The picks for one read of the room, decided by the features service. Raises
+        `fantasy_client.unavailable()` (503) when the service can't answer or its answer is not a
+        run of the turns sent; either is logged `optimizer_answer_failed`, and nothing is written."""
         pool = plan.pool
-        if optimizer_client.enabled():
-            context = {"session_id": plan.session_id}
-            try:
-                body = await run_cpu("draft_mock.request", request_of, plan, until)
-                answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, context)
-                try:
-                    result = result_of(plan, until, body, answer)
-                except (KeyError, TypeError, ValueError) as exc:
-                    raise fantasy_client.failed(KIND, exc, context) from None
-                return MockDecision(result=result, fallback=pool.fallback, market_as_of=pool.market_as_of)
-            except ServiceUnavailableError:
-                log.warning("draft_mock_python_answered", session_id=plan.session_id)
-        if pool.facts is not None:
-            # No market snapshot, and the service that would have ranked the board can't: rank it here
-            pool = await db_base.run_db(
-                "drafts.mock_value_pool", DraftMockService._value_pool, plan.session_id, plan.scoring, plan.drafted
-            )
-        limits = plan.limits
-
-        def cap_check_for(roster: frozenset[int]):
-            return DraftBoardService._cap_check(limits, roster, pool.primary, pool.coarse)
-
-        result = await run_cpu(
-            "draft_mock.simulate", simulate, plan.geometry,
-            [c for c in pool.candidates if c.player_id not in plan.drafted],
-            plan.seat_rosters, cap_check_for, until,
-        )
+        context = {"session_id": plan.session_id}
+        body = await run_cpu("draft_mock.request", request_of, plan, until)
+        answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, context)
+        try:
+            result = result_of(plan, until, body, answer)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise fantasy_client.failed(KIND, exc, context) from None
         return MockDecision(result=result, fallback=pool.fallback, market_as_of=pool.market_as_of)
 
     @staticmethod
@@ -677,21 +521,17 @@ class DraftMockService:
         The market snapshot is both the queue and the source of the primary
         positions caps count on, so the ordinary path is two indexed queries.
         With no snapshot for the season there is no ADP to draft by and no
-        cheaper honest answer than CV value, so the fallback pays for a
-        board-sized fetch — the dev database's only path, and flagged in the
-        response so nobody reads it as ADP.
+        cheaper honest answer than CV value: the room's board facts are read (a
+        board-sized fetch, the dev database's only path) for the features
+        service to rank, and the response flags it so nobody reads it as ADP.
         """
         season = settings.nba_season
         market = {rec.player_id: rec for rec in DraftMarket.latest_for_season(season)}
         if market:
             return DraftMockService._market_pool(market, drafted, rank_type_for(scoring.is_categories))
-        if optimizer_client.enabled():
-            # The features service ranks the board itself from the room's facts; Python ranks it
-            # (`_value_pool`) only if the service then can't answer
-            from services import draft_board_engine
-            return MockPool(candidates=[], primary={}, coarse={}, fallback=True,
-                            facts=draft_board_engine.fetch_facts(frozenset(), session_id))
-        return DraftMockService._value_pool(session_id, scoring, drafted)
+        from services import draft_board_engine
+        return MockPool(candidates=[], primary={}, coarse={}, fallback=True,
+                        facts=draft_board_engine.fetch_facts(frozenset(), session_id))
 
     @staticmethod
     def _market_pool(market: Mapping[int, object], drafted, rank_type: str = "standard") -> MockPool:
@@ -743,30 +583,6 @@ class DraftMockService:
             coarse=coarse,
             market_as_of=market_as_of,
             fallback=False,
-        )
-
-    @staticmethod
-    def _value_pool(session_id: int, scoring, drafted) -> MockPool:
-        """CV value as the draft order, when there is no market to draft by."""
-        inputs = DraftBoardService._fetch_inputs(frozenset(), session_id)
-        cat_defs = rankable_categories(scoring) if scoring.is_categories else []
-        entries = DraftBoardService.rank_pool(scoring, inputs, cat_defs)
-        candidates = [
-            MockCandidate(
-                player_id=entry.row.id,
-                espn_id=entry.row.espn_id,
-                name=entry.row.name,
-                order_key=float(cv_rank),
-            )
-            for cv_rank, entry in enumerate(entries, start=1)
-            if entry.row.id not in drafted
-        ]
-        return MockPool(
-            candidates=candidates,       # already in cv_rank order; keys are unique
-            primary=DraftBoardService._primary_positions(inputs),
-            coarse=dict(inputs.positions),
-            market_as_of=None,
-            fallback=True,
         )
 
     # ---- writing -----------------------------------------------------------

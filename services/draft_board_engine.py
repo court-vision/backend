@@ -1,17 +1,16 @@
 """
 The Draft lab's board, worked out by the features service ("Facts in Python, processing in Rust",
-step 5a).
+steps 5a and 5d).
 
-`services.draft_board_service` read a room's facts and worked the whole board out in Python: the
-pool blended with this season, the live projection over it, the ladder, the playoff weeks, category
-fit, lineup congestion, the room score and the pick cards. Here the backend only reads and lays
-out:
+The backend reads a room's facts and lays the answer out; the service works the whole board out:
+the pool blended with this season, the pricing engine's projection over it, the ladder, the playoff
+weeks, category fit, lineup congestion, the room score and the pick cards.
 
-- `fetch_facts` reads what only the backend can: the pool before this season's games (a projection,
-  else each player's last season), this season's rows, ESPN's market snapshot, names and teams, the
-  room's picks, the calendar, and in season today's injury report and the stored daily boards. It
-  does not read the stored live projection's lines: the features service prices an in-season board
-  from the pricing engine's own state in process.
+- `fetch_facts` reads what only the backend can (`services.draft_board_service`): the pool before
+  this season's games (a projection, else each player's last season), this season's rows, ESPN's
+  market snapshot, names and teams, the room's picks, the calendar, and in season today's injury
+  report and the stored daily boards. It does not read the stored live projection's lines: the
+  features service prices an in-season board from the pricing engine's own state in process.
 - `request_of` writes them as one request (`fantasy::draft::DraftRequest`).
 - The service answers with every number the Draft lab shows and the cards' sentences
   (`fantasy::draft::board`).
@@ -19,9 +18,10 @@ out:
   stored boards' moves, the reason beside a rank (`services.draft_live.reason_of`), the order the
   room asked for.
 
-`board` is the whole trip. It raises `fantasy_client.unavailable()` when the service can't answer,
-and `DraftBoardService.get_board` then works the board out in Python as before. That fallback goes
-with the Python twins in step 5d.
+`board` is the whole trip, and `DraftBoardService.get_board` is that trip. No Python works a board
+out since step 5d: when the service isn't set up, can't answer, or answers something that can't be
+laid out, `board` raises `fantasy_client.unavailable()` (503 `PRICING_UNAVAILABLE`), and the Draft
+lab and Dime's draft tools get that error.
 """
 
 from __future__ import annotations
@@ -94,7 +94,7 @@ def fetch_facts(my_ids: frozenset[int], session_id: Optional[int] = None) -> Boa
     season = settings.nba_season
     picks = DraftBoardService._read_picks(session_id)
     priors = DraftBoardService._read_priors(season)
-    reads = DraftBoardService._season_reads(session_id, season, snapshot=False)
+    reads = DraftBoardService._season_reads(session_id, season)
     market, market_as_of = DraftBoardService._read_market(season)
 
     # Everyone the board may show: the pool, this season's players, whoever the pricing engine
@@ -259,7 +259,7 @@ def request_of(
 def _check(answer: Mapping[str, Any]) -> None:
     """The parts every board has, and a player id on every row: an answer without them is not one
     (`fantasy_client.answer`). Every answer passes here, the second ask's too, so a row whose id
-    is no whole number sends the board to Python and is never dropped quietly by a name lookup."""
+    is no whole number fails the board and is never dropped quietly by a name lookup."""
     for key in ("players", "market_only", "recommendations"):
         if not isinstance(answer.get(key), list):
             raise ValueError(f"a draft board without its {key}")

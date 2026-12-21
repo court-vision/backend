@@ -135,21 +135,18 @@ def test_the_read_is_shared_for_a_few_minutes(players):
     assert draft_live.load(SEASON, TODAY).board(categories=False).moves[GUARD] == (3, 8)
 
 
-def test_a_room_in_season_reads_them_and_the_shadow_boards_do_not(players):
+def test_a_room_in_season_reads_them_and_a_preseason_room_does_not(players):
     a_week_of_boards()
     user = User.create(email="draftlive@courtvision.dev", clerk_user_id="user_draftlive", created_at=datetime.utcnow())
     room = DraftSession.create(user=user.user_id, kind="mock", status="active", draft_type="snake",
                                pick_order=[1, 2], my_slot=1, rounds=13, created_at=datetime(2026, 11, 22, 12))
 
-    inputs = DraftBoardService._fetch_inputs(frozenset(), room.id)
+    reads = DraftBoardService._season_reads(room.id, SEASON)
 
-    assert inputs.in_season is not None and inputs.stored_ranks.as_of == TODAY
-    assert inputs.stored_ranks.board(categories=False).moves[GUARD] == (1, 6)
-    # The boards built on the analyst's projection are graded, never shown: they read none of this
-    shadow = DraftBoardService._fetch_inputs(frozenset(), None, "cv_live_shadow")
-    assert shadow.in_season is not None and shadow.stored_ranks is None
-    # Nor does a room that drafted before opening night
+    assert reads is not None and reads.first_day == TODAY and reads.ranks.as_of == TODAY
+    assert reads.ranks.board(categories=False).moves[GUARD] == (1, 6)
+    # A room that drafted before opening night reads none of this
     early = DraftSession.create(user=user.user_id, kind="mock", status="completed", draft_type="snake",
                                 pick_order=[1, 2], my_slot=1, rounds=13, created_at=datetime(2026, 10, 1, 12),
                                 started_at=datetime(2026, 10, 12, 1))
-    assert DraftBoardService._fetch_inputs(frozenset(), early.id).stored_ranks is None
+    assert DraftBoardService._season_reads(early.id, SEASON) is None

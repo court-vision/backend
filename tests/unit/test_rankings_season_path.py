@@ -12,8 +12,9 @@ import pytest
 from db import base as db_base
 from db.models.nba import rankings as rankings_models
 from schemas.common import ApiStatus
-from services import category_scores_engine
 from services.rankings_service import RankingsService
+
+from tests import features_standin
 
 
 def _row(id: int, rank: int, fpts: int, gp: int, as_of: date, season="2025-26",
@@ -149,7 +150,8 @@ def test_response_assembly_does_not_hold_a_database_permit(monkeypatch, stub_tab
 
 @pytest.mark.unit
 def test_category_scoring_does_not_hold_a_database_permit(monkeypatch):
-    """The 3.4x-under-concurrency case: z-scoring is pure CPU and zero database work."""
+    """The 3.4x-under-concurrency case: scoring the pool is zero database work (the features
+    service does it, over the network), so no database permit is held while it is asked."""
     from services.scoring.category_rank import PoolRow
     from services.scoring.models import StatLine
 
@@ -171,17 +173,13 @@ def test_category_scoring_does_not_hold_a_database_permit(monkeypatch):
             state["in_db"] = False
 
     monkeypatch.setattr(db_base, "run_db", tracking_run_db)
-    # the pool is scored between the read and the layout (`category_scores_engine.scores`): by the
-    # features service, and here, with the service off whatever this machine's settings say, by
-    # the Python
-    monkeypatch.setattr(category_scores_engine.optimizer_client, "enabled", lambda: False)
-    score = category_scores_engine.compute_category_scores
-
-    def spy(eligible, cat_defs):
+    # the pool is scored between the read and the layout (`category_scores_engine.scores`), by the
+    # features service: stood in for here, and watched for when it is asked
+    def asked(payload):
         state["scored_inside_db"] = state["in_db"]
-        return score(eligible, cat_defs)
+        return features_standin.stats_categories(payload)
 
-    monkeypatch.setattr(category_scores_engine, "compute_category_scores", spy)
+    features_standin.serve(monkeypatch, {features_standin.STATS_CATEGORIES: asked})
 
     resp = asyncio.run(RankingsService.get_rankings(window=14, format="categories", categories=["pts", "reb"]))
 

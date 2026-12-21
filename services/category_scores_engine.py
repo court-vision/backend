@@ -1,13 +1,11 @@
 """
 Category scores over a pool of stat lines, worked out by the features service ("Facts in Python,
-processing in Rust", step 5c).
+processing in Rust", steps 5c and 5d).
 
-`services.scoring.category_rank.compute_category_scores` z-scored a pool in Python for three
-readers: the stats rankings (Scout's stats boards and a league's own rankings,
-`services.rankings_service`), the recent value a category league's streamer list shows
-(`PlayerValueService`, through `category_value`), and Dime's matchup-weighted stream plans
-(`services.ai.fantasy`, with the weighting of `services.stream_value`). Here the backend only
-reads and lays out:
+Three readers score a pool on a set of categories: the stats rankings (Scout's stats boards and a
+league's own rankings, `services.rankings_service`), the recent value a category league's streamer
+list shows (`PlayerValueService`), and Dime's matchup-weighted stream plans (`services.ai.fantasy`).
+The backend only reads and lays out:
 
 - The reader loads its pool as before (a rolling window's lines, the season's, last season's).
 - `request_of` writes it as one request (`fantasy::stats::StatsRequest`): each player's line per
@@ -18,9 +16,10 @@ reads and lays out:
   category value, and with a matchup the value weighed toward its close categories.
 - `scored_of`, `values_of` and `weighed_of` read the answer back in the shapes the readers lay out.
 
-`scores`, `pool_values` and `matchup_values` are the whole trips. Each asks the service first and
-answers from the Python when the service isn't set up or can't answer (logged
-`stats_categories_python_answered`). That fallback goes with the Python twins in step 5d.
+`scores`, `pool_values` and `matchup_values` are the whole trips. No Python scores a pool since
+step 5d: when the service isn't set up, can't answer, or answers something that doesn't read back,
+each raises `fantasy_client.unavailable()` (503 `PRICING_UNAVAILABLE`), and the reader's caller
+sees that error instead of a figure. An empty pool asks nobody.
 """
 
 from __future__ import annotations
@@ -30,16 +29,10 @@ import math
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
 
-from core.compute import run_cpu
-from core.errors import ServiceUnavailableError
-from core.logging import get_logger
-from services import fantasy_client, optimizer_client
-from services.scoring.category_rank import PoolRow, ScoredRow, check_rankable, compute_category_scores
-from services.scoring.category_value import category_values
+from services import fantasy_client
+from services.scoring.category_rank import PoolRow, ScoredRow, check_rankable
 from services.scoring.models import CategoryDef
 from services.scoring.vocab import STATS
-
-log = get_logger("category_scores")
 
 KIND = "stats_categories"
 
@@ -55,8 +48,8 @@ class Weighed:
 
 
 def _category(c: CategoryDef) -> dict[str, Any]:
-    """A category as the service takes it (`fantasy::valuation::Category`). Whether it is a rate is
-    the vocabulary's word, as `compute_category_scores` reads it."""
+    """A category as the service takes it (`fantasy::valuation::Category`). Whether it is a rate,
+    and of which makes and attempts, is the vocabulary's word."""
     d = STATS[c.key]
     return {"key": c.key, "higher_is_better": bool(c.higher_is_better),
             "numerator": d.numerator if d.is_rate else None, "denominator": d.denominator if d.is_rate else None}
@@ -131,8 +124,8 @@ def _check(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], weighed: bo
 
 
 def scored_of(answer: Mapping[str, Any], pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef]) -> list[ScoredRow]:
-    """The answer as `compute_category_scores` gave it: the pool's rows best first, each with its
-    display values, z-scores and score, the categories in the order asked."""
+    """The answer as the rankings lay it out: the pool's rows best first, each with its display
+    values, z-scores and score, the categories in the order asked."""
     by_id = {int(row.id): row for row in pool}
     keys = [c.key for c in cat_defs]
     return [ScoredRow(row=by_id[r["id"]],
@@ -143,7 +136,7 @@ def scored_of(answer: Mapping[str, Any], pool: Sequence[PoolRow], cat_defs: Sequ
 
 
 def values_of(answer: Mapping[str, Any]) -> dict[int, tuple[float, float]]:
-    """The answer as `category_values` gave it: player id -> (category value, score)."""
+    """The answer as a league's values read it: player id -> (category value, score)."""
     return {r["id"]: (float(r["value"]), float(r["score"])) for r in answer["rows"]}
 
 
@@ -162,52 +155,34 @@ def ask(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], context: Mappi
     return fantasy_client.answer(KIND, body, ctx, check=_check(pool, cat_defs, totals is not None))
 
 
-def _python_answered(caller: str, pool: Sequence[PoolRow]) -> None:
-    log.warning("stats_categories_python_answered", caller=caller, players=len(pool))
-
-
 async def scores(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], *, caller: str) -> list[ScoredRow]:
-    """Every pool row scored on each category and ranked, by the features service; by the Python
-    when it can't answer. Raises ValueError for a category that can't be ranked."""
+    """Every pool row scored on each category and ranked, by the features service. Raises
+    ValueError for a category that can't be ranked, and 503 when the service can't answer."""
     check_rankable(cat_defs)
     if not pool:
         return []
-    if optimizer_client.enabled():
-        try:
-            answer = await asyncio.to_thread(ask, pool, cat_defs, {"caller": caller})
-            return scored_of(answer, pool, cat_defs)
-        except ServiceUnavailableError:
-            _python_answered(caller, pool)
-    return await run_cpu("stats.categories.python", compute_category_scores, list(pool), list(cat_defs))
+    answer = await asyncio.to_thread(ask, pool, cat_defs, {"caller": caller})
+    return scored_of(answer, pool, cat_defs)
 
 
 def pool_values(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], *, caller: str) -> dict[int, tuple[float, float]]:
-    """Player id -> (category value, score) for the pool, by the features service; by the Python
-    (`category_values`) when it can't answer. Blocks on the network: call it off the event loop
-    and off the database's threads."""
+    """Player id -> (category value, score) for the pool, by the features service; 503 when it
+    can't answer. Blocks on the network: call it off the event loop and off the database's
+    threads."""
     check_rankable(cat_defs)
-    # `category_values` scores the rows with a game played, and only they carry a value
+    # only a player with a game played is scored against the others, and only he carries a value
     eligible = [row for row in pool if row.gp >= 1]
     if not eligible:
         return {}
-    if optimizer_client.enabled():
-        try:
-            return values_of(ask(eligible, cat_defs, {"caller": caller}))
-        except ServiceUnavailableError:
-            _python_answered(caller, eligible)
-    return category_values(eligible, list(cat_defs))
+    return values_of(ask(eligible, cat_defs, {"caller": caller}))
 
 
 async def matchup_values(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], totals: Totals, games: float, *,
-                         caller: str) -> Optional[Weighed]:
-    """The pool valued toward one matchup's close categories, by the features service. None when
-    it isn't set up or can't answer: the caller then works it out in Python."""
+                         caller: str) -> Weighed:
+    """The pool valued toward one matchup's close categories, by the features service; 503 when
+    it can't answer. An empty pool weighs nothing and asks nobody."""
     check_rankable(cat_defs)
-    if not pool or not optimizer_client.enabled():
-        return None
-    try:
-        answer = await asyncio.to_thread(ask, pool, cat_defs, {"caller": caller}, totals=totals, games=games)
-        return weighed_of(answer)
-    except ServiceUnavailableError:
-        _python_answered(caller, pool)
-        return None
+    if not pool:
+        return Weighed(values={}, weights=[])
+    answer = await asyncio.to_thread(ask, pool, cat_defs, {"caller": caller}, totals=totals, games=games)
+    return weighed_of(answer)

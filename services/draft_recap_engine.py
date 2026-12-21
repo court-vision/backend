@@ -1,23 +1,22 @@
 """
 The draft recap, worked out by the features service ("Facts in Python, processing in Rust",
-step 5b).
+steps 5b and 5d).
 
-`services.draft_recap_service` read a room's board inputs and its picks and worked the recap out in
-Python: the ladder (`DraftBoardService.rank_pool`), each pick's value against the board and against
-ESPN's, the seats' grades and the projected standings (`services.draft_recap.build_recap`). Here
-the backend only reads and lays out, the way the board does since step 5a:
+The backend only reads and lays out, the way the board does since step 5a:
 
 - `fetch` reads the room's board facts (`draft_board_engine.fetch_facts`) and its picks in full.
 - `request_of` writes them as one request (`fantasy::recap::RecapRequest`): the board's own request,
   each ranked player's auction value added, the picks, and whose pricing grades the seats (the
   board's own rule about whose board the room is, `draft_recap.grade_basis_for`).
 - The service values the pool on the board's ladder and answers every pick, seat and standing
-  (`fantasy::recap::recap`).
+  (`fantasy::recap::recap`): each pick's value against the board and against ESPN's, the seats'
+  grades and the projected standings.
 - `response_of` lays the answer out: the picks' own columns, names and ESPN ids, the meta.
 
-`recap` is the whole trip. It raises `fantasy_client.unavailable()` when the service can't answer,
-and `DraftRecapService.get_recap` then works the recap out in Python as before. That fallback goes
-with the Python twins in step 5d.
+`recap` is the whole trip. No Python works a recap out since step 5d: when the service isn't set
+up, can't answer, or answers something that can't be laid out, `recap` raises
+`fantasy_client.unavailable()` (503 `PRICING_UNAVAILABLE`), and the page and Dime's recap tool get
+that error.
 """
 
 from __future__ import annotations

@@ -550,6 +550,18 @@ def test_a_category_league_can_punt_the_categories_it_scores():
 
 
 @pytest.mark.unit
+def test_normalize_punts_dedupes_lowercases_and_reports_the_unknown():
+    from services.draft_service import normalize_punts
+
+    kept, unknown = normalize_punts(
+        ["FT_PCT", " tov ", "ft_pct", "steals", "", "steals"], ["ft_pct", "tov", "blk"]
+    )
+    assert kept == ["ft_pct", "tov"]
+    assert unknown == ["steals"]
+    assert normalize_punts([], ["pts"]) == ([], [])
+    assert normalize_punts(["pts"], []) == ([], ["pts"])
+
+
 def test_a_points_league_has_nothing_to_punt():
     from services.draft_service import punt_options
 

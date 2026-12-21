@@ -405,6 +405,22 @@ def test_a_board_for_a_session_you_do_not_own_is_a_404(authed_client, service, m
     assert service["calls"] == []
 
 
+@pytest.mark.api
+def test_a_board_the_features_service_cant_work_out_is_a_503(authed_client, monkeypatch):
+    """No Python works a board out (Rust plan step 5d): the room's board answers the service's
+    own error, and the Draft lab can ask again."""
+    from services import draft_board_service, optimizer_client
+
+    async def down(scoring, picked_ids=(), my_ids=(), session=None):
+        raise optimizer_client.unavailable()
+
+    monkeypatch.setattr(draft_board_service.DraftBoardService, "get_board", staticmethod(down))
+    _own_session(monkeypatch, league=_league())
+
+    res = authed_client.get("/v1/internal/drafts/12/board")
+    assert res.status_code == 503 and res.json()["error_code"] == "PRICING_UNAVAILABLE"
+
+
 # ------------------------------ INIT sync ------------------------------- #
 
 

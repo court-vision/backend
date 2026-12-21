@@ -11,8 +11,8 @@ the last team in, `playoff_teams`-th best) and the best.
 **A roster's day.** Each player carries his points per game under the league's
 scoring and, from the live projection (`services.live_projection`), the chance he
 plays each of his team's games. On every day left, the players whose team plays are
-seated in the league's lineup slots best first (`draft_congestion.lineup`, the
-matching the draft board already trusts), each at his points times his chance; the
+seated in the league's lineup slots best first (the matching the draft board's
+lineup congestion is measured with), each at his points times his chance; the
 seated values are the roster's day. A day's sum is an expectation, not a lineup: a
 manager who sets lineups daily gets close to it. Players on IR are projected like
 the rest: the timeline already has them out until their return.
@@ -57,7 +57,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Mapping, Optional, Sequence
 
-from services.draft_congestion import SampleWeek
+from services.fantasy_weeks import SampleWeek
 from services.live_projection import Run
 
 # A full week's score varies by this share of a typical week (sd), the matchup's noise.

@@ -59,8 +59,8 @@ class LeagueActivityInput(_Input):
     limit: int = Field(25, ge=1, le=60)
 
 
-# The board service scores at most this many recommendations (draft_board_service.RECOMMENDATION_COUNT,
-# imported lazily with the rest of the board; a test pins the two together).
+# The features service scores at most this many recommendations for a board (the features repo's
+# `fantasy::draft::RECOMMENDATION_COUNT`).
 BOARD_RECOMMENDATIONS = 5
 
 

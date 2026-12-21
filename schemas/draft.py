@@ -358,7 +358,7 @@ class MockAdvanceRequest(BaseRequest):
         default="my_turn",
         description=(
             "`my_turn`: run the other seats up to — not including — your next pick, so the room "
-            "lands on the clock with the board already scored. When you have no turn left, it "
+            "lands on the clock at your pick. When you have no turn left, it "
             "runs to the end, which is how a mock finishes on this button alone.\n\n"
             "`end`: run every remaining pick, yours included — the autopicker plays your seat "
             "exactly as it plays the others, and those picks are recorded as yours."

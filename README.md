@@ -1,6 +1,6 @@
 # Court Vision — Backend API
 
-FastAPI REST API for [Court Vision](https://courtvision.dev), a fantasy basketball analytics platform. This service handles all user-facing API routes, reads from PostgreSQL, integrates with Clerk for authentication, and asks the features service (Rust) for everything it prices: the stream planner, the streaming line, the trade finder, the league math (projections, odds, values, the move tester), the day's lineup, the streamer list and Dime's what-ifs, priced by the pricing engine there. There is no Python fallback: a question the features service can't answer is an error (503 `PRICING_UNAVAILABLE`).
+FastAPI REST API for [Court Vision](https://courtvision.dev), a fantasy basketball analytics platform. This service handles all user-facing API routes, reads from PostgreSQL, integrates with Clerk for authentication, and asks the features service (Rust) for everything it prices: the stream planner, the streaming line, the trade finder, the league math (projections, odds, values, the move tester), the day's lineup, the streamer list and Dime's what-ifs, priced by the pricing engine there, and the Draft lab's board, its mock seats and recap, and the category scores behind the stats rankings. There is no Python fallback: a question the features service can't answer is an error (503 `PRICING_UNAVAILABLE`).
 
 Runs on port **8000** locally (port **8080** in Docker/Railway).
 
@@ -481,6 +481,7 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
 - **backend** reads from PostgreSQL and serves user-facing API routes
 - The stream planner, the streaming line and the trade finder run on the **features** service (Rust); `services/optimizer_client.py` asks it
 - The Team desk's league projection, values over a window, the move tester, the day's lineup, the streamer list, Dime's what-ifs, the win chance where the league projection has none, the stream lanes' nightly prices and the Breakouts list's next games run on the features service as well, priced by the pricing engine in process; `services/fantasy_client.py` asks it
+- The Draft lab's board (`services/draft_board_engine.py`), the mock seats' picks, the draft recap and the category scores of a pool of stat lines (the stats rankings, a category league's streamer values, Dime's matchup values) are worked out there too: the backend reads the facts and lays the answer out
 - There is no Python fallback: a question the features service can't answer is an error (503 `PRICING_UNAVAILABLE`)
 
 The backend has no pipeline or ETL code — it is a pure read API. The `pipelines/extractors/` stub exists only for the live scoreboard and games endpoints that need direct NBA CDN access without going through the data-platform pipeline.

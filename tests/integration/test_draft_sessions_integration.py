@@ -21,7 +21,7 @@ from db.models.nba.players import Player
 from db.models.teams import Team
 from db.models.users import User
 from schemas.draft import DraftPickCreate, DraftSessionCreate, DraftSessionUpdate
-from services.draft_board_service import DraftBoardService
+from services import draft_board_engine
 from services.draft_service import DraftService
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -140,12 +140,12 @@ async def test_a_pick_recorded_before_its_player_synced_is_his_once_he_has(user,
     assert _stored(session.id)[0].player_id is None      # provider identity only
 
     # Before the sync the board cannot count him; after it he is drafted, and mine.
-    before = DraftBoardService._fetch_inputs(frozenset(), session.id)
-    assert before.session_picked == frozenset()
+    before = draft_board_engine.fetch_facts(frozenset(), session.id)
+    assert before.picks.session_picked == frozenset()
     Player.create(id=9, name="Rookie", name_normalized="rookie", espn_id=109, position="F")
-    after = DraftBoardService._fetch_inputs(frozenset(), session.id)
-    assert after.session_picked == frozenset({9}) and after.session_mine == frozenset({9})
-    assert after.positions.get(9) == "F"                 # fetched for the cap check
+    after = draft_board_engine.fetch_facts(frozenset(), session.id)
+    assert after.picks.session_picked == frozenset({9}) and after.picks.session_mine == frozenset({9})
+    assert after.positions.get(9) == "F"                 # read for the cap rule
 
     # The session detail says the same — and the row itself was not rewritten.
     detail = await DraftService.get_session(session.id)
@@ -175,8 +175,10 @@ async def test_a_keeper_pick_is_spent_before_the_draft_and_never_the_front(user,
     listed = (await DraftService.list_sessions(user.user_id)).data[0]
     assert (listed.my_next_pick, listed.picks_until_my_turn) == (11, 4)
 
-    board = DraftBoardService._fetch_inputs(frozenset(), session.id)
-    assert board.session_mine == frozenset({1}) and 2 in board.session_picked
+    picks = draft_board_engine.fetch_facts(frozenset(), session.id).picks
+    assert picks.session_mine == frozenset({1}) and 2 in picks.session_picked
+    # the kept pick is spent, and never the front
+    assert picks.keeper_picks == (6,) and picks.used_picks == (1, 2, 3, 4, 5, 6)
 
 
 async def test_a_keeper_source_must_name_a_designated_keeper_at_its_own_pick(user, players):

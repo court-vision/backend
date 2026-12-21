@@ -3,7 +3,8 @@ Draft Lab sessions and picks: the per-user state a draft room is made of.
 
 A session is the header (which league, which slot, how many rounds, keepers)
 and its picks are the record. The board itself is derived from them and never
-stored — `DraftBoardService` recomputes it on every read.
+stored: `DraftBoardService` reads them and asks the features service for it on
+every read.
 
 Everything the provider already told us is prefilled at create time from the
 team's synced league: draft type, pick order, rounds, keeper allowance. The one
@@ -49,7 +50,6 @@ from schemas.draft import (
     DraftSessionResponse,
     DraftSessionUpdate,
 )
-from services.draft_fit import normalize_punts
 from services.scoring.category_value import rankable_categories
 from services.scoring.resolver import resolve_scoring_for_room, resolve_scoring_for_team
 
@@ -370,6 +370,25 @@ def punt_options(session: DraftSession) -> list[str]:
     if not scoring.is_categories:
         return []
     return [c.key for c in rankable_categories(scoring)]
+
+
+def normalize_punts(
+    punts: Iterable[str], allowed: Iterable[str]
+) -> tuple[list[str], list[str]]:
+    """(kept, unknown) — deduped and lower-cased, in the order given.
+
+    Returns rather than raises: only the caller knows whether an unknown key is
+    a 400 or something to ignore.
+    """
+    permitted = {str(k).strip().lower() for k in allowed}
+    kept: list[str] = []
+    unknown: list[str] = []
+    for raw in punts or ():
+        key = str(raw).strip().lower()
+        if not key or key in kept or key in unknown:
+            continue
+        (kept if key in permitted else unknown).append(key)
+    return kept, unknown
 
 
 def league_prefill(league: Optional[League]) -> dict:

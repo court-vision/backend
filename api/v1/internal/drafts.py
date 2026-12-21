@@ -36,8 +36,7 @@ from schemas.draft import (
     MockAdvanceRequest,
     MockAdvanceResponse,
 )
-from services.draft_board_service import BoardSession, DraftBoardService
-from services.valuation.engine import playoff_weight_of
+from services.draft_board_service import BoardSession, DraftBoardService, playoff_weight_of
 from services.draft_import_service import DraftImportService
 from services.draft_mock_service import DraftMockService
 from services.draft_recap_service import DraftRecapService
@@ -202,6 +201,7 @@ async def delete_draft_session(session: OwnedDraftSessionContext = Depends(get_o
     responses={
         200: {"description": "Board retrieved successfully (empty data with a message before any season data exists)"},
         404: {"description": "No such session, or it does not belong to the caller"},
+        503: {"description": "The features service couldn't work the board out (PRICING_UNAVAILABLE)"},
     },
 )
 async def get_draft_session_board(
@@ -339,8 +339,8 @@ async def sync_draft_init(
     summary="Run the mock autopicker",
     description=(
         "Plays the draft forward from where it stands. `until: my_turn` runs the other seats up "
-        "to — not including — your next pick, so the room lands on the clock with the board "
-        "already scored; with no turn of yours left it runs to the end, which is how a mock "
+        "to — not including — your next pick, so the room lands on the clock at your pick; "
+        "with no turn of yours left it runs to the end, which is how a mock "
         "finishes on that button alone. `until: end` runs every remaining pick, yours included, "
         "and completes the session.\n\n"
         "Each seat takes the best available by ADP (ESPN's editorial rank where there is no ADP), "
@@ -357,7 +357,10 @@ async def sync_draft_init(
         "simulating over either would be fiction. Picks are recorded `source: mock` and undo one "
         "by one like any other.\n\n"
         "Before ESPN publishes a market snapshot for the season the seats fall back to CV value "
-        "and the response says so (`fallback`)."
+        "and the response says so (`fallback`).\n\n"
+        "The seats' picks are decided by the features service. When it can't answer, nothing is "
+        "simulated and the room is as it was (503). The board for the pick the room lands on is "
+        "its own read, with its own 503: the picks an advance recorded stay recorded."
     ),
     responses={
         200: {"description": "Advanced — see `picks_made`, `stopped_at`, `stopped_reason`, `fallback`"},
@@ -365,6 +368,7 @@ async def sync_draft_init(
         404: {"description": "No such session, or it does not belong to the caller"},
         409: {"description": "Not a mock room, a mock room already following an ESPN draft, or a draft that is not active"},
         422: {"description": "`until` is neither `my_turn` nor `end`"},
+        503: {"description": "The features service couldn't decide the picks (PRICING_UNAVAILABLE); nothing was written"},
     },
 )
 async def advance_mock_draft(
@@ -399,6 +403,7 @@ async def advance_mock_draft(
     responses={
         200: {"description": "Recap built (empty data with a message when the room has no picks)"},
         404: {"description": "No such session, or it does not belong to the caller"},
+        503: {"description": "The features service couldn't work the recap out (PRICING_UNAVAILABLE)"},
     },
 )
 async def get_draft_recap(session: OwnedDraftSessionContext = Depends(get_owned_session)):

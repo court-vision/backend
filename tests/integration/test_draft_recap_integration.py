@@ -1,30 +1,37 @@
-"""The recap over a real draft: the captured 52 picks, graded.
+"""The recap over a real draft: the captured 52 picks, sent to the features service and laid out.
 
-Reuses the replay league's fixtures, so nothing here invents a draft — the
-picks are the ones ESPN recorded (`tests/fixtures/draft_replay_4team_13round.json`)
-and the seats are the ones that made them.
+Reuses the replay league's fixtures, so nothing here invents a draft: the picks are the ones ESPN
+recorded (`tests/fixtures/draft_replay_4team_13round.json`) and the seats are the ones that made
+them.
 
-The capture's board is deliberately monotone (value descends with draft order),
-which makes the plain replay a *par* draft: every seat took exactly the player
-CV ranked at its pick. That is the property worth pinning first — a recap that
-disagrees with the board it was drafted from is broken — and the seats are
-separated afterwards by moving two players.
+No Python works a recap out since Rust plan step 5d, and no Rust binary runs here, so a stand-in
+answers for the service (`tests.features_standin.draft_recap`: a player's value is his stored
+points per game, worked by hand). What is pinned here is the backend's half over a real database:
+the request carries the room as it is stored (its picks, the board it drafted off, whose board
+grades the seats), the answer comes back on the room's own rows, and a recap the service can't
+work out is an error. The recap's arithmetic is checked in the features repo
+(`fantasy/tests/recap.rs`).
+
+The capture's board is deliberately monotone (stored points per game descend with draft order),
+so the plain replay is a par draft: every seat took exactly the player ranked at its pick.
 """
 
 import copy
 
+import httpx
 import pytest
 
 from api import deps
+from core.errors import ServiceUnavailableError
 from db.models.leagues import League
 from db.models.nba.draft_market import DraftMarket
 from schemas.draft import DraftPickCreate
-from services.draft_board_service import BoardSession, DraftBoardService
 from services.draft_recap_service import DraftRecapService
 from services.draft_service import DraftService
 from services.scoring.category_value import default_category_defs
 from services.scoring.resolver import resolve_scoring
 
+from tests import features_standin
 from tests.integration.test_draft_replay_integration import (  # noqa: F401  (fixtures)
     MY_SLOT,
     _open_room,
@@ -37,13 +44,15 @@ from tests.integration.test_draft_replay_integration import (  # noqa: F401  (fi
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 
-def _context(session_id, user_id):
-    """The route's own dependency, run against the database."""
-    return deps._owned_session(session_id, user_id)
+@pytest.fixture
+def asked(monkeypatch):
+    """The features service, stood in for. What it was asked, in order."""
+    return features_standin.serve(monkeypatch, {features_standin.DRAFT_RECAP: features_standin.draft_recap})
 
 
 async def _recap(session_id, user_id):
-    ctx = _context(session_id, user_id)
+    """The route's own dependency, run against the database, then the route's own call."""
+    ctx = deps._owned_session(session_id, user_id)
     return await DraftRecapService.get_recap(resolve_scoring(ctx.league), ctx)
 
 
@@ -54,119 +63,167 @@ async def _replay_all(team, replay, board_players, picks=None):
     return session
 
 
-async def test_the_captured_draft_recaps_pick_for_pick(team, board_players, replay):
+def _swapped(replay, count=None):
+    """The capture with its first and last player changing places: a reach and a steal."""
+    picks = copy.deepcopy(replay["picks"][:count])
+    first, last = picks[0]["espn_player_id"], picks[-1]["espn_player_id"]
+    picks[0]["espn_player_id"], picks[-1]["espn_player_id"] = last, first
+    return picks
+
+
+# ---- what the service is asked -------------------------------------------------------------------
+
+
+async def test_the_captured_draft_is_sent_pick_for_pick(team, board_players, replay, asked):
+    session = await _replay_all(team, replay, board_players)
+
+    await _recap(session.id, team.user_id)
+
+    [(path, body)] = asked                         # one room, one ask
+    assert path == "/v1/draft/recap"
+    order, mine = replay["pick_order"], replay["pick_order"][MY_SLOT - 1]
+    assert [p["overall_pick"] for p in body["picks"]] == [p["overall"] for p in replay["picks"]]
+    assert [order[p["slot"] - 1] for p in body["picks"]] == [p["team"] for p in replay["picks"]]
+    assert [p["by_me"] for p in body["picks"]] == [p["team"] == mine for p in replay["picks"]]
+    assert [p["player_id"] for p in body["picks"]] == [board_players[p["espn_player_id"]] for p in replay["picks"]]
+    assert all(p["bid"] is None for p in body["picks"])
+    # A snake in an ESPN league whose snapshot prices nobody (the fixture's auction values are all
+    # null): the seats can only be graded on CV's board
+    assert (body["draft_type"], body["grade_basis"]) == ("snake", "cv")
+
+
+async def test_the_board_the_room_drafted_off_goes_with_the_picks(team, board_players, replay, asked, league):
+    session = await _replay_all(team, replay, board_players)
+
+    await _recap(session.id, team.user_id)
+
+    board = asked[0][1]["board"]
+    assert (board["league"]["format"], board["league"]["provider"]) == ("points", "espn")
+    assert (board["league"]["league_size"], board["league"]["rounds"]) == (4, 13)
+    assert dict(board["league"]["weights"]) == league.point_weights
+    assert board["league"]["position_limits"] == {"C": 3}
+    # the pool: every stored season line, each with the points per game stored for him
+    pool = {p["player_id"]: p for p in board["players"]}
+    assert set(pool) == set(board_players.values())
+    # (the last one stored 671 points over 70 games)
+    assert [pool[900_001 + i]["fpts_avg"] for i in (0, 1, 51)] == [30.0, 29.6, round(671 / 70, 2)]
+    assert pool[900_001]["line"]["reb"] == 5.0 and pool[900_001]["source"] == "baseline"
+    # ESPN's board as the snapshot stores it: a rank and an ADP for everyone, a price for nobody
+    people = {p["player_id"]: p for p in board["people"]}
+    for pick in replay["picks"]:
+        person = people[board_players[pick["espn_player_id"]]]
+        assert (person["rank"], person["adp"], person["auction"]) == (pick["overall"], float(pick["overall"]), None)
+    # the room: whose seat is the user's, and who sits where
+    assert board["room"]["my_slot"] == MY_SLOT
+    seats = {int(seat): ids for seat, ids in board["room"]["seats"].items()}
+    assert sorted(seats) == [1, 2, 3, 4] and all(len(ids) == 13 for ids in seats.values())
+    assert seats[MY_SLOT] == sorted(
+        board_players[p["espn_player_id"]] for p in replay["picks"] if p["team"] == replay["pick_order"][MY_SLOT - 1]
+    )
+
+
+async def test_an_espn_room_sends_espns_prices_and_asks_for_grades_on_them(team, board_players, replay, asked):
+    DraftMarket.update(auction_value=100 - DraftMarket.overall_rank).execute()
     session = await _replay_all(team, replay, board_players)
 
     recap = await _recap(session.id, team.user_id)
 
+    body = asked[0][1]
+    assert body["grade_basis"] == "espn"
+    priced = [p for p in body["board"]["people"] if p.get("auction") is not None]
+    assert len(priced) == DraftMarket.select().count() == 52
+    assert all(p["auction"] == 100.0 - p["rank"] for p in priced)
+    assert (recap.meta.grade_basis, recap.meta.grade_basis_reason) == ("espn", "espn_league")
+    assert recap.meta.graded_by == "market_value_over_slot"
+
+
+async def test_a_category_league_sends_its_categories(team, board_players, replay, league, asked):
+    League.update(
+        scoring_type="categories", categories=[c.to_json() for c in default_category_defs()],
+    ).where(League.id == league.id).execute()
+    session = await _replay_all(team, replay, board_players)
+
+    recap = await _recap(session.id, team.user_id)
+
+    sent = asked[0][1]["board"]["league"]
+    assert sent["format"] == "categories" and sent["weights"] == []
+    assert [c["key"] for c in sent["categories"]] == [c.key for c in default_category_defs()]
+    rates = {c["key"]: (c["numerator"], c["denominator"]) for c in sent["categories"] if c["numerator"]}
+    assert rates == {"fg_pct": ("fgm", "fga"), "ft_pct": ("ftm", "fta")}
+    assert [c["key"] for c in sent["categories"] if not c["higher_is_better"]] == ["tov"]
+    # and the recap says what it was scored as, each standing a line per category in that order
+    assert (recap.meta.format, recap.meta.standings_basis, recap.meta.value_kind) == ("categories", "z_sum", "cat_value")
+    assert recap.meta.market_rank_type == "roto"
+    assert [c.key for c in recap.meta.categories] == [c["key"] for c in sent["categories"]]
+    assert [s.slot for s in recap.standings] == [1, 2, 3, 4]
+    for standing in recap.standings:
+        assert [line.key for line in standing.categories] == [c["key"] for c in sent["categories"]]
+        assert standing.season_value is None and standing.roto_points is not None
+
+
+# ---- how the answer is laid out ------------------------------------------------------------------
+
+
+async def test_the_answer_comes_back_on_the_rooms_own_rows(team, board_players, replay, asked):
+    session = await _replay_all(team, replay, board_players)
+
+    recap = await _recap(session.id, team.user_id)
+
+    # the room's own columns, as it recorded them
     assert [p.overall_pick for p in recap.data] == [p["overall"] for p in replay["picks"]]
     assert [p.round for p in recap.data] == [p["round"] for p in replay["picks"]]
     order = replay["pick_order"]
     assert [order[p.slot - 1] for p in recap.data] == [p["team"] for p in replay["picks"]]
-    assert [p.player_id for p in recap.data] == [
-        board_players[p["espn_player_id"]] for p in replay["picks"]
-    ]
-    assert recap.meta.picks_made == len(replay["picks"])
-    assert recap.meta.unscored == 0 and recap.meta.unattributed == 0
-    assert recap.meta.league_size == 4 and recap.meta.total_picks == 52
-    # An ESPN room grades on ESPN's board — but the fixture's snapshot prices
-    # nobody (auction values all null), so the grades fall back to CV and say so.
-    assert recap.meta.graded_by == "value_over_slot"
-    assert recap.meta.grade_basis == "cv" and recap.meta.grade_basis_reason == "no_auction_values"
-    assert recap.meta.market_rank_type == "standard"
-
-
-async def test_the_recap_prices_picks_against_the_same_board_the_room_showed(team, board_players, replay):
-    """`cv_rank` and `value` must be the board's, not a second opinion."""
-    session = await _replay_all(team, replay, board_players)
-    ctx = _context(session.id, team.user_id)
-    scoring = resolve_scoring(ctx.league)
-
-    board = await DraftBoardService.get_board(scoring, session=BoardSession.of(ctx))
-    recap = await DraftRecapService.get_recap(scoring, ctx)
-
-    # Every drafted player is off the board by now, so compare against the
-    # roster the board reports for the caller.
-    on_board = {row.player_id: row for row in board.roster}
-    mine = [p for p in recap.data if p.by_me]
-    assert mine and all(p.player_id in on_board for p in mine)
-    for pick in mine:
-        assert pick.value == on_board[pick.player_id].value
-
-
-async def test_a_draft_that_took_the_board_in_order_grades_every_seat_the_same(team, board_players, replay):
-    """The capture's value ladder descends with draft order, so every pick is
-    exactly par — and no seat may be told it drafted better than another."""
-    session = await _replay_all(team, replay, board_players)
-
-    recap = await _recap(session.id, team.user_id)
-
-    assert all(p.value_over_slot == 0.0 for p in recap.data)
+    assert [p.espn_player_id for p in recap.data] == [p["espn_player_id"] for p in replay["picks"]]
+    assert [p.player_name for p in recap.data] == [f"Replay {p['overall']:02d}" for p in replay["picks"]]
+    assert {p.source for p in recap.data} == {"manual"}
+    # the service's figures, each on the pick it answered: the stand-in values a player at his
+    # stored points per game, and the capture took the board in order
+    assert [p.value for p in recap.data[:3]] == [30.0, 29.6, 29.2]
+    assert [p.cv_rank for p in recap.data] == [p["overall"] for p in replay["picks"]]
+    assert [p.market_rank for p in recap.data] == [p["overall"] for p in replay["picks"]]
+    assert all(p.value_over_slot == 0.0 and p.surplus_cv == 0 for p in recap.data)
+    assert all(p.market_value is None and p.market_value_over_slot is None for p in recap.data)
+    # the seats and the standings, the user's seat the room's own
     assert [s.slot for s in recap.seats] == [1, 2, 3, 4]
-    assert {s.value_over_slot for s in recap.seats} == {0.0}
-    assert len({s.grade for s in recap.seats}) == 1
     assert [s.picks for s in recap.seats] == [13, 13, 13, 13]
     assert [s.is_me for s in recap.seats] == [False, False, True, False]
+    assert {s.value_over_slot for s in recap.seats} == {0.0} and len({s.grade for s in recap.seats}) == 1
+    assert [s.slot for s in recap.standings] == [1, 2, 3, 4]
+    assert all(s.season_value > 0 and s.categories == [] and s.roto_points is None for s in recap.standings)
+    assert max(recap.standings, key=lambda s: s.season_value).slot == 1      # first overall in a snake
+    # the meta: what the service said beside what the room knows
+    meta = recap.meta
+    assert (meta.graded_by, meta.unscored, meta.unattributed) == ("value_over_slot", 0, 0)
+    assert (meta.grade_basis, meta.grade_basis_reason) == ("cv", "no_auction_values")
+    assert (meta.format, meta.standings_basis, meta.market_rank_type) == ("points", "season_value", "standard")
+    assert (meta.picks_made, meta.total_picks, meta.league_size, meta.complete) == (52, 52, 4, True)
+    assert recap.message == f"52 picks graded across 4 seats; you drafted a {recap.seats[MY_SLOT - 1].grade}"
 
 
-async def test_a_reach_and_a_steal_separate_the_seats(team, board_players, replay):
-    """Move the best player in the capture to the last pick and the worst to
-    the first: two seats now sit either side of the board."""
-    picks = copy.deepcopy(replay["picks"])
-    first, last = picks[0]["espn_player_id"], picks[-1]["espn_player_id"]
-    picks[0]["espn_player_id"], picks[-1]["espn_player_id"] = last, first
-
-    session = await _replay_all(team, replay, board_players, picks=picks)
-    recap = await _recap(session.id, team.user_id)
-
-    by_slot = {seat.slot: seat for seat in recap.seats}
-    assert by_slot[1].value_over_slot < 0 and by_slot[4].value_over_slot > 0
-    assert by_slot[1].worst_pick == 1 and by_slot[4].best_pick == 52
-    assert [by_slot[s].grade for s in (1, 2, 3, 4)] == ["D", "B", "B", "A"]
-    # The two untouched seats drafted par and are told so.
-    assert by_slot[2].value_over_slot == by_slot[3].value_over_slot == 0.0
-
-
-async def test_an_espn_room_grades_on_espns_board_once_the_snapshot_prices_players(team, board_players, replay):
-    """With auction values on the snapshot the seats grade on ESPN's ladder:
-    the capture took ESPN's board in order, so every pick is par there too,
-    and CV's pricing still rides beside it."""
+async def test_a_reach_and_a_steal_land_on_the_seats_that_made_them(team, board_players, replay, asked):
+    """The best player in the capture goes last and the worst first, on a board ESPN prices: what
+    the service answers for picks 1 and 52 shows on those picks and on seats 1 and 4."""
     DraftMarket.update(auction_value=100 - DraftMarket.overall_rank).execute()
-    session = await _replay_all(team, replay, board_players)
+    session = await _replay_all(team, replay, board_players, picks=_swapped(replay))
 
     recap = await _recap(session.id, team.user_id)
 
-    assert recap.meta.grade_basis == "espn" and recap.meta.grade_basis_reason == "espn_league"
-    assert recap.meta.graded_by == "market_value_over_slot"
-    assert all(p.market_value_over_slot == 0.0 for p in recap.data)
-    assert all(p.surplus_espn == 0 for p in recap.data)
-    assert all(p.value_over_slot == 0.0 for p in recap.data)
-    assert {s.market_value_over_slot for s in recap.seats} == {0.0}
-    assert all(s.unpriced == 0 for s in recap.seats)
-    assert len({s.grade for s in recap.seats}) == 1
-
-
-async def test_a_reach_and_a_steal_separate_the_seats_on_espns_board(team, board_players, replay):
-    DraftMarket.update(auction_value=100 - DraftMarket.overall_rank).execute()
-    picks = copy.deepcopy(replay["picks"])
-    first, last = picks[0]["espn_player_id"], picks[-1]["espn_player_id"]
-    picks[0]["espn_player_id"], picks[-1]["espn_player_id"] = last, first
-
-    session = await _replay_all(team, replay, board_players, picks=picks)
-    recap = await _recap(session.id, team.user_id)
-
+    reach, steal = recap.data[0], recap.data[-1]
+    assert (reach.player_name, reach.market_rank, reach.surplus_espn, reach.market_value) == ("Replay 52", 52, 51, 48.0)
+    assert (steal.player_name, steal.market_rank, steal.surplus_espn, steal.market_value) == ("Replay 01", 1, -51, 99.0)
+    assert (reach.market_value_over_slot, steal.market_value_over_slot) == (-51.0, 51.0)
     by_slot = {seat.slot: seat for seat in recap.seats}
-    assert by_slot[1].market_value_over_slot < 0 and by_slot[4].market_value_over_slot > 0
+    assert (by_slot[1].market_value_over_slot, by_slot[4].market_value_over_slot) == (-51.0, 51.0)
     assert by_slot[1].worst_pick == 1 and by_slot[4].best_pick == 52
-    assert [by_slot[s].grade for s in (1, 2, 3, 4)] == ["D", "B", "B", "A"]
     assert by_slot[2].market_value_over_slot == by_slot[3].market_value_over_slot == 0.0
-    # The pick that reached: ESPN's #52 taken first, 51 places early.
-    assert recap.data[0].surplus_espn == 51 and recap.data[-1].surplus_espn == -51
+    assert all(s.unpriced == 0 for s in recap.seats)
+    assert by_slot[4].position < by_slot[2].position == by_slot[3].position < by_slot[1].position
 
 
-async def test_an_unresolved_pick_is_graded_around_never_dropped(team, board_players, replay):
-    """A pick recorded before its player reached `nba.players` — the lag
-    `usr.draft_picks` was shaped to carry."""
+async def test_an_unresolved_pick_is_sent_without_a_player_and_never_dropped(team, board_players, replay, asked):
+    """A pick recorded before its player reached `nba.players`: the lag `usr.draft_picks` was
+    shaped to carry."""
     session = await _replay_all(team, replay, board_players, picks=replay["picks"][:8])
     await DraftService.add_pick(
         session.id, DraftPickCreate(espn_player_id=987654, player_name="Not In The Pool")
@@ -174,197 +231,63 @@ async def test_an_unresolved_pick_is_graded_around_never_dropped(team, board_pla
 
     recap = await _recap(session.id, team.user_id)
 
+    sent = asked[0][1]["picks"]
+    assert [p["overall_pick"] for p in sent] == list(range(1, 10))
+    assert sent[-1]["player_id"] is None and sent[-1]["slot"] is not None
     lagging = recap.data[-1]
     assert lagging.overall_pick == 9 and lagging.player_id is None
     assert lagging.value is None and lagging.value_over_slot is None
-    assert lagging.player_name == "Not In The Pool"
+    assert (lagging.player_name, lagging.espn_player_id) == ("Not In The Pool", 987654)
     assert recap.meta.unscored == 1
     charged = next(s for s in recap.seats if s.slot == lagging.slot)
     assert charged.unscored == 1 and charged.picks > charged.unscored
     assert recap.meta.complete is False
 
 
-async def test_a_category_league_projects_roto_standings_from_the_same_draft(team, board_players, replay, league):
-    """Same 52 picks, scored as a 9-cat league: every category is ranked and
-    the roto pot is spent exactly."""
-    League.update(
-        scoring_type="categories",
-        categories=[c.to_json() for c in default_category_defs()],
-    ).where(League.id == league.id).execute()
-
-    session = await _replay_all(team, replay, board_players)
-    recap = await _recap(session.id, team.user_id)
-
-    assert recap.meta.format == "categories" and recap.meta.standings_basis == "z_sum"
-    assert recap.meta.value_kind == "cat_value"
-    assert len(recap.standings) == 4
-    for index, category in enumerate(recap.meta.categories):
-        awarded = sum(s.categories[index].roto_points for s in recap.standings)
-        assert awarded == 4 * 5 / 2, category.key
-    for standing in recap.standings:
-        assert len(standing.h2h) == 3
-        assert all(c.won + c.lost + c.tied == len(recap.meta.categories) for c in standing.h2h)
-        assert standing.expected_wins is not None
-        assert standing.season_value is None
-    assert sum(s.roto_points for s in recap.standings) == len(recap.meta.categories) * 10
-
-
-async def test_a_points_league_projects_season_value_per_seat(team, board_players, replay):
-    session = await _replay_all(team, replay, board_players)
-
-    recap = await _recap(session.id, team.user_id)
-
-    assert recap.meta.standings_basis == "season_value"
-    assert [s.slot for s in recap.standings] == [1, 2, 3, 4]
-    assert all(s.season_value and s.season_value > 0 for s in recap.standings)
-    assert all(s.categories == [] and s.roto_points is None for s in recap.standings)
-    # Seat 1 drafted first overall in a snake, so it holds the most value.
-    assert max(recap.standings, key=lambda s: s.season_value).slot == 1
-
-
-async def test_a_room_with_no_picks_answers_rather_than_failing(team, replay, board_players):
+async def test_a_room_with_no_picks_is_asked_about_too(team, replay, board_players, asked):
     session = await _open_room(team, replay)
 
     recap = await _recap(session.id, team.user_id)
 
+    assert asked[0][1]["picks"] == []
     assert recap.data == [] and recap.seats == [] and recap.standings == []
     assert recap.meta.picks_made == 0 and recap.meta.complete is False
     assert recap.message == "No picks recorded yet"
 
 
-async def test_a_mock_the_autopicker_played_recaps_end_to_end(team, board_players, replay):
-    """The path a user can walk today without touching ESPN: open a mock, let
-    CV play every seat, read the grades. It is also the seam between the
-    autopicker's `source: mock` picks and the recap that reads them."""
-    from schemas.draft import DraftSessionCreate, MockAdvanceRequest
-    from services.draft_mock_service import DraftMockService
-
-    session = (await DraftService.create_session(
-        team.user_id, DraftSessionCreate(team_id=team.team_id, kind="mock", my_slot=MY_SLOT)
-    )).data
-    advanced = (await DraftMockService.advance(session.id, MockAdvanceRequest(until="end"))).data
-    # The last seat cannot fill pick 52 without a fourth centre, so the
-    # autopicker stops rather than breaching the cap — and the room is still
-    # recappable, which is the case a status gate would have refused.
-    assert advanced.picks_made == 51 and advanced.stopped_reason == "cap_blocked"
-
-    recap = await _recap(session.id, team.user_id)
-
-    assert recap.meta.picks_made == 51 and recap.meta.complete is False
-    assert {p.source for p in recap.data} == {"mock"}
-    assert len(recap.seats) == 4 and all(s.grade for s in recap.seats)
-    assert sum(s.picks for s in recap.seats) == 51
-    # The autopicker drafts by ADP, which here descends with value, so the
-    # seats end up close: nothing separates them by more than a round's worth.
-    spread = max(s.value_over_slot for s in recap.seats) - min(s.value_over_slot for s in recap.seats)
-    assert spread < max(p.value for p in recap.data if p.value)
+# ---- a recap the service can't work out ----------------------------------------------------------
 
 
-# ---- the features service works the recap out (Rust plan step 5b) -----------------------------
-
-PICK_FIELDS = (
-    "overall_pick", "player_id", "team", "value", "cv_rank", "market_rank", "adp", "surplus_cv", "surplus_market",
-    "value_over_slot", "market_value", "surplus_espn", "market_value_over_slot", "market_value_over_bid",
-)
+def _no_route(payload):
+    raise httpx.ConnectError("no route")
 
 
-def _as_answered(recap) -> dict:
-    """A Python recap written the way the features service answers one (`fantasy::recap::RecapAnswer`).
-    The numbers are the Python's own, so laying this out must give the Python recap back."""
-    return {
-        "picks": [{field: getattr(pick, field) for field in PICK_FIELDS} for pick in recap.data],
-        "seats": [seat.model_dump() for seat in recap.seats],
-        "standings": [standing.model_dump() for standing in recap.standings],
-        "graded_by": recap.meta.graded_by,
-        "unscored": recap.meta.unscored,
-        "unattributed": recap.meta.unattributed,
-        "live_as_of": None,
-        "engine": None,
-        "ms": 1.0,
-    }
+def _a_pick_short(payload):
+    answer = features_standin.draft_recap(payload)
+    return {**answer, "picks": answer["picks"][:-1]}
 
 
-def _serve(monkeypatch, post):
-    """Set the features service up, with `post` standing in for it."""
-    from collections import deque
-
-    from pydantic import SecretStr
-
-    from core.settings import settings
-    from services import optimizer_client, optimizer_shadows
-
-    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
-    monkeypatch.setattr(optimizer_client, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
-    monkeypatch.setattr(optimizer_client, "post", post)
+def _another_rooms_seats(payload):
+    answer = features_standin.draft_recap(payload)
+    return {**answer, "seats": answer["seats"][:-1]}
 
 
-@pytest.mark.parametrize("scored", ["points", "categories"])
-async def test_the_services_answer_is_laid_out_as_the_python_recap(
-    team, board_players, replay, league, monkeypatch, scored
-):
-    """What the backend reads for the service and how it lays the answer out, against the Python
-    recap of the same room: a reach and a steal, an ESPN-priced board, a pick whose player never
-    resolved. The arithmetic itself is checked in the features repo."""
-    import json
+@pytest.mark.parametrize("answers", [_no_route, _a_pick_short, _another_rooms_seats])
+async def test_a_recap_the_service_cant_work_out_is_an_error(team, board_players, replay, monkeypatch, answers):
+    """Nobody else works one out: the page and Dime's recap tool get a 503."""
+    session = await _replay_all(team, replay, board_players, picks=replay["picks"][:8])
+    asked = features_standin.serve(monkeypatch, {features_standin.DRAFT_RECAP: answers})
 
-    if scored == "categories":
-        League.update(
-            scoring_type="categories", categories=[c.to_json() for c in default_category_defs()],
-        ).where(League.id == league.id).execute()
-    DraftMarket.update(auction_value=100 - DraftMarket.overall_rank).execute()
-    picks = copy.deepcopy(replay["picks"][:30])
-    first, last = picks[0]["espn_player_id"], picks[-1]["espn_player_id"]
-    picks[0]["espn_player_id"], picks[-1]["espn_player_id"] = last, first
-    session = await _replay_all(team, replay, board_players, picks=picks)
-    await DraftService.add_pick(session.id, DraftPickCreate(espn_player_id=987654, player_name="Not In The Pool"))
+    with pytest.raises(ServiceUnavailableError) as raised:
+        await _recap(session.id, team.user_id)
 
-    python = await _recap(session.id, team.user_id)
-    assert python.meta.unscored == 1 and python.meta.grade_basis == "espn"
-
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append((path, payload))
-        return _as_answered(python)
-
-    _serve(monkeypatch, post)
-
-    # The Python recap answers when the service's can't be laid out, and it would equal itself:
-    # make it fail, so what is compared is the layout of the service's answer.
-    def no_python(*args, **kwargs):
-        raise AssertionError("the Python recap answered")
-
-    from services import draft_recap_service
-
-    monkeypatch.setattr(draft_recap_service, "build_recap", no_python)
-    served = await _recap(session.id, team.user_id)
-
-    assert served == python
-    [(path, payload)] = asked
-    assert path == "/v1/draft/recap"
-    json.dumps(payload, allow_nan=False)
-    # every pick in pick order, the unresolved one with no player
-    assert [p["overall_pick"] for p in payload["picks"]] == list(range(1, 32))
-    assert payload["picks"][-1]["player_id"] is None
-    assert [p["player_id"] for p in payload["picks"][:-1]] == [p.player_id for p in python.data[:-1]]
-    assert (payload["grade_basis"], payload["draft_type"]) == ("espn", "snake")
-    # the board the room drafted off, each ranked player with ESPN's price for him
-    board = payload["board"]
-    assert board["league"]["league_size"] == 4 and board["league"]["format"] == scored
-    priced = [p for p in board["people"] if p.get("auction") is not None]
-    assert len(priced) == DraftMarket.select().count()
-    assert {p["player_id"] for p in board["players"]} >= {p.player_id for p in python.data if p.value is not None}
+    assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
+    assert len(asked) == 1
 
 
-async def test_the_recap_is_pythons_when_the_service_cant_answer(team, board_players, replay, monkeypatch):
-    import httpx
+async def test_without_the_service_set_up_the_recap_is_an_error(team, board_players, replay, monkeypatch):
+    session = await _replay_all(team, replay, board_players, picks=replay["picks"][:8])
+    features_standin.no_service(monkeypatch)
 
-    session = await _replay_all(team, replay, board_players)
-    python = await _recap(session.id, team.user_id)
-
-    def post(path, payload, timeout):
-        raise httpx.ConnectError("no route")
-
-    _serve(monkeypatch, post)
-    assert await _recap(session.id, team.user_id) == python
+    with pytest.raises(ServiceUnavailableError):
+        await _recap(session.id, team.user_id)

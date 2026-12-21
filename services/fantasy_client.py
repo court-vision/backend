@@ -36,8 +36,9 @@ matchup's `streaming_line.MatchupLine`, with your players' points per game besid
   step 5b the draft recap (`draft_recap`, asked by `services.draft_recap_engine`) and the mock
   seats' picks (`draft_mock`, asked by `services.draft_mock_service`). Step 5c adds the category
   scores of a pool of stat lines (`stats_categories`, asked by `services.category_scores_engine`):
-  the stats rankings, a category league's recent value and Dime's matchup-weighted values. They
-  are the kinds Python still answers when the service can't, until their own twins are deleted (5d).
+  the stats rankings, a category league's recent value and Dime's matchup-weighted values.
+- Step 5d deleted their Python twins too: a board, a recap, a mock seat's pick or a pool's category
+  scores the service can't answer is the same 503.
 """
 
 from __future__ import annotations
@@ -84,17 +85,16 @@ TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
             "players_season": httpx.Timeout(2.0, connect=0.5),
             # Two rosters' games left price in well under a millisecond; Dime and the Home desk wait on it
             "matchup_whatif": httpx.Timeout(2.0, connect=0.5),
-            # A room's board values in a few tens of milliseconds; the room refetches it on every pick,
-            # and Python still answers when the service can't (`services.draft_board_engine`)
+            # A room's board values in a few tens of milliseconds; the room refetches it on every pick
+            # (`services.draft_board_engine`)
             "draft_board": httpx.Timeout(5.0, connect=0.5),
             # A recap values the same pool once and grades the picks (`services.draft_recap_engine`)
             "draft_recap": httpx.Timeout(5.0, connect=0.5),
             # The mock seats' picks are a few hundred draws; the room waits on them with nothing
-            # written yet, and Python still answers when the service can't (`services.draft_mock_service`)
+            # written yet (`services.draft_mock_service`)
             "draft_mock": httpx.Timeout(3.0, connect=0.5),
             # A pool of some 500 lines scores in a few milliseconds; a rankings page, the streamer
-            # list and Dime's plan wait on it, and Python still answers when the service can't
-            # (`services.category_scores_engine`)
+            # list and Dime's plan wait on it (`services.category_scores_engine`)
             "stats_categories": httpx.Timeout(2.0, connect=0.5)}
 # Answered with or without engine state: the day's plan orders by the board's own values when the
 # engine has none (`services.day_plan`), the streamer list by the stored averages (`services.stream_rank`).

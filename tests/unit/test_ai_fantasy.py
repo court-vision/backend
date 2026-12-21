@@ -815,6 +815,24 @@ def test_the_matchup_value_weighs_the_close_categories(lanes, monkeypatch):
 
 
 @pytest.mark.unit
+def test_a_matchup_the_service_cant_weigh_is_an_error_never_a_plan(lanes, monkeypatch):
+    """Rust plan step 5d: the matchup's weights and values are the features service's alone. When it
+    can't answer, the tool ends in the service's error (the runner hands Dime that as the tool's
+    result) and no plan is asked for on values worked out here."""
+    lanes.scoring = CATEGORY
+    totals = {k: 10.0 for k in CATEGORY.categories.keys}
+    lanes.matchup = matchup([], scoring_format="categories", projected_categories=cats(totals, dict(totals, pts=10.5)))
+
+    async def matchup_values(scoring, margins, games):
+        raise optimizer_client.unavailable()
+    monkeypatch.setattr(fantasy, "_matchup_values", matchup_values)
+    monkeypatch.setattr(optimizer_client, "answer_plan", lambda *a, **k: pytest.fail("planned"))
+
+    with pytest.raises(ServiceUnavailableError):
+        plan(value="matchup")
+
+
+@pytest.mark.unit
 def test_a_provider_without_transactions_is_refused(lanes):
     lanes.transactions = False
     with pytest.raises(AppError, match="ESPN league"):

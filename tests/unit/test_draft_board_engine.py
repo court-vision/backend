@@ -1,12 +1,13 @@
 """
 services.draft_board_engine: the Draft lab's board worked out by the features service (Rust plan
-step 5a), with the reads stubbed (no database) and the service stood in for.
+steps 5a and 5d), with the reads stubbed (no database) and the service stood in for.
 
 The backend sends one room's facts as the service takes them (`request_of`), lays the answer out in
 rows (`response_of`: names, ESPN's ranks, the stored boards' moves, the order the room asked for),
-and `DraftBoardService.get_board` asks the service first. When the service isn't set up, can't
-answer, or answers something that can't be laid out, the Python board still answers (until step 5d).
-The numbers themselves are checked against the Python in the features repo (`fantasy/tests/draft.rs`).
+and `DraftBoardService.get_board` is that trip. No Python works a board out: when the service isn't
+set up, can't answer, or answers something that can't be laid out, the board is a 503
+(`PRICING_UNAVAILABLE`). The numbers themselves are checked in the features repo
+(`fantasy/tests/draft.rs`).
 """
 
 import asyncio
@@ -20,6 +21,7 @@ import pytest
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 
+from core.errors import ServiceUnavailableError
 from core.settings import settings
 from db import base as db_base
 from db.models.nba.daily_rankings import BOARD_CATEGORIES, BOARD_POINTS
@@ -27,19 +29,14 @@ from services import draft_board_engine as engine
 from services import draft_live
 from services import optimizer_client as oc
 from services import optimizer_shadows
-from services.draft_board_service import (
-    BoardInputs,
-    BoardSession,
-    DraftBoardService,
-    _Picks,
-    _Priors,
-    _SeasonReads,
-)
-from services.draft_congestion import SampleWeek
+from services.draft_board_service import BoardSession, DraftBoardService, _Picks, _Priors, _SeasonReads
 from services.draft_in_season import DatedWeek
+from services.fantasy_weeks import SampleWeek
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
 from services.scoring.resolver import resolve_scoring
+
+from tests import features_standin
 
 pytestmark = pytest.mark.unit
 
@@ -128,7 +125,7 @@ def in_season_reads() -> _SeasonReads:
     return _SeasonReads(
         first_day=TODAY, rows=[row(WEMBY, "Victor Wembanyama", 58.0, "SAS", pts=28.0, reb=12.0)],
         as_of=date(2026, 12, 10), injuries={GUARD: "DAY_TO_DAY"},
-        calendar=facts().calendar, live=None,
+        calendar=facts().calendar,
         ranks=draft_live.StoredRanks(as_of=TODAY, day=date(2026, 12, 10), week=date(2026, 12, 4), boards=boards),
     )
 
@@ -411,21 +408,12 @@ def test_a_category_board_carries_its_needs_and_punts():
     assert resp.meta.market_rank_type == "roto" and resp.meta.value_kind == "cat_value"
 
 
-# ---- the whole trip, and the Python behind it ---------------------------------------------------
-
-
-def python_inputs() -> BoardInputs:
-    """The same room as the Python board reads it (one player is enough to tell the two apart)."""
-    found = facts()
-    return BoardInputs(
-        season=SEASON, pool=[found.priors.pool[GUARD]], source={GUARD: "baseline"},
-        market=found.market, positions=found.positions, names=found.names,
-    )
+# ---- the whole trip ----------------------------------------------------------------------------
 
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and both paths' reads stubbed."""
+    """The service set up, an empty dashboard queue, and the reads stubbed."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(optimizer_shadows, "_rows", deque())
@@ -435,8 +423,6 @@ def service(monkeypatch):
 
     monkeypatch.setattr(db_base, "run_db", run_db)
     monkeypatch.setattr(engine, "fetch_facts", lambda my_ids, session_id=None: facts())
-    monkeypatch.setattr(DraftBoardService, "_fetch_inputs",
-                        staticmethod(lambda my_ids, session_id=None: python_inputs()))
     return monkeypatch
 
 
@@ -514,10 +500,19 @@ def test_a_player_nobody_can_name_is_left_off_without_a_second_ask(service):
     assert NEWCOMER not in {r.player_id for r in resp.data}
 
 
+def no_board(logs):
+    """What a board nobody could work out leaves behind: one logged failure, with the room it was
+    for, and one failed row for the dashboard."""
+    [failure] = [entry for entry in logs if entry["event"] == "optimizer_answer_failed"]
+    assert (failure["endpoint"], failure["session_id"]) == ("draft_board", 7)
+    assert shadow_rows() == [("draft_board", "failed")]
+    return failure
+
+
 @pytest.mark.parametrize("bad_id", ["9", None, True, 9.5])
 def test_a_second_answer_is_checked_like_the_first(service, bad_id):
-    """The second ask's answer passes the same check: a row whose id is no whole number sends the
-    board to Python, where a name lookup would have dropped the row without a word."""
+    """The second ask's answer passes the same check: a row whose id is no whole number fails the
+    board, where a name lookup would have dropped the row without a word."""
     first = answer()
     first["players"].append(valued(NEWCOMER, 4, 12.0, source="live", team="T09", room_rank=3, room_score=-40.0))
     second = answer()
@@ -528,13 +523,12 @@ def test_a_second_answer_is_checked_like_the_first(service, bad_id):
     service.setattr(oc, "post", lambda *a, **k: answers.pop(0))
     service.setattr(DraftBoardService, "_read_people", staticmethod(
         lambda wanted: ({NEWCOMER: "F"}, {NEWCOMER: ("Made-up Newcomer", 509)}, {NEWCOMER: "T09"})))
-    with capture_logs() as logs:
-        resp = board()
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
+        board()
 
     assert answers == []
-    assert [r.player_id for r in resp.data if r.value is not None] == [GUARD]
-    assert "draft_board_python_answered" in [entry["event"] for entry in logs]
-    assert shadow_rows() == [("draft_board", "failed")]
+    assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
+    no_board(logs)
 
 
 @pytest.mark.parametrize("failure", [
@@ -542,22 +536,20 @@ def test_a_second_answer_is_checked_like_the_first(service, bad_id):
     httpx.ReadTimeout("slow"),
     httpx.HTTPStatusError("503", request=httpx.Request("POST", "http://features.test/v1/draft/board"),
                           response=httpx.Response(503, json={"error": "an in-season board needs the engine's state"})),
+    # a question the service refuses as malformed is the backend's own mistake, not the user's
     httpx.HTTPStatusError("400", request=httpx.Request("POST", "http://features.test/v1/draft/board"),
                           response=httpx.Response(400, json={"error": "no", "code": "DRAFT_BAD_REQUEST"})),
 ])
-def test_python_answers_when_the_service_cant(service, failure):
+def test_a_board_the_service_cant_answer_is_an_error(service, failure):
     def post(*args, **kwargs):
         raise failure
 
     service.setattr(oc, "post", post)
-    with capture_logs() as logs:
-        resp = board()
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
+        board()
 
-    # the Python board: its one player
-    assert [r.player_id for r in resp.data if r.value is not None] == [GUARD]
-    events = [entry["event"] for entry in logs]
-    assert "optimizer_answer_failed" in events and "draft_board_python_answered" in events
-    assert shadow_rows() == [("draft_board", "failed")]
+    assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
+    no_board(logs)
 
 
 @pytest.mark.parametrize("broken", [
@@ -568,22 +560,129 @@ def test_python_answers_when_the_service_cant(service, failure):
     {"players": [{"cv_rank": 1, "value": 55.2}]},       # a row that names nobody
     {"players": ["Victor Wembanyama"]},                 # a row that is no row
 ])
-def test_python_answers_when_the_answer_cant_be_laid_out(service, broken):
+def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken):
     service.setattr(oc, "post", lambda *a, **k: answer(**broken))
-    with capture_logs() as logs:
-        resp = board()
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
+        board()
 
-    assert [r.player_id for r in resp.data if r.value is not None] == [GUARD]
-    assert "draft_board_python_answered" in [entry["event"] for entry in logs]
-    assert shadow_rows() == [("draft_board", "failed")]
+    assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
+    no_board(logs)
 
 
-def test_without_the_service_the_board_is_pythons_and_nothing_is_asked(service):
-    service.setattr(settings, "features_token", None)
+def test_without_the_service_the_board_is_an_error_and_nothing_is_asked(service):
+    service.setattr(oc, "FEATURES_SERVER_ENDPOINT", "")
     service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
-    service.setattr(engine, "fetch_facts", lambda *a, **k: pytest.fail("read for the service"))
+
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
+        board()
+
+    assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
+    assert "isn't set up" in no_board(logs)["detail"]
+
+
+# ---- the stand-in the room tests read a board from, by hand -------------------------------------
+
+
+def standin_board(scoring=None, room=None, picked=frozenset(), mine=frozenset()):
+    scoring = scoring or resolve_scoring(league())
+    body = engine.request_of(scoring, picked, mine, facts(), room or session())
+    found = features_standin.draft_board(body)
+    engine._check(found)
+    return body, found
+
+
+def test_the_stand_in_values_a_pool_by_the_points_its_rows_carry():
+    """`tests.features_standin.draft_board`: the guard's stored 31.5 a game, then the two
+    projections on their lines' points (26.0 and 22.0), which the real service scores itself."""
+    _, found = standin_board()
+
+    assert [(p["player_id"], p["cv_rank"], p["value"], p["value_source"]) for p in found["players"]] == [
+        (GUARD, 1, 31.5, "baseline"), (WEMBY, 2, 26.0, "projection"), (WING, 3, 22.0, "projection")]
+    by_id = {p["player_id"]: p for p in found["players"]}
+    # the wing is drafted (seat 2): off the room's ladder, still on the big board
+    assert by_id[WING]["available"] is False and by_id[WING]["room_rank"] is None
+    assert (by_id[GUARD]["room_rank"], by_id[WEMBY]["room_rank"]) == (1, 2)
+    # a season is his projected games, 70 with none
+    assert (by_id[WEMBY]["season_games"], by_id[WEMBY]["season_value"]) == (72.0, 1872.0)
+    assert (by_id[GUARD]["season_games"], by_id[GUARD]["season_value"]) == (70.0, 2205.0)
+    # ESPN has Wemby second and he is second here; the guard ESPN doesn't rank
+    assert (by_id[WEMBY]["market_delta"], by_id[GUARD]["market_delta"]) == (0, None)
+    # where he plays now, else his pool row's team
+    assert (by_id[WEMBY]["team"], by_id[GUARD]["team"], by_id[WING]["team"]) == ("SAS", "T01", "T03")
+    # my next pick is 4: ADP 1.8 is gone by then, and nobody says when the guard goes
+    assert (by_id[WEMBY]["availability"], by_id[GUARD]["availability"]) == ("gone", None)
+    # the rookie only ESPN ranks has no value
+    assert found["market_only"] == [{"player_id": ROOKIE, "team": "T04", "playoff": None, "availability": "gone",
+                                     "cap_blocked": False, "injury_status": "OUT"}]
+    assert [(c["player_id"], c["score"], c["source"]) for c in found["recommendations"]] == [
+        (GUARD, 2205.0, "cv"), (WEMBY, 1872.0, "cv")]
+    for card in found["recommendations"]:
+        assert sum(c["value"] for c in card["components"] if c["in_score"]) == card["score"]
+    assert found["counts"] == {"pool": 3, "projection": 2, "baseline": 1}
+    assert found["fit"] is None and found["in_season"] is None and found["rank_source"] == "cv"
+    # three starting seats, the one week sent, and the one player of mine on a team
+    assert found["congestion"] == {"benched_per_week": 0.0, "benched_season": 0.0, "sample_weeks": [8],
+                                   "season_weeks": 1, "slots": 3, "stacks": [], "no_team": [], "evaluated": 2}
+
+
+def test_the_stand_in_holds_me_to_a_cap_and_orders_the_cards_as_the_room_asks():
+    # a league that rosters no centre at all: Wemby is one too many
+    capped = SimpleNamespace(**{**vars(league()), "position_limits": {"C": 0}})
+    _, found = standin_board(resolve_scoring(capped))
+    by_id = {p["player_id"]: p for p in found["players"]}
+    assert by_id[WEMBY]["cap_blocked"] is True and by_id[WEMBY]["room_rank"] is None
+    assert [c["player_id"] for c in found["recommendations"]] == [GUARD]
+
+    # ESPN's order: Wemby (ESPN's second) before the guard it doesn't rank
+    _, espn = standin_board(room=session(rank_source="espn"))
+    assert espn["rank_source"] == "espn"
+    assert [(c["player_id"], c["source"]) for c in espn["recommendations"]] == [(WEMBY, "espn"), (GUARD, "espn")]
+
+
+def test_the_stand_in_reads_a_category_room_off_its_seats():
+    scoring = resolve_scoring(league(scoring_type="categories", category_win_mode="each_category",
+                                     categories=nine_cat()))
+    # my seat (1) holds a player no line values; seat 2 holds the wing (22 points, 6 rebounds)
+    _, found = standin_board(scoring, room=session(punts=("tov", "nope")))
+
+    fit = found["fit"]
+    assert (fit["punts"], fit["pace_source"], fit["seats_drafted"]) == (["tov"], "seats", 1)
+    needs = {n["key"]: n for n in fit["needs"]}
+    assert needs["pts"] == {"key": "pts", "label": "PTS", "mine": 0.0, "pace": 22.0, "need": 22.0, "weight": 1.0,
+                            "punted": False, "my_rank": 2, "seats": 2}
+    # fewer turnovers is better: level with a seat that has none either
+    assert (needs["tov"]["punted"], needs["tov"]["weight"], needs["tov"]["my_rank"]) == (True, 0.0, 1)
+    assert all(p["fit_value"] == p["value"] for p in found["players"])
+
+    # before anybody else drafts there is no seat to pace against
+    alone = engine.BoardFacts(**{**vars(facts()), "picks": _Picks()})
+    body = engine.request_of(scoring, frozenset(), frozenset(), alone, session())
+    opening = features_standin.draft_board(body)["fit"]
+    assert (opening["pace_source"], opening["seats_drafted"]) == ("tier", 0)
+    assert all(n["my_rank"] is None and n["seats"] is None for n in opening["needs"])
+
+
+def test_the_stand_in_says_a_board_is_in_season_and_shows_this_seasons_games():
+    body = engine.request_of(resolve_scoring(league()), frozenset(), frozenset(), facts(in_season_reads()), session())
+    found = features_standin.draft_board(body)
+
+    by_id = {p["player_id"]: p for p in found["players"]}
+    # the values are the pool's still; this season's games sit beside them
+    assert (by_id[WEMBY]["value"], by_id[WEMBY]["season_gp"], by_id[WEMBY]["season_fpts_avg"]) == (26.0, 60, 58.0)
+    assert by_id[GUARD]["season_gp"] is None and by_id[GUARD]["injury_status"] == "DAY_TO_DAY"
+    assert found["in_season"]["games_from"] == "2026-12-11" and found["in_season"]["blended"] == 1
+
+
+def test_the_stand_ins_answer_is_laid_out_as_a_board(service):
+    asked = features_standin.serve(service, {features_standin.DRAFT_BOARD: features_standin.draft_board})
 
     resp = board()
 
-    assert [r.player_id for r in resp.data if r.value is not None] == [GUARD]
-    assert shadow_rows() == []
+    [(path, payload)] = asked
+    assert path == "/v1/draft/board" and payload["room"]["my_next_pick"] == 8
+    # an ESPN league: the rookie at his ESPN rank, Wemby at his, the guard ESPN doesn't rank last
+    assert [(r.player_id, r.value, r.cv_rank) for r in resp.data] == [
+        (ROOKIE, None, None), (WEMBY, 26.0, 2), (GUARD, 31.5, 1)]
+    assert [(c.player_id, c.name) for c in resp.recommendations] == [
+        (GUARD, "Made-up Guard"), (WEMBY, "Victor Wembanyama")]
+    assert resp.recommendations[0].reason == "Made-up Guard: +2205.0 over replacement"

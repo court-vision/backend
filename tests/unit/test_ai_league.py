@@ -326,12 +326,11 @@ def test_best_available_can_be_one_position(room):
 
 
 def test_recommendations_ask_for_no_more_than_the_board_scores(room):
-    from services.draft_board_service import RECOMMENDATION_COUNT
-
-    assert league.BOARD_RECOMMENDATIONS == RECOMMENDATION_COUNT
+    # five cards: what the features service scores (`fantasy::draft::RECOMMENDATION_COUNT`)
+    assert league.BOARD_RECOMMENDATIONS == 5
     schema = league.GET_DRAFT_BOARD["input_schema"]["properties"]["recommendations"]
-    assert schema["maximum"] == RECOMMENDATION_COUNT
-    out = _run("get_draft_board", {"room_id": 5, "recommendations": RECOMMENDATION_COUNT + 1})
+    assert schema["maximum"] == league.BOARD_RECOMMENDATIONS
+    out = _run("get_draft_board", {"room_id": 5, "recommendations": league.BOARD_RECOMMENDATIONS + 1})
     assert out.is_error and "Invalid input" in out.content
 
 
