@@ -20,8 +20,8 @@ fantasy basketball and every hold shows up in the next plan.
               out, the fill is free to move him.
               A lineup chip that benches a player who plays that day pins him for
               its day when it is sent (`pin_benched`), so the fill doesn't start him
-              again; one with no game, or out, gets no pin (the fill never starts him,
-              and a pin wouldn't bind him)
+              again; one with no game, or out by ESPN and by our verdict, gets no
+              pin (the fill never starts him, and a pin wouldn't bind him)
 
 A hold is read only through its last day (`live_holds`), so none outlives its
 date and nothing sweeps them. Holds steer the automations and Dime's proposals,
@@ -229,12 +229,19 @@ async def clear(team_id: int, hold_id: int, *, by: str = "user", now: Optional[d
     return await _clear(team_id, hold_id, by, now or datetime.now(timezone.utc))
 
 
-def playable_ids(board: Any) -> frozenset[int]:
+def playable_ids(board: Any, verdicts: Optional[Mapping[int, tuple[str, Optional[str]]]] = None) -> frozenset[int]:
     """ESPN ids of the players who play the board's day (a game, and not OUT; a doubtful player counts,
     since the fill can start him over an idle or out starter): the only benched players the fill could
-    start again, so the only ones a sent lineup chip pins, and the ones a pin binds (`day_plan.held`)."""
+    start again, so the only ones a sent lineup chip pins, and the ones a pin binds (`day_plan.held`).
+
+    Not OUT by ESPN's status, or by our verdict where `verdicts` (`board_verdicts`) holds one: the fill
+    plans on our verdicts, so a player ESPN still lists as out whom our verdict clears can be started
+    again and needs his pin, and one only ESPN has playing keeps the pin he got before."""
     from services.lineup_editor_service import planner_players  # it imports this module
-    return frozenset(p.player_id for p in planner_players(board) if p.has_game and not p.is_out)
+    plays = {p.player_id for p in planner_players(board) if p.has_game and not p.is_out}
+    if verdicts:
+        plays |= {p.player_id for p in planner_players(board, dict(verdicts)) if p.has_game and not p.is_out}
+    return frozenset(plays)
 
 
 @db_operation("steering.pin_benched")
@@ -256,16 +263,19 @@ def _pin_benched(row: Any, now: datetime, by: str, playable: frozenset[int]) -> 
 
 async def pin_benched(proposal_id: int, board: Any, now: Optional[datetime] = None, *, by: str = "user") -> None:
     """A sent lineup chip's benched players who play its day, pinned for that day: the fill won't start
-    them again. One with no game, or out, gets no pin: the fill would never start him over a player who
-    plays, so a pin would only be noise on the Week desk (James, 2026-12-20). `board` is the chip's day as
-    read before the write. `by` is who sent the chip: 'user', or 'dime' when Dime sent it itself. Never
-    raises (the lineup write is done)."""
+    them again. One with no game, or out by both ESPN and our verdict, gets no pin: the fill would never
+    start him over a player who plays, so a pin would only be noise on the Week desk (James, 2026-12-20).
+    `board` is the chip's day as read before the write. `by` is who sent the chip: 'user', or 'dime' when
+    Dime sent it itself. Never raises (the lineup write is done)."""
     from db.models.ai_conversations import AiProposal
+    from services.availability_service import board_verdicts
     try:
         row = await run_db("steering.pin_row", lambda pid: AiProposal.get_or_none(AiProposal.id == pid), proposal_id)
         if row is None or row.kind != "lineup":
             return
-        made = await _pin_benched(row, now or datetime.now(timezone.utc), by, playable_ids(board))
+        day = date.fromisoformat(board.nba_date) if getattr(board, "nba_date", None) else None
+        verdicts = await board_verdicts(board, day, context={"caller": "pin_benched", "proposal_id": proposal_id})
+        made = await _pin_benched(row, now or datetime.now(timezone.utc), by, playable_ids(board, verdicts))
         if made:
             log.info("steering_pinned_benched", proposal_id=proposal_id, pins=made)
     except Exception:

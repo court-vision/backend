@@ -130,10 +130,10 @@ def test_a_sent_lineup_chip_pins_only_the_players_it_benched_who_play_that_day(m
     assert steering._pin_benched.__wrapped__(row, None, "user", frozenset({2, 3})) == 0
 
 
-def _board_player(pid, *, game=True, status="ACTIVE"):
+def _board_player(pid, *, game=True, status="ACTIVE", nba_id=None):
     return SimpleNamespace(player_id=pid, name=f"P{pid}", lineup_slot_id=12, eligible_slot_ids=[0, 12],
                            has_game_today=game, game_time_et="19:00" if game else None, opponent="GSW" if game else None,
-                           injury_status=status, nba_player_id=None, locked=False, avg_points=30.0, injured=False)
+                           injury_status=status, nba_player_id=nba_id, locked=False, avg_points=30.0, injured=False)
 
 
 @pytest.mark.unit
@@ -145,6 +145,43 @@ def test_a_player_with_a_game_who_isnt_out_counts_as_playing():
     ])
     # A doubtful player (4) counts: the fill can start him over an idle or out starter
     assert steering.playable_ids(board) == frozenset({1, 4, 5})
+
+
+@pytest.mark.unit
+def test_a_player_counts_as_playing_when_espn_or_our_verdict_has_him_playing():
+    board = SimpleNamespace(players=[
+        _board_player(1, status="OUT", nba_id=101), _board_player(2, nba_id=102), _board_player(3, status="OUT", nba_id=103),
+        _board_player(4, game=False, nba_id=104),
+    ])
+    verdicts = {101: ("available", "out"), 102: ("out", None), 104: ("available", None)}
+    # ESPN still lists 1 as out but we've cleared him: the fill (on our verdicts) can start him again.
+    # 2 is out by our verdict only: he keeps the pin ESPN's word gave him. 3 is out by both, 4 has no game.
+    assert steering.playable_ids(board, verdicts) == frozenset({1, 2})
+    assert steering.playable_ids(board) == frozenset({2})
+
+
+@pytest.mark.unit
+def test_a_sent_chip_s_pins_read_our_verdicts_for_its_day(monkeypatch):
+    seen = {}
+
+    async def run_db(name, fn, *a):
+        return SimpleNamespace(id=31, kind="lineup")
+
+    async def today(nba_ids, day):
+        from schemas.availability import Verdict
+        seen["asked"] = (sorted(nba_ids), day)
+        return [Verdict(nba_player_id=101, game_date=day.isoformat(), verdict="available", previous_verdict="out")]
+
+    async def pin(row, now, by, playable):
+        seen["playable"] = playable
+        return 1
+    monkeypatch.setattr(steering, "run_db", run_db)
+    monkeypatch.setattr(steering, "_pin_benched", pin)
+    from services import availability_service
+    monkeypatch.setattr(availability_service.AvailabilityService, "today", staticmethod(today))
+    board = SimpleNamespace(nba_date=D0.isoformat(), players=[_board_player(1, status="OUT", nba_id=101)])
+    asyncio.run(steering.pin_benched(31, board))
+    assert seen == {"asked": ([101], D0), "playable": frozenset({1})}
 
 
 @pytest.mark.unit
