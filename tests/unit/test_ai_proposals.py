@@ -616,6 +616,9 @@ def test_the_day_s_change_counts_playable_players_entering_and_leaving_active_sl
     both = state(lineup_board(jokic_plays=True))
     assert mod.lineup_change(both, SWAP_MOVES)["change"] == -12.5
     assert mod.lineup_change(both, [mod.Move(JOKIC, UT, PG, "shift")])["change"] == 0.0
+    # Our verdict in place of ESPN's status, as the fill read it: ruled out by us, benching him costs nothing
+    assert mod.lineup_change(both, SWAP_MOVES, {NBA_JOKIC: ("out", "doubtful")})["change"] == 42.5
+    assert mod.lineup_change(both, SWAP_MOVES, {NBA_JOKIC: ("doubtful", None)})["change"] == -12.5
     # A category board's value is a rank score, not a total: the chip shows no change
     assert mod.lineup_change(state(lineup_board(value_kind="cat_value")), SWAP_MOVES) is None
     assert mod.lineup_change(state(lineup_board()), []) is None
@@ -722,10 +725,10 @@ def test_get_lineup_lists_the_board_with_eligibility_game_lock_and_the_fill(boar
     ]
     assert out["fill"]["summary"] == "2 move(s): start Anthony Edwards, bench Nikola Jokic (no game today)"
     assert out["notes"] == [] and "espn" not in str(out) and boards.reads == [None]
-    # The fill on ESPN's statuses with the team's holds, IR on our verdicts (none here)
+    # The fill as auto-lineup makes it (our verdicts, the team's holds), IR on our verdicts (none here)
     (asked,) = boards.plans
     assert (asked["day"], asked["fill"], asked["ir"], asked["verdicts"], asked["holds"], asked["context"]) == \
-        (TODAY, "espn", "verdicts", None, [], {"team_id": 21, "caller": "dime_get_lineup"})
+        (TODAY, "verdicts", "verdicts", None, [], {"team_id": 21, "caller": "dime_get_lineup"})
 
 
 @pytest.mark.unit
@@ -822,13 +825,23 @@ def test_propose_lineup_with_fill_proposes_the_server_s_plan_and_refuses_a_set_l
     out = propose_lineup(fill=True)
     assert boards.inserted[0]["moves"] == SWAP_JSON and out[mod.CHIP_KEY]["moves"] == SWAP_JSON
     (asked,) = boards.plans
-    assert (asked["day"], asked["fill"], asked["holds"], asked["context"]) == \
-        (TODAY, "espn", [], {"team_id": 21, "caller": "dime_propose_lineup"}) and "ir" not in asked
+    # the fill as auto-lineup makes it: on our verdicts (none held on this board)
+    assert (asked["day"], asked["fill"], asked["verdicts"], asked["holds"], asked["context"]) == \
+        (TODAY, "verdicts", None, [], {"team_id": 21, "caller": "dime_propose_lineup"}) and "ir" not in asked
     # Jokic plays too: Edwards can't displace an equal, so there is nothing to fill
     boards.today = state(lineup_board(jokic_plays=True))
     with pytest.raises(AppError, match="Nothing to fill: .* \\(Wed Oct 21\\)"):
         propose_lineup(fill=True)
     assert len(boards.inserted) == 1
+    # Our verdict has him out while ESPN still lists him: the fill benches him, and the chip prices
+    # the swap on the same verdict (Edwards' night in full), not on ESPN's word that Jokic plays
+    from schemas.availability import Verdict
+    boards.verdicts = [Verdict(nba_player_id=NBA_JOKIC, game_date=TODAY.isoformat(), verdict="out",
+                               decided_by="nba_report", reason=None, previous_verdict="doubtful")]
+    boards.planned = DayPlan(fill=FILL, ir=())
+    out = propose_lineup(fill=True)
+    assert boards.plans[-1]["verdicts"] == {NBA_JOKIC: ("out", "doubtful")}
+    assert boards.inserted[-1]["projection"]["change"] == 42.5 and out[mod.CHIP_KEY]["change"] == 42.5
 
 
 @pytest.mark.unit

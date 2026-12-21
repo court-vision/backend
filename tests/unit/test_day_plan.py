@@ -504,11 +504,55 @@ def test_the_team_fill_asks_for_the_fill_with_the_team_s_holds(monkeypatch):
         seen.update(ask=ask, league_info=league_info)
         return day_plan.DayPlan(fill=Plan((), (), "Lineup is set"))
 
+    async def no_verdicts(ids, game_date):
+        return []
+
+    from services import availability_service
     monkeypatch.setattr(steering, "holds_for", holds_for)
+    monkeypatch.setattr(availability_service.AvailabilityService, "today", staticmethod(no_verdicts))
     monkeypatch.setattr(day_plan, "plan", plan)
     info = SimpleNamespace(league_id=7)
     filled = run(steering.team_fill(23, wemby_board(), info, caller="auto_lineup"))
     assert filled.summary == "Lineup is set" and seen["league_info"] is info
     assert seen["holds_for"] == (23, DAY)
-    assert seen["ask"] == {"day": DAY, "holds": [hold], "fill": "espn",
+    # no verdicts held on the board: ESPN's statuses stand
+    assert seen["ask"] == {"day": DAY, "verdicts": None, "holds": [hold], "fill": "verdicts",
                            "context": {"team_id": 23, "caller": "auto_lineup"}}
+
+
+def test_the_team_fill_plans_on_our_verdicts(monkeypatch):
+    """yoyo mama's Dec 14: ESPN still had Kyrie day-to-day at the run while the NBA's report had him
+    doubtful. Auto-lineup's fill plans on our verdict, as daily actions and the late-scratch swap do,
+    and on ESPN's statuses when the verdicts can't be read."""
+    from services import availability_service
+    from schemas.availability import Verdict
+    seen = {}
+
+    async def holds_for(team_id, today=None):
+        return []
+
+    async def today(ids, game_date):
+        seen["read"] = (sorted(ids), game_date)
+        return [Verdict(nba_player_id=1641705, game_date=DAY.isoformat(), verdict="doubtful", final=False,
+                        previous_verdict="day_to_day")]
+
+    async def plan(state, league_info, **ask):
+        seen["ask"] = ask
+        return day_plan.DayPlan(fill=Plan((), (), "Lineup is set"))
+
+    monkeypatch.setattr(steering, "holds_for", holds_for)
+    monkeypatch.setattr(availability_service.AvailabilityService, "today", staticmethod(today))
+    monkeypatch.setattr(day_plan, "plan", plan)
+    run(steering.team_fill(25, wemby_board(), SimpleNamespace(), caller="auto_lineup"))
+    assert seen["read"][1] == DAY and 1641705 in seen["read"][0]
+    assert seen["ask"]["fill"] == "verdicts"
+    assert seen["ask"]["verdicts"] == {1641705: ("doubtful", "day_to_day")}
+
+    async def broken(ids, game_date):
+        raise RuntimeError("db down")
+
+    monkeypatch.setattr(availability_service.AvailabilityService, "today", staticmethod(broken))
+    with capture_logs() as logs:
+        run(steering.team_fill(25, wemby_board(), SimpleNamespace(), caller="auto_lineup"))
+    assert seen["ask"]["verdicts"] is None and seen["ask"]["fill"] == "verdicts"
+    assert any(e["event"] == "board_verdicts_failed" and e["team_id"] == 25 for e in logs)
