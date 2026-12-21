@@ -8,6 +8,12 @@ are one durable flow, with no event on the bus between them. The call answers wi
 answered, and the desk reads its own write.
 
     POST {RESTATE_INGRESS_URL}/{Object}/{key}/{handler}     idempotency-key: <the command's key>
+                                                            x-cv-command: v1=<signature>
+
+Restate's ingress takes calls from anything on the private network, so the flows service runs a
+command only when the backend signed it: the HMAC-SHA256, under the pipeline token (which flows
+holds for its step calls), of "{Object}/{key}/{handler}", a newline and the body as sent (`sign`;
+cron-runner's internal/flows/command.go checks it).
 
 The same idempotency key sent again returns the first answer (or waits on the first call while it
 runs), so a call that lost its connection is sent once more with it. A call that times out isn't
@@ -23,6 +29,9 @@ step 3). Every other team's pickups are timed by their due events, as before.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 from typing import Any, Optional
 
 import httpx
@@ -57,13 +66,24 @@ def _http() -> httpx.AsyncClient:
     return _client
 
 
+def sign(obj: str, key: str | int, handler: str, raw: bytes) -> str:
+    """The command's signature, as the flows service checks it."""
+    mac = hmac.new(settings.pipeline_api_token.get_secret_value().encode(), digestmod=hashlib.sha256)
+    mac.update(f"{obj}/{key}/{handler}\n".encode())
+    mac.update(raw)
+    return "v1=" + mac.hexdigest()
+
+
 async def call(obj: str, key: str | int, handler: str, body: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
     """Call `handler` on the object `obj`/`key` and wait for its answer (a JSON object)."""
     url = f"{(settings.restate_ingress_url or '').rstrip('/')}/{obj}/{key}/{handler}"
+    raw = json.dumps(body, separators=(",", ":")).encode()
+    headers = {"content-type": "application/json", "idempotency-key": idempotency_key,
+               "x-cv-command": sign(obj, key, handler, raw)}
     last = ""
     for send in range(1, SENDS + 1):
         try:
-            resp = await _http().post(url, json=body, headers={"idempotency-key": idempotency_key})
+            resp = await _http().post(url, content=raw, headers=headers)
         except httpx.TimeoutException as exc:
             # Restate has the command and is still running it: the same key would only wait on it again.
             last = f"{type(exc).__name__}: {exc}"

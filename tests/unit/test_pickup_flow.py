@@ -96,6 +96,19 @@ def test_a_call_waits_for_the_answer_and_resends_with_the_same_key(restate):
 
 
 @pytest.mark.unit
+def test_a_call_is_signed_as_the_flows_service_checks_it(restate, monkeypatch):
+    """The flows service runs only commands the backend signed (cron-runner's internal/flows/command.go,
+    whose test checks this same vector): the body goes as signed, compact JSON."""
+    from pydantic import SecretStr
+    monkeypatch.setattr(flows_client.settings, "pipeline_api_token", SecretStr("test-token"))
+    restate.answers = [(200, {"outcome": "stored"})]
+    run(flows_client.call("Pickup", 9, "schedule", {"team_id": 21}, idempotency_key="pickup-9-schedule"))
+    sent = restate.requests[0]
+    assert sent.content == b'{"team_id":21}' and sent.headers["content-type"] == "application/json"
+    assert sent.headers["x-cv-command"] == "v1=03903f207ee5db7781af610ab5a164328a66a9777e9ab93fc6b4ed8c490729b7"
+
+
+@pytest.mark.unit
 def test_a_flow_that_gave_up_is_503_and_not_sent_again(restate):
     restate.answers = [(500, {"message": "write gave up after 3 attempts"})]
     with pytest.raises(flows_client.FlowsUnavailable) as exc:
