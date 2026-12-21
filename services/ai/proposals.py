@@ -345,19 +345,23 @@ def lineup_summary(moves: Sequence[dict[str, Any]], nba_date: date, today: bool,
     return f"{words}, {when}. Sets {nba_date:%A}'s lineup on ESPN when you send it."
 
 
-def lineup_change(state: LineupState, moves: Sequence[Move]) -> Optional[dict[str, Any]]:
+def lineup_change(state: LineupState, moves: Sequence[Move],
+                  verdicts: Optional[dict[int, tuple[str, Optional[str]]]] = None) -> Optional[dict[str, Any]]:
     """The day's projected change in fantasy points: what the players entering active slots score
     that day less what those leaving them would have, counting only players with a game who are not
-    OUT (the board's `playable`) at the board's `avg_points`. None on a category board, whose value
-    is a rank score and not a total, so the chip shows no change there."""
+    OUT at the board's `avg_points`. OUT is ESPN's status (the board's `playable`), or our verdict
+    for the players `verdicts` names (`verdicts_on`), so a fill planned on our verdicts is priced on
+    the same word about who plays. None on a category board, whose value is a rank score and not a
+    total, so the chip shows no change there."""
     by_id = {p.player_id: p for p in state.players}
     moved = [by_id[m.player_id] for m in moves if m.player_id in by_id]
     if not moved or any(p.value_kind != "fpts" for p in moved):
         return None
+    plays = {pp.player_id for pp in planner_players(state, verdicts) if pp.has_game and not pp.is_out}
     change = 0.0
     for m in moves:
         p = by_id.get(m.player_id)
-        if p is None or not p.playable:
+        if p is None or p.player_id not in plays:
             continue
         was, now = m.from_slot_id in ACTIVE_SLOT_IDS, m.to_slot_id in ACTIVE_SLOT_IDS
         if now and not was:
@@ -911,8 +915,11 @@ async def propose_lineup(user_id: int, conversation_id: int, team: Any, league_i
     now = now or datetime.now(timezone.utc)
     board = await _day_board(team, league_info, args.day)
     state = board.state
+    # The fill plans on our verdicts and its chip prices the moves on the same ones; moves the model
+    # names are priced on ESPN's statuses, as the Week desk's board shows them
+    verdicts = await verdicts_on(board) if args.fill else None
     if args.fill:
-        planned = await day_plan.plan(state, league_info, day=board.nba_date, verdicts=await verdicts_on(board),
+        planned = await day_plan.plan(state, league_info, day=board.nba_date, verdicts=verdicts,
                                       holds=await steering.holds_for(team.team_id), fill="verdicts",
                                       context={"team_id": team.team_id, "caller": "dime_propose_lineup"})
         plan = planned.fill
@@ -932,7 +939,7 @@ async def propose_lineup(user_id: int, conversation_id: int, team: Any, league_i
         user_id=user_id, conversation_id=conversation_id, team_id=team.team_id, kind=LINEUP, day=board.index,
         scoring_period_id=board.scoring_period_id, nba_date=board.nba_date, moves=stored,
         reason=args.reason.strip(), summary=lineup_summary(stored, board.nba_date, today, shadow),
-        projection=lineup_change(state, moves), state=SHADOW if shadow else PROPOSED,
+        projection=lineup_change(state, moves, verdicts), state=SHADOW if shadow else PROPOSED,
         expires_at=expires_at_for(LINEUP, board.nba_date, None, now), created_at=now, updated_at=now,
     )
     log.info("ai_proposal_created", proposal_id=row.id, team_id=team.team_id, kind=LINEUP, day=board.index,
