@@ -88,6 +88,7 @@ from schemas.scheduled_pickup import (
     PickupExecuteData,
     PickupExecuteReq,
     PickupExecuteResp,
+    PickupFlowWriteReq,
     PickupLane,
     PickupResult,
     SchedulePickupReq,
@@ -97,7 +98,7 @@ from schemas.scheduled_pickup import (
     ScheduledPickupPlayer,
     ScheduledPickupResp,
 )
-from services import roster_protection
+from services import flows_client, roster_protection
 from services.acquisitions import budget_block, in_current_matchup, is_limit_refusal
 from services.daily_actions_service import has_open_seat
 from services.fantasy_writer_client import FantasyWriterUnavailable
@@ -122,6 +123,7 @@ from utils.espn_helpers import POSITION_MAP
 log = get_logger("scheduled_pickup")
 
 PENDING, EXECUTED, SKIPPED, FAILED, CANCELLED, EXPIRED = "pending", "executed", "skipped", "failed", "cancelled", "expired"
+EVENTS, RESTATE = "events", "restate"   # timed_by: its due events (cron-runner), or the flows service's Pickup object
 DEFERRED = "deferred"
 IN_PROGRESS = "in_progress"         # a claimed row's reason while its attempt runs
 
@@ -326,7 +328,7 @@ def _due_clause(Row, now: datetime):
 
 
 def _claim_due(now: datetime, limit: Optional[int], ids: Optional[Sequence[int]] = None,
-               lane_ids: Sequence[int] = ()) -> list:
+               lane_ids: Sequence[int] = (), timed_by: str = EVENTS) -> list:
     """Lease up to `limit` due rows to this run: bump attempts, push next_attempt_at by the
     lease, mark the attempt running (reason IN_PROGRESS, which a cancel waits out), return the
     rows (soonest first). A concurrent run sees nothing until the lease ends. With `ids` (the rows
@@ -337,9 +339,12 @@ def _claim_due(now: datetime, limit: Optional[int], ids: Optional[Sequence[int]]
     before they could settle or defer it (where `_defer` enforces the budget). It settles here
     as failed max_attempts, keeping its last reason in `detail`, and comes back settled for the
     run to report. A row whose write is out is still claimed once past the budget: that attempt
-    only reads the board, and learns whether the write landed."""
+    only reads the board, and learns whether the write landed.
+
+    `timed_by`: the executor's runs take only rows their due events time; the Pickup flow's attempt
+    (services/pickup_flow.py) takes its own row with RESTATE."""
     Row = _model()
-    due = _due_clause(Row, now)
+    due = _due_clause(Row, now) & (Row.timed_by == timed_by)
     if ids is None:
         query = Row.select(Row.id).where(due).order_by(Row.not_before_at, Row.id).limit(limit)
     elif ids or lane_ids:
@@ -371,7 +376,8 @@ def _requeue(now: datetime, ids: Sequence[int], claimed: set[int]) -> int:
     if not rest:
         return 0
     return (Row.update(next_attempt_at=Row.next_attempt_at)
-            .where(Row.id.in_(rest) & (Row.status == PENDING) & ~_due_clause(Row, now)).execute())
+            .where(Row.id.in_(rest) & (Row.status == PENDING) & (Row.timed_by == EVENTS)
+                   & ~_due_clause(Row, now)).execute())
 
 
 def _release_due(now: datetime, until: datetime, ids: Optional[Sequence[int]] = None,
@@ -380,7 +386,7 @@ def _release_due(now: datetime, until: datetime, ids: Optional[Sequence[int]] = 
     row on a hand call; with `ids` (a run cron-runner's due events name) only those and the due
     pickups of the lanes in `lane_ids`, as a claim would take: other rows wait for their own events."""
     Row = _model()
-    due = _due_clause(Row, now)
+    due = _due_clause(Row, now) & (Row.timed_by == EVENTS)   # the Pickup flow's rows wait in their own attempt
     if ids is not None:
         if not ids and not lane_ids:
             return 0
@@ -439,6 +445,13 @@ def _list_pickups(team_id: int, since: datetime) -> list:
     return list(Row.select()
                 .where((Row.team == team_id) & ((Row.status == PENDING) | (Row.updated_at >= since)))
                 .order_by(Row.created_at.desc()))
+
+
+def _timed_by(team_id: int, pickup_id: int) -> Optional[str]:
+    """What times the team's row (EVENTS or RESTATE), or None when it is not theirs."""
+    Row = _model()
+    row = Row.select(Row.timed_by).where((Row.id == pickup_id) & (Row.team == team_id)).first()
+    return row.timed_by if row is not None else None
 
 
 def _cancel_pickup(team_id: int, pickup_id: int, now: datetime):
@@ -575,27 +588,33 @@ class ScheduledPickupService:
                                      add=add, drop=drop, scoring_period_id=day)
 
         window = await run_db("pickup.window", _window_for, nba_date)
-        now = datetime.now(timezone.utc)
-        row = await run_db(
-            "pickup.insert", _insert_pickup,
-            user=team.user_id, team=team.team_id, add_player_id=add, drop_player_id=drop,
-            add_name=pool_entry.name, add_team=pool_entry.pro_team,
+        fields = dict(
+            add_player_id=add, drop_player_id=drop, add_name=pool_entry.name, add_team=pool_entry.pro_team,
             drop_name=holder.name if holder else None, drop_team=holder.team if holder else None,
             scoring_period_id=day, nba_date=nba_date, not_before_at=window.not_before_at,
-            deadline_at=window.deadline_at, status=PENDING, created_at=now, updated_at=now,
-            made_by_autopilot=by_autopilot,
+            deadline_at=window.deadline_at, made_by_autopilot=by_autopilot,
         )
-        log.info("scheduled_pickup_created", team_id=team.team_id, pickup_id=row.id, add=add, drop=drop,
+        if flows_client.pickups_in_flows(team.team_id):
+            # The pilot (durable flows on Restate, step 1): the Pickup object stores the row and times
+            # its attempts; nothing goes on the bus for it.
+            from services import pickup_flow
+            stored = await pickup_flow.schedule(
+                PickupFlowWriteReq(user_id=team.user_id, team_id=team.team_id, **fields))
+        else:
+            now = datetime.now(timezone.utc)
+            stored = to_schema(await run_db("pickup.insert", _insert_pickup, user=team.user_id, team=team.team_id,
+                                            status=PENDING, created_at=now, updated_at=now, **fields))
+        log.info("scheduled_pickup_created", team_id=team.team_id, pickup_id=stored.id, add=add, drop=drop,
                  day=day, nba_date=nba_date.isoformat(), rule=window.rule,
-                 not_before_at=window.not_before_at.isoformat())
+                 not_before_at=window.not_before_at.isoformat(), in_flows=flows_client.pickups_in_flows(team.team_id))
         if req.proposal_id is not None:
             from services.ai import proposals
-            await proposals.mark_sent(req.proposal_id, pickup_id=row.id)
+            await proposals.mark_sent(req.proposal_id, pickup_id=stored.id)
         when = window.not_before_at.astimezone(EASTERN).strftime("%a %b %-d, %-I:%M %p ET")
         return ScheduledPickupResp(
             status=ApiStatus.SUCCESS,
             message=f"Pickup of {pool_entry.name} scheduled for ESPN day {day} — first attempt {when}",
-            data=to_schema(row),
+            data=stored,
         )
 
     @staticmethod
@@ -619,20 +638,34 @@ class ScheduledPickupService:
             # Dime's cancel_pickup chip: checked to be this very pickup before anything changes
             from services.ai.steering import for_apply
             chip = await for_apply(proposal_id, team.user_id, team.team_id, "cancel_pickup", pickup_id=pickup_id)
-        found = await run_db("pickup.cancel", _cancel_pickup, team.team_id, pickup_id, datetime.now(timezone.utc))
-        if found is None:
+        if (settings.restate_ingress_url
+                and await run_db("pickup.timed_by", _timed_by, team.team_id, pickup_id) == RESTATE):
+            # A pickup its Pickup object times (the pilot): the object cancels it and drops its timer.
+            # With the pilot switched off (no URL) the row is cancelled here as any other; a timer
+            # still held for it then finds it cancelled and ends.
+            from services import pickup_flow
+            got = await pickup_flow.cancel(team.team_id, pickup_id)
+            outcome, stored = got.outcome, got.pickup
+        else:
+            found = await run_db("pickup.cancel", _cancel_pickup, team.team_id, pickup_id, datetime.now(timezone.utc))
+            if found is None:
+                outcome, stored = "not_found", None
+            else:
+                prior, row = found
+                outcome = "cancelled" if prior == PENDING else "in_progress" if prior == IN_PROGRESS else "not_pending"
+                stored = to_schema(row)
+        if outcome == "not_found" or stored is None:
             raise NotFoundError("SCHEDULED_PICKUP_NOT_FOUND", "Scheduled pickup not found")
-        prior, row = found
-        if prior == IN_PROGRESS:
-            raise ScheduledPickupInProgress(data={"status": row.status, "pickup": to_schema(row).model_dump(mode="json")})
-        if prior != PENDING:
-            raise ScheduledPickupNotPending(data={"status": row.status, "pickup": to_schema(row).model_dump(mode="json")})
+        if outcome == "in_progress":
+            raise ScheduledPickupInProgress(data={"status": stored.status, "pickup": stored.model_dump(mode="json")})
+        if outcome != "cancelled":
+            raise ScheduledPickupNotPending(data={"status": stored.status, "pickup": stored.model_dump(mode="json")})
         log.info("scheduled_pickup_cancelled", team_id=team.team_id, pickup_id=pickup_id, proposal_id=proposal_id)
         if chip is not None:
             from services.ai import proposals
             await proposals.mark_sent(chip.id, pickup_id=pickup_id)
-        return ScheduledPickupResp(status=ApiStatus.SUCCESS, message=f"Pickup of {row.add_name} cancelled",
-                                   data=to_schema(row))
+        return ScheduledPickupResp(status=ApiStatus.SUCCESS, message=f"Pickup of {stored.add.name} cancelled",
+                                   data=stored)
 
     # ---- the pipeline route ----
 
@@ -672,20 +705,7 @@ class ScheduledPickupService:
             requeued += await run_db("pickup.requeue", _requeue, now, pickup_ids, {r.id for r in rows})
         results: list[PickupResult] = []
         for row in rows:
-            if row.status != PENDING:
-                # Over its attempt budget: the claim settled it, and nothing is read or sent.
-                log.info("scheduled_pickup_settled", pickup_id=row.id, team_id=row.team_id, status=row.status,
-                         reason=row.reason, attempts=row.attempts)
-                lane = (await StreamLaneService.note_pickup_settled(row, row.status, row.reason, row.detail, now)
-                        if getattr(row, "lane_id", None) else None)
-                results.append(ScheduledPickupService._result(row, row.status, row.reason, detail=row.detail,
-                                                              audit_id=row.audit_id, lane=lane))
-                continue
-            try:
-                result = await ScheduledPickupService._execute_one(row, now)
-            except Exception as exc:  # one broken row must not take the batch down
-                log.exception("scheduled_pickup_error", pickup_id=row.id, team_id=row.team_id, error=str(exc))
-                result = await ScheduledPickupService._defer(row, now, "error", detail=str(exc)[:300])
+            result = await ScheduledPickupService.attempt_claimed(row, now)
             if result is not None:    # None: the row stopped being this run's, and its holder reports it
                 results.append(result)
         log.info("scheduled_pickups_run", due=len(rows), named=named,
@@ -693,6 +713,27 @@ class ScheduledPickupService:
         return PickupExecuteResp(status=ApiStatus.SUCCESS, message=f"{len(rows)} pickup(s) attempted",
                                  data=PickupExecuteData(due=len(rows), results=results, lanes=lanes,
                                                         requeued=requeued))
+
+    @staticmethod
+    async def attempt_claimed(row, now: datetime) -> Optional[PickupResult]:
+        """One claimed row's attempt, for a run of the executor or the Pickup flow's attempt step
+        (services/pickup_flow.py). A row the claim settled over its attempt budget is reported, and
+        nothing is read or sent; an attempt that raises is deferred, so one broken row can't take a
+        batch down. None: the row stopped being this attempt's, and its holder reports it."""
+        from services.stream_lane_service import StreamLaneService
+
+        if row.status != PENDING:
+            log.info("scheduled_pickup_settled", pickup_id=row.id, team_id=row.team_id, status=row.status,
+                     reason=row.reason, attempts=row.attempts)
+            lane = (await StreamLaneService.note_pickup_settled(row, row.status, row.reason, row.detail, now)
+                    if getattr(row, "lane_id", None) else None)
+            return ScheduledPickupService._result(row, row.status, row.reason, detail=row.detail,
+                                                  audit_id=row.audit_id, lane=lane)
+        try:
+            return await ScheduledPickupService._execute_one(row, now)
+        except Exception as exc:
+            log.exception("scheduled_pickup_error", pickup_id=row.id, team_id=row.team_id, error=str(exc))
+            return await ScheduledPickupService._defer(row, now, "error", detail=str(exc)[:300])
 
     @staticmethod
     async def _execute_one(row, now: datetime) -> Optional[PickupResult]:

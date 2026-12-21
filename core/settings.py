@@ -162,6 +162,14 @@ class Settings(BaseSettings):
     # off turns each into a plan.
     late_scratch_swaps_per_day: int = 3
 
+    # Durable flows on Restate (Backboard row restate-flows), step 1: pickups on the pilot teams
+    # (services/flows_client.py) are commands to Restate's ingress on the private network
+    # (http://restate.railway.internal:8080), and the flows service's Pickup object stores and
+    # times them. Unset: every pickup is timed by its due events, as before.
+    restate_ingress_url: Optional[str] = None
+    # How long a command waits on Restate's answer before the backend settles it itself: seconds.
+    restate_timeout_seconds: float = 15.0
+
     # AI layer (docs/AI_LAYER_PLAN.md). AI_ENABLED is the kill switch: off, every
     # AI route answers 503 AI_DISABLED before any model call, so shipping the code
     # spends nothing until both the flag and ANTHROPIC_API_KEY are set. The hard

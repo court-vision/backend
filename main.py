@@ -32,7 +32,8 @@ from api.v1.internal import (teams, yahoo, matchups, streamers, notifications,
                              api_keys, rankings as internal_rankings, sqlmate as internal_sqlmate,
                              drafts, dime_draft, lineup_editor, jobs, team_streamers, roster_transactions,
                              scheduled_pickups, stream_lanes, holds, protections,
-                             connections, ai, lineup_snapshots, app_map, move_outcomes, team_activity)
+                             connections, ai, lineup_snapshots, app_map, move_outcomes, team_activity,
+                             flows)
 from api.v1.public import (rankings, players, games, teams as public_teams, ownership, analytics,
                            schedule, live as live_public, sqlmate as public_sqlmate, timings as public_timings)
 
@@ -196,6 +197,7 @@ api_v1_internal.include_router(protections.router)
 api_v1_internal.include_router(connections.router)
 api_v1_internal.include_router(ai.router)
 api_v1_internal.include_router(app_map.router)
+api_v1_internal.include_router(flows.router)
 
 app.include_router(api_v1_internal)
 

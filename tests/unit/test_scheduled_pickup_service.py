@@ -104,7 +104,7 @@ def h(monkeypatch):
                         settled=[], deferred=[], deferred_audit_ids=[], marked=[], team=(LEAGUE, dict(COUNTS)),
                         claimed=[], released=[], held=True, settle_crashes=False, lane_holders=set(),
                         lane_status="active", lane_runs=[], lane_notices=[], lanes_released=[],
-                        lanes_requeued=0, lane_requeues=[], lanes_claimed=[])
+                        lanes_requeued=0, lane_requeues=[], lanes_claimed=[], timed_by="events")
 
     async def fake_read(team_id, league_info, *, fallback_slot_counts=None, now=None, scoring_period_id=None,
                         with_values=True):
@@ -178,6 +178,7 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "_mark_in_flight", mark_in_flight)
     monkeypatch.setattr(svc, "_lane_holders", lambda team_id: h.lane_holders)   # no lane unless a test sets one
     monkeypatch.setattr(svc, "_lane_status", lambda lane_id: h.lane_status)
+    monkeypatch.setattr(svc, "_timed_by", lambda team_id, pickup_id: h.timed_by)   # due events unless a test says
 
     async def no_lanes_due(now, limit, ids=None):
         h.lane_runs.append((now, limit) if ids is None else (now, limit, ids))
@@ -1276,6 +1277,119 @@ def test_dimes_cancel_chip_is_checked_as_this_pickup_first_and_marked_sent_once_
     with pytest.raises(svc.ScheduledPickupNotPending):
         run(svc.ScheduledPickupService.cancel(TEAM, 1, 41))
     assert len(sent) == 1
+
+
+# ---- the Restate pilot: a pilot team's pickups are commands to the Pickup object ----------------
+
+
+@pytest.fixture
+def in_flows(scheduling, monkeypatch):
+    """A pilot team with RESTATE_INGRESS_URL set: the Pickup object stores and cancels (faked here)."""
+    from services import pickup_flow
+    h = scheduling
+    h.flow_writes, h.flow_cancels, h.cancel_outcome = [], [], "cancelled"
+    monkeypatch.setattr(svc.settings, "restate_ingress_url", "http://restate:8080")
+
+    async def flow_schedule(req):
+        h.flow_writes.append(req)
+        return svc.to_schema(row(id=8, attempts=0, next_attempt_at=None, scoring_period_id=req.scoring_period_id,
+                                 add_player_id=req.add_player_id, drop_player_id=req.drop_player_id))
+
+    async def flow_cancel(team_id, pickup_id):
+        h.flow_cancels.append((team_id, pickup_id))
+        status = "cancelled" if h.cancel_outcome == "cancelled" else "executed"
+        pickup = None if h.cancel_outcome == "not_found" else svc.to_schema(row(id=pickup_id, status=status))
+        return pickup_flow.PickupStepAnswer(outcome=h.cancel_outcome, pickup=pickup)
+
+    monkeypatch.setattr(pickup_flow, "schedule", flow_schedule)
+    monkeypatch.setattr(pickup_flow, "cancel", flow_cancel)
+    return h
+
+
+@pytest.mark.unit
+def test_a_pilot_teams_pickup_is_stored_by_the_pickup_object_not_inserted(in_flows):
+    h = in_flows
+    resp = schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3))
+    assert h.inserted == []
+    (req,) = h.flow_writes
+    assert (req.user_id, req.team_id, req.add_player_id, req.drop_player_id) == (11, 21, KAWHI, EDWARDS)
+    assert (req.add_name, req.drop_name, req.nba_date, req.not_before_at, req.deadline_at) == (
+        "Kawhi Leonard", "Anthony Edwards", DAY_D, NOW, DEADLINE)
+    assert req.made_by_autopilot is False
+    assert resp.data.id == 8 and "scheduled for ESPN day 3" in resp.message
+
+
+@pytest.mark.unit
+def test_other_teams_and_an_unset_ingress_url_insert_as_before(in_flows, monkeypatch):
+    h = in_flows
+    other = SimpleNamespace(**{**vars(TEAM), "team_id": 23})      # Lvl. 3 Goblins: not in the pilot
+    run(svc.ScheduledPickupService.schedule(other, LEAGUE, SchedulePickupReq(add_player_id=KAWHI, scoring_period_id=3)))
+    monkeypatch.setattr(svc.settings, "restate_ingress_url", None)
+    schedule(SchedulePickupReq(add_player_id=KAWHI, scoring_period_id=3))
+    assert h.flow_writes == [] and [f["team"] for f in h.inserted] == [23, 21]
+
+
+@pytest.mark.unit
+def test_a_flow_duplicate_surfaces_as_409(in_flows, monkeypatch):
+    from services import pickup_flow
+
+    async def dup(req):
+        raise svc.ScheduledPickupDuplicate()
+    monkeypatch.setattr(pickup_flow, "schedule", dup)
+    with pytest.raises(svc.ScheduledPickupDuplicate):
+        schedule(SchedulePickupReq(add_player_id=KAWHI, scoring_period_id=3))
+
+
+@pytest.mark.unit
+def test_a_row_the_pickup_object_times_is_cancelled_through_it(in_flows, monkeypatch):
+    from core.errors import NotFoundError
+    h = in_flows
+    h.timed_by = "restate"
+    monkeypatch.setattr(svc, "_cancel_pickup", lambda *a: pytest.fail("cancelled around the Pickup object"))
+    resp = run(svc.ScheduledPickupService.cancel(TEAM, 5))
+    assert h.flow_cancels == [(21, 5)] and resp.data.status == "cancelled" and "cancelled" in resp.message
+    h.cancel_outcome = "not_pending"
+    with pytest.raises(svc.ScheduledPickupNotPending) as exc:
+        run(svc.ScheduledPickupService.cancel(TEAM, 5))
+    assert exc.value.data["status"] == "executed"
+    h.cancel_outcome = "in_progress"
+    with pytest.raises(svc.ScheduledPickupInProgress):
+        run(svc.ScheduledPickupService.cancel(TEAM, 5))
+    h.cancel_outcome = "not_found"
+    with pytest.raises(NotFoundError):
+        run(svc.ScheduledPickupService.cancel(TEAM, 5))
+
+
+@pytest.mark.unit
+def test_with_the_pilot_switched_off_a_row_the_object_timed_is_cancelled_here(in_flows, monkeypatch):
+    h = in_flows
+    h.timed_by = "restate"     # stored while the pilot was on; RESTATE_INGRESS_URL removed since
+    monkeypatch.setattr(svc.settings, "restate_ingress_url", None)
+    monkeypatch.setattr(svc, "_cancel_pickup", lambda team_id, pickup_id, now: ("pending", row(status="cancelled")))
+    resp = run(svc.ScheduledPickupService.cancel(TEAM, 5))
+    assert resp.data.status == "cancelled" and h.flow_cancels == []   # its timer later finds it cancelled
+
+
+@pytest.mark.unit
+def test_a_row_its_due_events_time_is_cancelled_here_even_on_a_pilot_team(in_flows, monkeypatch):
+    h = in_flows     # h.timed_by stays "events": a pickup stored before the pilot, or a stream lane's
+    monkeypatch.setattr(svc, "_cancel_pickup", lambda team_id, pickup_id, now: ("pending", row(status="cancelled")))
+    resp = run(svc.ScheduledPickupService.cancel(TEAM, 1))
+    assert resp.data.status == "cancelled" and h.flow_cancels == []
+
+
+@pytest.mark.unit
+def test_attempt_claimed_reports_a_spent_row_and_defers_a_crash(h, monkeypatch):
+    spent = row(status="failed", reason="max_attempts", detail="espn_busy", attempts=6)
+    result = run(svc.ScheduledPickupService.attempt_claimed(spent, NOW))
+    assert (result.outcome, result.reason, result.detail) == ("failed", "max_attempts", "espn_busy")
+    assert h.reads == []
+
+    async def boom(row, now):
+        raise RuntimeError("the board read blew up")
+    monkeypatch.setattr(svc.ScheduledPickupService, "_execute_one", staticmethod(boom))
+    run(svc.ScheduledPickupService.attempt_claimed(row(), NOW))
+    assert [(d[0], d[2]) for d in h.deferred] == [(1, "error")] and "blew up" in h.deferred[0][3]
 
 
 # ---- the manual route is untouched ----------------------------------------------------------
