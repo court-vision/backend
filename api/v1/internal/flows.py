@@ -7,8 +7,9 @@ service with the shared pipeline bearer token. Step 1, the pilot: the Pickup obj
     POST /v1/internal/flows/pickups/{id}/attempt    one attempt, made as the executor makes one
 
 Every business outcome is a 200 answer (`data.outcome`), so Restate retries a step only when the
-step itself failed (a 5xx, a dropped connection). Each step is safe to run twice. The routes are
-left out of the OpenAPI schema: only the flows service calls them.
+step itself failed (a 5xx, a dropped connection). Each step is safe to run twice. A write for a team
+outside the pilot is a 403, which the flow does not retry. The routes are left out of the OpenAPI
+schema: only the flows service calls them.
 """
 
 from fastapi import APIRouter, Security

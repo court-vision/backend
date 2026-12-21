@@ -10,8 +10,11 @@ answered, and the desk reads its own write.
     POST {RESTATE_INGRESS_URL}/{Object}/{key}/{handler}     idempotency-key: <the command's key>
 
 The same idempotency key sent again returns the first answer (or waits on the first call while it
-runs), so a call that lost its connection is sent once more with it. When Restate can't be reached,
-or the flow gave up on its write (three tries), the desk gets 503 FLOWS_UNAVAILABLE.
+runs), so a call that lost its connection is sent once more with it. A call that times out isn't
+sent again (Restate has it and is still running it). When Restate can't be reached, answers an
+error or a body that isn't a JSON object, or doesn't answer in time, the call raises
+FlowsUnavailable (503 FLOWS_UNAVAILABLE), and the command settles what happened itself
+(pickup_flow.schedule).
 
 The pilot: pickups on James's Finest Team (21) and Minomjep (24), both free for any writes, and
 only while RESTATE_INGRESS_URL is set. A stream lane's pickups stay on the due events (lanes are
@@ -61,12 +64,23 @@ async def call(obj: str, key: str | int, handler: str, body: dict[str, Any], *, 
     for send in range(1, SENDS + 1):
         try:
             resp = await _http().post(url, json=body, headers={"idempotency-key": idempotency_key})
+        except httpx.TimeoutException as exc:
+            # Restate has the command and is still running it: the same key would only wait on it again.
+            last = f"{type(exc).__name__}: {exc}"
+            break
         except httpx.HTTPError as exc:
             last = f"{type(exc).__name__}: {exc}"
             log.warning("flows_call_unanswered", obj=obj, key=str(key), handler=handler, send=send, error=last)
             continue
         if resp.status_code < 300:
-            return resp.json()
+            try:
+                got = resp.json()
+            except ValueError:
+                got = None
+            if isinstance(got, dict):
+                return got
+            last = f"{resp.status_code} without a JSON object: {resp.text[:300]}"
+            break
         last = f"{resp.status_code}: {resp.text[:300]}"
         if resp.status_code not in (502, 503, 504):
             break   # the flow answered with an error (it gave up on its step): sending again changes nothing

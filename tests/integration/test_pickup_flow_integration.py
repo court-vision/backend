@@ -117,6 +117,25 @@ def test_the_write_step_is_an_upsert_by_id_and_refuses_a_second_pending_pickup(u
     assert _pickup_due() == {plain.id: NOW}
 
 
+def test_a_lost_answer_keeps_a_write_that_got_in(user, team):
+    pickup_id = pickup_flow._next_id()
+    stored = pickup_flow._store(pickup_id, _req(user, team), NOW)
+    settled = pickup_flow._settle(pickup_id, _req(user, team), NOW + timedelta(seconds=15))
+    assert (settled.id, settled.status, settled.reason) == (stored.id, "pending", None)
+    assert ScheduledPickup.select().where(ScheduledPickup.id == pickup_id).count() == 1 and _pickup_due() == {}
+
+
+def test_a_lost_answer_before_the_write_leaves_a_cancelled_row_the_write_keeps(user, team):
+    pickup_id = pickup_flow._next_id()
+    settled = pickup_flow._settle(pickup_id, _req(user, team), NOW)
+    assert (settled.status, settled.reason, settled.timed_by) == ("cancelled", "flows_unavailable", "restate")
+    late = pickup_flow._store(pickup_id, _req(user, team), NOW + timedelta(seconds=30))   # Restate's write, late
+    assert (late.id, late.status) == (pickup_id, "cancelled") and pickup_flow._same(late, _req(user, team))
+    assert pickup_flow.due_at(late) is None and _pickup_due() == {}                      # nothing to time
+    again = pickup_flow._store(pickup_flow._next_id(), _req(user, team), NOW)             # the player is free to pick up
+    assert again.status == "pending"
+
+
 def test_a_cancel_and_the_timed_by_lookup_on_an_object_row(user, team):
     pickup_id = pickup_flow._next_id()
     pickup_flow._store(pickup_id, _req(user, team), NOW)

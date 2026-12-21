@@ -179,7 +179,7 @@ class PickupRunResp(BaseResponse):
 # step that answered is never retried for one.
 
 PickupStepOutcome = Literal[
-    "stored", "duplicate",                                  # write
+    "stored", "duplicate", "conflict",                      # write (conflict: the id is another pickup's)
     "cancelled", "not_pending", "in_progress", "not_found",  # cancel
     "attempted", "waiting", "settled",                      # attempt (and not_found)
 ]

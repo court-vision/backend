@@ -1361,6 +1361,16 @@ def test_a_row_the_pickup_object_times_is_cancelled_through_it(in_flows, monkeyp
 
 
 @pytest.mark.unit
+def test_with_the_pilot_switched_off_a_row_the_object_timed_is_cancelled_here(in_flows, monkeypatch):
+    h = in_flows
+    h.timed_by = "restate"     # stored while the pilot was on; RESTATE_INGRESS_URL removed since
+    monkeypatch.setattr(svc.settings, "restate_ingress_url", None)
+    monkeypatch.setattr(svc, "_cancel_pickup", lambda team_id, pickup_id, now: ("pending", row(status="cancelled")))
+    resp = run(svc.ScheduledPickupService.cancel(TEAM, 5))
+    assert resp.data.status == "cancelled" and h.flow_cancels == []   # its timer later finds it cancelled
+
+
+@pytest.mark.unit
 def test_a_row_its_due_events_time_is_cancelled_here_even_on_a_pilot_team(in_flows, monkeypatch):
     h = in_flows     # h.timed_by stays "events": a pickup stored before the pilot, or a stream lane's
     monkeypatch.setattr(svc, "_cancel_pickup", lambda team_id, pickup_id, now: ("pending", row(status="cancelled")))

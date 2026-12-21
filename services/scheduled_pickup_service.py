@@ -638,8 +638,11 @@ class ScheduledPickupService:
             # Dime's cancel_pickup chip: checked to be this very pickup before anything changes
             from services.ai.steering import for_apply
             chip = await for_apply(proposal_id, team.user_id, team.team_id, "cancel_pickup", pickup_id=pickup_id)
-        if await run_db("pickup.timed_by", _timed_by, team.team_id, pickup_id) == RESTATE:
+        if (settings.restate_ingress_url
+                and await run_db("pickup.timed_by", _timed_by, team.team_id, pickup_id) == RESTATE):
             # A pickup its Pickup object times (the pilot): the object cancels it and drops its timer.
+            # With the pilot switched off (no URL) the row is cancelled here as any other; a timer
+            # still held for it then finds it cancelled and ends.
             from services import pickup_flow
             got = await pickup_flow.cancel(team.team_id, pickup_id)
             outcome, stored = got.outcome, got.pickup

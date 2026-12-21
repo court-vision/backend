@@ -167,8 +167,8 @@ class Settings(BaseSettings):
     # (http://restate.railway.internal:8080), and the flows service's Pickup object stores and
     # times them. Unset: every pickup is timed by its due events, as before.
     restate_ingress_url: Optional[str] = None
-    # A command waits for its first step (the row's write, three tries at most): seconds.
-    restate_timeout_seconds: float = 30.0
+    # How long a command waits on Restate's answer before the backend settles it itself: seconds.
+    restate_timeout_seconds: float = 15.0
 
     # AI layer (docs/AI_LAYER_PLAN.md). AI_ENABLED is the kill switch: off, every
     # AI route answers 503 AI_DISABLED before any model call, so shipping the code
