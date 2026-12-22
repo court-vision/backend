@@ -7,7 +7,7 @@ Three checks, cheapest first:
 
   --retrieval   free. Each case's question, as asked, through find_in_app's
                 search; a hit is a matching screen in the top 3.
-  --generated   about $0.30 a map. A small model writes questions for every
+  --generated   about a cent a screen. A model writes questions for every
                 screen (cached by the screen's fingerprint, so a new crawl
                 pays only for screens that changed), then the same top-3
                 check for each screen's own questions.

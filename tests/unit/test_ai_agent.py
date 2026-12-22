@@ -51,7 +51,7 @@ def tool_use(id_, name, input_):
     return Block(type="tool_use", id=id_, name=name, input=input_)
 
 
-def msg(stop_reason, *content, model="claude-opus-5-5", input_tokens=1000, output_tokens=100,
+def msg(stop_reason, *content, model="claude-opus-5-6", input_tokens=1000, output_tokens=100,
         cache_read=0, cache_write=0):
     return SimpleNamespace(
         stop_reason=stop_reason, content=list(content), model=model, _request_id="req",
@@ -222,7 +222,7 @@ class TestTurn:
         assert row["reservation_id"] == 55
         assert events[-2][1]["turn_id"] == 901 and events[-2][1]["outcome"] == "ok"
         call = fake.calls[0]
-        assert call["model"] == "claude-opus-5-5"
+        assert call["model"] == "claude-opus-5-6"
         assert call["output_config"] == {"effort": "medium"}
         # Old reasoning that no longer matches its history (tools changed in a deploy) is dropped, not fatal
         assert call["thinking"] == {"type": "adaptive", "display": "updates",
@@ -1108,7 +1108,7 @@ class TestShowPlace:
 @pytest.mark.unit
 class TestSpend:
     def test_cost_is_priced_per_meter(self):
-        micros = spend.cost_micros("claude-opus-5-5", input_tokens=10_000, output_tokens=2_000,
+        micros = spend.cost_micros("claude-opus-5-6", input_tokens=10_000, output_tokens=2_000,
                                    cache_read_input_tokens=100_000, cache_creation_input_tokens=4_000)
         # 0.04 + 0.04 + 0.02 + 0.02 dollars
         assert micros == 120_000
@@ -1116,6 +1116,12 @@ class TestSpend:
     def test_an_unknown_model_is_priced_at_the_dearest_rates(self):
         assert spend.price_of("claude-something-new") == spend.PRICES["claude-opus-5"]
         assert spend.price_of("claude-opus-5-5") == spend.PRICES["claude-opus-5-5"]
+
+    @pytest.mark.parametrize("setting", ["ai_agent_model", "analyst_model"])
+    def test_the_models_we_ask_have_a_price_of_their_own(self, setting):
+        """An unlisted model is charged at the dearest rates, so the month would fill too early."""
+        model = type(settings).model_fields[setting].default
+        assert model == "claude-opus-5-6" and model in spend.PRICES
 
     @pytest.fixture(autouse=True)
     def cap_rows(self, monkeypatch):

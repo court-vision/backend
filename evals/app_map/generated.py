@@ -1,6 +1,6 @@
 """
 The app map eval's generated check (docs: "AI knows the whole app" § 8): for
-every screen in the map, a small model writes the questions a user would ask
+every screen in the map, a model writes the questions a user would ask
 that the screen answers, and each question goes through find_in_app's search.
 A hit is the screen's own place (`app_map._place`: the same control on any row
 of data) in the top 3.
@@ -10,9 +10,9 @@ are written at eval time, from the map being tested, and cached by the
 screen's fingerprint and the writing model, so the questions follow the app
 as it changes and a new crawl pays only for the screens that changed.
 
-**Writing questions costs money**: a few hundred input tokens a screen, about
-$0.30 a map on a small model, priced high by services/ai/spend.py when the
-model is one it doesn't list. Searching them is free.
+**Writing questions costs money**: a few hundred input tokens a screen and a
+short answer after a little thinking, about a cent a screen on Opus 5.6 at low
+effort (an estimate, not yet measured). Searching them is free.
 """
 
 from __future__ import annotations
@@ -24,7 +24,9 @@ from typing import Any, Optional
 
 from evals.app_map import grade as grading
 
-MODEL = "claude-haiku-5-5"
+MODEL = "claude-opus-5-6"
+EFFORT = "low"
+MAX_TOKENS = 4_000  # thinking counts toward it; the questions are three short lines
 PER_SCREEN = 3
 TREE_CHARS = 1_500
 CACHE = "_questions.jsonl"
@@ -60,7 +62,8 @@ async def write_questions(screen: Any, desk: Any, steps: str, model: str) -> tup
 
     prompt = PROMPT.format(n=PER_SCREEN, desk=desk.label if desk else screen.desk, note=desk.note if desk else "",
                            steps=steps, tree=_cut(screen.tree, TREE_CHARS))
-    response = await get_client().messages.create(model=model, max_tokens=400,
+    response = await get_client().messages.create(model=model, max_tokens=MAX_TOKENS,
+                                                  output_config={"effort": EFFORT},
                                                   messages=[{"role": "user", "content": prompt}])
     text = "".join(b.text for b in response.content if b.type == "text")
     questions = [q.strip(" -•\t") for q in text.splitlines() if q.strip(" -•\t")][:PER_SCREEN]

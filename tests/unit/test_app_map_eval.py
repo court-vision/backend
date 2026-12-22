@@ -166,7 +166,8 @@ def test_generated_questions_are_written_once_per_screen_and_searched(loaded, mo
 
     async def create(**kwargs):
         prompts.append(kwargs["messages"][0]["content"])
-        return SimpleNamespace(model="claude-haiku-5-5", content=[SimpleNamespace(
+        assert kwargs["model"] == "claude-opus-5-6"
+        return SimpleNamespace(model="claude-opus-5-6", content=[SimpleNamespace(
             type="text", text="Where do I find free agents to pick up?\n- How do I pick up a player?\nwhat else")],
             usage=SimpleNamespace(input_tokens=300, output_tokens=30, cache_read_input_tokens=0,
                                   cache_creation_input_tokens=0))

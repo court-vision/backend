@@ -6,7 +6,7 @@ Two rules hold everything else up:
 
 - **History is append-only.** A turn's `messages` are written once, with its
   row, and every later turn replays the successful turns' messages in order,
-  unedited. Claude Opus 5.5 rejects a replayed thinking block whose earlier
+  unedited. Claude rejects a replayed thinking block whose earlier
   history changed, and the prompt cache only reads back an unchanged prefix.
 - **One turn at a time per conversation.** A turn claims its conversation
   (`busy_until`) before it starts and releases it when its row is written. A

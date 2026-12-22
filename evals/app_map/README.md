@@ -16,7 +16,7 @@ something the app can't do. Nothing is judged by a model.
 | `cases.jsonl` | The questions and their places |
 | `grade.py` | The grader. Pure: no model, no database |
 | `run.py` | The runner and its free checks |
-| `generated.py` | Questions written per screen by a small model (paid, cached) |
+| `generated.py` | Questions written per screen by a model (paid, cached) |
 | `answers.py` | The cases asked of Dime end to end (paid) |
 | `maps.py` | Which map: a workflow artifact, or one stored in the database |
 
@@ -24,7 +24,7 @@ something the app can't do. Nothing is judged by a model.
 .venv/bin/python -m evals.app_map.run --selfcheck                         # free
 .venv/bin/python -m evals.app_map.run --retrieval --map app-map.json      # free
 .venv/bin/python -m evals.app_map.run --approve-harness                   # after reading the cases
-.venv/bin/python -m evals.app_map.run --generated --map app-map.json --variant g1              # about $0.30
+.venv/bin/python -m evals.app_map.run --generated --map app-map.json --variant g1              # about a cent a screen
 .venv/bin/python -m evals.app_map.run --answers --map app-map.json --variant a1 --max-usd 6    # about $3
 ```
 
@@ -38,7 +38,7 @@ Nothing is written to it. Paid runs need `ANTHROPIC_API_KEY`.
 - **Retrieval** (free): each case's question, word for word, through the
   search; a hit is a matching screen in the top 3. In production the model
   writes the query and usually adds the app's words, so this is a floor.
-- **Generated** (§ 8 of the plan): a small model writes three questions for
+- **Generated** (§ 8 of the plan): a model writes three questions for
   every screen, and each must find its own screen in the top 3. The questions
   are cached by the screen's fingerprint, so a new crawl pays only for screens
   that changed. Results go to `.claude/hillclimb/app-map/<variant>/`.

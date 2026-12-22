@@ -56,7 +56,7 @@ from services.ai.service import FALLBACK_BETA, _create, _Run, _served_content
 
 # A change to the prompt or to the answer's schema is a new version: it is stored
 # with every read, so a change in what the analyst writes can be traced to it.
-PROMPT_VERSION = "analyst-1"
+PROMPT_VERSION = "analyst-2"
 MAX_TOKENS = 8_000  # a backstop the model never sees; the answer is a short object
 # A read is one attempt. The client's retry would hide a first attempt that went
 # out and never answered behind whatever the second came to, and the month would
@@ -227,7 +227,8 @@ more minutes than the absent player left behind. `usage` between `bounds.usage_m
 `bounds.usage_max`.
 - A fill-in's role ends when the player he fills in for returns. Tie it to that teammate \
 with `until_player_id` rather than guessing a date.
-- Fields that do not apply are null, false or empty.
+- Fields that do not apply are null, false or empty. `kind` and `confidence` always take \
+one of their values, whatever the decision: `other` and `possible` when none fits.
 
 How a good fantasy manager reads a player, which holds here too:
 {reading_a_player()}
@@ -346,8 +347,13 @@ async def read(req: AnalystReadReq) -> AnalystReadData:
             outcome = "declined"
         elif response.stop_reason == "max_tokens":
             outcome, detail = "malformed", "the answer was cut off"
+        elif response.stop_reason == "schema_enforcement_failed":
+            # A 200 whose text never matched ANSWER_SCHEMA: whatever came with it is not an answer
+            outcome, detail = "malformed", "the answer did not match the schema"
         else:
-            text = "".join(block.text for block in _served_content(response.content) if block.type == "text")
+            # The answer is the last text block: one before it is a note on the way there
+            texts = [block.text for block in _served_content(response.content) if block.type == "text"]
+            text = texts[-1] if texts else ""
             try:
                 proposal = parse(text)
                 outcome = "read"

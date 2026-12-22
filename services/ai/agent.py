@@ -7,7 +7,7 @@ A turn is a bounded tool loop:
 - **History.** The request is the conversation's earlier successful turns,
   replayed verbatim (services/ai/conversations.py), plus this turn's messages.
   Nothing earlier is ever edited, so the prompt cache reads it back and Claude
-  Opus 5.5 accepts the thinking blocks in it.
+  accepts the thinking blocks in it.
 - **Bounds.** At most `ai_agent_max_model_calls` model calls and
   `ai_agent_max_tool_calls` tool calls, and once the turn has spent
   `ai_agent_turn_max_usd` its next call is its last. The last call is made with
@@ -68,7 +68,7 @@ from services.ai.tools import (
     in_eastern, list_my_teams, run_tool,
 )
 
-# Progress notes between tool calls come back as `thinking` blocks on Opus 5.5;
+# Progress notes between tool calls come back as `thinking` blocks;
 # "updates" returns a short summary of each one and keeps the reasoning hidden.
 UPDATES_BETA = "thinking-display-updates-2026-08-18"
 # A replayed thinking block whose history no longer matches (the tools or the

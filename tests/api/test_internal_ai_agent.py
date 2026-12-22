@@ -73,7 +73,7 @@ def test_usage_says_whether_the_caller_is_invited(authed_client, user, invited, 
 
     data = authed_client.get(f"{BASE}/usage").json()["data"]
 
-    assert data == {"access": True, "month_usd": 1.25, "cap_usd": 100.0, "model": "claude-opus-5-5", "effort": "medium"}
+    assert data == {"access": True, "month_usd": 1.25, "cap_usd": 100.0, "model": "claude-opus-5-6", "effort": "medium"}
 
 
 @pytest.mark.api
