@@ -10,6 +10,9 @@ On a pilot team (services/flows_client.py) a pickup is a command, not a row with
     flows    ->  backend  /flows/pickups/{id}/attempt    `attempt`, at that time: the executor's own attempt
     flows:   a timer for the next attempt while the row is pending, or done
 
+The commands, the steps and what each takes and answers are typed in cv-core's catalog
+(cv_core.catalog), which the flows service reads too.
+
 A cancel is a command too (`cancel` -> Pickup/{id}/cancel -> `cancel_step`), so the object drops its
 timer and nothing fires for a cancelled pickup. The row records no due event (migration 0077) and
 the executor's runs leave it alone: the Pickup object is the only thing that says when it is tried.
@@ -46,20 +49,25 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from cv_core.catalog.base import Command
+from cv_core.catalog.messages import (
+    PICKUP_CANCEL,
+    PICKUP_CANCEL_STEP,
+    PICKUP_SCHEDULE,
+    CancelPickup,
+    PickupAnswer,
+    PickupOutcome,
+    PickupRefusal,
+    SchedulePickup,
+)
 from peewee import IntegrityError
+from pydantic import ValidationError
 
 from core.errors import AuthorizationError
 from core.logging import get_logger
 from core.settings import settings
 from db.base import db, run_db
-from schemas.scheduled_pickup import (
-    PickupFlowWriteReq,
-    PickupResult,
-    PickupRunData,
-    PickupStepAnswer,
-    PickupStepError,
-    ScheduledPickup,
-)
+from schemas.scheduled_pickup import PickupResult, PickupRunData, ScheduledPickup
 from services import flows_client
 from services.scheduled_pickup_service import (
     CANCELLED,
@@ -80,8 +88,6 @@ from services.scheduled_pickup_service import (
 )
 
 log = get_logger("pickup_flow")
-
-OBJECT = "Pickup"
 
 
 # ------------------------------- DB ------------------------------- #
@@ -107,7 +113,7 @@ def _get(pickup_id: int):
     return Row.get_or_none((Row.id == pickup_id) & (Row.timed_by == RESTATE))
 
 
-def _fields(pickup_id: int, req: PickupFlowWriteReq, now: datetime) -> dict[str, Any]:
+def _fields(pickup_id: int, req: SchedulePickup, now: datetime) -> dict[str, Any]:
     return dict(
         id=pickup_id, user=req.user_id, team=req.team_id, add_player_id=req.add_player_id,
         drop_player_id=req.drop_player_id, add_name=req.add_name, add_team=req.add_team,
@@ -118,7 +124,7 @@ def _fields(pickup_id: int, req: PickupFlowWriteReq, now: datetime) -> dict[str,
     )
 
 
-def _same(row: Any, req: PickupFlowWriteReq) -> bool:
+def _same(row: Any, req: SchedulePickup) -> bool:
     """Whether a stored row is this command's: a rerun of the write, or the cancelled row `_settle`
     left for it, never another pickup under the same id (another team's or user's, other players,
     another day, or one Dime made where the owner didn't)."""
@@ -127,7 +133,7 @@ def _same(row: Any, req: PickupFlowWriteReq) -> bool:
             and bool(row.made_by_autopilot) == req.made_by_autopilot and row.timed_by == RESTATE)
 
 
-def _store(pickup_id: int, req: PickupFlowWriteReq, now: datetime):
+def _store(pickup_id: int, req: SchedulePickup, now: datetime):
     """The row under `pickup_id`: the one already stored (a rerun of the step, or `_settle`'s
     cancelled row), or a new one. Raises ScheduledPickupDuplicate when that player already has a
     pending pickup on the team, and ScheduledPickupInvalid when the drop is a player an active stream
@@ -154,13 +160,13 @@ def _tombstone(row: Any) -> bool:
     return row.status == CANCELLED and row.reason == "flows_unavailable"
 
 
-def _kept(row: Any, req: PickupFlowWriteReq) -> bool:
+def _kept(row: Any, req: SchedulePickup) -> bool:
     """Whether the row `_settle` found is this command's pickup, stored: not its cancelled row, and
     not another pickup that took its id."""
     return _same(row, req) and not _tombstone(row)
 
 
-def _settle(pickup_id: int, req: PickupFlowWriteReq, now: datetime):
+def _settle(pickup_id: int, req: SchedulePickup, now: datetime):
     """Decide a command whose answer was lost: the row the write stored, if it got in, and
     otherwise a cancelled row under its id (reason flows_unavailable), which a later write finds and
     keeps. One INSERT .. ON CONFLICT DO NOTHING, so the write and this can't both win."""
@@ -173,7 +179,7 @@ def _settle(pickup_id: int, req: PickupFlowWriteReq, now: datetime):
 _settling: set[asyncio.Task] = set()
 
 
-def _settle_soon(pickup_id: int, req: PickupFlowWriteReq, why: str) -> asyncio.Task:
+def _settle_soon(pickup_id: int, req: SchedulePickup, why: str) -> asyncio.Task:
     """`_settle` in a task of its own, so a caller cancelled while it waits for the database (a
     check-in's deadline) leaves it running: a lost answer is always settled. The task logs what it
     found, since its caller may be gone by then."""
@@ -215,23 +221,47 @@ def due_at(row: Any) -> Optional[datetime]:
     return max(row.not_before_at, row.next_attempt_at or row.not_before_at)
 
 
-def answer(outcome: str, row: Any = None, error: Optional[PickupStepError] = None) -> PickupStepAnswer:
-    return PickupStepAnswer(outcome=outcome, pickup=to_schema(row) if row is not None else None,
-                            due_at=due_at(row) if row is not None else None, error=error)
+def answer(outcome: PickupOutcome, row: Any = None, error: Optional[PickupRefusal] = None) -> PickupAnswer:
+    """The row goes as the desk shows it: the flow passes it on unread, and `_row` reads it back."""
+    return PickupAnswer(outcome=outcome, pickup=to_schema(row).model_dump(mode="json") if row is not None else None,
+                        due_at=due_at(row) if row is not None else None, error=error)
+
+
+def _row(got: PickupAnswer) -> Optional[ScheduledPickup]:
+    return ScheduledPickup.model_validate(got.pickup) if got.pickup is not None else None
 
 
 # ------------------------------- commands (the desk -> Restate) ------------------------------- #
 
 
-async def schedule(req: PickupFlowWriteReq) -> ScheduledPickup:
+def _read(command: Command, pickup_id: int, got: PickupAnswer, *outcomes: str) -> Optional[ScheduledPickup]:
+    """The row an answer carries (only not_found has none), when the answer is one of `outcomes`. The
+    catalog passes the row on unread, so an answer can be the catalog's and still say nothing the desk
+    can use. That counts as an answer that never came (FlowsUnavailable), for the caller to settle."""
+    why = "no such answer, or no pickup in it"
+    try:
+        row = _row(got)
+    except ValidationError as exc:
+        row, why = None, f"not a pickup: {exc.errors(include_url=False)}"[:600]
+    if got.outcome in outcomes and (row is not None or got.outcome == "not_found"):
+        return row
+    log.error("flows_answer_unusable", pickup_id=pickup_id, handler=command.handler, outcome=got.outcome, error=why)
+    raise flows_client.FlowsUnavailable(data={"handler": f"{command.object}.{command.handler}"})
+
+
+async def schedule(req: SchedulePickup) -> ScheduledPickup:
     """Store a checked pickup through the Pickup object and return the stored row. Raises
     ScheduledPickupDuplicate and ScheduledPickupInvalid as the insert would, and FlowsUnavailable when
-    the answer never came and the pickup isn't stored (it never will be: `_settle`)."""
+    no usable answer came and the pickup isn't stored (it never will be: `_settle`)."""
     pickup_id = await run_db("pickup_flow.next_id", _next_id)
     try:
-        got = PickupStepAnswer.model_validate(await flows_client.call(
-            OBJECT, pickup_id, "schedule", req.model_dump(mode="json"),
-            idempotency_key=f"pickup-{pickup_id}-schedule"))
+        got = await flows_client.call(PICKUP_SCHEDULE, pickup_id, req,
+                                      idempotency_key=f"pickup-{pickup_id}-schedule")
+        if got.outcome == "duplicate":
+            raise ScheduledPickupDuplicate()
+        if got.outcome == "refused" and got.error is not None:
+            raise ScheduledPickupInvalid(message=got.error.message, data=got.error.data)
+        return _read(PICKUP_SCHEDULE, pickup_id, got, "stored")
     except flows_client.FlowsUnavailable:
         row = await asyncio.shield(_settle_soon(pickup_id, req, "unanswered"))
         if not _kept(row, req):
@@ -243,57 +273,52 @@ async def schedule(req: PickupFlowWriteReq) -> ScheduledPickup:
         # write that lands later finds the cancelled row, or the row it stored stays timed.
         await asyncio.shield(_settle_soon(pickup_id, req, "abandoned"))
         raise
-    if got.outcome == "duplicate":
-        raise ScheduledPickupDuplicate()
-    if got.outcome == "refused" and got.error is not None:
-        raise ScheduledPickupInvalid(message=got.error.message, data=got.error.data)
-    if got.outcome != "stored" or got.pickup is None:
-        raise RuntimeError(f"Pickup/{pickup_id}/schedule answered {got.outcome}")
-    return got.pickup
 
 
-async def cancel(team_id: int, pickup_id: int) -> PickupStepAnswer:
-    """Cancel through the Pickup object, which drops its timer once the row is cancelled. When Restate
-    doesn't answer, the row is cancelled here, as the object's own step would: the owner can always
-    call a pickup off, and a timer the object still holds then finds it ended and stops."""
+async def cancel(team_id: int, pickup_id: int) -> tuple[PickupOutcome, Optional[ScheduledPickup]]:
+    """Cancel through the Pickup object, which drops its timer once the row is cancelled, and return
+    what happened with the row. When Restate doesn't answer, the row is cancelled here, as the object's
+    own step would: the owner can always call a pickup off, and a timer the object still holds then
+    finds it ended and stops."""
     try:
-        return PickupStepAnswer.model_validate(await flows_client.call(
-            OBJECT, pickup_id, "cancel", {"team_id": team_id},
-            idempotency_key=f"pickup-{pickup_id}-cancel-{uuid.uuid4()}"))
+        got = await flows_client.call(PICKUP_CANCEL, pickup_id, CancelPickup(team_id=team_id),
+                                      idempotency_key=f"pickup-{pickup_id}-cancel-{uuid.uuid4()}")
+        return got.outcome, _read(PICKUP_CANCEL, pickup_id, got, *PICKUP_CANCEL_STEP.outcomes)
     except flows_client.FlowsUnavailable:
         log.warning("scheduled_pickup_cancel_unanswered", pickup_id=pickup_id, team_id=team_id)
-        return await cancel_step(pickup_id, team_id)
+        got = await cancel_step(pickup_id, team_id)
+        return got.outcome, _row(got)
 
 
 # ------------------------------- steps (flows -> the backend) ------------------------------- #
 
 
-async def write(pickup_id: int, req: PickupFlowWriteReq) -> PickupStepAnswer:
+async def write(pickup_id: int, req: SchedulePickup) -> PickupAnswer:
     if not flows_client.pickups_in_flows(req.team_id):
         raise AuthorizationError("NOT_IN_FLOWS", "This team's pickups aren't timed by the flows service")
     if not await run_db("pickup_flow.handed_out", _handed_out, pickup_id):
         log.error("scheduled_pickup_id_not_handed_out", pickup_id=pickup_id, team_id=req.team_id)
-        return answer("conflict", error=PickupStepError(error_code="SCHEDULED_PICKUP_ID_TAKEN",
-                                                        message="That id was never handed out for a pickup"))
+        return answer("conflict", error=PickupRefusal(error_code="SCHEDULED_PICKUP_ID_TAKEN",
+                                                      message="That id was never handed out for a pickup"))
     now = datetime.now(timezone.utc)
     try:
         row = await run_db("pickup_flow.write", _store, pickup_id, req, now)
     except ScheduledPickupDuplicate as exc:
-        return answer("duplicate", error=PickupStepError(error_code=exc.error_code, message=exc.message))
+        return answer("duplicate", error=PickupRefusal(error_code=exc.error_code, message=exc.message))
     except ScheduledPickupInvalid as exc:
-        return answer("refused", error=PickupStepError(error_code=exc.error_code, message=exc.message,
-                                                       data=exc.data))
+        return answer("refused", error=PickupRefusal(error_code=exc.error_code, message=exc.message,
+                                                     data=exc.data))
     if not _same(row, req):
         log.error("scheduled_pickup_id_taken", pickup_id=pickup_id, team_id=req.team_id)
-        return answer("conflict", error=PickupStepError(error_code="SCHEDULED_PICKUP_ID_TAKEN",
-                                                        message="That id is another pickup's"))
+        return answer("conflict", error=PickupRefusal(error_code="SCHEDULED_PICKUP_ID_TAKEN",
+                                                      message="That id is another pickup's"))
     log.info("scheduled_pickup_stored", pickup_id=pickup_id, team_id=row.team_id, add=row.add_player_id,
              drop=row.drop_player_id, day=row.scoring_period_id, not_before_at=row.not_before_at.isoformat(),
              timed_by=row.timed_by)
     return answer("stored", row)
 
 
-async def cancel_step(pickup_id: int, team_id: int) -> PickupStepAnswer:
+async def cancel_step(pickup_id: int, team_id: int) -> PickupAnswer:
     if await run_db("pickup_flow.timed_by", _timed_by, team_id, pickup_id) != RESTATE:
         return answer("not_found")   # not this team's, or not a row the Pickup object times
     found = await run_db("pickup_flow.cancel", _cancel_pickup, team_id, pickup_id, datetime.now(timezone.utc))
@@ -306,7 +331,7 @@ async def cancel_step(pickup_id: int, team_id: int) -> PickupStepAnswer:
     return answer("in_progress" if prior == IN_PROGRESS else "not_pending", row)
 
 
-async def attempt(pickup_id: int) -> PickupStepAnswer:
+async def attempt(pickup_id: int) -> PickupAnswer:
     """One attempt at the row, made as the executor makes one (ScheduledPickupService.attempt_claimed),
     and the owner emailed when it settles. `waiting` when it isn't due yet or another attempt holds it,
     `settled` when it had already ended (a rerun of this step finds it so)."""

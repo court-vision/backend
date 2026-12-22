@@ -7,9 +7,9 @@ refused, the right one reaches the (stubbed) step, and the routes stay out of th
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from cv_core.catalog.messages import PickupAnswer
 
 from core import pipeline_auth
-from schemas.scheduled_pickup import PickupStepAnswer
 from services import pickup_flow
 
 WEMBY = 5104157
@@ -40,7 +40,7 @@ def test_write_reaches_the_step_with_the_id_and_answers_its_outcome(client, toke
 
     async def write(pickup_id, req):
         seen.append((pickup_id, req))
-        return PickupStepAnswer(outcome="stored", due_at=DUE)
+        return PickupAnswer(outcome="stored", due_at=DUE)
     monkeypatch.setattr(pickup_flow, "write", write)
     r = client.post(f"{BASE}/write", json=WRITE, headers=AUTH)
     assert r.status_code == 200 and r.json()["data"]["outcome"] == "stored"
@@ -58,10 +58,10 @@ def test_write_refuses_a_time_without_an_offset(client, token):
 @pytest.mark.api
 def test_a_business_outcome_is_a_200_answer_not_an_error(client, token, monkeypatch):
     async def cancel_step(pickup_id, team_id):
-        return PickupStepAnswer(outcome="not_found")
+        return PickupAnswer(outcome="not_found")
 
     async def attempt(pickup_id):
-        return PickupStepAnswer(outcome="waiting", due_at=DUE + timedelta(minutes=10))
+        return PickupAnswer(outcome="waiting", due_at=DUE + timedelta(minutes=10))
     monkeypatch.setattr(pickup_flow, "cancel_step", cancel_step)
     monkeypatch.setattr(pickup_flow, "attempt", attempt)
     r = client.post(f"{BASE}/cancel", json={"team_id": 21}, headers=AUTH)

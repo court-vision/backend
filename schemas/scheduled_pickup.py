@@ -22,6 +22,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal, Optional
 
+from cv_core.catalog.messages import PickupAnswer
 from pydantic import AwareDatetime, Field
 
 from schemas.common import ApiModel, BaseResponse
@@ -172,59 +173,11 @@ class PickupRunResp(BaseResponse):
     data: Optional[PickupRunData] = None
 
 
-# ---- the flows service's step routes (api/v1/internal/flows.py; durable flows on Restate, step 1) ----
-#
-# Typed by hand on both sides for the pilot (flows/models.py in the flows repo); the catalog in
-# cv-core (step 2 of the plan) makes them one model. Business outcomes are answers, not errors, so a
-# step that answered is never retried for one.
-
-PickupStepOutcome = Literal[
-    "stored", "duplicate", "refused", "conflict",           # write (refused: the drop is a lane's holder;
-                                                            # conflict: the id is another pickup's, or never handed out)
-    "cancelled", "not_pending", "in_progress", "not_found",  # cancel
-    "attempted", "waiting", "settled",                      # attempt (and not_found)
-]
-
-
-class PickupFlowWriteReq(ApiModel):
-    """The row the backend checked on the desk's request, for the Pickup object's first step to store
-    under the id the backend took from the table's sequence."""
-
-    user_id: int = Field(gt=0)
-    team_id: int = Field(gt=0)
-    add_player_id: int = Field(gt=0)
-    drop_player_id: Optional[int] = Field(default=None, gt=0)
-    add_name: str
-    add_team: Optional[str] = None
-    drop_name: Optional[str] = None
-    drop_team: Optional[str] = None
-    scoring_period_id: int = Field(gt=0)
-    nba_date: date
-    not_before_at: AwareDatetime
-    deadline_at: Optional[AwareDatetime] = None
-    made_by_autopilot: bool = False
-
-
-class PickupFlowCancelReq(ApiModel):
-    team_id: int = Field(gt=0)
-
-
-class PickupFlowAttemptReq(ApiModel):
-    pass
-
-
-class PickupStepError(ApiModel):
-    error_code: str
-    message: str
-    data: Optional[dict] = None
-
-
-class PickupStepAnswer(ApiModel):
-    outcome: PickupStepOutcome
-    pickup: Optional[ScheduledPickup] = None       # the row as the desk shows it
-    due_at: Optional[datetime] = None              # pending: when the next attempt is due (the object's timer)
-    error: Optional[PickupStepError] = None        # duplicate, refused, conflict: the refusal, for the desk
+# ---- the flows service's step routes (api/v1/internal/flows.py; durable flows on Restate) ----
 
 
 class PickupStepResp(BaseResponse):
-    data: Optional[PickupStepAnswer] = None
+    """The envelope around a step's answer, which is the catalog's (cv_core.catalog): its `pickup` is a
+    ScheduledPickup, passed through the flow unread."""
+
+    data: Optional[PickupAnswer] = None

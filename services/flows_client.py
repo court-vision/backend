@@ -1,5 +1,6 @@
 """
 Commands to the durable flows on Restate (Backboard row `restate-flows`, step 1: the pickup pilot).
+Each command, what it takes and what it answers are in cv-core's catalog (cv_core.catalog).
 
 A command goes to Restate's ingress first and waits: Restate saves it, runs the flow's handler in
 the flows service, and the handler's first step calls back into the backend's step routes
@@ -18,7 +19,7 @@ gofer's internal/flows/command.go checks it).
 The same idempotency key sent again returns the first answer (or waits on the first call while it
 runs), so a call that lost its connection is sent once more with it. A call that times out isn't
 sent again (Restate has it and is still running it). When Restate can't be reached, answers an
-error or a body that isn't a JSON object, or doesn't answer in time, the call raises
+error or a body that isn't the command's answer, or doesn't answer in time, the call raises
 FlowsUnavailable (503 FLOWS_UNAVAILABLE), and the command settles what happened itself
 (pickup_flow.schedule).
 
@@ -31,10 +32,11 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import json
-from typing import Any, Optional
+from typing import Optional
 
 import httpx
+from cv_core.catalog.base import Command, Message
+from pydantic import ValidationError
 
 from core.errors import ServiceUnavailableError
 from core.logging import get_logger
@@ -74,10 +76,12 @@ def sign(obj: str, key: str | int, handler: str, raw: bytes) -> str:
     return "v1=" + mac.hexdigest()
 
 
-async def call(obj: str, key: str | int, handler: str, body: dict[str, Any], *, idempotency_key: str) -> dict[str, Any]:
-    """Call `handler` on the object `obj`/`key` and wait for its answer (a JSON object)."""
+async def call[In: Message, Out: Message](command: Command[In, Out], key: str | int, message: In, *,
+                                          idempotency_key: str) -> Out:
+    """Send `command` to its object under `key` and wait for its answer."""
+    obj, handler = command.object, command.handler
     url = f"{(settings.restate_ingress_url or '').rstrip('/')}/{obj}/{key}/{handler}"
-    raw = json.dumps(body, separators=(",", ":")).encode()
+    raw = message.model_dump_json().encode()
     headers = {"content-type": "application/json", "idempotency-key": idempotency_key,
                "x-cv-command": sign(obj, key, handler, raw)}
     last = ""
@@ -94,13 +98,10 @@ async def call(obj: str, key: str | int, handler: str, body: dict[str, Any], *, 
             continue
         if resp.status_code < 300:
             try:
-                got = resp.json()
-            except ValueError:
-                got = None
-            if isinstance(got, dict):
-                return got
-            last = f"{resp.status_code} without a JSON object: {resp.text[:300]}"
-            break
+                return command.answers.model_validate_json(resp.content)
+            except ValidationError as exc:
+                last = f"{resp.status_code} without a {command.answers.__name__}: {exc.errors(include_url=False)}"[:600]
+                break
         last = f"{resp.status_code}: {resp.text[:300]}"
         if resp.status_code not in (502, 503, 504):
             break   # the flow answered with an error (it gave up on its step): sending again changes nothing

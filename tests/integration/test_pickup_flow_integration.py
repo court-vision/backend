@@ -13,13 +13,13 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from cv_core.catalog.messages import SchedulePickup
 
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.scheduled_pickups import ScheduledPickup
 from db.models.teams import Team
 from db.models.users import User
-from schemas.scheduled_pickup import PickupFlowWriteReq
 from services import clock_jobs, pickup_flow
 from services import scheduled_pickup_service as pickups
 
@@ -57,7 +57,7 @@ def _req(user, team, **kw):
                   scoring_period_id=62, nba_date=DAY, not_before_at=NOW - timedelta(minutes=1),
                   deadline_at=NOW + timedelta(days=1))
     fields.update(kw)
-    return PickupFlowWriteReq(**fields)
+    return SchedulePickup(**fields)
 
 
 def _pickup_due():

@@ -1299,7 +1299,7 @@ def in_flows(scheduling, monkeypatch):
         h.flow_cancels.append((team_id, pickup_id))
         status = "cancelled" if h.cancel_outcome == "cancelled" else "executed"
         pickup = None if h.cancel_outcome == "not_found" else svc.to_schema(row(id=pickup_id, status=status))
-        return pickup_flow.PickupStepAnswer(outcome=h.cancel_outcome, pickup=pickup)
+        return h.cancel_outcome, pickup
 
     monkeypatch.setattr(pickup_flow, "schedule", flow_schedule)
     monkeypatch.setattr(pickup_flow, "cancel", flow_cancel)
