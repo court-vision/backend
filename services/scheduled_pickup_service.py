@@ -75,6 +75,7 @@ from typing import Any, Callable, Optional, Sequence
 
 import httpx
 import pytz
+from cv_core.catalog import SchedulePickup
 from peewee import IntegrityError, fn
 
 from core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError
@@ -88,7 +89,6 @@ from schemas.scheduled_pickup import (
     PickupExecuteData,
     PickupExecuteReq,
     PickupExecuteResp,
-    PickupFlowWriteReq,
     PickupLane,
     PickupResult,
     SchedulePickupReq,
@@ -599,7 +599,7 @@ class ScheduledPickupService:
             # its attempts; nothing goes on the bus for it.
             from services import pickup_flow
             stored = await pickup_flow.schedule(
-                PickupFlowWriteReq(user_id=team.user_id, team_id=team.team_id, **fields))
+                SchedulePickup(user_id=team.user_id, team_id=team.team_id, **fields))
         else:
             now = datetime.now(timezone.utc)
             stored = to_schema(await run_db("pickup.insert", _insert_pickup, user=team.user_id, team=team.team_id,
@@ -644,8 +644,7 @@ class ScheduledPickupService:
             # With the pilot switched off (no URL) the row is cancelled here as any other; a timer
             # still held for it then finds it cancelled and ends.
             from services import pickup_flow
-            got = await pickup_flow.cancel(team.team_id, pickup_id)
-            outcome, stored = got.outcome, got.pickup
+            outcome, stored = await pickup_flow.cancel(team.team_id, pickup_id)
         else:
             found = await run_db("pickup.cancel", _cancel_pickup, team.team_id, pickup_id, datetime.now(timezone.utc))
             if found is None:

@@ -11,8 +11,9 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from cv_core.catalog import PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, PickupAnswer, SchedulePickup
 
-from schemas.scheduled_pickup import PickupFlowWriteReq, PickupResult, ScheduledPickupPlayer
+from schemas.scheduled_pickup import PickupResult, ScheduledPickupPlayer
 from services import flows_client, pickup_flow
 from services import scheduled_pickup_service as svc
 
@@ -39,7 +40,12 @@ def write_req(**kw):
     base = dict(user_id=11, team_id=21, add_player_id=WEMBY, add_name="Victor Wembanyama", add_team="SA",
                 scoring_period_id=62, nba_date=DAY, not_before_at=NOW + timedelta(hours=2))
     base.update(kw)
-    return PickupFlowWriteReq(**base)
+    return SchedulePickup(**base)
+
+
+def over_the_wire(got: PickupAnswer) -> PickupAnswer:
+    """The answer as the command's caller reads it, after the step's response, the flow and Restate."""
+    return PickupAnswer.model_validate_json(got.model_dump_json())
 
 
 @pytest.fixture
@@ -89,8 +95,8 @@ def test_only_the_two_test_teams_are_in_the_pilot_and_only_with_restate_set(monk
 @pytest.mark.unit
 def test_a_call_waits_for_the_answer_and_resends_with_the_same_key(restate):
     restate.answers = [httpx.ConnectError("refused"), (503, {"message": "starting"}), (200, {"outcome": "stored"})]
-    got = run(flows_client.call("Pickup", 9, "schedule", {"team_id": 21}, idempotency_key="pickup-9-schedule"))
-    assert got == {"outcome": "stored"}
+    got = run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="pickup-9-schedule"))
+    assert got == PickupAnswer(outcome="stored")
     assert [str(r.url) for r in restate.requests] == ["http://restate:8080/Pickup/9/schedule"] * 3
     assert {r.headers["idempotency-key"] for r in restate.requests} == {"pickup-9-schedule"}
 
@@ -98,21 +104,24 @@ def test_a_call_waits_for_the_answer_and_resends_with_the_same_key(restate):
 @pytest.mark.unit
 def test_a_call_is_signed_as_the_flows_service_checks_it(restate, monkeypatch):
     """The flows service runs only commands the backend signed (cron-runner's internal/flows/command.go,
-    whose test checks this same vector): the body goes as signed, compact JSON."""
+    whose test checks this same vector), and the signature is over the body as sent."""
     from pydantic import SecretStr
     monkeypatch.setattr(flows_client.settings, "pipeline_api_token", SecretStr("test-token"))
+    assert flows_client.sign("Pickup", 9, "schedule", b'{"team_id":21}') == (
+        "v1=03903f207ee5db7781af610ab5a164328a66a9777e9ab93fc6b4ed8c490729b7")
     restate.answers = [(200, {"outcome": "stored"})]
-    run(flows_client.call("Pickup", 9, "schedule", {"team_id": 21}, idempotency_key="pickup-9-schedule"))
+    run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(add_name="Nikola Jokić"), idempotency_key="pickup-9-schedule"))
     sent = restate.requests[0]
-    assert sent.content == b'{"team_id":21}' and sent.headers["content-type"] == "application/json"
-    assert sent.headers["x-cv-command"] == "v1=03903f207ee5db7781af610ab5a164328a66a9777e9ab93fc6b4ed8c490729b7"
+    assert sent.headers["content-type"] == "application/json"
+    assert SchedulePickup.model_validate_json(sent.content) == write_req(add_name="Nikola Jokić")
+    assert sent.headers["x-cv-command"] == flows_client.sign("Pickup", 9, "schedule", sent.content)
 
 
 @pytest.mark.unit
 def test_a_flow_that_gave_up_is_503_and_not_sent_again(restate):
     restate.answers = [(500, {"message": "write gave up after 3 attempts"})]
     with pytest.raises(flows_client.FlowsUnavailable) as exc:
-        run(flows_client.call("Pickup", 9, "schedule", {}, idempotency_key="k"))
+        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
     assert exc.value.status_code == 503 and exc.value.error_code == "FLOWS_UNAVAILABLE"
     assert len(restate.requests) == 1
 
@@ -121,7 +130,7 @@ def test_a_flow_that_gave_up_is_503_and_not_sent_again(restate):
 def test_restate_out_of_reach_is_503_after_three_sends(restate):
     restate.answers = [httpx.ConnectError("refused")] * 3
     with pytest.raises(flows_client.FlowsUnavailable):
-        run(flows_client.call("Pickup", 9, "cancel", {}, idempotency_key="k"))
+        run(flows_client.call(PICKUP_CANCEL, 9, CancelPickup(team_id=21), idempotency_key="k"))
     assert len(restate.requests) == 3
 
 
@@ -129,19 +138,19 @@ def test_restate_out_of_reach_is_503_after_three_sends(restate):
 def test_a_call_that_timed_out_is_not_sent_again(restate):
     restate.answers = [httpx.ReadTimeout("no answer")]
     with pytest.raises(flows_client.FlowsUnavailable):
-        run(flows_client.call("Pickup", 9, "schedule", {}, idempotency_key="k"))
+        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
     assert len(restate.requests) == 1   # Restate has it: the same key would only wait on it again
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("body", [b"", b"<html>proxy</html>", b"[1, 2]"])
-def test_an_answer_that_is_not_a_json_object_is_503(monkeypatch, body):
+@pytest.mark.parametrize("body", [b"", b"<html>proxy</html>", b"[1, 2]", b"{}", b'{"outcome": "a word of a later catalog"}'])
+def test_an_answer_that_is_not_the_commands_is_503(monkeypatch, body):
     def handle(request):
         return httpx.Response(200, content=body)
     monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
     monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(handle)))
     with pytest.raises(flows_client.FlowsUnavailable):
-        run(flows_client.call("Pickup", 9, "schedule", {}, idempotency_key="k"))
+        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
 
 
 # ---- commands --------------------------------------------------------------------------------
@@ -151,20 +160,20 @@ def test_an_answer_that_is_not_a_json_object_is_503(monkeypatch, body):
 def test_schedule_takes_an_id_first_and_returns_the_stored_row(direct_db, monkeypatch):
     calls = []
 
-    async def call(obj, key, handler, body, *, idempotency_key):
-        calls.append((obj, key, handler, body["add_player_id"], idempotency_key))
-        return pickup_flow.answer("stored", row(id=key)).model_dump(mode="json")
+    async def call(command, key, message, *, idempotency_key):
+        calls.append((command, key, message, idempotency_key))
+        return over_the_wire(pickup_flow.answer("stored", row(id=key)))
     monkeypatch.setattr(pickup_flow, "_next_id", lambda: 41)
     monkeypatch.setattr(flows_client, "call", call)
     stored = run(pickup_flow.schedule(write_req()))
-    assert calls == [("Pickup", 41, "schedule", WEMBY, "pickup-41-schedule")]
+    assert calls == [(PICKUP_SCHEDULE, 41, write_req(), "pickup-41-schedule")]
     assert stored.id == 41 and stored.add.name == "Victor Wembanyama" and stored.status == "pending"
 
 
 @pytest.mark.unit
 def test_schedule_raises_the_duplicate_the_write_step_found(direct_db, monkeypatch):
     async def call(*a, **kw):
-        return {"outcome": "duplicate", "error": {"error_code": "SCHEDULED_PICKUP_DUPLICATE", "message": "x"}}
+        return PickupAnswer(outcome="duplicate", error={"error_code": "SCHEDULED_PICKUP_DUPLICATE", "message": "x"})
     monkeypatch.setattr(pickup_flow, "_next_id", lambda: 42)
     monkeypatch.setattr(flows_client, "call", call)
     with pytest.raises(svc.ScheduledPickupDuplicate):
@@ -270,8 +279,8 @@ def test_a_command_the_caller_gave_up_on_is_settled_all_the_same(direct_db, monk
 @pytest.mark.unit
 def test_schedule_raises_the_refusal_the_write_step_found(direct_db, monkeypatch):
     async def call(*a, **kw):
-        return {"outcome": "refused", "error": {"error_code": "SCHEDULED_PICKUP_INVALID", "message": "lane",
-                                                "data": {"reason": "drop_is_lane_holder", "player_id": 7}}}
+        return PickupAnswer(outcome="refused", error={"error_code": "SCHEDULED_PICKUP_INVALID", "message": "lane",
+                                                      "data": {"reason": "drop_is_lane_holder", "player_id": 7}})
     monkeypatch.setattr(pickup_flow, "_next_id", lambda: 45)
     monkeypatch.setattr(flows_client, "call", call)
     with pytest.raises(svc.ScheduledPickupInvalid) as got:
@@ -297,7 +306,7 @@ def test_write_stores_and_answers_when_to_fire(pilot, monkeypatch):
     stored = []
     monkeypatch.setattr(pickup_flow, "_store", lambda pickup_id, req, now: stored.append(pickup_id) or row(id=pickup_id))
     got = run(pickup_flow.write(41, write_req()))
-    assert stored == [41] and got.outcome == "stored" and got.pickup.id == 41
+    assert stored == [41] and got.outcome == "stored" and got.pickup["id"] == 41
     assert got.due_at == NOW + timedelta(hours=2)
 
 
@@ -354,7 +363,7 @@ def test_write_keeps_the_cancelled_row_a_lost_answer_left(pilot, monkeypatch):
     monkeypatch.setattr(pickup_flow, "_store",
                         lambda pickup_id, req, now: row(id=41, status="cancelled", reason="flows_unavailable"))
     got = run(pickup_flow.write(41, write_req()))
-    assert got.outcome == "stored" and got.pickup.status == "cancelled" and got.due_at is None   # nothing to time
+    assert got.outcome == "stored" and got.pickup["status"] == "cancelled" and got.due_at is None   # nothing to time
 
 
 @pytest.mark.unit
@@ -401,18 +410,19 @@ def test_a_cancel_restate_does_not_answer_cancels_the_row_here(direct_db, monkey
     monkeypatch.setattr(pickup_flow, "_timed_by", lambda team_id, pickup_id: "restate")
     monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda team_id, pickup_id, now: cancelled.append(
         (team_id, pickup_id)) or ("pending", row(status="cancelled")))
-    got = run(pickup_flow.cancel(21, 9))
-    assert cancelled == [(21, 9)] and got.outcome == "cancelled" and got.due_at is None
+    outcome, stored = run(pickup_flow.cancel(21, 9))
+    assert cancelled == [(21, 9)] and outcome == stored.status == "cancelled"
 
 
 @pytest.mark.unit
 def test_a_cancel_restate_answers_is_its_answer(direct_db, monkeypatch):
-    async def call(obj, key, handler, body, *, idempotency_key):
-        assert (obj, key, handler, body) == ("Pickup", 9, "cancel", {"team_id": 21})
-        return pickup_flow.answer("cancelled", row(status="cancelled")).model_dump(mode="json")
+    async def call(command, key, message, *, idempotency_key):
+        assert (command, key, message) == (PICKUP_CANCEL, 9, CancelPickup(team_id=21))
+        return over_the_wire(pickup_flow.answer("cancelled", row(status="cancelled")))
     monkeypatch.setattr(flows_client, "call", call)
     monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("cancelled here"))
-    assert run(pickup_flow.cancel(21, 9)).outcome == "cancelled"
+    outcome, stored = run(pickup_flow.cancel(21, 9))
+    assert (outcome, stored.id, stored.add.name) == ("cancelled", 9, "Victor Wembanyama")
 
 
 @pytest.fixture
@@ -450,7 +460,7 @@ def test_attempt_claims_only_its_own_row_as_restate_and_emails_what_settled(atte
     h.claimed, h.after = [row(attempts=1)], row(status="executed", attempts=1)
     got = run(pickup_flow.attempt(9))
     assert h.claims == [([9], "restate")] and h.attempted == [9] and h.emailed == [["executed"]]
-    assert got.outcome == "attempted" and got.due_at is None and got.pickup.status == "executed"
+    assert got.outcome == "attempted" and got.due_at is None and got.pickup["status"] == "executed"
 
 
 @pytest.mark.unit
