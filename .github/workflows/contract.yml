@@ -13,6 +13,9 @@ on:
 concurrency:
   group: contract-${{ github.head_ref || github.ref }}
 
+permissions:
+  contents: read
+
 jobs:
   contract:
     runs-on: ubuntu-latest
