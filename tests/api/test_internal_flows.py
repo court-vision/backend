@@ -7,7 +7,7 @@ refused, the right one reaches the (stubbed) step, and the routes stay out of th
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
-from cv_core.catalog import PickupAnswer
+from cv_core.catalog.messages import PickupAnswer
 
 from core import pipeline_auth
 from services import pickup_flow

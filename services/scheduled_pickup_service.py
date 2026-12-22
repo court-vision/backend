@@ -75,7 +75,7 @@ from typing import Any, Callable, Optional, Sequence
 
 import httpx
 import pytz
-from cv_core.catalog import SchedulePickup
+from cv_core.catalog.messages import SchedulePickup
 from peewee import IntegrityError, fn
 
 from core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError

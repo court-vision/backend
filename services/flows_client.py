@@ -35,7 +35,7 @@ import hmac
 from typing import Optional
 
 import httpx
-from cv_core.catalog import Command, Message
+from cv_core.catalog.base import Command, Message
 from pydantic import ValidationError
 
 from core.errors import ServiceUnavailableError

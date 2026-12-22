@@ -15,7 +15,7 @@ outside the pilot is a 403, which the flow does not retry. The routes are left o
 schema: only the flows service calls them.
 """
 
-from cv_core.catalog import CancelPickup, PickupAnswer, SchedulePickup
+from cv_core.catalog.messages import CancelPickup, PickupAnswer, SchedulePickup
 from fastapi import APIRouter, Security
 
 from core.pipeline_auth import verify_pipeline_token

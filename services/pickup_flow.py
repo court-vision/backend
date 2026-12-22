@@ -49,7 +49,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from cv_core.catalog import (
+from cv_core.catalog.messages import (
     PICKUP_CANCEL,
     PICKUP_SCHEDULE,
     CancelPickup,

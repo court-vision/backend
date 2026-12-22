@@ -7,7 +7,7 @@ serves (cv_core.catalog, which the flows service is generated from too) are exac
 import re
 
 import pytest
-from cv_core.catalog import STEPS, Step
+from cv_core.catalog.messages import STEPS, Step
 from fastapi.routing import iter_route_contexts
 
 from schemas.common import BaseResponse

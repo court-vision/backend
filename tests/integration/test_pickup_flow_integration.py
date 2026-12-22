@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from cv_core.catalog import SchedulePickup
+from cv_core.catalog.messages import SchedulePickup
 
 from db.base import db
 from db.migrate import MIGRATIONS_DIR

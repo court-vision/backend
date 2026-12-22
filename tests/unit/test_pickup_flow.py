@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from cv_core.catalog import PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, PickupAnswer, SchedulePickup
+from cv_core.catalog.messages import PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, PickupAnswer, SchedulePickup
 
 from schemas.scheduled_pickup import PickupResult, ScheduledPickupPlayer
 from services import flows_client, pickup_flow

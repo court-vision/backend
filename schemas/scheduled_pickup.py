@@ -22,7 +22,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from cv_core.catalog import PickupAnswer
+from cv_core.catalog.messages import PickupAnswer
 from pydantic import AwareDatetime, Field
 
 from schemas.common import ApiModel, BaseResponse
