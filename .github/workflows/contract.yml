@@ -37,7 +37,7 @@ jobs:
         run: python scripts/export_contract.py > "$RUNNER_TEMP/backend.json"
 
       - name: Publish it
-        uses: court-vision/typestry@977711c225610b4906e0a39c2d0cd0f8ae5855a7
+        uses: court-vision/typestry@dfe90151a5a36414fa77fc1b3a16958af1194e3c
         with:
           service: backend
           document: ${{ runner.temp }}/backend.json
