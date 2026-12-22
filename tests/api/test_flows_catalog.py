@@ -23,7 +23,10 @@ def _shape(path: str) -> str:
 @pytest.fixture(scope="module")
 def routes() -> dict:
     from main import app
-    return {_shape(r.path): r for r in iter_route_contexts(app.routes) if (r.path or "").startswith(PREFIX)}
+    found = [r for r in iter_route_contexts(app.routes) if (r.path or "").startswith(PREFIX)]
+    by_shape = {_shape(r.path): r for r in found}
+    assert len(by_shape) == len(found), f"two routes at one path: {sorted(r.path for r in found)}"
+    return by_shape
 
 
 @pytest.mark.api

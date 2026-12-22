@@ -180,6 +180,28 @@ def test_schedule_raises_the_duplicate_the_write_step_found(direct_db, monkeypat
         run(pickup_flow.schedule(write_req()))
 
 
+UNUSABLE = [
+    {"outcome": "stored"},                                       # the catalog's shape, but no pickup in it
+    {"outcome": "stored", "pickup": {}},                         # ... or something that isn't one
+    {"outcome": "attempted", "pickup": {"id": 43}},              # another step's outcome
+    {"outcome": "conflict", "error": {"error_code": "SCHEDULED_PICKUP_ID_TAKEN", "message": "x"}},
+    {"outcome": "refused"},                                      # refused, and not why
+]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("body", UNUSABLE)
+def test_an_answer_the_desk_cannot_use_is_settled_as_a_lost_one(direct_db, monkeypatch, body):
+    async def call(*a, **kw):
+        return PickupAnswer.model_validate(body)
+    seen = []
+    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 43)
+    monkeypatch.setattr(flows_client, "call", call)
+    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: seen.append(pickup_id) or row(id=pickup_id))
+    assert run(pickup_flow.schedule(write_req())).id == 43
+    assert seen == [43]
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("settled, reason, kept", [
     ("pending", None, True),                    # the write got in: the Pickup object times it
@@ -400,11 +422,16 @@ def test_cancel_step_leaves_rows_the_object_does_not_time(direct_db, monkeypatch
 
 
 @pytest.mark.unit
-def test_a_cancel_restate_does_not_answer_cancels_the_row_here(direct_db, monkeypatch):
-    """The owner can always call a pickup off: with Restate's door down, the row is cancelled as the
-    object's step would, and the timer the object still holds finds it ended."""
+@pytest.mark.parametrize("body", [None, {"outcome": "cancelled"}, {"outcome": "cancelled", "pickup": {}},
+                                  {"outcome": "stored", "pickup": {"id": 9}}])
+def test_a_cancel_restate_does_not_answer_cancels_the_row_here(direct_db, monkeypatch, body):
+    """The owner can always call a pickup off: with Restate's door down (or an answer the desk can't
+    use), the row is cancelled as the object's step would, and the timer the object still holds finds
+    it ended."""
     async def call(*a, **kw):
-        raise flows_client.FlowsUnavailable()
+        if body is None:
+            raise flows_client.FlowsUnavailable()
+        return PickupAnswer.model_validate(body)
     cancelled = []
     monkeypatch.setattr(flows_client, "call", call)
     monkeypatch.setattr(pickup_flow, "_timed_by", lambda team_id, pickup_id: "restate")
@@ -423,6 +450,15 @@ def test_a_cancel_restate_answers_is_its_answer(direct_db, monkeypatch):
     monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("cancelled here"))
     outcome, stored = run(pickup_flow.cancel(21, 9))
     assert (outcome, stored.id, stored.add.name) == ("cancelled", 9, "Victor Wembanyama")
+
+
+@pytest.mark.unit
+def test_a_cancel_of_nothing_is_an_answer_too(direct_db, monkeypatch):
+    async def call(*a, **kw):
+        return PickupAnswer(outcome="not_found")
+    monkeypatch.setattr(flows_client, "call", call)
+    monkeypatch.setattr(pickup_flow, "_timed_by", lambda *a: pytest.fail("looked here"))
+    assert run(pickup_flow.cancel(21, 9)) == ("not_found", None)
 
 
 @pytest.fixture

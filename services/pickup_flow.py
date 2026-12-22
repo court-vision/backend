@@ -49,8 +49,10 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
+from cv_core.catalog.base import Command
 from cv_core.catalog.messages import (
     PICKUP_CANCEL,
+    PICKUP_CANCEL_STEP,
     PICKUP_SCHEDULE,
     CancelPickup,
     PickupAnswer,
@@ -59,6 +61,7 @@ from cv_core.catalog.messages import (
     SchedulePickup,
 )
 from peewee import IntegrityError
+from pydantic import ValidationError
 
 from core.errors import AuthorizationError
 from core.logging import get_logger
@@ -231,14 +234,34 @@ def _row(got: PickupAnswer) -> Optional[ScheduledPickup]:
 # ------------------------------- commands (the desk -> Restate) ------------------------------- #
 
 
+def _read(command: Command, pickup_id: int, got: PickupAnswer, *outcomes: str) -> Optional[ScheduledPickup]:
+    """The row an answer carries (only not_found has none), when the answer is one of `outcomes`. The
+    catalog passes the row on unread, so an answer can be the catalog's and still say nothing the desk
+    can use. That counts as an answer that never came (FlowsUnavailable), for the caller to settle."""
+    why = "no such answer, or no pickup in it"
+    try:
+        row = _row(got)
+    except ValidationError as exc:
+        row, why = None, f"not a pickup: {exc.errors(include_url=False)}"[:600]
+    if got.outcome in outcomes and (row is not None or got.outcome == "not_found"):
+        return row
+    log.error("flows_answer_unusable", pickup_id=pickup_id, handler=command.handler, outcome=got.outcome, error=why)
+    raise flows_client.FlowsUnavailable(data={"handler": f"{command.object}.{command.handler}"})
+
+
 async def schedule(req: SchedulePickup) -> ScheduledPickup:
     """Store a checked pickup through the Pickup object and return the stored row. Raises
     ScheduledPickupDuplicate and ScheduledPickupInvalid as the insert would, and FlowsUnavailable when
-    the answer never came and the pickup isn't stored (it never will be: `_settle`)."""
+    no usable answer came and the pickup isn't stored (it never will be: `_settle`)."""
     pickup_id = await run_db("pickup_flow.next_id", _next_id)
     try:
         got = await flows_client.call(PICKUP_SCHEDULE, pickup_id, req,
                                       idempotency_key=f"pickup-{pickup_id}-schedule")
+        if got.outcome == "duplicate":
+            raise ScheduledPickupDuplicate()
+        if got.outcome == "refused" and got.error is not None:
+            raise ScheduledPickupInvalid(message=got.error.message, data=got.error.data)
+        return _read(PICKUP_SCHEDULE, pickup_id, got, "stored")
     except flows_client.FlowsUnavailable:
         row = await asyncio.shield(_settle_soon(pickup_id, req, "unanswered"))
         if not _kept(row, req):
@@ -250,14 +273,6 @@ async def schedule(req: SchedulePickup) -> ScheduledPickup:
         # write that lands later finds the cancelled row, or the row it stored stays timed.
         await asyncio.shield(_settle_soon(pickup_id, req, "abandoned"))
         raise
-    if got.outcome == "duplicate":
-        raise ScheduledPickupDuplicate()
-    if got.outcome == "refused" and got.error is not None:
-        raise ScheduledPickupInvalid(message=got.error.message, data=got.error.data)
-    stored = _row(got)
-    if got.outcome != "stored" or stored is None:
-        raise RuntimeError(f"Pickup/{pickup_id}/schedule answered {got.outcome}")
-    return stored
 
 
 async def cancel(team_id: int, pickup_id: int) -> tuple[PickupOutcome, Optional[ScheduledPickup]]:
@@ -268,10 +283,11 @@ async def cancel(team_id: int, pickup_id: int) -> tuple[PickupOutcome, Optional[
     try:
         got = await flows_client.call(PICKUP_CANCEL, pickup_id, CancelPickup(team_id=team_id),
                                       idempotency_key=f"pickup-{pickup_id}-cancel-{uuid.uuid4()}")
+        return got.outcome, _read(PICKUP_CANCEL, pickup_id, got, *PICKUP_CANCEL_STEP.outcomes)
     except flows_client.FlowsUnavailable:
         log.warning("scheduled_pickup_cancel_unanswered", pickup_id=pickup_id, team_id=team_id)
         got = await cancel_step(pickup_id, team_id)
-    return got.outcome, _row(got)
+        return got.outcome, _row(got)
 
 
 # ------------------------------- steps (flows -> the backend) ------------------------------- #
