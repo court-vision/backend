@@ -34,8 +34,8 @@ jobs:
         run: python scripts/export_contract.py > "$RUNNER_TEMP/backend.json"
 
       - name: Publish it
-        uses: court-vision/lingo@REGISTRY_SHA
+        uses: court-vision/archetype@REGISTRY_SHA
         with:
           service: backend
           document: ${{ runner.temp }}/backend.json
-          key: ${{ secrets.LINGO_DEPLOY_KEY }}
+          key: ${{ secrets.ARCHETYPE_DEPLOY_KEY }}
