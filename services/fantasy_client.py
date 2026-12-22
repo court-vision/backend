@@ -39,6 +39,8 @@ matchup's `streaming_line.MatchupLine`, with your players' points per game besid
   the stats rankings, a category league's recent value and Dime's matchup-weighted values.
 - Step 5d deleted their Python twins too: a board, a recap, a mock seat's pick or a pool's category
   scores the service can't answer is the same 503.
+- The terminal's step 2a adds a team's matchup week (`team_week`, asked by `services.team_week`):
+  the Week desk's week math on the facts sent, answered without engine state.
 """
 
 from __future__ import annotations
@@ -71,6 +73,7 @@ PATHS = {
     "draft_recap": "/v1/draft/recap",
     "draft_mock": "/v1/draft/mock",
     "stats_categories": "/v1/stats/categories",
+    "team_week": "/v1/week",
 }
 # A projection plays 10,000 runs in tens of milliseconds; a move plays two. A user waits on these.
 TIMEOUT = httpx.Timeout(10.0, connect=0.5)
@@ -95,15 +98,18 @@ TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
             "draft_mock": httpx.Timeout(3.0, connect=0.5),
             # A pool of some 500 lines scores in a few milliseconds; a rankings page, the streamer
             # list and Dime's plan wait on it (`services.category_scores_engine`)
-            "stats_categories": httpx.Timeout(2.0, connect=0.5)}
+            "stats_categories": httpx.Timeout(2.0, connect=0.5),
+            # A team's week lays out in about a millisecond; the Week desk and the terminal wait on it
+            "team_week": httpx.Timeout(2.0, connect=0.5)}
 # Answered with or without engine state: the day's plan orders by the board's own values when the
 # engine has none (`services.day_plan`), the streamer list by the stored averages (`services.stream_rank`).
 # A draft board before opening night carries every fact itself, and one in season stands on the
 # blend when the engine's state is too old to price the day (`services.draft_board_engine`). A recap
 # values the same pool the same way, and the mock seats draft by the market's order, which needs no
-# engine at all. The category scores of a pool of stat lines read only the lines sent.
+# engine at all. The category scores of a pool of stat lines read only the lines sent. A team's week
+# reads only the facts sent: the prices are the ones the boards carry.
 ENGINE_OPTIONAL = frozenset({"day_plan", "streamers_rank", "draft_board", "draft_recap", "draft_mock",
-                             "stats_categories"})
+                             "stats_categories", "team_week"})
 # The engine's stat keys and minutes, the stats its line carries, and the double-double and
 # triple-double, which the service prices as the line's chance of one (`fantasy::scoring::tens`).
 ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min",

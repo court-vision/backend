@@ -1,0 +1,255 @@
+"""
+services/team_week.py: the facts of a team's week, read as the Week desk reads them. The provider,
+ESPN's boards and the verdicts are stood in for; what is checked is which reads are made and how
+their answers sit in the facts the features service is sent.
+"""
+
+import asyncio
+from datetime import date
+from types import SimpleNamespace
+
+import pytest
+
+from api.deps import OwnedTeamContext
+from core.errors import AppError
+from schemas.availability import TeamAvailabilityData, TeamAvailabilityResp, Verdict
+from schemas.common import ApiStatus, FantasyProvider
+from schemas.lineup_editor import LineupPlayer, LineupState, LineupStateResp
+from schemas.matchup import (
+    DailyMatchupData,
+    DailyMatchupFuturePlayer,
+    DailyMatchupPlayerStats,
+    DailyMatchupTeam,
+    LiveMatchupData,
+    LiveMatchupPlayer,
+    LiveMatchupResp,
+    LiveMatchupTeam,
+    MatchupData,
+    MatchupPlayerResp,
+    MatchupResp,
+    MatchupTeamResp,
+    WeeklyMatchupData,
+    WeeklyMatchupResp,
+)
+from services import matchup_hold
+from services import team_week as svc
+
+pytestmark = pytest.mark.unit
+
+TEAM = OwnedTeamContext(team_id=7, user_id=42, league_info_json="{}", league_id=None, league=None)
+DATES = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24", "2026-12-25", "2026-12-26", "2026-12-27"]
+DOWS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+WEMBY, OPP = 5104157, 4066261                 # ESPN ids
+WEMBY_NBA, OPP_NBA, FA_NBA = 1641705, 1630162, 1631094
+
+
+def matchup_player(pid, nba, name):
+    return MatchupPlayerResp(player_id=pid, nba_player_id=nba, name=name, team="SAS", position="C",
+                             lineup_slot="C", avg_points=52.0, projected_points=50.0, games_remaining=3,
+                             injured=False)
+
+
+def matchup(period=10):
+    side = lambda name, p: MatchupTeamResp(team_name=name, team_id=1, current_score=100.0,  # noqa: E731
+                                           projected_score=500.0, roster=[p])
+    return MatchupResp(status=ApiStatus.SUCCESS, message="ok", data=MatchupData(
+        matchup_period=period, matchup_period_start=DATES[0], matchup_period_end=DATES[-1],
+        your_team=side("James's Finest Team", matchup_player(WEMBY, WEMBY_NBA, "Victor Wembanyama")),
+        opponent_team=side("Rival", matchup_player(OPP, OPP_NBA, "Someone Else")),
+        projected_winner="James's Finest Team", projected_margin=10.0, scoring_period_id=64))
+
+
+def live(period=10):
+    def side(name, pid, nba):
+        p = LiveMatchupPlayer(**matchup_player(pid, nba, name).model_dump())
+        return LiveMatchupTeam(team_name=name, team_id=1, current_score=120.0, projected_score=510.0, roster=[p])
+    return LiveMatchupResp(status=ApiStatus.SUCCESS, message="ok", data=LiveMatchupData(
+        matchup_period=period, matchup_period_start=DATES[0], matchup_period_end=DATES[-1],
+        your_team=side("Victor Wembanyama", WEMBY, WEMBY_NBA), opponent_team=side("Someone Else", OPP, OPP_NBA),
+        projected_winner="James's Finest Team", projected_margin=10.0, game_date=DATES[1]))
+
+
+def day(i, kind):
+    if kind == "past":
+        roster = [DailyMatchupPlayerStats(player_id=WEMBY, nba_player_id=WEMBY_NBA, name="Victor Wembanyama",
+                                          team="SAS", position="C", had_game=True, lineup_slot_id=4, fpts=61.0)]
+    else:
+        roster = [DailyMatchupFuturePlayer(player_id=WEMBY, nba_player_id=WEMBY_NBA, name="Victor Wembanyama",
+                                           team="SAS", position="C", has_game=True, injured=False)]
+    them = [DailyMatchupFuturePlayer(player_id=OPP, nba_player_id=OPP_NBA if kind != "past" else None,
+                                     name="Someone Else", team="NYK", position="SF", has_game=False, injured=False)]
+    return DailyMatchupData(
+        date=DATES[i], day_type=kind, day_of_week=DOWS[i], day_index=i, matchup_period=10,
+        matchup_period_start=DATES[0], matchup_period_end=DATES[-1],
+        your_team=DailyMatchupTeam(team_name="James's Finest Team", team_id=1, roster=roster),
+        opponent_team=DailyMatchupTeam(team_name="Rival", team_id=2, roster=them))
+
+
+def weekly():
+    kinds = ["past", "today"] + ["future"] * 5
+    # out of order on purpose: the facts' day indexes follow `day_index`
+    days = [day(i, kinds[i]) for i in (3, 0, 1, 2, 4, 5, 6)]
+    return WeeklyMatchupResp(status=ApiStatus.SUCCESS, message="Weekly matchup",
+                             data=WeeklyMatchupData(matchup_period=10, days=days))
+
+
+def board(period, extra=None):
+    players = [LineupPlayer(player_id=WEMBY, nba_player_id=WEMBY_NBA, name="Victor Wembanyama", team="SAS",
+                            lineup_slot_id=4, lineup_slot="C", eligible_slot_ids=[4, 11, 12, 13],
+                            eligible_slots=["C", "UTIL", "BE", "IR"], avg_points=52.0)]
+    if extra is not None:
+        players.append(LineupPlayer(player_id=extra, nba_player_id=FA_NBA, name="New Guy", team="MEM",
+                                    lineup_slot_id=12, lineup_slot="BE", eligible_slot_ids=[0, 11, 12],
+                                    eligible_slots=["PG", "UTIL", "BE"]))
+    return LineupState(provider=FantasyProvider.ESPN, team_name="James's Finest Team",
+                       nba_date=DATES[1 + period - 64], scoring_period_id=period, current_scoring_period_id=64,
+                       final_scoring_period_id=170, players=players, roster_version="v", fetched_at="now")
+
+
+@pytest.fixture
+def reads(monkeypatch):
+    """Every read stood in for; returns what was asked, by read."""
+    asked = {"matchup": 0, "weekly": [], "live": [], "boards": [], "verdicts": []}
+    state = SimpleNamespace(provider=FantasyProvider.ESPN, matchup=matchup(), live=live(), boards={}, broken=set())
+    matchup_hold.clear()
+
+    async def league_info(team):
+        return SimpleNamespace(provider=state.provider, team_name="James's Finest Team")
+
+    async def get_matchup(user_id, team_id, avg_window="season"):
+        asked["matchup"] += 1
+        return state.matchup
+
+    async def weekly_of(team_id, md):
+        asked["weekly"].append(md)
+        return weekly()
+
+    async def get_live(user_id, team_id, reuse_from=None):
+        asked["live"].append(reuse_from)
+        if isinstance(state.live, Exception):
+            raise state.live
+        return state.live
+
+    async def read_state(team, info, period=None):
+        asked["boards"].append(period)
+        if period in state.broken:
+            raise AppError("PROVIDER_UNAVAILABLE", "ESPN is down", status_code=502)
+        return LineupStateResp(status=ApiStatus.SUCCESS, message="ok",
+                               data=state.boards.get(period, board(64 if period is None else period)))
+
+    async def for_team(nba_ids, start, end):
+        asked["verdicts"].append((list(nba_ids), start, end))
+        return TeamAvailabilityResp(status=ApiStatus.SUCCESS, message="1", data=TeamAvailabilityData(
+            start=start.isoformat(), end=end.isoformat(),
+            verdicts=[Verdict(nba_player_id=WEMBY_NBA, game_date=DATES[2], verdict="questionable")]))
+
+    monkeypatch.setattr(svc, "load_owned_league_info", league_info)
+    monkeypatch.setattr(svc.MatchupService, "get_matchup_by_team_id", staticmethod(get_matchup))
+    monkeypatch.setattr(svc.MatchupService, "weekly_of", staticmethod(weekly_of))
+    monkeypatch.setattr(svc.MatchupService, "get_live_matchup_by_team_id", staticmethod(get_live))
+    monkeypatch.setattr(svc.LineupEditorService, "read_state", staticmethod(read_state))
+    monkeypatch.setattr(svc.AvailabilityService, "for_team", staticmethod(for_team))
+    yield SimpleNamespace(asked=asked, state=state)
+    matchup_hold.clear()
+
+
+def test_the_matchup_is_read_once_for_the_week_and_tonight_s_box_scores(reads):
+    facts = asyncio.run(svc.read_facts(TEAM))
+    assert reads.asked["matchup"] == 1
+    assert reads.asked["weekly"] == [reads.state.matchup.data]
+    # the live overlay is handed the read just made
+    assert len(reads.asked["live"]) == 1 and reads.asked["live"][0] is not None
+    assert facts.body["live"]["your_team"]["current_score"] == 120.0
+    assert facts.body["matchup"] is None
+    assert [d["date"] for d in sorted(facts.body["week"]["days"], key=lambda d: d["day_index"])] == DATES
+    assert facts.team_name == "James's Finest Team"
+
+
+def test_today_s_board_and_every_later_day_espn_answers_for_are_read(reads):
+    reads.state.boards[66] = board(66, extra=99)
+    facts = asyncio.run(svc.read_facts(TEAM))
+    assert reads.asked["boards"] == [None, 65, 66, 67, 68, 69]
+    boards = facts.body["boards"]
+    assert boards[0] is None                                   # Monday is past: ESPN reads no past day
+    assert [b["scoring_period_id"] for b in boards[1:]] == [64, 65, 66, 67, 68, 69]
+    assert facts.body["today_day"] == 1
+    assert boards[3]["players"][1]["name"] == "New Guy"
+
+
+def test_the_verdicts_cover_everyone_on_a_board_or_roster_over_the_days_left(reads):
+    reads.state.boards[66] = board(66, extra=99)
+    facts = asyncio.run(svc.read_facts(TEAM))
+    # the opponent's past-day row carries no id; his days ahead and the live roster do
+    assert reads.asked["verdicts"] == [([OPP_NBA, FA_NBA, WEMBY_NBA], date(2026, 12, 22), date(2026, 12, 27))]
+    assert facts.body["verdicts"][0]["verdict"] == "questionable"
+
+
+def test_when_the_live_overlay_fails_the_matchup_stands_in(reads):
+    reads.state.live = AppError("PROVIDER_UNAVAILABLE", "box scores down", status_code=502)
+    facts = asyncio.run(svc.read_facts(TEAM))
+    assert facts.body["live"] is None
+    assert facts.body["matchup"]["your_team"]["current_score"] == 100.0
+
+
+def test_an_overlay_read_into_another_matchup_period_isn_t_this_week_s(reads):
+    reads.state.live = live(period=11)
+    facts = asyncio.run(svc.read_facts(TEAM))
+    assert facts.body["live"] is None and facts.body["matchup"]["matchup_period"] == 10
+
+
+def test_a_board_that_can_t_be_read_is_missing_and_the_rest_stand(reads):
+    reads.state.broken = {67}
+    facts = asyncio.run(svc.read_facts(TEAM))
+    assert facts.body["boards"][4] is None
+    assert facts.body["boards"][5]["scoring_period_id"] == 68
+
+
+def test_without_today_s_board_no_day_is_read_and_today_is_not_known(reads):
+    reads.state.broken = {None}
+    facts = asyncio.run(svc.read_facts(TEAM))
+    assert reads.asked["boards"] == [None]
+    assert facts.body["boards"] == [None] * 7 and facts.body["today_day"] is None
+
+
+def test_another_provider_has_no_boards(reads):
+    reads.state.provider = FantasyProvider.YAHOO
+    facts = asyncio.run(svc.read_facts(TEAM))
+    assert reads.asked["boards"] == []
+    assert facts.body["boards"] == [None] * 7 and facts.body["today_day"] is None
+    assert facts.body["live"] is not None
+
+
+def test_a_team_with_no_matchup_now_has_no_week(reads):
+    reads.state.matchup = MatchupResp(status=ApiStatus.SUCCESS, message="No current matchup found", data=None)
+    facts = asyncio.run(svc.read_facts(TEAM))
+    assert facts.body is None and facts.message == "No current matchup found"
+    assert reads.asked["weekly"] == [] and reads.asked["live"] == [] and reads.asked["verdicts"] == []
+
+
+@pytest.mark.parametrize("anchor,expected", [
+    # ESPN's today is Tuesday: Wednesday on
+    (dict(nba_date=DATES[1], scoring_period_id=64, current_scoring_period_id=64, final_scoring_period_id=170),
+     [(2, 65), (3, 66), (4, 67), (5, 68), (6, 69)]),
+    # the season ends on Friday
+    (dict(nba_date=DATES[1], scoring_period_id=64, current_scoring_period_id=64, final_scoring_period_id=67),
+     [(2, 65), (3, 66), (4, 67)]),
+    # before opening night ESPN's today is day 1, the Sunday before the week
+    (dict(nba_date="2026-12-20", scoring_period_id=1, current_scoring_period_id=None, final_scoring_period_id=None),
+     [(i, i + 2) for i in range(7)]),
+    # a board that doesn't know its day
+    (dict(nba_date=None, scoring_period_id=64), []),
+])
+def test_later_days_are_the_ones_espn_will_answer_for(anchor, expected):
+    state = LineupState(provider=FantasyProvider.ESPN, team_name="t", roster_version="v", fetched_at="now", **anchor)
+    assert svc.later_periods(state, DATES) == expected
+
+
+def test_the_verdicts_asked_for_are_capped_at_a_fortnight_and_sixty_players():
+    dates = [date(2027, 2, 9 + i).isoformat() for i in range(16)]
+    days = [{"date": d, "day_type": "today" if i == 0 else "future",
+             "your_team": {"roster": [{"nba_player_id": 100 + i * 5 + k} for k in range(5)]},
+             "opponent_team": {"roster": [{"nba_player_id": None}, {"nba_player_id": 0}]}}
+            for i, d in enumerate(dates)]
+    ids, start, end = svc.verdict_ask(days, [], [None, None])
+    assert ids == list(range(100, 160)) and (start, end) == (date(2027, 2, 9), date(2027, 2, 22))
+    assert svc.verdict_ask([{**d, "day_type": "past"} for d in days], [], []) is None
