@@ -149,8 +149,10 @@ async def market(ask: SampleMarketReq) -> WeekDeskMarketResp:
 
 def _swap(state: sample.State, board: LineupState) -> Optional[TransactionSuggestion]:
     """The day's pickup: the best free agent who plays tonight, for the weakest player who doesn't, when
-    he is worth it."""
-    idle = drop_candidates(board, {p.player_id: p.ir_eligible for p in planner_players(board)}, state.protected)
+    he is worth it. A player already dropped plays tonight out, and can't be dropped again."""
+    stays = {p["id"] for p in state.roster}
+    idle = [p for p in drop_candidates(board, {p.player_id: p.ir_eligible for p in planner_players(board)},
+                                       state.protected) if p.player_id in stays]
     tonight = [f for f in state.free_agents()
                if f.live_day is not None and not f.injured and f.acquisition_status == "free_agent"]
     if not idle or not tonight:
@@ -207,7 +209,7 @@ def _holder(state: sample.State, board: LineupState, player_id: int) -> int:
 async def lane_plan(ask: SampleLaneReq) -> StreamLanePlanResp:
     """What a stream lane on a player's spot would do, planned with the lanes already running."""
     state = sample.after(ask.sent)
-    board = sample.board(state, sample.TODAY)
+    board = sample.board(state, sample.TODAY + 1)       # a lane starts tomorrow, on tomorrow's roster
     holder = _holder(state, board, ask.player_id)
     now = sample.NOW.astimezone(timezone.utc)
     first = first_open_period(_lane_days(sample.TODAY)[0], now) - sample.period_of(0)

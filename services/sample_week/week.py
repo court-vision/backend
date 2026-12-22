@@ -135,7 +135,8 @@ def _signed(f: Mapping[str, Any]) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class State:
-    """The sample after what was sent."""
+    """The sample after what was sent. The night's first game has tipped, so an add or a drop counts from
+    tomorrow (services/roster_transaction_service.py): `roster` is tomorrow's, and tonight's plays on."""
     roster: tuple[Player, ...] = tuple(DATA["roster"])
     # each day's own lineup, where one was sent: player id -> slot id
     lineups: Mapping[int, Mapping[int, int]] = field(default_factory=dict)
@@ -146,9 +147,13 @@ class State:
     ended: tuple[StreamLane, ...] = ()          # newest first
     protected: frozenset[int] = frozenset()
 
+    def on(self, day: int) -> tuple[Player, ...]:
+        """The roster that day."""
+        return tuple(DATA["roster"]) if day <= TODAY else self.roster
+
     def seats(self, day: int) -> dict[int, int]:
         """Who sits where that day, ESPN's way: the last lineup sent for that day or one before it."""
-        out = {p["id"]: p["slot"] for p in self.roster}
+        out = {p["id"]: p["slot"] for p in self.on(day)}
         for d in sorted(d for d in self.lineups if d <= day):
             out.update({pid: slot for pid, slot in self.lineups[d].items() if pid in out})
         return out
@@ -162,7 +167,7 @@ def board(state: State, day: int) -> LineupState:
     """ESPN's board for today or a later day."""
     seats = state.seats(day)
     players = []
-    for p in state.roster:
+    for p in state.on(day):
         game, out = game_on(p["team"], day), _is_out(p)
         started = day == TODAY and "tonight" in p
         eligible = [*p["eligible"], BENCH_SLOT_ID, *([IR_SLOT_ID] if out else [])]
@@ -423,18 +428,18 @@ def facts(state: State) -> dict[str, Any]:
     """The week as `services.team_week.read_facts` reads a real team's (`Facts.body`)."""
     monday = _monday()
     you, opp = DATA["you"], DATA["opponent"]
-    ahead = [_day(on, i, "today" if i == TODAY else "future", _coming_side(you, state.roster, i),
+    ahead = [_day(on, i, "today" if i == TODAY else "future", _coming_side(you, state.on(i), i),
                   _coming_side(opp, DATA["opponents"], i))
              for i, on in enumerate(DATES) if i >= TODAY]
     live = {
-        "your_team": _live_side(you, state.roster, state.seats(TODAY), monday["your_team"]["total_fpts"]),
+        "your_team": _live_side(you, state.on(TODAY), state.seats(TODAY), monday["your_team"]["total_fpts"]),
         "opponent_team": _live_side(opp, DATA["opponents"], {p["id"]: p["slot"] for p in DATA["opponents"]},
                                     monday["opponent_team"]["total_fpts"]),
         "game_date": DATES[TODAY].isoformat(), "scoring_format": "points", "category_comparison": None,
         "live_age_ms": None,
     }
     verdicts = [{**OUT_VERDICT, "nba_player_id": p["nba_id"], "game_date": DATES[d].isoformat()}
-                for p in state.roster if _is_out(p) for d in range(TODAY, len(DATES)) if game_on(p["team"], d)]
+                for d in range(TODAY, len(DATES)) for p in state.on(d) if _is_out(p) and game_on(p["team"], d)]
     return {
         "week": {"matchup_period": DATA["matchup_period"], "days": [monday, *ahead]}, "live": live, "matchup": None,
         "boards": [board(state, d).model_dump(mode="json") if d >= TODAY else None for d in range(len(DATES))],

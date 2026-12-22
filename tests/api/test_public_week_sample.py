@@ -62,8 +62,9 @@ def test_a_press_is_worked_out_after_what_was_sent(client, asked):
                    {"do": "pickup", "add": DANIELS, "day": 3}])
     assert r.status_code == 200, r.text
     facts = asked[-1][1]
-    on = [p["player_id"] for p in facts["week"]["boards"][1]["players"]]
-    assert CAMARA in on and HART not in on
+    tonight, tomorrow = ([p["player_id"] for p in b["players"]] for b in facts["week"]["boards"][1:3])
+    assert HART in tonight and CAMARA not in tonight            # tonight's games are on: it counts from tomorrow
+    assert CAMARA in tomorrow and HART not in tomorrow
     assert facts["desk"]["protected"] == [KESSLER] and len(facts["desk"]["pickups"]) == 1
     assert list(facts["desk"]["schedules"]) == ["ATL"]
     data = r.json()["data"]

@@ -109,11 +109,26 @@ def test_a_day_already_played_can_t_be_set():
 
 def test_an_add_and_drop_changes_the_roster_the_pool_and_the_adds_used():
     state = after({"do": "roster", "add": CAMARA, "drop": HART})
-    assert slots(state, 1)[CAMARA] == BE and HART not in slots(state, 6)
+    assert slots(state, 2)[CAMARA] == BE and HART not in slots(state, 2) and HART not in slots(state, 6)
     assert CAMARA not in [f.player_id for f in state.free_agents()]
     used = [sample.board(s, 1).acquisitions.matchup_used for s in (after(), state)]
     assert used[1] == used[0] + 1
-    assert HART not in [r["player_id"] for r in sample.facts(state)["live"]["your_team"]["roster"]]
+
+
+def test_a_move_after_tonight_s_first_tip_counts_from_tomorrow():
+    before = sample.facts(after())
+    # Everyone who has scored tonight dropped, one after another: his points stay on the board.
+    scored = [p["id"] for p in sample.DATA["roster"] if "tonight" in p]
+    sent = [{"do": "roster", "drop": pid} for pid in scored]
+    state = after(*sent, {"do": "roster", "add": CAMARA})
+    facts = sample.facts(state)
+    assert facts["live"] == before["live"] and facts["week"]["days"][1] == before["week"]["days"][1]
+    assert slots(state, 1) == slots(after(), 1) and not set(scored) & set(slots(state, 2))
+    tomorrow = [r["player_id"] for r in facts["week"]["days"][2]["your_team"]["roster"]]
+    assert CAMARA in tomorrow and not set(scored) & set(tomorrow)
+    # He is off the team all the same: he can't be dropped twice.
+    with pytest.raises(RosterTransactionInvalid):
+        after(*sent, sent[0])
 
 
 def test_a_drop_alone_uses_no_add():

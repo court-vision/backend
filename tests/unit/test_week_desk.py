@@ -209,6 +209,24 @@ def test_another_matchup_under_the_desk_reads_the_whole_week(desk):
     assert reads(desk) == (2, 1, 0)
 
 
+def test_a_desk_left_open_reads_the_whole_week_again_every_so_often(desk, monkeypatch):
+    clock = [1_800_000_000_000]
+    monkeypatch.setattr(svc, "_now_ms", lambda: clock[0])
+    desk.ask(read="all")
+    for _ in range(5):                                   # a timer's reads don't make the rest of it new
+        clock[0] += 150_000
+        desk.ask(read="live")
+    assert reads(desk) == (1, 5, 0)
+    clock[0] += 150_000
+    desk.ask()                                           # nor does a press wait for it
+    assert reads(desk) == (1, 5, 0)
+    desk.ask(read="live")
+    assert reads(desk) == (2, 5, 0)
+    clock[0] += 150_000
+    desk.ask(read="live")
+    assert reads(desk) == (2, 6, 0)
+
+
 def test_a_timer_s_read_that_fails_leaves_the_week_and_its_age(desk):
     first = desk.ask(read="all")
 
