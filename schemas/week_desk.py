@@ -103,7 +103,7 @@ class ActAdd(ApiModel):
 
 
 class ActSent(ApiModel):
-    """What a send made: those days' moves, those drops, the add with the drop it rode on."""
+    """What a send made: those days' moves, those drops (the one an add rode on among them), the add."""
     do: Literal["sent"]
     days: list[Day] = Field(default_factory=list, max_length=MAX_DAYS)
     drops: list[int] = Field(default_factory=list, max_length=MAX_DROPPING)
