@@ -1,7 +1,7 @@
 """
 How old the live pipeline's newest write is.
 
-The live pipeline (data-platform, triggered by cron-runner every 15 seconds
+The live pipeline (data-platform, triggered by gofer every 15 seconds
 through the game window) stamps what it writes: `last_updated` on a player's
 line, `captured_at` on a game's score snapshot. A screen that polls on a timer
 of its own reads a write anywhere from at once to a whole interval after it

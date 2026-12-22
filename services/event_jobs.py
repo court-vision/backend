@@ -1,10 +1,10 @@
 """
-Event jobs: what cron-runner calls when an event lands ("One trigger runner: cron-runner", step 2).
+Event jobs: what gofer calls when an event lands ("One trigger runner: cron-runner", step 2).
 
 Until step 2 the data platform called these from its own pipelines: the news feed posted each
 tick's new items to Dime's event check-ins, and the availability run posted its late scratches to
 Dime's events and, one change at a time, to the late-scratch swap, then emailed the owners. Now the
-writes are events (migration 0067) and cron-runner sends them here:
+writes are events (migration 0067) and gofer sends them here:
 
 - `dime`: dime.news {items} and dime.verdicts {changes} become Dime's events (services/ai/events.py
   reads the facts itself and records each once, so an event sent twice records nothing new). The bus
@@ -18,7 +18,7 @@ writes are events (migration 0067) and cron-runner sends them here:
   event sent twice (a retry after a timeout) neither swaps nor emails twice. A change whose answer
   raised is released, one another call is still answering is left to it, and one with a team that
   may do better on a later pass (RETRIED: its board could not be read, say) is released for those
-  teams only; in each case the call answers 500 and cron-runner sends the event again, while the
+  teams only; in each case the call answers 500 and gofer sends the event again, while the
   others stay answered. A claim never marked answered (the process died mid-answer) can be taken again
   after CLAIM_LEASE. A change the verdict has since moved past (the stored verdict is no longer
   the change's) is not answered: the newer change has its own event, so a late retry never benches

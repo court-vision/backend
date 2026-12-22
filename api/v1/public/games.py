@@ -43,7 +43,7 @@ async def get_games_on_date(
         return respond(await GamesService.get_games_on_date(game_date))
     # Two or more nights back the games are final. Last night's stay on the
     # short TTL: the post-game run that writes their final scores can still be
-    # retrying after the 6 AM ET date flip (cron-runner asks until mid-morning).
+    # retrying after the 6 AM ET date flip (gofer asks until mid-morning).
     settled = game_date < today - timedelta(days=1)
     return await serve_cached_envelope(
         request, caches.GAMES_SETTLED if settled else caches.GAMES, caches.key(game_date),

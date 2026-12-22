@@ -193,7 +193,7 @@ def test_a_named_row_not_due_goes_back_on_the_bus_at_its_time(user, team):
 
     assert pickups._requeue(NOW, [early.id, held.id, gone.id], set()) == 2
     assert _due("pickup.due") == {early.id: NOW + timedelta(seconds=3), held.id: NOW + pickups.LEASE}
-    assert not before & {e[0] for e in _events()}                           # new events: cron-runner sends them again
+    assert not before & {e[0] for e in _events()}                           # new events: gofer sends them again
     assert pickups._requeue(NOW, [early.id], {early.id}) == 0               # claimed by the run: its own business
 
 

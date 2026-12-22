@@ -1,8 +1,8 @@
 """
 The check-ins' jobs: POST /v1/internal/jobs/checkins/run, one tick of Dime's
-schedule, called by cron-runner's dime-checkins job every fifteen minutes
+schedule, called by gofer's dime-checkins job every fifteen minutes
 (services/ai/checkins.py); and
-POST /v1/internal/jobs/asks/run, the asks that fell due, called by cron-runner's
+POST /v1/internal/jobs/asks/run, the asks that fell due, called by gofer's
 dime-asks job every minute (services/ai/asks.py). Until the trigger runner's
 step 3 the data platform made the scheduled calls. The check-ins they
 start run on in the backend; the response says what started, not how it went.

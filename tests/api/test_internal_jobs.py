@@ -83,7 +83,7 @@ def test_asks_right_bearer_runs_one_look_and_says_what_started(client, token, mo
     assert r.json()["data"] == {"off": False, "started": [{"ask_id": 5, "team_id": 21, "checkin_id": 9}],
                                 "waiting": 1, "closed": 2, "stale": 0, "requeued": 0, "events": 0}
     assert r.json()["message"] == "Started 1 ask(s)"
-    # cron-runner's call: the ask its due event names (migration 0070)
+    # gofer's call: the ask its due event names (migration 0070)
     body = {"trigger": "event", "events": [{"id": 3, "kind": "ask.due", "keys": {"asks": [5]},
                                             "at": "2026-11-22T23:00:00Z", "due_at": "2026-11-22T23:30:00Z"}]}
     r = client.post(ASKS, json=body, headers={"Authorization": "Bearer pipe-token"})
@@ -393,7 +393,7 @@ def test_the_bill_check_takes_the_pipeline_token_and_answers_its_state(client, t
     assert len(reads) == 1
 
 
-# ---- /v1/internal/jobs/events/dime and /events/late-scratch (cron-runner's event jobs) ----------
+# ---- /v1/internal/jobs/events/dime and /events/late-scratch (gofer's event jobs) ----------
 
 EVENTS = {"trigger": "event", "events": [
     {"id": 7, "kind": "verdict.reaction", "at": "2026-12-10T22:40:02Z",
@@ -445,7 +445,7 @@ def test_late_scratch_events_answer_500_when_a_change_must_be_sent_again(client,
     assert r.status_code == 500
 
 
-# ---- /v1/internal/jobs/pickups/run and /ai/questions/redact (cron-runner's clock jobs, step 3) ------
+# ---- /v1/internal/jobs/pickups/run and /ai/questions/redact (gofer's clock jobs, step 3) ------
 
 @pytest.mark.api
 @pytest.mark.parametrize("path", ["/v1/internal/jobs/pickups/run", "/v1/internal/jobs/ai/questions/redact"])

@@ -4,7 +4,7 @@ The app map's bearer tokens (docs/APP_MAP_PLAN.md in court-vision/docs).
 The frontend's App Map workflow presents APP_MAP_TOKEN to get a one-time
 sign-in as the app map's account and nothing else: it is a token of its own,
 not the pipeline token, so the crawl can reach no other service route and
-cron-runner cannot sign in as anyone. Until both APP_MAP_TOKEN and
+gofer cannot sign in as anyone. Until both APP_MAP_TOKEN and
 APP_MAP_CLERK_USER_ID are set, its routes answer 503 APP_MAP_DISABLED.
 
 The workflow's upload step presents APP_MAP_UPLOAD_TOKEN to store the map. It

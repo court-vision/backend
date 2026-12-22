@@ -574,7 +574,7 @@ def _claim_due_lanes(now: datetime, limit: Optional[int], ids: Optional[Sequence
     running. A concurrent run sees nothing until it ends, and leaves the team alone until then: a
     lane started meanwhile would plan with the adds those decisions are about to spend.
 
-    With `ids` (the lanes cron-runner's due events name) the teams are those of the named lanes
+    With `ids` (the lanes gofer's due events name) the teams are those of the named lanes
     that are due, and `limit` is not used; a team's other due lanes come along as ever."""
     Lane, _ = _models()
     due = ((Lane.status == ACTIVE) & Lane.next_decision_at.is_null(False) & (Lane.next_decision_at <= now)
@@ -617,7 +617,7 @@ def _requeue_lanes(now: datetime, ids: Sequence[int], claimed: set[int], *, due:
 
 def _release_due_lanes(now: datetime, until: datetime, ids: Optional[Sequence[int]] = None) -> int:
     """Roster writes are off: push due decisions back without claiming them. Every due lane on a
-    hand call; with `ids` (the lanes cron-runner's due events name) only those."""
+    hand call; with `ids` (the lanes gofer's due events name) only those."""
     Lane, _ = _models()
     due = (Lane.status == ACTIVE) & Lane.next_decision_at.is_null(False) & (Lane.next_decision_at <= now)
     if ids is not None:
@@ -1215,7 +1215,7 @@ class StreamLaneService:
     @staticmethod
     async def decide_due(now: datetime, limit: int, ids: Optional[Sequence[int]] = None) -> DecidedLanes:
         """Make every due decision, for up to `limit` lanes' teams, each team's at once. With `ids`
-        (cron-runner's lane.due events) the teams are those of the named lanes that are due, and a
+        (gofer's lane.due events) the teams are those of the named lanes that are due, and a
         named lane not claimed is put back on the bus (`requeue`). Returns what the users hear about:
         a lane that paused, a day it missed (a switch is told by its pickup's result)."""
         lanes = await run_db("lane.claim", _claim_due_lanes, now, limit, ids)

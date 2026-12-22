@@ -887,7 +887,7 @@ def test_execute_due_with_writes_off_pushes_rows_back_without_claiming(h, monkey
 
 @pytest.mark.unit
 def test_a_named_run_takes_the_named_rows_and_lanes_and_puts_back_the_rest(h, monkeypatch):
-    """cron-runner's due events name the rows (migration 0069): the claim gets the ids, not the limit's
+    """gofer's due events name the rows (migration 0069): the claim gets the ids, not the limit's
     scan, the lanes decide by id, and named rows not claimed go back on the bus."""
     arrange_day_before(h)
     asked, requeued = [], []

@@ -3,7 +3,7 @@ The old router's question log, usr.ai_questions (migration 0026). The routes
 that wrote it are gone; what is left is its retention.
 
 Retention: text and context older than 90 days are nulled once a day by
-cron-runner's question-retention job (POST /v1/internal/jobs/ai/questions/redact).
+gofer's question-retention job (POST /v1/internal/jobs/ai/questions/redact).
 A sweep that fails is logged and retried by the next one. Once the last stored
 question is 90 days old the sweep has nothing left to do, and the job, this
 module and the table can go.

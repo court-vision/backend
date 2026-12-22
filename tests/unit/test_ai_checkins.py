@@ -287,7 +287,7 @@ class TestTick:
                                          next_checkin_at=None))
         tick.broken = {23}
         # Team 23's reads fail, so its next look can't be written either: team 24 still runs, then the
-        # run fails, so cron-runner sends the events again
+        # run fails, so gofer sends the events again
         with pytest.raises(RuntimeError, match=r"\[23\]"):
             run(checkins.run_due(et(TUE, 9, 30)))
         assert tick.started == [(24, "night", MON, False)]

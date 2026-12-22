@@ -2,7 +2,7 @@
 The late-scratch swap (the news plan's late-scratch pass, step 3b; the Late scratches
 row's Act level in Dime's settings table): when the availability pipeline's verdict
 on a player changes to out, doubtful or available before his game, the run records a
-verdict.reaction event, cron-runner's late-scratch job sends it here once per change
+verdict.reaction event, gofer's late-scratch job sends it here once per change
 (POST /v1/internal/jobs/events/late-scratch, services/event_jobs.py, which also emails
 the owners), and this decides, team by team, whether the lineup moves.
 

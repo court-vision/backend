@@ -472,11 +472,11 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
                                    └──────────▲──────────┘
                                               │  triggers
                                    ┌──────────┴──────────┐
-                                   │  cron-runner (Go)    │
+                                   │  gofer (Go)          │
                                    └─────────────────────┘
 ```
 
-- **cron-runner** triggers ETL jobs in **data-platform** on schedule
+- **gofer** triggers ETL jobs in **data-platform** on schedule
 - **data-platform** fetches from NBA API / ESPN and writes to PostgreSQL
 - **backend** reads from PostgreSQL and serves user-facing API routes
 - The stream planner, the streaming line and the trade finder run on the **features** service (Rust); `services/optimizer_client.py` asks it

@@ -1,6 +1,6 @@
 """
 The 90-day redaction of AI question text, away from the insert it usually rides on
-(services/ai/questions.py): cron-runner's question-retention job calls it once a day (POST
+(services/ai/questions.py): gofer's question-retention job calls it once a day (POST
 /v1/internal/jobs/ai/questions/redact), so the policy holds when nobody is asking anything. Until the
 trigger runner's step 3 each API worker ran it at startup and then in a daily loop of its own.
 

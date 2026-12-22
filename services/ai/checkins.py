@@ -30,7 +30,7 @@ also run one now from the AI desk.
 
 When. Each switched-on team holds its next look on its row (usr.autopilot.next_checkin_at,
 migration 0070; the trigger runner's step 4): its trigger puts a due event (checkin.due) on
-the bus, and cron-runner's dime-checkins job calls POST /v1/internal/jobs/checkins/run with
+the bus, and gofer's dime-checkins job calls POST /v1/internal/jobs/checkins/run with
 it at that time. The look (`run_due` for the teams named) starts the check-in that is due,
 records the windows that closed as missed, gives waiting events their turn, and writes the
 next look (`next_look`): when the next check-in it hasn't had opens, or, when one is due
@@ -1071,7 +1071,7 @@ async def run_due(now: Optional[datetime] = None, *, team_ids: Optional[Sequence
                       skipped=out["skipped"], stale=out["stale"], named=team_ids is not None, off=off)
     if failed:
         # A team left without its next look would never be looked at again: the run fails, and
-        # cron-runner sends its events again
+        # gofer sends its events again
         raise RuntimeError(f"Couldn't write the next check-in look of team(s) {failed}")
     return out
 
