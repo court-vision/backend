@@ -218,7 +218,8 @@ class WeekDeskData(ApiModel):
                                   "they are the ones the browser said it holds")
     today_day: Optional[int] = Field(default=None, description="The index of ESPN's today in the week")
     periods: list[Optional[int]] = Field(default_factory=list, description="ESPN's day number for each day")
-    read_at: int = Field(description="When the week was last read from the provider, epoch ms")
+    read_at: int = Field(description="When the week's scores were last read, epoch ms (each board has its own "
+                                     "`fetched_at`)")
     live_age_ms: Optional[int] = Field(default=None, description="How old tonight's box scores were when read")
     playing: bool = Field(default=False, description="A game of either roster is on")
     plan_error: Optional[str] = Field(default=None, description="Why autoslot left today alone, if it couldn't be planned")

@@ -14,7 +14,7 @@ from services.lineup_editor_service import RosterMoveInvalid
 from services.roster_transaction_service import RosterTransactionInvalid
 from services.sample_week import week as sample
 from services.scheduled_pickup_service import ScheduledPickupDuplicate
-from services.stream_lane_service import StreamLaneEnded
+from services.stream_lane_service import StreamLaneEnded, StreamLaneExists, StreamLaneInvalid
 
 pytestmark = pytest.mark.unit
 
@@ -146,6 +146,18 @@ def test_a_transaction_that_can_t_be_made_says_why(sent, reason):
     assert refused.value.data["reason"] == reason
 
 
+def test_a_protected_player_is_neither_dropped_nor_scheduled_to_go():
+    kept = {"do": "protect", "player": KESSLER}
+    for sent in ({"do": "roster", "drop": KESSLER}, {"do": "pickup", "add": CAMARA, "drop": KESSLER, "day": 4}):
+        with pytest.raises(RosterTransactionInvalid) as refused:
+            after(kept, sent)
+        assert refused.value.data["reason"] == "drop_protected"
+
+
+def test_the_sample_night_is_eastern_standard_time():
+    assert sample.NOW.utcoffset().total_seconds() == -5 * 3600
+
+
 # ------------------------------- the pickups ------------------------------- #
 
 
@@ -173,6 +185,15 @@ def test_a_lane_starts_on_its_plan_and_the_lanes_planned_with_it_follow_theirs()
     state = after(lane(KESSLER), lane(MURRAY, (1, 7.0)))
     assert [(o.id, o.holder.player_id, o.status, o.projection.gain) for o in state.lanes] == [
         (1, KESSLER, "active", 7.0), (2, MURRAY, "active", 12.5)]
+
+
+def test_a_lane_can_t_start_where_the_plan_no_longer_holds():
+    with pytest.raises(StreamLaneExists):
+        after(lane(KESSLER), lane(KESSLER))
+    for first in ({"do": "protect", "player": KESSLER}, {"do": "roster", "drop": KESSLER},
+                  {"do": "pickup", "add": CAMARA, "drop": KESSLER, "day": 4}):
+        with pytest.raises(StreamLaneInvalid):
+            after(first, lane(KESSLER))
 
 
 def test_a_lane_pauses_resumes_and_stops():
