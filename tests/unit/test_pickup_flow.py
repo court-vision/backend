@@ -104,7 +104,7 @@ def test_a_call_waits_for_the_answer_and_resends_with_the_same_key(restate):
 @pytest.mark.unit
 def test_a_call_is_signed_as_the_flows_service_checks_it(restate, monkeypatch):
     """The flows service runs only commands the backend signed (cron-runner's internal/flows/command.go,
-    whose test checks this same vector), and the signature is over the body as sent."""
+    whose test checks this same vector): the body goes as signed, compact JSON."""
     from pydantic import SecretStr
     monkeypatch.setattr(flows_client.settings, "pipeline_api_token", SecretStr("test-token"))
     assert flows_client.sign("Pickup", 9, "schedule", b'{"team_id":21}') == (
