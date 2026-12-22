@@ -75,6 +75,14 @@ def write_epoch() -> int:
     return _write_epoch
 
 
+def write_stamp() -> str:
+    """The provider writes seen so far, as every process reads them: the mark on something kept
+    where another process may take it up (services/week_hold.py). `write_epoch` counts this
+    process's own bumps, so it means nothing to another one; this is the shared counter, or the
+    epoch when there is no Redis and so no other process."""
+    return f"shared:{_shared_seen}" if shared_state.configured() else f"own:{_write_epoch}"
+
+
 def _bump_write_epoch() -> None:
     global _write_epoch
     _write_epoch += 1

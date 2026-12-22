@@ -226,6 +226,90 @@ def test_a_team_with_no_matchup_now_has_no_week(reads):
     assert reads.asked["weekly"] == [] and reads.asked["live"] == [] and reads.asked["verdicts"] == []
 
 
+# ---- a week read before, with parts of it read again ----
+
+
+def read_whole(reads):
+    body = asyncio.run(svc.read_facts(TEAM)).body
+    for asked in reads.asked.values():
+        if isinstance(asked, list):
+            asked.clear()
+    reads.asked["matchup"] = 0
+    return body
+
+
+def test_the_live_read_brings_tonight_s_box_scores_and_leaves_the_boards(reads):
+    body = read_whole(reads)
+    reads.state.live.data.your_team.current_score = 131.5
+    again = asyncio.run(svc.with_live(TEAM, body))
+    assert again["live"]["your_team"]["current_score"] == 131.5 and again["matchup"] is None
+    assert again["boards"] == body["boards"] and again["week"] == body["week"]
+    # the provider's matchup under them may be the one read a moment ago, whichever that was
+    assert reads.asked["live"] == [0]
+    assert reads.asked["boards"] == [] and reads.asked["weekly"] == [] and len(reads.asked["verdicts"]) == 1
+
+
+def test_a_live_read_into_another_matchup_asks_for_the_whole_week(reads):
+    body = read_whole(reads)
+    reads.state.live = live(period=11)
+    assert asyncio.run(svc.with_live(TEAM, body)) is None
+
+
+def test_a_live_read_that_fails_is_the_caller_s_to_hear(reads):
+    body = read_whole(reads)
+    reads.state.live = AppError("PROVIDER_UNAVAILABLE", "ESPN is down", status_code=502)
+    with pytest.raises(AppError):
+        asyncio.run(svc.with_live(TEAM, body))
+
+
+def test_today_s_board_alone_is_read_again_while_its_lineup_stands(reads):
+    body = read_whole(reads)
+    locked = board(64)
+    locked.players[0].locked = True
+    reads.state.boards[None] = locked
+    again = asyncio.run(svc.with_today(TEAM, body))
+    assert reads.asked["boards"] == [None]
+    assert again["boards"][1]["players"][0]["locked"] is True
+    assert again["boards"][2:] == body["boards"][2:]
+
+
+@pytest.mark.parametrize("changed", [dict(roster_version="v2"), dict(nba_date=DATES[2], scoring_period_id=65)])
+def test_a_lineup_changed_or_a_day_turned_asks_for_the_whole_week(reads, changed):
+    body = read_whole(reads)
+    reads.state.boards[None] = board(64).model_copy(update=changed)
+    assert asyncio.run(svc.with_today(TEAM, body)) is None
+
+
+def test_a_week_that_still_calls_yesterday_today_is_asked_for_again(reads):
+    reads.state.boards[None] = board(65)             # ESPN's day turned between the two reads
+    body = read_whole(reads)
+    assert body["today_day"] == 2
+    assert asyncio.run(svc.with_today(TEAM, body)) is None
+
+
+def test_a_board_that_can_t_be_read_again_leaves_the_one_held(reads):
+    body = read_whole(reads)
+    reads.state.broken = {None}
+    assert asyncio.run(svc.with_today(TEAM, body)) == body
+
+
+def test_a_week_with_no_board_for_today_is_asked_for_again(reads):
+    reads.state.broken = {None}
+    body = read_whole(reads)
+    assert asyncio.run(svc.with_today(TEAM, body)) is None
+
+
+def test_verdicts_that_can_t_be_read_again_leave_the_ones_held(reads, monkeypatch):
+    body = read_whole(reads)
+    assert body["verdicts"]
+
+    async def down(*ask):
+        raise RuntimeError("the database is away")
+
+    monkeypatch.setattr(svc.AvailabilityService, "for_team", staticmethod(down))
+    assert asyncio.run(svc.with_live(TEAM, body))["verdicts"] == body["verdicts"]
+
+
 @pytest.mark.parametrize("anchor,expected", [
     # ESPN's today is Tuesday: Wednesday on
     (dict(nba_date=DATES[1], scoring_period_id=64, current_scoring_period_id=64, final_scoring_period_id=170),

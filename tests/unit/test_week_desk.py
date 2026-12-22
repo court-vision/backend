@@ -1,0 +1,370 @@
+"""
+services/week_desk.py: what goes to the features service with each press on the Week desk, and how
+much of the week each ask reads. The week's own read is stood in for (tests/unit/test_team_week.py
+checks it), and so is the service, which only records what it was asked.
+"""
+
+import asyncio
+from datetime import date, datetime, timezone
+from types import SimpleNamespace
+
+import pytest
+from freezegun import freeze_time
+
+from api.deps import OwnedTeamContext
+from core.errors import AppError, NotFoundError
+from core.inflight import provider_write
+from schemas.common import ApiStatus
+from schemas.lineup_editor import LineupMoveResult, LineupPlanData, LineupPlanResp
+from schemas.matchup import DailyScorePoint, MatchupScoreHistory, MatchupScoreHistoryResp
+from schemas.scheduled_pickup import (
+    ScheduledPickup,
+    ScheduledPickupListData,
+    ScheduledPickupListResp,
+    ScheduledPickupPlayer,
+)
+from schemas.stream_lane import LanePlayer, StreamLane, StreamLaneListData, StreamLaneListResp
+from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, StreamerResp
+from schemas.week_desk import WeekDeskMarketReq, WeekDeskReq
+from services import team_week, week_hold
+from services import week_desk as svc
+from tests.features_standin import serve
+
+pytestmark = pytest.mark.unit
+
+TEAM = OwnedTeamContext(team_id=7, user_id=42, league_info_json="{}", league_id=None, league=None)
+DATES = ["2026-12-21", "2026-12-22", "2026-12-23"]
+WEMBY, BENCH, NEW = 5104157, 4066261, 4432
+NOW = datetime(2026, 12, 22, 20, 30, tzinfo=timezone.utc)
+
+
+def board(period, version="v1", **kw):
+    return {"nba_date": DATES[period - 63], "scoring_period_id": period, "roster_version": version,
+            "fetched_at": f"at {period}", "acquisitions": {"per": "matchup", "limit": 7, "matchup_used": 2},
+            "players": [{"player_id": WEMBY}, {"player_id": BENCH}], **kw}
+
+
+def body(score=100.0, status=1, version="v1"):
+    row = {"player_id": WEMBY, "live": {"game_status": status}}
+    return {
+        "week": {"matchup_period": 10, "days": [
+            {"day_index": i, "date": d, "day_type": ("past", "today", "future")[i]} for i, d in enumerate(DATES)]},
+        "live": {"your_team": {"current_score": score, "roster": [row]}, "opponent_team": {"roster": [{}]},
+                 "live_age_ms": 4000},
+        "matchup": None, "boards": [None, board(64, version), board(65)], "today_day": 1, "verdicts": []}
+
+
+def free_agent(pid=NEW, team="MEM", **kw):
+    return StreamerPlayerResp(player_id=pid, name="New Guy", team=team, valid_positions=["PG"], avg_points_season=30.0,
+                              games_remaining=2, has_b2b=False, b2b_game_count=0, game_days=[1, 2], streamer_score=1.0,
+                              injured=False, **kw)
+
+
+def lane():
+    who = LanePlayer(player_id=BENCH, name="Bench Guy")
+    return StreamLane(id=3, team_id=7, status="active", notify="email", holder=who, original=who, start_period=64,
+                      end_period=65, end_date=date(2026, 12, 23), created_at=NOW)
+
+
+def pickup():
+    who = ScheduledPickupPlayer(player_id=NEW, name="New Guy")
+    return ScheduledPickup(id=5, team_id=7, scoring_period_id=65, nba_date=date(2026, 12, 23), status="pending",
+                           add=who, drop=ScheduledPickupPlayer(player_id=BENCH, name="Bench Guy"),
+                           not_before_at=NOW, created_at=NOW)
+
+
+@pytest.fixture
+def desk(monkeypatch):
+    """Every read stood in for, and the service: `.asked` is what each was asked."""
+    week_hold.clear()
+    asked = {"whole": 0, "live": 0, "today": 0, "history": [], "games": [], "plan": 0, "streamers": []}
+    state = SimpleNamespace(body=body(), live=lambda b: b, today=lambda b: b, history=None, plan=None, past=None)
+
+    async def read_facts(team):
+        asked["whole"] += 1
+        if state.body is None:
+            return team_week.Facts(None, ApiStatus.SUCCESS, "No current matchup found", "t")
+        return team_week.Facts(state.body, ApiStatus.SUCCESS, "Week fetched", "t")
+
+    async def with_live(team, held):
+        asked["live"] += 1
+        return state.live(held)
+
+    async def with_today(team, held):
+        asked["today"] += 1
+        return state.today(held)
+
+    async def get_score_history(team_id, period=None):
+        asked["history"].append((team_id, period))
+        if state.history is None:
+            raise NotFoundError("SCORE_HISTORY_NOT_FOUND", "none")
+        return state.history
+
+    async def lanes(team):
+        return StreamLaneListResp(status=ApiStatus.SUCCESS, message="", data=StreamLaneListData(open=[lane()]))
+
+    async def pickups(team):
+        return ScheduledPickupListResp(status=ApiStatus.SUCCESS, message="",
+                                       data=ScheduledPickupListData(pending=[pickup()]))
+
+    async def protected(team_id):
+        return frozenset({WEMBY})
+
+    async def run_db(name, fn, *args):
+        asked["games"].append(args)
+        return {t: [{"date": DATES[2], "home": True, "opponent": "SAS", "status": "scheduled"}] for t in args[0]}
+
+    async def plan_today(team, info):
+        asked["plan"] += 1
+        if isinstance(state.plan, Exception):
+            raise state.plan
+        return state.plan
+
+    async def league_info(team):
+        return SimpleNamespace(team_name="t")
+
+    async def past_week(team, period):
+        return state.past
+
+    async def find_streamers(**kw):
+        asked["streamers"].append((kw["mode"], kw["target_day"], kw["fa_count"]))
+        return StreamerResp(status=ApiStatus.SUCCESS, message="", data=StreamerData(
+            matchup_number=10, current_day_index=1, game_span=3, start_date=date(2026, 12, 21),
+            end_date=date(2026, 12, 23), avg_days=7, mode=kw["mode"], teams_with_b2b=[],
+            streamers=[free_agent(), free_agent(pid=99)]))
+
+    monkeypatch.setattr(svc.team_week, "read_facts", read_facts)
+    monkeypatch.setattr(svc.team_week, "with_live", with_live)
+    monkeypatch.setattr(svc.team_week, "with_today", with_today)
+    monkeypatch.setattr(svc.MatchupService, "get_score_history", staticmethod(get_score_history))
+    monkeypatch.setattr(svc.StreamLaneService, "list_for_team", staticmethod(lanes))
+    monkeypatch.setattr(svc.ScheduledPickupService, "list_for_team", staticmethod(pickups))
+    monkeypatch.setattr(svc.roster_protection, "ids", protected)
+    monkeypatch.setattr(svc.LineupEditorService, "plan_today", staticmethod(plan_today))
+    monkeypatch.setattr(svc.PastWeekService, "week", staticmethod(past_week))
+    monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(find_streamers))
+    monkeypatch.setattr(svc, "load_owned_league_info", league_info)
+    monkeypatch.setattr(svc, "run_db", run_db)
+    sent = serve(monkeypatch, {
+        "/v1/desk": lambda p: {"choices": p["choices"], "source": {}, "grid": {}, "ms": 4.6, "waited_ms": 0.1},
+        "/v1/desk/pool": lambda p: {"rows": [{"player": f["player_id"]} for f in p["pool"]], "drops": [], "ms": 16.0}})
+
+    def ask(**kw):
+        return asyncio.run(svc.desk(TEAM, WeekDeskReq.model_validate(kw)))
+
+    def search(**kw):
+        return asyncio.run(svc.market(TEAM, WeekDeskMarketReq.model_validate(kw)))
+
+    yield SimpleNamespace(asked=asked, state=state, sent=sent, ask=ask, search=search)
+    week_hold.clear()
+
+
+def reads(desk):
+    return desk.asked["whole"], desk.asked["live"], desk.asked["today"]
+
+
+# ---- how much is read ----
+
+
+def test_a_press_is_worked_out_on_the_week_the_desk_opened_with(desk):
+    first = desk.ask(read="all")
+    press = desk.ask(act={"do": "move", "day": 1, "moves": [[WEMBY, 11]]})
+    assert reads(desk) == (1, 0, 0)
+    assert press.data.read_at == first.data.read_at
+    assert [p["week"] for _, p in desk.sent] == [desk.state.body] * 2
+
+
+def test_a_press_with_no_week_kept_reads_it(desk):
+    assert desk.ask().data.period == 10
+    assert reads(desk) == (1, 0, 0)
+
+
+def test_the_live_timer_reads_the_box_scores_and_a_press_after_it_has_them(desk):
+    desk.ask(read="all")
+    desk.state.live = lambda b: body(score=140.0, status=2)
+    live = desk.ask(read="live")
+    assert live.data.playing and live.data.live_age_ms == 4000
+    desk.ask()
+    assert reads(desk) == (1, 1, 0)
+    assert [p["week"]["live"]["your_team"]["current_score"] for _, p in desk.sent] == [100.0, 140.0, 140.0]
+
+
+def test_the_lineup_timer_reads_today_s_board_then_the_box_scores(desk):
+    desk.ask(read="all")
+    desk.ask(read="lineup")
+    assert reads(desk) == (1, 1, 1)
+
+
+def test_a_lineup_that_changed_under_the_desk_reads_the_whole_week(desk):
+    desk.ask(read="all")
+    desk.state.today = lambda b: None
+    desk.ask(read="lineup")
+    assert reads(desk) == (2, 0, 1)
+
+
+def test_another_matchup_under_the_desk_reads_the_whole_week(desk):
+    desk.ask(read="all")
+    desk.state.live = lambda b: None
+    desk.ask(read="live")
+    assert reads(desk) == (2, 1, 0)
+
+
+def test_a_timer_s_read_that_fails_leaves_the_week_and_its_age(desk):
+    first = desk.ask(read="all")
+
+    def down(held):
+        raise AppError("PROVIDER_UNAVAILABLE", "ESPN is down", status_code=502)
+
+    desk.state.live = down
+    again = desk.ask(read="live")
+    assert again.data.read_at == first.data.read_at and reads(desk) == (1, 1, 0)
+
+
+def test_a_press_after_a_write_reads_the_week_again(desk):
+    desk.ask(read="all")
+
+    async def write():
+        async with provider_write():
+            pass
+
+    asyncio.run(write())
+    desk.ask()
+    assert reads(desk) == (2, 0, 0)
+
+
+def test_a_team_with_no_matchup_now_has_no_desk(desk):
+    desk.state.body = None
+    r = desk.ask(read="all")
+    assert r.data is None and r.message == "No current matchup found" and desk.sent == []
+
+
+# ---- what goes with it ----
+
+
+@freeze_time(NOW)
+def test_the_facts_beside_the_week(desk):
+    desk.state.history = MatchupScoreHistoryResp(status=ApiStatus.SUCCESS, message="", data=MatchupScoreHistory(
+        team_id=7, team_name="t", opponent_team_name="o", matchup_period=10, history=[
+            DailyScorePoint(date=DATES[0], day_of_matchup=0, your_score=1.0, opponent_score=2.0,
+                            your_categories={"pts": 100.0}, opponent_categories={"pts": 90.0})]))
+    desk.ask(read="all", free_agents=[free_agent().model_dump(mode="json")],
+             rows=[{"id": "add:4432", "kind": "add", "transaction": {"pickup": {"player_id": NEW}}}],
+             choices={"staged": {"1": {str(WEMBY): 11}}, "add": {"player": NEW, "drop": BENCH, "from": 2}},
+             look={"lane": 3, "matchup": True})
+    sent = desk.sent[0][1]
+    facts = sent["desk"]
+    assert facts["now"] == "2026-12-22T15:30:00"                                        # Eastern
+    assert [f["player_id"] for f in facts["free_agents"]] == [NEW]
+    assert facts["schedules"]["MEM"][0]["opponent"] == "SAS"
+    assert desk.asked["games"] == [(["MEM"], date(2026, 12, 21), date(2026, 12, 23))]
+    assert facts["lanes"][0]["holder"]["player_id"] == BENCH and facts["lanes"][0]["status"] == "active"
+    assert facts["pickups"] == [{"add": {"id": NEW, "name": "New Guy"}, "drop": BENCH, "date": "2026-12-23"}]
+    assert facts["protected"] == [WEMBY]
+    assert facts["adds"] == {"per": "matchup", "limit": 7, "matchup_used": 2}
+    assert facts["history"][0]["day_of_matchup"] == 0 and desk.asked["history"] == [(7, 10)]
+    assert facts["moves"][0]["transaction"] == {"pickup": {"player_id": NEW}, "drop_player_id": None}
+    assert sent["choices"] == {"staged": {"1": {str(WEMBY): 11}}, "held": [], "drops": [], "mode": "espn",
+                               "view_day": None, "add": {"player": NEW, "drop": BENCH, "from": 2, "took": None}}
+    assert sent["look"] == {"add": None, "lane": 3, "matchup": True, "stats": None} and sent["act"] is None
+
+
+def test_the_answer_leaves_out_the_service_s_own_timings(desk):
+    r = desk.ask(read="all")
+    assert set(r.data.desk) == {"choices", "source", "grid"}
+    assert r.data.today_day == 1 and r.data.periods == [63, 64, 65]
+
+
+def test_the_boards_are_sent_only_when_the_browser_doesn_t_hold_them(desk):
+    first = desk.ask(read="all")
+    assert [b and b["scoring_period_id"] for b in first.data.boards] == [None, 64, 65]
+    assert desk.ask(boards=first.data.boards_id).data.boards is None
+    # read again at another time they are the same boards
+    desk.state.today = lambda b: {**b, "boards": [None, board(64, fetched_at="later"), board(65)]}
+    assert desk.ask(read="lineup", boards=first.data.boards_id).data.boards is None
+    desk.state.today = lambda b: {**b, "boards": [None, board(64, players=[]), board(65)]}
+    assert desk.ask(read="lineup", boards=first.data.boards_id).data.boards is not None
+
+
+# ---- autoslot's today ----
+
+
+def plan(version="v1"):
+    move = LineupMoveResult(player_id=BENCH, name="Bench Guy", from_slot_id=12, from_slot="BE", to_slot_id=11,
+                            to_slot="UTIL")
+    return LineupPlanResp(status=ApiStatus.SUCCESS, message="", data=LineupPlanData(
+        moves=[move], summary="", scoring_period_id=64, nba_date=DATES[1], roster_version=version))
+
+
+def test_autoslot_brings_the_editor_s_own_fill_for_today(desk):
+    desk.state.plan = plan()
+    desk.ask(read="all", act={"do": "autoslot", "days": [1, 2]})
+    assert desk.sent[0][1]["act"] == {"do": "autoslot", "days": [1, 2], "today": [[BENCH, 11]]}
+    desk.ask(act={"do": "autoslot", "days": [2]})
+    assert "today" not in desk.sent[1][1]["act"] and desk.asked["plan"] == 1
+
+
+def test_today_s_fill_made_on_a_newer_lineup_reads_the_week_first(desk):
+    desk.ask(read="all")
+    desk.state.plan, desk.state.body = plan("v2"), body(version="v2")
+    desk.ask(act={"do": "autoslot", "days": [1]})
+    assert desk.asked["whole"] == 2
+    assert desk.sent[1][1]["week"]["boards"][1]["roster_version"] == "v2"
+
+
+def test_a_today_that_can_t_be_planned_is_left_alone_and_says_why(desk):
+    desk.state.plan = AppError("PROVIDER_UNAVAILABLE", "ESPN is down", status_code=502)
+    r = desk.ask(read="all", act={"do": "autoslot", "days": [1, 2]})
+    assert r.data.plan_error == "ESPN is down"
+    assert desk.sent[0][1]["act"] == {"do": "autoslot", "days": [1, 2], "today": None}
+
+
+# ---- a finished week ----
+
+
+def test_a_finished_week_is_its_stored_lineups_alone(desk):
+    from schemas.matchup import DailyMatchupData, DailyMatchupTeam, WeeklyMatchupData, WeeklyMatchupResp
+
+    side = DailyMatchupTeam(team_name="t", team_id=1, roster=[])
+    desk.state.past = WeeklyMatchupResp(status=ApiStatus.SUCCESS, message="", data=WeeklyMatchupData(
+        matchup_period=4, days=[DailyMatchupData(
+            date="2026-11-09", day_type="past", day_of_week="Mon", day_index=0, matchup_period=4,
+            matchup_period_start="2026-11-09", matchup_period_end="2026-11-15", your_team=side, opponent_team=side)]))
+    r = desk.ask(period=4, choices={"mode": "best"})
+    path, sent = desk.sent[0]
+    assert sent["desk"] == {"finished": True, "moves": []}
+    assert sent["week"]["boards"] is None and sent["week"]["week"]["matchup_period"] == 4
+    assert r.data.period == 4 and r.data.boards == [] and r.data.periods == [None]
+    assert reads(desk) == (0, 0, 0)
+
+
+# ---- the market ----
+
+
+def test_the_market_searches_once_and_weighs_on_every_ask(desk):
+    desk.ask(read="all")
+    first = desk.search()
+    assert first.data.market == {"rows": [{"player": NEW}, {"player": 99}], "drops": []}
+    assert [f.player_id for f in first.data.pool] == [NEW, 99]
+    again = desk.search(pool=first.data.pool_id, choices={"drops": [BENCH]})
+    assert again.data.pool is None and again.data.pool_id == first.data.pool_id
+    assert desk.asked["streamers"] == [(StreamerMode.WEEK, None, 150)] and reads(desk) == (1, 0, 0)
+    assert desk.sent[-1][1]["choices"]["drops"] == [BENCH] and desk.sent[-1][1]["ask"] == {"ask": "week"}
+
+
+def test_a_day_s_market_is_a_search_of_its_own(desk):
+    desk.search(ask="day", day=2)
+    assert desk.asked["streamers"] == [(StreamerMode.DAILY, 2, 150)]
+    assert desk.sent[-1][1]["ask"] == {"ask": "day", "day": 2}
+
+
+def test_one_free_agent_s_drops_name_him_even_off_the_list(desk):
+    desk.search(ask="drops", player=555, **{"from": 2}, free_agents=[free_agent(pid=555).model_dump(mode="json")])
+    sent = desk.sent[-1][1]
+    assert sent["ask"] == {"ask": "drops", "player": 555, "day": None, "from": 2}
+    assert [f["player_id"] for f in sent["pool"]] == [NEW, 99, 555]
+
+
+@pytest.mark.parametrize("ask", [{"ask": "day"}, {"ask": "drops"}, {"ask": "replace"}])
+def test_an_ask_that_names_no_subject_is_refused(ask):
+    with pytest.raises(ValueError):
+        WeekDeskMarketReq.model_validate(ask)
