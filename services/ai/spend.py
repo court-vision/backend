@@ -87,6 +87,7 @@ class Price:
 # Published rates (5-minute cache writes at 1.25x input). A fallback model can
 # serve a declined request, so the fallback targets are priced too.
 PRICES: dict[str, Price] = {
+    "claude-opus-5-6": Price(input=4.0, output=20.0, cache_read=0.20, cache_write=5.0),
     "claude-opus-5-5": Price(input=4.0, output=20.0, cache_read=0.20, cache_write=5.0),
     "claude-opus-5": Price(input=5.0, output=25.0, cache_read=0.50, cache_write=6.25),
     "claude-opus-4-8": Price(input=5.0, output=25.0, cache_read=0.50, cache_write=6.25),
@@ -107,8 +108,8 @@ def price_of(model: str) -> Price:
 def cost_micros(model: str, *, input_tokens: int, output_tokens: int,
                 cache_read_input_tokens: int, cache_creation_input_tokens: int) -> int:
     """Millionths of a dollar. Every token is priced at the serving model's rates,
-    including a declined attempt's: fallback targets cost more than Opus 5.5, so
-    this errs high."""
+    including a declined attempt's: no fallback target costs less than Opus 5.6, so
+    this never comes up short."""
     p = price_of(model)
     dollars_per_million = (
         input_tokens * p.input

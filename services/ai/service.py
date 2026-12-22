@@ -4,7 +4,7 @@ errors on the app's taxonomy, one request's meters, and the blocks to carry
 forward after a fallback. The agent's turn (agent.py) and the analyst
 (analyst.py) build their own loops on these.
 
-Refusals: Claude Opus 5's safety classifiers can decline a request. The
+Refusals: Claude's safety classifiers can decline a request. The
 server-side `fallbacks="default"` option re-serves a declined request on
 Anthropic's recommended fallback model inside the same call. A refusal that
 still comes back means the whole chain declined.

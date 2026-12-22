@@ -184,10 +184,10 @@ class Settings(BaseSettings):
 
     # The AI agent (docs/AI_AGENT_PLAN.md): the AI desk's conversations. Also off
     # unless AI_ENABLED, and then only for the users listed here (internal
-    # usr.users ids; env format is JSON: [12]). Opus 5.5 at medium effort is the
-    # user's choice (2026-10-13).
+    # usr.users ids; env format is JSON: [12]). Opus 5.6 is the user's choice
+    # (2026-12-22, every model call on it), at medium effort (2026-10-13).
     ai_agent_user_ids: list[int] = []
-    ai_agent_model: str = "claude-opus-5-5"
+    ai_agent_model: str = "claude-opus-5-6"
     ai_agent_effort: str = "medium"
     # Every agent turn, priced from its token meters, counts against this in each
     # calendar month (UTC). Each allowed user may spend the budget divided by the
@@ -264,7 +264,7 @@ class Settings(BaseSettings):
     # reads can't use up the AI desk's budget or the check-ins'. Each read reserves
     # ANALYST_READ_MAX_USD before its one model call and is settled to what it cost.
     analyst_enabled: bool = True
-    analyst_model: str = "claude-opus-5-5"
+    analyst_model: str = "claude-opus-5-6"
     analyst_effort: str = "medium"
     analyst_monthly_budget_usd: float = 40.0
     analyst_read_max_usd: float = 0.30

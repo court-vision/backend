@@ -30,7 +30,7 @@ def text(t):
     return SimpleNamespace(type="text", text=t)
 
 
-def msg(stop_reason, *content, model="claude-opus-5-5", input_tokens=2_000, output_tokens=500,
+def msg(stop_reason, *content, model="claude-opus-5-6", input_tokens=2_000, output_tokens=500,
         cache_read=0, cache_write=0, iterations=None):
     return SimpleNamespace(
         stop_reason=stop_reason, content=list(content), model=model, _request_id="req_1",
@@ -98,7 +98,7 @@ def on(monkeypatch):
     monkeypatch.setattr(settings, "ai_enabled", True)
     monkeypatch.setattr(settings, "analyst_enabled", True)
     monkeypatch.setattr(settings, "anthropic_api_key", SecretStr("sk-ant-test"))
-    monkeypatch.setattr(settings, "analyst_model", "claude-opus-5-5")
+    monkeypatch.setattr(settings, "analyst_model", "claude-opus-5-6")
     monkeypatch.setattr(settings, "analyst_effort", "medium")
     monkeypatch.setattr(settings, "analyst_read_timeout_seconds", 5.0)
 
@@ -189,7 +189,7 @@ class TestARead:
         assert data.proposal.return_date == date(2026, 12, 8)
         assert data.proposal.cites == ["news:91"]
         (call,) = fake.calls
-        assert call["model"] == "claude-opus-5-5"
+        assert call["model"] == "claude-opus-5-6"
         assert call["system"][0]["text"] == analyst.ANALYST_PROMPT
         assert call["system"][0]["cache_control"] == {"type": "ephemeral"}
         assert call["output_config"] == {
@@ -253,6 +253,30 @@ class TestARead:
         data = read()
 
         assert data.outcome == "malformed" and data.detail == "the answer was cut off"
+
+    def test_an_answer_that_never_matched_the_schema_is_discarded(self, script, ledger):
+        """Even one that would parse: the API said it is not the answer. It is billed all the same."""
+        script(msg("schema_enforcement_failed", text(answer()), input_tokens=2_000, output_tokens=500))
+
+        data = read()
+
+        assert data.outcome == "malformed" and data.proposal is None
+        assert data.detail == "the answer did not match the schema"
+        assert ledger.settled == {1: 18_000}
+
+    def test_the_answer_is_the_last_text_block(self, script):
+        script(msg("end_turn", text("Two reports disagree, so the later one stands."), text(answer())))
+
+        data = read()
+
+        assert data.outcome == "read" and data.proposal.decision == "write"
+
+    def test_a_reply_with_no_text_is_malformed(self, script):
+        script(msg("end_turn", SimpleNamespace(type="thinking", thinking="")))
+
+        data = read()
+
+        assert data.outcome == "malformed" and data.proposal is None
 
     def test_a_fallback_models_text_is_the_answer_and_the_declined_blocks_are_not(self, script):
         entries = [SimpleNamespace(type="message", output_tokens=0), SimpleNamespace(type="fallback_message")]
@@ -426,4 +450,4 @@ class TestTheMonth:
 
         assert data.enabled is True
         assert (data.month_spent_micros, data.month_cap_micros, data.read_max_micros) == (1_250_000, 40_000_000, 300_000)
-        assert data.model == "claude-opus-5-5" and data.prompt_version == analyst.PROMPT_VERSION
+        assert data.model == "claude-opus-5-6" and data.prompt_version == analyst.PROMPT_VERSION

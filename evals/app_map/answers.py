@@ -14,7 +14,7 @@ or a league is replaced:
 
 The asker has one ESPN points team, as the header says; nothing reads it.
 
-**Every case costs money**: about $0.05 to $0.15 on Opus 5.5 at medium effort.
+**Every case costs money**: about $0.05 to $0.15 on Opus 5.6 at medium effort.
 The run stops before a case could take it past `--max-usd` (`case_bound`, about
 $2.90 kept back), and resumes where it stopped: rows already in the variant's
 results.jsonl are skipped.
