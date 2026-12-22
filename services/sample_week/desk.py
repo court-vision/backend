@@ -15,7 +15,6 @@ engine knows these players at today's.
 from __future__ import annotations
 
 import asyncio
-import time
 from datetime import date, timedelta, timezone
 from typing import Any, Optional
 
@@ -72,11 +71,14 @@ from services.stream_lane_service import (
 from utils.espn_helpers import normalize_nba_abbrev
 
 CONTEXT = {"team": "sample"}
+# The sample never moves by itself, so every ask reads the same week: the desk asks its market again
+# only when the week it was weighed against is another one.
+READ_AT = int(sample.NOW.timestamp() * 1000)
 
 
 def _week(state: sample.State) -> week_desk.Week:
     body = sample.facts(state)
-    return week_desk.Week(body=body, read_at=int(time.time() * 1000), history=sample.history(),
+    return week_desk.Week(body=body, read_at=READ_AT, history=sample.history(),
                           boards_id=week_desk.boards_id(body["boards"]))
 
 
@@ -85,7 +87,7 @@ def _finished(period: int) -> week_desk.Week:
     if found is None:
         raise NotFoundError("WEEK_NOT_FOUND", "The sample season has no such week")
     body = {"week": found, "live": None, "matchup": None, "boards": None, "today_day": None, "verdicts": []}
-    return week_desk.Week(body=body, read_at=int(time.time() * 1000), history=[], boards_id=week_desk.boards_id(None))
+    return week_desk.Week(body=body, read_at=READ_AT, history=[], boards_id=week_desk.boards_id(None))
 
 
 def _facts(state: sample.State, week: week_desk.Week, ask: WeekDeskBase) -> dict[str, Any]:
