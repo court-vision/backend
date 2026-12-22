@@ -89,7 +89,7 @@ def test_a_finished_week_opens_from_its_record(client, asked):
 
 
 def test_the_market_weighs_who_is_left_and_a_day_s_own_players(client, asked):
-    week = post(client, "/desk/market", sent=[{"do": "roster", "add": CAMARA}]).json()["data"]
+    week = post(client, "/desk/market", sent=[{"do": "roster", "add": CAMARA, "drop": HART}]).json()["data"]
     assert len(week["pool"]) == 23 and CAMARA not in [f["player_id"] for f in week["pool"]]
     day = post(client, "/desk/market", ask="day", day=1).json()["data"]
     assert 0 < len(day["pool"]) < 24 and all(1 in f["game_days"] and f["live_day"] for f in day["pool"])
@@ -109,7 +109,8 @@ def test_today_s_moves_offer_the_night_s_pickup(client, asked):
 
 
 def test_no_pickup_is_offered_once_the_matchup_s_adds_are_used(client, asked):
-    spent = [{"do": "roster", "add": pid} for pid in (CAMARA, DANIELS, MARSHALL, HUFF, LOPEZ)]
+    five = [CAMARA, DANIELS, MARSHALL, HUFF, LOPEZ]
+    spent = [{"do": "roster", "add": add, "drop": drop} for add, drop in zip(five, [HART, *five])]
     data = post(client, "/actions", sent=spent).json()["data"]
     assert data["adds_blocked"] == "Every add this matchup allows is used (7 of 7)"
     assert all(a["transaction"] is None for a in data["actions"])

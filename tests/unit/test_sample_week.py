@@ -20,7 +20,7 @@ pytestmark = pytest.mark.unit
 
 MAXEY, GARLAND, MURPHY, HART, WHITE, KESSLER, MURRAY = 4431678, 3908809, 4397002, 4278073, 3078576, 4433136, 4594327
 JALEN_WILLIAMS = 4593803                    # his game is on
-CAMARA, DANIELS, LOPEZ = 4683749, 4869342, 3448      # free agents
+CAMARA, DANIELS, LOPEZ, CARRINGTON = 4683749, 4869342, 3448, 4873138      # free agents
 PG, UT, BE, IR = 0, 11, 12, 13
 NOW = datetime(2026, 11, 11, 2, 55, tzinfo=timezone.utc)
 
@@ -131,6 +131,11 @@ def test_a_move_after_tonight_s_first_tip_counts_from_tomorrow():
         after(*sent, sent[0])
 
 
+def test_an_open_spot_takes_an_add_with_nobody_dropped():
+    for opened in ({"do": "roster", "drop": HART}, {"do": "lineup", "day": 1, "moves": [[MAXEY, IR]]}):
+        assert CAMARA in slots(after(opened, {"do": "roster", "add": CAMARA}), 2)
+
+
 def test_a_drop_alone_uses_no_add():
     state = after({"do": "roster", "drop": HART})
     assert sample.board(state, 1).acquisitions.matchup_used == sample.ADDS_USED
@@ -139,6 +144,8 @@ def test_a_drop_alone_uses_no_add():
 @pytest.mark.parametrize("sent,reason", [
     ({"do": "roster", "add": HART}, "add_already_on_roster"), ({"do": "roster", "add": 1}, "add_not_found"),
     ({"do": "roster", "add": CAMARA, "drop": LOPEZ}, "drop_not_on_roster"),
+    ({"do": "roster", "add": CAMARA}, "roster_full"),
+    ({"do": "roster", "add": CARRINGTON, "drop": HART}, "add_on_waivers"),
     ({"do": "pickup", "add": CAMARA, "day": 1}, "not_future")])
 def test_a_transaction_that_can_t_be_made_says_why(sent, reason):
     with pytest.raises(RosterTransactionInvalid) as refused:

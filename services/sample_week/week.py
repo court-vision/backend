@@ -3,9 +3,7 @@ The sample week after what the visitor has sent (`after`), as the facts a real t
 into: ESPN's boards, the matchup and tonight's box scores (`facts`), the pickups, the stream lanes and
 the protected players. Every player, score and schedule is made up (`data.json`).
 
-A send is refused where our own rules would refuse a real one, with the same error, so the browser says the
-same thing. ESPN's gates (a full roster, a player on waivers) don't hold it, as they don't hold the sample
-desk (`fantasy::desk::state::DeskFacts::sample`): nothing here is ever sent to ESPN.
+A send is refused where a real one would be, with the same error, so the browser says the same thing.
 """
 from __future__ import annotations
 
@@ -40,6 +38,7 @@ from schemas.stream_lane import StreamLane, StreamLaneEvent, StreamLanePlan
 from schemas.streamer import StreamerPlayerResp
 from schemas.teams import ScheduleGame
 from services import roster_protection
+from services.daily_actions_service import has_open_seat
 from services.lineup_editor_service import RosterMoveInvalid, planner_players, slot_counts_of
 from services.lineup_planner import BENCH_SLOT_ID, IR_SLOT_ID, OUT_STATUSES, Move, validate_moves
 from services.lineup_read_service import slot_rows
@@ -252,12 +251,17 @@ def _lineup(state: State, sent: SentLineup) -> State:
 
 
 def _transact(state: State, sent: SentRoster) -> State:
-    add = _signed(_free_agent(state, sent.add)) if sent.add is not None else None
     if sent.drop is not None:
         _dropped(state, sent.drop)
-    roster = tuple(p for p in state.roster if p["id"] != sent.drop)
-    return replace(state, roster=(*roster, add) if add else roster, adds=state.adds + (add is not None),
-                   version=state.version + 1)
+    left = replace(state, roster=tuple(p for p in state.roster if p["id"] != sent.drop), version=state.version + 1)
+    if sent.add is None:
+        return left
+    add = _free_agent(state, sent.add)
+    if until := add.get("waivers_until"):
+        raise _refused("add_on_waivers", f"{add['name']} is on waivers until {until} — place the claim on ESPN")
+    if not has_open_seat(board(left, TODAY + 1)):
+        raise _refused("roster_full", "Your roster is full: pick someone to drop")
+    return replace(left, roster=(*left.roster, _signed(add)), adds=state.adds + 1)
 
 
 def _pickup_player(p: Mapping[str, Any]) -> ScheduledPickupPlayer:
