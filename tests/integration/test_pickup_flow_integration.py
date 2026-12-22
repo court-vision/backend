@@ -13,13 +13,13 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from cv_core.catalog.messages import SchedulePickup
 
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.scheduled_pickups import ScheduledPickup
 from db.models.teams import Team
 from db.models.users import User
+from schemas.flows import SchedulePickup
 from services import clock_jobs, pickup_flow
 from services import scheduled_pickup_service as pickups
 

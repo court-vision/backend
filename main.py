@@ -197,7 +197,7 @@ api_v1_internal.include_router(protections.router)
 api_v1_internal.include_router(connections.router)
 api_v1_internal.include_router(ai.router)
 api_v1_internal.include_router(app_map.router)
-api_v1_internal.include_router(flows.router)
+api_v1_internal.include_router(flows.router, include_in_schema=False)   # in the contract instead (api/contract.py)
 
 app.include_router(api_v1_internal)
 
