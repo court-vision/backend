@@ -13,7 +13,8 @@ A turn is a bounded tool loop:
   made with `tool_choice: none`. At most `ai_agent_max_tool_calls` lookups: past
   that a lookup is refused, but the tools that record or show the answer
   (`ANSWER_TOOL_NAMES`) still run, so what the turn read is never wasted. A model
-  that ends without a word is asked for its answer once more.
+  that ends without a word is asked for its answer once more, under the same
+  spend limit.
 - **Streaming.** Prose streams as the model writes it; tool calls and the
   model's progress notes become status lines; display tools become blocks (a
   table, a chart or a place in the app) once the server has built them. Events go on a queue the route drains as SSE.
@@ -253,7 +254,7 @@ class Turn:
     def answered(self) -> bool:
         """Whether the turn has anything to show: prose, or a block a tool made."""
         return bool(self.answer_text().strip() or self.tables or self.charts or self.chips or self.places
-                    or self.decisions)
+                    or self.decisions or self.asks)
 
     def all_results(self) -> dict[str, Any]:
         return {**self.history.results, **self.results}
@@ -728,12 +729,12 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
     try:
         limits = turn.limits
         async with asyncio.timeout(limits.timeout_seconds):
+            max_cost = round(limits.max_usd * 1_000_000)
             for call in range(1, limits.model_calls + 1):
                 if call > 1:
                     # A new step: whatever the last status said (a table, a lookup) is done
                     emit("status", {"text": "Thinking", "kind": "step"})
-                final = (call == limits.model_calls
-                         or turn.cost >= round(limits.max_usd * 1_000_000))
+                final = call == limits.model_calls or turn.cost >= max_cost
                 tool_uses = await _step(turn, emit, final=final)
                 if final or not tool_uses:
                     break
@@ -741,13 +742,14 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
             if not turn.answered():
                 turn.empty_replies += 1
                 results = turn.messages[-2]["content"]
-                if isinstance(results, list):
+                if isinstance(results, list) and turn.cost < max_cost:
                     # It read what it asked for and then said nothing: ask for the answer once, in place of
                     # the empty reply, rather than throw the reading away
                     turn.messages.pop()
                     results.append({"type": "text", "text": ANSWER_NOW})
                     emit("status", {"text": "Thinking", "kind": "step"})
                     await _step(turn, emit, final=True)
+                    turn.empty_replies += not turn.answered()
         if not turn.answered():
             raise ProviderError("anthropic", "The assistant returned no answer; try again", error_code="AI_INCOMPLETE")
         # The header's note digest is not a source either (memory.without_note_texts)

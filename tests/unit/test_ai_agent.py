@@ -551,11 +551,31 @@ class TestTurn:
         _tools(monkeypatch, {"get_matchup": MATCHUP})
         fake = _client(monkeypatch, [msg("tool_use", tool_use("a", "get_matchup", {"team_id": 22})),
                                      msg("end_turn", thinking()), msg("end_turn", thinking())])
+        turn = _turn()
 
-        _run(_turn())
+        _run(turn)
 
         assert len(fake.calls) == 3
         assert recorded.rows[0]["outcome"] == "AI_INCOMPLETE" and recorded.rows[0]["messages"] is None
+        assert turn.empty_replies == 2
+
+    def test_an_empty_reply_past_the_spend_limit_is_not_asked_again(self, agent_on, recorded, monkeypatch):
+        monkeypatch.setattr(settings, "ai_agent_turn_max_usd", 0.01)
+        _tools(monkeypatch, {"get_matchup": MATCHUP})
+        fake = _client(monkeypatch, [msg("tool_use", tool_use("a", "get_matchup", {"team_id": 22})),
+                                     msg("end_turn", thinking())])
+
+        _run(_turn())
+
+        assert len(fake.calls) == 2 and recorded.rows[0]["outcome"] == "AI_INCOMPLETE"
+
+    def test_an_ask_saved_is_an_answer(self, agent_on, recorded, monkeypatch):
+        _tools(monkeypatch, {"schedule_ask": {"scheduled": True, agent.ASK_KEY: {"ask_id": 3, "text": "Check Wemby"}}})
+        fake = _client(monkeypatch, [msg("tool_use", tool_use("a", "schedule_ask", {})), msg("end_turn", thinking())])
+
+        _run(_turn())
+
+        assert len(fake.calls) == 2 and recorded.rows[0]["outcome"] == "ok"
 
     def test_an_empty_reply_with_nothing_read_fails_at_once(self, agent_on, recorded, monkeypatch):
         fake = _client(monkeypatch, [msg("end_turn", thinking())])

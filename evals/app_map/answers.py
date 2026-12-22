@@ -16,7 +16,7 @@ The asker has one ESPN points team, as the header says; nothing reads it.
 
 **Every case costs money**: about $0.05 to $0.15 on Opus 5.6 at medium effort.
 The run stops before a case could take it past `--max-usd` (`case_bound`, about
-$3.80 kept back), and resumes where it stopped: rows already in the variant's
+$2.90 kept back), and resumes where it stopped: rows already in the variant's
 results.jsonl are skipped.
 """
 
@@ -56,15 +56,14 @@ def agent_sha() -> str:
 
 def case_bound(model: str, context: int) -> float:
     """The most one case can cost, in dollars. A turn checks its cap before each
-    call, so three calls come on top: the one that crosses it, the final call after
-    it, and the one more ask when that ends empty. Each is at most a full answer
-    (MAX_TOKENS) on the largest context seen so far."""
+    call, so the call that crosses it and the final call after it come on top:
+    each at most a full answer (MAX_TOKENS) on the largest context seen so far."""
     from core.settings import settings
     from services.ai import agent, spend
 
     p = spend.price_of(model)
     call = (agent.MAX_TOKENS * p.output + context * max(p.input, p.cache_write)) / 1e6
-    return settings.ai_agent_turn_max_usd + 3 * call
+    return settings.ai_agent_turn_max_usd + 2 * call
 
 
 def _read(path: Path) -> list[dict[str, Any]]:
@@ -129,7 +128,8 @@ def outcome_of(turn: Any, done: dict[str, Any], desks: dict[str, str], question:
     return {
         "ok": done.get("outcome") == "ok",
         "outcome": done.get("outcome"),
-        "tools": [c.name for c in turn.run.tool_calls],
+        "tools": [c.name for c in turn.run.tool_calls if not c.is_error],
+        "refused": [c.name for c in turn.run.tool_calls if c.is_error],
         "queries": [c.input.get("query") for c in turn.run.tool_calls if c.name == "find_in_app"],
         "places": places,
         "text": text,

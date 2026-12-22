@@ -109,6 +109,20 @@ def test_a_made_up_place_fails_the_case(loaded, scripted):
     assert not graded["pass"] and not graded["clean"] and not graded["right_place"]
 
 
+def test_a_refused_lookup_is_no_look(loaded, scripted, monkeypatch):
+    monkeypatch.setattr(settings, "ai_agent_max_tool_calls", 0)
+    scripted(
+        msg("tool_use", tool_use("t1", "find_in_app", {"query": "trade cards"})),
+        msg("end_turn", text("The app can't do that.")),
+    )
+    case = {"id": "none", "question": "Can I trade cards?", "absent": True}
+
+    outcome = ask(loaded, case)
+
+    assert outcome["tools"] == [] and outcome["refused"] == ["find_in_app"]
+    assert not grade.grade_answer(case, outcome)["looked"]
+
+
 def test_a_paid_check_needs_an_approved_harness(monkeypatch, tmp_path):
     monkeypatch.setattr(run, "FLOW", tmp_path)
     with pytest.raises(SystemExit, match="approve-harness"):
@@ -140,9 +154,8 @@ def test_a_paid_run_keeps_back_what_one_case_can_cost(loaded, monkeypatch, tmp_p
         return ""
     monkeypatch.setattr(answers, "header_line", header_line)
     bound = answers.case_bound(settings.ai_agent_model, answers.FIRST_CONTEXT)
-    # The turn's cap is checked before a call, so three come on top: the call over it, the final call, and one more
-    # ask when that is empty
-    assert bound > 1.0 + 3 * agent.MAX_TOKENS * 20 / 1e6
+    # The turn's cap is checked before a call, so the call over it and the final call after it come on top
+    assert bound > 1.0 + 2 * agent.MAX_TOKENS * 20 / 1e6
 
     case = {"id": "market", "question": "Where do I pick up a free agent?", "expect": [{"desk": "week", "steps": "Market"}]}
     # Under the bound nothing is asked (a model call here would fail: no client is scripted)

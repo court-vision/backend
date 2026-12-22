@@ -1144,7 +1144,9 @@ async def seat_loop(user_id: int, session_id: int) -> str:
             if started.task is not None:
                 await started.task
             note = await _note(started.note_id)
-            if note is None or note.state != DONE or not note.took:
+            if note is None or not note.took:
+                # A note that failed after its pick went in (it ended without a word) has done the seat's
+                # work: the room holds the pick, and the draft goes on from it
                 reason = "pick_failed"
                 return reason
         reason = "too_long"
