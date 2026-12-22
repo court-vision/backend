@@ -273,7 +273,7 @@ def test_a_rooms_picks_are_everyones_mine_the_numbers_spent_and_each_seats(fake_
 
     assert picks.session_picked == frozenset({1, 2, 9})
     assert picks.session_mine == frozenset({1})
-    assert (picks.used_picks, picks.keeper_picks) == ((1, 3, 8), (8,))
+    assert (picks.used_picks, picks.keeper_picks, picks.session_unlisted) == ((1, 3, 8), (8,), ())
     # a pick with no seat recorded is off the board and on nobody's roster
     assert picks.seat_players == {3: frozenset({1}), 1: frozenset({2})}
     # everyone drafted is read by name, in the pool or not
@@ -293,6 +293,8 @@ def test_a_pick_recorded_before_its_player_was_synced_counts(fake_tables):
                         overall_pick=2, source="manual", slot=2),
         SimpleNamespace(player_id=None, by_me=False, espn_player_id=999, player_name="Nobody Yet",
                         overall_pick=3, source="manual", slot=3),
+        SimpleNamespace(player_id=None, by_me=True, espn_player_id=998, player_name="Nor Him",
+                        overall_pick=4, source="manual", slot=1),
     ]
 
     facts = engine.fetch_facts(frozenset(), 77)
@@ -300,8 +302,9 @@ def test_a_pick_recorded_before_its_player_was_synced_counts(fake_tables):
     assert facts.picks.session_picked == frozenset({9, 2})
     assert facts.picks.session_mine == frozenset({9})
     assert facts.picks.seat_players == {1: frozenset({9}), 2: frozenset({2})}
-    # a pick nobody can name yet still spends its number
-    assert facts.picks.used_picks == (1, 2, 3)
+    # a pick nobody can name yet still spends its number, and mine fills one of my slots
+    assert facts.picks.used_picks == (1, 2, 3, 4)
+    assert facts.picks.session_unlisted == (4,)
     assert facts.positions[9] == "F"          # read for the cap rule like any drafted player
 
 

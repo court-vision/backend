@@ -765,6 +765,45 @@ class DraftCongestionResp(ApiModel):
     )
 
 
+class DraftedPlayer(ApiModel):
+    """One of the caller's drafted players: his id, or the pick that took him when he isn't in
+    `nba.players` yet."""
+
+    player_id: Optional[int] = None
+    pick: Optional[int] = Field(default=None, description="The overall pick; set only without a `player_id`")
+
+
+class DraftSeatResp(ApiModel):
+    """One lineup slot and who fills it."""
+
+    slot: str
+    holder: Optional[DraftedPlayer] = Field(default=None, description="None: the slot is open")
+
+
+class DraftOpenSlotResp(ApiModel):
+    slot: str
+    count: int
+
+
+class DraftCapResp(ApiModel):
+    """The caller's players at one capped primary position."""
+
+    position: str
+    count: int
+    limit: int
+
+
+class DraftLineupResp(ApiModel):
+    """The caller's drafted players in the league's lineup, best first at the most specific slot
+    each can play. A slot is open only when no arrangement of them fills it."""
+
+    seats: List[DraftSeatResp] = Field(
+        description="Every slot but IR, the bench last; empty when the league's lineup is unknown")
+    overflow: List[DraftedPlayer] = Field(description="Players no slot is left for")
+    open: List[DraftOpenSlotResp] = Field(description="Starting slots still empty, the bench left out")
+    caps: List[DraftCapResp] = Field(description="Every position the league caps, in position order")
+
+
 class DraftPlayoffsResp(ApiModel):
     """The league's fantasy-playoff weeks and how much the CV value weighs them."""
 
@@ -973,6 +1012,10 @@ class DraftBoardMeta(ApiModel):
             "League scoring keys the board cannot honor: dd/td are per-game bonuses, and the "
             "aggregate projection and season-baseline lines the board is valued from cannot carry them"
         ),
+    )
+    lineup: Optional[DraftLineupResp] = Field(
+        default=None,
+        description="The caller's drafted players in the league's lineup, and its caps. Set on every board.",
     )
     congestion: Optional[DraftCongestionResp] = Field(
         default=None,
