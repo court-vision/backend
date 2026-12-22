@@ -13,7 +13,7 @@ answered, and the desk reads its own write.
 Restate's ingress takes calls from anything on the private network, so the flows service runs a
 command only when the backend signed it: the HMAC-SHA256, under the pipeline token (which flows
 holds for its step calls), of "{Object}/{key}/{handler}", a newline and the body as sent (`sign`;
-cron-runner's internal/flows/command.go checks it).
+gofer's internal/flows/command.go checks it).
 
 The same idempotency key sent again returns the first answer (or waits on the first call while it
 runs), so a call that lost its connection is sent once more with it. A call that times out isn't

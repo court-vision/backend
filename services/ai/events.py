@@ -10,7 +10,7 @@ players on the roster of a team that listens, as Dime last read it
 (usr.autopilot_rosters, services/ai/rosters.py; migration 0075): dime.verdicts
 (the changes of the availability run's verdict.reaction, a verdict change for a
 game not yet tipped) and dime.news (an item of the kinds below, published in the
-last three hours), which cron-runner's dime-events job sends to POST
+last three hours), which gofer's dime-events job sends to POST
 /v1/internal/jobs/events/dime (services/event_jobs.py). They carry keys only; the
 facts are read here from the tables the pipelines wrote, and the roster from ESPN.
 

@@ -180,7 +180,7 @@ def test_release_pushes_due_rows_without_counting_an_attempt(user, team):
 
 
 def test_a_named_release_pushes_only_the_named_rows_and_lanes_pickups(user, team):
-    """Writes off on a run cron-runner's events named: the rows named and the due pickups of the lanes
+    """Writes off on a run gofer's events named: the rows named and the due pickups of the lanes
     named are pushed back; another due row waits for its own event, untouched."""
     named = _pickup(user, team, add=1, drop=None)
     other = _pickup(user, team, add=2, drop=None)
@@ -351,7 +351,7 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
 
 
 def test_a_hand_call_asks_one_query_whether_a_pickup_is_due(user, team):
-    """A hand call of /jobs/pickups/run (services/clock_jobs.py; cron-runner's minute tick until the
+    """A hand call of /jobs/pickups/run (services/clock_jobs.py; gofer's minute tick until the
     trigger runner's step 4): the data platform's gate query, now the backend's, on the clock's own now()."""
     from services import clock_jobs
 

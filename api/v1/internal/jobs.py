@@ -1,6 +1,6 @@
 """
 Service-to-service jobs, authenticated with the shared pipeline bearer token
-(the same `PIPELINE_API_TOKEN` cron-runner presents to data-platform). No user
+(the same `PIPELINE_API_TOKEN` gofer presents to data-platform). No user
 identity: the caller names the user and team, and ownership is re-checked here.
 """
 
@@ -61,7 +61,7 @@ async def execute_pickups(req: PickupExecuteReq):
 
     Until the trigger runner's step 3 the data platform's scheduled-pickups pipeline
     called this every minute and emailed the outcomes. Hand calls should use /pickups/run, which
-    is what cron-runner calls and emails the outcomes too; this route stays for a run that
+    is what gofer calls and emails the outcomes too; this route stays for a run that
     must email no one. Each row's outcome is reported in
     `data.results`, never raised: executed, skipped (the player is gone — the
     no-op), failed, expired, or deferred (a lock, a waiver period or a writer
@@ -78,7 +78,7 @@ async def run_pickups(
     req: Optional[EventsReq] = None,
     limit: int = Query(4, ge=1, le=50, description="Due rows a hand call takes; each is several ESPN calls"),
 ):
-    """The scheduled-pickups executor (services/clock_jobs.py). cron-runner calls it when a pickup or a
+    """The scheduled-pickups executor (services/clock_jobs.py). gofer calls it when a pickup or a
     stream lane decision falls due, with the due events (pickup.due {pickups}, lane.due {lanes},
     migration 0069) in the body: the lane decisions and rows named are made (as /pickups/execute
     does), and one not due yet is put back on the bus at its time. A hand call with no body takes
@@ -92,7 +92,7 @@ async def run_pickups(
 async def run_checkins(req: Optional[EventsReq] = None):
     """Dime's check-in schedule (services/ai/checkins.py): start what is due on the teams named.
 
-    cron-runner's dime-checkins job calls it with due events (migration 0070): checkin.due {teams}
+    gofer's dime-checkins job calls it with due events (migration 0070): checkin.due {teams}
     when a switched-on team's next look comes (a check-in opening, or one due once the team's running
     check-in is through), checkin.stale {checkins} when a running check-in outlives its turn (its
     process died: it is failed, which frees its team), and schedule.changed, which looks at every
@@ -109,7 +109,7 @@ async def run_checkins(req: Optional[EventsReq] = None):
 async def run_asks(req: Optional[EventsReq] = None):
     """The asks that fell due: start each one's check-in (services/ai/asks.py).
 
-    cron-runner's dime-asks job calls it at an ask's time with its due event (ask.due {asks},
+    gofer's dime-asks job calls it at an ask's time with its due event (ask.due {asks},
     migration 0070); one not due yet goes back on the bus. One per team a call: a team with a check-in
     running keeps its ask waiting until that check-in ends (which puts it back on the bus), and one an
     hour past its time is missed. A hand call with no body takes every due ask, after failing the
@@ -122,7 +122,7 @@ async def run_asks(req: Optional[EventsReq] = None):
 
 @router.post("/ai/questions/redact", response_model=QuestionRetentionResp)
 async def redact_questions():
-    """cron-runner's question-retention job, once a day: the text and context of AI questions older
+    """gofer's question-retention job, once a day: the text and context of AI questions older
     than 90 days are nulled (services/ai/questions.py). A sweep that fails answers 500, so the job is
     reported failed; the next day's tries again."""
     rows = await ai_questions.redact_expired("clock")
@@ -135,7 +135,7 @@ async def redact_questions():
 # OpenAPI description, kept as the frontend's snapshot has it) are still read across the switch.
 @router.post("/events/dime", response_model=DimeEventsResp)
 async def dime_events(req: EventsReq):
-    """cron-runner's dime-events job: news.stored and verdict.reaction events become Dime's events
+    """gofer's dime-events job: news.stored and verdict.reaction events become Dime's events
     (services/event_jobs.py). An event sent twice records nothing new."""
     return respond(await event_jobs.dime(req))
 
@@ -152,7 +152,7 @@ async def dime_events(req: EventsReq):
     },
 )
 async def late_scratch_events(req: EventsReq):
-    """cron-runner's late-scratch job: each change a verdict.reaction event carries is answered on every
+    """gofer's late-scratch job: each change a verdict.reaction event carries is answered on every
     team at notify or act, in the order the verdicts changed, and the owner emailed what it did or
     suggests (services/event_jobs.py). Each change is answered once, however often the event is sent.
     Answers 500 when a change's answer raised, so the events are sent again; the rest stay answered."""

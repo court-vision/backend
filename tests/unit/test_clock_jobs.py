@@ -1,5 +1,5 @@
 """
-services/clock_jobs.py: cron-runner's scheduled-pickups run (the trigger runner's steps 3 and 4: the due
+services/clock_jobs.py: gofer's scheduled-pickups run (the trigger runner's steps 3 and 4: the due
 events name the rows, a hand call looks for them), with the emails the data platform's scheduled_pickups
 pipeline used to send. The database calls, the run and the sends are stubbed.
 """

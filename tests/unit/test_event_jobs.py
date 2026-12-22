@@ -1,5 +1,5 @@
 """
-services/event_jobs.py: cron-runner's event jobs for Dime's events and the late-scratch swap (the
+services/event_jobs.py: gofer's event jobs for Dime's events and the late-scratch swap (the
 trigger runner's step 2). The database calls and the swap itself are stubbed.
 """
 
@@ -157,7 +157,7 @@ def test_each_change_is_answered_once_in_order_and_the_owners_who_hear_are_email
     assert [(a.player_id, a.teams, a.applied, a.emailed) for a in resp.data.answered] == [
         (WEMBY, 3, 1, 2), (7, 3, 1, 2)]
 
-    # cron-runner sends it again (a retry after a timeout): nothing is answered or mailed twice
+    # gofer sends it again (a retry after a timeout): nothing is answered or mailed twice
     again = asyncio.run(event_jobs.late_scratch(req))
     assert again.data.answered == [] and again.data.already_answered == 2
     assert len(swap["reacted"]) == 2 and len(swap["mailed"]) == 4

@@ -1,5 +1,5 @@
 """
-What cron-runner posts to an event job (the trigger runner's bus, migrations 0066, 0067 and 0069):
+What gofer posts to an event job (the trigger runner's bus, migrations 0066, 0067 and 0069):
 the events that started the run, oldest first (due events soonest due first), as ops.events holds
 them. A clock run of the same job posts no body. `keys` is what the event touched, by kind
 (dime.news {items}, verdict.reaction {players, dates, changes}, pickup.due {pickups}, ...); a job
@@ -25,7 +25,7 @@ class EventIn(ApiModel):
 
 
 class EventsReq(ApiModel):
-    """POST body of an event job. cron-runner sends at most 200 events a call."""
+    """POST body of an event job. gofer sends at most 200 events a call."""
 
     trigger: Literal["event", "clock"] = "event"
     events: list[EventIn] = Field(default_factory=list, max_length=1000)

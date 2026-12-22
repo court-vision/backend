@@ -9,7 +9,7 @@ a later ESPN day, made by a job at the earliest moment the roster can take it.
 
 When. A pending row's own time is its trigger (migration 0069, the trigger runner's step 4):
 writing the row records a due event (pickup.due) at the later of its first attempt and its retry
-or lease, and cron-runner calls /jobs/pickups/run at that time naming the row; nothing scans for
+or lease, and gofer calls /jobs/pickups/run at that time naming the row; nothing scans for
 due rows on a clock. A run claims the named rows that are due; one named but not due yet (sent
 early by a clock ahead of ours, or held by another run's lease) is put back on the bus at its time.
 A hand call that names nothing takes every due row, as the minute tick did until step 4.
@@ -123,7 +123,7 @@ from utils.espn_helpers import POSITION_MAP
 log = get_logger("scheduled_pickup")
 
 PENDING, EXECUTED, SKIPPED, FAILED, CANCELLED, EXPIRED = "pending", "executed", "skipped", "failed", "cancelled", "expired"
-EVENTS, RESTATE = "events", "restate"   # timed_by: its due events (cron-runner), or the flows service's Pickup object
+EVENTS, RESTATE = "events", "restate"   # timed_by: its due events (gofer), or the flows service's Pickup object
 DEFERRED = "deferred"
 IN_PROGRESS = "in_progress"         # a claimed row's reason while its attempt runs
 
@@ -332,7 +332,7 @@ def _claim_due(now: datetime, limit: Optional[int], ids: Optional[Sequence[int]]
     """Lease up to `limit` due rows to this run: bump attempts, push next_attempt_at by the
     lease, mark the attempt running (reason IN_PROGRESS, which a cancel waits out), return the
     rows (soonest first). A concurrent run sees nothing until the lease ends. With `ids` (the rows
-    cron-runner's due events name) the run takes those of them that are due, and the due pickups of
+    gofer's due events name) the run takes those of them that are due, and the due pickups of
     the lanes in `lane_ids` (a switch this run's decisions just made), and `limit` is not used.
 
     A due row that has used up its attempt budget is not claimed again — its last attempts died
@@ -383,7 +383,7 @@ def _requeue(now: datetime, ids: Sequence[int], claimed: set[int]) -> int:
 def _release_due(now: datetime, until: datetime, ids: Optional[Sequence[int]] = None,
                  lane_ids: Sequence[int] = ()) -> int:
     """Roster writes are off: push due rows back without claiming or counting an attempt. Every due
-    row on a hand call; with `ids` (a run cron-runner's due events name) only those and the due
+    row on a hand call; with `ids` (a run gofer's due events name) only those and the due
     pickups of the lanes in `lane_ids`, as a claim would take: other rows wait for their own events."""
     Row = _model()
     due = _due_clause(Row, now) & (Row.timed_by == EVENTS)   # the Pickup flow's rows wait in their own attempt

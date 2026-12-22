@@ -19,7 +19,7 @@ else waits in its conversation as a chip the user sends. It runs on a team whose
 off too (then nothing is at AI, so every change is a chip).
 
 The ask's own time is its trigger (migration 0070; the trigger runner's step 4): a waiting ask
-holds a due event (ask.due) on the bus, and cron-runner's dime-asks job calls POST
+holds a due event (ask.due) on the bus, and gofer's dime-asks job calls POST
 /v1/internal/jobs/asks/run with it at that time, a second after its minute, which calls `run_due`
 for the asks named. One that finds a check-in already running on its team waits for it (one at a
 time per team, as every check-in): that check-in leaving `running` puts the team's waiting asks
@@ -457,7 +457,7 @@ async def run_due(now: Optional[datetime] = None, ask_ids: Optional[list[int]] =
     """Start each due ask (one per team a call: a second would find the first running), and close the
     ones past their grace as missed.
 
-    `ask_ids` (their ask.due events, cron-runner's dime-asks job) takes those asks only: one not due yet
+    `ask_ids` (their ask.due events, gofer's dime-asks job) takes those asks only: one not due yet
     goes back on the bus at its time, and with the server's switch off (AI_ENABLED, AUTOPILOT_ENABLED) a
     due one is closed skipped (`off`), since nothing would start it later. With no ids (a hand call),
     every due ask: the check-ins that died with their process are failed first (each also has its own
@@ -509,6 +509,6 @@ async def run_due(now: Optional[datetime] = None, ask_ids: Optional[list[int]] =
                 out["closed"] += 1
     if failed and ask_ids is not None:
         # An ask left waiting on an event already answered would never run: the run fails, and
-        # cron-runner sends its events again (the asks that started are no longer waiting)
+        # gofer sends its events again (the asks that started are no longer waiting)
         raise RuntimeError(f"Couldn't run ask(s) {failed}")
     return out
