@@ -140,8 +140,9 @@ def test_a_paid_run_keeps_back_what_one_case_can_cost(loaded, monkeypatch, tmp_p
         return ""
     monkeypatch.setattr(answers, "header_line", header_line)
     bound = answers.case_bound(settings.ai_agent_model, answers.FIRST_CONTEXT)
-    # The turn's cap is checked before a call, so the call over it and the final call after it come on top
-    assert bound > 1.0 + 2 * agent.MAX_TOKENS * 20 / 1e6
+    # The turn's cap is checked before a call, so three come on top: the call over it, the final call, and one more
+    # ask when that is empty
+    assert bound > 1.0 + 3 * agent.MAX_TOKENS * 20 / 1e6
 
     case = {"id": "market", "question": "Where do I pick up a free agent?", "expect": [{"desk": "week", "steps": "Market"}]}
     # Under the bound nothing is asked (a model call here would fail: no client is scripted)
@@ -182,6 +183,13 @@ def test_generated_questions_are_written_once_per_screen_and_searched(loaded, mo
     rows = [json.loads(line) for line in (out / f"generated-{BUILD[:12]}.jsonl").read_text().splitlines()]
     market = next(r for r in rows if r["id"] == "week/market-p")
     assert market["questions"][1] == "How do I pick up a player?" and market["ranks"][0] == 1
+
+    # Under what one more screen could cost nothing is asked, so a run can't end past its cap
+    fresh = tmp_path / "capped" / "g1"
+    fresh.mkdir(parents=True)
+    capsys.readouterr()
+    assert asyncio.run(generated.run(loaded, fresh, max_usd=0.05, model=None)) == 0
+    assert len(prompts) == len(loaded.screens) and "stopping" in capsys.readouterr().out
 
     # A second run reuses the questions: nothing is written again
     assert asyncio.run(generated.run(loaded, out, max_usd=1.0, model=None)) == 0
