@@ -203,7 +203,9 @@ class Settings(BaseSettings):
     ai_app_monthly_budget_usd: float = 100.0
     # One turn's bounds. Past the spend ceiling its next model call is its last,
     # made without tools; and a turn is refused while less than the ceiling is
-    # left in the month, so no turn can carry spend far past a cap.
+    # left in the month, so no turn can carry spend far past a cap. A turn's tool
+    # calls are its lookups: past them a lookup is refused, but what records or shows
+    # the answer still runs (services/ai/agent.py ANSWER_TOOL_NAMES).
     ai_agent_turn_max_usd: float = 1.0
     ai_agent_max_model_calls: int = 8
     ai_agent_max_tool_calls: int = 20

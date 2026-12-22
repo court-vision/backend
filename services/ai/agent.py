@@ -8,10 +8,12 @@ A turn is a bounded tool loop:
   replayed verbatim (services/ai/conversations.py), plus this turn's messages.
   Nothing earlier is ever edited, so the prompt cache reads it back and Claude
   accepts the thinking blocks in it.
-- **Bounds.** At most `ai_agent_max_model_calls` model calls and
-  `ai_agent_max_tool_calls` tool calls, and once the turn has spent
-  `ai_agent_turn_max_usd` its next call is its last. The last call is made with
-  `tool_choice: none`, so a turn always ends in an answer.
+- **Bounds.** At most `ai_agent_max_model_calls` model calls, and once the turn
+  has spent `ai_agent_turn_max_usd` its next call is its last. The last call is
+  made with `tool_choice: none`. At most `ai_agent_max_tool_calls` lookups: past
+  that a lookup is refused, but the tools that record or show the answer
+  (`ANSWER_TOOL_NAMES`) still run, so what the turn read is never wasted. A model
+  that ends without a word is asked for its answer once more.
 - **Streaming.** Prose streams as the model writes it; tool calls and the
   model's progress notes become status lines; display tools become blocks (a
   table, a chart or a place in the app) once the server has built them. Events go on a queue the route drains as SSE.
@@ -77,7 +79,11 @@ UPDATES_BETA = "thinking-display-updates-2026-08-18"
 BINDING_BETA = "thinking-binding-controls-2026-08-01"
 THINKING = {"type": "adaptive", "display": "updates", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
 MAX_TOKENS = 32_000  # per call: thinking counts toward it, and a cut-off answer is a failed turn
-BUDGET_SPENT = "Not run: this turn's lookup budget is used up. Answer with what you have."
+BUDGET_SPENT = ("Not run: this turn's lookups are used up. Decide with what you have: the tools that record or show "
+                "your answer still work.")
+ANSWERS_SPENT = "Not run: this turn has recorded all it can. Write your answer."
+ANSWER_NOW = ("Your last reply was empty, and no more tools can run in this turn. Write your answer now, with what "
+              "you have.")
 # Dime's steering tools (steer, set_lane, cancel_pickup) come after the display tools
 _STEERING: list[dict[str, Any]] = STEERING_TOOLS
 _STEERING_NAMES = frozenset(t["name"] for t in _STEERING)
@@ -97,6 +103,14 @@ CHECKIN_ALLOWED = CHECKIN_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES
 # mock seat's pick, appended the same way (no asks: a draft note answers at the pick)
 DRAFT_TOOLS: list[dict[str, Any]] = [*_BASE, *DRAFT_ONLY_TOOLS]
 DRAFT_ALLOWED = DRAFT_TOOL_NAMES | _STEERING_NAMES
+
+# The tools that record or show what a turn decided. Every other tool is a lookup, and only lookups count
+# toward a turn's lookup limit: a model that reads a lot in one step (Opus 5.6 made 33 to 41 calls in its first
+# three) must still be able to log its call, propose its move or make its pick. They have the same limit of their own
+ANSWER_TOOL_NAMES = (DISPLAY_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES
+                     | (memory.MEMORY_TOOL_NAMES - {memory.RECALL_NAME})
+                     | frozenset(t["name"] for t in DRAFT_ONLY_TOOLS)
+                     | {LOG_DECISION_NAME, proposals.PROPOSE_MOVE_NAME, proposals.PROPOSE_LINEUP_NAME})
 
 # What the user sees while a tool runs
 STATUS: dict[str, str] = {
@@ -157,8 +171,8 @@ STATUS: dict[str, str] = {
 
 @dataclass(frozen=True)
 class Limits:
-    """One turn's bounds: model calls, tool calls, wall clock, and the spend past which its next
-    model call is its last."""
+    """One turn's bounds: model calls, lookups (and, apart from them, as many answer tools), wall
+    clock, and the spend past which its next model call is its last."""
 
     model_calls: int
     tool_calls: int
@@ -233,6 +247,13 @@ class Turn:
     places: int = 0
     decisions: int = 0
     asks: int = 0
+    # Times the model ended its turn with nothing said and nothing shown
+    empty_replies: int = 0
+
+    def answered(self) -> bool:
+        """Whether the turn has anything to show: prose, or a block a tool made."""
+        return bool(self.answer_text().strip() or self.tables or self.charts or self.chips or self.places
+                    or self.decisions)
 
     def all_results(self) -> dict[str, Any]:
         return {**self.history.results, **self.results}
@@ -447,9 +468,16 @@ async def _run_one(turn: Turn, block: Any, emit: Emitter) -> dict[str, Any]:
 
 async def _run_tools(turn: Turn, tool_uses: list[Any], emit: Emitter) -> list[dict[str, Any]]:
     """Every tool_use gets a tool_result, all in one user message. Lookups run
-    together; display calls run after them, in the order the model made them."""
-    budget = max(turn.limits.tool_calls - len(turn.run.tool_calls), 0)
-    runnable, over = tool_uses[:budget], tool_uses[budget:]
+    together; display calls run after them, in the order the model made them. A
+    call past its limit is refused, not run: lookups have one, the answer tools another."""
+    used = {True: 0, False: 0}
+    for call in turn.run.tool_calls:
+        used[call.name in ANSWER_TOOL_NAMES] += 1
+    runnable, over = [], []
+    for block in tool_uses:
+        answers = block.name in ANSWER_TOOL_NAMES
+        (runnable if used[answers] < turn.limits.tool_calls else over).append(block)
+        used[answers] += 1
     lookups = [b for b in runnable if b.name not in DISPLAY_TOOL_NAMES]
     displays = [b for b in runnable if b.name in DISPLAY_TOOL_NAMES]
     by_id: dict[str, dict[str, Any]] = {}
@@ -458,7 +486,8 @@ async def _run_tools(turn: Turn, tool_uses: list[Any], emit: Emitter) -> list[di
     for block in displays:
         by_id[block.id] = await _run_one(turn, block, emit)
     for block in over:
-        by_id[block.id] = {"type": "tool_result", "tool_use_id": block.id, "content": BUDGET_SPENT, "is_error": True}
+        spent = ANSWERS_SPENT if block.name in ANSWER_TOOL_NAMES else BUDGET_SPENT
+        by_id[block.id] = {"type": "tool_result", "tool_use_id": block.id, "content": spent, "is_error": True}
     for block in tool_uses:
         raw = block.input if isinstance(block.input, dict) else {}
         turn.run.tool_calls.append(AiToolCall(name=block.name, input=raw, is_error=bool(by_id[block.id].get("is_error"))))
@@ -657,6 +686,33 @@ async def _keep_progress(turn: Turn, emit: Emitter) -> None:
         saved = sent
 
 
+async def _step(turn: Turn, emit: Emitter, *, final: bool) -> list[Any]:
+    """One model call: made, paid for, checked, and added to the turn's messages. Returns the
+    tool calls to run, none when the model is done."""
+    response = await _stream_call(turn, emit, final=final, messages=[*turn.history.messages, *turn.messages])
+    turn.run.record(response)
+    turn.cost = spend.cost_micros(
+        turn.run.model or settings.ai_agent_model,
+        input_tokens=turn.run.input_tokens, output_tokens=turn.run.output_tokens,
+        cache_read_input_tokens=turn.run.cache_read_input_tokens,
+        cache_creation_input_tokens=turn.run.cache_creation_input_tokens)
+    usage = response.usage
+    turn.context_tokens = ((usage.input_tokens or 0) + (usage.cache_read_input_tokens or 0)
+                           + (usage.cache_creation_input_tokens or 0))
+
+    if response.stop_reason == "refusal":
+        raise AppError("AI_DECLINED", "The assistant can't help with that", status_code=422, log_level="warning")
+    if response.stop_reason == "max_tokens":
+        raise ProviderError("anthropic", "The answer was cut off; try a narrower question",
+                            error_code="AI_INCOMPLETE")
+
+    content = _served_content(response.content)
+    turn.messages.append({"role": "assistant", "content": [block.to_dict() for block in content]})
+    if response.stop_reason != "tool_use":
+        return []
+    return [block for block in content if block.type == "tool_use"]
+
+
 async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult:
     """Run one turn to the end, write it, and close the stream. Never raises:
     failures become an `error` event and the turn's outcome, which it returns."""
@@ -677,36 +733,22 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
                     # A new step: whatever the last status said (a table, a lookup) is done
                     emit("status", {"text": "Thinking", "kind": "step"})
                 final = (call == limits.model_calls
-                         or len(turn.run.tool_calls) >= limits.tool_calls
                          or turn.cost >= round(limits.max_usd * 1_000_000))
-                response = await _stream_call(turn, emit, final=final,
-                                              messages=[*turn.history.messages, *turn.messages])
-                turn.run.record(response)
-                turn.cost = spend.cost_micros(
-                    turn.run.model or settings.ai_agent_model,
-                    input_tokens=turn.run.input_tokens, output_tokens=turn.run.output_tokens,
-                    cache_read_input_tokens=turn.run.cache_read_input_tokens,
-                    cache_creation_input_tokens=turn.run.cache_creation_input_tokens)
-                usage = response.usage
-                turn.context_tokens = ((usage.input_tokens or 0) + (usage.cache_read_input_tokens or 0)
-                                       + (usage.cache_creation_input_tokens or 0))
-
-                if response.stop_reason == "refusal":
-                    raise AppError("AI_DECLINED", "The assistant can't help with that", status_code=422,
-                                   log_level="warning")
-                if response.stop_reason == "max_tokens":
-                    raise ProviderError("anthropic", "The answer was cut off; try a narrower question",
-                                        error_code="AI_INCOMPLETE")
-
-                content = _served_content(response.content)
-                turn.messages.append({"role": "assistant",
-                                      "content": [block.to_dict() for block in content]})
-                tool_uses = [block for block in content if block.type == "tool_use"]
-                if final or response.stop_reason != "tool_use" or not tool_uses:
+                tool_uses = await _step(turn, emit, final=final)
+                if final or not tool_uses:
                     break
                 turn.messages.append({"role": "user", "content": await _run_tools(turn, tool_uses, emit)})
-        if not turn.answer_text().strip() and not turn.tables and not turn.charts and not turn.chips \
-                and not turn.places and not turn.decisions:
+            if not turn.answered():
+                turn.empty_replies += 1
+                results = turn.messages[-2]["content"]
+                if isinstance(results, list):
+                    # It read what it asked for and then said nothing: ask for the answer once, in place of
+                    # the empty reply, rather than throw the reading away
+                    turn.messages.pop()
+                    results.append({"type": "text", "text": ANSWER_NOW})
+                    emit("status", {"text": "Thinking", "kind": "step"})
+                    await _step(turn, emit, final=True)
+        if not turn.answered():
             raise ProviderError("anthropic", "The assistant returned no answer; try again", error_code="AI_INCOMPLETE")
         # The header's note digest is not a source either (memory.without_note_texts)
         user_texts = [memory.without_note_texts(text) for text in
@@ -843,6 +885,7 @@ def _log_turn(turn: Turn, outcome: str, duration_ms: int, ungrounded: Optional[i
         fallback=run.fallback,
         declined_attempts_billed=run.declined_attempts_billed,
         stop_reason=run.stop_reason,
+        empty_replies=turn.empty_replies,
         duration_ms=duration_ms,
         ungrounded_numbers=ungrounded,
         ungrounded_places=places,
