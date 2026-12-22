@@ -1,0 +1,76 @@
+"""A team's matchup week as the features service works it out (services/team_week.py).
+
+The ask is the Week desk's what-ifs, as `fantasy::week::WeekAsk` reads them; the answers are the
+service's own shapes (`WeekAnswer`, `TeamWeek`), passed on as they come: the Rust crate is where
+they are defined and tested, so they are typed here only as objects.
+"""
+from __future__ import annotations
+
+from typing import Any, Literal, Optional
+
+from pydantic import ConfigDict, Field, field_validator
+
+from schemas.common import ApiModel, BaseResponse
+
+# Generous bounds on what a desk stages: a week is at most a fortnight (the All-Star break's) and
+# a roster a few dozen players.
+MAX_DAYS = 14
+MAX_STAGED = 40
+MAX_DROPPING = 20
+MAX_INCOMING = 14
+
+
+class WeekLeave(ApiModel):
+    """A player staged to drop, gone from day `from` (an index into the week's days) on."""
+    model_config = ConfigDict(populate_by_name=True)
+
+    id: int
+    from_: int = Field(alias="from", ge=0, lt=MAX_DAYS)
+
+
+class WeekIncoming(ApiModel):
+    """A free agent previewed in place of a rostered player: one stretch of a stream lane's chain,
+    or an add (`from` the day a scheduled pickup lands, `until` the day the stretch ends, exclusive)."""
+    model_config = ConfigDict(populate_by_name=True)
+
+    player: dict[str, Any] = Field(description="The previewed player, as the week's source lists one "
+                                               "(camelCase: id, name, team, nbaId, avg, eligible, games, ...)")
+    replaces: int
+    from_: Optional[int] = Field(default=None, alias="from", ge=0, lt=MAX_DAYS)
+    until: Optional[int] = Field(default=None, ge=0, le=MAX_DAYS)
+
+
+class WeekAsk(ApiModel):
+    """The desk's what-ifs. All empty: the week as ESPN holds it."""
+    view_day: Optional[int] = Field(default=None, ge=0, lt=MAX_DAYS,
+                                    description="The day the roster column describes; default today")
+    mode: Literal["espn", "best"] = Field(default="espn", description="Days ahead as set on ESPN, or the best fit")
+    staged: dict[int, dict[int, int]] = Field(default_factory=dict,
+                                              description="Per day index: player id -> slot id, staged on that day")
+    dropping: list[WeekLeave] = Field(default_factory=list, max_length=MAX_DROPPING)
+    incoming: list[WeekIncoming] = Field(default_factory=list, max_length=MAX_INCOMING)
+    held: list[int] = Field(default_factory=list, max_length=MAX_DAYS, description="Days autoslot planned whole")
+
+    @field_validator("staged")
+    @classmethod
+    def _staged_fits(cls, staged: dict[int, dict[int, int]]) -> dict[int, dict[int, int]]:
+        if any(day < 0 or day >= MAX_DAYS for day in staged):
+            raise ValueError(f"a staged day is an index from 0 to {MAX_DAYS - 1}")
+        if any(len(moves) > MAX_STAGED for moves in staged.values()):
+            raise ValueError(f"at most {MAX_STAGED} staged moves a day")
+        return staged
+
+    def body(self) -> dict[str, Any]:
+        """The ask as the service reads it."""
+        return self.model_dump(mode="json", by_alias=True)
+
+
+class TeamWeekResp(BaseResponse):
+    """`data`: the week's players and games (`source`) and every day's lineup, cells and totals (`grid`)."""
+    data: Optional[dict[str, Any]] = None
+
+
+class TerminalWeekResp(BaseResponse):
+    """`data`: the terminal's layout of the week (`TeamWeek`: its days, both sides' totals, each
+    player's cells), what `ls` prints."""
+    data: Optional[dict[str, Any]] = None

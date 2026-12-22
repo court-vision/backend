@@ -1,0 +1,260 @@
+"""
+A team's matchup week, worked out on the features service ("Facts in Python, processing in Rust";
+the terminal's step 2a): the Week desk's week math, read once for the desk, the terminal and the
+`cv` command line.
+
+    POST /teams/{team_id}/week      -> week(team, ask)            the week's players and games
+                                                                  (`source`) and every day's
+                                                                  lineup, cells and totals (`grid`)
+    GET  /terminal/{team_id}/week   -> terminal_week(team, tz)    the terminal's layout of it
+
+The backend reads the facts (`read_facts`) as the Week desk reads them and the service works out
+the rest (`fantasy::week`); nothing is worked out here:
+
+- the matchup, from the provider once: the week's days (`MatchupService.weekly_of`) and tonight's
+  box scores laid over it (`get_live_matchup_by_team_id`, handed that read through
+  services/matchup_hold.py). When the live overlay fails, the matchup read stands in for it, as
+  the desk's /matchups/current read does;
+- ESPN's board for today and for each later day of the week ESPN will answer for, up to the
+  season's last day (the desk's useDayBoards); other providers have no boards. A board that
+  can't be read is missing, as on the desk;
+- our verdicts on both rosters over the days left (the desk's `verdictAsk`: at most MAX_DAYS
+  dates and MAX_PLAYERS players). Verdicts that can't be read leave ESPN's statuses standing.
+
+The facts go to the service apart from the ask (`fantasy::week::WeekRequest`), so a caller that
+holds them can ask again with new what-ifs. A team with no matchup now (a bye, the offseason)
+answers SUCCESS with no data, as /matchups/week does.
+"""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Any, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from api.deps import OwnedTeamContext, load_owned_league_info
+from core.errors import BadRequestError, ServiceUnavailableError
+from core.logging import get_logger
+from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
+from schemas.lineup_editor import LineupState
+from schemas.team_week import TeamWeekResp, TerminalWeekResp, WeekAsk
+from services import fantasy_client, matchup_hold
+from services.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
+from services.lineup_editor_service import LineupEditorService
+from services.matchup_service import MatchupService
+
+log = get_logger("team_week")
+
+KIND = "team_week"
+UNAVAILABLE = "WEEK_UNAVAILABLE"
+
+
+@dataclass(frozen=True)
+class Facts:
+    """One read of a team's week. `body` is the service's `facts` (`fantasy::week::facts::Facts`);
+    None when the team has no week now, with `status` and `message` saying why."""
+    body: Optional[dict[str, Any]]
+    status: ApiStatus
+    message: str
+    team_name: str
+
+
+def _json(model: Any) -> Any:
+    return None if model is None else model.model_dump(mode="json")
+
+
+def _day_diff(a: str, b: str) -> int:
+    return (date.fromisoformat(b) - date.fromisoformat(a)).days
+
+
+def later_periods(anchor: Optional[LineupState], dates: Sequence[str]) -> list[tuple[int, int]]:
+    """(day index, ESPN scoring period) of each later day ESPN will answer for: after its today and
+    up to the season's last day (the desk's `periodMapper` and later-days filter)."""
+    if anchor is None or anchor.scoring_period_id is None or not anchor.nba_date:
+        return []
+    current = anchor.current_scoring_period_id if anchor.current_scoring_period_id is not None \
+        else anchor.scoring_period_id
+    final = anchor.final_scoring_period_id
+    out = []
+    for i, day in enumerate(dates):
+        period = anchor.scoring_period_id + _day_diff(anchor.nba_date, day)
+        if period > current and (final is None or period <= final):
+            out.append((i, period))
+    return out
+
+
+def verdict_ask(days: Sequence[Mapping[str, Any]], boards: Sequence[Optional[Mapping[str, Any]]],
+                matchups: Sequence[Optional[Mapping[str, Any]]]) -> Optional[tuple[list[int], date, date]]:
+    """The players and dates to read verdicts for (the desk's `verdictAsk`): everyone on a board,
+    on either roster of the live or current matchup, or on either roster of a day not yet played;
+    from the first day not played to the last, at most MAX_DAYS dates and MAX_PLAYERS players.
+    `days` are sorted by their index. None when there is nothing to ask."""
+    ahead = [d for d in days if d.get("day_type") != "past"]
+    if not ahead:
+        return None
+    ids: set[int] = set()
+
+    def add(rows: Optional[Sequence[Mapping[str, Any]]]) -> None:
+        for p in rows or ():
+            nba = p.get("nba_player_id")
+            if isinstance(nba, int) and nba > 0:
+                ids.add(nba)
+
+    for board in boards:
+        if board is not None:
+            add(board.get("players"))
+    for m in matchups:
+        if m is not None:
+            add((m.get("your_team") or {}).get("roster"))
+            add((m.get("opponent_team") or {}).get("roster"))
+    for d in ahead:
+        add((d.get("your_team") or {}).get("roster"))
+        add((d.get("opponent_team") or {}).get("roster"))
+    if not ids:
+        return None
+    start = date.fromisoformat(ahead[0]["date"])
+    last = date.fromisoformat(ahead[-1]["date"])
+    end = min(last, start + timedelta(days=MAX_DAYS - 1))
+    return sorted(ids)[:MAX_PLAYERS], start, end
+
+
+async def _board(team: OwnedTeamContext, league_info: LeagueInfo, period: Optional[int]) -> Optional[LineupState]:
+    """ESPN's board for a day (`period`; None: its today), or None when it can't be read."""
+    try:
+        resp = await LineupEditorService.read_state(team, league_info, period)
+    except Exception as exc:
+        log.warning("team_week_board_failed", team_id=team.team_id, scoring_period_id=period,
+                    error=f"{type(exc).__name__}: {exc}")
+        return None
+    return resp.data if resp.status == ApiStatus.SUCCESS else None
+
+
+async def _matchup(team: OwnedTeamContext):
+    """The provider's matchup read once, the week's days built from it and tonight's box scores
+    laid over it. Returns (matchup resp, weekly resp, live data or None)."""
+    user_id, team_id = team.user_id, team.team_id
+    epoch = matchup_hold.reading()
+    matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season")
+    if matchup.status != ApiStatus.SUCCESS or not matchup.data:
+        return matchup, None, None
+    kept = matchup_hold.keep(user_id, team_id, matchup, epoch)
+    weekly, live = await asyncio.gather(
+        MatchupService.weekly_of(team_id, matchup.data),
+        MatchupService.get_live_matchup_by_team_id(user_id, team_id, reuse_from=kept.read_ms),
+        return_exceptions=True,
+    )
+    if isinstance(weekly, BaseException):
+        raise weekly
+    if isinstance(live, BaseException):
+        log.warning("team_week_live_failed", team_id=team_id, error=f"{type(live).__name__}: {live}")
+        live = None
+    elif live.status != ApiStatus.SUCCESS or live.data is None \
+            or live.data.matchup_period != matchup.data.matchup_period:
+        # a write dropped the read just kept and the overlay read the provider again, into another
+        # matchup period: the days are the first read's, so its matchup stands in
+        live = None
+    else:
+        live = live.data
+    return matchup, weekly, live
+
+
+async def read_facts(team: OwnedTeamContext) -> Facts:
+    """A team's week as the provider, ESPN's boards and our verdicts have it now (see the module
+    docstring). Raises the provider's errors for the matchup read; a board or the verdicts that
+    can't be read are left out."""
+    league_info = await load_owned_league_info(team)
+    espn = league_info.provider == FantasyProvider.ESPN
+
+    async def no_board() -> None:
+        return None
+
+    (matchup, weekly, live), anchor = await asyncio.gather(
+        _matchup(team), _board(team, league_info, None) if espn else no_board())
+    if weekly is None:
+        return Facts(None, matchup.status, matchup.message, league_info.team_name)
+    if weekly.status != ApiStatus.SUCCESS or weekly.data is None or not weekly.data.days:
+        return Facts(None, weekly.status, weekly.message, league_info.team_name)
+
+    week = _json(weekly.data)
+    days = sorted(week["days"], key=lambda d: d["day_index"])
+    dates = [d["date"] for d in days]
+    today_day = dates.index(anchor.nba_date) if anchor is not None and anchor.nba_date in dates else None
+    boards: list[Optional[LineupState]] = [None] * len(days)
+    if today_day is not None:
+        boards[today_day] = anchor
+    later = later_periods(anchor, dates) if espn else []
+    if later:
+        read = await asyncio.gather(*(_board(team, league_info, period) for _, period in later))
+        for (i, _), board in zip(later, read):
+            boards[i] = board
+    boards_json = [_json(b) for b in boards]
+
+    current = None if live is not None else matchup.data
+    live_json, current_json = _json(live), _json(current)
+    verdicts: list[Any] = []
+    ask = verdict_ask(days, boards_json, [live_json, current_json])
+    if ask is not None:
+        try:
+            found = await AvailabilityService.for_team(*ask)
+            verdicts = [_json(v) for v in (found.data.verdicts if found.data else [])]
+        except Exception as exc:
+            log.warning("team_week_verdicts_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
+
+    body = {"week": week, "live": live_json, "matchup": current_json, "boards": boards_json,
+            "today_day": today_day, "verdicts": verdicts}
+    return Facts(body, ApiStatus.SUCCESS, "Week fetched", league_info.team_name)
+
+
+def _check(terminal: bool):
+    def check(answer: Mapping[str, Any]) -> None:
+        for key in ("source", "grid") + (("terminal",) if terminal else ()):
+            if not isinstance(answer.get(key), dict):
+                raise ValueError(f"an answer without its {key}")
+    return check
+
+
+async def _answer(team: OwnedTeamContext, facts: Facts, ask: WeekAsk,
+                  terminal: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """The service's answer. Its refusal of the ask (422 WEEK_BAD_ASK) is the caller's 400; a
+    service that can't answer is 503 WEEK_UNAVAILABLE (logged by the client)."""
+    body = {"facts": facts.body, "ask": ask.body(), "terminal": terminal}
+    try:
+        return await asyncio.to_thread(fantasy_client.answer, KIND, body, {"team_id": team.team_id},
+                                       check=_check(terminal is not None))
+    except ServiceUnavailableError:
+        raise ServiceUnavailableError(UNAVAILABLE, "The week couldn't be worked out just now. "
+                                                   "Try again in a minute.") from None
+
+
+async def week(team: OwnedTeamContext, ask: WeekAsk) -> TeamWeekResp:
+    """The team's week with the desk's what-ifs. An ask that names a day the week doesn't have is
+    refused 400 WEEK_BAD_ASK."""
+    facts = await read_facts(team)
+    if facts.body is None:
+        return TeamWeekResp(status=facts.status, message=facts.message, data=None)
+    answer = await _answer(team, facts, ask)
+    return TeamWeekResp(status=ApiStatus.SUCCESS, message=facts.message,
+                        data={"source": answer["source"], "grid": answer["grid"]})
+
+
+def check_tz(tz: Optional[str]) -> None:
+    """Refuses a time zone that isn't an IANA name (the layout's tip times are in it)."""
+    if tz is None:
+        return
+    try:
+        ZoneInfo(tz)
+    except (ZoneInfoNotFoundError, ValueError):
+        raise BadRequestError("TZ_INVALID", f"{tz!r} is not a time zone name like America/Chicago") from None
+
+
+async def terminal_week(team: OwnedTeamContext, tz: Optional[str]) -> TerminalWeekResp:
+    """The terminal's layout of the team's week as ESPN holds it (no what-ifs), tip times in `tz`
+    (default ET)."""
+    check_tz(tz)
+    facts = await read_facts(team)
+    if facts.body is None:
+        return TerminalWeekResp(status=facts.status, message=facts.message, data=None)
+    answer = await _answer(team, facts, WeekAsk(),
+                           {"team_id": team.team_id, "team_name": facts.team_name, "tz": tz})
+    return TerminalWeekResp(status=ApiStatus.SUCCESS, message=facts.message, data=answer["terminal"])
