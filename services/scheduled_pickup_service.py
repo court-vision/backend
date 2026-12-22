@@ -75,7 +75,6 @@ from typing import Any, Callable, Optional, Sequence
 
 import httpx
 import pytz
-from cv_core.catalog.messages import SchedulePickup
 from peewee import IntegrityError, fn
 
 from core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError
@@ -84,6 +83,7 @@ from core.nba_calendar import FANTASY_DAY_ROLLOVER_ET, fantasy_day_start
 from core.settings import settings
 from db.base import db, run_db
 from schemas.common import ApiStatus, LeagueInfo
+from schemas.flows import SchedulePickup
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.scheduled_pickup import (
     PickupExecuteData,

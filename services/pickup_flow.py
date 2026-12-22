@@ -10,8 +10,8 @@ On a pilot team (services/flows_client.py) a pickup is a command, not a row with
     flows    ->  backend  /flows/pickups/{id}/attempt    `attempt`, at that time: the executor's own attempt
     flows:   a timer for the next attempt while the row is pending, or done
 
-The commands, the steps and what each takes and answers are typed in cv-core's catalog
-(cv_core.catalog), which the flows service reads too.
+The commands, the steps' messages and what each means are in schemas/flows.py; the flows service's
+types are generated from there (api/contract.py).
 
 A cancel is a command too (`cancel` -> Pickup/{id}/cancel -> `cancel_step`), so the object drops its
 timer and nothing fires for a cancelled pickup. The row records no due event (migration 0077) and
@@ -49,17 +49,6 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from cv_core.catalog.base import Command
-from cv_core.catalog.messages import (
-    PICKUP_CANCEL,
-    PICKUP_CANCEL_STEP,
-    PICKUP_SCHEDULE,
-    CancelPickup,
-    PickupAnswer,
-    PickupOutcome,
-    PickupRefusal,
-    SchedulePickup,
-)
 from peewee import IntegrityError
 from pydantic import ValidationError
 
@@ -67,6 +56,16 @@ from core.errors import AuthorizationError
 from core.logging import get_logger
 from core.settings import settings
 from db.base import db, run_db
+from schemas.flows import (
+    PICKUP_CANCEL,
+    PICKUP_SCHEDULE,
+    CancelPickup,
+    Command,
+    PickupAnswer,
+    PickupOutcome,
+    PickupRefusal,
+    SchedulePickup,
+)
 from schemas.scheduled_pickup import PickupResult, PickupRunData, ScheduledPickup
 from services import flows_client
 from services.scheduled_pickup_service import (
@@ -88,6 +87,9 @@ from services.scheduled_pickup_service import (
 )
 
 log = get_logger("pickup_flow")
+
+# What the cancel step answers (`cancel_step`), so what the cancel command can.
+CANCEL_OUTCOMES: tuple[PickupOutcome, ...] = ("cancelled", "not_pending", "in_progress", "not_found")
 
 
 # ------------------------------- DB ------------------------------- #
@@ -236,7 +238,7 @@ def _row(got: PickupAnswer) -> Optional[ScheduledPickup]:
 
 def _read(command: Command, pickup_id: int, got: PickupAnswer, *outcomes: str) -> Optional[ScheduledPickup]:
     """The row an answer carries (only not_found has none), when the answer is one of `outcomes`. The
-    catalog passes the row on unread, so an answer can be the catalog's and still say nothing the desk
+    flow passes the row on unread, so an answer can be a PickupAnswer and still say nothing the desk
     can use. That counts as an answer that never came (FlowsUnavailable), for the caller to settle."""
     why = "no such answer, or no pickup in it"
     try:
@@ -283,7 +285,7 @@ async def cancel(team_id: int, pickup_id: int) -> tuple[PickupOutcome, Optional[
     try:
         got = await flows_client.call(PICKUP_CANCEL, pickup_id, CancelPickup(team_id=team_id),
                                       idempotency_key=f"pickup-{pickup_id}-cancel-{uuid.uuid4()}")
-        return got.outcome, _read(PICKUP_CANCEL, pickup_id, got, *PICKUP_CANCEL_STEP.outcomes)
+        return got.outcome, _read(PICKUP_CANCEL, pickup_id, got, *CANCEL_OUTCOMES)
     except flows_client.FlowsUnavailable:
         log.warning("scheduled_pickup_cancel_unanswered", pickup_id=pickup_id, team_id=team_id)
         got = await cancel_step(pickup_id, team_id)
