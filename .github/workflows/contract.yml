@@ -42,3 +42,14 @@ jobs:
           service: backend
           document: ${{ runner.temp }}/backend.json
           key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
+
+      - name: The key can push (dry run, nothing is written)
+        env:
+          KEY: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
+        run: |
+          ssh=$(mktemp -d); trap 'rm -rf "$ssh"' EXIT
+          printf '%s\n' "$KEY" > "$ssh/key"; chmod 600 "$ssh/key"
+          echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > "$ssh/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $ssh/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$ssh/known_hosts"
+          git clone -q https://github.com/court-vision/typestry "$ssh/registry"
+          git -C "$ssh/registry" push --dry-run git@github.com:court-vision/typestry.git HEAD:refs/heads/key-check
