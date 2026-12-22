@@ -5,6 +5,7 @@ nothing about lineups, drops, adds or the score is worked out there or here.
 
     POST /teams/{team_id}/desk          -> desk(team, ask)      a press and everything the desk draws after it
     POST /teams/{team_id}/desk/market   -> market(team, ask)    the free agents weighed against that week
+    GET  /terminal/{team_id}/macros/{name} -> terminal_macro(team, name, ...)    who a terminal macro names
 
 What goes with each ask (`fantasy::desk::state::DeskFacts`, beside the week's own facts):
 
@@ -20,6 +21,11 @@ What goes with each ask (`fantasy::desk::state::DeskFacts`, beside the week's ow
 - **The free agents the ask names**, as the searches gave them to the browser, with their teams'
   games over the week for who they play.
 - **Today's moves on screen**, as the browser was given them: staging one is the service's to do.
+
+The terminal's macros (`@fa:5`, `@worst`, `@out`, `@idle`, `@bench`, `@opp`; the terminal's step 2b)
+are answered on the same week with nothing staged: the terminal sends what it changes straight to
+ESPN, never to the tray. Each reads today's lineup and tonight's box scores again (`Read` "lineup"),
+and `@fa` weighs the market's own search.
 
 Autoslot's plan for today is the lineup editor's own fill (`LineupEditorService.plan_today`), which
 knows ESPN's locks and Dime's pins; the service plans the other days. When ESPN's board isn't the one
@@ -46,6 +52,7 @@ from schemas.common import ApiStatus
 from schemas.scheduled_pickup import ScheduledPickup
 from schemas.stream_lane import StreamLane
 from schemas.streamer import StreamerMode, StreamerPlayerResp
+from schemas.team_week import MacroName, TerminalMacroResp
 from schemas.week_desk import (
     ActAutoslot,
     Read,
@@ -69,6 +76,7 @@ log = get_logger("week_desk")
 
 DESK = "week_desk"
 MARKET = "week_desk_market"
+MACRO = "terminal_macro"
 
 WEEK = "week"
 # The market's free agents: the service weighs the best 120 of a list.
@@ -421,3 +429,30 @@ async def market(team: OwnedTeamContext, ask: WeekDeskMarketReq) -> WeekDeskMark
     return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(pool['rows'])} free agents",
                               data=await weigh(week, await _facts(team, week, ask, pool["rows"]), pool, ask,
                                                {"team_id": team.team_id}))
+
+
+# ------------------------------- the terminal's macros ------------------------------- #
+
+
+def _check_macro(answer: Mapping[str, Any]) -> None:
+    if not isinstance(answer.get("picks"), list) and not isinstance(answer.get("error"), str):
+        raise ValueError("an answer with neither picks nor an error")
+
+
+async def terminal_macro(team: OwnedTeamContext, name: MacroName, *, day: Optional[int] = None,
+                         n: Optional[int] = None, tz: Optional[str] = None) -> TerminalMacroResp:
+    """Who one of the terminal's macros names on the team's week as ESPN holds it, each with a note,
+    or why it names nobody. `day` is the prompt's day (none: today), `n` how many `@fa` names (10),
+    `tz` the zone tip times are in (ET). A time zone that isn't one is a 400 TZ_INVALID, a day the week
+    doesn't have a 400 WEEK_BAD_ASK; a team with no matchup now answers with no data."""
+    team_week.check_tz(tz)
+    reads = [_week(team, "lineup"), *([_pool(team, None)] if name == "fa" else [])]
+    week, *pool = await asyncio.gather(*reads)
+    if isinstance(week, NoWeek):
+        return TerminalMacroResp(status=week.status, message=week.message, data=None)
+    rows = pool[0]["rows"] if pool else []
+    facts = await _facts(team, week, WeekDeskBase(), rows)
+    answer = await _answer(MACRO, {
+        "week": week.body, "desk": facts, "pool": rows, "ask": {"name": name, "n": n, "day": day, "tz": tz},
+    }, {"team_id": team.team_id}, _check_macro)
+    return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}", data=answer)

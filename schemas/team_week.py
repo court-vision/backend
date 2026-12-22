@@ -74,3 +74,17 @@ class TerminalWeekResp(BaseResponse):
     """`data`: the terminal's layout of the week (`TeamWeek`: its days, both sides' totals, each
     player's cells), what `ls` prints."""
     data: Optional[dict[str, Any]] = None
+
+
+# The terminal's macros (`@fa:5`, `@worst`, ...), as the shell names them.
+MacroName = Literal["fa", "worst", "out", "idle", "bench", "opp"]
+# The most `@fa:N` names (the shell's own cap).
+MAX_FA = 25
+
+
+class TerminalMacroResp(BaseResponse):
+    """`data`: who the macro names, as the shell reads it: `{"picks": [{"player": ..., "note": ...}],
+    "about": ...}`, each player as the shell names him (`name`, `team`, `pos`, `nbaId`, `espnId`,
+    `where`); or `{"error": ...}`, why it names nobody (no day to work on, a lineup that can't be
+    read, nobody who can be dropped)."""
+    data: Optional[dict[str, Any]] = None
