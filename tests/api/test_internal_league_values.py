@@ -46,8 +46,12 @@ def _values():
                      "started": 781.0, "window_rank": 1, "season_games": 60.1, "season_value": 3305.5,
                      "season_rank": 1, "projected": True}],
         "free_agents_read": 150, "ranked_players": 280,
-        "tiers": [{"tier": 1, "you": 781.0, "rank": 1, "average": 640.0, "median": 630.0, "best": 781.0,
-                   "worst": 520.0, "teams": 10}],
+        "starters": 10,
+        "tiers": [{"tier": 1, "you": 781.0, "rank": 1, "average": 640.0, "vs_average": 141.0, "median": 630.0,
+                   "best": 781.0, "worst": 520.0, "teams": 10}],
+        "edge": {"total": 141.0, "ahead": 1, "tiers": 1, "best": 1, "worst": None},
+        "tracks": [{"id": "bench", "higher": False, "you": 12.0, "median": 40.0, "line": 38.5, "best": 12.0,
+                    "worst": 90.0, "rank": 1, "teams": 10}],
         "notes": [],
     }
 
@@ -70,6 +74,7 @@ def test_values_answer_for_an_owned_team_over_the_window_asked(authed_client, as
     assert seen == {"window": "playoffs", "first_matchup": None, "last_matchup": None, "free_agents": 25,
                     "league_id": 1}
     assert body["data"]["players"][0]["started"] == 781.0 and body["data"]["tiers"][0]["average"] == 640.0
+    assert body["data"]["edge"]["total"] == 141.0 and body["data"]["tracks"][0]["id"] == "bench"
 
     res = authed_client.get("/v1/internal/teams/7/league/values?first_matchup=8&last_matchup=10")
     assert res.status_code == 200
