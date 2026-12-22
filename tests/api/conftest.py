@@ -89,6 +89,7 @@ def make_test_app() -> FastAPI:
         ownership, analytics, schedule,
         live as live_public,
         sqlmate as public_sqlmate,
+        week_sample,
     )
 
     app = FastAPI(title="Court Vision API (test)")
@@ -117,6 +118,7 @@ def make_test_app() -> FastAPI:
     api_v1_public.include_router(schedule.router)
     api_v1_public.include_router(live_public.router)
     api_v1_public.include_router(public_sqlmate.router)
+    api_v1_public.include_router(week_sample.router)
     app.include_router(api_v1_public)
 
     # Internal routes

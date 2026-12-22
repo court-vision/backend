@@ -1,0 +1,64 @@
+"""The sample week behind the Week desk's demo (services/sample_week): a real team's desk routes, on a
+made-up week, for anyone. Nothing is stored; each ask carries what was sent in the demo so far."""
+from fastapi import APIRouter, Body, Request
+
+from core.rate_limit import limiter
+from core.responses import respond
+from schemas.daily_actions import DailyActionsResp
+from schemas.sample_week import (
+    SampleBase,
+    SampleDeskReq,
+    SampleDeskResp,
+    SampleLaneReq,
+    SampleMarketReq,
+    SampleWeekResp,
+)
+from schemas.stream_lane import StreamLanePlanResp
+from schemas.week_desk import WeekDeskMarketResp
+from services.sample_week import desk as sample_desk
+
+router = APIRouter(prefix="/week/sample", tags=["week"])
+
+# A press is one ask, and someone trying the desk presses often.
+SAMPLE_RATE_LIMIT = "300/minute"
+
+
+@router.get("", response_model=SampleWeekResp)
+@limiter.limit(SAMPLE_RATE_LIMIT)
+async def get_sample_week(request: Request) -> SampleWeekResp:
+    """What never changes about the sample: its breakouts, each team's games and the finished weeks."""
+    return respond(sample_desk.about())
+
+
+@router.post("/desk", response_model=SampleDeskResp)
+@limiter.limit(SAMPLE_RATE_LIMIT)
+async def post_sample_desk(
+    request: Request, ask: SampleDeskReq = Body(default_factory=SampleDeskReq),
+) -> SampleDeskResp:
+    """The sample desk after a press, as `POST /teams/{id}/desk` answers a real team's. `sent` is what
+    was sent in the demo so far, oldest first: the week is worked out after it, and the send that
+    can't be made is refused as a real one is."""
+    return respond(await sample_desk.desk(ask))
+
+
+@router.post("/desk/market", response_model=WeekDeskMarketResp)
+@limiter.limit(SAMPLE_RATE_LIMIT)
+async def post_sample_market(
+    request: Request, ask: SampleMarketReq = Body(default_factory=SampleMarketReq),
+) -> WeekDeskMarketResp:
+    """The sample's free agents weighed against the week on the desk."""
+    return respond(await sample_desk.market(ask))
+
+
+@router.post("/actions", response_model=DailyActionsResp)
+@limiter.limit(SAMPLE_RATE_LIMIT)
+async def post_sample_actions(request: Request, ask: SampleBase = Body(default_factory=SampleBase)) -> DailyActionsResp:
+    """The sample team's moves for today."""
+    return respond(await sample_desk.actions(ask))
+
+
+@router.post("/lane-plan", response_model=StreamLanePlanResp)
+@limiter.limit(SAMPLE_RATE_LIMIT)
+async def post_sample_lane_plan(request: Request, ask: SampleLaneReq) -> StreamLanePlanResp:
+    """What a stream lane on a player's spot would do."""
+    return respond(await sample_desk.lane_plan(ask))

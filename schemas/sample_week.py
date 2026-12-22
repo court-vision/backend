@@ -1,0 +1,130 @@
+"""The sample week's asks (services/sample_week): the Week desk's own (schemas/week_desk.py), each with
+what the visitor has sent in the demo so far.
+
+A real team's sends go to ESPN and its next read shows them. The demo has nowhere to send to, so the
+browser keeps the list (`Sent`, oldest first) and the server works the week out after it.
+"""
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal, Optional, Union
+
+from pydantic import Field, field_validator
+
+from schemas.breakout import BreakoutCandidateResp
+from schemas.common import ApiModel, BaseResponse
+from schemas.matchup import PastWeek
+from schemas.scheduled_pickup import ScheduledPickupListData
+from schemas.stream_lane import LaneNotify, StreamLaneListData, StreamLanePlan
+from schemas.teams import ScheduleGame
+from schemas.week_desk import Day, Moves, WeekDeskData, WeekDeskMarketReq, WeekDeskReq
+
+# More than anyone sends in a demo that starts over with each load of the page.
+MAX_SENT = 200
+
+
+class SentLineup(ApiModel):
+    """A day's lineup moves, [player id, slot id] each. They hold for the later days too, up to one
+    with moves of its own."""
+    do: Literal["lineup"]
+    day: Day
+    moves: Moves
+
+
+class SentRoster(ApiModel):
+    """An add, a drop or both."""
+    do: Literal["roster"]
+    add: Optional[int] = None
+    drop: Optional[int] = None
+
+
+class SentPickup(ApiModel):
+    """A pickup scheduled for a later day. Its id is its place in the list, from 1."""
+    do: Literal["pickup"]
+    add: int
+    drop: Optional[int] = None
+    day: Day
+
+
+class SentCancel(ApiModel):
+    do: Literal["cancel_pickup"]
+    id: int
+
+
+class SentLane(ApiModel):
+    """A stream lane started on the plan shown for it. Its id is its place in the list, from 1."""
+    # The plan is an object here, checked by hand: a model both asked with and answered is documented
+    # twice, under two new names, and the app's stream lane types are made from the one it has.
+    do: Literal["lane"]
+    player: int
+    notify: LaneNotify = "email"
+    plan: dict[str, Any] = Field(description="The plan as `POST /week/sample/lane-plan` gave it")
+
+    @field_validator("plan")
+    @classmethod
+    def _is_a_plan(cls, plan: dict[str, Any]) -> dict[str, Any]:
+        StreamLanePlan.model_validate(plan)
+        return plan
+
+
+class SentLaneUpdate(ApiModel):
+    do: Literal["update_lane"]
+    id: int
+    status: Optional[Literal["active", "paused"]] = None
+    notify: Optional[LaneNotify] = None
+
+
+class SentLaneStop(ApiModel):
+    do: Literal["stop_lane"]
+    id: int
+
+
+class SentProtect(ApiModel):
+    """The roster lock on a player, set or lifted."""
+    do: Literal["protect", "unprotect"]
+    player: int
+
+
+Sent = Annotated[
+    Union[SentLineup, SentRoster, SentPickup, SentCancel, SentLane, SentLaneUpdate, SentLaneStop, SentProtect],
+    Field(discriminator="do"),
+]
+
+
+class SampleBase(ApiModel):
+    sent: list[Sent] = Field(default_factory=list, max_length=MAX_SENT,
+                             description="What was sent in the demo so far, oldest first")
+
+
+class SampleDeskReq(SampleBase, WeekDeskReq):
+    """One ask of the sample desk. `read` changes nothing: the sample never moves on its own."""
+
+
+class SampleMarketReq(SampleBase, WeekDeskMarketReq):
+    """The sample's free agents weighed against the week on the desk."""
+
+
+class SampleLaneReq(SampleBase):
+    player_id: int = Field(gt=0, description="The player whose spot to stream")
+
+
+class SampleDeskData(WeekDeskData):
+    """A real desk reads these from their own routes."""
+    pickups: ScheduledPickupListData
+    lanes: StreamLaneListData
+    protected: list[int] = Field(description="The protected players")
+
+
+class SampleDeskResp(BaseResponse):
+    data: Optional[SampleDeskData] = None
+
+
+class SampleWeekData(ApiModel):
+    """What never changes about the sample."""
+    team_name: str
+    breakouts: list[BreakoutCandidateResp]
+    schedules: dict[str, list[ScheduleGame]] = Field(description="Each NBA team's games that week")
+    past_weeks: list[PastWeek]
+
+
+class SampleWeekResp(BaseResponse):
+    data: Optional[SampleWeekData] = None

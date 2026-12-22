@@ -33,7 +33,7 @@ import json
 import time
 from dataclasses import asdict, dataclass
 from datetime import date, datetime
-from typing import Any, Callable, Mapping, Optional, Sequence, Union
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence, Union
 
 from api.deps import OwnedTeamContext, load_owned_league_info
 from core.errors import AppError, NotFoundError, ServiceUnavailableError
@@ -43,6 +43,8 @@ from core.nba_calendar import EASTERN
 from db.base import run_db
 from db.models.nba.games import FANTASY_SEASON_TYPES, Game
 from schemas.common import ApiStatus
+from schemas.scheduled_pickup import ScheduledPickup
+from schemas.stream_lane import StreamLane
 from schemas.streamer import StreamerMode, StreamerPlayerResp
 from schemas.week_desk import (
     ActAutoslot,
@@ -72,6 +74,8 @@ WEEK = "week"
 # The market's free agents: the service weighs the best 120 of a list.
 POOL_SIZE = 150
 POOL_TTL_S = 5 * 60.0
+# All the desk reads beside a finished week: nothing on it moves.
+FINISHED: Mapping[str, Any] = {"finished": True}
 
 
 @dataclass(frozen=True)
@@ -98,7 +102,7 @@ def _digest(value: Any) -> str:
     return hashlib.sha1(json.dumps(value, separators=(",", ":"), sort_keys=True).encode()).hexdigest()[:16]
 
 
-def _boards_id(boards: Optional[Sequence[Optional[Mapping[str, Any]]]]) -> str:
+def boards_id(boards: Optional[Sequence[Optional[Mapping[str, Any]]]]) -> str:
     """What the browser compares its boards by: the same while nothing on one but the time it was
     read has moved."""
     return _digest([b and {k: v for k, v in b.items() if k != "fetched_at"} for b in boards or ()])
@@ -153,14 +157,14 @@ async def _week(team: OwnedTeamContext, read: Read) -> Union[Week, NoWeek]:
         body, fresh = await _again(team, week.body, read)
         if body is not None:
             week = Week(body=body, read_at=_now_ms() if fresh else week.read_at, history=week.history,
-                        boards_id=_boards_id(body["boards"]))
+                        boards_id=boards_id(body["boards"]))
             await week_hold.keep(team.user_id, team.team_id, WEEK, asdict(week), stamp)
             return week
     facts = await team_week.read_facts(team)
     if facts.body is None:
         return NoWeek(facts.status, facts.message)
     week = Week(body=facts.body, read_at=_now_ms(), history=await _history(team, facts.body["week"]),
-                boards_id=_boards_id(facts.body["boards"]))
+                boards_id=boards_id(facts.body["boards"]))
     await week_hold.keep(team.user_id, team.team_id, WEEK, asdict(week), stamp)
     return week
 
@@ -177,7 +181,7 @@ async def _finished(team: OwnedTeamContext, period: int) -> Union[Week, NoWeek]:
         return NoWeek(found.status, found.message)
     body = {"week": found.data.model_dump(mode="json"), "live": None, "matchup": None, "boards": None,
             "today_day": None, "verdicts": []}
-    week = Week(body=body, read_at=_now_ms(), history=[], boards_id=_boards_id(None))
+    week = Week(body=body, read_at=_now_ms(), history=[], boards_id=boards_id(None))
     await week_hold.keep(team.user_id, team.team_id, what, asdict(week), stamp)
     return week
 
@@ -225,10 +229,25 @@ def _games(teams: Sequence[str], start: date, end: date) -> dict[str, list[dict[
     return out
 
 
-async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase, *, finished: bool = False) -> dict[str, Any]:
-    """What the desk reads beside the week (the module docstring)."""
-    if finished:
-        return {"finished": True}
+def desk_facts(week: Week, ask: WeekDeskBase, *, now: datetime, lanes: Sequence[StreamLane],
+               pickups: Sequence[ScheduledPickup], protected: Collection[int],
+               schedules: Mapping[str, Any]) -> dict[str, Any]:
+    """What the desk reads beside the week, as the service takes it (`fantasy::desk::state::DeskFacts`)."""
+    board = _board_today(week)
+    return {
+        "now": now.astimezone(EASTERN).replace(tzinfo=None).isoformat(timespec="seconds"),
+        "free_agents": [f.model_dump(mode="json") for f in ask.free_agents],
+        "schedules": schedules,
+        "lanes": [lane.model_dump(mode="json") for lane in lanes],
+        "pickups": [{"add": {"id": p.add.player_id, "name": p.add.name}, "drop": p.drop and p.drop.player_id,
+                     "date": p.nba_date.isoformat()} for p in pickups],
+        "protected": sorted(protected),
+        "adds": board and board["acquisitions"],
+        "history": week.history,
+    }
+
+
+async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase) -> dict[str, Any]:
     dates = _dates(week)
     teams = sorted({f.team for f in ask.free_agents if f.team})
 
@@ -238,30 +257,20 @@ async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase, *, finis
     lanes, pickups, protected, schedules = await asyncio.gather(
         StreamLaneService.list_for_team(team), ScheduledPickupService.list_for_team(team),
         roster_protection.ids(team.team_id), games())
-    board = _board_today(week)
-    return {
-        "now": datetime.now(EASTERN).replace(tzinfo=None).isoformat(timespec="seconds"),
-        "free_agents": [f.model_dump(mode="json") for f in ask.free_agents],
-        "schedules": schedules,
-        "lanes": [lane.model_dump(mode="json") for lane in lanes.data.open],
-        "pickups": [{"add": {"id": p.add.player_id, "name": p.add.name}, "drop": p.drop and p.drop.player_id,
-                     "date": p.nba_date.isoformat()} for p in pickups.data.pending],
-        "protected": sorted(protected),
-        "adds": board and board["acquisitions"],
-        "history": week.history,
-    }
+    return desk_facts(week, ask, now=datetime.now(EASTERN), lanes=lanes.data.open, pickups=pickups.data.pending,
+                      protected=protected, schedules=schedules)
 
 
 # ------------------------------- the asks ------------------------------- #
 
 
-async def _answer(kind: str, body: Mapping[str, Any], team: OwnedTeamContext,
+async def _answer(kind: str, body: Mapping[str, Any], context: Mapping[str, Any],
                   check: Callable[[Mapping[str, Any]], None]) -> dict[str, Any]:
     """The service's answer, without its own timings. Its refusal of the ask (422 WEEK_BAD_ASK, a
     day the week doesn't have) is the caller's 400; a service that can't answer is 503
     WEEK_UNAVAILABLE."""
     try:
-        answer = await asyncio.to_thread(fantasy_client.answer, kind, body, {"team_id": team.team_id}, check=check)
+        answer = await asyncio.to_thread(fantasy_client.answer, kind, body, dict(context), check=check)
     except ServiceUnavailableError:
         raise ServiceUnavailableError(team_week.UNAVAILABLE, "The week couldn't be worked out just now. "
                                                              "Try again in a minute.") from None
@@ -278,6 +287,33 @@ def _check_market(answer: Mapping[str, Any]) -> None:
     for key in ("rows", "drops"):
         if not isinstance(answer.get(key), list):
             raise ValueError(f"an answer without its {key}")
+
+
+async def draw(week: Week, facts: Mapping[str, Any], ask: WeekDeskReq, act: Optional[dict[str, Any]],
+               context: Mapping[str, Any], plan_error: Optional[str] = None) -> WeekDeskData:
+    """Everything the desk draws after `act`, on a week as it was read and the desk's own facts."""
+    answer = await _answer(DESK, {
+        "week": week.body, "desk": {**facts, "moves": [r.model_dump(mode="json") for r in ask.rows]}, "act": act,
+        "choices": ask.choices.model_dump(mode="json", by_alias=True),
+        "look": ask.look.model_dump(mode="json", by_alias=True),
+    }, context, _check_desk)
+    live = week.body["live"]
+    return WeekDeskData(
+        desk=answer, period=week.body["week"]["matchup_period"], boards_id=week.boards_id,
+        boards=None if ask.boards == week.boards_id else week.body["boards"] or [],
+        today_day=week.body["today_day"], periods=_periods(week), read_at=week.read_at,
+        live_age_ms=live and live["live_age_ms"], playing=_playing(week), plan_error=plan_error)
+
+
+def act_of(ask: WeekDeskReq) -> Optional[dict[str, Any]]:
+    """The press as the service reads it (`fantasy::desk::choices::Act`)."""
+    return ask.act.model_dump(mode="json", by_alias=True) if ask.act is not None else None
+
+
+def plans_today(ask: WeekDeskReq, week: Week) -> bool:
+    """Whether the press asks for today's lineup, which the lineup editor plans."""
+    return isinstance(ask.act, ActAutoslot) and week.body["today_day"] in ask.act.days \
+        and _board_today(week) is not None
 
 
 async def _today_plan(team: OwnedTeamContext, week: Week) -> tuple[Union[Week, NoWeek], Optional[list], Optional[str]]:
@@ -300,27 +336,14 @@ async def desk(team: OwnedTeamContext, ask: WeekDeskReq) -> WeekDeskResp:
     the week doesn't have is refused 400 WEEK_BAD_ASK; a team with no matchup now has no data."""
     finished = ask.period is not None
     week = await (_finished(team, ask.period) if finished else _week(team, ask.read))
-    act = ask.act.model_dump(mode="json", by_alias=True) if ask.act is not None else None
-    plan_error = None
-    if isinstance(week, Week) and isinstance(ask.act, ActAutoslot) \
-            and week.body["today_day"] in ask.act.days and _board_today(week) is not None:
+    act, plan_error = act_of(ask), None
+    if isinstance(week, Week) and plans_today(ask, week):
         week, act["today"], plan_error = await _today_plan(team, week)
     if isinstance(week, NoWeek):
         return WeekDeskResp(status=week.status, message=week.message, data=None)
-
-    facts = await _facts(team, week, ask, finished=finished)
-    facts["moves"] = [r.model_dump(mode="json") for r in ask.rows]
-    answer = await _answer(DESK, {
-        "week": week.body, "desk": facts, "act": act,
-        "choices": ask.choices.model_dump(mode="json", by_alias=True),
-        "look": ask.look.model_dump(mode="json", by_alias=True),
-    }, team, _check_desk)
-    live = week.body["live"]
-    return WeekDeskResp(status=ApiStatus.SUCCESS, message="Week fetched", data=WeekDeskData(
-        desk=answer, period=week.body["week"]["matchup_period"], boards_id=week.boards_id,
-        boards=None if ask.boards == week.boards_id else week.body["boards"] or [],
-        today_day=week.body["today_day"], periods=_periods(week), read_at=week.read_at,
-        live_age_ms=live and live["live_age_ms"], playing=_playing(week), plan_error=plan_error))
+    facts = FINISHED if finished else await _facts(team, week, ask)
+    return WeekDeskResp(status=ApiStatus.SUCCESS, message="Week fetched",
+                        data=await draw(week, facts, ask, act, {"team_id": team.team_id}, plan_error))
 
 
 async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
@@ -335,7 +358,7 @@ async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
         league_info=await load_owned_league_info(team), fa_count=POOL_SIZE, exclude_injured=True,
         mode=StreamerMode.WEEK if day is None else StreamerMode.DAILY, target_day=day, team_id=team.team_id)
     rows = [f.model_dump(mode="json") for f in (found.data.streamers if found.data else [])]
-    pool = {"id": _digest(rows), "rows": rows}
+    pool = pool_of(rows)
     if found.status == ApiStatus.SUCCESS:
         await week_hold.keep(team.user_id, team.team_id, what, pool, stamp, ttl_s=POOL_TTL_S)
     return pool
@@ -352,21 +375,32 @@ def _market_ask(ask: WeekDeskMarketReq) -> dict[str, Any]:
     return {"ask": "week"}
 
 
-async def market(team: OwnedTeamContext, ask: WeekDeskMarketReq) -> WeekDeskMarketResp:
-    """The free agents weighed against the week as the user has it staged."""
-    week, pool = await asyncio.gather(_week(team, "kept"), _pool(team, ask.day))
-    if isinstance(week, NoWeek):
-        return WeekDeskMarketResp(status=week.status, message=week.message, data=None)
+def pool_of(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """Free agents as a market lists them, with what the browser compares them by."""
+    return {"id": _digest(rows), "rows": rows}
+
+
+async def weigh(week: Week, facts: Mapping[str, Any], pool: Mapping[str, Any], ask: WeekDeskMarketReq,
+                context: Mapping[str, Any]) -> WeekDeskMarketData:
+    """`pool` (`pool_of`) weighed against a week as it was read, with what the user has staged on it."""
     rows = pool["rows"]
     if ask.ask == "drops":
         # one player against the roster: he may have come from today's moves rather than a list
         listed = {r["player_id"] for r in rows}
         rows = rows + [f.model_dump(mode="json") for f in ask.free_agents if f.player_id not in listed]
     answer = await _answer(MARKET, {
-        "week": week.body, "desk": await _facts(team, week, ask), "pool": rows, "ask": _market_ask(ask),
+        "week": week.body, "desk": facts, "pool": rows, "ask": _market_ask(ask),
         "choices": ask.choices.model_dump(mode="json", by_alias=True),
-    }, team, _check_market)
+    }, context, _check_market)
+    return WeekDeskMarketData(market=answer, pool_id=pool["id"],
+                              pool=None if ask.pool == pool["id"] else [StreamerPlayerResp(**r) for r in pool["rows"]])
+
+
+async def market(team: OwnedTeamContext, ask: WeekDeskMarketReq) -> WeekDeskMarketResp:
+    """The free agents weighed against the week as the user has it staged."""
+    week, pool = await asyncio.gather(_week(team, "kept"), _pool(team, ask.day))
+    if isinstance(week, NoWeek):
+        return WeekDeskMarketResp(status=week.status, message=week.message, data=None)
     return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(pool['rows'])} free agents",
-                              data=WeekDeskMarketData(
-        market=answer, pool_id=pool["id"],
-        pool=None if ask.pool == pool["id"] else [StreamerPlayerResp(**r) for r in pool["rows"]]))
+                              data=await weigh(week, await _facts(team, week, ask), pool, ask,
+                                               {"team_id": team.team_id}))
