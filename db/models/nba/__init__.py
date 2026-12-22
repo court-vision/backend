@@ -24,6 +24,7 @@ from db.models.nba.news import NewsItem, NewsItemPlayer, NewsItemTeam
 from db.models.nba.availability import AvailabilityReport, PlayerAvailability
 from db.models.nba.news_claims import NewsClaim
 from db.models.nba.live_player_stats import LivePlayerStats
+from db.models.nba.model_scores import ModelScore
 from db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
 from db.models.nba.player_rolling_stats import PlayerRollingStats
 from db.models.nba.team_stats import TeamStats
@@ -43,6 +44,8 @@ __all__ = [
     "DraftMarket",
     # Live rankings: a board stored every morning, and what the analyst read
     "DailyRanking",
+    # How the pricing model's stored lines did, a night at a time
+    "ModelScore",
     "AnalystRead",
     # Court Vision projection inputs
     "PlayerHistory",
