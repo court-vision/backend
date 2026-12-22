@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from cv_core.catalog.messages import PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, PickupAnswer, SchedulePickup
 
+from schemas.flows import PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, PickupAnswer, SchedulePickup
 from schemas.scheduled_pickup import PickupResult, ScheduledPickupPlayer
 from services import flows_client, pickup_flow
 from services import scheduled_pickup_service as svc
@@ -143,7 +143,7 @@ def test_a_call_that_timed_out_is_not_sent_again(restate):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("body", [b"", b"<html>proxy</html>", b"[1, 2]", b"{}", b'{"outcome": "a word of a later catalog"}'])
+@pytest.mark.parametrize("body", [b"", b"<html>proxy</html>", b"[1, 2]", b"{}", b'{"outcome": "a word of a later build"}'])
 def test_an_answer_that_is_not_the_commands_is_503(monkeypatch, body):
     def handle(request):
         return httpx.Response(200, content=body)
@@ -181,7 +181,7 @@ def test_schedule_raises_the_duplicate_the_write_step_found(direct_db, monkeypat
 
 
 UNUSABLE = [
-    {"outcome": "stored"},                                       # the catalog's shape, but no pickup in it
+    {"outcome": "stored"},                                       # a PickupAnswer, but no pickup in it
     {"outcome": "stored", "pickup": {}},                         # ... or something that isn't one
     {"outcome": "attempted", "pickup": {"id": 43}},              # another step's outcome
     {"outcome": "conflict", "error": {"error_code": "SCHEDULED_PICKUP_ID_TAKEN", "message": "x"}},

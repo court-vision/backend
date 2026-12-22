@@ -22,7 +22,6 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from cv_core.catalog.messages import PickupAnswer
 from pydantic import AwareDatetime, Field
 
 from schemas.common import ApiModel, BaseResponse
@@ -171,13 +170,3 @@ class PickupRunData(ApiModel):
 
 class PickupRunResp(BaseResponse):
     data: Optional[PickupRunData] = None
-
-
-# ---- the flows service's step routes (api/v1/internal/flows.py; durable flows on Restate) ----
-
-
-class PickupStepResp(BaseResponse):
-    """The envelope around a step's answer, which is the catalog's (cv_core.catalog): its `pickup` is a
-    ScheduledPickup, passed through the flow unread."""
-
-    data: Optional[PickupAnswer] = None

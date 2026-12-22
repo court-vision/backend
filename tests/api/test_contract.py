@@ -1,0 +1,60 @@
+"""
+The backend's contract (api/contract.py) says what the backend really does: its paths are the flow
+routes main.py serves, and its webhooks are the commands services/pickup_flow.py sends. The type
+registry checks what a change to it would break (.github/workflows/contract.yml).
+"""
+
+import pytest
+from fastapi.routing import iter_route_contexts
+
+from api.contract import contract
+from schemas import flows
+from services import pickup_flow
+
+PREFIX = "/v1/internal/flows/"
+
+
+@pytest.fixture(scope="module")
+def doc() -> dict:
+    return contract()
+
+
+def _ref(content: dict) -> str:
+    return content["application/json"]["schema"]["$ref"].rsplit("/", 1)[-1]
+
+
+@pytest.mark.api
+def test_its_paths_are_the_routes_served(doc):
+    from main import app
+
+    served = {r.path: r.methods for r in iter_route_contexts(app.routes) if (r.path or "").startswith(PREFIX)}
+    assert {path: {method.upper() for method in ops} for path, ops in doc["paths"].items()} == served
+    assert served and not [path for path in app.openapi()["paths"] if path.startswith(PREFIX)]
+
+
+@pytest.mark.api
+def test_its_webhooks_are_the_commands_sent(doc):
+    commands = [c for c in vars(flows).values() if isinstance(c, flows.Command)]
+    assert commands and set(commands) == set(flows.COMMANDS)
+    assert {(name, _ref(hook["post"]["requestBody"]["content"]), _ref(hook["post"]["responses"]["200"]["content"]))
+            for name, hook in doc["webhooks"].items()} == {
+        (f"{c.object}/{c.handler}", c.takes.__name__, c.answers.__name__) for c in commands}
+
+
+@pytest.mark.api
+def test_every_operation_has_a_name_of_its_own(doc):
+    ids = [op["operationId"] for ops in (*doc["paths"].values(), *doc["webhooks"].values()) for op in ops.values()]
+    assert sorted(ids) == ["attempt_pickup", "cancel_pickup", "pickup_cancel", "pickup_schedule", "write_pickup"]
+
+
+@pytest.mark.api
+def test_ids_and_words_stay_named(doc):
+    """What the registry builds distinct types from: an id inlined as a plain integer would be one anywhere."""
+    schemas = doc["components"]["schemas"]
+    for message in (flows.SchedulePickup, flows.CancelPickup):
+        for name, field in schemas[message.__name__]["properties"].items():
+            shape = next((s for s in field.get("anyOf", ()) if s != {"type": "null"}), field)
+            assert shape.get("type") != "integer", f"{message.__name__}.{name} is a bare integer"
+    outcome = schemas["PickupOutcome"]
+    assert set(pickup_flow.CANCEL_OUTCOMES) < set(outcome["enum"])
+    assert len(outcome["x-enum-descriptions"]) == len(outcome["enum"])
