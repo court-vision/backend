@@ -63,7 +63,7 @@ def grade_answer(case: dict[str, Any], outcome: dict[str, Any]) -> dict[str, Any
     """One case asked end to end. `outcome` is what the runner kept of the turn:
 
     - `ok`: the turn finished;
-    - `tools`: the tools it called, in order;
+    - `tools`: the tools that ran for it, in order (a refused call looked nothing up);
     - `places`: its show_place blocks ({desk id, steps});
     - `text`: the answer;
     - `ungrounded_places`: the made-up-place check's count for the answer.

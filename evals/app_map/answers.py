@@ -128,7 +128,8 @@ def outcome_of(turn: Any, done: dict[str, Any], desks: dict[str, str], question:
     return {
         "ok": done.get("outcome") == "ok",
         "outcome": done.get("outcome"),
-        "tools": [c.name for c in turn.run.tool_calls],
+        "tools": [c.name for c in turn.run.tool_calls if not c.is_error],
+        "refused": [c.name for c in turn.run.tool_calls if c.is_error],
         "queries": [c.input.get("query") for c in turn.run.tool_calls if c.name == "find_in_app"],
         "places": places,
         "text": text,

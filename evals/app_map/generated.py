@@ -54,14 +54,27 @@ def _read(path: Path) -> list[dict[str, Any]]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
-async def write_questions(screen: Any, desk: Any, steps: str, model: str) -> tuple[list[str], int]:
+def prompt_for(screen: Any, desk: Any) -> str:
+    from services.ai.app_map import _cut, _steps
+
+    label = desk.label if desk else screen.desk
+    return PROMPT.format(n=PER_SCREEN, desk=label, note=desk.note if desk else "", steps=_steps(label, screen),
+                         tree=_cut(screen.tree, TREE_CHARS))
+
+
+def request_bound(model: str, prompt: str) -> int:
+    """The most one screen's questions can cost, in micro-dollars: a full answer, and a prompt of a token a byte."""
+    from services.ai import spend
+
+    return spend.cost_micros(model, input_tokens=len(prompt.encode()), output_tokens=MAX_TOKENS,
+                             cache_read_input_tokens=0, cache_creation_input_tokens=0)
+
+
+async def write_questions(prompt: str, model: str) -> tuple[list[str], int]:
     """A screen's questions and what writing them cost, in micro-dollars."""
     from services.ai import spend
-    from services.ai.app_map import _cut
     from services.ai.client import get_client
 
-    prompt = PROMPT.format(n=PER_SCREEN, desk=desk.label if desk else screen.desk, note=desk.note if desk else "",
-                           steps=steps, tree=_cut(screen.tree, TREE_CHARS))
     response = await get_client().messages.create(model=model, max_tokens=MAX_TOKENS,
                                                   output_config={"effort": EFFORT},
                                                   messages=[{"role": "user", "content": prompt}])
@@ -90,7 +103,6 @@ def grade_screen(loaded: Any, screen: Any, questions: list[str]) -> dict[str, An
 
 async def run(loaded: Any, out: Path, *, max_usd: float, model: Optional[str]) -> int:
     from core.settings import settings
-    from services.ai.app_map import _steps
 
     model = model or MODEL
     cache_path = out.parent / CACHE
@@ -104,12 +116,12 @@ async def run(loaded: Any, out: Path, *, max_usd: float, model: Optional[str]) -
           f"cap ${max_usd:.2f}")
     spent = 0
     for screen in missing:
-        if spent / 1e6 >= max_usd:
-            print(f"stopping at the ${max_usd:.2f} cap: {len(missing) - missing.index(screen)} screens left")
+        prompt = prompt_for(screen, desks.get(screen.desk))
+        if (spent + request_bound(model, prompt)) / 1e6 > max_usd:
+            print(f"stopping: another screen could pass the ${max_usd:.2f} cap, "
+                  f"{len(missing) - missing.index(screen)} left")
             break
-        desk = desks.get(screen.desk)
-        questions, cost = await write_questions(screen, desk, _steps(desk.label if desk else screen.desk, screen),
-                                                model)
+        questions, cost = await write_questions(prompt, model)
         spent += cost
         cache[(screen.fingerprint, model)] = questions
         with cache_path.open("a") as f:

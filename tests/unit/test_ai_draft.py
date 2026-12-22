@@ -502,7 +502,7 @@ class TestSwitch:
         assert run(draft.seat_loop(42, 7)) == "switched_off"
         assert seen == {"reason": "switched_off"}
 
-    def _seat(self, monkeypatch, *, busy_starts, busy_looks):
+    def _seat(self, monkeypatch, *, busy_starts=0, busy_looks=(), note_state=draft.DONE, took=1):
         """A seat on the clock in a room where `start` finds another note running `busy_starts`
         times, and `_busy` answers from `busy_looks` (then False). What happened is on the result."""
         from services import draft_mock_service
@@ -534,7 +534,7 @@ class TestSwitch:
 
         async def note(note_id):
             detail.my_next_pick = None          # the pick is in: none of the user's picks are left
-            return SimpleNamespace(state=draft.DONE, took=1)
+            return SimpleNamespace(state=note_state, took=took)
 
         async def busy(session_id):
             return seen.looks.pop(0) if seen.looks else False
@@ -564,6 +564,14 @@ class TestSwitch:
         assert seen.starts == 2 and seen.slept == [draft._BUSY_WAIT] * 3      # looked three times, then picked
         assert seen.touched >= 5                                               # the seat stayed live while it waited
         assert seen.advanced == ["end"] and seen.off == "done"
+
+    def test_a_pick_that_went_in_keeps_the_seat_even_when_its_note_failed(self, monkeypatch):
+        seen = self._seat(monkeypatch, note_state=draft.FAILED)
+        assert run(draft.seat_loop(42, 7)) == "done" and seen.off == "done"
+
+    def test_a_note_without_a_pick_hands_the_seat_back(self, monkeypatch):
+        seen = self._seat(monkeypatch, note_state=draft.FAILED, took=None)
+        assert run(draft.seat_loop(42, 7)) == "pick_failed" and seen.off == "pick_failed"
 
     def test_the_seat_hands_back_when_notes_keep_the_room_busy(self, monkeypatch):
         seen = self._seat(monkeypatch, busy_starts=99, busy_looks=[])

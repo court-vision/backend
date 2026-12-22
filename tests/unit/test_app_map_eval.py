@@ -109,6 +109,20 @@ def test_a_made_up_place_fails_the_case(loaded, scripted):
     assert not graded["pass"] and not graded["clean"] and not graded["right_place"]
 
 
+def test_a_refused_lookup_is_no_look(loaded, scripted, monkeypatch):
+    monkeypatch.setattr(settings, "ai_agent_max_tool_calls", 0)
+    scripted(
+        msg("tool_use", tool_use("t1", "find_in_app", {"query": "trade cards"})),
+        msg("end_turn", text("The app can't do that.")),
+    )
+    case = {"id": "none", "question": "Can I trade cards?", "absent": True}
+
+    outcome = ask(loaded, case)
+
+    assert outcome["tools"] == [] and outcome["refused"] == ["find_in_app"]
+    assert not grade.grade_answer(case, outcome)["looked"]
+
+
 def test_a_paid_check_needs_an_approved_harness(monkeypatch, tmp_path):
     monkeypatch.setattr(run, "FLOW", tmp_path)
     with pytest.raises(SystemExit, match="approve-harness"):
@@ -182,6 +196,13 @@ def test_generated_questions_are_written_once_per_screen_and_searched(loaded, mo
     rows = [json.loads(line) for line in (out / f"generated-{BUILD[:12]}.jsonl").read_text().splitlines()]
     market = next(r for r in rows if r["id"] == "week/market-p")
     assert market["questions"][1] == "How do I pick up a player?" and market["ranks"][0] == 1
+
+    # Under what one more screen could cost nothing is asked, so a run can't end past its cap
+    fresh = tmp_path / "capped" / "g1"
+    fresh.mkdir(parents=True)
+    capsys.readouterr()
+    assert asyncio.run(generated.run(loaded, fresh, max_usd=0.05, model=None)) == 0
+    assert len(prompts) == len(loaded.screens) and "stopping" in capsys.readouterr().out
 
     # A second run reuses the questions: nothing is written again
     assert asyncio.run(generated.run(loaded, out, max_usd=1.0, model=None)) == 0

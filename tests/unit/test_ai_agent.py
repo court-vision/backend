@@ -483,7 +483,106 @@ class TestTurn:
         results = fake.calls[1]["messages"][-1]["content"]
         assert [r["tool_use_id"] for r in results] == ["a", "b"]
         assert results[1]["content"] == agent.BUDGET_SPENT
-        assert fake.calls[1]["tool_choice"] == {"type": "none"}
+        # Only the lookups are spent: the next call can still record or show the answer
+        assert "tool_choice" not in fake.calls[1]
+
+    def test_a_check_in_that_spent_its_lookups_still_logs_its_call(self, agent_on, recorded, monkeypatch):
+        """Opus 5.6's first check-ins (2026-12-22): 33 to 41 reads in three steps, past the limit of 32."""
+        decided = {"logged": True, agent.DECISION_KEY: {"decision_id": 60, "call": "hold"}}
+        calls = _tools(monkeypatch, {"get_player_status": {"rows": []}, "log_decision": decided})
+        reads = [msg("tool_use", *(tool_use(f"s{step}-{n}", "get_player_status", {"player_id": n}) for n in range(13)))
+                 for step in range(3)]
+        fake = _client(monkeypatch, [*reads, msg("tool_use", tool_use("log", "log_decision", {"call": "hold"})),
+                                     msg("end_turn", text("Holding."))])
+        turn = _turn()
+        turn.limits, turn.tools, turn.allowed = agent.Limits.checkin(), agent.CHECKIN_TOOLS, agent.CHECKIN_ALLOWED
+
+        _run(turn)
+
+        assert [name for name, *_ in calls].count("get_player_status") == turn.limits.tool_calls == 32
+        assert calls[-1][0] == "log_decision"
+        assert all("tool_choice" not in call for call in fake.calls)
+        assert recorded.rows[0]["outcome"] == "ok" and turn.decisions == 1 and turn.empty_replies == 0
+
+    def test_the_answer_tools_have_a_limit_of_their_own(self, agent_on, recorded, monkeypatch):
+        monkeypatch.setattr(settings, "ai_agent_max_tool_calls", 1)
+        calls = _tools(monkeypatch, {"get_matchup": MATCHUP, "remember": {"saved": True}})
+        fake = _client(monkeypatch, [
+            msg("tool_use", tool_use("a", "get_matchup", {"team_id": 22}), tool_use("b", "remember", {}),
+                tool_use("c", "remember", {})),
+            msg("end_turn", text("done")),
+        ])
+
+        _run(_turn())
+
+        assert [name for name, *_ in calls] == ["get_matchup", "remember"]
+        results = fake.calls[1]["messages"][-1]["content"]
+        assert [r["tool_use_id"] for r in results] == ["a", "b", "c"]
+        assert results[2]["content"] == agent.ANSWERS_SPENT and results[2]["is_error"] is True
+
+    def test_what_counts_as_a_lookup(self):
+        """A new tool counts as a lookup unless it is named here: one that records or shows the answer has to be."""
+        every = {t["name"] for t in [*agent.TOOLS, *agent.CHECKIN_TOOLS, *agent.DRAFT_TOOLS]}
+        assert agent.ANSWER_TOOL_NAMES <= every
+        assert agent.ANSWER_TOOL_NAMES == {
+            "show_table", "show_chart", "show_place", "steer", "set_lane", "cancel_pickup", "schedule_ask",
+            "cancel_ask", "remember", "revise", "forget", "log_decision", "propose_move", "propose_lineup",
+            "set_draft_plan", "draft_pick", "recommend_pick"}
+
+    def test_an_empty_reply_after_lookups_is_asked_for_its_answer_once(self, agent_on, recorded, monkeypatch):
+        _tools(monkeypatch, {"get_matchup": MATCHUP})
+        fake = _client(monkeypatch, [msg("tool_use", tool_use("a", "get_matchup", {"team_id": 22})),
+                                     msg("end_turn", thinking()), msg("end_turn", text("Duren is your best."))])
+        turn = _turn()
+
+        _run(turn)
+
+        row = recorded.rows[0]
+        assert row["outcome"] == "ok" and row["model_calls"] == 3 and turn.empty_replies == 1
+        assert row["cost_micros"] == 18_000     # all three calls are paid for
+        # The ask rides on the lookups' results, in place of the empty reply, and is history as it was sent
+        assert fake.calls[2]["tool_choice"] == {"type": "none"}
+        asked = fake.calls[2]["messages"][-1]["content"]
+        assert [b["type"] for b in asked] == ["tool_result", "text"] and asked[1]["text"] == agent.ANSWER_NOW
+        assert [m["role"] for m in row["messages"]] == ["user", "assistant", "user", "assistant"]
+        assert row["messages"][2]["content"] == asked
+
+    def test_a_second_empty_reply_fails_the_turn(self, agent_on, recorded, monkeypatch):
+        _tools(monkeypatch, {"get_matchup": MATCHUP})
+        fake = _client(monkeypatch, [msg("tool_use", tool_use("a", "get_matchup", {"team_id": 22})),
+                                     msg("end_turn", thinking()), msg("end_turn", thinking())])
+        turn = _turn()
+
+        _run(turn)
+
+        assert len(fake.calls) == 3
+        assert recorded.rows[0]["outcome"] == "AI_INCOMPLETE" and recorded.rows[0]["messages"] is None
+        assert turn.empty_replies == 2
+
+    def test_an_empty_reply_past_the_spend_limit_is_not_asked_again(self, agent_on, recorded, monkeypatch):
+        monkeypatch.setattr(settings, "ai_agent_turn_max_usd", 0.01)
+        _tools(monkeypatch, {"get_matchup": MATCHUP})
+        fake = _client(monkeypatch, [msg("tool_use", tool_use("a", "get_matchup", {"team_id": 22})),
+                                     msg("end_turn", thinking())])
+
+        _run(_turn())
+
+        assert len(fake.calls) == 2 and recorded.rows[0]["outcome"] == "AI_INCOMPLETE"
+
+    def test_an_ask_saved_is_an_answer(self, agent_on, recorded, monkeypatch):
+        _tools(monkeypatch, {"schedule_ask": {"scheduled": True, agent.ASK_KEY: {"ask_id": 3, "text": "Check Wemby"}}})
+        fake = _client(monkeypatch, [msg("tool_use", tool_use("a", "schedule_ask", {})), msg("end_turn", thinking())])
+
+        _run(_turn())
+
+        assert len(fake.calls) == 2 and recorded.rows[0]["outcome"] == "ok"
+
+    def test_an_empty_reply_with_nothing_read_fails_at_once(self, agent_on, recorded, monkeypatch):
+        fake = _client(monkeypatch, [msg("end_turn", thinking())])
+
+        _run(_turn())
+
+        assert len(fake.calls) == 1 and recorded.rows[0]["outcome"] == "AI_INCOMPLETE"
 
     def test_a_refusal_is_written_but_never_becomes_history(self, agent_on, recorded, monkeypatch):
         _client(monkeypatch, [msg("refusal", text("partial"))])
