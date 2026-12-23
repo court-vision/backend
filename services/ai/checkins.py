@@ -42,6 +42,10 @@ Switching check-ins on looks at once; a change to the schedule (schedule.changed
 every team. Until step 4 the job ticked every quarter hour, all day, nearly always to find
 nothing due.
 
+The durable flows take that over from the bus: the Team object holds the same time and calls the same
+look (services/team_flow.py, `run_due` for its one team). A check-in tells it when it has ended, which is
+what ops.ai_team_freed does on the bus.
+
 A check-in is an ordinary agent turn (services/ai/agent.py) with its own
 conversation (kind `checkin`), the server's brief as its message, the check-in
 tool list (`log_decision` added) and bounds, and its spend on the autopilot line
@@ -63,7 +67,7 @@ AI (or with autopilot on); anywhere else there are none.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from time import monotonic, time as wall_clock
 from typing import Any, Optional, Sequence
@@ -376,17 +380,19 @@ async def sweep_stale(now: datetime, ids: Optional[Sequence[int]] = None) -> int
     process died (a restart). Each is swept at that time on its own event (checkin.stale, `ids`), and
     every look and hand call sweeps them all, so a team isn't left with one running for good, blocking
     its asks and check-ins. Leaving `running` frees the team, for its next check-in (migration 0070's
-    ops.ai_team_freed) and for its asks (services/ask_flow.py)."""
-    from services import ask_flow
+    ops.ai_team_freed; services/team_flow.py) and for its asks (services/ask_flow.py)."""
     swept = await _sweep(_stale_before(now), now, ids)
     for checkin_id, team_id in swept:
-        await ask_flow.freed(team_id, checkin_id)
+        await _freed(team_id, checkin_id)
+        await _look_again(team_id, checkin_id)
     return len(swept)
 
 
-async def sweep_team(team_id: int, now: datetime) -> int:
-    """The same for one team, on its own asks' look (services/ai/asks.py), which goes on to run them."""
-    return len(await _sweep(_stale_before(now), now, team_id=team_id))
+async def sweep_team(team_id: int, now: datetime) -> list[int]:
+    """The same for one team, for a look at its asks (services/ai/asks.py) or its check-ins
+    (services/team_flow.py), or before one the user starts: the check-ins it failed. The caller goes on
+    with its own and tells the others."""
+    return [checkin_id for checkin_id, _ in await _sweep(_stale_before(now), now, team_id=team_id)]
 
 
 @db_operation("ai.checkin_get")
@@ -724,6 +730,7 @@ async def _start(team_id: int, user_id: int, kind: str, nba_date: date, due_at: 
         if not took:
             await spend.cancel(reservation_id)
             await _drop(checkin_id)
+            await _look_again(team_id, checkin_id)
             return None
     from services.ai import events
     autopilot: Optional[Autopilot] = None
@@ -775,7 +782,8 @@ async def _start(team_id: int, user_id: int, kind: str, nba_date: date, due_at: 
         await _settle(checkin_id, FAILED, "start_failed", None, 0, _now())
         if ask is None:      # an ask's own start fails inside its team's look at the asks, which goes on
             await _freed(team_id, checkin_id)
-        if manual:
+        if manual:           # and a scheduled one's inside the look at the team, which times the next
+            await _look_again(team_id, checkin_id)
             raise
         return checkin_id
     task = asyncio.create_task(_run(turn, header_line, checkin_id, team_id, kind))
@@ -833,6 +841,7 @@ async def _run(turn: agent.Turn, header_line: str, checkin_id: int, team_id: int
                           waited_s=round(wait, 1))
         await _freed(team_id, checkin_id)
         await _after(team_id, turn.user_id)
+        await _look_again(team_id, checkin_id)
 
 
 async def _hand_back(turn: agent.Turn, checkin_id: int) -> None:
@@ -859,6 +868,12 @@ async def _freed(team_id: int, checkin_id: int) -> None:
     """The asks that fell due while the team's check-in ran can go."""
     from services import ask_flow
     await ask_flow.freed(team_id, checkin_id)
+
+
+async def _look_again(team_id: int, checkin_id: int) -> None:
+    """The team's Team object looks at it now: it held the time the check-in would have been given up on."""
+    from services import team_flow
+    await team_flow.freed(team_id, checkin_id)
 
 
 async def _after(team_id: int, user_id: int) -> None:
@@ -1139,6 +1154,9 @@ async def run_now(user_id: int, team_id: int, kind: Optional[str] = None,
     _ensure_allowed(team_id, user_id)
     if kind is not None and kind not in KINDS:
         raise AppError("AI_CHECKIN_INVALID", "A check-in is morning, weekly, pre_lock or night", status_code=422)
+    for dead in await sweep_team(team_id, now):     # one whose process died doesn't hold the team
+        await _freed(team_id, dead)
+        await _look_again(team_id, dead)
     if await _busy(team_id):
         raise ConflictError("AI_CHECKIN_RUNNING", "A check-in is already running on this team; wait for it to finish")
     if await _ran_since(team_id, now - timedelta(days=1)) >= settings.autopilot_checkins_per_day:
@@ -1155,13 +1173,15 @@ async def run_now(user_id: int, team_id: int, kind: Optional[str] = None,
     return row
 
 
-async def set_autopilot(user_id: int, team_id: int, change: levels.Change) -> Autopilot:
+async def set_autopilot(user_id: int, team_id: int, change: levels.Change) -> None:
     """The team's automation levels and autopilot switch (services/ai/levels.py). Check-ins on starts
-    (or resumes) them, off pauses them; a pause Dime made itself is lifted the same way."""
+    (or resumes) them, off pauses them; a pause Dime made itself is lifted the same way. Saved through
+    services/settings_flow.py, which has the team's timers follow it."""
+    from services import settings_flow
     await _ensure_owned(team_id, user_id)
     _ensure_allowed(team_id, user_id)
     checked = levels.check(change)
-    return await levels.apply(team_id, user_id, checked, _now())
+    await settings_flow.put(user_id, "dime", asdict(checked), team_id)
 
 
 def next_slot(cal: Calendar, row: Optional[Autopilot], taken: set[tuple[str, date]],

@@ -162,11 +162,11 @@ class Settings(BaseSettings):
     # off turns each into a plan.
     late_scratch_swaps_per_day: int = 3
 
-    # Durable flows on Restate (Backboard row restate-flows): scheduled pickups, stream lanes and
-    # what a user asks Dime to do at a time are commands to Restate's ingress on the private network
-    # (http://restate.railway.internal:8080), and the flows service's objects store and time them
-    # (services/flows_client.py). Unset in development, a command's step runs here and nothing times
-    # it; unset anywhere else, a command is refused (503).
+    # Durable flows on Restate (Backboard row restate-flows): scheduled pickups, stream lanes, what a
+    # user asks Dime to do at a time and a save of settings are commands to Restate's ingress on the
+    # private network (http://restate.railway.internal:8080), and the flows service's objects store and
+    # time them (services/flows_client.py). Unset in development, a command's step runs here and nothing
+    # times it; unset anywhere else, a command is refused (503) and settings are written directly.
     restate_ingress_url: Optional[str] = None
     # How long a command waits on Restate's answer before the backend settles it itself: seconds.
     restate_timeout_seconds: float = 15.0

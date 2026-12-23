@@ -1,6 +1,7 @@
 """
 Commands to the durable flows on Restate (Backboard row `restate-flows`): scheduled pickups, stream
-lanes and the user's asks. Each command, what it takes and what it answers are in schemas/flows.py.
+lanes, the user's asks and settings, and the teams Dime runs. Each command, what it takes and what it
+answers are in schemas/flows.py.
 
 A command goes to Restate's ingress first and waits: Restate saves it, runs the flow's handler in
 the flows service, and the handler's first step calls back into the backend's step routes
@@ -28,6 +29,10 @@ FlowsUnavailable (503 FLOWS_UNAVAILABLE), and the command settles what happened 
   database says for good whether it got in.
 - Whatever only stops something (cancel, pause, stop) is then done in the database directly. The
   timer the flow still holds finds nothing to do and ends.
+- A save of settings (services/settings_flow.py) is then written directly, by the same step.
+
+A 404 is Restate saying it knows no such handler (a flows service that doesn't serve it yet, or no
+longer): nothing was taken.
 
 `send` is a command nobody waits on: a hint that something an object waits for has changed. One that
 is lost costs time, never the work: the object's own timer comes round later.
@@ -136,6 +141,10 @@ async def send(command: Command, key: str | int, message: Message, *, idempotenc
         if resp.status_code < 300:
             return True
         last = f"{resp.status_code}: {resp.text[:300]}"
+        if resp.status_code == 404:
+            # The flows service doesn't serve this one (yet): the bus still does its work
+            log.info("flows_send_not_served", obj=command.object, key=str(key), handler=command.handler)
+            return False
         if resp.status_code not in (502, 503, 504):
             break
     log.warning("flows_send_failed", obj=command.object, key=str(key), handler=command.handler, error=last)
@@ -163,6 +172,9 @@ async def call[In: Message, Out: Message](command: Command[In, Out], key: str | 
             last, maybe_taken = f"{type(exc).__name__}: {exc}", True
             log.warning("flows_call_unanswered", obj=obj, key=str(key), handler=handler, send=n, error=last)
             continue
+        if resp.status_code == 404:
+            last = f"404: {resp.text[:300]}"       # no such handler: nothing ran, unless an earlier send did
+            break
         maybe_taken = True
         if resp.status_code < 300:
             try:

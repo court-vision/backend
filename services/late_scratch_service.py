@@ -1,10 +1,9 @@
 """
 The late-scratch swap (the news plan's late-scratch pass, step 3b; the Late scratches
 row's Act level in Dime's settings table): when the availability pipeline's verdict
-on a player changes to out, doubtful or available before his game, the run records a
-verdict.reaction event, gofer's late-scratch job sends it here once per change
-(POST /v1/internal/jobs/events/late-scratch, services/event_jobs.py, which also emails
-the owners), and this decides, team by team, whether the lineup moves.
+on a player changes to out, doubtful or available before his game, services/late_scratch_flow.py
+is given the change once (it also emails the owners), and this decides, team by team, whether
+the lineup moves.
 
 For each team whose Late scratches level is notify or act (`late_scratch_level`, the
 team's override else the account's; services/ai/levels.py). A team at AI is left to
@@ -167,7 +166,7 @@ class LateScratchService:
     @staticmethod
     async def react(req: LineupReactReq, skip: frozenset[int] = frozenset()) -> LineupReactResp:
         """Answer the change on every team at notify or act, except the teams in `skip` (those an
-        earlier pass over the same change already answered: services/event_jobs.py)."""
+        earlier pass over the same change already answered: services/late_scratch_flow.py)."""
         teams = await run_db("late_scratch.teams", _teams)
         results: list[LineupReactTeam] = []
         for team_id, user_id, level in teams:

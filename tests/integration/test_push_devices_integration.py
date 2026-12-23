@@ -115,23 +115,23 @@ def test_the_first_device_switches_email_to_both_and_a_later_choice_stands(keyed
     NotificationPreference.create(user=user.user_id, lineup_alerts_enabled=True)
     assert add(user, 1).delivery == "both"
     assert prefs(user).lineup_alerts_enabled is True  # untouched
-    route.update_preferences.__wrapped__(NotificationPreferenceReq(delivery="email"), user)
+    asyncio.run(route.update_preferences(NotificationPreferenceReq(delivery="email"), user))
     assert add(user, 2, "Chrome on Mac").delivery == "email"  # not the first device: the choice stands
-    route.update_preferences.__wrapped__(NotificationPreferenceReq(delivery="push"), user)
+    asyncio.run(route.update_preferences(NotificationPreferenceReq(delivery="push"), user))
     assert prefs(user).delivery == "push"
 
 
 def test_a_choice_of_email_stands_after_every_device_goes_and_one_comes_back(keyed):
     user = _user(1)
     add(user, 1)
-    route.update_preferences.__wrapped__(NotificationPreferenceReq(delivery="email"), user)
+    asyncio.run(route.update_preferences(NotificationPreferenceReq(delivery="email"), user))
     route.remove_push_device.__wrapped__(PushEndpointReq(endpoint=endpoint(1)), user)
     assert add(user, 1).delivery == "email"  # the account picked: a device never overrides that
 
 
 def test_preferences_saved_without_a_delivery_leave_it_unpicked(keyed):
     user = _user(1)
-    route.update_preferences.__wrapped__(NotificationPreferenceReq(alert_minutes_before=60), user)
+    asyncio.run(route.update_preferences(NotificationPreferenceReq(alert_minutes_before=60), user))
     assert prefs(user).delivery is None and route.get_preferences.__wrapped__(user).data.delivery == "email"
     assert add(user, 1).delivery == "both"
 
@@ -139,8 +139,8 @@ def test_preferences_saved_without_a_delivery_leave_it_unpicked(keyed):
 def test_preferences_carry_the_delivery_and_leaving_it_out_keeps_it(keyed):
     user = _user(1)
     assert route.get_preferences.__wrapped__(user).data.delivery == "email"
-    assert route.update_preferences.__wrapped__(NotificationPreferenceReq(delivery="push"), user).data.delivery == "push"
-    kept = route.update_preferences.__wrapped__(NotificationPreferenceReq(alert_minutes_before=60), user).data
+    assert asyncio.run(route.update_preferences(NotificationPreferenceReq(delivery="push"), user)).data.delivery == "push"
+    kept = asyncio.run(route.update_preferences(NotificationPreferenceReq(alert_minutes_before=60), user)).data
     assert kept.delivery == "push" and kept.alert_minutes_before == 60
     assert route.get_preferences.__wrapped__(user).data.delivery == "push"
 
@@ -267,7 +267,7 @@ def test_both_emails_and_pushes_and_keeps_the_rows_true(keyed, pushes, emails):
 def test_push_alone_skips_the_email_and_falls_back_when_no_push_goes(keyed, pushes, emails):
     user = _user(1)
     add(user, 1)
-    route.update_preferences.__wrapped__(NotificationPreferenceReq(delivery="push"), user)
+    asyncio.run(route.update_preferences(NotificationPreferenceReq(delivery="push"), user))
     assert _alert(user).pushed == 1 and emails == []
     pushes.answers[endpoint(1)] = PushOutcome(ok=False, status=500, error="push service down")
     fallen = _alert(user)
@@ -279,5 +279,5 @@ def test_push_alone_skips_the_email_and_falls_back_when_no_push_goes(keyed, push
 def test_an_account_on_email_is_never_pushed(keyed, pushes, emails):
     user = _user(1)
     add(user, 1)
-    route.update_preferences.__wrapped__(NotificationPreferenceReq(delivery="email"), user)
+    asyncio.run(route.update_preferences(NotificationPreferenceReq(delivery="email"), user))
     assert _alert(user).pushed == 0 and pushes.sent == [] and len(emails) == 1

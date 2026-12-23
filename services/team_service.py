@@ -20,7 +20,7 @@ from db.base import db_operation, db, run_db
 from schemas.common import ApiStatus, LeagueInfo, LeagueInfoPublic, FantasyProvider
 from schemas.espn import ValidateLeagueResp
 from schemas.team import TeamGetResp, TeamAddResp, TeamRemoveResp, TeamUpdateResp, TeamResponse
-from services import credential_service
+from services import credential_service, settings_flow
 from services.espn_team_match import find_espn_team
 from services.league_service import LeagueService
 from services.providers import get_provider_adapter
@@ -367,6 +367,8 @@ class TeamService:
         if not saved.has_league:
             await LeagueService.sync_for_team(saved.team_id, league_info, espn_payload=validation_result.league_payload)
         response = await run_db("teams.response", TeamService._response_for, saved.team_id, league_info)
+        if saved.created:
+            await settings_flow.team_added(user_id, saved.team_id)
         already_exists = not saved.created and saved.moved_from_season is None
         if saved.moved_from_season is not None:
             message = f"Team moved from season {saved.moved_from_season} to {league_info.year}"

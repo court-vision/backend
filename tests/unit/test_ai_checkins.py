@@ -16,7 +16,7 @@ from pydantic import ValidationError
 from core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
 from core.nba_calendar import EASTERN
 from core.settings import settings
-from services import ask_flow
+from services import ask_flow, team_flow
 from services.ai import agent, automations, checkins, conversations, decisions, proposals, spend
 from services.scheduled_pickup_service import et_at
 
@@ -42,6 +42,17 @@ def freed(monkeypatch):
     async def record(team_id, checkin_id):
         told.append((team_id, checkin_id))
     monkeypatch.setattr(ask_flow, "freed", record)
+    return told
+
+
+@pytest.fixture(autouse=True)
+def looks(monkeypatch):
+    """The teams whose Team object was told to look again (services/team_flow.py), with the check-in."""
+    told = []
+
+    async def record(team_id, checkin_id):
+        told.append((team_id, checkin_id))
+    monkeypatch.setattr(team_flow, "freed", record)
     return told
 
 
@@ -433,10 +444,10 @@ class TestNamedLook:
         assert tick.sweeps == [[5, 6]] and tick.requeued == [[5, 6]] and tick.started == []
         assert out["teams"] == 0
 
-    def test_a_swept_check_in_s_team_has_its_asks_told(self, tick, freed):
+    def test_a_swept_check_in_s_team_is_told_for_its_asks_and_its_next_check_in(self, tick, freed, looks):
         tick.swept = [(5, 23)]
         out = run(checkins.run_due(et(TUE, 9, 30), team_ids=[], checkin_ids=[5, 6]))
-        assert out["stale"] == 1 and freed == [(23, 5)]
+        assert out["stale"] == 1 and freed == looks == [(23, 5)]
 
     def test_the_team_of_a_check_in_that_died_gets_its_waiting_events_and_a_look(self, tick):
         # Its turn never ended, so nothing kicked the events that came in while it ran
@@ -595,6 +606,16 @@ class TestStart:
         _start()
         assert freed == [(23, 7)]
 
+    def test_the_team_is_looked_at_again_only_after_a_start_from_outside_its_look_failed(self, starting, looks):
+        """A scheduled one starts inside the look at the team, which times the next itself: told as well,
+        a team whose starts keep failing would be looked at again and again."""
+        starting.header_error = RuntimeError("teams unavailable")
+        _start()
+        assert looks == []
+        with pytest.raises(RuntimeError):
+            _start(manual=True)
+        assert looks == [(23, 7)]
+
 
 class TestRun:
     def _run(self, monkeypatch, result):
@@ -611,10 +632,10 @@ class TestRun:
         run(checkins._run(turn, "[h]", 7, 23, "morning"))
         return settled
 
-    def test_a_finished_turn_settles_it_done_with_its_cost(self, monkeypatch, freed):
+    def test_a_finished_turn_settles_it_done_with_its_cost(self, monkeypatch, freed, looks):
         assert self._run(monkeypatch, agent.TurnResult(turn_id=80, outcome="ok", cost=41_000)) == \
             [(7, "done", None, 80, 41_000)]
-        assert freed == [(23, 7)]      # the asks that fell due while it ran go now
+        assert freed == looks == [(23, 7)]      # what fell due while it ran goes now: asks, a check-in
 
     def test_a_failed_turn_settles_it_failed_with_the_outcome(self, monkeypatch):
         assert self._run(monkeypatch, agent.TurnResult(turn_id=81, outcome="AI_TIMEOUT", cost=900_000)) == \
@@ -803,6 +824,11 @@ class TestRunNow:
         assert row.id == 901 and now_stubs.started == [(23, "pre_lock", TUE, True)]
         run(checkins.run_now(42, 23, "night", now=et(TUE, 10)))
         assert now_stubs.started[-1] == (23, "night", MON, True)
+
+    def test_a_check_in_whose_process_died_does_not_hold_the_team(self, now_stubs, freed, looks):
+        now_stubs.swept = [(5, 23)]
+        assert run(checkins.run_now(42, 23, now=et(TUE, 10))).id == 901
+        assert freed == looks == [(23, 5)]
 
     def test_refused_off_the_allowlist_while_one_runs_and_past_the_cap(self, now_stubs, monkeypatch):
         with pytest.raises(AppError) as err:

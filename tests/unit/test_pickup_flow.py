@@ -108,6 +108,8 @@ def test_with_no_restate_a_step_runs_here_in_development_and_is_an_outage_anywhe
     ([httpx.ConnectError("refused"), httpx.ReadTimeout("no answer")], True),   # the second send did
     ([httpx.ReadError("reset")] * 3, True),
     ([(500, {"message": "gave up"})], True),
+    ([(404, {"message": "service 'Pickup' not found"})], False),               # no such handler: nothing ran
+    ([httpx.ReadError("reset"), (404, {"message": "not found"})], True),       # but the send before may have
 ])
 def test_a_failed_call_says_whether_restate_may_have_it(restate, answers, maybe_taken):
     restate.answers = answers
@@ -127,6 +129,9 @@ def test_a_send_is_signed_waits_for_nothing_and_never_raises(restate, monkeypatc
     assert second.headers["x-cv-command"] == signature("test-token", "Ask", 21, "look", second.content)
     restate.answers = [httpx.ConnectError("refused")] * 3
     assert run(flows_client.send(ASK_LOOK, 21, Look(why="x"), idempotency_key="k")) is False
+    restate.answers, before = [(404, {"message": "not found"})], len(restate.requests)
+    assert run(flows_client.send(ASK_LOOK, 21, Look(why="x"), idempotency_key="k")) is False
+    assert len(restate.requests) == before + 1      # not served (yet): nothing to send again
     monkeypatch.setattr(flows_client.settings, "restate_ingress_url", None)
     assert run(flows_client.send(ASK_LOOK, 21, Look(why="x"), idempotency_key="k")) is False
 

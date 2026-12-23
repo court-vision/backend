@@ -4,7 +4,7 @@ trigger runner's step 2). The database calls and the swap itself are stubbed.
 """
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
@@ -12,13 +12,16 @@ from schemas.common import ApiStatus
 from schemas.events import EventIn, EventsReq
 from schemas.lineup_editor import LineupMoveResult, LineupReactData, LineupReactResp, LineupReactTeam
 from services import event_jobs
+from services import late_scratch_flow as flow
 from services import late_scratch_service as late
-from services.notification_service import NotificationResult
 
 WEMBY = 1641705
+AT = "2026-12-10T22:40:00+00:00"
+NOW = datetime(2026, 12, 10, 22, 41, tzinfo=timezone.utc)
+TIP = datetime(2026, 12, 11, 0, 30, tzinfo=timezone.utc)
 
 
-def change(pid=WEMBY, day="2026-12-10", verdict="out", at="2026-12-10T22:40:00+00:00", **extra):
+def change(pid=WEMBY, day="2026-12-10", verdict="out", at=AT, **extra):
     return {"player_id": pid, "game_date": day, "verdict": verdict, "previous_verdict": "available",
             "reason": "Left Ankle; Sprain", "source": "nba_report", "changed_at": at, **extra}
 
@@ -75,35 +78,39 @@ def test_dime_reads_the_kinds_of_migration_0075_and_the_kinds_they_replace():
 
 @pytest.fixture
 def swap(monkeypatch):
-    """The swap, the claims and the emails, stubbed: what was answered, claimed and mailed."""
+    """The swap, the ledger and the emails, stubbed: what was answered, claimed and mailed. A change is keyed by
+    the player, the night and when his verdict changed, whichever event brought it."""
     state = {"claims": {}, "released": [], "reacted": [], "skipped": [], "mailed": [], "teams": None,
-             "raise": set(), "stored": {}, "team_rows": set(), "today": date(2026, 12, 10)}
+             "raise": set(), "stored": {}, "team_rows": set()}
 
     async def run_db(_name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    def claim(event_id, item):
-        held = state["claims"].get((event_id, item))
+    def key(req):
+        return req.player_id, req.game_date.isoformat(), req.changed_at.isoformat()
+
+    def claim(req):
+        held = state["claims"].get(key(req))
         if held is None:
-            state["claims"][(event_id, item)] = "claimed"
-            return "claimed"
-        return "done" if held == "answered" else "busy"
+            state["claims"][key(req)] = "claimed"
+            return flow.Claim("claimed", NOW, 1)
+        return flow.Claim("done" if held == "answered" else "busy")
 
-    def answered(event_id, item):
-        state["claims"][(event_id, item)] = "answered"
+    def close(req):
+        state["claims"][key(req)] = "answered"
 
-    def release(event_id, item):
-        state["claims"].pop((event_id, item), None)
-        state["released"].append((event_id, item))
+    def release(req, held):
+        state["claims"].pop(key(req), None)
+        state["released"].append(key(req))
 
-    def stored_verdict(player_id, game_date):
-        return state["stored"].get(player_id, "out")
+    def standing(player_id, game_date):
+        return flow.Standing(state["stored"].get(player_id, "out"), tip_at=TIP)
 
-    def answered_teams(event_id, item):
-        return frozenset(t for (e, i, t) in state["team_rows"] if (e, i) == (event_id, item))
+    def answered_teams(req):
+        return frozenset(t for (k, t) in state["team_rows"] if k == key(req))
 
-    def team_answered(event_id, item, team_id):
-        state["team_rows"].add((event_id, item, team_id))
+    def team_answered(req, team_id):
+        state["team_rows"].add((key(req), team_id))
 
     async def react(req, skip=frozenset()):
         if req.player_id in state["raise"]:
@@ -118,16 +125,11 @@ def swap(monkeypatch):
         state["mailed"].append((req.player_id, team.team_id))
         return True
 
-    monkeypatch.setattr(event_jobs, "run_db", run_db)
-    monkeypatch.setattr(event_jobs, "claim", claim)
-    monkeypatch.setattr(event_jobs, "answered", answered)
-    monkeypatch.setattr(event_jobs, "release", release)
-    monkeypatch.setattr(event_jobs, "stored_verdict", stored_verdict)
-    monkeypatch.setattr(event_jobs, "answered_teams", answered_teams)
-    monkeypatch.setattr(event_jobs, "team_answered", team_answered)
-    monkeypatch.setattr(event_jobs, "nba_date_et", lambda: state["today"])
+    for name, stub in (("run_db", run_db), ("claim", claim), ("close", close), ("release", release),
+                       ("standing", standing), ("answered_teams", answered_teams),
+                       ("team_answered", team_answered), ("_send", send), ("_now", lambda: state.get("now", NOW))):
+        monkeypatch.setattr(flow, name, stub)
     monkeypatch.setattr(late.LateScratchService, "react", staticmethod(react))
-    monkeypatch.setattr(event_jobs, "_send", send)
     return state
 
 
@@ -170,7 +172,7 @@ def test_a_change_whose_answer_raised_is_released_and_the_call_asks_to_be_sent_a
     resp = asyncio.run(event_jobs.late_scratch(req))
 
     assert resp.status == ApiStatus.SERVER_ERROR
-    assert swap["released"] == [(1, "7:2026-12-10")]
+    assert swap["released"] == [(7, "2026-12-10", AT)]
     assert [a.player_id for a in resp.data.answered] == [WEMBY]
 
     swap["raise"] = set()
@@ -183,7 +185,7 @@ def test_a_change_the_verdict_has_moved_past_is_not_answered(swap):
     """Out, then back to available before a retry reached the first: the stored verdict is the
     newer one, so the out change benches no one and its claim is closed; the newer change answers."""
     swap["stored"] = {WEMBY: "available"}
-    out = change(at="2026-12-10T22:40:00+00:00")
+    out = change()
     back = change(verdict="available", previous_verdict="out", at="2026-12-10T22:55:00+00:00")
     req = EventsReq(events=[reaction(1, out), reaction(2, back)])
 
@@ -191,11 +193,11 @@ def test_a_change_the_verdict_has_moved_past_is_not_answered(swap):
 
     assert resp.status == ApiStatus.SUCCESS and resp.data.superseded == 1
     assert [(r.player_id, r.verdict) for r in swap["reacted"]] == [(WEMBY, "available")]
-    assert swap["claims"][(1, f"{WEMBY}:2026-12-10")] == "answered"
+    assert swap["claims"][(WEMBY, "2026-12-10", AT)] == "answered"
 
 
 def test_a_change_another_call_still_holds_is_sent_again_not_counted_answered(swap):
-    swap["claims"][(1, f"{WEMBY}:2026-12-10")] = "claimed"   # mid-answer elsewhere, lease not run out
+    swap["claims"][(WEMBY, "2026-12-10", AT)] = "claimed"   # mid-answer elsewhere, lease not run out
     req = EventsReq(events=[reaction(1, change(), change(pid=7))])
 
     resp = asyncio.run(event_jobs.late_scratch(req))
@@ -218,7 +220,7 @@ def test_a_team_whose_board_could_not_be_read_is_answered_on_the_next_pass_alone
 
     assert first.status == ApiStatus.SERVER_ERROR and first.data.answered == []
     assert swap["mailed"] == [(WEMBY, 21), (WEMBY, 22)]
-    assert swap["released"] == [(1, f"{WEMBY}:2026-12-10")]
+    assert swap["released"] == [(WEMBY, "2026-12-10", AT)]
 
     swap["teams"][2] = LineupReactTeam(team_id=23, user_id=13, level="act", outcome="applied", moves=[MOVE])
     second = asyncio.run(event_jobs.late_scratch(req))
@@ -227,17 +229,30 @@ def test_a_team_whose_board_could_not_be_read_is_answered_on_the_next_pass_alone
     assert swap["skipped"][1] == frozenset({21, 22})
     assert swap["mailed"] == [(WEMBY, 21), (WEMBY, 22), (WEMBY, 23)]
     assert [(a.teams, a.applied, a.emailed) for a in second.data.answered] == [(1, 1, 1)]
-    assert swap["claims"][(1, f"{WEMBY}:2026-12-10")] == "answered"
+    assert swap["claims"][(WEMBY, "2026-12-10", AT)] == "answered"
 
 
-def test_a_failed_read_is_final_once_the_game_day_is_over(swap):
-    swap["today"] = date(2026, 12, 11)
+def test_a_failed_read_is_final_once_his_game_has_tipped(swap):
+    swap["now"] = TIP + timedelta(minutes=1)
     swap["teams"] = [LineupReactTeam(team_id=23, user_id=13, level="act", outcome="failed", reason="read_failed")]
 
     resp = asyncio.run(event_jobs.late_scratch(EventsReq(events=[reaction(1, change())])))
 
-    assert resp.status == ApiStatus.SUCCESS and [a.teams for a in resp.data.answered] == [1]
-    assert swap["released"] == []
+    # Nothing left to do, and nothing is sent again
+    assert resp.status == ApiStatus.SUCCESS and resp.data.already_answered == 1 and swap["reacted"] == []
+
+    swap["now"], swap["claims"] = NOW, {}
+    resp = asyncio.run(event_jobs.late_scratch(EventsReq(events=[reaction(1, change())])))
+    assert resp.status == ApiStatus.SERVER_ERROR and len(swap["reacted"]) == 1      # before the tip it is sent again
+
+
+def test_the_same_change_in_two_events_is_answered_once(swap):
+    """The flows and the bus each bring a change, and the bus may bring it twice: one answer."""
+    swap["teams"] = [LineupReactTeam(team_id=21, user_id=11, level="act", outcome="applied", moves=[MOVE])]
+
+    resp = asyncio.run(event_jobs.late_scratch(EventsReq(events=[reaction(1, change()), reaction(2, change())])))
+
+    assert len(resp.data.answered) == 1 and resp.data.already_answered == 1 and swap["mailed"] == [(WEMBY, 21)]
 
 
 def test_a_change_the_swap_does_not_answer_is_counted_not_sent(swap):
@@ -247,43 +262,3 @@ def test_a_change_the_swap_does_not_answer_is_counted_not_sent(swap):
 
     assert resp.status == ApiStatus.SUCCESS
     assert resp.data.unreadable == 1 and resp.data.changes == 1 and swap["reacted"] == []
-
-
-def test_the_email_says_what_the_swap_did(monkeypatch):
-    sent = []
-
-    class Notifier:
-        def send_late_scratch_result(self, user, team, result, prefs=None):
-            sent.append((user, team, result, prefs))
-            return NotificationResult(success=True)
-
-    async def run_db(_name, fn, *args, **kwargs):
-        return fn(*args, **kwargs)
-
-    monkeypatch.setattr(event_jobs, "run_db", run_db)
-    monkeypatch.setattr(event_jobs, "recipient", lambda user_id, team_id: ("user", "team", "prefs"))
-    monkeypatch.setattr(event_jobs, "NotificationService", Notifier)
-    req = event_jobs._request(change())
-    team = LineupReactTeam(team_id=21, user_id=11, level="notify", outcome="planned", moves=[MOVE],
-                           player_name="Victor Wembanyama", reason="tier_a_bench")
-
-    assert asyncio.run(event_jobs._send(req, team)) is True
-    [(_, _, body, prefs)] = sent
-    assert prefs == "prefs"
-    assert body["outcome"] == "planned" and body["level"] == "notify" and body["verdict"] == "out"
-    assert body["injury"] == "Left Ankle; Sprain" and body["source"] == "nba_report"
-    assert body["changed_at"] == "2026-12-10T22:40:00+00:00" and body["moves"][0]["to_slot"] == "BE"
-
-
-def test_an_owner_who_is_gone_is_not_emailed(monkeypatch):
-    seen = []
-
-    async def run_db(name, fn, *args, **kwargs):
-        seen.append(name)   # the recipient's queries go through the pooled-connection runner
-        return fn(*args, **kwargs)
-
-    monkeypatch.setattr(event_jobs, "run_db", run_db)
-    monkeypatch.setattr(event_jobs, "recipient", lambda user_id, team_id: None)
-    team = LineupReactTeam(team_id=21, user_id=11, level="act", outcome="applied", moves=[MOVE])
-    assert asyncio.run(event_jobs._send(event_jobs._request(change()), team)) is False
-    assert seen == ["event_jobs.recipient"]

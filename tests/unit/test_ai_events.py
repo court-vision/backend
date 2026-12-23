@@ -278,8 +278,8 @@ def receiving(on, monkeypatch):
     state = SimpleNamespace(rows=rows, found=found, rosters={23: frozenset({1628973}), 24: frozenset({7})},
                             recorded=[], kicked=[], asked=[], new=1)
 
-    async def live():
-        return state.rows
+    async def live(team_ids=None):
+        return [r for r in state.rows if team_ids is None or r.team_id_id in team_ids]
 
     async def facts(availability, news, now):
         state.asked.append((availability, news))
@@ -321,6 +321,12 @@ class TestReceive:
         assert receiving.kicked == [23]
         assert (out["teams"], out["facts"], out["recorded"]) == (2, 2, 1)
         assert [s.checkin_id for s in out["started"]] == [80]
+
+    def test_a_look_at_one_team_records_on_that_team_alone(self, receiving):
+        """What its Team object heard (services/team_flow.py): each team that rosters the player is told by itself."""
+        receiving.rosters[24] = frozenset({1628973})
+        out = run(events.receive([(1628973, TUE)], [9], et(TUE, 18, 5), team_id=24))
+        assert receiving.recorded == [(24, TUE, [1628973])] and receiving.kicked == [24] and out["teams"] == 1
 
     def test_an_event_already_recorded_kicks_no_one(self, receiving):
         receiving.new = 0
@@ -461,13 +467,16 @@ class TestRoster:
         run(events.refresh_roster(23, 42))
         assert len(stored) == 4
 
-    def test_the_migration_records_dime_news_for_the_kinds_and_freshness_read_here(self):
-        """Migration 0075's trigger repeats NEWS_KINDS and NEWS_FRESH in SQL: a change to one alone
-        would start the job for news it ignores, or miss news it reads."""
+    @pytest.mark.parametrize("migration, function", [
+        ("0075__events_only_when_due.sql", "FUNCTION ops.news_item_players_stored"),
+        ("0083__polls_and_teams_in_flows.sql", "FUNCTION usr.dime_teams_of_news")])
+    def test_the_migrations_find_dime_s_news_by_the_kinds_and_freshness_read_here(self, migration, function):
+        """Migration 0075's trigger and 0083's function repeat NEWS_KINDS and NEWS_FRESH in SQL: a change
+        to one alone would start a look for news it ignores, or miss news it reads."""
         import pathlib
         import re
-        sql = (pathlib.Path(__file__).resolve().parents[2] / "migrations" / "0075__events_only_when_due.sql").read_text()
-        body = sql[sql.index("FUNCTION ops.news_item_players_stored"):]
+        sql = (pathlib.Path(__file__).resolve().parents[2] / "migrations" / migration).read_text()
+        body = sql[sql.index(function):]
         body = body[:body.index("$$;")]
         kinds = re.search(r"\w\.kind IN \(([^)]*)\)", body).group(1)
         assert tuple(k.strip().strip("'") for k in kinds.split(",")) == events.NEWS_KINDS

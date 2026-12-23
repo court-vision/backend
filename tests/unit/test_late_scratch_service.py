@@ -22,7 +22,7 @@ from schemas.lineup_editor import LineupPlayer, LineupReactReq, LineupState
 from services import fantasy_writer_client, late_scratch_service as late, lineup_editor_service as svc
 from services import optimizer_client
 from services.day_plan import DayPlan
-from services.event_jobs import retries
+from services.late_scratch_flow import retries
 from services.fantasy_writer_client import FantasyWriterRejected, WriterResult
 from services.lineup_planner import Move, Plan
 
@@ -432,7 +432,7 @@ def test_with_redis_down_the_swap_still_goes_out(h, shared_redis):
 
 @pytest.mark.unit
 def test_teams_an_earlier_pass_answered_are_left_alone(h):
-    """The event job's second pass over a change (services/event_jobs.py) answers only the teams the
+    """A second pass over a change (services/late_scratch_flow.py) answers only the teams the
     first left open: the rest are not read, swapped or reported again."""
     h.teams = [(22, 7, "act"), (23, 8, "act")]
     h.reads = [board(), swapped()]
