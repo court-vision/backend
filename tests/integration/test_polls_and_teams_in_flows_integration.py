@@ -3,9 +3,8 @@ Integration: migration 0083 (the polls, late scratches and Dime's teams as durab
 row `restate-flows`) against the real schema.
 
 When a verdict moved and when it was news; the two functions that say which of Dime's teams hear about a
-player or a news item, by the bus's own rule (ops.dime_hears, and the trigger that records dime.news); the
-ledger that has a late scratch answered once whichever road brings it; and what the migration takes over from
-0067's ledger. Plus the rollback.
+player or a news item, by the rule services/ai/events.py reads the news with; and the ledger that has a late
+scratch answered once. Plus the rollback.
 """
 
 import asyncio
@@ -21,23 +20,21 @@ from db.migrate import MIGRATIONS_DIR
 from db.models.autopilot import Autopilot
 from cv_core.db.models.nba.availability import PlayerAvailability
 from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.news import NEWS_KINDS
 from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.common import ApiStatus
-from schemas.events import EventIn, EventsReq
 from schemas.flows import ScratchedPlayer
 from schemas.lineup_editor import LineupMoveResult, LineupReactData, LineupReactResp, LineupReactTeam
-from services import event_jobs
 from services import late_scratch_flow as flow
 from services import late_scratch_service as late
+from services.ai import events
 
 pytestmark = [pytest.mark.integration]
 
 FORWARD = (Path(MIGRATIONS_DIR) / "0083__polls_and_teams_in_flows.sql").read_text()
 ROLLBACK = (Path(MIGRATIONS_DIR) / "0083__polls_and_teams_in_flows.rollback.sql").read_text()
-# Other files roll these back and forward again: the bus's side as 0075 leaves it
-DIME = (Path(MIGRATIONS_DIR) / "0075__events_only_when_due.sql").read_text()
 
 WEMBY, CASTLE, FOX = 990041, 990042, 990043
 
@@ -60,8 +57,6 @@ def rows(sql, args=()):
 
 @pytest.fixture(autouse=True)
 def schema(integration_db):
-    db.execute_sql(DIME)
-    db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")
     db.execute_sql("TRUNCATE usr.autopilot RESTART IDENTITY CASCADE")
     for pid in (WEMBY, CASTLE, FOX):
         db.execute_sql("INSERT INTO nba.players (id, name, name_normalized, created_at, updated_at)"
@@ -115,24 +110,25 @@ def teams(user):
             "changed hands": _dime(user, "E", WEMBY, FOX, owner=other)}
 
 
-def test_the_teams_of_players_are_those_that_listen_as_ops_dime_hears_has_it(teams):
+def test_the_teams_of_players_are_those_that_listen(teams):
     got = rows("SELECT * FROM usr.dime_teams_of_players(%s)", ([WEMBY, CASTLE, FOX, 1],))
     assert got == sorted([(teams["late scratches at AI"], WEMBY), (teams["late scratches at AI"], CASTLE),
                           (teams["autopilot"], WEMBY)])
-    for pid in (WEMBY, CASTLE, FOX, 1):
-        assert one("SELECT ops.dime_hears(%s)", (pid,)) is any(p == pid for _, p in got)
     assert rows("SELECT * FROM usr.dime_teams_of_players(%s::integer[])", ([],)) == []
 
 
-def test_the_teams_of_news_are_told_of_what_the_bus_records_for_dime(teams):
-    heard = [_news(WEMBY, FOX), _news(CASTLE, WEMBY, kind="transaction")]
-    ignored = [_news(FOX), _news(WEMBY, kind="performance"), _news(WEMBY, published=timedelta(hours=4)),
+def test_the_teams_of_news_are_told_of_what_dime_reads(teams):
+    """The kinds and the age are services/ai/events.py's, so a team is told of nothing it would then pass over."""
+    heard = [_news(WEMBY, FOX), _news(CASTLE, WEMBY, kind="transaction"),
+             _news(WEMBY, CASTLE, published=events.NEWS_FRESH - timedelta(minutes=1))]
+    ignored = [_news(FOX), _news(WEMBY, published=events.NEWS_FRESH + timedelta(minutes=1)),
                _news(WEMBY, published=None), _news()]
     got = rows("SELECT * FROM usr.dime_teams_of_news(%s)", ([*heard, *ignored],))
-    a, b = teams["late scratches at AI"], teams["autopilot"]
-    assert got == sorted([(a, heard[0]), (b, heard[0]), (a, heard[1]), (b, heard[1])])
-    recorded = rows("SELECT keys FROM ops.events WHERE kind = 'dime.news' ORDER BY id")
-    assert sorted(i for (keys,) in recorded for i in keys["items"]) == heard
+    assert got == sorted((team, item) for team in (teams["late scratches at AI"], teams["autopilot"]) for item in heard)
+
+    of_kind = {kind: _news(WEMBY, kind=kind) for kind in NEWS_KINDS}
+    told = {item for _, item in rows("SELECT * FROM usr.dime_teams_of_news(%s)", ([*of_kind.values()],))}
+    assert {kind for kind, item in of_kind.items() if item in told} == set(events.NEWS_KINDS)
 
 
 # ---- a late scratch, once ----------------------------------------------------------------------
@@ -209,28 +205,20 @@ def tonight(monkeypatch):
     return state
 
 
-def _event(state, event_id=1):
-    req = state["req"]
-    change = {"player_id": req.player_id, "game_date": req.game_date.isoformat(), "verdict": req.verdict,
-              "previous_verdict": "available", "changed_at": req.changed_at.isoformat()}
-    return EventsReq(events=[EventIn(id=event_id, kind="verdict.reaction", keys={"changes": [change]})])
-
-
-def test_the_flow_and_the_old_event_job_never_answer_a_team_twice(user, tonight):
+def test_a_team_is_never_answered_twice(user, tonight):
     a, b = _team(user, "A").team_id, _team(user, "B").team_id
     swapped = LineupReactTeam(team_id=a, user_id=user.user_id, level="act", outcome="applied", moves=[MOVE])
     unread = LineupReactTeam(team_id=b, user_id=user.user_id, level="act", outcome="failed", reason="read_failed")
     tonight["answers"] = [swapped, unread]
-    first = run(flow.answer(tonight["req"]))                              # the flow brings it: B's board won't read
+    first = run(flow.answer(tonight["req"]))                              # B's board won't read
     assert (first.outcome, first.teams, first.applied) == ("again", 1, 1) and first.due_at > _now()
 
     tonight["answers"][1] = swapped.model_copy(update={"team_id": b})
-    second = run(event_jobs.late_scratch(_event(tonight)))                # then the bus does
-    assert second.status == ApiStatus.SUCCESS and [r.teams for r in second.data.answered] == [1]
+    second = run(flow.answer(tonight["req"]))                             # the next try is B's alone
+    assert (second.outcome, second.teams) == ("answered", 1)
     assert tonight["skips"] == [set(), {a}] and tonight["mailed"] == [a, b]
 
     assert run(flow.answer(tonight["req"])).outcome == "known"
-    assert run(event_jobs.late_scratch(_event(tonight, 2))).data.already_answered == 1
     assert tonight["mailed"] == [a, b] and len(tonight["skips"]) == 2
 
 
@@ -247,50 +235,7 @@ def test_a_change_the_table_has_moved_past_or_whose_game_tipped_calls_for_nothin
 # ---- the migration -----------------------------------------------------------------------------
 
 
-def test_what_0067_s_ledger_holds_is_taken_over(user):
-    """A deploy in the middle of a night: a change answered before it, a team answered on one still open, and a
-change nobody can read any more."""
-    team = _team(user).team_id
-    at = "2026-12-10T22:40:00+00:00"
-
-    def change(pid, **over):
-        return {"player_id": pid, "game_date": "2026-12-10", "verdict": "out", "changed_at": at, **over}
-    event = one("SELECT ops.emit_event('verdict.reaction', %s::jsonb)", (json.dumps(
-        {"changes": [change(WEMBY), change(CASTLE), change(FOX, changed_at="soon"), change(1)]}),))
-    for item, answered in ((f"{WEMBY}:2026-12-10", True), (f"{CASTLE}:2026-12-10", False),
-                           (f"{CASTLE}:2026-12-10:team:{team}", True), (f"{CASTLE}:2026-12-10:team:999999", True),
-                           (f"{FOX}:2026-12-10", True)):
-        db.execute_sql("INSERT INTO ops.event_answers (event_id, job, item, claimed_at, answered_at)"
-                       " VALUES (%s, 'late-scratch', %s, now(), CASE WHEN %s THEN now() END)", (event, item, answered))
-    for _ in range(2):      # safe to run again
-        db.execute_sql(FORWARD)
-        assert rows("SELECT player_id, changed_at, verdict, answered_at IS NOT NULL FROM usr.late_scratches"
-                    " ORDER BY player_id") == [(WEMBY, CHANGED, "out", True), (CASTLE, CHANGED, "out", False)]
-        assert rows("SELECT player_id, team_id FROM usr.late_scratch_teams") == [(CASTLE, team)]
-    assert flow.claim(_scratch()).state == "done"
-    assert flow.claim(_scratch(player_id=CASTLE)).state == "busy"
-    assert flow.answered_teams(_scratch(player_id=CASTLE)) == {team}
-
-
-def test_a_change_without_a_time_of_its_own_is_taken_over_by_its_event_s(user, tonight):
-    """As the event job reads one: brought again after the deploy, it was answered."""
-    team, req = _team(user).team_id, tonight["req"]
-    day = req.game_date.isoformat()
-    keys = {"changes": [{"player_id": WEMBY, "game_date": day, "verdict": "out"},
-                        {"player_id": CASTLE, "game_date": day, "verdict": "out", "changed_at": None}]}
-    event = one("SELECT ops.emit_event('verdict.reaction', %s::jsonb)", (json.dumps(keys),))
-    for item in (f"{WEMBY}:{day}", f"{CASTLE}:{day}", f"{CASTLE}:{day}:team:{team}"):
-        db.execute_sql("INSERT INTO ops.event_answers (event_id, job, item, claimed_at, answered_at)"
-                       " VALUES (%s, 'late-scratch', %s, now(), now())", (event, item))
-    db.execute_sql(FORWARD)
-    at = one("SELECT at FROM ops.events WHERE id = %s", (event,))
-    assert rows("SELECT player_id, changed_at FROM usr.late_scratches ORDER BY player_id") == [(WEMBY, at), (CASTLE, at)]
-    assert rows("SELECT player_id, changed_at, team_id FROM usr.late_scratch_teams") == [(CASTLE, at, team)]
-    again = run(event_jobs.late_scratch(EventsReq(events=[EventIn(id=event, kind="verdict.reaction", keys=keys, at=at)])))
-    assert again.data.already_answered == 2 and tonight["mailed"] == [] and tonight["skips"] == []
-
-
-def test_0083_rollback_and_forward(teams):
+def test_0083_rollback_and_forward(teams, event_bus):
     def there():
         return (one("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'nba' AND"
                     " table_name = 'player_availability' AND column_name IN ('moved_at', 'news_at')"),
@@ -303,7 +248,6 @@ def test_0083_rollback_and_forward(teams):
     try:
         db.execute_sql(ROLLBACK)
         assert there() == (0, 0, 0, 0)
-        assert one("SELECT ops.dime_hears(%s)", (WEMBY,)) is True       # the bus's own rule stands
     finally:
         db.execute_sql(FORWARD)
     assert there() == (2, 2, 3, 2)

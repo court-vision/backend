@@ -18,7 +18,7 @@ up to MAX_WRITES writes a pass.
 It never drops anyone: the day's drop-and-add swap (`add_drop`) stays the user's
 (and Dime's at AI), since a drop can't be taken back. It never sets slots either: a
 pickup lands where ESPN puts him (the bench), and the Lineup row's fill seats him
-(auto-lineup runs after this pass on the same pre-game tick).
+(auto-lineup runs after this pass at the same pre-game look).
 
 A pickup is held to:
 - the league's add limit (`budget_block`, with the team's pickups still to be made),

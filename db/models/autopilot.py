@@ -56,7 +56,7 @@ class Autopilot(BaseModel):
     restore = BinaryJSONField(null=True)
     # When the team's first draft picks were protected for Dime, once (0050; roster_protection.seed)
     protections_seeded_at = DateTimeField(null=True)
-    # The team's next scheduled look (migration 0070: its checkin.due event); services/ai/checkins.py writes it
+    # When the team is looked at next (services/ai/checkins.py writes it); its Team object holds the timer
     next_checkin_at = DateTimeField(null=True)
 
     class Meta:
@@ -83,7 +83,7 @@ class AiCheckin(BaseModel):
     cost_micros = BigIntegerField(default=0)
     started_at = DateTimeField(default=_now)
     finished_at = DateTimeField(null=True)
-    # When a running one counts as dead and is failed as stale (migration 0070: its checkin.stale event)
+    # When a running one counts as dead and is failed as stale (migration 0070)
     stale_at = DateTimeField(null=True)
 
     class Meta:
@@ -191,8 +191,8 @@ class AutopilotEvent(BaseModel):
 
 class AutopilotRoster(BaseModel):
     """One player (nba.players.id) on a team's roster as Dime last read it from ESPN (migration 0075;
-    services/ai/events.py writes it). The news and verdict events Dime hears are recorded only for
-    players on the roster of a team that listens (ops.dime_hears)."""
+    services/ai/events.py writes it). Dime's teams hear only the news and verdicts about players on the
+    roster of one that listens (usr.dime_teams_of_players and usr.dime_teams_of_news, migration 0083)."""
 
     team_id = ForeignKeyField(Team, column_name="team_id", on_delete="CASCADE")
     player_id = IntegerField()

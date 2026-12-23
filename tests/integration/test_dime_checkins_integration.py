@@ -102,7 +102,7 @@ class TestClaims:
         running = _claim(team, me)
         assert running is not None
         # Another slot, a manual run: refused at the insert while one runs (two overlapping ticks,
-        # or Run now during a tick, can't both start one)
+        # or Run now during a look, can't both start one)
         assert _claim(team, me, kind="pre_lock") is None
         assert _claim(team, me, manual=True) is None
         # A missed or skipped one isn't running, so it still lands; another team runs alongside
@@ -128,7 +128,8 @@ class TestClaims:
         other = _team(them)
         old = _claim(team, me, started=_now() - timedelta(hours=1))
         fresh = _claim(other, them, kind="pre_lock")
-        assert run(checkins._sweep(_now() - timedelta(minutes=20), _now())) == [(old, team.team_id)]
+        assert run(checkins._sweep(team.team_id, _now() - timedelta(minutes=20), _now())) == [old]
+        assert run(checkins._sweep(other.team_id, _now() - timedelta(minutes=20), _now())) == []
         assert AiCheckin.get_by_id(old).state == "failed" and AiCheckin.get_by_id(old).reason == "stale"
         assert AiCheckin.get_by_id(fresh).state == "running"
         run(checkins._settle(old, "done", None, None, 41_000, _now()))
@@ -170,11 +171,11 @@ class TestSwitch:
         team = _team(me)
         on = run(checkins._set_autopilot(team.team_id, me.user_id, True, _now()))
         assert on.paused_at is None
-        assert [r.team_id_id for r in run(checkins._live())] == [team.team_id]
+        assert run(checkins._live(team.team_id)).team_id_id == team.team_id
 
         paused = run(checkins._set_autopilot(team.team_id, me.user_id, False, _now()))
         assert paused.paused_at is not None and paused.paused_by == "user"
-        assert run(checkins._live()) == []
+        assert run(checkins._live(team.team_id)) is None
 
         later = _now() + timedelta(minutes=5)
         resumed = run(checkins._set_autopilot(team.team_id, me.user_id, True, later))
@@ -186,7 +187,7 @@ class TestSwitch:
         team = _team(me)
         run(checkins._set_autopilot(team.team_id, me.user_id, True, _now()))
         Team.update(user_id=other.user_id).where(Team.team_id == team.team_id).execute()
-        assert run(checkins._live()) == []
+        assert run(checkins._live(team.team_id)) is None
 
     def test_the_teams_view_lists_every_team_the_user_owns_and_only_those(self, integration_db, monkeypatch):
         me, other = _user(1), _user(2)

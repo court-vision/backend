@@ -1,23 +1,18 @@
 """
-Integration: migration 0081 (every pickup, stream lane and ask timed by the flows service, step 3 of
-Backboard row `restate-flows`), the Lane object's steps and the flows service's list of timers, against
-the real schema.
+Integration: the Lane object's steps and the flows service's list of timers, against the real schema.
 
-No row records a due event any more; what is waiting is read by `services/flow_timers.py` instead, one
-timer per pickup and one per team's lanes and asks. Rolling 0081 back puts every waiting row on the bus
-again, at its time.
+What is waiting is read by `services/flow_timers.py`: one timer per pickup and one per team's lanes and
+asks.
 """
 
 import asyncio
 import json
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
 from core.settings import settings
 from db.base import db
-from db.migrate import MIGRATIONS_DIR
 from db.models.autopilot import AiAsk
 from db.models.scheduled_pickups import ScheduledPickup
 from db.models.stream_lanes import StreamLane, StreamLaneEvent
@@ -35,8 +30,6 @@ DAY = date(2026, 12, 23)
 PROJECTION = {"as_of": "2026-12-22T12:00:00+00:00", "days": [], "value": 40.0, "hold_value": 36.0, "gain": 4.0,
               "adds": 1, "rehold_after": 0}
 WEMBY, HOLDER, OTHER = 5104157, 4594268, 6450
-FORWARD = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()
-ROLLBACK = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.rollback.sql").read_text()
 
 
 def run(coro):
@@ -48,8 +41,7 @@ def _now():
 
 
 @pytest.fixture(autouse=True)
-def no_events(integration_db):
-    db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")
+def nothing_waiting(integration_db):
     db.execute_sql("TRUNCATE usr.ai_asks, usr.stream_lanes, usr.scheduled_pickups RESTART IDENTITY CASCADE")
     yield
 
@@ -89,15 +81,7 @@ def _ask(user, team, at, state="pending"):
                         state=state, created_at=_now(), updated_at=_now())
 
 
-def _due():
-    """{(kind, row id): due_at} of the unhandled due events of the pickups, lanes and asks."""
-    rows = db.execute_sql(
-        "SELECT e.kind, e.keys, e.due_at FROM ops.events e WHERE e.kind IN ('pickup.due', 'lane.due', 'ask.due') "
-        "AND NOT EXISTS (SELECT 1 FROM ops.events_handled h WHERE h.event_id = e.id)").fetchall()
-    return {(kind, next(iter(keys.values()))[0]): at for kind, keys, at in rows}
-
-
-# ---- the timers and the migration --------------------------------------------------------------
+# ---- the timers --------------------------------------------------------------------------------
 
 
 def test_the_timers_are_the_waiting_pickups_and_each_teams_soonest_lane_and_ask(user, team):
@@ -118,22 +102,6 @@ def test_the_timers_are_the_waiting_pickups_and_each_teams_soonest_lane_and_ask(
                    ("Pickup", str(retry.id)): now + timedelta(minutes=10),
                    ("Lane", str(team.team_id)): now + timedelta(hours=1),
                    ("Ask", str(other.team_id)): now + timedelta(hours=4)}
-    assert _due() == {}
-
-
-def test_0081_rollback_puts_what_waits_back_on_the_bus_and_forward_takes_it_off(user, team):
-    now = _now()
-    pickup = _pickup(user, team, now + timedelta(hours=2), timed_by="restate")
-    lane, ask = _lane(user, team, now + timedelta(hours=3)), _ask(user, team, now + timedelta(hours=4))
-    assert _due() == {}
-    db.execute_sql(ROLLBACK)
-    assert _due() == {("pickup.due", pickup.id): now + timedelta(hours=2), ("lane.due", lane.id): now + timedelta(hours=3),
-                      ("ask.due", ask.id): now + timedelta(hours=4)}
-    db.execute_sql(FORWARD)
-    assert _due() == {} and ScheduledPickup.get_by_id(pickup.id).timed_by == "restate"
-    lane.next_decision_at = now + timedelta(hours=5)
-    lane.save()
-    assert _due() == {}
 
 
 # ---- the Lane object's steps --------------------------------------------------------------------

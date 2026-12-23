@@ -35,12 +35,12 @@ def team(monkeypatch):
         s.calls.append("sweep")
         return s.dead
 
-    async def receive(verdicts, news, now=None, *, team_id=None):
-        s.calls.append(("receive", verdicts, news, team_id))
+    async def receive(team_id, verdicts, news, now=None):
+        s.calls.append(("receive", team_id, verdicts, news))
         return s.received
 
-    async def run_due(now=None, *, team_ids=None):
-        s.calls.append(("run_due", team_ids))
+    async def run_due(team_id, now=None):
+        s.calls.append(("run_due", team_id))
         if isinstance(s.ran, Exception):
             raise s.ran
         return s.ran
@@ -78,7 +78,7 @@ def started(kind):
 def test_a_look_on_time_runs_what_is_due_and_answers_when_to_look_next(team):
     team.ran["started"] = [started("morning")]
     got = run(team_flow.look(21, LookAtTeam(verdicts=[], news=[])))
-    assert team.calls == ["sweep", ("run_due", [21]), "team_flow.next_look"]
+    assert team.calls == ["sweep", ("run_due", 21), "team_flow.next_look"]
     assert got.due_at == NEXT and got.did == "started a morning check-in"
 
 
@@ -86,19 +86,19 @@ def test_what_came_in_is_recorded_before_the_schedule_has_its_turn(team):
     """So a check-in that is due anyway takes it, rather than another starting for it."""
     team.received["started"] = [started("event")]
     got = run(team_flow.look(21, LookAtTeam(verdicts=[VerdictKey(player_id=WEMBY, game_date=NIGHT)], news=[40])))
-    assert team.calls[1:3] == [("receive", [(WEMBY, NIGHT)], [40], 21), ("run_due", [21])]
+    assert team.calls[1:3] == [("receive", 21, [(WEMBY, NIGHT)], [40]), ("run_due", 21)]
     assert got.did == "recorded 1 event(s); started a event check-in"
 
 
 def test_a_check_in_whose_process_died_is_given_up_on_and_its_asks_told(team):
     team.dead, team.due = [7], None
     got = run(team_flow.look(21, LookAtTeam(verdicts=[], news=[])))
-    assert team.calls[:3] == ["sweep", ("asks", 21, 7), ("run_due", [21])]
+    assert team.calls[:3] == ["sweep", ("asks", 21, 7), ("run_due", 21)]
     assert got.did == "gave up on check-in 7" and got.due_at is None
 
 
 def test_a_look_that_failed_answers_nothing_so_what_came_in_is_kept(team):
-    team.ran = RuntimeError("Couldn't write the next check-in look")
+    team.ran = RuntimeError("the database hiccuped")
     with pytest.raises(RuntimeError):
         run(team_flow.look(21, LookAtTeam(verdicts=[], news=[40])))
 

@@ -242,8 +242,8 @@ def write(team_id: int, user_id: int, change: Change, now: datetime) -> Autopilo
          .where(Autopilot.team_id == team_id).execute())
         if checkins is True and row.paused_at is not None:
             # Resumed (a pause Dime made itself included): what fell due while it was paused is not missed.
-            # The schedule looks at the team now (its next look: the Team object's time, and migration
-            # 0070's checkin.due), which starts a check-in whose window is open and writes the next one's time
+            # The team is looked at now (its Team object is told this time, services/settings_flow.py), which
+            # starts a check-in whose window is open and writes the next one's time
             (Autopilot.update(paused_at=None, paused_by=None, paused_reason=None, active_since=now, updated_at=now,
                               user_id=user_id, next_checkin_at=now)
              .where(Autopilot.team_id == team_id).execute())
@@ -252,8 +252,8 @@ def write(team_id: int, user_id: int, change: Change, now: datetime) -> Autopilo
              .where(Autopilot.team_id == team_id).execute())
         after = Autopilot.get(Autopilot.team_id == team_id)
         if _listens(after) and not _listens(row):
-            # It starts to take Dime's events (Late scratches at AI, check-ins on): the schedule looks
-            # at it now, and the look reads the roster those events are recorded for (migration 0075)
+            # It starts to take Dime's events (Late scratches at AI, check-ins on): it is looked at now,
+            # and the look reads the roster that says what it hears (services/ai/rosters.py)
             Autopilot.update(next_checkin_at=now).where(Autopilot.team_id == team_id).execute()
             after = Autopilot.get(Autopilot.team_id == team_id)
         return after
@@ -266,7 +266,7 @@ def apply(team_id: int, user_id: int, change: Change, now: datetime) -> Autopilo
 
 
 def _listens(row: Autopilot) -> bool:
-    """The team takes Dime's events (ops.dime_hears): check-ins on and Late scratches at AI."""
+    """The team takes Dime's events (usr.dime_teams_of_players): check-ins on and Late scratches at AI."""
     return row.paused_at is None and autonomy.at_ai(row, autonomy.LATE_SCRATCH)
 
 

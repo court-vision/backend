@@ -4,19 +4,18 @@ step 6).
 
 The scheduled check-ins (services/ai/checkins.py) run on a clock. This is what
 starts one when something happens instead: a player's availability verdict
-changes before his game, or the news feed stores an item about his health, role
-or roster spot. Both are events on the trigger runner's bus, recorded only for
-players on the roster of a team that listens, as Dime last read it
-(usr.autopilot_rosters, services/ai/rosters.py; migration 0075): dime.verdicts
-(the changes of the availability run's verdict.reaction, a verdict change for a
-game not yet tipped) and dime.news (an item of the kinds below, published in the
-last three hours), which gofer's dime-events job sends to POST
-/v1/internal/jobs/events/dime (services/event_jobs.py). They carry keys only; the
-facts are read here from the tables the pipelines wrote, and the roster from ESPN.
+changes before his game (a game not yet tipped), or the news feed stores an item
+about his health, role or roster spot (the kinds below, published in the last
+three hours). The data platform's looks at those sources say which teams hear it:
+the ones that listen and have the player on their roster as Dime last read it
+(usr.autopilot_rosters, services/ai/rosters.py; the functions of migration 0083).
+The flows service tells each team's Team object, whose look brings it here
+(services/team_flow.py). It carries keys only; the facts are read here from the
+tables the pipelines wrote, and the roster from ESPN.
 
-For each team Dime runs (live, allowlisted) whose Late scratches row is at AI
-(the user put it there, or the autopilot switch is on; services/ai/autonomy.py),
-an event is recorded for each fact about a player on its roster (read from ESPN,
+On a team Dime runs (live, allowlisted) whose Late scratches row is at AI (the
+user put it there, or the autopilot switch is on; services/ai/autonomy.py), an
+event is recorded for each fact about a player on its roster (read from ESPN,
 kept for a few minutes), once per verdict change or news item. Then the team is
 kicked:
 
@@ -29,7 +28,7 @@ kicked:
   under AUTOPILOT_CHECKINS_PER_DAY (a rolling day, so tomorrow morning's are
   owed room too);
 - a team with a check-in running waits: that one's finish kicks again, as does
-  every 15-minute tick.
+  every look at the team.
 
 Every check-in takes the team's pending events when it starts, so nothing is
 answered twice and nothing waits past the next one. An event that can no longer
@@ -53,7 +52,7 @@ from typing import Any, Iterable, Optional, Sequence
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
-from db.base import db_operation, run_db
+from db.base import db_operation
 from db.models.autopilot import AiCheckin, AutopilotEvent
 from cv_core.db.models.nba.availability import PlayerAvailability
 from cv_core.db.models.nba.games import Game
@@ -68,9 +67,8 @@ PENDING, TAKEN, DROPPED = "pending", "taken", "dropped"
 # `is_reaction_event`): ruled out, doubtful, or cleared
 VERDICTS = ("out", "doubtful", "available")
 # News about a player's health, role or roster spot; a box score recap or a rumor is not an event.
-# Migration 0075's ops.news_item_players_stored records dime.news for these kinds and this freshness
-# only, and 0083's usr.dime_teams_of_news finds the teams that hear an item by them: change all three
-# together (tests/unit/test_ai_events.py checks they agree).
+# Migration 0083's usr.dime_teams_of_news finds the teams that hear an item by these kinds and this
+# freshness: change them together (tests/unit/test_ai_events.py checks they agree).
 NEWS_KINDS = ("injury", "availability", "lineup", "transaction")
 # An item older than this when it arrives is not news (a feed's first run fills its backlog)
 NEWS_FRESH = timedelta(hours=3)
@@ -399,8 +397,8 @@ async def refresh_roster(team_id: int, user_id: int) -> None:
     """At a check-in look of a team that listens: read the team's roster from ESPN unless the cached
     read is younger than AUTOPILOT_EVENT_ROSTER_TTL_SECONDS, and store it, so a move made on ESPN
     itself is followed within a look. A roster that isn't stored (dropped while the team couldn't run,
-    or a first write that failed) is read whatever this worker's cache holds: the bus reads the stored
-    one. A failed read keeps the last one, cached and stored. Never raises."""
+    or a first write that failed) is read whatever this worker's cache holds: the stored one says what the
+    team hears. A failed read keeps the last one, cached and stored. Never raises."""
     try:
         if not await rosters.stored(team_id):
             forget_roster(team_id)
@@ -412,47 +410,38 @@ async def refresh_roster(team_id: int, user_id: int) -> None:
 # ------------------------------- receiving and kicking ------------------------------- #
 
 
-async def receive(availability: Sequence[tuple[int, date]], news: Sequence[int],
-                  now: Optional[datetime] = None, *, team_id: Optional[int] = None) -> dict[str, Any]:
-    """What came in (the Team object's look, the dime-events job, or a hand call): record each fact as
-    an event on every team Dime runs that rosters the player (or on `team_id` alone, the look's), then
-    kick each team that got a new one."""
+async def receive(team_id: int, availability: Sequence[tuple[int, date]], news: Sequence[int],
+                  now: Optional[datetime] = None) -> dict[str, Any]:
+    """What came in for the team (its Team object's look): record each fact about a player on its roster as
+    an event, and kick the team when one is new."""
     from services.ai import checkins
     now = now or _now()
-    out: dict[str, Any] = {"off": False, "teams": 0, "facts": 0, "recorded": 0, "started": []}
+    out: dict[str, Any] = {"off": False, "facts": 0, "recorded": 0, "started": []}
     if not enabled():
         out["off"] = True
-        # Nothing is answered while the server's switches are off: no stored roster starts the job
-        # again until each team's first look once they are back on
+        # Nothing is answered while the server's switches are off: with no stored roster no team hears
+        # anything until its first look once they are back on
         await rosters.drop_all()
         return out
-    # Teams Dime runs whose Late scratches row is at AI; the others hear nothing
-    live = await (checkins._live() if team_id is None else checkins._live([team_id]))
-    rows = [r for r in live if checkins.allowed(r.team_id_id, r.user_id_id) and watches(r)]
-    # A team the database still counts as listening that the server won't run (its owner without
-    # CV AI access): its stored roster goes, so its players start nothing more
-    await rosters.drop([r.team_id_id for r in live if watches(r) and not checkins.allowed(r.team_id_id, r.user_id_id)])
-    out["teams"] = len(rows)
-    if not rows or (not availability and not news):
+    row = await checkins._live(team_id)
+    if row is None or not watches(row):
+        return out
+    if not checkins.allowed(team_id, row.user_id_id):
+        # The database still counts the team as listening, but the server won't run it (its owner without
+        # CV AI access): its stored roster goes, so its players start nothing more
+        await rosters.drop([team_id])
         return out
     found = await facts(list(availability), list(news), now)
     out["facts"] = len(found)
-    if not found:
-        return out
-    today = checkins.fantasy_day(now)
-    for row in rows:
-        on_team, user_id = row.team_id_id, row.user_id_id
-        ids = await roster_ids(on_team, user_id)
-        mine = [f for f in found if ids is not None and f.player_id in ids]
-        if not mine:
-            continue
-        new = await record(on_team, user_id, today, mine, now)
-        out["recorded"] += new
-        if new:
-            started = await kick(on_team, user_id, now, row=row)
-            if started is not None:
-                out["started"].append(started)
-    get_logger().info("ai_events_received", teams=out["teams"], facts=out["facts"], recorded=out["recorded"],
+    ids = await roster_ids(team_id, row.user_id_id) if found else None
+    mine = [f for f in found if ids is not None and f.player_id in ids]
+    if mine:
+        out["recorded"] = await record(team_id, row.user_id_id, checkins.fantasy_day(now), mine, now)
+    if out["recorded"]:
+        started = await kick(team_id, row.user_id_id, now, row=row)
+        if started is not None:
+            out["started"].append(started)
+    get_logger().info("ai_events_received", team_id=team_id, facts=out["facts"], recorded=out["recorded"],
                       started=len(out["started"]))
     return out
 

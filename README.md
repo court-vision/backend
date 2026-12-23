@@ -189,7 +189,7 @@ docker run -p 8000:8080 --env-file .env cv-backend
 The container starts with `python serve.py`, not the `uvicorn` command line: it
 listens on port 8080 over IPv4, which is how Railway's public proxy reaches it, and
 over IPv6, which is the only protocol Railway's private network carries in this
-environment. gofer calls the jobs and flows routes (`/v1/internal/jobs/*`, `/v1/internal/flows/*`) at
+environment. gofer calls the flows routes (`/v1/internal/flows/*`) and data-platform the jobs routes (`/v1/internal/jobs/*`) at
 `http://backend.railway.internal:8080`; with an IPv4-only listener those calls are
 refused.
 
@@ -477,7 +477,7 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
                                    └─────────────────────┘
 ```
 
-- **gofer** triggers ETL jobs in **data-platform** on schedule
+- **gofer** asks **data-platform** for its reads and ETL jobs: its clock for the outside sources, and its flows on Restate for everything that follows from a change or comes due. There is no event bus and no database trigger: whoever makes a change tells the flow it concerns
 - **data-platform** fetches from NBA API / ESPN and writes to PostgreSQL
 - **backend** reads from PostgreSQL and serves user-facing API routes
 - The stream planner, the streaming line and the trade finder run on the **features** service (Rust); `services/optimizer_client.py` asks it

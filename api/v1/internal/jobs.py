@@ -1,10 +1,8 @@
 """
-Service-to-service jobs, authenticated with the shared pipeline bearer token
-(the same `PIPELINE_API_TOKEN` gofer presents to data-platform). No user
+Service-to-service jobs the data-platform asks for, authenticated with the shared
+pipeline bearer token (`PIPELINE_API_TOKEN`). gofer's flows call api/v1/internal/flows.py. No user
 identity: the caller names the user and team, and ownership is re-checked here.
 """
-
-from typing import Optional
 
 from fastapi import APIRouter, Query, Security
 
@@ -12,15 +10,10 @@ from cv_core.pipeline_auth import verify_pipeline_token
 from core.responses import respond
 from schemas.ai_spend import AiBillResp, AiCapReq, AiCapResp, AiSpendResp
 from schemas.analyst import AnalystReadReq, AnalystReadResp, AnalystSpendResp
-from schemas.autopilot import CheckinRunResp
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyActionsRunReq, DailyActionsRunResp
-from schemas.events import DimeEventsResp, EventsReq, LateScratchEventsResp
 from schemas.lineup_editor import LineupEvaluateReq, LineupEvaluationResp
-from schemas.ai_questions import QuestionRetentionData, QuestionRetentionResp
 from services.ai import analyst, bill, spend_report
-from services.ai import questions as ai_questions
-from services import clock_jobs, event_jobs
 from services.daily_actions_job import DailyActionsJob
 from services.lineup_editor_service import LineupEditorService
 
@@ -48,62 +41,6 @@ async def run_daily_actions(req: DailyActionsRunReq):
     or failed (nothing went).
     """
     return respond(await DailyActionsJob.run(req))
-
-
-@router.post("/checkins/run", response_model=CheckinRunResp)
-async def run_checkins(req: Optional[EventsReq] = None):
-    """Dime's check-in schedule (services/ai/checkins.py): start what is due on the teams named.
-
-    gofer's dime-checkins job calls it with due events (migration 0070): checkin.due {teams}
-    when a switched-on team's next look comes (a check-in opening, or one due once the team's running
-    check-in is through), checkin.stale {checkins} when a running check-in outlives its turn (its
-    process died: it is failed, which frees its team), and schedule.changed, which looks at every
-    team. Each team looked at gets at most one check-in, one at a time; a window that closed before
-    its check-in could run is recorded as missed, and its next look is written. A hand call with no
-    body looks at every switched-on team. The check-ins run on here after the response, as detached
-    turns, so this answers in a second or two. (Until the trigger runner's step 4 the job ticked every
-    quarter hour, and until step 3 through the data platform.)
-    """
-    return respond(await clock_jobs.checkins(req))
-
-
-@router.post("/ai/questions/redact", response_model=QuestionRetentionResp)
-async def redact_questions():
-    """gofer's question-retention job, once a day: the text and context of AI questions older
-    than 90 days are nulled (services/ai/questions.py). A sweep that fails answers 500, so the job is
-    reported failed; the next day's tries again."""
-    rows = await ai_questions.redact_expired("clock")
-    return respond(QuestionRetentionResp(status=ApiStatus.SUCCESS, message=f"Redacted {rows} question(s)",
-                                         data=QuestionRetentionData(redacted=rows)))
-
-
-# Since migration 0075 the job takes dime.news and dime.verdicts, recorded only for players on a
-# listening team's stored roster (services/ai/rosters.py); the kinds the docstring names (the
-# OpenAPI description, kept as the frontend's snapshot has it) are still read across the switch.
-@router.post("/events/dime", response_model=DimeEventsResp)
-async def dime_events(req: EventsReq):
-    """gofer's dime-events job: news.stored and verdict.reaction events become Dime's events
-    (services/event_jobs.py). An event sent twice records nothing new."""
-    return respond(await event_jobs.dime(req))
-
-
-@router.post(
-    "/events/late-scratch",
-    response_model=LateScratchEventsResp,
-    responses={
-        500: {
-            "model": LateScratchEventsResp,
-            "description": "A change's answer raised, or another call still holds it (INTERNAL_ERROR); "
-                           "send the events again. The counts in `data` are still filled.",
-        },
-    },
-)
-async def late_scratch_events(req: EventsReq):
-    """gofer's late-scratch job: each change a verdict.reaction event carries is answered on every
-    team at notify or act, in the order the verdicts changed, and the owner emailed what it did or
-    suggests (services/event_jobs.py). Each change is answered once, however often the event is sent.
-    Answers 500 when a change's answer raised, so the events are sent again; the rest stay answered."""
-    return respond(await event_jobs.late_scratch(req))
 
 
 @router.post("/analyst/read", response_model=AnalystReadResp)

@@ -268,3 +268,5 @@ def test_0045_rollback_applies_and_the_forward_file_restores_it(team, night):
         db.execute_sql(forward)
     assert "news_item_id" in _columns("autopilot_events")
     db.execute_sql(forward)                                                       # idempotent
+    # 0045 writes the kinds as they were: 0055 lets 'ask' in again, as the chain leaves it
+    db.execute_sql((Path(MIGRATIONS_DIR) / "0055__dime_asks.sql").read_text())

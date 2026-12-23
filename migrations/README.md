@@ -33,7 +33,14 @@ Only the schema version table lives in `public` (`_yoyo_migration`, `_yoyo_log`,
 - Views (e.g. `nba.rankings`) are kept out of the baseline and defined in their own
   migration so revisions are a new numbered file rather than an edit to the dump.
 - A migration needing `CREATE INDEX CONCURRENTLY` must start with
-  `-- transactional: false`.
+  `-- transactional: false`. So should one that locks several tables both services
+  write all day, with a `lock_timeout`: each statement then commits by itself, and one
+  that gives up on a lock fails the startup, and the next start goes on from there.
+  Every statement has to be safe to run again. `0085__delete_the_event_bus.sql` is the
+  worked example.
+- The event bus of 0066 to 0083 (`ops.events`, its triggers and functions) went in 0085.
+  Its rollback puts back only what older builds of gofer and data-platform name; the test
+  fixture `event_bus` uses it where a test rolls back a migration from the bus's days.
 - **Dropping a column takes two releases.** Both services write the `nba.*` tables
   from their own copy of the Peewee models, and only the backend applies
   migrations — at startup. A drop shipped alongside the code that stopped writing

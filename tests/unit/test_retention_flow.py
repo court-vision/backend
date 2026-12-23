@@ -24,8 +24,7 @@ def test_the_next_sweep_is_the_next_0920_utc(now, then):
 
 
 def test_a_sweep_answers_what_it_cleared_and_when_the_next_one_is(monkeypatch):
-    async def redact(trigger):
-        assert trigger == "flow"
+    async def redact():
         return 3
 
     monkeypatch.setattr(retention_flow.questions, "redact_expired", redact)
@@ -36,7 +35,7 @@ def test_a_sweep_answers_what_it_cleared_and_when_the_next_one_is(monkeypatch):
 
 
 def test_a_sweep_that_fails_is_a_failed_step(monkeypatch):
-    async def redact(trigger):
+    async def redact():
         raise RuntimeError("no database")
 
     monkeypatch.setattr(retention_flow.questions, "redact_expired", redact)

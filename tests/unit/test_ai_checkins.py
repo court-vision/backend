@@ -1,6 +1,6 @@
 """
 Dime's check-ins in shadow (the Dime autopilot plan, step 3): the schedule (which
-check-ins a day owes, when each is due, missed or not counted), the tick that
+check-ins a day owes, when each is due, missed or not counted), the look that
 starts them, the brief each one opens with, the calls they log, and the
 automations they read. The DB is stubbed here; the claims, the decisions and the
 spend line run against the real schema in the integration tests.
@@ -145,32 +145,30 @@ class TestBrief:
         assert checkins.title_of("weekly", MON) == "Weekly check-in · Mon Nov 9"
 
 
-# ------------------------------- the tick ------------------------------- #
+# ------------------------------- a look ------------------------------- #
 
 
 @pytest.fixture
 def tick(monkeypatch):
-    """run_due over stubbed rows: one switched-on team (23, user 42) on a Tuesday with games."""
+    """run_due over stubbed rows: a switched-on team (23, user 42) on a Tuesday with games."""
     monkeypatch.setattr(settings, "ai_enabled", True)
     monkeypatch.setattr(settings, "autopilot_enabled", True)
     monkeypatch.setattr(settings, "ai_agent_user_ids", [42])
     monkeypatch.setattr(settings, "autopilot_checkins_per_day", 6)
     # Switched on Monday night, after Monday's own check-ins had closed
-    state = SimpleNamespace(rows=[SimpleNamespace(team_id_id=23, user_id_id=42, active_since=et(MON, 23),
-                                                  paused_at=None, next_checkin_at=None)],
+    state = SimpleNamespace(row=SimpleNamespace(team_id_id=23, user_id_id=42, active_since=et(MON, 23),
+                                                paused_at=None, next_checkin_at=None, ai_rows=[], autopilot=False),
                             taken=set(), busy=False, ran=0, ran_scheduled_only=[], claims=[], started=[], swept=[],
-                            broken=set(), running=None, nexts=[], next_game=None, sweeps=[], requeued=[],
-                            look_broken=set(), done=[], kicked=[], cleared=[])
+                            start_broken=False, running=None, nexts=[], next_game=None, look_broken=False, kicked=[],
+                            cleared=[])
 
-    async def live(team_ids=None):
-        return [r for r in state.rows if team_ids is None or r.team_id_id in team_ids]
+    async def live(team_id):
+        return state.row if team_id == 23 else None
 
     async def tips(days):
         return {MON: time(19, 30), TUE: time(19)}
 
     async def taken(team_id, days):
-        if team_id in state.broken:
-            raise RuntimeError("the database hiccuped")
         return state.taken
 
     async def busy(team_id):
@@ -186,22 +184,16 @@ def tick(monkeypatch):
 
     state_ = state
 
-    async def sweep(before, now, ids=None, team_id=None):
-        state.sweeps.append(ids)
+    async def sweep(team_id, before, now):
         return state.swept
-
-    async def requeue_stale(ids, now):
-        state.requeued.append(list(ids))
-        return 0
-
-    async def teams_done(ids):
-        return list(state.done)
 
     async def kick_events(row, now):
         state.kicked.append(row.team_id_id)
         return None
 
     async def start(team_id, user_id, kind, nba_date, due_at, *, manual, now):
+        if state.start_broken:
+            raise RuntimeError("the database hiccuped")
         # As the claim does: the slot is taken and the team runs it until its stale time
         state.started.append((team_id, kind, nba_date, manual))
         state.taken = state.taken | {(kind, nba_date)}
@@ -209,7 +201,7 @@ def tick(monkeypatch):
         return 900 + len(state.started)
 
     async def running(team_id):
-        if team_id in state.look_broken:
+        if state.look_broken:
             raise RuntimeError("the database hiccuped")
         return state.running
 
@@ -230,8 +222,6 @@ def tick(monkeypatch):
     monkeypatch.setattr(checkins, "_ran_since", ran_since)
     monkeypatch.setattr(checkins, "_claim", claim)
     monkeypatch.setattr(checkins, "_sweep", sweep)
-    monkeypatch.setattr(checkins, "_requeue_stale", requeue_stale)
-    monkeypatch.setattr(checkins, "_teams_done", teams_done)
     monkeypatch.setattr(checkins, "_kick_events", kick_events)
     monkeypatch.setattr(checkins, "_start", start)
     monkeypatch.setattr(checkins, "running_on", running)
@@ -243,104 +233,89 @@ def tick(monkeypatch):
     return state
 
 
-class TestTick:
-    def test_it_starts_one_check_in_per_team_per_tick(self, tick):
+class TestLook:
+    def test_it_starts_one_check_in_at_a_time(self, tick):
         # 09:30: last night's follow-up and the morning are both due; the follow-up goes first
-        out = run(checkins.run_due(et(TUE, 9, 30)))
+        out = run(checkins.run_due(23, et(TUE, 9, 30)))
         assert tick.started == [(23, "night", MON, False)]
         assert [(s.kind, s.nba_date) for s in out["started"]] == [("night", MON)]
         tick.taken = {("night", MON)}
-        run(checkins.run_due(et(TUE, 9, 45)))
+        run(checkins.run_due(23, et(TUE, 9, 45)))
         assert tick.started[-1] == (23, "morning", TUE, False)
 
     def test_a_running_check_in_holds_the_next_one_back(self, tick):
         tick.busy = True
-        out = run(checkins.run_due(et(TUE, 9, 30)))
+        out = run(checkins.run_due(23, et(TUE, 9, 30)))
         assert tick.started == [] and out["started"] == []
 
     def test_a_closed_window_is_recorded_as_missed(self, tick):
         tick.taken = {("night", MON)}
-        out = run(checkins.run_due(et(TUE, 14, 30)))
+        out = run(checkins.run_due(23, et(TUE, 14, 30)))
         assert ("morning", TUE, "missed", "window_closed") in tick.claims and out["missed"] == 1
         assert tick.started == []
 
     def test_the_day_s_cap_skips_rather_than_runs(self, tick):
         tick.ran = settings.autopilot_checkins_per_day
-        out = run(checkins.run_due(et(TUE, 9, 30)))
+        out = run(checkins.run_due(23, et(TUE, 9, 30)))
         assert tick.started == [] and out["skipped"] >= 1
         assert ("night", MON, "skipped", "daily_cap") in tick.claims
 
-    def test_an_account_without_cv_ai_or_a_kill_switch_runs_nothing(self, tick, monkeypatch):
-        monkeypatch.setattr(settings, "ai_agent_user_ids", [])
-        assert run(checkins.run_due(et(TUE, 9, 30)))["teams"] == 0 and tick.started == []
-        monkeypatch.setattr(settings, "ai_agent_user_ids", [42])
-        monkeypatch.setattr(settings, "autopilot_enabled", False)
-        assert run(checkins.run_due(et(TUE, 9, 30)))["off"] is True and tick.started == []
+    def test_with_nothing_due_the_team_s_waiting_events_get_their_turn(self, tick):
+        # Its check-in died with its process, so nothing kicked the events that came in while it ran
+        tick.taken = {("night", MON), ("morning", TUE)}
+        run(checkins.run_due(23, et(TUE, 10)))
+        assert tick.kicked == [23] and tick.started == []
 
     def test_each_look_of_a_team_that_listens_reads_its_roster_again(self, tick, monkeypatch):
-        """The roster Dime's events are recorded for (usr.autopilot_rosters, migration 0075) follows a
-        move made on ESPN itself at the team's next look; a team that doesn't listen isn't read."""
+        """The roster that says what the team hears (usr.autopilot_rosters) follows a move made on ESPN itself
+        at the team's next look; a team that doesn't listen isn't read."""
         from services.ai import events
         refreshed = []
 
         async def refresh_roster(team_id, user_id):
-            refreshed.append((team_id, user_id))
-
-        ticked = []
-        real_tick_team = checkins._tick_team
-
-        async def tick_team(row, *args, **kwargs):
-            ticked.append((row.team_id_id, list(refreshed)))
-            return await real_tick_team(row, *args, **kwargs)
+            # After the check-in that is due: it never waits on ESPN
+            refreshed.append((team_id, user_id, len(tick.started)))
 
         monkeypatch.setattr(events, "refresh_roster", refresh_roster)
-        monkeypatch.setattr(checkins, "_tick_team", tick_team)
-        tick.rows[0].ai_rows, tick.rows[0].autopilot = ["late_scratch"], False
-        tick.rows.append(SimpleNamespace(team_id_id=24, user_id_id=42, active_since=et(MON, 23), paused_at=None,
-                                         next_checkin_at=None, ai_rows=["lineup"], autopilot=False))
-        run(checkins.run_due(et(TUE, 9, 30)))
-        assert refreshed == [(23, 42)]
-        # Read once every team's check-in has had its turn: a due check-in never waits on ESPN reads
-        assert ticked == [(23, []), (24, [])]
+        tick.row.ai_rows = ["lineup"]
+        run(checkins.run_due(23, et(TUE, 9, 30)))
+        assert refreshed == []
+        tick.row.ai_rows, tick.started = ["late_scratch"], []
+        run(checkins.run_due(23, et(TUE, 9, 45)))
+        assert refreshed == [(23, 42, 1)]
         # Off, nothing is read: the rosters are dropped while the switches are off
         monkeypatch.setattr(settings, "autopilot_enabled", False)
-        run(checkins.run_due(et(TUE, 9, 30), answering=[23]))
-        assert refreshed == [(23, 42)]
+        run(checkins.run_due(23, et(TUE, 9, 50)))
+        assert len(refreshed) == 1
 
     def test_the_day_s_cap_counts_scheduled_runs_only(self, tick):
-        # Runs from the desk never use up a scheduled slot: the tick asks for scheduled ones alone
-        run(checkins.run_due(et(TUE, 9, 30)))
+        # Runs from the desk never use up a scheduled slot: the look asks for scheduled ones alone
+        run(checkins.run_due(23, et(TUE, 9, 30)))
         assert tick.ran_scheduled_only == [True]
 
-    def test_one_team_s_failure_doesn_t_hold_back_the_next(self, tick, monkeypatch):
-        tick.rows.append(SimpleNamespace(team_id_id=24, user_id_id=42, active_since=et(MON, 23), paused_at=None,
-                                         next_checkin_at=None))
-        tick.broken = {23}
-        # Team 23's reads fail, so its next look can't be written either: team 24 still runs, then the
-        # run fails, so gofer sends the events again
-        with pytest.raises(RuntimeError, match=r"\[23\]"):
-            run(checkins.run_due(et(TUE, 9, 30)))
-        assert tick.started == [(24, "night", MON, False)]
-        assert [t for t, _, _ in tick.nexts] == [24]
+    def test_a_start_that_failed_is_tried_again_a_minute_on(self, tick):
+        tick.start_broken = True
+        out = run(checkins.run_due(23, et(TUE, 9, 30)))
+        assert out["started"] == [] and tick.nexts == [(23, et(TUE, 9, 31), None)]
 
-    def test_yesterday_s_check_ins_no_tick_reached_are_still_recorded_as_missed(self, tick):
-        # The scheduler was down from Monday morning to past the rollover: Monday's weekly and
-        # pre-lock are recorded missed on Tuesday's first tick, and Tuesday's follow-up still runs
-        tick.rows[0].active_since = et(MON, 0)
-        out = run(checkins.run_due(et(TUE, 9, 30)))
+    def test_yesterday_s_check_ins_no_look_reached_are_still_recorded_as_missed(self, tick):
+        # The flows were down from Monday morning to past the rollover: Monday's weekly and
+        # pre-lock are recorded missed at Tuesday's first look, and Tuesday's follow-up still runs
+        tick.row.active_since = et(MON, 0)
+        out = run(checkins.run_due(23, et(TUE, 9, 30)))
         assert ("weekly", MON, "missed", "window_closed") in tick.claims
         assert ("pre_lock", MON, "missed", "window_closed") in tick.claims
         assert out["missed"] == 2 and tick.started == [(23, "night", MON, False)]
 
     def test_switched_on_after_the_window_closed_is_not_missed(self, tick):
-        tick.rows[0].active_since = et(TUE, 15)
+        tick.row.active_since = et(TUE, 15)
         tick.taken = set()
-        out = run(checkins.run_due(et(TUE, 15, 15)))
+        out = run(checkins.run_due(23, et(TUE, 15, 15)))
         assert out["missed"] == 0 and tick.claims == []
 
 
 class TestNextLook:
-    """When a team's schedule is next looked at (migration 0070's checkin.due)."""
+    """When a team's schedule is next looked at."""
 
     def upcoming(self, now):
         # Monday night's follow-up, Tuesday's morning and pre-lock (7 PM tip), Wednesday's follow-up
@@ -381,55 +356,29 @@ class TestNextLook:
         assert checkins.next_look([], set(), et(MON, 0), et(TUE, 9), None) == (None, False)
 
 
-class TestNamedLook:
-    """run_due for the teams their checkin.due events name, and the check-ins checkin.stale names."""
-
-    def test_it_starts_the_due_one_and_the_next_waits_on_it(self, tick):
+class TestTheNextLookWritten:
+    def test_the_next_one_due_waits_on_the_one_just_started(self, tick):
         # 09:30: the follow-up starts; the morning, due too, waits on it (its stale time)
-        out = run(checkins.run_due(et(TUE, 9, 30), team_ids=[23]))
-        assert tick.started == [(23, "night", MON, False)] and out["teams"] == 1
+        run(checkins.run_due(23, et(TUE, 9, 30)))
+        assert tick.started == [(23, "night", MON, False)]
         assert tick.nexts == [(23, et(TUE, 9, 46), 901)]
 
     def test_with_nothing_due_the_next_opening_is_written(self, tick):
         tick.taken = {("night", MON), ("morning", TUE)}
-        run(checkins.run_due(et(TUE, 10), team_ids=[23]))
+        run(checkins.run_due(23, et(TUE, 10)))
         assert tick.started == [] and tick.nexts == [(23, et(TUE, 18, 15), None)]
 
-    def test_a_named_team_s_unchanged_time_is_written_again(self, tick):
-        # Its own event came a little early (the clocks differ): written again, it is back on the bus
-        tick.taken = {("night", MON)}
-        tick.rows[0].next_checkin_at = et(TUE, 9)
-        run(checkins.run_due(et(TUE, 8, 59), team_ids=[23]))
-        assert tick.nexts == [(23, et(TUE, 9), None)]
-
-    def test_a_look_at_every_team_leaves_an_unchanged_time_ahead_alone(self, tick):
-        tick.taken = {("night", MON)}
-        tick.rows[0].next_checkin_at = et(TUE, 9)
-        run(checkins.run_due(et(TUE, 8, 30)))
-        assert tick.nexts == []
-        # ...but writes it for a team whose own event came with the schedule's change
-        run(checkins.run_due(et(TUE, 8, 30), answering=[23]))
-        assert tick.nexts == [(23, et(TUE, 9), None)]
-
-    def test_a_team_named_that_isn_t_run_any_more_gets_no_next_look(self, tick, monkeypatch):
+    def test_a_team_that_isn_t_run_any_more_gets_no_next_look(self, tick, monkeypatch):
         monkeypatch.setattr(settings, "ai_agent_user_ids", [])
-        out = run(checkins.run_due(et(TUE, 9, 30), team_ids=[23, 31]))
-        assert out["teams"] == 0 and tick.started == [] and tick.nexts == [(23, None, None), (31, None, None)]
+        run(checkins.run_due(23, et(TUE, 9, 30)))
+        run(checkins.run_due(31, et(TUE, 9, 30)))
+        assert tick.started == [] and tick.nexts == [(23, None, None), (31, None, None)]
         # 23 is switched on but its account lost CV AI; 31 isn't live (paused, or not its owner's)
         assert tick.cleared == [(23, True), (31, False)]
 
-    def test_a_named_look_sweeps_only_the_check_ins_it_names(self, tick):
-        # Another team's stale check-in has its own checkin.stale event, which also looks at that team
-        run(checkins.run_due(et(TUE, 9, 30), team_ids=[23]))
-        assert tick.sweeps == []
-        run(checkins.run_due(et(TUE, 9, 30), team_ids=[23], checkin_ids=[5]))
-        assert tick.sweeps == [[5]]
-        run(checkins.run_due(et(TUE, 9, 30)))
-        assert tick.sweeps == [[5], None]
-
     def test_off_on_the_server_nothing_starts_and_the_next_opening_is_written(self, tick, monkeypatch):
         monkeypatch.setattr(settings, "autopilot_enabled", False)
-        out = run(checkins.run_due(et(TUE, 9, 30), team_ids=[23]))
+        out = run(checkins.run_due(23, et(TUE, 9, 30)))
         assert out["off"] is True and tick.started == [] and tick.nexts == [(23, et(TUE, 18, 15), None)]
 
     def test_past_the_look_ahead_it_waits_for_the_day_before_the_next_game(self, tick, monkeypatch):
@@ -440,42 +389,17 @@ class TestNamedLook:
             return {}
         monkeypatch.setattr(checkins, "_tips", no_tips)
         tick.next_game = date(2027, 10, 20)
-        run(checkins.run_due(et(TUE, 10), team_ids=[23]))
+        run(checkins.run_due(23, et(TUE, 10)))
         assert tick.nexts == [(23, et(date(2027, 10, 19), 3), None)]
         tick.next_game, tick.nexts = None, []
-        run(checkins.run_due(et(TUE, 10), team_ids=[23]))
+        run(checkins.run_due(23, et(TUE, 10)))
         assert tick.nexts == [(23, None, None)]
 
-    def test_stale_check_ins_named_are_swept_and_early_ones_requeued(self, tick):
-        out = run(checkins.run_due(et(TUE, 9, 30), team_ids=[], checkin_ids=[5, 6]))
-        assert tick.sweeps == [[5, 6]] and tick.requeued == [[5, 6]] and tick.started == []
-        assert out["teams"] == 0
-
-    def test_a_swept_check_in_s_team_is_told_for_its_asks_and_its_next_check_in(self, tick, freed, looks):
-        tick.swept = [(5, 23)]
-        out = run(checkins.run_due(et(TUE, 9, 30), team_ids=[], checkin_ids=[5, 6]))
-        assert out["stale"] == 1 and freed == looks == [(23, 5)]
-
-    def test_the_team_of_a_check_in_that_died_gets_its_waiting_events_and_a_look(self, tick):
-        # Its turn never ended, so nothing kicked the events that came in while it ran
-        tick.taken, tick.done = {("night", MON), ("morning", TUE)}, [23]
-        out = run(checkins.run_due(et(TUE, 10), team_ids=[], checkin_ids=[5]))
-        assert out["teams"] == 1 and tick.kicked == [23] and tick.started == []
-        assert tick.nexts == [(23, et(TUE, 18, 15), None)]
-
-    def test_a_schedule_change_while_off_still_looks_at_the_teams_answered(self, tick, monkeypatch):
-        # Their checkin.due events are handled with the change: a look must be written or none comes again
-        monkeypatch.setattr(settings, "autopilot_enabled", False)
-        out = run(checkins.run_due(et(TUE, 9, 30), answering=[23]))
-        assert out["off"] is True and tick.started == [] and tick.nexts == [(23, et(TUE, 18, 15), None)]
-        tick.nexts = []
-        run(checkins.run_due(et(TUE, 9, 30)))
-        assert tick.nexts == []
-
-    def test_a_look_that_can_t_be_written_fails_the_run(self, tick):
-        tick.look_broken = {23}
-        with pytest.raises(RuntimeError, match=r"\[23\]"):
-            run(checkins.run_due(et(TUE, 9, 30), team_ids=[23]))
+    def test_a_look_that_can_t_be_written_fails(self, tick):
+        # Without a next look the team would never be looked at again: the flow tries this one again
+        tick.look_broken = True
+        with pytest.raises(RuntimeError, match="hiccuped"):
+            run(checkins.run_due(23, et(TUE, 9, 30)))
         assert tick.started == [(23, "night", MON, False)]
 
 
@@ -833,7 +757,7 @@ class TestRunNow:
         assert now_stubs.started[-1] == (23, "night", MON, True)
 
     def test_a_check_in_whose_process_died_does_not_hold_the_team(self, now_stubs, freed, looks):
-        now_stubs.swept = [(5, 23)]
+        now_stubs.swept = [5]
         assert run(checkins.run_now(42, 23, now=et(TUE, 10))).id == 901
         assert freed == looks == [(23, 5)]
 

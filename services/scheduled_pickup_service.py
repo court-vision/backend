@@ -118,7 +118,6 @@ from cv_core.espn_vocab import POSITION_MAP
 log = get_logger("scheduled_pickup")
 
 PENDING, EXECUTED, SKIPPED, FAILED, CANCELLED, EXPIRED = "pending", "executed", "skipped", "failed", "cancelled", "expired"
-RESTATE = "restate"                 # timed_by: every row's now. The column goes with the event bus
 DEFERRED = "deferred"
 IN_PROGRESS = "in_progress"         # a claimed row's reason while its attempt runs
 

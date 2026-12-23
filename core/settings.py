@@ -233,7 +233,7 @@ class Settings(BaseSettings):
     autopilot_checkin_max_model_calls: int = 12
     autopilot_checkin_max_tool_calls: int = 32
     autopilot_checkin_timeout_seconds: float = 360.0
-    # Check-ins started together (every team's slot comes due in the same tick) would each
+    # Check-ins started together (every team's slot comes due at the same time) would each
     # write Dime's fixed prefix to the prompt cache, since a call can read it only once the
     # call that wrote it has begun to answer. The first of them starts at once and the
     # rest wait this long after it, then read the prefix (services/ai/checkins.py

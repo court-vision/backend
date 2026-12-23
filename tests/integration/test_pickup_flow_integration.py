@@ -1,6 +1,5 @@
 """
-Integration: the Pickup object's step functions against the real schema, and migration 0077 (the
-column that said which pickups the flows timed, before all of them were).
+Integration: the Pickup object's step functions against the real schema.
 
 The write step is an upsert by the id the backend took from the sequence, so a rerun returns the row
 it stored. A command whose answer was lost is settled under that id, so the write and the settle can't
@@ -9,12 +8,9 @@ both win. An attempt claims the row by its id.
 
 import json
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
 import pytest
 
-from db.base import db
-from db.migrate import MIGRATIONS_DIR
 from db.models.scheduled_pickups import ScheduledPickup
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
@@ -27,16 +23,6 @@ pytestmark = [pytest.mark.integration]
 NOW = datetime(2026, 12, 21, 20, 0, tzinfo=timezone.utc)
 DAY = date(2026, 12, 22)
 WEMBY, HOLDER = 5104157, 4594268
-FORWARD = (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.sql").read_text()
-ROLLBACK = (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.rollback.sql").read_text()
-IN_FLOWS = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()
-OFF_FLOWS = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.rollback.sql").read_text()
-
-
-@pytest.fixture(autouse=True)
-def no_events(integration_db):
-    db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")
-    yield
 
 
 @pytest.fixture
@@ -47,9 +33,7 @@ def user(integration_db):
 @pytest.fixture
 def team(user):
     info = {"provider": "espn", "league_id": 552315826, "team_name": "Minomjep", "year": 2027}
-    added = Team.create(user_id=user.user_id, team_identifier="552315826Minomjep", league_info=json.dumps(info))
-    db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")     # the new team's pre_game.due (0073)
-    return added
+    return Team.create(user_id=user.user_id, team_identifier="552315826Minomjep", league_info=json.dumps(info))
 
 
 def _req(user, team, **kw):
@@ -61,31 +45,13 @@ def _req(user, team, **kw):
     return SchedulePickup(**fields)
 
 
-def _pickup_due():
-    """{row id: due_at} of the unhandled pickup.due events."""
-    out = {}
-    for keys, due_at in db.execute_sql(
-            "SELECT e.keys, e.due_at FROM ops.events e WHERE e.kind = 'pickup.due' AND NOT EXISTS "
-            "(SELECT 1 FROM ops.events_handled h WHERE h.event_id = e.id) ORDER BY e.id").fetchall():
-        keys = keys if isinstance(keys, dict) else json.loads(keys)
-        (row_id,) = keys["pickups"]
-        out[row_id] = due_at
-    return out
-
-
-def test_0077_is_applied_by_the_chain(integration_db):
-    ids = {r[0] for r in db.execute_sql("SELECT migration_id FROM public._yoyo_migration").fetchall()}
-    assert "0077__pickups_in_flows" in ids
-
-
-def test_a_stored_row_records_no_due_event_and_its_attempt_claims_it(user, team):
+def test_a_stored_row_is_claimed_by_its_attempt(user, team):
     pickup_id = pickup_flow._next_id()
     row = pickup_flow._store(pickup_id, _req(user, team), NOW)
-    assert (row.id, row.timed_by, row.status) == (pickup_id, "restate", "pending")
+    assert (row.id, row.status) == (pickup_id, "pending")
     claimed = pickups._claim_due(NOW, pickup_id)
     assert claimed.id == pickup_id and claimed.attempts == 1 and claimed.reason == pickups.IN_PROGRESS
     assert pickup_flow.due_at(claimed) == NOW + pickups.LEASE
-    assert _pickup_due() == {}
 
 
 def test_the_write_step_is_an_upsert_by_id_and_refuses_a_second_pending_pickup(user, team):
@@ -109,16 +75,16 @@ def test_a_lost_answer_keeps_a_write_that_got_in(user, team):
     stored = pickup_flow._store(pickup_id, _req(user, team), NOW)
     settled = pickup_flow._settle(pickup_id, _req(user, team), NOW + timedelta(seconds=15))
     assert (settled.id, settled.status, settled.reason) == (stored.id, "pending", None)
-    assert ScheduledPickup.select().where(ScheduledPickup.id == pickup_id).count() == 1 and _pickup_due() == {}
+    assert ScheduledPickup.select().where(ScheduledPickup.id == pickup_id).count() == 1
 
 
 def test_a_lost_answer_before_the_write_leaves_a_cancelled_row_the_write_keeps(user, team):
     pickup_id = pickup_flow._next_id()
     settled = pickup_flow._settle(pickup_id, _req(user, team), NOW)
-    assert (settled.status, settled.reason, settled.timed_by) == ("cancelled", "flows_unavailable", "restate")
+    assert (settled.status, settled.reason) == ("cancelled", "flows_unavailable")
     late = pickup_flow._store(pickup_id, _req(user, team), NOW + timedelta(seconds=30))   # Restate's write, late
     assert (late.id, late.status) == (pickup_id, "cancelled") and pickup_flow._same(late, _req(user, team))
-    assert pickup_flow.due_at(late) is None and _pickup_due() == {}                      # nothing to time
+    assert pickup_flow.due_at(late) is None                                               # nothing to time
     again = pickup_flow._store(pickup_flow._next_id(), _req(user, team), NOW)             # the player is free to pick up
     assert again.status == "pending"
 
@@ -156,19 +122,3 @@ def test_hold_back_pushes_only_a_due_row(user, team):
     row = pickup_flow._get(pickup_id)
     assert (row.next_attempt_at, row.reason, row.attempts) == (NOW + pickups.RETRY, "writes_disabled", 0)
     assert pickup_flow._hold_back(pickup_id, NOW, NOW + pickups.RETRY) == 0   # not due any more
-
-
-def test_0077_rollback_and_forward(user, team):
-    pickup_id = pickup_flow._next_id()
-    pickup_flow._store(pickup_id, _req(user, team), NOW)
-    db.execute_sql(OFF_FLOWS)                                                 # as yoyo would: the newest first
-    db.execute_sql(ROLLBACK)
-    cols = {r[0] for r in db.execute_sql(
-        "SELECT column_name FROM information_schema.columns "
-        "WHERE table_schema = 'usr' AND table_name = 'scheduled_pickups'")}
-    assert "timed_by" not in cols
-    assert _pickup_due() == {pickup_id: NOW - timedelta(minutes=1)}           # back on the bus, at its time
-    db.execute_sql(FORWARD)
-    assert ScheduledPickup.get_by_id(pickup_id).timed_by == "events"
-    db.execute_sql(IN_FLOWS)
-    assert ScheduledPickup.get_by_id(pickup_id).timed_by == "restate" and _pickup_due() == {}

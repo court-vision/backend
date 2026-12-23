@@ -282,7 +282,7 @@ def test_window_reads_the_schedule(user, team):
 # ---- rollback -----------------------------------------------------------------------------
 
 
-def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_restores_it(user, team):
+def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_restores_it(user, team, event_bus):
     forward = (Path(MIGRATIONS_DIR) / "0028__scheduled_pickups.sql").read_text()
     rollback = (Path(MIGRATIONS_DIR) / "0028__scheduled_pickups.rollback.sql").read_text()
     # 0030 (stream lanes, its index changed by 0037) references the table: yoyo rolls them back first,
