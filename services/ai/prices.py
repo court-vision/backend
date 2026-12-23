@@ -48,22 +48,28 @@ class RosterPrices:
         return found.on(i) if found is not None and i is not None else None
 
 
-async def roster_prices(league_info: Any, team_id: int, nba_ids: Iterable[Optional[int]],
-                        days: Sequence[date] = ()) -> Optional[RosterPrices]:
-    """The players' prices from the NBA's day on, and on each of `days`, or None: nothing to price,
-    or the features service couldn't answer."""
+async def read_roster_prices(league_info: Any, team_id: int, nba_ids: Iterable[Optional[int]],
+                             days: Sequence[date] = ()) -> Optional[RosterPrices]:
+    """The players' prices from the NBA's day on, and on each of `days`; None with nobody to price.
+    A category league's hold no price. Raises when the features service couldn't answer."""
     from services import stream_rank
 
     ids = sorted({i for i in nba_ids if i is not None})
     if not ids:
         return None
+    found = await stream_rank.player_prices(league_info, ids, team_id=team_id, days=list(days), points_only=True,
+                                            context={"team_id": team_id, "caller": "dime_roster"})
+    return RosterPrices(found, days)
+
+
+async def roster_prices(league_info: Any, team_id: int, nba_ids: Iterable[Optional[int]],
+                        days: Sequence[date] = ()) -> Optional[RosterPrices]:
+    """`read_roster_prices`, soft: None too when the features service couldn't answer."""
     try:
-        found = await stream_rank.player_prices(league_info, ids, team_id=team_id, days=list(days), points_only=True,
-                                                context={"team_id": team_id, "caller": "dime_roster"})
+        return await read_roster_prices(league_info, team_id, nba_ids, days)
     except Exception as exc:  # the prices sharpen a read, never a reason to fail it
         log.warning("ai_roster_prices_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
         return None
-    return RosterPrices(found, days)
 
 
 def ros_per_game(prices: Optional[RosterPrices], nba_id: Optional[int]) -> Optional[float]:

@@ -295,9 +295,10 @@ class Settings(BaseSettings):
     autopilot_event_roster_ttl_seconds: int = 600
     # The connection the agent's query_stats tool reads on (services/ai/stats/
     # reader.py; docs/QUERY_STATS_PLAN.md): the read-only ask_reader role from
-    # ops/roles.sql, as postgresql://ask_reader:<password>@<host>/<db> on the
-    # same database as DATABASE_URL. Unset, the tool runs on the main pool in a
-    # read-only transaction with the same 2 s timeout and says so in the log.
+    # ops/roles.sql, as postgresql://ask_reader:<password>@<host>/<db>. Only the
+    # role and its password are read from it: the address is always
+    # DATABASE_URL's. Unset, the tool runs on the main pool in a read-only
+    # transaction with the same 2 s timeout and says so in the log.
     ask_reader_database_url: Optional[str] = None
 
     # Logging

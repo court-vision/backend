@@ -55,11 +55,11 @@ class TestDefinitions:
     def test_every_definition_has_a_handler_and_every_handler_a_definition(self):
         defined = {t["name"] for t in [*tools.AGENT_TOOLS, *tools.CHECKIN_ONLY_TOOLS, *tools.STEERING_TOOLS,
                                        *tools.DRAFT_ONLY_TOOLS, *tools.DIME_ASK_TOOLS, *tools.LEAGUE_ENGINE_TOOLS,
-                                       *tools.SIGNAL_TOOLS]}
+                                       *tools.SIGNAL_TOOLS, *tools.PLAYER_CARD_TOOLS]}
         assert defined == set(tools._REGISTRY)
 
     def test_schemas_forbid_extra_properties(self):
-        for tool in [*tools.AGENT_TOOLS, *tools.DIME_ASK_TOOLS]:
+        for tool in [*tools.AGENT_TOOLS, *tools.DIME_ASK_TOOLS, *tools.PLAYER_CARD_TOOLS]:
             assert tool["input_schema"]["additionalProperties"] is False, tool["name"]
 
     def test_no_tool_takes_an_espn_id(self):

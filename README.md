@@ -200,7 +200,7 @@ refused.
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `DATABASE_URL` | Yes | — | PostgreSQL connection URL (`postgresql://user:pass@host/dbname`). Read from `.env` or the environment; use the **dev** database locally (Railway `Postgres-ZxBc`), never production |
-| `ASK_READER_DATABASE_URL` | No | — | Same database as `DATABASE_URL`, connected as the read-only `ask_reader` role (`ops/roles.sql`) for the AI agent's `query_stats` tool. Unset, the tool runs on the main pool in a read-only transaction with the same 2 s timeout and logs that once |
+| `ASK_READER_DATABASE_URL` | No | — | The read-only `ask_reader` role (`ops/roles.sql`) the AI agent's `query_stats` tool connects as. Only the role and password are read from it; the address is always `DATABASE_URL`'s. Unset, the tool runs on the main pool in a read-only transaction with the same 2 s timeout and logs that once |
 | `CLERK_JWKS_URL` | Yes | — | Clerk JWKS endpoint (`https://<your-clerk-api>.clerk.accounts.dev/.well-known/jwks.json`) |
 | `CLERK_SECRET_KEY` | Yes | — | Clerk Backend API secret key (`sk_...`) |
 | `PIPELINE_API_TOKEN` | Yes | — | Shared bearer token for service-to-service calls (not used by user routes) |

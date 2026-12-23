@@ -218,20 +218,25 @@ def bench(team_id: int, season: bench_points.BenchSeason, week: Optional[int]) -
 ROSTER_DAYS = 7
 
 
-async def roster_pcts(player_ids: list[Optional[int]]) -> dict[int, tuple[float, Optional[float]]]:
+async def read_roster_pcts(player_ids: list[Optional[int]]) -> dict[int, tuple[float, Optional[float]]]:
     """ESPN's roster % and its change over the last week for these players (`ownership_service.
-    roster_pcts`). Soft: a failed read leaves the fields out rather than failing the tool."""
+    roster_pcts`). Raises when it can't be read."""
     from db.base import run_db
     from services.ownership_service import roster_pcts as read
 
     ids = [int(p) for p in player_ids if p]
     if not ids:
         return {}
+    _, rows = await run_db("ai.roster_pcts", read, ids, ROSTER_DAYS)
+    return rows
+
+
+async def roster_pcts(player_ids: list[Optional[int]]) -> dict[int, tuple[float, Optional[float]]]:
+    """`read_roster_pcts`, soft: a failed read leaves the fields out rather than failing the tool."""
     try:
-        _, rows = await run_db("ai.roster_pcts", read, ids, ROSTER_DAYS)
-        return rows
+        return await read_roster_pcts(player_ids)
     except Exception:
-        get_logger().exception("ai_roster_pcts_failed", players=len(ids))
+        get_logger().exception("ai_roster_pcts_failed", players=len(player_ids))
         return {}
 
 

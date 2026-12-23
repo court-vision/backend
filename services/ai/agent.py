@@ -67,8 +67,8 @@ from services.ai.proposals import CHIP_KEY
 from services.ai.service import FALLBACK_BETA, _names_in, _Run, _season_line, _served_content, map_sdk_error
 from services.ai.tools import (
     AGENT_TOOL_NAMES, AGENT_TOOLS, CHECKIN_ONLY_TOOLS, CHECKIN_TOOL_NAMES, DRAFT_ONLY_TOOLS, DRAFT_TOOL_NAMES,
-    LEAGUE_ENGINE_TOOL_NAMES, LEAGUE_ENGINE_TOOLS, SIGNAL_TOOL_NAMES, SIGNAL_TOOLS, STEERING_TOOLS, ToolContext,
-    in_eastern, list_my_teams, run_tool,
+    LEAGUE_ENGINE_TOOL_NAMES, LEAGUE_ENGINE_TOOLS, PLAYER_CARD_TOOL_NAMES, PLAYER_CARD_TOOLS, SIGNAL_TOOL_NAMES,
+    SIGNAL_TOOLS, STEERING_TOOLS, ToolContext, in_eastern, list_my_teams, run_tool,
 )
 
 # Progress notes between tool calls come back as `thinking` blocks;
@@ -93,13 +93,16 @@ _BASE: list[dict[str, Any]] = [*AGENT_TOOLS, SHOW_TABLE, SHOW_CHART, SHOW_PLACE,
 # a check-in conversation's, so every list keeps the prefix it had before them. The Team desk's league engine
 # (get_league_outlook, test_move, find_trades; services/ai/league_engine.py) comes last, in the AI desk's list
 # only: a check-in's list, written fresh on every run, stays the size it was. The audit's next three reads
-# (get_ownership_trends, get_injury_beneficiaries, get_bench_points; services/ai/signals.py) follow, the same way
-TOOLS: list[dict[str, Any]] = [*_BASE, *ASK_TOOLS, *LEAGUE_ENGINE_TOOLS, *SIGNAL_TOOLS]
-ALLOWED = AGENT_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES | LEAGUE_ENGINE_TOOL_NAMES | SIGNAL_TOOL_NAMES
+# (get_ownership_trends, get_injury_beneficiaries, get_bench_points; services/ai/signals.py) follow, the same way.
+# get_players (services/ai/player_cards.py) ends the AI desk's list and a check-in's, so a turn that weighs several
+# players makes one lookup
+TOOLS: list[dict[str, Any]] = [*_BASE, *ASK_TOOLS, *LEAGUE_ENGINE_TOOLS, *SIGNAL_TOOLS, *PLAYER_CARD_TOOLS]
+ALLOWED = (AGENT_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES | LEAGUE_ENGINE_TOOL_NAMES | SIGNAL_TOOL_NAMES
+           | PLAYER_CARD_TOOL_NAMES)
 # A check-in's conversation: the same tools, then the check-in's own, appended so the
 # rest of the prefix is the AI desk's
-CHECKIN_TOOLS: list[dict[str, Any]] = [*_BASE, *CHECKIN_ONLY_TOOLS, *ASK_TOOLS]
-CHECKIN_ALLOWED = CHECKIN_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES
+CHECKIN_TOOLS: list[dict[str, Any]] = [*_BASE, *CHECKIN_ONLY_TOOLS, *ASK_TOOLS, *PLAYER_CARD_TOOLS]
+CHECKIN_ALLOWED = CHECKIN_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES | PLAYER_CARD_TOOL_NAMES
 # A draft note's conversation (services/ai/draft.py): the same tools, then the room's plan and the
 # mock seat's pick, appended the same way (no asks: a draft note answers at the pick)
 DRAFT_TOOLS: list[dict[str, Any]] = [*_BASE, *DRAFT_ONLY_TOOLS]
@@ -118,6 +121,7 @@ STATUS: dict[str, str] = {
     "search_players": "Looking up players",
     "get_player_stats": "Reading player stats",
     "get_player_status": "Checking injury reports",
+    "get_players": "Reading up on the players",
     "get_my_teams": "Reading your teams",
     "get_matchup": "Reading your matchup",
     "get_free_agents": "Reading free agents",
@@ -250,6 +254,10 @@ class Turn:
     asks: int = 0
     # Times the model ended its turn with nothing said and nothing shown
     empty_replies: int = 0
+    # What each tool handed back, in characters (most of what a turn costs is what it reads), and the
+    # tools whose calls failed: for the turn's log line
+    tool_chars: dict[str, int] = field(default_factory=dict)
+    failed_tools: list[str] = field(default_factory=list)
 
     def answered(self) -> bool:
         """Whether the turn has anything to show: prose, or a block a tool made."""
@@ -490,6 +498,10 @@ async def _run_tools(turn: Turn, tool_uses: list[Any], emit: Emitter) -> list[di
         spent = ANSWERS_SPENT if block.name in ANSWER_TOOL_NAMES else BUDGET_SPENT
         by_id[block.id] = {"type": "tool_result", "tool_use_id": block.id, "content": spent, "is_error": True}
     for block in tool_uses:
+        result = by_id[block.id]
+        turn.tool_chars[block.name] = turn.tool_chars.get(block.name, 0) + len(result.get("content") or "")
+        if result.get("is_error"):
+            turn.failed_tools.append(block.name)
         raw = block.input if isinstance(block.input, dict) else {}
         turn.run.tool_calls.append(AiToolCall(name=block.name, input=raw, is_error=bool(by_id[block.id].get("is_error"))))
     return [by_id[block.id] for block in tool_uses]
@@ -873,6 +885,8 @@ def _log_turn(turn: Turn, outcome: str, duration_ms: int, ungrounded: Optional[i
         model_calls=run.model_calls,
         tool_calls=[call.name for call in run.tool_calls],
         tool_errors=sum(call.is_error for call in run.tool_calls),
+        failed_tools=turn.failed_tools,
+        tool_chars=turn.tool_chars,
         tables=turn.tables,
         charts=turn.charts,
         places=turn.places,

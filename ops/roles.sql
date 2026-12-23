@@ -12,8 +12,9 @@
 --   psql "$DATABASE_URL" -f ops/roles.sql
 --
 -- Then set ASK_READER_DATABASE_URL on the api and api-staging services to
--- postgresql://ask_reader:<password>@<host>:<port>/<database>, the same host
--- and database as DATABASE_URL. Unset, the backend runs query_stats on its
+-- postgresql://ask_reader:<password>@<host>:<port>/<database>. The backend
+-- reads only the role and password from it and connects at DATABASE_URL's
+-- address, so a moved database needs no change here. Unset, the backend runs query_stats on its
 -- main pool inside a read-only transaction with the same 2 s timeout, and
 -- logs that it is doing so.
 --
