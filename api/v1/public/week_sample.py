@@ -1,6 +1,6 @@
 """The sample week behind the Week desk's demo (services/sample_week): a real team's desk routes, on a
 made-up week, for anyone. Nothing is stored; each ask carries what was sent in the demo so far."""
-from fastapi import APIRouter, Body, Request
+from fastapi import APIRouter, Body, Path, Request
 
 from core.rate_limit import limiter
 from core.responses import respond
@@ -11,11 +11,17 @@ from schemas.sample_week import (
     SampleDeskResp,
     SampleLaneReq,
     SampleMarketReq,
+    SampleTerminalMacroReq,
+    SampleTerminalPlanReq,
+    SampleTerminalPlanResp,
+    SampleTerminalWeekReq,
     SampleWeekResp,
 )
 from schemas.stream_lane import StreamLanePlanResp
+from schemas.team_week import MacroName, TerminalMacroResp, TerminalWeekResp
 from schemas.week_desk import WeekDeskMarketResp
 from services.sample_week import desk as sample_desk
+from services.sample_week import terminal as sample_terminal
 
 router = APIRouter(prefix="/week/sample", tags=["week"])
 
@@ -64,3 +70,34 @@ async def post_sample_actions(request: Request, ask: SampleBase = Body(default_f
 async def post_sample_lane_plan(request: Request, ask: SampleLaneReq) -> StreamLanePlanResp:
     """What a stream lane on a player's spot would do."""
     return respond(await sample_desk.lane_plan(ask))
+
+
+@router.post("/terminal/week", response_model=TerminalWeekResp)
+@limiter.limit(SAMPLE_RATE_LIMIT)
+async def post_sample_terminal_week(
+    request: Request, ask: SampleTerminalWeekReq = Body(default_factory=SampleTerminalWeekReq),
+) -> TerminalWeekResp:
+    """The terminal's layout of the sample week, as `GET /terminal/{id}/week` answers a real team's
+    (team id 1, the app's demo team)."""
+    return respond(await sample_terminal.week(ask))
+
+
+@router.post("/terminal/macros/{name}", response_model=TerminalMacroResp)
+@limiter.limit(SAMPLE_RATE_LIMIT)
+async def post_sample_terminal_macro(
+    request: Request,
+    name: MacroName = Path(description="The macro: fa, worst, out, idle, bench or opp"),
+    ask: SampleTerminalMacroReq = Body(default_factory=SampleTerminalMacroReq),
+) -> TerminalMacroResp:
+    """Who one of the terminal's macros names on the sample week, as
+    `GET /terminal/{id}/macros/{name}` answers a real team's."""
+    return respond(await sample_terminal.macro(name, ask))
+
+
+@router.post("/terminal/plans", response_model=SampleTerminalPlanResp)
+@limiter.limit(SAMPLE_RATE_LIMIT)
+async def post_sample_terminal_plan(request: Request, ask: SampleTerminalPlanReq) -> SampleTerminalPlanResp:
+    """What one of the terminal's writes would do on the sample week, as `POST /terminal/{id}/plans`
+    answers a real team's, and the send that makes it (`sent`). Nothing is kept: a `y` adds `sent`
+    to what the demo has sent, and the next ask refuses it if the week can't take it."""
+    return respond(await sample_terminal.plan(ask))

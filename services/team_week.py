@@ -282,21 +282,27 @@ def _check(terminal: bool):
     return check
 
 
-async def _answer(team: OwnedTeamContext, facts: Facts, ask: WeekAsk,
-                  terminal: Optional[dict[str, Any]] = None,
-                  pool: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
-    """The service's answer; with `pool` (the market's free agents), the terminal's layout names
-    them too. Its refusal of the ask (422 WEEK_BAD_ASK) is the caller's 400; a service that can't
-    answer is 503 WEEK_UNAVAILABLE (logged by the client)."""
-    body: dict[str, Any] = {"facts": facts.body, "ask": ask.body(), "terminal": terminal}
+async def answer(facts: Mapping[str, Any], ask: WeekAsk, context: Mapping[str, Any],
+                 terminal: Optional[dict[str, Any]] = None,
+                 pool: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
+    """The service's answer on `facts` (a `Facts.body`); with `pool` (the market's free agents), the
+    terminal's layout names them too. Its refusal of the ask (422 WEEK_BAD_ASK) is the caller's 400;
+    a service that can't answer is 503 WEEK_UNAVAILABLE (logged by the client)."""
+    body: dict[str, Any] = {"facts": facts, "ask": ask.body(), "terminal": terminal}
     if pool is not None:
         body.update(pool=list(pool), market=True)
     try:
-        return await asyncio.to_thread(fantasy_client.answer, KIND, body, {"team_id": team.team_id},
+        return await asyncio.to_thread(fantasy_client.answer, KIND, body, dict(context),
                                        check=_check(terminal is not None))
     except ServiceUnavailableError:
         raise ServiceUnavailableError(UNAVAILABLE, "The week couldn't be worked out just now. "
                                                    "Try again in a minute.") from None
+
+
+async def _answer(team: OwnedTeamContext, facts: Facts, ask: WeekAsk,
+                  terminal: Optional[dict[str, Any]] = None,
+                  pool: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
+    return await answer(facts.body, ask, {"team_id": team.team_id}, terminal, pool)
 
 
 async def week(team: OwnedTeamContext, ask: WeekAsk) -> TeamWeekResp:

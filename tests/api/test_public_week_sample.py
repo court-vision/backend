@@ -176,3 +176,88 @@ def test_without_the_service_the_sample_is_a_503(client, monkeypatch, path):
     no_service(monkeypatch)
     r = post(client, path)
     assert r.status_code == 503 and r.json()["error_code"] == "WEEK_UNAVAILABLE"
+
+
+# ------------------------------- the terminal on the demo ------------------------------- #
+
+
+@pytest.fixture
+def terminal(monkeypatch):
+    """The service, answering the terminal's week, macros and plans: what it was asked."""
+    def plan(p):
+        op = p["ask"]["op"]
+        if op["kind"] == "bench" and op["p"] == WHITE:
+            return {"error": "Derrick White is on the bench already"}
+        writes = {
+            "swap": {"kind": "lineup", "day": 2, "scoring_period_id": 30, "roster_version": "v",
+                     "moves": [{"player_id": MAXEY, "from_slot_id": PG, "to_slot_id": UT},
+                               {"player_id": HART, "from_slot_id": UT, "to_slot_id": PG}]},
+            "drop": {"kind": "transact", "add": None, "drop": op.get("p"), "scoring_period_id": 29,
+                     "roster_version": "v"},
+            "add": {"kind": "schedule", "add": op.get("fa"), "drop": op.get("drop"), "day": 3,
+                    "scoring_period_id": 31},
+        }
+        return {"plan": {"kind": op["kind"], "team": p["ask"]["team"], "day": "Wed"}, "write": writes[op["kind"]]}
+
+    return serve(monkeypatch, {
+        "/v1/week": lambda p: {"source": {}, "grid": {}, "terminal": {**p["terminal"], "players": len(p.get("pool", []))}},
+        "/v1/terminal/macro": lambda p: {"picks": [], "about": p["ask"]["name"], "ms": 1.0},
+        "/v1/terminal/plan": plan,
+    })
+
+
+def test_the_terminal_reads_the_sample_week_as_a_team_s(client, terminal):
+    r = post(client, "/terminal/week", tz="America/Chicago", sent=[{"do": "roster", "add": CAMARA, "drop": HART}])
+    assert r.status_code == 200, r.text
+    assert r.json()["data"] == {"team_id": 1, "team_name": "Paint Beasts", "tz": "America/Chicago", "players": 0}
+    [(path, sent)] = terminal
+    tomorrow = [p["player_id"] for p in sent["facts"]["boards"][2]["players"]]
+    assert path == "/v1/week" and CAMARA in tomorrow and HART not in tomorrow and "market" not in sent
+    # With the market, its free agents are named too.
+    r = post(client, "/terminal/week", market=True)
+    assert r.json()["data"]["players"] > 0 and terminal[-1][1]["market"] is True
+
+
+def test_a_macro_on_the_sample_week_names_its_free_agents_only_for_fa(client, terminal):
+    r = post(client, "/terminal/macros/fa", day=2, n=5)
+    assert r.status_code == 200, r.text
+    assert r.json()["data"] == {"picks": [], "about": "fa"}                 # the service's timing stays behind
+    [(path, sent)] = terminal
+    assert path == "/v1/terminal/macro" and sent["ask"] == {"name": "fa", "n": 5, "day": 2, "tz": None}
+    assert sent["pool"] and sent["desk"]["sample"] is True
+    post(client, "/terminal/macros/bench")
+    assert terminal[-1][1]["pool"] == []
+    assert post(client, "/terminal/macros/everyone").status_code == 422
+
+
+@pytest.mark.parametrize("op,sent", [
+    ({"kind": "swap", "a": MAXEY, "b": HART}, {"do": "lineup", "day": 2, "moves": [[MAXEY, UT], [HART, PG]]}),
+    ({"kind": "drop", "p": HART}, {"do": "roster", "add": None, "drop": HART}),
+    ({"kind": "add", "fa": CAMARA, "drop": HART}, {"do": "pickup", "add": CAMARA, "drop": HART, "day": 3})])
+def test_a_write_on_the_sample_is_planned_with_the_send_that_makes_it(client, terminal, op, sent):
+    r = post(client, "/terminal/plans", day=2, op=op, sent=[{"do": "protect", "player": KESSLER}])
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data == {"plan": {"kind": op["kind"], "team": "Paint Beasts", "day": "Wed"}, "sent": sent}
+    [(path, asked)] = terminal
+    assert path == "/v1/terminal/plan" and asked["ask"]["day"] == 2 and asked["desk"]["protected"] == [KESSLER]
+    assert bool(asked["pool"]) == (op["kind"] == "add")
+
+
+def test_a_write_the_sample_can_t_take_is_refused_as_a_team_s(client, terminal):
+    r = post(client, "/terminal/plans", op={"kind": "bench", "p": WHITE})
+    assert r.status_code == 400 and r.json()["error_code"] == "TERMINAL_PLAN_REFUSED"
+    assert r.json()["message"] == "Derrick White is on the bench already"
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/terminal/week", {"tz": "Mars/Olympus"}), ("/terminal/macros/out", {"tz": "Mars/Olympus"}),
+    ("/terminal/plans", {"op": {"kind": "start", "p": WHITE}, "tz": "Mars/Olympus"})])
+def test_the_terminal_on_the_sample_refuses_a_zone_that_isn_t_one(client, terminal, path, body):
+    r = post(client, path, **body)
+    assert r.status_code == 400 and r.json()["error_code"] == "TZ_INVALID" and terminal == []
+
+
+def test_a_terminal_ask_after_a_send_the_sample_can_t_take_is_refused(client, terminal):
+    r = post(client, "/terminal/week", sent=[{"do": "roster", "add": HART}])
+    assert r.status_code == 422 and r.json()["error_code"] == "ROSTER_TRANSACTION_INVALID" and terminal == []
