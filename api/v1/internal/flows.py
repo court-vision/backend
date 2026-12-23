@@ -11,6 +11,7 @@ service with the shared pipeline bearer token.
     POST /v1/internal/flows/asks/{team}/store       store what the user asked Dime to do, under its id
     POST /v1/internal/flows/asks/{team}/cancel      call one off
     POST /v1/internal/flows/asks/{team}/run         start the team's asks that are due
+    POST /v1/internal/flows/questions/redact        the daily sweep of old question texts
     POST /v1/internal/flows/timers                  every timer the rows call for
 
 What each step takes and answers is in schemas/flows.py. These routes and models are written out as the
@@ -36,12 +37,13 @@ from schemas.flows import (
     LaneStepResp,
     PickupAnswer,
     PickupStepResp,
+    RetentionStepResp,
     ScheduleAsk,
     SchedulePickup,
     StartLane,
     TimersStepResp,
 )
-from services import ask_flow, flow_timers, lane_flow, pickup_flow
+from services import ask_flow, flow_timers, lane_flow, pickup_flow, retention_flow
 
 router = APIRouter(prefix="/flows", tags=["internal flows"], dependencies=[Security(verify_pipeline_token)])
 
@@ -110,6 +112,13 @@ async def cancel_ask(team_id: int, req: CancelAsk):
 async def run_asks(team_id: int):
     """Start the team's oldest ask that is due, as a check-in that goes on by itself."""
     return _ask(await ask_flow.run(team_id))
+
+
+@router.post("/questions/redact", response_model=RetentionStepResp)
+async def redact_old_questions():
+    """Clear the text and context of every question past its 90 days, and say when the next sweep is."""
+    got = await retention_flow.sweep()
+    return RetentionStepResp(status=ApiStatus.SUCCESS, message="redacted", data=got)
 
 
 @router.post("/timers", response_model=TimersStepResp)

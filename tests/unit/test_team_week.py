@@ -232,6 +232,7 @@ def test_without_today_s_board_no_day_is_read_and_today_is_not_known(reads):
     facts = asyncio.run(svc.read_facts(TEAM))
     assert reads.asked["boards"] == [None]
     assert facts.body["boards"] == [None] * 7 and facts.body["today_day"] is None
+    assert facts.unread is True
 
 
 def test_another_provider_has_no_boards(reads):
@@ -240,6 +241,7 @@ def test_another_provider_has_no_boards(reads):
     assert reads.asked["boards"] == []
     assert facts.body["boards"] == [None] * 7 and facts.body["today_day"] is None
     assert facts.body["live"] is not None
+    assert facts.unread is False                                    # none to read, so none went unread
 
 
 def test_a_team_with_no_matchup_now_has_no_week(reads):
