@@ -353,6 +353,16 @@ class FakeRedis:
             self.expires[key] = self.now + px / 1000
         return True
 
+    async def delete(self, *keys):
+        self._check()
+        gone = 0
+        for key in keys:
+            if self._live(key) is not None:
+                gone += 1
+            self.values.pop(key, None)
+            self.expires.pop(key, None)
+        return gone
+
     async def eval(self, script, numkeys, *args):
         from core import shared_state
 

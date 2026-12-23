@@ -35,6 +35,14 @@ def test_counters(shared_redis):
     assert run(shared_state.read_counter("writes")) == 2
 
 
+def test_a_kept_value_is_let_go_of_once(shared_redis):
+    run(shared_state.keep("plan:1", "x", ttl_s=60))
+    assert run(shared_state.read_kept("plan:1")) == "x"
+    assert run(shared_state.forget("plan:1")) is True
+    assert run(shared_state.read_kept("plan:1")) is None
+    assert run(shared_state.forget("plan:1")) is False     # a second caller finds it gone
+
+
 def test_a_counter_made_again_starts_above_the_one_lost(shared_redis, monkeypatch):
     """Redis lost the counter (evicted, restarted without persistence): the new one starts at
     the clock, so it never comes back to a value the old one held."""

@@ -49,6 +49,8 @@ matchup's `streaming_line.MatchupLine`, with your players' points per game besid
 - What the terminal reads to manage a team day to day (`terminal_read`, asked by
   `services.terminal_reads`): the matchup spot against spot, the free agents by what each adds, the
   roster, a night's games and the scheduled pickups, on the same week.
+- Step 2c adds its writes (`terminal_plan`, asked by `services.week_desk`): what `swap`, `start`,
+  `bench`, `drop` and `add` would do on that week, and the write that makes it.
 """
 
 from __future__ import annotations
@@ -86,6 +88,7 @@ PATHS = {
     "week_desk_market": "/v1/desk/pool",
     "terminal_macro": "/v1/terminal/macro",
     "terminal_read": "/v1/terminal/read",
+    "terminal_plan": "/v1/terminal/plan",
 }
 # A projection plays 10,000 runs in tens of milliseconds; a move plays two. A user waits on these.
 TIMEOUT = httpx.Timeout(10.0, connect=0.5)
@@ -120,7 +123,10 @@ TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
             # A macro is at most 40 weeks worked out (`@fa`), a few milliseconds; the terminal waits on it
             "terminal_macro": httpx.Timeout(2.0, connect=0.5),
             # A read is a week laid out once, or 150 times for the free agents; the terminal waits on it
-            "terminal_read": httpx.Timeout(2.0, connect=0.5)}
+            "terminal_read": httpx.Timeout(2.0, connect=0.5),
+            # A write's plan is a few milliseconds of work; the terminal waits on it, and a send plans
+            # it again before ESPN is asked
+            "terminal_plan": httpx.Timeout(2.0, connect=0.5)}
 # Answered with or without engine state: the day's plan orders by the board's own values when the
 # engine has none (`services.day_plan`), the streamer list by the stored averages (`services.stream_rank`).
 # A draft board before opening night carries every fact itself, and one in season stands on the
@@ -128,10 +134,10 @@ TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
 # values the same pool the same way, and the mock seats draft by the market's order, which needs no
 # engine at all. The category scores of a pool of stat lines read only the lines sent. A team's week
 # and its desk read only the facts sent: the prices are the ones the boards and the free agents carry.
-# So do the terminal's macros and reads, on the same week.
+# So do the terminal's macros, reads and writes, on the same week.
 ENGINE_OPTIONAL = frozenset({"day_plan", "streamers_rank", "draft_board", "draft_recap", "draft_mock",
                              "stats_categories", "team_week", "week_desk", "week_desk_market",
-                             "terminal_macro", "terminal_read"})
+                             "terminal_macro", "terminal_read", "terminal_plan"})
 # The engine's stat keys and minutes, the stats its line carries, and the double-double and
 # triple-double, which the service prices as the line's chance of one (`fantasy::scoring::tens`).
 ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min",
