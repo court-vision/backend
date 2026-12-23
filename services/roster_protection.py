@@ -221,6 +221,23 @@ def _day(d) -> str:
     return f"{d:%a}"
 
 
+def lane_words(name: str) -> str:
+    """A stream lane that would drop him, as protecting him says it is stopped."""
+    return f"the stream lane on {name}'s spot"
+
+
+def pickup_words(day, add: str) -> str:
+    """A scheduled pickup that would drop him, as protecting him says it is cancelled."""
+    return f"{_day(day)}'s pickup of {add}"
+
+
+async def would_cancel(team_id: int, player_id: int, name: str) -> list[str]:
+    """What protecting him now would cancel, in the words `protect` answers with."""
+    lanes = await run_db("protections.lanes", _lanes_holding, team_id, player_id)
+    pickups = await run_db("protections.pickups", _pickups_dropping, team_id, player_id)
+    return [*(lane_words(name) for _ in lanes), *(pickup_words(p.nba_date, p.add_name) for p in pickups)]
+
+
 class RosterProtectionService:
 
     @staticmethod
@@ -285,7 +302,7 @@ class RosterProtectionService:
             try:
                 await StreamLaneService.stop(team, lane.id, why=dict(reason=LANE_STOPPED))
                 cancelled.append(ProtectionCancelled(kind="lane", id=lane.id,
-                                                     summary=f"the stream lane on {name}'s spot"))
+                                                     summary=lane_words(name)))
             except StreamLaneBusy:
                 # Its pickup is being made: the check before ESPN refuses it unless it was out already,
                 # and the lane's next decision ends the lane (`StreamLaneService._decide_team`).
@@ -296,9 +313,9 @@ class RosterProtectionService:
             outcome, _row = await pickup_flow.cancel(team.team_id, pickup.id)
             if outcome == "cancelled":
                 cancelled.append(ProtectionCancelled(kind="pickup", id=pickup.id,
-                                                     summary=f"{_day(pickup.nba_date)}'s pickup of {pickup.add_name}"))
+                                                     summary=pickup_words(pickup.nba_date, pickup.add_name)))
             elif outcome == "in_progress":
-                busy.append(f"{_day(pickup.nba_date)}'s pickup of {pickup.add_name}")
+                busy.append(pickup_words(pickup.nba_date, pickup.add_name))
         return cancelled, busy
 
     @staticmethod

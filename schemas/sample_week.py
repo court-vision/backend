@@ -176,8 +176,8 @@ class SampleTerminalPlanData(ApiModel):
     plan: dict[str, Any] = Field(description="What the write does, as the shell prints it (`Plan`), without an id: "
                                              "the sample keeps no plans")
     # An object, as `SentLane.plan` is: a model both asked with and answered is documented twice.
-    sent: dict[str, Any] = Field(description="What a `y` adds to `sent`: a lineup, lineups, roster, pickup or "
-                                             "cancel_pickup send")
+    sent: dict[str, Any] = Field(description="What a `y` adds to `sent`: a lineup, lineups, roster, pickup, "
+                                             "cancel_pickup, protect or unprotect send")
 
 
 class SampleTerminalPlanResp(BaseResponse):
