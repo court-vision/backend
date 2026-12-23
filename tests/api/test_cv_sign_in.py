@@ -99,12 +99,14 @@ def test_every_other_internal_route_refuses_a_good_token(terminal):
             continue
         r = terminal.request(method, _filled(path), headers=BEARER)
         assert r.json()["error_code"] in REFUSALS, f"{method} {path} answered {r.status_code}"
-    assert sorted(opened) == [
+    # The terminal's own routes are its by their address, however many there are.
+    own = [route for route in opened if " /v1/internal/terminal/" in route]
+    assert "GET /v1/internal/terminal/{team_id}/week" in own
+    assert sorted(set(opened) - set(own)) == [
         "DELETE /v1/internal/cv/me",
         "GET /v1/internal/cv/me",
         "GET /v1/internal/teams/",
         "GET /v1/internal/teams/overview",
-        "GET /v1/internal/terminal/{team_id}/week",
         "POST /v1/internal/ai/conversations",
         "POST /v1/internal/ai/conversations/{conversation_id}/turns",
     ]
@@ -114,6 +116,11 @@ def test_the_host_header_cant_dress_up_a_path(terminal):
     """`request.url` is built with the Host header, so a caller could write an open path into it."""
     r = terminal.get("/v1/internal/connections/", headers={**BEARER, "Host": "x/v1/internal/terminal/1/week?"})
     assert r.status_code in (400, 403)
+
+
+def test_the_app_maps_crawl_writes_nothing_with_a_cv_token_either(terminal):
+    r = terminal.delete("/v1/internal/cv/me", headers={**BEARER, "X-App-Map-Crawl": "1"})
+    assert (r.status_code, r.json()["error_code"]) == (403, "APP_MAP_READ_ONLY")
 
 
 def test_a_browser_session_still_goes_to_clerk(terminal):

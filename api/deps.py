@@ -17,7 +17,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from peewee import JOIN
 
 from core import cv_tokens
-from core.clerk_auth import get_current_user, security
+from core.clerk_auth import get_current_user, refuse_app_map_writes, security
 from core.errors import AuthenticationError, BadRequestError, NotFoundError
 from db.base import run_db
 from db.models.users import User
@@ -95,6 +95,7 @@ async def signed_in_user(
         raise AuthenticationError("CV_TOKEN_INVALID", "This terminal is signed out. Run cv login.")
     # The path the router matched on: `request.url` is built with the Host header, which the caller writes.
     cv_tokens.refuse_other_routes(request.method, request.scope["path"])
+    refuse_app_map_writes(request)   # as for a Clerk session: whoever is signed in
     structlog.contextvars.bind_contextvars(cv_token_id=cv_user.token_id)
     request.state.cv_token_id = cv_user.token_id
     return {"clerk_user_id": cv_user.clerk_user_id, "email": None, "user_id": cv_user.user_id}

@@ -108,6 +108,19 @@ def test_a_bare_swid_is_redacted(url):
 
 
 @pytest.mark.unit
+def test_cvs_secrets_are_redacted_with_no_key_in_front():
+    """A frame's locals go as text: what a DB call was handed, a request model's repr."""
+    from core.cv_tokens import DEVICE_PREFIX, TOKEN_PREFIX
+    from schemas.cv_sign_in import CvLoginClaimReq
+
+    code, token = f"{DEVICE_PREFIX}Zk-3_x9Q", f"{TOKEN_PREFIX}aB_4-c7D"
+    scrubbed = scrub_request({"vars": {"args": [f"'{code}'"], "req": repr(CvLoginClaimReq(device_code=code)),
+                                       "call": f"user_of('{token}')", "fn": "cv_sign_in.claim"}})
+    assert scrubbed["vars"] == {"args": [f"'{FILTERED}'"], "req": f"CvLoginClaimReq(device_code='{FILTERED}')",
+                                "call": f"user_of('{FILTERED}')", "fn": "cv_sign_in.claim"}
+
+
+@pytest.mark.unit
 def test_init_sentry_is_a_noop_without_a_dsn():
     settings = SimpleNamespace(
         sentry_dsn=None,

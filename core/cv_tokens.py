@@ -22,6 +22,9 @@ log = get_logger("auth")
 
 # Tells our token from a Clerk session token (a JWT, `eyJ…`) and from an API key (`cv_…`).
 TOKEN_PREFIX = "cvt_"
+# A login's long code, which trades for a token. Named too, so error reports can blank both by
+# sight (core/telemetry.py).
+DEVICE_PREFIX = "cvd_"
 
 _ANY = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE"})
 

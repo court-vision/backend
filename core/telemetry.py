@@ -69,6 +69,10 @@ _QUERY_SECRET_RE = re.compile(
 # takes it in the URL path, where there is no `swid=` to key on.
 _SWID_RE = re.compile(r"(?i)(?:\{|%7B)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\}|%7D)")
 
+# cv's token and a login's long code (core/cv_tokens.py), wherever they stand: a frame's locals are
+# sent as text, with no key in front (`args` of a DB call, a request model's repr).
+_CV_SECRET_RE = re.compile(r"\bcv[td]_[A-Za-z0-9_-]+")
+
 _MAX_DEPTH = 16
 
 
@@ -79,6 +83,7 @@ def is_sensitive_key(key: Any) -> bool:
 
 def scrub_string(value: str) -> str:
     value = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}={FILTERED}", value)
+    value = _CV_SECRET_RE.sub(FILTERED, value)
     return _SWID_RE.sub(FILTERED, value)
 
 

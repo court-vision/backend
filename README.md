@@ -246,7 +246,7 @@ All routes are prefixed under `/v1`. The server exposes two route groups:
 
 ### Public Routes (`/v1/...`)
 
-No authentication required. Rate-limited to **100 requests/minute per endpoint per IP**. Supplying an unverified `X-API-Key` header does not change this quota. The SQLMate visual-query route has its own 30/minute quota.
+No authentication required. Rate-limited to **100 requests/minute per endpoint per IP**. Supplying an unverified `X-API-Key` header does not change this quota. The SQLMate visual-query route has its own 30/minute quota, and signing in to cv has its own two (below).
 
 | Method | Path | Description |
 |---|---|---|
@@ -275,8 +275,8 @@ No authentication required. Rate-limited to **100 requests/minute per endpoint p
 | `GET` | `/v1/schedule/weeks` | All NBA schedule weeks with dates and current week |
 | `GET` | `/v1/live/players/today` | Live box score stats for all players with games today (~60s cadence) |
 | `GET` | `/v1/live/scoreboard` | Live scoreboard from NBA CDN (real-time game status) |
-| `POST` | `/v1/cv/login` | Start signing a terminal in (`cv login`): a short code to approve on Court Vision, and the terminal's own long one |
-| `POST` | `/v1/cv/login/token` | How that login stands, and cv's token, once, when it was approved |
+| `POST` | `/v1/cv/login` | Start signing a terminal in (`cv login`): a short code to approve on Court Vision, and the terminal's own long one. 10 a minute |
+| `POST` | `/v1/cv/login/token` | How that login stands, and cv's token, once, when it was approved. 120 a minute |
 
 #### Analytics Routes (API Key Required)
 

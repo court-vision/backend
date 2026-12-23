@@ -25,7 +25,7 @@ from typing import Optional
 
 from peewee import IntegrityError
 
-from core.cv_tokens import TOKEN_PREFIX
+from core.cv_tokens import DEVICE_PREFIX, TOKEN_PREFIX
 from core.errors import NotFoundError, ServiceUnavailableError
 from core.logging import get_logger
 from db.base import db
@@ -100,7 +100,7 @@ def start(name: str) -> StartedLogin:
     """A login for a terminal to show and wait on."""
     now = _now()
     _drop_stale(now)
-    device_code = secrets.token_urlsafe(32)
+    device_code = f"{DEVICE_PREFIX}{secrets.token_urlsafe(32)}"
     expires_at = now + LOGIN_LIVES
     for _ in range(5):
         code = _new_code()
