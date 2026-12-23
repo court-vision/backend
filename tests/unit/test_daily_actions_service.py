@@ -624,6 +624,26 @@ def test_a_protected_player_is_neither_sent_as_a_drop_nor_weighed(harness, prote
     assert harness.swap_calls[-1]["evidence"].season == {12: 18.0}
 
 
+@pytest.mark.unit
+def test_a_player_a_move_made_drops_is_never_the_suggested_drop(harness, monkeypatch):
+    """A pickup made after today's tip drops 11 from tomorrow (services/flagged_drops.py): the drop
+    suggestion and the swap read the board that holds him, as the fill does."""
+    from services import flagged_drops
+    harness.board = state(full_board({
+        11: player(11, "P11", BE, game=False, value=8.0).model_copy(update={"live_season": 8.0}),
+        12: player(12, "P12", BE, game=False, value=18.0).model_copy(update={"live_season": 18.0}),
+    }))
+    harness.pool = pool(pick(99, "Victor Wembanyama", value=30.0))
+    harness.swap = (99, 12)
+
+    async def held_board(team_id, league_info, state_, **kw):
+        return flagged_drops.held(state_, frozenset({11}))
+
+    monkeypatch.setattr(flagged_drops, "held_board", held_board)
+    assert rows(read()) == [("add_drop", 99, 12)]
+    assert harness.swap_calls[-1]["evidence"].season == {12: 18.0}
+
+
 # ---- what each figure is: the drop on the season, the pickup on its night -------------------------------
 
 

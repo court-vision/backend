@@ -69,7 +69,7 @@ from db.models.ai_conversations import AiProposal
 from db.models.nba.games import Game
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
-from services import day_plan, roster_protection, schedule_service, steering
+from services import day_plan, flagged_drops, roster_protection, schedule_service, steering
 from services.acquisitions import budget_block
 from services.ai import prices as ai_prices
 from services.ai.fantasy import MoveInput, ProjectMatchupInput, _first_open_day, _identities, project_matchup
@@ -605,6 +605,9 @@ async def _problems(team: Any, league_info: LeagueInfo, state: LineupState, kind
         # chip's; a move for today is a transaction, another chip. The expiry normally gets here first.
         problems.append(f"{_day_label(nba_date)} has begun on ESPN, so a pickup can no longer be scheduled for it; "
                         "ask for the move again.")
+    if drop is not None and drop.espn_id in await flagged_drops.read(team.team_id, league_info, state,
+                                                                     slots=_roster_slots(team)):
+        problems.append(flagged_drops.words(drop.name))
     if drop is not None and drop.espn_id in await roster_protection.ids(team.team_id):
         # The roster lock, in the words that tell Dime what to do instead (the prompt and its reads
         # already say who is protected; this is the backstop)
@@ -761,6 +764,8 @@ class _DayBoard:
     nba_date: date
     scoring_period_id: int
     state: LineupState
+    # Today's players a move already made drops (services/flagged_drops.py), held in `state`
+    dropped: frozenset[int] = frozenset()
 
 
 async def _day_board(team: Any, league_info: LeagueInfo, day: Optional[int]) -> _DayBoard:
@@ -786,7 +791,9 @@ async def _day_board(team: Any, league_info: LeagueInfo, day: Optional[int]) -> 
     period = state.scoring_period_id + (nba_date - board_date).days
     if nba_date != board_date:
         state = await _board(team, league_info, scoring_period_id=period)
-    return _DayBoard(index, today_index, nba_date, period, state)
+        return _DayBoard(index, today_index, nba_date, period, state)
+    dropped = await flagged_drops.read(team.team_id, league_info, state, slots=_roster_slots(team))
+    return _DayBoard(index, today_index, nba_date, period, flagged_drops.held(state, dropped), dropped)
 
 
 def _move_view(m: Move, names: dict[int, Any]) -> dict[str, Any]:
@@ -896,13 +903,19 @@ def _resolve_moves(state: LineupState, wanted: Sequence[LineupMoveInput]) -> lis
     return moves
 
 
-def _lineup_problems(state: LineupState, moves: Sequence[Move]) -> list[str]:
+def _lineup_problems(state: LineupState, moves: Sequence[Move],
+                     dropped: Collection[int] = frozenset()) -> list[str]:
     """Why the moves can't be sent as they stand, as the Week desk's own check would say; [] when
-    they can. The check reads every move, so a chip with two problems names both."""
+    they can. The check reads every move, so a chip with two problems names both. A move of a
+    player a move already made drops (`dropped`) says so, in place of his lock."""
     problems: list[str] = []
     if not state.can_write:
         problems.append(f"Roster changes are blocked for this team ({state.write_blocked_reason or 'unknown reason'}).")
-    problems += [e.message for e in validate_moves(planner_players(state), slot_counts_of(state), list(moves))]
+    names = {p.player_id: p.name for p in state.players}
+    gone = [m.player_id for m in moves if m.player_id in dropped]
+    problems += [flagged_drops.words(names.get(pid, str(pid))) for pid in dict.fromkeys(gone)]
+    errors = validate_moves(planner_players(state), slot_counts_of(state), list(moves))
+    problems += [e.message for e in errors if e.player_id not in dropped]
     return problems
 
 
@@ -929,7 +942,7 @@ async def propose_lineup(user_id: int, conversation_id: int, team: Any, league_i
         moves = list(plan.moves)
     else:
         moves = _resolve_moves(state, args.moves or [])
-    problems = _lineup_problems(state, moves)
+    problems = _lineup_problems(state, moves, board.dropped)
     if problems:
         raise AppError("AI_PROPOSAL_INVALID", " ".join(problems[:3]))
 
@@ -977,7 +990,8 @@ async def check(proposal_id: int, user_id: int, team: Any, league_info: LeagueIn
         moves = live_moves(board, row)
         if not moves:
             return chip_of(row, now), ["This lineup is already set on ESPN."]
-        return chip_of(row, now), _lineup_problems(board, moves)
+        dropped = await flagged_drops.read(team.team_id, league_info, board, slots=_roster_slots(team))
+        return chip_of(row, now), _lineup_problems(flagged_drops.held(board, dropped), moves, dropped)
     add = _Who(row.add_player_id, row.add_nba_id, row.add_name, row.add_team) if row.add_player_id else None
     drop = _Who(row.drop_player_id, row.drop_nba_id, row.drop_name, row.drop_team) if row.drop_player_id else None
     return chip_of(row, now), await _problems(team, league_info, board, row.kind, add, drop, row.nba_date)
