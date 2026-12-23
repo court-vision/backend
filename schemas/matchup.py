@@ -214,6 +214,8 @@ class DailyMatchupPlayerStats(ApiModel):
     position: str
     nba_player_id: Optional[int] = None        # Resolved NBA player ID
     had_game: bool                             # Whether their team had a game that day
+    opponent: Optional[str] = None             # "vs LAL" or "@ BOS": today's entries are read before the tip too
+    game_time_et: Optional[str] = None         # "19:30"
     lineup_slot: Optional[str] = None          # e.g. "PG", "UT", "BE", "IR" — that day's slot
     lineup_slot_id: Optional[int] = None
     injury_status: Optional[str] = None        # as the provider reported it that day

@@ -138,6 +138,15 @@ def index_games(games: Iterable[Any]) -> tuple[set[str], dict[str, Any]]:
     return teams_playing, team_game_map
 
 
+def game_words(team: str, team_game_map: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
+    """Whom a team plays on the day ("vs LAL", "@ BOS") and its tip ("19:30", ET); None and None on a day off."""
+    game = team_game_map.get(team)
+    if game is None:
+        return None, None
+    opponent = f"vs {game.away_team_id}" if game.home_team_id == team else f"@ {game.home_team_id}"
+    return opponent, str(game.start_time_et) if game.start_time_et else None
+
+
 def score_stat_row(row: Any, scoring: ResolvedScoring) -> float:
     """League-weighted fantasy points for one stat row (stored fpts when weights are default)."""
     points = scoring.points
@@ -146,10 +155,10 @@ def score_stat_row(row: Any, scoring: ResolvedScoring) -> float:
     return round(points.score(StatLine.from_game_row(row)), 1)
 
 
-def build_past_roster(roster: Iterable[Any], resolve: Callable[[Any], Optional[int]], teams_playing: set[str],
+def build_past_roster(roster: Iterable[Any], resolve: Callable[[Any], Optional[int]], team_game_map: dict[str, Any],
                       nba_id_to_stats: dict[int, Any], scoring: ResolvedScoring, *,
                       with_slots: bool = False) -> list[DailyMatchupPlayerStats]:
-    """Box scores for a roster on a past day.
+    """Box scores for a roster on a past day, or today: until a game is stored, whom he plays and when.
 
     `with_slots` is for a roster that is really that day's (a snapshot or
     ESPN's history): each player's slot comes through and the rows sit in
@@ -161,13 +170,16 @@ def build_past_roster(roster: Iterable[Any], resolve: Callable[[Any], Optional[i
         nba_id = resolve(p)
         stats = nba_id_to_stats.get(nba_id) if nba_id else None
         slot_id = getattr(p, "lineup_slot_id", None) if with_slots else None
+        opponent, game_time = game_words(p.team, team_game_map)
         result.append(DailyMatchupPlayerStats(
             player_id=p.player_id,
             name=p.name,
             team=p.team,
             position=p.position,
             nba_player_id=nba_id,
-            had_game=p.team in teams_playing,
+            had_game=p.team in team_game_map,
+            opponent=opponent,
+            game_time_et=game_time,
             lineup_slot=getattr(p, "lineup_slot", None) if with_slots else None,
             lineup_slot_id=slot_id,
             injury_status=getattr(p, "injury_status", None) if with_slots else None,
@@ -186,16 +198,11 @@ def build_future_roster(roster: Iterable[Any], team_game_map: dict[str, Any],
                         resolve: Callable[[Any], Optional[int]]) -> list[DailyMatchupFuturePlayer]:
     result: list[DailyMatchupFuturePlayer] = []
     for p in roster:
-        game = team_game_map.get(p.team)
-        opponent = None
-        game_time = None
-        if game:
-            opponent = f"vs {game.away_team_id}" if game.home_team_id == p.team else f"@ {game.home_team_id}"
-            game_time = str(game.start_time_et) if game.start_time_et else None
+        opponent, game_time = game_words(p.team, team_game_map)
         result.append(DailyMatchupFuturePlayer(
             player_id=p.player_id, nba_player_id=resolve(p),
             name=p.name, team=p.team, position=p.position,
-            has_game=game is not None, opponent=opponent, game_time_et=game_time,
+            has_game=p.team in team_game_map, opponent=opponent, game_time_et=game_time,
             injured=p.injured, injury_status=p.injury_status,
         ))
     result.sort(key=lambda x: (0 if x.has_game else 1, x.name))
@@ -249,16 +256,16 @@ def build_day(md: MatchupData, target_date: date, today: date, period_start: dat
     else:
         day_type = "future"
 
-    teams_playing, team_game_map = index_games(games_on_date)
+    _, team_game_map = index_games(games_on_date)
     comparison: Optional[CategoryComparison] = None
     sides = rosters or DayRosters()
 
     if day_type in ("past", "today"):
         your_players = sides.your.players if sides.your.players is not None else md.your_team.roster
         opp_players = sides.opp.players if sides.opp.players is not None else md.opponent_team.roster
-        your_roster = build_past_roster(your_players, resolve, teams_playing, nba_id_to_stats, scoring,
+        your_roster = build_past_roster(your_players, resolve, team_game_map, nba_id_to_stats, scoring,
                                         with_slots=sides.your.dated)
-        opp_roster = build_past_roster(opp_players, resolve, teams_playing, nba_id_to_stats, scoring,
+        opp_roster = build_past_roster(opp_players, resolve, team_game_map, nba_id_to_stats, scoring,
                                        with_slots=sides.opp.dated)
         your_total, your_cats = team_day_totals(your_roster, scoring, active_only=sides.your.dated)
         opp_total, opp_cats = team_day_totals(opp_roster, scoring, active_only=sides.opp.dated)
