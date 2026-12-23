@@ -94,7 +94,11 @@ async def store(team_id: int, req: ScheduleAsk) -> AskAnswer:
         return await _answer("not_found", team_id)
     if now > req.good_until and await asks.get(req.ask_id) is None:
         return await _answer("late", team_id)
-    row = await asks.admit(req.ask_id, req.user_id, team_id, req.conversation_id, req.what, req.due_at, now)
+    try:
+        row = await asks.admit(req.ask_id, req.user_id, team_id, req.conversation_id, req.what, req.due_at, now,
+                               req.good_until)
+    except flows_client.TooLate:
+        return await _answer("late", team_id)
     return await _answer("stored" if row is not None else "limit", team_id)
 
 

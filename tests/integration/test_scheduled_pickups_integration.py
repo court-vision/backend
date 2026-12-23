@@ -116,6 +116,7 @@ def test_a_claim_takes_the_row_when_it_is_due_and_leases_it(user, team):
         got = svc._claim_due(NOW, row.id)
         assert (got.id, got.attempts, got.next_attempt_at, got.last_attempt_at) == (row.id, 1, NOW + svc.LEASE, NOW)
         assert got.reason == "in_progress" and svc._claim_due(NOW, row.id) is None           # leased
+        ScheduledPickup.update(reason=None).where(ScheduledPickup.id == row.id).execute()    # through: the next can go
     # after the lease the row is claimable again, and the attempt count keeps growing
     assert svc._claim_due(NOW + svc.LEASE, due.id).attempts == 2
     assert ScheduledPickup.get_by_id(elapsed.id).attempts == 1                               # only the one asked for
@@ -244,8 +245,9 @@ def test_cancel_waits_out_an_attempt_that_holds_the_row(user, team):
 def test_cancel_goes_through_once_a_dead_attempts_lease_ran_out_unless_its_write_is_out(user, team):
     quiet = _pickup(user, team, add=1)
     sent = _pickup(user, team, add=2)
-    claimed = {r.add_player_id: svc._claim_due(NOW, r.id) for r in (quiet, sent)}
-    assert svc._mark_in_flight(sent.id, claimed[2].attempts, _audit(user, team).id, NOW, NOW + svc.LEASE)
+    svc._claim_due(NOW, quiet.id)
+    ScheduledPickup.update(next_attempt_at=NOW).where(ScheduledPickup.id == quiet.id).execute()  # its lease ran out
+    assert svc._mark_in_flight(sent.id, svc._claim_due(NOW, sent.id).attempts, _audit(user, team).id, NOW, NOW + svc.LEASE)
     later = NOW + svc.LEASE + timedelta(minutes=1)                                            # both workers died
     prior, stored = svc._cancel_pickup(team.team_id, quiet.id, later)
     assert (prior, stored.status) == ("pending", "cancelled")

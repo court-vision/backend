@@ -325,13 +325,17 @@ def _due_clause(Row, now: datetime):
 def _claim_due(now: datetime, pickup_id: int):
     """The row, leased to this attempt, if it is due: bump attempts, push next_attempt_at by the
     lease, mark the attempt running (reason IN_PROGRESS, which a cancel waits out). None when it
-    isn't due, has ended, or another attempt holds it (nothing sees it as due until the lease ends).
+    isn't due, has ended, or another attempt holds it (nothing sees it as due until the lease ends),
+    and None while another of the team's pickups is being attempted: two at once would read the same
+    board and pick the same seat. The team row's lock makes looking and claiming one step.
 
     A due row that has used up its attempt budget is not claimed again — its last attempts died
     before they could settle or defer it (where `_defer` enforces the budget). It settles here
     as failed max_attempts, keeping its last reason in `detail`, and comes back settled for the
     attempt to report. A row whose write is out is still claimed once past the budget: that attempt
     only reads the board, and learns whether the write landed."""
+    from db.models.teams import Team
+
     Row = _model()
     due = _due_clause(Row, now) & (Row.id == pickup_id)
     with db.atomic():
@@ -341,6 +345,13 @@ def _claim_due(now: datetime, pickup_id: int):
                      .where(due & over).returning(Row).execute())
         if spent:
             return spent[0]
+        row = Row.select(Row.team).where(due).first()
+        if row is None:
+            return None
+        Team.select(Team.team_id).where(Team.team_id == row.team_id).for_update().first()
+        if (Row.select(Row.id).where((Row.team == row.team_id) & (Row.id != pickup_id) & (Row.status == PENDING)
+                                     & (Row.reason == IN_PROGRESS) & (Row.next_attempt_at > now)).exists()):
+            return None
         rows = list(Row.update(next_attempt_at=now + LEASE, attempts=Row.attempts + 1, last_attempt_at=now,
                                reason=IN_PROGRESS, updated_at=now)
                     .where(due).returning(Row).execute())

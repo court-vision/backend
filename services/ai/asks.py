@@ -184,15 +184,16 @@ def _next_id() -> int:
 
 @db_operation("ai.ask_admit")
 def admit(ask_id: int, user_id: int, team_id: int, conversation_id: int, what: str, due_at: datetime,
-          now: datetime) -> Optional[AiAsk]:
+          now: datetime, good_until: Optional[datetime] = None) -> Optional[AiAsk]:
     """Save the ask under its id (already there: the step ran before), or None when the team has
     `PER_TEAM` waiting. Two turns at once (two chats) would each count the other's out: the team row's
-    lock makes the count and the insert one step a team."""
+    lock makes the count and the insert one step a team. TooLate past `good_until`."""
     with db.atomic():
         Team.select(Team.team_id).where(Team.team_id == team_id).for_update().first()
         stored = AiAsk.get_or_none(AiAsk.id == ask_id)
         if stored is not None:
             return stored
+        flows_client.in_time(good_until)
         if AiAsk.select().where(AiAsk.team_id == team_id, AiAsk.state == PENDING).count() >= PER_TEAM:
             return None
         return AiAsk.create(id=ask_id, user_id=user_id, team_id=team_id, conversation_id=conversation_id, what=what,

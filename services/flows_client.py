@@ -67,6 +67,17 @@ class FlowsUnavailable(ServiceUnavailableError):
     maybe_taken = True     # Restate may have the command, and may still run it (`_untaken` says when not)
 
 
+class TooLate(Exception):
+    """A step that got its locks after its command's `good_until`: it writes nothing."""
+
+
+def in_time(good_until: Optional[datetime]) -> None:
+    """Called by a step inside its transaction, once it holds the locks it waited for: a wait on a busy
+    database can outlast the caller, who has then been told it didn't happen. Raises TooLate."""
+    if good_until is not None and datetime.now(timezone.utc) > good_until:
+        raise TooLate()
+
+
 def _untaken() -> FlowsUnavailable:
     """The command never reached Restate, so nothing will run it."""
     exc = FlowsUnavailable()

@@ -39,7 +39,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from peewee import IntegrityError
@@ -79,6 +79,8 @@ from services.scheduled_pickup_service import (
 )
 
 log = get_logger("pickup_flow")
+
+TEAM_BUSY = timedelta(seconds=5)     # another of the team's pickups is being attempted: this one looks again then
 
 # What the cancel step answers (`cancel_step`), so what the cancel command can.
 CANCEL_OUTCOMES: tuple[PickupOutcome, ...] = ("cancelled", "not_pending", "in_progress", "not_found")
@@ -212,10 +214,15 @@ def due_at(row: Any) -> Optional[datetime]:
     return max(row.not_before_at, row.next_attempt_at or row.not_before_at)
 
 
-def answer(outcome: PickupOutcome, row: Any = None, error: Optional[PickupRefusal] = None) -> PickupAnswer:
-    """The row goes as the desk shows it: the flow passes it on unread, and `_row` reads it back."""
+def answer(outcome: PickupOutcome, row: Any = None, error: Optional[PickupRefusal] = None,
+           not_before: Optional[datetime] = None) -> PickupAnswer:
+    """The row goes as the desk shows it: the flow passes it on unread, and `_row` reads it back.
+    `not_before`: a pending row isn't due sooner than this."""
+    due = due_at(row) if row is not None else None
+    if due is not None and not_before is not None:
+        due = max(due, not_before)
     return PickupAnswer(outcome=outcome, pickup=to_schema(row).model_dump(mode="json") if row is not None else None,
-                        due_at=due_at(row) if row is not None else None, error=error)
+                        due_at=due, error=error)
 
 
 def _row(got: PickupAnswer) -> Optional[ScheduledPickup]:
@@ -320,8 +327,8 @@ async def cancel_step(pickup_id: int, team_id: int) -> PickupAnswer:
 
 async def attempt(pickup_id: int) -> PickupAnswer:
     """One attempt at the row, if it is due, and the owner emailed when it settles. `waiting` when it
-    isn't due yet or another attempt holds it, `settled` when it had already ended (a rerun of this
-    step finds it so)."""
+    isn't due yet, another attempt holds it or another of the team's pickups is being made, `settled`
+    when it had already ended (a rerun of this step finds it so)."""
     now = datetime.now(timezone.utc)
     if not settings.roster_writes_enabled:
         await run_db("pickup_flow.hold_back", _hold_back, pickup_id, now, now + RETRY)
@@ -337,4 +344,6 @@ async def attempt(pickup_id: int) -> PickupAnswer:
         return answer("not_found")
     if claimed is not None:
         return answer("attempted", row)
-    return answer("waiting" if row.status == PENDING else "settled", row)
+    # Still due, so held up by the team's other pickup: soon, but not at once
+    return answer("waiting" if row.status == PENDING else "settled", row,
+                  not_before=datetime.now(timezone.utc) + TEAM_BUSY)

@@ -130,6 +130,7 @@ from services.scheduled_pickup_service import (
     EXECUTED,
     IN_PROGRESS,
     PENDING,
+    RESTATE,
     _cancel_pickup,
     _window_for,
     et_at,
@@ -542,11 +543,12 @@ def _open_lanes(team_id: int) -> list:
                 .order_by(Lane.created_at, Lane.id))
 
 
-def _insert_lane(lane_fields: dict, event_fields: dict, others: Sequence[tuple[int, int, dict]] = ()):
+def _insert_lane(lane_fields: dict, event_fields: dict, others: Sequence[tuple[int, int, dict]] = (),
+                 good_until: Optional[datetime] = None):
     """The new lane and its first event; refused when its spot already has an open lane, or the
     team has `MAX_LANES`. `others`: the lanes planned again with it, whose projections change too, each
     only while it is active and no decision has claimed it since it was read (a decision writes its
-    own). An id already stored (the step run again) is returned as it is."""
+    own). An id already stored (the step run again) is returned as it is. TooLate past `good_until`."""
     from db.models.teams import Team
     Lane, Event = _models()
     try:
@@ -557,6 +559,7 @@ def _insert_lane(lane_fields: dict, event_fields: dict, others: Sequence[tuple[i
             stored = Lane.get_or_none(Lane.id == lane_fields["id"]) if lane_fields.get("id") else None
             if stored is not None:
                 return stored
+            flows_client.in_time(good_until)
             open_ = Lane.select().where((Lane.team == lane_fields["team"]) & (Lane.status.in_((ACTIVE, PAUSED))))
             if open_.count() >= MAX_LANES:
                 raise StreamLaneLimit()
@@ -663,10 +666,11 @@ def _record_decision(lane_id: int, attempts: int, now: datetime, lane_fields: di
 
 
 def _lane_step(lane_id: int, attempts: Optional[int], now: datetime, lane_fields: dict,
-               event: Optional[dict] = None) -> bool:
+               event: Optional[dict] = None, good_until: Optional[datetime] = None) -> bool:
     """A lane update (and its event) outside a decision: fenced on the claim when `attempts` is
     given. Otherwise it is the user's (pause, resume, stop, notify), on an open lane, and it bumps
-    `attempts` so that a decision already running can no longer write. False when nothing changed."""
+    `attempts` so that a decision already running can no longer write. False when nothing changed.
+    TooLate past `good_until`, with nothing written."""
     Lane, Event = _models()
     if attempts is not None:
         where = _held(Lane, lane_id, attempts)
@@ -674,6 +678,9 @@ def _lane_step(lane_id: int, attempts: Optional[int], now: datetime, lane_fields
         where = (Lane.id == lane_id) & (Lane.status.in_((ACTIVE, PAUSED)))
         lane_fields = {**lane_fields, "attempts": Lane.attempts + 1}
     with db.atomic():
+        if good_until is not None:
+            Lane.select(Lane.id).where(where).for_update().first()
+            flows_client.in_time(good_until)
         if not Lane.update(**lane_fields, updated_at=now).where(where).execute():
             return False
         if event is not None:
@@ -1165,7 +1172,8 @@ class StreamLaneService:
     async def apply_change(lane, req: ChangeLane, now: datetime) -> list[int]:
         """Write a checked change on an open lane, and its event; the pickups it called off. A pause or a
         stop cancels the pickup the lane scheduled first, and refuses while one is being made
-        (StreamLaneBusy). Raises StreamLaneEnded when the lane ended meanwhile."""
+        (StreamLaneBusy). Raises StreamLaneEnded when the lane ended meanwhile, and TooLate for a resume
+        past its `good_until`."""
         quiet = req.status in (PAUSED, ENDED)
         cancelled = await StreamLaneService._cancel_pickups(lane, now) if quiet else []
         changes: dict[str, Any] = {"notify": req.notify} if req.notify is not None else {}
@@ -1182,7 +1190,9 @@ class StreamLaneService:
         elif req.status == ENDED:
             changes.update(status=ENDED, next_decision_at=None, ended_at=now, **why)
             event = dict(action="ended", **why)
-        if not await run_db("lane.change", _lane_step, lane.id, None, now, changes, event):
+        # Only a resume can come too late: a pause or a stop is what its caller does anyway
+        good_until = req.good_until if req.status == ACTIVE else None
+        if not await run_db("lane.change", _lane_step, lane.id, None, now, changes, event, good_until):
             raise StreamLaneEnded()
         if quiet:
             # A decision that was mid-flight is fenced out by the change; one that landed first may have
@@ -1409,7 +1419,7 @@ class StreamLaneService:
                               drop_name=holder.name, drop_team=holder.team, scoring_period_id=period,
                               nba_date=day.nba_date, not_before_at=window.not_before_at,
                               deadline_at=window.deadline_at, status=PENDING, created_at=now, updated_at=now,
-                              lane_id=lane.id)
+                              lane_id=lane.id, timed_by=RESTATE)
                 events.append(dict(action="switch", add_player_id=incoming.player_id, add_name=incoming.name,
                                    drop_player_id=holder.player_id, drop_name=holder.name, **base_event))
             else:

@@ -57,7 +57,7 @@ def flow(monkeypatch):
     async def run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    def insert(lane_fields, event_fields, others):
+    def insert(lane_fields, event_fields, others, good_until):
         if f.fail:
             raise f.fail
         f.inserted.append((lane_fields, event_fields, others))

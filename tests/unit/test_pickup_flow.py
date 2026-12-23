@@ -520,9 +520,10 @@ def test_a_deferred_attempt_answers_its_retry_time(attempts):
 @pytest.mark.unit
 def test_nothing_claimed_answers_waiting_or_settled(attempts):
     h = attempts
-    h.after = row(next_attempt_at=NOW + timedelta(hours=3))   # not due yet, or another attempt holds it
+    later = datetime.now(timezone.utc) + timedelta(hours=3)
+    h.after = row(next_attempt_at=later)                      # not due yet, or another attempt holds it
     got = run(pickup_flow.attempt(9))
-    assert (got.outcome, got.due_at, h.attempted, h.emailed) == ("waiting", NOW + timedelta(hours=3), [], [])
+    assert (got.outcome, got.due_at, h.attempted, h.emailed) == ("waiting", later, [], [])
     h.after = row(status="executed")                          # a rerun of the step after it settled
     got = run(pickup_flow.attempt(9))
     assert (got.outcome, got.due_at, h.emailed) == ("settled", None, [])

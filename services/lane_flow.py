@@ -149,7 +149,9 @@ async def start_step(team_id: int, req: StartLane) -> LaneAnswer:
             updated_at=now,
         ), dict(scoring_period_id=req.start_period, nba_date=req.start_date, action="started", created_at=now,
                 reason=req.reason, detail=req.detail),
-            [(o.lane_id, o.attempts, o.projection) for o in req.others])
+            [(o.lane_id, o.attempts, o.projection) for o in req.others], req.good_until)
+    except flows_client.TooLate:
+        return await _answer("late", team_id)
     except StreamLaneExists:
         return await _answer("exists", team_id)
     except StreamLaneLimit:
@@ -176,6 +178,8 @@ async def change_step(team_id: int, req: ChangeLane, *, direct: bool = False) ->
         req = req.model_copy(update={"status": None})
     try:
         dropped = await StreamLaneService.apply_change(lane, req, now)
+    except flows_client.TooLate:
+        return await _answer("late", team_id)
     except StreamLaneBusy:
         return await _answer("busy", team_id)
     except StreamLaneEnded:

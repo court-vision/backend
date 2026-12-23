@@ -24,9 +24,10 @@ from db.models.stream_lanes import StreamLane, StreamLaneEvent
 from db.models.teams import Team
 from db.models.users import User
 from schemas.flows import ChangeLane, LanePlan, StartLane
-from services import flow_timers, lane_flow
+from services import flow_timers, flows_client, lane_flow, pickup_flow
 from services import scheduled_pickup_service as pickups
 from services import stream_lane_service as lanes
+from services.ai import asks
 
 pytestmark = [pytest.mark.integration]
 
@@ -204,3 +205,46 @@ def test_a_claimed_pickup_is_due_when_its_lease_ends(user, team):
     pickups._claim_due(now, pickup.id)
     _, waiting = lanes._lane_timers(team.team_id, now)
     assert waiting == [(pickup.id, now + pickups.LEASE)]
+
+
+def test_one_of_a_teams_pickups_is_attempted_at_a_time(user, team):
+    """Two at once would read the same board and pick the same seat."""
+    now, other = _now(), _team(user, "Other")
+    first, second = _pickup(user, team, now - timedelta(minutes=1)), _pickup(user, team, now, add=OTHER)
+    elsewhere = _pickup(user, other, now)
+    assert pickups._claim_due(now, first.id).id == first.id
+    assert pickups._claim_due(now, second.id) is None and ScheduledPickup.get_by_id(second.id).attempts == 0
+    assert pickups._claim_due(now, elsewhere.id).id == elsewhere.id           # another team's isn't held up
+    pickups._defer_row(first.id, 1, now, now + timedelta(minutes=2), "espn_unavailable", None, None)
+    assert pickups._claim_due(now, second.id).id == second.id                 # the first is through
+    # An attempt that died holds the team only until its lease ends
+    later = now + pickups.LEASE + timedelta(seconds=1)
+    assert pickups._claim_due(later, first.id).id == first.id
+
+
+def test_a_pickup_held_up_by_the_teams_other_one_looks_again_soon_not_at_once(user, team, monkeypatch):
+    monkeypatch.setattr(settings, "roster_writes_enabled", True)
+    now = _now()
+    first, second = _pickup(user, team, now - timedelta(minutes=1)), _pickup(user, team, now, add=OTHER)
+    pickups._claim_due(now, first.id)
+    got = run(pickup_flow.attempt(second.id))
+    assert got.outcome == "waiting"
+    assert _now() + timedelta(seconds=2) < got.due_at <= _now() + pickup_flow.TEAM_BUSY + timedelta(seconds=2)
+
+
+def test_a_command_that_waited_for_the_database_past_its_time_writes_nothing(user, team):
+    """The step checked the time, then waited for the team's lock: its caller has been told it didn't happen."""
+    past, now = _now() - timedelta(seconds=1), _now()
+    late = _start(user, team, good_until=past)
+    with pytest.raises(flows_client.TooLate):
+        lanes._insert_lane(dict(id=late.lane_id, user=user.user_id, team=team.team_id, holder_player_id=HOLDER,
+                                holder_name="x", original_player_id=HOLDER, original_name="x", start_period=64,
+                                end_period=70, end_date=DAY, next_period=64, created_at=now, updated_at=now),
+                           dict(action="started"), good_until=past)
+    lane = _lane(user, team, None, status="paused")
+    with pytest.raises(flows_client.TooLate):
+        lanes._lane_step(lane.id, None, now, {"status": "active"}, dict(action="resumed"), past)
+    with pytest.raises(flows_client.TooLate):
+        run(asks.admit(900, user.user_id, team.team_id, None, "Start Wemby", now, now, past))
+    assert StreamLane.get_by_id(lane.id).status == "paused" and StreamLaneEvent.select().count() == 0
+    assert AiAsk.select().count() == 0 and StreamLane.select().count() == 1

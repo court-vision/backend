@@ -173,11 +173,11 @@ def h(monkeypatch):
                                           pickup=pickup))
         return svc.Recorded(pickup_id=501 if pickup else None) if h.held else None
 
-    def step(lane_id, attempts, now, lane_fields, event=None):
+    def step(lane_id, attempts, now, lane_fields, event=None, good_until=None):
         h.steps.append(SimpleNamespace(lane_id=lane_id, attempts=attempts, fields=lane_fields, event=event))
         return h.held
 
-    def insert(lane_fields, event_fields, others=()):
+    def insert(lane_fields, event_fields, others=(), good_until=None):
         h.inserted.append((lane_fields, event_fields))
         h.projections.extend(others)
         return SimpleNamespace(team_id=21, user_id=11, ended_at=None, reason=None, detail=None,
