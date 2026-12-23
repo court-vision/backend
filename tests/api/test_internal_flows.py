@@ -1,6 +1,6 @@
 """
-/v1/internal/flows/pickups/{id}/write|cancel|attempt: the Pickup object's steps (durable flows on
-Restate, step 1). The flows service calls them with the pipeline token; a missing or wrong bearer is
+/v1/internal/flows: the steps of the durable flows on Restate (scheduled pickups, stream lanes, asks) and
+the list of timers the rows call for. The flows service calls them with the pipeline token; a missing or wrong bearer is
 refused, the right one reaches the (stubbed) step, and the routes stay out of the OpenAPI schema.
 """
 
@@ -9,8 +9,8 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from core import pipeline_auth
-from schemas.flows import PickupAnswer
-from services import pickup_flow
+from schemas.flows import AskAnswer, LaneAnswer, PickupAnswer, Timer, Timers
+from services import ask_flow, flow_timers, lane_flow, pickup_flow
 
 WEMBY = 5104157
 BASE = "/v1/internal/flows/pickups/41"
@@ -25,13 +25,25 @@ def token(monkeypatch):
 
 
 AUTH = {"Authorization": "Bearer pipe-token"}
+FLOWS = "/v1/internal/flows"
+UNTIL = "2026-12-23T20:00:13+00:00"
+START = {"lane_id": 7, "user_id": 11, "team_id": 21, "holder_player_id": WEMBY, "holder_name": "Victor Wembanyama",
+         "start_period": 64, "start_date": "2026-12-23", "end_period": 69, "end_date": "2026-12-27",
+         "first_decision_at": "2026-12-23T20:00:00+00:00", "notify": "email", "projection": {}, "others": [],
+         "good_until": UNTIL}
+CHANGE = {"lane_id": 7, "team_id": 21, "status": "paused", "good_until": UNTIL}
+ASK = {"ask_id": 5, "user_id": 11, "team_id": 21, "conversation_id": 31, "what": "Start Wemby if he plays",
+       "due_at": "2026-12-23T23:30:00+00:00", "good_until": UNTIL}
+STEPS = [("pickups/41/write", WRITE), ("pickups/41/cancel", {"team_id": 21}), ("pickups/41/attempt", {}),
+         ("lanes/21/start", START), ("lanes/21/change", CHANGE), ("lanes/21/decide", {}),
+         ("asks/21/store", ASK), ("asks/21/cancel", {"ask_id": 5}), ("asks/21/run", {}), ("timers", {})]
 
 
 @pytest.mark.api
-@pytest.mark.parametrize("step, body", [("write", WRITE), ("cancel", {"team_id": 21}), ("attempt", {})])
+@pytest.mark.parametrize("step, body", STEPS)
 def test_the_steps_refuse_a_missing_or_wrong_bearer(client, token, step, body):
-    assert client.post(f"{BASE}/{step}", json=body).status_code in (401, 403)
-    assert client.post(f"{BASE}/{step}", json=body, headers={"Authorization": "Bearer nope"}).status_code == 401
+    assert client.post(f"{FLOWS}/{step}", json=body).status_code in (401, 403)
+    assert client.post(f"{FLOWS}/{step}", json=body, headers={"Authorization": "Bearer nope"}).status_code == 401
 
 
 @pytest.mark.api
@@ -71,8 +83,42 @@ def test_a_business_outcome_is_a_200_answer_not_an_error(client, token, monkeypa
 
 
 @pytest.mark.api
+def test_the_lane_and_ask_steps_reach_theirs_with_the_team_and_answer_the_next_look(client, token, monkeypatch):
+    seen = []
+
+    def step(name, answer):
+        async def ran(team_id, *req):
+            seen.append((name, team_id, *(type(r).__name__ for r in req)))
+            return answer
+        return ran
+    looked = LaneAnswer(outcome="looked", due_at=DUE, timed=[{"pickup_id": 41, "due_at": DUE}], dropped=[])
+    for name in ("start_step", "change_step", "decide"):
+        monkeypatch.setattr(lane_flow, name, step(name, looked))
+    for name in ("store", "cancel_step", "run"):
+        monkeypatch.setattr(ask_flow, name, step(name, AskAnswer(outcome="looked", due_at=DUE)))
+    answers = [client.post(f"{FLOWS}/{path}", json=body, headers=AUTH) for path, body in STEPS[3:9]]
+    assert [r.status_code for r in answers] == [200] * 6
+    assert seen == [("start_step", 21, "StartLane"), ("change_step", 21, "ChangeLane"), ("decide", 21),
+                    ("store", 21, "ScheduleAsk"), ("cancel_step", 21, "CancelAsk"), ("run", 21)]
+    lane, ask = answers[2].json()["data"], answers[5].json()["data"]
+    assert lane["due_at"].startswith("2026-12-22T22:00:00") and lane["timed"][0]["pickup_id"] == 41
+    assert ask["outcome"] == "looked" and ask["due_at"].startswith("2026-12-22T22:00:00")
+
+
+@pytest.mark.api
+def test_timers_answers_every_row_that_waits(client, token, monkeypatch):
+    async def timers():
+        return Timers(timers=[Timer(object="Lane", key="21", due_at=DUE)])
+    monkeypatch.setattr(flow_timers, "timers", timers)
+    r = client.post(f"{FLOWS}/timers", headers=AUTH)
+    assert r.status_code == 200
+    (timer,) = r.json()["data"]["timers"]
+    assert (timer["object"], timer["key"]) == ("Lane", "21")
+
+
+@pytest.mark.api
 def test_the_steps_are_not_in_the_published_schema():
     from main import app
     paths = app.openapi()["paths"]
-    assert "/v1/internal/jobs/pickups/run" in paths            # the real app's schema
+    assert "/v1/internal/jobs/checkins/run" in paths           # the real app's schema
     assert not any(p.startswith("/v1/internal/flows") for p in paths)

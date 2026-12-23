@@ -1,6 +1,5 @@
 """
-The Restate pilot's backend side (Backboard row `restate-flows`, step 1): the commands the desk's
-routes send to the Pickup object (services/flows_client.py, services/pickup_flow.py) and the steps
+Scheduled pickups as a durable flow (Backboard row `restate-flows`): the commands the desk's routes send to the Pickup object (services/flows_client.py, services/pickup_flow.py) and the steps
 the flows service calls back (api/v1/internal/flows.py). The database and Restate are faked here;
 tests/integration/test_pickup_flow_integration.py runs the steps on a real Postgres.
 """
@@ -12,7 +11,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from schemas.flows import PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, PickupAnswer, SchedulePickup
+from schemas.flows import ASK_LOOK, PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, Look, PickupAnswer, SchedulePickup
 from schemas.scheduled_pickup import PickupResult, ScheduledPickupPlayer
 from services import flows_client, pickup_flow
 from services import scheduled_pickup_service as svc
@@ -50,15 +49,17 @@ def over_the_wire(got: PickupAnswer) -> PickupAnswer:
 
 @pytest.fixture
 def direct_db(monkeypatch):
+    """Restate is there to be called, and the database runs in place."""
+    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
+
     async def direct_run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
     monkeypatch.setattr(pickup_flow, "run_db", direct_run_db)
 
 
 @pytest.fixture
-def pilot(direct_db, monkeypatch):
-    """The pilot switched on, and every id one the sequence handed out."""
-    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
+def handed_out(direct_db, monkeypatch):
+    """Every id is one the sequence handed out."""
     monkeypatch.setattr(pickup_flow, "_handed_out", lambda pickup_id: True)
 
 
@@ -84,12 +85,47 @@ def restate(monkeypatch):
 
 
 @pytest.mark.unit
-def test_only_the_two_test_teams_are_in_the_pilot_and_only_with_restate_set(monkeypatch):
+def test_with_no_restate_a_step_runs_here_in_development_and_is_an_outage_anywhere_else(monkeypatch):
+    async def step():
+        return PickupAnswer(outcome="stored")
     monkeypatch.setattr(flows_client.settings, "restate_ingress_url", None)
-    assert not flows_client.pickups_in_flows(21)
-    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
-    assert flows_client.pickups_in_flows(21) and flows_client.pickups_in_flows(24)
-    assert not any(flows_client.pickups_in_flows(t) for t in (23, 25, 30))   # James's real teams, Dime's
+    monkeypatch.setattr(flows_client.settings, "railway_environment_name", None)
+
+    def command():
+        return run(flows_client.run(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k", step=step))
+    assert command().outcome == "stored"
+    monkeypatch.setattr(flows_client.settings, "railway_environment_name", "production")
+    with pytest.raises(flows_client.FlowsUnavailable) as exc:
+        command()
+    assert not exc.value.maybe_taken
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("answers, maybe_taken", [
+    ([httpx.ConnectError("refused")] * 3, False),                              # it never left
+    ([httpx.ConnectError("refused"), httpx.ReadTimeout("no answer")], True),   # the second send did
+    ([httpx.ReadError("reset")] * 3, True),
+    ([(500, {"message": "gave up"})], True),
+])
+def test_a_failed_call_says_whether_restate_may_have_it(restate, answers, maybe_taken):
+    restate.answers = answers
+    with pytest.raises(flows_client.FlowsUnavailable) as exc:
+        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
+    assert exc.value.maybe_taken is maybe_taken
+
+
+@pytest.mark.unit
+def test_a_send_is_signed_waits_for_nothing_and_never_raises(restate, monkeypatch):
+    restate.answers = [(503, {"message": "starting"}), (202, {"invocationId": "inv_1", "status": "Accepted"})]
+    assert run(flows_client.send(ASK_LOOK, 21, Look(why="check-in 5 ended"), idempotency_key="look-5"))
+    first, second = restate.requests
+    assert str(first.url) == str(second.url) == "http://restate:8080/Ask/21/look/send"
+    assert second.headers["idempotency-key"] == "look-5"
+    assert second.headers["x-cv-command"] == flows_client.sign("Ask", 21, "look", second.content)
+    restate.answers = [httpx.ConnectError("refused")] * 3
+    assert run(flows_client.send(ASK_LOOK, 21, Look(why="x"), idempotency_key="k")) is False
+    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", None)
+    assert run(flows_client.send(ASK_LOOK, 21, Look(why="x"), idempotency_key="k")) is False
 
 
 @pytest.mark.unit
@@ -255,6 +291,7 @@ def test_a_caller_cancelled_while_the_settle_waits_for_the_database_leaves_it_ru
     async def call(*a, **kw):
         raise flows_client.FlowsUnavailable()
     seen = []
+    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
     monkeypatch.setattr(pickup_flow, "run_db", run_db)
     monkeypatch.setattr(pickup_flow, "_next_id", lambda: 46)
     monkeypatch.setattr(flows_client, "call", call)
@@ -324,7 +361,7 @@ def test_due_at_is_the_later_of_the_first_attempt_and_the_retry():
 
 
 @pytest.mark.unit
-def test_write_stores_and_answers_when_to_fire(pilot, monkeypatch):
+def test_write_stores_and_answers_when_to_fire(handed_out, monkeypatch):
     stored = []
     monkeypatch.setattr(pickup_flow, "_store", lambda pickup_id, req, now: stored.append(pickup_id) or row(id=pickup_id))
     got = run(pickup_flow.write(41, write_req()))
@@ -333,26 +370,7 @@ def test_write_stores_and_answers_when_to_fire(pilot, monkeypatch):
 
 
 @pytest.mark.unit
-def test_write_refuses_a_team_outside_the_pilot(pilot, monkeypatch):
-    from core.errors import AuthorizationError
-    monkeypatch.setattr(pickup_flow, "_store", lambda *a: pytest.fail("stored"))
-    for team in (23, 25, 30):
-        with pytest.raises(AuthorizationError):
-            run(pickup_flow.write(41, write_req(team_id=team)))
-
-
-@pytest.mark.unit
-def test_write_refuses_everyone_once_the_pilot_is_off(pilot, monkeypatch):
-    """Removing RESTATE_INGRESS_URL fences a command still in flight: its write stores nothing."""
-    from core.errors import AuthorizationError
-    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", None)
-    monkeypatch.setattr(pickup_flow, "_store", lambda *a: pytest.fail("stored"))
-    with pytest.raises(AuthorizationError):
-        run(pickup_flow.write(41, write_req(team_id=21)))
-
-
-@pytest.mark.unit
-def test_write_answers_conflict_for_an_id_the_sequence_never_handed_out(pilot, monkeypatch):
+def test_write_answers_conflict_for_an_id_the_sequence_never_handed_out(handed_out, monkeypatch):
     monkeypatch.setattr(pickup_flow, "_handed_out", lambda pickup_id: False)
     monkeypatch.setattr(pickup_flow, "_store", lambda *a: pytest.fail("stored"))
     got = run(pickup_flow.write(10**9, write_req()))
@@ -360,7 +378,7 @@ def test_write_answers_conflict_for_an_id_the_sequence_never_handed_out(pilot, m
 
 
 @pytest.mark.unit
-def test_write_answers_a_refusal_for_a_lane_holder(pilot, monkeypatch):
+def test_write_answers_a_refusal_for_a_lane_holder(handed_out, monkeypatch):
     def refuse(pickup_id, req, now):
         raise svc._invalid("drop_is_lane_holder", "lane", req.drop_player_id)
     monkeypatch.setattr(pickup_flow, "_store", refuse)
@@ -373,15 +391,15 @@ def test_write_answers_a_refusal_for_a_lane_holder(pilot, monkeypatch):
 @pytest.mark.unit
 @pytest.mark.parametrize("found", [row(id=41, team_id=24), row(id=41, user_id=36), row(id=41, add_player_id=1),
                                    row(id=41, drop_player_id=7), row(id=41, scoring_period_id=63),
-                                   row(id=41, made_by_autopilot=True), row(id=41, timed_by="events")])
-def test_write_answers_conflict_for_an_id_stored_for_someone_else(pilot, monkeypatch, found):
+                                   row(id=41, made_by_autopilot=True)])
+def test_write_answers_conflict_for_an_id_stored_for_someone_else(handed_out, monkeypatch, found):
     monkeypatch.setattr(pickup_flow, "_store", lambda pickup_id, req, now: found)
     got = run(pickup_flow.write(41, write_req()))
     assert got.outcome == "conflict" and got.pickup is None and got.due_at is None
 
 
 @pytest.mark.unit
-def test_write_keeps_the_cancelled_row_a_lost_answer_left(pilot, monkeypatch):
+def test_write_keeps_the_cancelled_row_a_lost_answer_left(handed_out, monkeypatch):
     monkeypatch.setattr(pickup_flow, "_store",
                         lambda pickup_id, req, now: row(id=41, status="cancelled", reason="flows_unavailable"))
     got = run(pickup_flow.write(41, write_req()))
@@ -389,7 +407,7 @@ def test_write_keeps_the_cancelled_row_a_lost_answer_left(pilot, monkeypatch):
 
 
 @pytest.mark.unit
-def test_write_answers_a_duplicate_instead_of_raising(pilot, monkeypatch):
+def test_write_answers_a_duplicate_instead_of_raising(handed_out, monkeypatch):
     def dup(pickup_id, req, now):
         raise svc.ScheduledPickupDuplicate()
     monkeypatch.setattr(pickup_flow, "_store", dup)
@@ -406,19 +424,10 @@ def test_write_answers_a_duplicate_instead_of_raising(pilot, monkeypatch):
     (None, "not_found"),
 ])
 def test_cancel_step_answers_what_the_cancel_found(direct_db, monkeypatch, found, outcome):
-    monkeypatch.setattr(pickup_flow, "_timed_by", lambda team_id, pickup_id: "restate")
     monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda team_id, pickup_id, now: found)
     got = run(pickup_flow.cancel_step(9, 21))
     assert got.outcome == outcome
     assert got.due_at == (NOW + timedelta(hours=2) if outcome == "in_progress" else None)
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("timed_by", ["events", None])
-def test_cancel_step_leaves_rows_the_object_does_not_time(direct_db, monkeypatch, timed_by):
-    monkeypatch.setattr(pickup_flow, "_timed_by", lambda team_id, pickup_id: timed_by)
-    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("cancelled"))
-    assert run(pickup_flow.cancel_step(9, 21)).outcome == "not_found"
 
 
 @pytest.mark.unit
@@ -434,7 +443,6 @@ def test_a_cancel_restate_does_not_answer_cancels_the_row_here(direct_db, monkey
         return PickupAnswer.model_validate(body)
     cancelled = []
     monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(pickup_flow, "_timed_by", lambda team_id, pickup_id: "restate")
     monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda team_id, pickup_id, now: cancelled.append(
         (team_id, pickup_id)) or ("pending", row(status="cancelled")))
     outcome, stored = run(pickup_flow.cancel(21, 9))
@@ -457,18 +465,17 @@ def test_a_cancel_of_nothing_is_an_answer_too(direct_db, monkeypatch):
     async def call(*a, **kw):
         return PickupAnswer(outcome="not_found")
     monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(pickup_flow, "_timed_by", lambda *a: pytest.fail("looked here"))
+    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("looked here"))
     assert run(pickup_flow.cancel(21, 9)) == ("not_found", None)
 
 
 @pytest.fixture
 def attempts(direct_db, monkeypatch):
-    from services import clock_jobs
-    h = SimpleNamespace(claims=[], claimed=[], attempted=[], emailed=[], held_back=[], after=row(), result="executed")
+    h = SimpleNamespace(claims=[], claimed=None, attempted=[], emailed=[], held_back=[], after=row(), result="executed")
 
-    def claim(now, limit, ids=None, lane_ids=(), timed_by="events"):
-        h.claims.append((ids, timed_by))
-        return list(h.claimed)
+    def claim(now, pickup_id):
+        h.claims.append(pickup_id)
+        return h.claimed
 
     async def attempt_claimed(r, now):
         h.attempted.append(r.id)
@@ -478,24 +485,25 @@ def attempts(direct_db, monkeypatch):
                             add=ScheduledPickupPlayer(player_id=WEMBY, name="Victor Wembanyama"),
                             nba_date=DAY, scoring_period_id=62)
 
-    async def email_settled(out, results, service=None):
-        h.emailed.append([r.outcome for r in results])
+    async def pickup_result(result):
+        h.emailed.append(result.outcome)
+        return True
 
     monkeypatch.setattr(pickup_flow, "_claim_due", claim)
     monkeypatch.setattr(pickup_flow, "_get", lambda pickup_id: h.after)
     monkeypatch.setattr(pickup_flow, "_hold_back", lambda pickup_id, now, until: h.held_back.append(pickup_id) or 1)
     monkeypatch.setattr(svc.ScheduledPickupService, "attempt_claimed", staticmethod(attempt_claimed))
-    monkeypatch.setattr(clock_jobs, "email_settled", email_settled)
+    monkeypatch.setattr(pickup_flow.flow_emails, "pickup_result", pickup_result)
     monkeypatch.setattr(pickup_flow.settings, "roster_writes_enabled", True)
     return h
 
 
 @pytest.mark.unit
-def test_attempt_claims_only_its_own_row_as_restate_and_emails_what_settled(attempts):
+def test_attempt_claims_its_own_row_and_emails_what_settled(attempts):
     h = attempts
-    h.claimed, h.after = [row(attempts=1)], row(status="executed", attempts=1)
+    h.claimed, h.after = row(attempts=1), row(status="executed", attempts=1)
     got = run(pickup_flow.attempt(9))
-    assert h.claims == [([9], "restate")] and h.attempted == [9] and h.emailed == [["executed"]]
+    assert h.claims == [9] and h.attempted == [9] and h.emailed == ["executed"]
     assert got.outcome == "attempted" and got.due_at is None and got.pickup["status"] == "executed"
 
 
@@ -503,7 +511,7 @@ def test_attempt_claims_only_its_own_row_as_restate_and_emails_what_settled(atte
 def test_a_deferred_attempt_answers_its_retry_time(attempts):
     h = attempts
     retry = NOW + timedelta(hours=2, minutes=10)
-    h.claimed, h.result = [row(attempts=1)], "deferred"
+    h.claimed, h.result = row(attempts=1), "deferred"
     h.after = row(attempts=1, next_attempt_at=retry, reason="espn_busy")
     got = run(pickup_flow.attempt(9))
     assert got.outcome == "attempted" and got.due_at == retry

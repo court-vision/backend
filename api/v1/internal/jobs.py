@@ -12,21 +12,17 @@ from core.pipeline_auth import verify_pipeline_token
 from core.responses import respond
 from schemas.ai_spend import AiBillResp, AiCapReq, AiCapResp, AiSpendResp
 from schemas.analyst import AnalystReadReq, AnalystReadResp, AnalystSpendResp
-from schemas.autopilot import (
-    AskRunResp, CheckinRunResp,
-)
+from schemas.autopilot import CheckinRunResp
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyActionsRunReq, DailyActionsRunResp
 from schemas.events import DimeEventsResp, EventsReq, LateScratchEventsResp
 from schemas.lineup_editor import LineupEvaluateReq, LineupEvaluationResp
 from schemas.ai_questions import QuestionRetentionData, QuestionRetentionResp
-from schemas.scheduled_pickup import PickupExecuteReq, PickupExecuteResp, PickupRunResp
 from services.ai import analyst, bill, spend_report
 from services.ai import questions as ai_questions
 from services import clock_jobs, event_jobs
 from services.daily_actions_job import DailyActionsJob
 from services.lineup_editor_service import LineupEditorService
-from services.scheduled_pickup_service import ScheduledPickupService
 
 router = APIRouter(prefix="/jobs", tags=["internal jobs"], dependencies=[Security(verify_pipeline_token)])
 
@@ -54,40 +50,6 @@ async def run_daily_actions(req: DailyActionsRunReq):
     return respond(await DailyActionsJob.run(req))
 
 
-@router.post("/pickups/execute", response_model=PickupExecuteResp)
-async def execute_pickups(req: PickupExecuteReq):
-    """Attempt every scheduled pickup that is due, up to `limit` rows (or only the rows and lanes
-    named in `pickup_ids` / `lane_ids`), and email no one.
-
-    Until the trigger runner's step 3 the data platform's scheduled-pickups pipeline
-    called this every minute and emailed the outcomes. Hand calls should use /pickups/run, which
-    is what gofer calls and emails the outcomes too; this route stays for a run that
-    must email no one. Each row's outcome is reported in
-    `data.results`, never raised: executed, skipped (the player is gone — the
-    no-op), failed, expired, or deferred (a lock, a waiver period or a writer
-    outage; the row waits for `next_attempt_at`). A write is sent at most once:
-    one that got no answer is settled by the next attempt from the board alone
-    (executed, or failed `interrupted`). With roster writes switched off nothing
-    is attempted and due rows are pushed back ten minutes.
-    """
-    return respond(await ScheduledPickupService.execute_due(req))
-
-
-@router.post("/pickups/run", response_model=PickupRunResp)
-async def run_pickups(
-    req: Optional[EventsReq] = None,
-    limit: int = Query(4, ge=1, le=50, description="Due rows a hand call takes; each is several ESPN calls"),
-):
-    """The scheduled-pickups executor (services/clock_jobs.py). gofer calls it when a pickup or a
-    stream lane decision falls due, with the due events (pickup.due {pickups}, lane.due {lanes},
-    migration 0069) in the body: the lane decisions and rows named are made (as /pickups/execute
-    does), and one not due yet is put back on the bus at its time. A hand call with no body takes
-    every due one, up to `limit` (one query when none is). Each owner is emailed what became of
-    theirs: a settled pickup, a lane that paused or missed a day (a desk-only lane emails nothing; a
-    deferred row waits silently, its new time its next event)."""
-    return respond(await clock_jobs.pickups(limit, req))
-
-
 @router.post("/checkins/run", response_model=CheckinRunResp)
 async def run_checkins(req: Optional[EventsReq] = None):
     """Dime's check-in schedule (services/ai/checkins.py): start what is due on the teams named.
@@ -103,21 +65,6 @@ async def run_checkins(req: Optional[EventsReq] = None):
     quarter hour, and until step 3 through the data platform.)
     """
     return respond(await clock_jobs.checkins(req))
-
-
-@router.post("/asks/run", response_model=AskRunResp)
-async def run_asks(req: Optional[EventsReq] = None):
-    """The asks that fell due: start each one's check-in (services/ai/asks.py).
-
-    gofer's dime-asks job calls it at an ask's time with its due event (ask.due {asks},
-    migration 0070); one not due yet goes back on the bus. One per team a call: a team with a check-in
-    running keeps its ask waiting until that check-in ends (which puts it back on the bus), and one an
-    hour past its time is missed. A hand call with no body takes every due ask, after failing the
-    check-ins left running by a dead process. The check-ins run on here after the response, so this
-    answers in a second or two. (Until the trigger runner's step 4 the job asked every minute, and
-    until step 3 through the data platform.)
-    """
-    return respond(await clock_jobs.asks(req))
 
 
 @router.post("/ai/questions/redact", response_model=QuestionRetentionResp)

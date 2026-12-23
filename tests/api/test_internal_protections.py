@@ -48,7 +48,7 @@ def owned(monkeypatch):
 @pytest.fixture
 def store(monkeypatch):
     """The team's rows in memory, and the lanes and pickups protecting would cancel."""
-    from services import providers, scheduled_pickup_service, stream_lane_service
+    from services import pickup_flow, providers, stream_lane_service
     from services.stream_lane_service import StreamLaneService
 
     st = SimpleNamespace(rows=[], lanes=[], pickups=[], stopped=[], cancelled=[], busy_lanes=set(), prior={},
@@ -77,9 +77,9 @@ def store(monkeypatch):
             raise stream_lane_service.StreamLaneBusy()
         st.stopped.append((lane_id, why))
 
-    def cancel(team_id, pickup_id, now):
+    async def cancel(team_id, pickup_id):
         st.cancelled.append(pickup_id)
-        return st.prior.get(pickup_id, "pending"), SimpleNamespace(id=pickup_id)
+        return st.prior.get(pickup_id, "cancelled"), SimpleNamespace(id=pickup_id)
 
     class Adapter:
         async def read_lineup(self, team_id, league_info, **kw):
@@ -94,7 +94,7 @@ def store(monkeypatch):
     monkeypatch.setattr(roster_protection, "_pickups_dropping",
                         lambda team_id, player_id: [p for p in st.pickups if p.drop_player_id == player_id])
     monkeypatch.setattr(StreamLaneService, "stop", staticmethod(stop))
-    monkeypatch.setattr(scheduled_pickup_service, "_cancel_pickup", cancel)
+    monkeypatch.setattr(pickup_flow, "cancel", cancel)
     monkeypatch.setattr(providers, "get_provider_adapter", lambda provider: Adapter())
     return st
 
@@ -124,7 +124,7 @@ def test_protecting_cancels_the_pickups_dropping_him_and_stops_the_lanes_on_his_
     r = authed_client.put(f"/v1/internal/teams/7/protections/{EDWARDS}")
     assert r.status_code == 200
     data = r.json()["data"]
-    assert store.stopped == [(3, {"reason": "stopped_for_protected", "detail": None})]
+    assert store.stopped == [(3, {"reason": "stopped_for_protected"})]
     assert store.cancelled == [11, 12]
     assert data["cancelled"] == [
         {"kind": "lane", "id": 3, "summary": "the stream lane on Anthony Edwards's spot"},

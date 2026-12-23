@@ -103,53 +103,45 @@ def test_fks_cascade_and_null(user, team):
 # ---- repository functions ---------------------------------------------------------------
 
 
-def test_claim_takes_only_due_unleased_rows_in_order_and_leases_them(user, team):
-    late = _pickup(user, team, add=1, not_before=NOW - timedelta(minutes=5))
-    early = _pickup(user, team, add=2, not_before=NOW - timedelta(hours=2))
-    _pickup(user, team, add=3, not_before=NOW + timedelta(hours=1))                          # not due yet
-    _pickup(user, team, add=4, next_attempt_at=NOW + timedelta(minutes=30))                  # deferred
-    _pickup(user, team, add=5, not_before=NOW - timedelta(minutes=3),
-            next_attempt_at=NOW - timedelta(minutes=1))                                      # deferral elapsed
-    _pickup(user, team, add=6, status="cancelled")
-
-    rows = svc._claim_due(NOW, limit=2)
-    assert [r.add_player_id for r in rows] == [2, 1]                   # soonest first, the limit respected
-    for r in rows:
-        assert r.attempts == 1 and r.next_attempt_at == NOW + svc.LEASE and r.last_attempt_at == NOW
-        assert r.reason == "in_progress"
-
-    assert [r.add_player_id for r in svc._claim_due(NOW, limit=10)] == [5]   # the leased two are invisible
-    assert svc._claim_due(NOW, limit=10) == []
-    stored = ScheduledPickup.get_by_id(early.id)
-    assert stored.attempts == 1 and stored.status == "pending"
-    assert ScheduledPickup.get_by_id(late.id).attempts == 1
-    # after the lease the rows are claimable again, and the attempt count keeps growing
-    again = svc._claim_due(NOW + svc.LEASE, limit=10)
-    assert [r.add_player_id for r in again] == [2, 1, 5]
-    assert all(r.attempts == 2 for r in again)
+def test_a_claim_takes_the_row_when_it_is_due_and_leases_it(user, team):
+    due = _pickup(user, team, add=1, not_before=NOW - timedelta(minutes=5))
+    ahead = _pickup(user, team, add=2, not_before=NOW + timedelta(hours=1))                  # not due yet
+    deferred = _pickup(user, team, add=3, next_attempt_at=NOW + timedelta(minutes=30))
+    elapsed = _pickup(user, team, add=4, not_before=NOW - timedelta(minutes=3),
+                      next_attempt_at=NOW - timedelta(minutes=1))                            # deferral elapsed
+    ended = _pickup(user, team, add=5, status="cancelled")
+    for row in (ahead, deferred, ended):
+        assert svc._claim_due(NOW, row.id) is None
+    for row in (due, elapsed):
+        got = svc._claim_due(NOW, row.id)
+        assert (got.id, got.attempts, got.next_attempt_at, got.last_attempt_at) == (row.id, 1, NOW + svc.LEASE, NOW)
+        assert got.reason == "in_progress" and svc._claim_due(NOW, row.id) is None           # leased
+    # after the lease the row is claimable again, and the attempt count keeps growing
+    assert svc._claim_due(NOW + svc.LEASE, due.id).attempts == 2
+    assert ScheduledPickup.get_by_id(elapsed.id).attempts == 1                               # only the one asked for
 
 
 def test_a_row_that_used_up_its_attempts_settles_when_due_instead_of_being_claimed(user, team):
     spent = _pickup(user, team, add=1, attempts=svc.MAX_ATTEMPTS, reason="in_progress",
                     next_attempt_at=NOW - timedelta(minutes=1))                # its last attempt died after the claim
     last = _pickup(user, team, add=2, attempts=svc.MAX_ATTEMPTS - 1)
-    rows = svc._claim_due(NOW, limit=10)
-    assert [(r.add_player_id, r.status, r.reason) for r in rows] == [(1, "failed", "max_attempts"),
-                                                                     (2, "pending", "in_progress")]
+    got = svc._claim_due(NOW, spent.id)
+    assert (got.status, got.reason) == ("failed", "max_attempts")
     stored = ScheduledPickup.get_by_id(spent.id)
     assert (stored.status, stored.detail, stored.attempts, stored.next_attempt_at) == ("failed", "in_progress",
                                                                                       svc.MAX_ATTEMPTS, None)
-    # the other row's claim was its last: when its lease runs out it settles too, and neither comes back
-    assert [(r.id, r.status) for r in svc._claim_due(NOW + svc.LEASE, limit=10)] == [(last.id, "failed")]
-    assert svc._claim_due(NOW + 2 * svc.LEASE, limit=10) == []
+    # the other row's claim is its last: when its lease runs out it settles too, and neither comes back
+    assert svc._claim_due(NOW, last.id).status == "pending"
+    assert svc._claim_due(NOW + svc.LEASE, last.id).status == "failed"
+    assert [svc._claim_due(NOW + 2 * svc.LEASE, r.id) for r in (spent, last)] == [None, None]
 
 
 def test_a_row_whose_write_is_out_is_claimed_once_past_the_budget_to_confirm_it(user, team):
     sent = _pickup(user, team, attempts=svc.MAX_ATTEMPTS, audit_id=_audit(user, team).id, reason="writer_unavailable",
                    next_attempt_at=NOW - timedelta(minutes=1))                 # its last attempt's write got no answer
-    (confirming,) = svc._claim_due(NOW, limit=10)
+    confirming = svc._claim_due(NOW, sent.id)
     assert (confirming.status, confirming.attempts) == ("pending", svc.MAX_ATTEMPTS + 1)
-    (settled,) = svc._claim_due(NOW + svc.LEASE, limit=10)                       # ... and that attempt died too
+    settled = svc._claim_due(NOW + svc.LEASE, sent.id)                           # ... and that attempt died too
     assert (settled.id, settled.status, settled.reason, settled.detail) == (sent.id, "failed", "max_attempts",
                                                                             "in_progress")
 
@@ -171,26 +163,6 @@ def test_a_manual_drop_finds_the_teams_soonest_pending_pickup_that_drops_him(use
     assert (found.id, found.add_name, found.nba_date) == (soonest.id, "Joel Embiid", DAY)
 
 
-def test_release_pushes_due_rows_without_counting_an_attempt(user, team):
-    row = _pickup(user, team)
-    assert svc._release_due(NOW, NOW + svc.RETRY) == 1
-    stored = ScheduledPickup.get_by_id(row.id)
-    assert (stored.attempts, stored.next_attempt_at, stored.reason) == (0, NOW + svc.RETRY, "writes_disabled")
-    assert svc._claim_due(NOW, limit=10) == []
-
-
-def test_a_named_release_pushes_only_the_named_rows_and_lanes_pickups(user, team):
-    """Writes off on a run gofer's events named: the rows named and the due pickups of the lanes
-    named are pushed back; another due row waits for its own event, untouched."""
-    named = _pickup(user, team, add=1, drop=None)
-    other = _pickup(user, team, add=2, drop=None)
-    assert svc._release_due(NOW, NOW + svc.RETRY, [named.id], []) == 1
-    assert ScheduledPickup.get_by_id(named.id).reason == "writes_disabled"
-    untouched = ScheduledPickup.get_by_id(other.id)
-    assert (untouched.next_attempt_at, untouched.reason) == (None, None)
-    assert svc._release_due(NOW, NOW + svc.RETRY, [], []) == 0
-
-
 def _audit(user, team, status="failed"):
     return RosterMove.create(user=user.user_id, team=team.team_id, nba_date=DAY, source="scheduled", kind="transaction",
                              status=status, moves=[])
@@ -198,7 +170,7 @@ def _audit(user, team, status="failed"):
 
 def test_settle_and_defer(user, team):
     row = _pickup(user, team)
-    (claimed,) = svc._claim_due(NOW, limit=1)
+    claimed = svc._claim_due(NOW, row.id)
     assert svc._defer_row(claimed.id, claimed.attempts, NOW, NOW + svc.RETRY, "add_locked", "Kawhi is locked", None)
     stored = ScheduledPickup.get_by_id(row.id)
     assert (stored.status, stored.reason, stored.detail, stored.next_attempt_at) == ("pending", "add_locked", "Kawhi is locked", NOW + svc.RETRY)
@@ -213,7 +185,7 @@ def test_settle_and_defer(user, team):
 
 def test_the_in_flight_mark_takes_only_the_claim_that_holds_the_row(user, team):
     row = _pickup(user, team)
-    (claimed,) = svc._claim_due(NOW, limit=1)
+    claimed = svc._claim_due(NOW, row.id)
     first, second = _audit(user, team), _audit(user, team)
     lease = NOW + timedelta(minutes=9)
     assert not svc._mark_in_flight(row.id, claimed.attempts + 1, first.id, NOW, lease)    # another claim's token
@@ -229,7 +201,7 @@ def test_the_in_flight_mark_takes_only_the_claim_that_holds_the_row(user, team):
 
 def test_a_cancelled_row_never_takes_the_in_flight_mark(user, team):
     row = _pickup(user, team)
-    (claimed,) = svc._claim_due(NOW, limit=1)
+    claimed = svc._claim_due(NOW, row.id)
     svc._cancel_pickup(team.team_id, row.id, NOW + svc.LEASE)                             # the claim's lease ran out
     assert not svc._mark_in_flight(row.id, claimed.attempts, _audit(user, team).id, NOW, NOW + svc.LEASE)
     assert ScheduledPickup.get_by_id(row.id).audit_id is None
@@ -237,8 +209,8 @@ def test_a_cancelled_row_never_takes_the_in_flight_mark(user, team):
 
 def test_an_attempt_that_lost_its_row_can_neither_settle_nor_defer_it(user, team):
     row = _pickup(user, team)
-    (stale,) = svc._claim_due(NOW, limit=1)
-    (current,) = svc._claim_due(NOW + svc.LEASE, limit=1)                                 # claimed again after the lease
+    stale = svc._claim_due(NOW, row.id)
+    current = svc._claim_due(NOW + svc.LEASE, row.id)                                    # claimed again after the lease
     assert not svc._settle_row(row.id, stale.attempts, NOW, status="skipped", reason="unavailable")
     assert not svc._defer_row(row.id, stale.attempts, NOW, NOW + svc.RETRY, "add_on_waivers", None, None)
     stored = ScheduledPickup.get_by_id(row.id)
@@ -260,7 +232,7 @@ def test_cancel(user, team):
 
 def test_cancel_waits_out_an_attempt_that_holds_the_row(user, team):
     row = _pickup(user, team)
-    (claimed,) = svc._claim_due(NOW, limit=1)
+    claimed = svc._claim_due(NOW, row.id)
     prior, stored = svc._cancel_pickup(team.team_id, row.id, NOW + timedelta(minutes=1))      # the attempt is running
     assert (prior, stored.status, stored.reason) == ("in_progress", "pending", "in_progress")
     # a deferral ends the attempt, and the row can be cancelled again
@@ -272,7 +244,7 @@ def test_cancel_waits_out_an_attempt_that_holds_the_row(user, team):
 def test_cancel_goes_through_once_a_dead_attempts_lease_ran_out_unless_its_write_is_out(user, team):
     quiet = _pickup(user, team, add=1)
     sent = _pickup(user, team, add=2)
-    claimed = {r.add_player_id: r for r in svc._claim_due(NOW, limit=2)}
+    claimed = {r.add_player_id: svc._claim_due(NOW, r.id) for r in (quiet, sent)}
     assert svc._mark_in_flight(sent.id, claimed[2].attempts, _audit(user, team).id, NOW, NOW + svc.LEASE)
     later = NOW + svc.LEASE + timedelta(minutes=1)                                            # both workers died
     prior, stored = svc._cancel_pickup(team.team_id, quiet.id, later)
@@ -325,6 +297,7 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
     daily_forward = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.sql").read_text()   # and 0057 ('daily_actions')
     due_forward = (Path(MIGRATIONS_DIR) / "0069__due_events.sql").read_text()   # 0069's triggers go with the tables
     flows_forward = (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.sql").read_text()   # 0077's timed_by, and its trigger
+    in_flows = (Path(MIGRATIONS_DIR) / "0080__asks_and_lanes_in_flows.sql").read_text()   # and 0080 takes them away
 
     def table_exists():
         return db.execute_sql("SELECT to_regclass('usr.scheduled_pickups')").fetchone()[0] is not None
@@ -346,24 +319,6 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
         db.execute_sql(daily_forward)
         db.execute_sql(due_forward)
         db.execute_sql(flows_forward)
+        db.execute_sql(in_flows)
     assert table_exists() and "'scheduled'" in _source_check_values()
     assert "NOT VALID" not in _source_check_values()
-
-
-def test_a_hand_call_asks_one_query_whether_a_pickup_is_due(user, team):
-    """A hand call of /jobs/pickups/run (services/clock_jobs.py; gofer's minute tick until the
-    trigger runner's step 4): the data platform's gate query, now the backend's, on the clock's own now()."""
-    from services import clock_jobs
-
-    now = datetime.now(timezone.utc)
-    assert clock_jobs.pickups_due() is False
-    row = _pickup(user, team, not_before=now + timedelta(hours=1), deadline_at=now + timedelta(days=1))
-    assert clock_jobs.pickups_due() is False                       # its first attempt is still ahead
-    waiting = ScheduledPickup.update(not_before_at=now - timedelta(minutes=1),
-                                     next_attempt_at=now + timedelta(minutes=5))
-    waiting.where(ScheduledPickup.id == row.id).execute()
-    assert clock_jobs.pickups_due() is False                       # deferred: waits for its retry time
-    ScheduledPickup.update(next_attempt_at=None).where(ScheduledPickup.id == row.id).execute()
-    assert clock_jobs.pickups_due() is True
-    ScheduledPickup.update(status="executed").where(ScheduledPickup.id == row.id).execute()
-    assert clock_jobs.pickups_due() is False                       # settled rows are never due

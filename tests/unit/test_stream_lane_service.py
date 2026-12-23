@@ -3,12 +3,13 @@ services.stream_lane_service without ESPN, Postgres or the features service: the
 the schedule and the stream planner (`fake_plan`) are fakes, and every repository function is an
 in-memory stand-in recording what was written. The pickups' timing rule is the real one
 (`scheduled_pickup_service._window_for`) over the fake schedule, so the lane's decision times follow
-the executor's whatever that rule becomes.
+the pickups' whatever that rule becomes. The Lane object's steps (services/lane_flow.py) run right in
+the request, as they do in development with no Restate.
 
 Covers starting a lane (its gates and what is stored), the dry run, a decision's every branch
 (switch, keep, waiting on its pickup, before the window, a provider error, the holder gone or
 adopted, an expired connection, missed days, the last day, past the end, a plan the service can't
-answer), a team's lanes deciding together, the tick wrapper, the user's pause / resume / stop, and
+answer), a team's lanes deciding together, the look at its due ones, the user's pause / resume / stop, and
 what a settled lane pickup tells the lane.
 """
 
@@ -24,7 +25,7 @@ from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp, TeamDataResp
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.stream_lane import StreamLanePlanReq, StreamLaneStartReq, StreamLaneUpdateReq
-from services import stream_lane_service as svc
+from services import lane_flow, stream_lane_service as svc
 from services.multi_stream_planner import MultiStreamPlan, Switch
 from services.stream_planner import Stretch
 from services.scheduled_pickup_service import et_at
@@ -176,9 +177,10 @@ def h(monkeypatch):
         h.steps.append(SimpleNamespace(lane_id=lane_id, attempts=attempts, fields=lane_fields, event=event))
         return h.held
 
-    def insert(lane_fields, event_fields):
+    def insert(lane_fields, event_fields, others=()):
         h.inserted.append((lane_fields, event_fields))
-        return SimpleNamespace(id=7, team_id=21, user_id=11, ended_at=None, reason=None, detail=None,
+        h.projections.extend(others)
+        return SimpleNamespace(team_id=21, user_id=11, ended_at=None, reason=None, detail=None,
                                **{k: v for k, v in lane_fields.items() if k not in ("user", "team")})
 
     async def direct_run_db(name, fn, *args, **kwargs):
@@ -201,8 +203,11 @@ def h(monkeypatch):
     monkeypatch.setattr(Game, "get_earliest_game_time_on_date", staticmethod(first_tip))
     monkeypatch.setattr(svc, "_pending_pickups", lambda team_id: list(h.pending))
     monkeypatch.setattr(svc, "_open_lanes", lambda team_id: list(h.open_lanes))
-    monkeypatch.setattr(svc, "_set_projections", lambda rows, now: h.projections.extend(rows))
-    monkeypatch.setattr(svc, "_insert_lane", insert)
+    monkeypatch.setattr(svc, "_next_lane_id", lambda: 7)
+    monkeypatch.setattr(lane_flow, "run_db", direct_run_db)
+    monkeypatch.setattr(lane_flow, "_insert_lane", insert)
+    monkeypatch.setattr(lane_flow, "_lane_timers", lambda team_id, now: (None, []))
+    monkeypatch.setattr(svc.settings, "restate_ingress_url", None)
     monkeypatch.setattr(svc, "_record_decision", record)
     monkeypatch.setattr(svc, "_lane_step", step)
     monkeypatch.setattr(svc, "_lane_has_pending", lambda lane_id: h.lane_pending or lane_id in h.lane_pending_ids)
@@ -522,31 +527,24 @@ def test_a_decision_that_lost_its_claim_tells_nobody(h):
 
 
 @pytest.mark.unit
-def test_the_tick_carries_on_past_a_broken_team(h, monkeypatch):
-    claimed = [lane(id=1, team_id=22), lane(id=2)]
-    monkeypatch.setattr(svc, "_claim_due_lanes", lambda now, limit, ids=None: claimed)
-    h.board = board([lineup_player(GUARD, "Guard", PG, "DEN", eligible=(PG, UT, BE))])
-    real = svc.StreamLaneService._decide_team
+def test_a_look_that_breaks_puts_the_teams_lanes_off(h, monkeypatch):
+    claimed = [lane(id=1), lane(id=2)]
+    monkeypatch.setattr(svc, "_claim_due_lanes", lambda now, team_id: claimed if team_id == 21 else [])
 
-    async def boom_then_real(lanes, now):
-        if lanes[0].team_id == 22:
-            raise RuntimeError("bad row")
-        return await real(lanes, now)
-    monkeypatch.setattr(svc.StreamLaneService, "_decide_team", staticmethod(boom_then_real))
-    decided = run(svc.StreamLaneService.decide_due(tip(MON), 4))
-    assert h.steps[0].lane_id == 1 and h.steps[0].fields["reason"] == "error"
-    assert [n.lane_id for n in decided.notices] == [2]   # lane 2's holder is gone: paused, and told
-    assert decided.requeued == 0
+    async def boom(lanes, now):
+        raise RuntimeError("bad row")
+    monkeypatch.setattr(svc.StreamLaneService, "_decide_team", staticmethod(boom))
+    assert run(svc.StreamLaneService.decide_due(tip(MON), 21)) == []
+    assert [(s.lane_id, s.fields["reason"]) for s in h.steps] == [(1, "error"), (2, "error")]
 
 
 @pytest.mark.unit
-def test_named_lanes_decide_by_id_and_the_rest_go_back_on_the_bus(h, monkeypatch):
-    asked, requeued = [], []
-    monkeypatch.setattr(svc, "_claim_due_lanes", lambda now, limit, ids=None: asked.append(ids) or [])
-    monkeypatch.setattr(svc, "_requeue_lanes",
-                        lambda now, ids, claimed, due=True: requeued.append((ids, claimed, due)) or 1)
-    decided = run(svc.StreamLaneService.decide_due(tip(MON), 4, [3, 9]))
-    assert asked == [[3, 9]] and requeued == [([3, 9], set(), True)] and decided.requeued == 1
+def test_a_look_decides_what_it_claims_and_returns_what_the_owner_hears(h, monkeypatch):
+    monkeypatch.setattr(svc, "_claim_due_lanes", lambda now, team_id: [lane(id=2)] if team_id == 21 else [])
+    h.board = board([lineup_player(GUARD, "Guard", PG, "DEN", eligible=(PG, UT, BE))])
+    notices = run(svc.StreamLaneService.decide_due(tip(MON), 21))
+    assert [n.lane_id for n in notices] == [2]       # its holder is gone: paused, and told
+    assert run(svc.StreamLaneService.decide_due(tip(MON), 22)) == []
 
 
 # ---- a team's lanes, together -------------------------------------------------------------------
@@ -677,7 +675,8 @@ def test_a_league_with_longer_waivers_can_stream(h, monkeypatch):
 
 
 def _team_lane(h, monkeypatch, row):
-    monkeypatch.setattr(svc, "_team_lane", lambda team_id, lane_id: row if lane_id == row.id else None)
+    for module in (svc, lane_flow):
+        monkeypatch.setattr(module, "_team_lane", lambda team_id, lane_id: row if lane_id == row.id else None)
 
 
 @pytest.mark.unit
@@ -916,7 +915,7 @@ def test_no_decision_is_made_while_the_protections_cant_be_read(h, monkeypatch):
 @pytest.mark.unit
 def test_a_stop_for_a_protection_says_why(h, monkeypatch):
     _team_lane(h, monkeypatch, lane())
-    run(svc.StreamLaneService.stop(TEAM, 7, why=dict(reason="stopped_for_protected", detail=None)))
+    run(svc.StreamLaneService.stop(TEAM, 7, why=dict(reason="stopped_for_protected")))
     assert (h.steps[0].fields["status"], h.steps[0].fields["reason"]) == ("ended", "stopped_for_protected")
 
 

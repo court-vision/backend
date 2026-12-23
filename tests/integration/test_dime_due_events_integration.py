@@ -1,13 +1,15 @@
 """
-Integration: migration 0070 (Dime's asks and check-ins on due events, the trigger runner's step 4b)
-against the real schema.
+Integration: migration 0070 (Dime's check-ins on due events, the trigger runner's step 4b) against the
+real schema.
 
-A waiting ask holds its time on the bus (ask.due), a switched-on team its next look (checkin.due, from
-usr.autopilot.next_checkin_at), a running check-in its stale time (checkin.stale); each write replaces
-the row's unhandled event and a row that stops being due drops it. A check-in leaving `running` puts
-what waited on it back on the bus: the team's due asks, and the look written as its stale time. The
-runs take only what the events name and put back what is not due yet. Plus the backfill and the
-rollback.
+A switched-on team holds its next look on the bus (checkin.due, from usr.autopilot.next_checkin_at), a
+running check-in its stale time (checkin.stale); each write replaces the row's unhandled event and a row
+that stops being due drops it. A check-in leaving `running` puts the look that waited on it (written as
+its stale time) back on the bus. The runs take only what the events name and put back what is not due
+yet. Plus the backfill and the rollback.
+
+The asks' due events, which 0070 also brought, went when the asks became a durable flow (migration 0080;
+tests/integration/test_flows_everywhere_integration.py).
 """
 
 import asyncio
@@ -23,13 +25,15 @@ from db.migrate import MIGRATIONS_DIR
 from db.models.autopilot import AiAsk, AiCheckin, Autopilot
 from db.models.teams import Team
 from db.models.users import User
-from services.ai import asks, checkins, levels
+from services.ai import checkins, levels
 
 pytestmark = [pytest.mark.integration]
 
 DAY = date(2026, 12, 13)
 FORWARD = (Path(MIGRATIONS_DIR) / "0070__dime_due_events.sql").read_text()
 ROLLBACK = (Path(MIGRATIONS_DIR) / "0070__dime_due_events.rollback.sql").read_text()
+# 0070 brings the asks' trigger back; 0080 took it away for good
+IN_FLOWS = (Path(MIGRATIONS_DIR) / "0080__asks_and_lanes_in_flows.sql").read_text()
 
 
 def run(coro):
@@ -100,45 +104,8 @@ def _due(kind, key):
     return out
 
 
-def _handle(event_id, job):
-    db.execute_sql("INSERT INTO ops.events_handled (event_id, job) VALUES (%s, %s)", (event_id, job))
-
-
 def _stale_at(checkin_id):
     return AiCheckin.get_by_id(checkin_id).stale_at
-
-
-# ---- asks -------------------------------------------------------------------------------------
-
-
-def test_a_waiting_ask_is_due_at_its_time_until_it_starts_or_closes(user, team):
-    at = _now() + timedelta(hours=2)
-    a, b = _ask(user, team, at), _ask(user, team, at + timedelta(minutes=5))
-    assert _due("ask.due", "asks") == {a.id: at, b.id: at + timedelta(minutes=5)}
-    # Cancelled, or taken by the check-in that runs it: due no more
-    run(asks._close(a.id, asks.CANCELLED, "user", _now()))
-    checkin_id = _claim(user, team, kind="ask", manual=True)
-    assert run(asks.take(b.id, checkin_id, _now())) is True
-    assert _due("ask.due", "asks") == {}
-
-
-def test_a_named_ask_not_due_yet_goes_back_on_the_bus(user, team, on):
-    at = _now() + timedelta(minutes=10)
-    row = _ask(user, team, at)
-    ((event_id, _, _),) = _events("ask.due")
-    out = run(asks.run_due(_now(), ask_ids=[row.id]))
-    assert out["requeued"] == 1 and out["started"] == []
-    (fresh,) = _events("ask.due")
-    assert fresh[0] != event_id and fresh[2] == at                    # a new event, at its time
-
-
-def test_off_on_the_server_a_named_due_ask_is_skipped(user, team, monkeypatch):
-    monkeypatch.setattr(settings, "ai_enabled", False)
-    row = _ask(user, team, _now() - timedelta(seconds=5))
-    out = run(asks.run_due(_now(), ask_ids=[row.id]))
-    fresh = AiAsk.get_by_id(row.id)
-    assert out["closed"] == 1 and (fresh.state, fresh.reason) == (asks.SKIPPED, asks.OFF)
-    assert _due("ask.due", "asks") == {}
 
 
 # ---- check-ins: the stale time ----------------------------------------------------------------
@@ -228,34 +195,18 @@ def test_a_look_written_after_the_check_in_it_waits_on_ended_is_now(user, team):
     assert due_at <= _now()
 
 
-def test_a_running_check_in_ending_puts_the_team_s_due_asks_back(user, team):
-    waiting = _ask(user, team, _now() - timedelta(minutes=3))
-    later = _ask(user, team, _now() + timedelta(hours=1))
-    for event_id, _, _ in _events("ask.due"):
-        _handle(event_id, "dime-asks")                                 # the call that found the team busy
-    checkin_id = _claim(user, team)
-    run(checkins._settle(checkin_id, "failed", "AI_TIMEOUT", None, 0, _now()))
-    assert _due("ask.due", "asks") == {waiting.id: waiting.due_at}
-    assert later.id not in _due("ask.due", "asks")
-
-
-def test_a_check_in_dropped_before_its_turn_frees_the_team_and_a_late_settle_does_not_again(user, team):
-    waiting = _ask(user, team, _now() - timedelta(minutes=3))
-    for event_id, _, _ in _events("ask.due"):
-        _handle(event_id, "dime-asks")
+def test_a_check_in_dropped_before_its_turn_is_swept_no_more(user, team):
     checkin_id = _claim(user, team, kind="ask", manual=True)
     run(checkins._drop(checkin_id))
-    assert _due("ask.due", "asks") == {waiting.id: waiting.due_at}
     assert _due("checkin.stale", "checkins") == {}
-    # A check-in the sweep failed that finishes after all: failed -> done is no second freeing
-    for event_id, _, _ in _events("ask.due"):
-        _handle(event_id, "dime-asks")
-    other = _claim(user, team)
-    run(checkins._sweep(_now(), _now() + timedelta(hours=1)))
-    for event_id, _, _ in _events("ask.due"):
-        _handle(event_id, "dime-asks")
-    run(checkins._settle(other, "done", None, None, 0, _now()))
-    assert _due("ask.due", "asks") == {}
+
+
+def test_a_check_in_ending_leaves_the_team_s_asks_off_the_bus(user, team):
+    """The backend tells the team's Ask object itself (services/ask_flow.py `freed`)."""
+    _ask(user, team, _now() - timedelta(minutes=3))
+    checkin_id = _claim(user, team)
+    run(checkins._settle(checkin_id, "failed", "AI_TIMEOUT", None, 0, _now()))
+    assert db.execute_sql("SELECT count(*) FROM ops.events WHERE kind = 'ask.due'").fetchone()[0] == 0
 
 
 def test_the_teams_of_named_check_ins_no_longer_running(user, team):
@@ -315,6 +266,8 @@ def test_the_backfill_records_what_is_waiting_running_and_switched_on_once(user,
     _autopilot(user, team)
     db.execute_sql(FORWARD)                                            # as on the day it is applied
     assert _due("ask.due", "asks") == {ask.id: ask.due_at}
+    db.execute_sql(IN_FLOWS)
+    assert _due("ask.due", "asks") == {}
     assert _due("checkin.stale", "checkins") == {checkin_id: started + timedelta(minutes=16)}
     (due_at,) = _due("checkin.due", "teams").values()
     assert due_at <= _now()                                            # looked at once, now
@@ -333,3 +286,4 @@ def test_0070_rollback_and_forward(user, team):
     assert db.execute_sql("SELECT count(*) FROM ops.events").fetchone()[0] == events
     db.execute_sql(FORWARD)
     assert _due("ask.due", "asks") == {ask.id: ask.due_at}
+    db.execute_sql(IN_FLOWS)

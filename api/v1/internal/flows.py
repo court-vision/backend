@@ -1,27 +1,47 @@
 """
 The steps of the durable flows on Restate (Backboard row `restate-flows`), called by the flows
-service with the shared pipeline bearer token. Step 1, the pilot: the Pickup object's three steps.
+service with the shared pipeline bearer token.
 
     POST /v1/internal/flows/pickups/{id}/write      store the checked row under its id (an upsert)
     POST /v1/internal/flows/pickups/{id}/cancel     cancel it, if it is still the team's and pending
-    POST /v1/internal/flows/pickups/{id}/attempt    one attempt, made as the executor makes one
+    POST /v1/internal/flows/pickups/{id}/attempt    one attempt, if it is due
+    POST /v1/internal/flows/lanes/{team}/start      store a stream lane under its id
+    POST /v1/internal/flows/lanes/{team}/change     pause, resume or stop one, or change its emails
+    POST /v1/internal/flows/lanes/{team}/decide     make the team's due decisions
+    POST /v1/internal/flows/asks/{team}/store       store what the user asked Dime to do, under its id
+    POST /v1/internal/flows/asks/{team}/cancel      call one off
+    POST /v1/internal/flows/asks/{team}/run         start the team's asks that are due
+    POST /v1/internal/flows/timers                  every timer the rows call for
 
 What each step takes and answers is in schemas/flows.py. These routes and models are written out as the
 backend's contract (api/contract.py), which the flows service's Go types are generated from: a step's
 function name is what it is called there (`write_pickup`).
 
 Every business outcome is a 200 answer (`data.outcome`), so Restate retries a step only when the
-step itself failed (a 5xx, a dropped connection). Each step is safe to run twice. A write for a team
-outside the pilot is a 403, which the flow does not retry. main.py leaves the routes out of the app's
-own OpenAPI: only the flows service calls them.
+step itself failed (a 5xx, a dropped connection). Each step is safe to run twice. main.py leaves the
+routes out of the app's own OpenAPI: only the flows service calls them.
 """
 
 from fastapi import APIRouter, Security
 
 from core.pipeline_auth import verify_pipeline_token
 from schemas.common import ApiStatus
-from schemas.flows import CancelPickup, PickupAnswer, PickupStepResp, SchedulePickup
-from services import pickup_flow
+from schemas.flows import (
+    AskAnswer,
+    AskStepResp,
+    CancelAsk,
+    CancelPickup,
+    ChangeLane,
+    LaneAnswer,
+    LaneStepResp,
+    PickupAnswer,
+    PickupStepResp,
+    ScheduleAsk,
+    SchedulePickup,
+    StartLane,
+    TimersStepResp,
+)
+from services import ask_flow, flow_timers, lane_flow, pickup_flow
 
 router = APIRouter(prefix="/flows", tags=["internal flows"], dependencies=[Security(verify_pipeline_token)])
 
@@ -44,5 +64,55 @@ async def cancel_pickup(pickup_id: int, req: CancelPickup):
 
 @router.post("/pickups/{pickup_id}/attempt", response_model=PickupStepResp)
 async def attempt_pickup(pickup_id: int):
-    """Make one attempt, as the executor makes one, and email the owner once it settles."""
+    """Make one attempt, if it is due, and email the owner once it settles."""
     return _resp(await pickup_flow.attempt(pickup_id))
+
+
+def _lane(got: LaneAnswer) -> LaneStepResp:
+    return LaneStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
+
+
+@router.post("/lanes/{team_id}/start", response_model=LaneStepResp)
+async def start_lane(team_id: int, req: StartLane):
+    """Store the checked lane under its id. Run again, it answers the lane it stored."""
+    return _lane(await lane_flow.start_step(team_id, req))
+
+
+@router.post("/lanes/{team_id}/change", response_model=LaneStepResp)
+async def change_lane(team_id: int, req: ChangeLane):
+    """Pause, resume or stop a lane, or change where its owner hears of it."""
+    return _lane(await lane_flow.change_step(team_id, req))
+
+
+@router.post("/lanes/{team_id}/decide", response_model=LaneStepResp)
+async def decide_lanes(team_id: int):
+    """Make the team's due decisions: each lane keeps its player for the day, or schedules a switch."""
+    return _lane(await lane_flow.decide(team_id))
+
+
+def _ask(got: AskAnswer) -> AskStepResp:
+    return AskStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
+
+
+@router.post("/asks/{team_id}/store", response_model=AskStepResp)
+async def store_ask(team_id: int, req: ScheduleAsk):
+    """Store the ask under its id. Run again, it answers as it did."""
+    return _ask(await ask_flow.store(team_id, req))
+
+
+@router.post("/asks/{team_id}/cancel", response_model=AskStepResp)
+async def cancel_ask(team_id: int, req: CancelAsk):
+    """Call the ask off, if it is the team's and hasn't run."""
+    return _ask(await ask_flow.cancel_step(team_id, req))
+
+
+@router.post("/asks/{team_id}/run", response_model=AskStepResp)
+async def run_asks(team_id: int):
+    """Start the team's oldest ask that is due, as a check-in that goes on by itself."""
+    return _ask(await ask_flow.run(team_id))
+
+
+@router.post("/timers", response_model=TimersStepResp)
+async def read_timers():
+    """Every timer the rows call for, for the flows service to set the ones it doesn't hold."""
+    return TimersStepResp(status=ApiStatus.SUCCESS, message="timers", data=await flow_timers.timers())
