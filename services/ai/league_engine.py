@@ -27,6 +27,7 @@ import re
 from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typestry import features
 
 from core.errors import BadRequestError
 from db.base import run_db
@@ -184,19 +185,19 @@ _MATCHUP_KEYS = ("matchup", "status", "start", "end", "playoffs", "schedule_inco
                  "opponent_league_team_id")
 
 
-def _benchmark(b: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
-    return {k: b.get(k) for k in _BENCHMARK_KEYS} if b else None
+def _benchmark(b: features.Benchmark) -> dict[str, Any]:
+    return {k: b[k] for k in _BENCHMARK_KEYS}
 
 
-def _team_row(t: dict[str, Any]) -> dict[str, Any]:
-    row = {k: t.get(k) for k in (
+def _team_row(t: features.TeamProjection) -> dict[str, Any]:
+    row: dict[str, Any] = {k: t[k] for k in (
         "league_team_id", "team_name", "standing", "wins", "losses", "ties", "points_for",
         "regular_season_week", "regular_season_rank", "playoff_week", "playoff_rank",
         "projected_wins", "playoff_odds", "title_odds")}
-    if t.get("mine"):
+    if t["mine"]:
         row["mine"] = True
-        row["seed_odds"] = t.get("seed_odds") or []
-    if t.get("players_unprojected"):
+        row["seed_odds"] = t["seed_odds"]
+    if t["players_unprojected"]:
         row["players_unprojected"] = t["players_unprojected"]
     return row
 
@@ -204,13 +205,9 @@ def _team_row(t: dict[str, Any]) -> dict[str, Any]:
 def outlook(team_id: int, data: dict[str, Any]) -> dict[str, Any]:
     """The league projection as the model reads it: the user's matchups still to play only
     (get_league has the finished ones), every team's season numbers, no lineup slots."""
-    matchups = [
-        {**{k: m.get(k) for k in _MATCHUP_KEYS},
-         "projected_you": m.get("you"), "projected_opponent": m.get("opponent_score"),
-         "win_chance": m.get("win_chance")}
-        for m in data.get("matchups") or [] if m.get("status") != "final"
-    ]
-    bench = data.get("benchmarks") or {}
+    matchups: list[features.MatchupProjection] = data["matchups"]
+    bench: features.Benchmarks = data["benchmarks"]
+    teams: list[features.TeamProjection] = data["teams"]
     return {
         "team_id": team_id,
         "league_name": data.get("league_name"),
@@ -224,26 +221,26 @@ def outlook(team_id: int, data: dict[str, Any]) -> dict[str, Any]:
         "playoff_matchups": data.get("playoff_matchups"),
         "in_playoffs": data.get("in_playoffs"),
         "simulations": data.get("simulations"),
-        "benchmarks": {"regular_season": _benchmark(bench.get("regular_season")),
-                       "playoffs": _benchmark(bench.get("playoffs"))},
-        "teams": [_team_row(t) for t in data.get("teams") or []],
-        "my_matchups": matchups,
+        "benchmarks": {"regular_season": _benchmark(bench["regular_season"]),
+                       "playoffs": _benchmark(bench["playoffs"])},
+        "teams": [_team_row(t) for t in teams],
+        "my_matchups": [{**{k: m[k] for k in _MATCHUP_KEYS}, **_outlook(m)} for m in matchups
+                        if m["status"] != "final"],
         "notes": data.get("notes") or [],
     }
 
 
-def _matchup_change(m: dict[str, Any]) -> dict[str, Any]:
-    before, after = m.get("before") or {}, m.get("after") or {}
-    return {
-        **{k: m.get(k) for k in _MATCHUP_KEYS},
-        "before": {"projected_you": before.get("you"), "projected_opponent": before.get("opponent_score"),
-                   "win_chance": before.get("win_chance")},
-        "after": {"projected_you": after.get("you"), "projected_opponent": after.get("opponent_score"),
-                  "win_chance": after.get("win_chance")},
-    }
+def _outlook(side: features.MatchupOutlook | features.MatchupProjection) -> dict[str, Any]:
+    return {"projected_you": side["you"], "projected_opponent": side["opponent_score"],
+            "win_chance": side["win_chance"]}
+
+
+def _matchup_change(m: features.MovedMatchup) -> dict[str, Any]:
+    return {**{k: m[k] for k in _MATCHUP_KEYS}, "before": _outlook(m["before"]), "after": _outlook(m["after"])}
 
 
 def tested(team_id: int, data: dict[str, Any]) -> dict[str, Any]:
+    matchups: list[features.MovedMatchup] = data["matchups"]
     return without_espn_ids({
         "team_id": team_id,
         "league_name": data.get("league_name"),
@@ -253,7 +250,7 @@ def tested(team_id: int, data: dict[str, Any]) -> dict[str, Any]:
         "move": data.get("move"),
         "you": data.get("you"),
         "partner": data.get("partner"),
-        "my_matchups": [_matchup_change(m) for m in data.get("matchups") or []],
+        "my_matchups": [_matchup_change(m) for m in matchups],
         "in_playoffs": data.get("in_playoffs"),
         "simulations": data.get("simulations"),
         "notes": data.get("notes") or [],
@@ -261,7 +258,7 @@ def tested(team_id: int, data: dict[str, Any]) -> dict[str, Any]:
 
 
 def trades(team_id: int, data: dict[str, Any], limit: int) -> dict[str, Any]:
-    found = data.get("trades") or []
+    found: list[features.FoundTrade] = data["trades"]
     return without_espn_ids({
         "team_id": team_id,
         "league_name": data.get("league_name"),

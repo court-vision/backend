@@ -3,8 +3,8 @@
 The browser keeps what the user has chosen (`WeekChoices`) and sends it with every ask, with the
 press that changes it (`WeekAct`) and what is on screen (`WeekLook`). The answer is the choices the
 press leaves and everything the desk draws. The answers are the service's own shapes
-(`fantasy::desk::view::DeskView`, `fantasy::desk::pool::PoolAnswer`), passed on as they come: the
-Rust crate is where they are defined and tested, so they are typed here only as objects.
+(`typestry.features.DeskView` and `PoolAnswer`), which its contract has already held them to when
+they get here, so they are typed here only as objects.
 """
 from __future__ import annotations
 

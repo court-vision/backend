@@ -90,7 +90,8 @@ def share_on(holds: Sequence[Hold], player_id: int, day: date) -> float:
     one day (Dime set a second without clearing the first) count the one set last (the higher id),
     whichever starts first: the live list is ordered by start day, not by when a hold was set."""
     found = [h for h in holds if h.kind == OVERRIDE and h.player_id == player_id and h.covers(day)]
-    return max(found, key=lambda h: h.id).share if found else 1.0
+    share = max(found, key=lambda h: h.id).share if found else None
+    return share if share is not None else 1.0
 
 
 @dataclass(frozen=True)

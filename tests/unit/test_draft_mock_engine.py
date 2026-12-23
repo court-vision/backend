@@ -21,6 +21,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from structlog.testing import capture_logs
+from typestry import features
 
 from core.errors import ConflictError, ServiceUnavailableError
 from core.settings import settings
@@ -270,15 +271,11 @@ def stopped(at, reason="cap_blocked", seat=1, *pairs) -> dict:
     stopped(2, "pool_exhausted", 2, (1, 2)),        # an empty pool pinned on one seat
     picked((1, 2), (2, 2)),                         # one player twice
     picked((1, 2), (2, 99)),                        # a player who is not in the queue
-    picked((1, 2), (2, True)),                      # an id that is no number
-    picked((1, 2), (2, 1.0)),
-    {"picks": None, "stopped": None},
-    {"stopped": None},
 ])
 def test_an_answer_that_is_not_a_run_of_the_turns_sent_is_refused(unusable):
     room = plan()
     body = mock.request_of(room, "my_turn")
-    with pytest.raises((ValueError, KeyError, TypeError)):
+    with pytest.raises(ValueError):
         mock.result_of(room, "my_turn", body, unusable)
 
 
@@ -311,19 +308,11 @@ def unavailable(coro):
 
 
 def test_the_picks_are_the_services(service):
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append((path, payload, timeout))
-        return picked((1, 4), (2, 3))
-
-    service.setattr(oc, "post", post)
+    asked = features_standin.stand_in(service, {features.DRAFT_MOCK: picked((1, 4), (2, 3))})
     with capture_logs() as logs:
         decision = run(DraftMockService._decide(plan(), "my_turn"))
 
-    [(path, payload, timeout)] = asked
-    assert path == "/v1/draft/mock" and timeout.read == 3.0
-    assert payload == mock.request_of(plan(), "my_turn")
+    assert asked == [(features.DRAFT_MOCK, mock.request_of(plan(), "my_turn"))]
     # not the head of the queue: the answer is the service's own
     assert [(p.overall_pick, p.candidate.player_id) for p in decision.result.picks] == [(1, 4), (2, 3)]
     assert (decision.fallback, decision.market_as_of) == (False, date(2026, 9, 1))
@@ -332,18 +321,13 @@ def test_the_picks_are_the_services(service):
 
 
 def test_with_no_market_the_service_ranks_the_board_and_the_advance_says_so(service):
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append(payload)
-        return {**picked((1, WEMBY), (2, GUARD)), "by_value": True}
-
-    service.setattr(oc, "post", post)
+    asked = features_standin.stand_in(service, {
+        features.DRAFT_MOCK: {**picked((1, WEMBY), (2, GUARD)), "by_value": True}})
     waiting = MockPool(candidates=[], primary={}, coarse={}, fallback=True, facts=facts())
     room = plan(scoring=resolve_scoring(league()), pool=waiting, drafted=frozenset({WING}))
     decision = run(DraftMockService._decide(room, "my_turn"))
 
-    [payload] = asked
+    [(_route, payload)] = asked
     assert payload["candidates"] is None and payload["drafted"] == [WING]
     assert {p["player_id"] for p in payload["board"]["players"]} >= {WEMBY, WING, GUARD}
     assert [(p.overall_pick, p.candidate.name) for p in decision.result.picks] == [
@@ -362,10 +346,7 @@ def test_with_no_market_the_service_ranks_the_board_and_the_advance_says_so(serv
 ])
 def test_an_advance_the_service_cant_decide_is_an_error(service, failure):
     """Nobody else plays the seats."""
-    def post(*args, **kwargs):
-        raise failure
-
-    service.setattr(oc, "post", post)
+    features_standin.stand_in(service, {features.DRAFT_MOCK: failure})
     with capture_logs() as logs:
         unavailable(DraftMockService._decide(plan(), "end"))
 
@@ -380,7 +361,7 @@ def test_an_advance_the_service_cant_decide_is_an_error(service, failure):
     {"picks": None, "stopped": None},
 ])
 def test_an_answer_that_is_not_a_run_of_the_turns_is_an_error(service, unusable):
-    service.setattr(oc, "post", lambda *a, **k: unusable)
+    features_standin.says(service, unusable)
     with capture_logs() as logs:
         unavailable(DraftMockService._decide(plan(), "my_turn"))
 
@@ -389,17 +370,14 @@ def test_an_answer_that_is_not_a_run_of_the_turns_is_an_error(service, unusable)
 
 
 def test_with_no_market_a_board_the_service_cant_rank_is_an_error(service):
-    def post(*args, **kwargs):
-        raise httpx.ConnectError("no route")
-
-    service.setattr(oc, "post", post)
+    features_standin.stand_in(service, {features.DRAFT_MOCK: httpx.ConnectError("no route")})
     waiting = MockPool(candidates=[], primary={}, coarse={}, fallback=True, facts=facts())
     unavailable(DraftMockService._decide(plan(scoring=resolve_scoring(league()), pool=waiting), "my_turn"))
 
 
 def test_without_the_service_set_up_an_advance_is_an_error_and_nobody_is_asked(service):
     service.setattr(settings, "features_token", None)
-    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    features_standin.stand_in(service, {})
 
     unavailable(DraftMockService._decide(plan(), "my_turn"))
     assert shadow_rows() == [("draft_mock", "failed")]      # counted on the dashboard like any failed call
@@ -417,7 +395,7 @@ def advance_with(monkeypatch, writes: list) -> tuple[list, list]:
         return fn(*args, **kwargs)
 
     monkeypatch.setattr(db_base, "run_db", run_db)
-    features_standin.serve(monkeypatch, {features_standin.DRAFT_MOCK: features_standin.draft_mock})
+    features_standin.serve(monkeypatch, {features.DRAFT_MOCK: features_standin.draft_mock})
 
     def do_read(session_id, until):
         read.append((session_id, until))
@@ -453,10 +431,7 @@ def test_a_room_that_keeps_changing_is_given_up_on(monkeypatch):
 def test_an_advance_that_cant_be_decided_writes_nothing(monkeypatch):
     read, written = advance_with(monkeypatch, [object()])
 
-    def no_route(payload):
-        raise httpx.ConnectError("no route")
-
-    features_standin.serve(monkeypatch, {features_standin.DRAFT_MOCK: no_route})
+    features_standin.serve(monkeypatch, {features.DRAFT_MOCK: httpx.ConnectError("no route")})
     unavailable(DraftMockService.advance(7, MockAdvanceRequest(until="end")))
 
     assert read == [(7, "end")] and written == []

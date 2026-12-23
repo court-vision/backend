@@ -8,6 +8,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
+from typestry import features
 
 from db import base as db_base
 from db.models.nba import rankings as rankings_models
@@ -179,7 +180,7 @@ def test_category_scoring_does_not_hold_a_database_permit(monkeypatch):
         state["scored_inside_db"] = state["in_db"]
         return features_standin.stats_categories(payload)
 
-    features_standin.serve(monkeypatch, {features_standin.STATS_CATEGORIES: asked})
+    features_standin.serve(monkeypatch, {features.STATS_CATEGORIES: asked})
 
     resp = asyncio.run(RankingsService.get_rankings(window=14, format="categories", categories=["pts", "reb"]))
 

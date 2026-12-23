@@ -8,6 +8,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
+from typestry import features
 
 from core.errors import BadRequestError, ProviderError
 from schemas.common import FantasyProvider
@@ -17,6 +18,7 @@ from services import league_projection_service as lps
 from services import league_values as lv
 from services import league_values_service as lvs
 from services.live_projection import Run
+from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
 
@@ -157,7 +159,10 @@ def test_free_agents_are_valued_off_the_live_projection_and_else_play_no_games(m
     assert all(p.value == 0.0 and p.chance == 0.0 for _, p in lvs.value_free_agents(listed, info, None, {101}))
 
 
-def _fake_reads(monkeypatch, listed, today_left=None):
+def _fake_reads(monkeypatch, listed, today_left=None, unplayed=()):
+    """What `league_values` reads, and the features service pricing it (`rust_priced`, at the values
+    the league's players carry here). Returns what the service is asked."""
+    from services import fantasy_client
     from services.espn_service import EspnService
     from services.lineup_read_service import ParsedEntry
 
@@ -178,13 +183,15 @@ def _fake_reads(monkeypatch, listed, today_left=None):
     async def left(today):
         return today_left
 
-    asked = []
-
-    async def rust(kind, league, weeks, today, league_info, *, free_agents=(), window=None, **kwargs):
-        asked.append({"kind": kind, "league": league, "free_agents": free_agents, "window": window})
-        return rust_priced(league, free_agents, window)
-
     league = priced_league()
+    free_agents = []
+
+    def value(fas, info, snap, rostered):
+        free_agents[:] = [player(f.name, f.team, f.avg_points, slots=("PG", "UT"), projected=False,
+                                 chance=0.0 if f.name in unplayed else 1.0, unplayed=f.name in unplayed)
+                          for f in fas]
+        return list(zip(fas, free_agents))
+
     entries = [(r.league_team_id, r.team_name,
                 tuple(ParsedEntry(100 * r.league_team_id + i, p.name, p.team, 0, (11, 12), False,
                                   "ACTIVE" if i else "DAY_TO_DAY", False)
@@ -198,10 +205,11 @@ def _fake_reads(monkeypatch, listed, today_left=None):
     monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(WEEKS))
     monkeypatch.setattr(lps, "games_left_today", left)
     monkeypatch.setattr(lvs, "run_db", direct)
-    monkeypatch.setattr(lps, "rust_answer", rust)
-    monkeypatch.setattr(lvs, "value_free_agents", lambda fas, info, snap, rostered: [
-        (f, player(f.name, f.team, f.avg_points, slots=("PG", "UT"), projected=False)) for f in fas])
-    return asked
+    monkeypatch.setattr(lps, "run_db", direct)
+    monkeypatch.setattr(fantasy_client, "league_weights", lambda info: {"pts": 1.0, "reb": 1.2})
+    monkeypatch.setattr(lvs, "value_free_agents", value)
+    return serve(monkeypatch, {
+        features.LEAGUE_VALUES: lambda body: rust_priced(league, free_agents, body["window"])})
 
 
 EDGE = {"total": -12.5, "ahead": 4, "tiers": 10, "best": 1, "worst": 7}
@@ -210,8 +218,8 @@ TRACK = {"id": "lineup", "higher": True, "you": 3456.2, "median": 3400.0, "line"
 
 
 def rust_priced(league, free_agents, window):
-    """The service's answer as `from_rust` reads it: each player at his value a game for four games
-    at his chance, ranked by that (the pricing itself is the features service's own)."""
+    """The service's answer: each player at his value a game for four games at his chance, ranked by
+    that (the pricing itself is the features service's own)."""
     rows = [p for r in league.rosters for p in r.players] + list(free_agents)
     worth = {id(p): round(4 * p.chance * p.value, 1) for p in rows}
     rank = {id(p): n for n, p in enumerate(sorted(rows, key=lambda p: -worth[id(p)]), 1)}
@@ -222,11 +230,12 @@ def rust_priced(league, free_agents, window):
                 "window_rank": rank[id(p)], "season_rank": rank[id(p)], "projected": p.projected,
                 "unplayed": p.unplayed, "team": p.team}
 
-    return {"rostered": [[price(p, worth[id(p)]) for p in r.players] for r in league.rosters],
-            "free_agents": [price(p, None) for p in free_agents], "final_matchup": 8, "season_end": "2027-04-11",
-            "window": {"key": window["key"], "first_matchup": window["first"], "last_matchup": window["last"],
-                       "weeks": [window["first"]], "days": 7, "incomplete_weeks": []},
-            "starters": 10, "tiers": [], "edge": EDGE, "tracks": [TRACK], "engine": {"as_of": MON.isoformat()}, "ms": 1.0}
+    return whole(features.LeagueValues, {
+        "rostered": [[price(p, worth[id(p)]) for p in r.players] for r in league.rosters],
+        "free_agents": [price(p, None) for p in free_agents], "final_matchup": 8, "season_end": "2027-04-11",
+        "window": {"key": window["key"], "first_matchup": window["first"], "last_matchup": window["last"],
+                   "weeks": [window["first"]], "days": 7, "incomplete_weeks": []},
+        "starters": 10, "edge": EDGE, "tracks": [TRACK], "engine": {"as_of": MON.isoformat()}, "ms": 1.0})
 
 
 def _fa(pid, name, team, avg, status="free_agent"):
@@ -236,10 +245,7 @@ def _fa(pid, name, team, avg, status="free_agent"):
 
 def test_a_free_agent_who_hasn_t_played_counts_for_no_games_and_is_named(monkeypatch):
     listed = [_fa(901, "Streamer", "BOS", 18.0), _fa(902, "Idle", "ORL", 42.1)]
-    _fake_reads(monkeypatch, listed)
-    monkeypatch.setattr(lvs, "value_free_agents", lambda fas, info, snap, rostered: [
-        (f, player(f.name, f.team, f.avg_points, slots=("PG", "UT"), projected=False,
-                   chance=0.0 if f.name == "Idle" else 1.0, unplayed=f.name == "Idle")) for f in fas])
+    _fake_reads(monkeypatch, listed, unplayed={"Idle"})
     out = asyncio.run(lvs.league_values(_league_info(), window="next_4", today=MON + timedelta(1)))
     idle = next(p for p in out["players"] if p["name"] == "Idle")
     assert (idle["games"], idle["value"], idle["projected"]) == (0.0, 0.0, False)
@@ -248,14 +254,14 @@ def test_a_free_agent_who_hasn_t_played_counts_for_no_games_and_is_named(monkeyp
 
 
 def test_the_notes_count_the_unprojected_apart_from_the_unplayed():
-    result = {"window": {"incomplete_weeks": []}}
-    assert lvs.notes_for(result, MON, 2, 150, 1, ["Kevin Porter Jr."]) == [
+    window = whole(features.PricedWindow)
+    assert lvs.notes_for(window, MON, 2, 150, 1, ["Kevin Porter Jr."]) == [
         "2 players had no live projection, so they count for no games.",
         "Kevin Porter Jr. hasn't played this season, so he counts for no games."]
-    assert lvs.notes_for(result, MON, 0, 150, 1, ["A", "B"]) == [
+    assert lvs.notes_for(window, MON, 0, 150, 1, ["A", "B"]) == [
         "A and B haven't played this season, so they count for no games."]
-    assert lvs.notes_for(result, MON, 0, 150, 1, ["A", "B", "C", "D", "E"])[0].startswith("A, B, C and 2 more haven't")
-    assert lvs.notes_for(result, MON, 0, 150, 1) == []
+    assert lvs.notes_for(window, MON, 0, 150, 1, ["A", "B", "C", "D", "E"])[0].startswith("A, B, C and 2 more haven't")
+    assert lvs.notes_for(window, MON, 0, 150, 1) == []
 
 
 def test_the_service_refuses_a_window_with_its_code_and_prices_rosters_alone_without_free_agents(monkeypatch):
@@ -280,6 +286,6 @@ def test_where_the_points_come_from_is_the_service_s_answer(monkeypatch):
 def test_tonight_s_games_under_way_reach_the_pricing(monkeypatch):
     asked = _fake_reads(monkeypatch, [], today_left={"ATL": 0.0})
     asyncio.run(lvs.league_values(_league_info(), today=MON))
-    [ask] = asked
-    assert ask["kind"] == "league_values" and ask["league"].today_left == {"ATL": 0.0}   # ATL's Monday game is over
-    assert ask["window"] == {"key": "this_week", "first": 6, "last": 6}
+    [(route, body)] = asked
+    assert route is features.LEAGUE_VALUES and body["league"]["today_left"] == {"ATL": 0.0}   # ATL's Monday game is over
+    assert body["window"] == {"key": "this_week", "first": 6, "last": 6}

@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 from freezegun import freeze_time
+from typestry import features
 
 from api.deps import OwnedTeamContext
-from core.errors import AppError, BadRequestError, NotFoundError
+from core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
 from core.inflight import provider_write
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupMoveResult, LineupPlanData, LineupPlanResp
@@ -28,7 +29,7 @@ from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, Str
 from schemas.week_desk import WeekDeskMarketReq, WeekDeskReq
 from services import team_week, week_hold
 from services import week_desk as svc
-from tests.features_standin import serve
+from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
 
@@ -148,10 +149,11 @@ def desk(monkeypatch):
     monkeypatch.setattr(svc, "load_owned_league_info", league_info)
     monkeypatch.setattr(svc, "run_db", run_db)
     sent = serve(monkeypatch, {
-        "/v1/desk": lambda p: {"choices": p["choices"], "source": {}, "grid": {}, "ms": 4.6, "waited_ms": 0.1},
-        "/v1/desk/pool": lambda p: {"rows": [{"player": f["player_id"]} for f in p["pool"]], "drops": [], "ms": 16.0},
-        "/v1/terminal/macro": lambda p: {"picks": [{"player": {"espnId": f["player_id"]}, "note": ""} for f in p["pool"]],
-                                         "about": p["ask"]["name"], "ms": 0.4}})
+        features.WEEK_DESK: lambda p: whole(features.DeskView, {"choices": p["choices"], "ms": 4.6}),
+        features.WEEK_DESK_MARKET: lambda p: whole(features.PoolAnswer, {
+            "rows": [{"player": f["player_id"]} for f in p["pool"]], "ms": 16.0}),
+        features.TERMINAL_MACRO: lambda p: whole(features.MacroAnswer, {
+            "picks": [{"player": {"espnId": f["player_id"]}} for f in p["pool"]], "about": p["ask"]["name"], "ms": 0.4})})
 
     def ask(**kw):
         return asyncio.run(svc.desk(TEAM, WeekDeskReq.model_validate(kw)))
@@ -309,7 +311,7 @@ def test_the_facts_beside_the_week(desk):
 
 def test_the_answer_leaves_out_the_service_s_own_timings(desk):
     r = desk.ask(read="all")
-    assert set(r.data.desk) == {"choices", "source", "grid"}
+    assert set(r.data.desk) == features.DeskView.__annotations__.keys() - {"ms"}
     assert r.data.today_day == 1 and r.data.periods == [63, 64, 65]
 
 
@@ -337,9 +339,9 @@ def plan(version="v1"):
 def test_autoslot_brings_the_editor_s_own_fill_for_today(desk):
     desk.state.plan = plan()
     desk.ask(read="all", act={"do": "autoslot", "days": [1, 2]})
-    assert desk.sent[0][1]["act"] == {"do": "autoslot", "days": [1, 2], "today": [[BENCH, 11]]}
+    assert desk.sent[0][1]["act"] == {"do": "autoslot", "days": [1, 2], "today": [(BENCH, 11)]}
     desk.ask(act={"do": "autoslot", "days": [2]})
-    assert "today" not in desk.sent[1][1]["act"] and desk.asked["plan"] == 1
+    assert desk.sent[1][1]["act"]["today"] is None and desk.asked["plan"] == 1
 
 
 def test_today_s_fill_made_on_a_newer_lineup_reads_the_week_first(desk):
@@ -389,7 +391,7 @@ def test_a_finished_week_is_its_stored_lineups_alone(desk):
 def test_the_market_searches_once_and_weighs_on_every_ask(desk):
     desk.ask(read="all")
     first = desk.search()
-    assert first.data.market == {"rows": [{"player": NEW}, {"player": 99}], "drops": []}
+    assert [row["player"] for row in first.data.market["rows"]] == [NEW, 99] and "ms" not in first.data.market
     assert [f.player_id for f in first.data.pool] == [NEW, 99]
     again = desk.search(pool=first.data.pool_id, choices={"drops": [BENCH]})
     assert again.data.pool is None and again.data.pool_id == first.data.pool_id
@@ -425,8 +427,8 @@ def test_a_macro_reads_today_s_lineup_again_on_the_week_kept(desk):
     r = desk.macro("bench", day=2, tz="America/Chicago")
     assert r.data == {"picks": [], "about": "bench"}                # the service's own timings left out
     assert reads(desk) == (1, 1, 1) and desk.asked["streamers"] == []
-    path, sent = desk.sent[-1]
-    assert path == "/v1/terminal/macro" and sent["pool"] == []
+    route, sent = desk.sent[-1]
+    assert route is features.TERMINAL_MACRO and sent["pool"] == []
     assert sent["ask"] == {"name": "bench", "n": None, "day": 2, "tz": "America/Chicago"}
     # What a drop is checked against: the lanes, the pickups waiting, the protections.
     assert sent["desk"]["protected"] == [WEMBY] and sent["desk"]["pickups"][0]["drop"] == BENCH
@@ -464,7 +466,7 @@ def test_a_macro_never_names_anyone_on_a_lineup_held_from_before(desk):
     r = desk.macro("bench", day=2)
     assert desk.asked["strict"] is True
     assert r.data == {"error": svc.LINEUP_UNREAD}
-    assert desk.sent[-1][0] == "/v1/desk"                           # the service wasn't asked
+    assert desk.sent[-1][0] is features.WEEK_DESK                      # the service wasn't asked
 
 
 def test_a_macro_on_a_week_read_whole_without_today_s_board_says_so(desk):
@@ -505,6 +507,14 @@ def test_a_failing_search_still_fails_fa_when_there_is_a_week(desk, monkeypatch)
     monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(failing))
     with pytest.raises(RuntimeError):
         desk.macro("fa")
+
+
+def test_a_macro_that_neither_names_anyone_nor_says_why_is_no_answer(desk, monkeypatch):
+    """The contract lets such an answer through; the shell would print nothing at all."""
+    serve(monkeypatch, {features.TERMINAL_MACRO: {"about": "bench", "ms": 0.4}})
+    with pytest.raises(ServiceUnavailableError) as caught:
+        desk.macro("bench")
+    assert caught.value.error_code == "WEEK_UNAVAILABLE"
 
 
 def test_a_macro_s_time_zone_must_be_one(desk):

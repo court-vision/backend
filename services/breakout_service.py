@@ -28,10 +28,11 @@ breakout detection still writes; nothing here reads that table any more.
 
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Iterable, Mapping, Optional
+from typing import Iterable, Mapping, Optional
 
 import httpx
 from cv_core.availability import chance_cap, game_caps, verdict_game
+from typestry import features
 
 from core.logging import get_logger
 from core.settings import settings
@@ -57,9 +58,7 @@ from utils.espn_helpers import normalize_nba_abbrev
 log = get_logger("breakouts")
 
 MAX_CANDIDATES = 50
-# The features service's route for the engine's nights
-LINES_PATH = "/v1/lines"
-# What a failed ask is recorded as (`optimizer_client.failed`)
+# What a failed ask of the engine's nights is recorded as (`optimizer_client.failed`)
 ENDPOINT = "breakouts"
 # How far ahead the engine is asked for a next game (the All-Star break is the longest gap)
 ENGINE_REACH_DAYS = 10
@@ -185,41 +184,40 @@ def reads(today: Optional[date] = None) -> Optional[Reads]:
     return Reads(today=today, snapshot=snapshot, game_days=game_days, verdicts=_verdicts(today))
 
 
-def _ask_engine(reads: Reads) -> Optional[dict[int, Mapping[str, Any]]]:
+def _ask_engine(reads: Reads) -> Optional[dict[int, features.ProjectedNight]]:
     """Each snapshot player's next night as the pricing engine has it now, by NBA id; None when
     it can't be read (not set up, no answer in time, or from a morning before the stored
     snapshot's), recorded as a failed ask."""
     ids = sorted(pid for pid, p in reads.snapshot.players.items() if p.team)
     ctx = {"players": len(ids)}
-    payload = {"players": ids, "start": reads.today.isoformat(),
-               "end": (reads.today + timedelta(days=ENGINE_REACH_DAYS)).isoformat(),
-               # the split of each night's minutes by absent teammate (the engine's step 4a)
-               "owed": True}
+    ask: features.LinesRequest = {
+        "players": ids, "start": reads.today.isoformat(),
+        "end": (reads.today + timedelta(days=ENGINE_REACH_DAYS)).isoformat(),
+        # the split of each night's minutes by absent teammate (the engine's step 4a)
+        "owed": True,
+    }
     try:
         if not optimizer_client.enabled():
             raise RuntimeError("the features service is not set up")
-        answer = optimizer_client.post(LINES_PATH, payload, ENGINE_TIMEOUT)
-        state = answer.get("state") or {}
-        as_of = date.fromisoformat(str(state.get("as_of")))
+        answer = optimizer_client.post(features.LINES, ask, ENGINE_TIMEOUT)
+        state = answer["state"]
+        as_of = date.fromisoformat(state["as_of"])
         if as_of < reads.snapshot.as_of:
             raise ValueError(f"the engine's morning ({as_of}) is before the stored snapshot's "
                              f"({reads.snapshot.as_of})")
-        out: dict[int, Mapping[str, Any]] = {}
-        for row in answer.get("players") or []:
-            nights = row.get("nights")
-            if row.get("absent") or not nights:
-                continue
-            out[int(row["player_id"])] = nights[0]
+        # a player with no estimate (`absent`) has no nights
+        out = {row["player_id"]: row["nights"][0] for row in answer["players"]
+               if row["nights"] and not row.get("absent")}
     except Exception as exc:
         optimizer_client.answer_failed(ENDPOINT, exc, ctx)
         return None
     # `basis` says whether the engine has rerun since the morning ("rerun") or not ("morning")
-    log.info("breakout_engine_read", players=len(out), engine_version=state.get("version"),
-             basis=state.get("basis"), as_of=as_of.isoformat())
+    log.info("breakout_engine_read", players=len(out), engine_version=state["version"],
+             basis=state["basis"], as_of=as_of.isoformat())
     return out
 
 
-def _engine_nights(reads: Reads) -> dict[int, Mapping[str, Any]]:
+def _engine_nights(reads: Reads) -> dict[int, features.ProjectedNight]:
     """`_ask_engine`, kept a minute. Raises `unavailable()` when the engine can't be read."""
     key = (reads.today, reads.snapshot.as_of, reads.snapshot.run_id)
     found = _ENGINE.get_or_build(key, lambda: _ask_engine(reads))
@@ -228,15 +226,11 @@ def _engine_nights(reads: Reads) -> dict[int, Mapping[str, Any]]:
     return found
 
 
-def _engine_next(night: Mapping[str, Any], caps: Mapping[date, float]) -> Optional[breakouts.Next]:
-    """A night of the engine's answer as a `Next`, under the backend's out caps; None when it
-    cannot be read (he is left out)."""
-    try:
-        day = date.fromisoformat(str(night["date"]))
-        chance, minutes = float(night["chance"]), float(night["minutes"])
-        owed = tuple((int(o["player_id"]), float(o["minutes"])) for o in night.get("owed") or ())
-    except (KeyError, TypeError, ValueError):
-        return None
+def _engine_next(night: features.ProjectedNight, caps: Mapping[date, float]) -> Optional[breakouts.Next]:
+    """A night of the engine's answer as a `Next`, under the backend's out caps; None when its chance
+    is no chance or its minutes are below nothing (he is left out)."""
+    day, chance, minutes = date.fromisoformat(night["date"]), night["chance"], night["minutes"]
+    owed = tuple((o["player_id"], o["minutes"]) for o in night.get("owed") or ())
     if not (0.0 <= chance <= 1.0) or not minutes >= 0.0:
         return None
     return breakouts.Next(day=day, chance=min(chance, caps.get(day, 1.0)), minutes=minutes, owed=owed)

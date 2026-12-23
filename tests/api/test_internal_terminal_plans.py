@@ -12,6 +12,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from typestry import features
 
 from core.errors import ServiceUnavailableError
 from schemas.common import ApiStatus
@@ -19,13 +20,12 @@ from services import week_desk as svc
 from services.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
 from services.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
 from services.scheduled_pickup_service import ScheduledPickupService
-from tests.features_standin import serve
+from tests.features_standin import serve, whole
 
 BODY = {"week": {"matchup_period": 10, "days": [{"day_index": 0, "date": "2026-12-22", "day_type": "today"}]},
         "live": None, "matchup": None, "boards": [None], "today_day": 0, "verdicts": []}
 TEAM_NAME = "James's Finest Team"
 POOL = [{"player_id": 4432, "name": "New Guy", "team": "SAS"}]
-PLAN_PATH = "/v1/terminal/plan"
 DAYS = ["Tue 12/22", "Wed 12/23", "Thu 12/24"]
 
 
@@ -114,7 +114,8 @@ class Planner:
         if op["kind"] in ("swap", "start", "bench"):
             players = [op["a"], op["b"]] if op["kind"] == "swap" else [op["p"]]
             moves = [{"player_id": p, "from_slot_id": 0, "to_slot_id": self.to_slot} for p in players]
-            plan.update(kind="lineup", day=DAYS[day], moves=[{"who": {"espnId": p}} for p in players])
+            plan.update(kind="lineup", day=DAYS[day], moves=[
+                whole(features.WritePlanMove, {"who": {"espnId": p}}) for p in players])
             write = {"kind": "lineup", "day": day, "scoring_period_id": 60 + day, "roster_version": version,
                      "moves": moves}
         elif op["kind"] == "add" and day >= self.later:
@@ -134,7 +135,7 @@ class Planner:
 @pytest.fixture
 def planner(monkeypatch):
     planner = Planner()
-    planner.asked = serve(monkeypatch, {PLAN_PATH: planner})
+    planner.asked = serve(monkeypatch, {features.TERMINAL_PLAN: planner})
     return planner
 
 
@@ -203,8 +204,8 @@ def test_a_plan_comes_back_named_and_is_kept_for_its_send(authed_client, owned, 
     p = plan(authed_client, SWAP, day=1, tz="America/Chicago")
     assert isinstance(p["id"], int) and 0 < p["id"] < 2 ** 53
     assert p["kind"] == "lineup" and p["day"] == "Wed 12/23" and p["team"] == TEAM_NAME
-    path, asked = planner.asked[0]
-    assert path == PLAN_PATH and asked["week"] == BODY and asked["pool"] == []
+    route, asked = planner.asked[0]
+    assert route is features.TERMINAL_PLAN and asked["week"] == BODY and asked["pool"] == []
     assert asked["ask"] == {"team": TEAM_NAME, "day": 1, "tz": "America/Chicago", "op": SWAP}
     assert week.reads == ["lineup"] and week.strict == [True] and week.pools == 0 and writes.made == []
     assert sent(authed_client, p["id"])[0] is True
@@ -267,13 +268,22 @@ def test_a_team_with_no_matchup_now_has_no_plan(authed_client, owned, week, plan
 
 
 @pytest.mark.api
+@pytest.mark.parametrize("answer", [{"ms": 0.4}, {"write": {"kind": "transact", "add": None, "drop": 5104157,
+                                                            "scoring_period_id": 60, "roster_version": "v1"}, "ms": 0.4}])
+def test_an_answer_with_neither_a_plan_nor_an_error_is_a_503(authed_client, owned, week, monkeypatch, answer):
+    serve(monkeypatch, {features.TERMINAL_PLAN: answer})
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": SWAP, "day": None, "tz": None})
+    assert r.status_code == 503 and r.json()["error_code"] == "WEEK_UNAVAILABLE"
+
+
+@pytest.mark.api
 def test_a_day_the_week_doesn_t_have_is_the_caller_s_400(authed_client, owned, week, monkeypatch):
     def refuse(payload):
         request = httpx.Request("POST", "http://features.test:8080/v1/terminal/plan")
         response = httpx.Response(422, json={"code": "WEEK_BAD_ASK", "error": "the week has no day 6"}, request=request)
         raise httpx.HTTPStatusError("422", request=request, response=response)
 
-    serve(monkeypatch, {PLAN_PATH: refuse})
+    serve(monkeypatch, {features.TERMINAL_PLAN: refuse})
     r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": SWAP, "day": 6})
     assert r.status_code == 400 and r.json()["error_code"] == "WEEK_BAD_ASK"
 

@@ -23,6 +23,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from structlog.testing import capture_logs
+from typestry import features
 
 from core.errors import ServiceUnavailableError
 from core.settings import settings
@@ -47,7 +48,7 @@ from tests import features_standin
 pytestmark = pytest.mark.unit
 
 WEMBY, GUARD, WING, BENCH = 1, 2, 3, 4
-PATH = "/v1/stats/categories"
+URL = f"http://features.test{features.STATS_CATEGORIES.path}"
 
 
 def run(coro):
@@ -144,17 +145,13 @@ def _broken(change):
     return build
 
 
+# Answers with the contract's fields that aren't this pool, scored: what `engine._check` is for
 BROKEN = {
-    "not a pool": lambda a: a.update(rows=None),
     "a player short": lambda a: a["rows"].pop(),
     "a player twice": lambda a: a["rows"][1].update(id=a["rows"][0]["id"]),
     "a stranger": lambda a: a["rows"][0].update(id=999),
-    "an id that is no number": lambda a: a["rows"][0].update(id=True),
     "a category missing": lambda a: a["rows"][0]["values"].pop("pts"),
     "a z-score missing": lambda a: a["rows"][0]["z"].pop("pts"),
-    "a z-score that is no number": lambda a: a["rows"][0]["z"].update(pts=None),
-    "a value that is no number": lambda a: a["rows"][0]["values"].update(pts="26"),
-    "no score": lambda a: a["rows"][0].pop("score"),
     "a value below zero": lambda a: a["rows"][0].update(value=-0.1),
 }
 BROKEN_WEIGHED = {
@@ -163,23 +160,32 @@ BROKEN_WEIGHED = {
     "no weights": lambda a: a.update(weights=None),
     "the weights out of order": lambda a: a["weights"].reverse(),
     "a weight above one": lambda a: a["weights"][0].update(weight=1.2),
-    "a margin that is no number": lambda a: a["weights"][0].update(margin=None),
+}
+# Answers that aren't the contract's at all: reading them is what fails
+NOT_THE_CONTRACTS = {
+    "not a pool": lambda a: a.update(rows=None),
+    "an id that is no number": lambda a: a["rows"][0].update(id=True),
+    "a z-score that is no number": lambda a: a["rows"][0]["z"].update(pts=None),
+    "a value that is no number": lambda a: a["rows"][0]["values"].update(pts="26"),
+    "no score": lambda a: a["rows"][0].pop("score"),
+    "a margin that is no number": lambda a: a.update(weights=[{"key": "pts", "margin": None, "weight": 0.5}]),
 }
 
 
 @pytest.mark.parametrize("name", sorted(BROKEN))
 def test_an_answer_that_is_not_the_pool_scored_is_not_used(name):
     people, defs = pool(), cats("pts", "reb")
-    said = _broken(BROKEN[name])(people, ["pts", "reb"], False)
-    with pytest.raises((ValueError, KeyError, TypeError)):
+    said = features_standin.answered(features.STATS_CATEGORIES, _broken(BROKEN[name])(people, ["pts", "reb"], False))
+    with pytest.raises(ValueError):
         engine._check(people, defs, False)(said)
 
 
 @pytest.mark.parametrize("name", sorted(BROKEN_WEIGHED))
 def test_a_matchup_answer_without_its_weights_is_not_used(name):
     people, defs = pool(), cats("pts", "reb")
-    said = _broken(BROKEN_WEIGHED[name])(people, ["pts", "reb"], True)
-    with pytest.raises((ValueError, KeyError, TypeError)):
+    said = features_standin.answered(features.STATS_CATEGORIES,
+                                     _broken(BROKEN_WEIGHED[name])(people, ["pts", "reb"], True))
+    with pytest.raises(ValueError):
         engine._check(people, defs, True)(said)
 
 
@@ -210,17 +216,13 @@ def service(monkeypatch):
     PlayerValueService.clear_category_cache()
 
 
-def answering(monkeypatch, *, weighed=False):
+def answering(monkeypatch):
     """The service stood in for: answers every pool it is sent (`answer`) and keeps what it was asked."""
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append((path, payload, timeout))
+    def scored(payload):
         rows = [SimpleNamespace(id=r["id"]) for r in payload["rows"]]
         return answer(rows, [c["key"] for c in payload["categories"]], weighed="matchup" in payload)
 
-    monkeypatch.setattr(oc, "post", post)
-    return asked
+    return features_standin.stand_in(monkeypatch, {features.STATS_CATEGORIES: scored})
 
 
 def shadow_rows():
@@ -234,18 +236,11 @@ def events(logs) -> list[str]:
 FAILURES = [
     httpx.ConnectError("no route"),
     httpx.ReadTimeout("slow"),
-    httpx.HTTPStatusError("503", request=httpx.Request("POST", f"http://features.test{PATH}"),
+    httpx.HTTPStatusError("503", request=httpx.Request("POST", URL),
                           response=httpx.Response(503, json={"error": "starting"})),
-    httpx.HTTPStatusError("400", request=httpx.Request("POST", f"http://features.test{PATH}"),
+    httpx.HTTPStatusError("400", request=httpx.Request("POST", URL),
                           response=httpx.Response(400, json={"error": "no", "code": "STATS_BAD_REQUEST"})),
 ]
-
-
-def failing(monkeypatch, failure):
-    def post(*args, **kwargs):
-        raise failure
-
-    monkeypatch.setattr(oc, "post", post)
 
 
 def test_the_scores_are_the_services_answer(service):
@@ -254,8 +249,8 @@ def test_the_scores_are_the_services_answer(service):
     with capture_logs() as logs:
         scored = run(engine.scores(people, defs, caller="rankings"))
 
-    [(path, payload, timeout)] = asked
-    assert path == PATH and timeout.read == 2.0
+    [(route, payload)] = asked
+    assert route is features.STATS_CATEGORIES
     assert payload == engine.request_of(people, defs)
     assert [s.row.id for s in scored] == [WING, GUARD, WEMBY] and [s.score for s in scored] == [9.0, 8.0, 7.0]
     [said] = [entry for entry in logs if entry["event"] == "optimizer_answered"]
@@ -290,7 +285,7 @@ def _unavailable(trip, caller):
 @pytest.mark.parametrize("caller", ["rankings", "streamers", "matchup_values"])
 def test_a_pool_the_service_cant_score_is_an_error(service, failure, caller):
     """No route, a slow answer, a service still starting, a request it refuses: none is scored here."""
-    failing(service, failure)
+    features_standin.stand_in(service, {features.STATS_CATEGORIES: failure})
 
     _unavailable(_every_trip(pool(), cats("pts", "reb"))[caller], caller)
 
@@ -299,9 +294,19 @@ def test_a_pool_the_service_cant_score_is_an_error(service, failure, caller):
 
 @pytest.mark.parametrize("caller", ["rankings", "streamers", "matchup_values"])
 def test_an_answer_that_cant_be_used_is_an_error(service, caller):
-    service.setattr(oc, "post", lambda *a, **k: {"rows": [], "weights": None, "ms": 0.1})
+    features_standin.stand_in(service, {features.STATS_CATEGORIES: {"rows": [], "weights": None, "ms": 0.1}})
 
     _unavailable(_every_trip(pool(), cats("pts", "reb"))[caller], caller)
+
+    assert shadow_rows() == [("stats_categories", "failed")]
+
+
+@pytest.mark.parametrize("name", sorted(NOT_THE_CONTRACTS))
+def test_an_answer_that_isnt_the_contracts_is_an_error(service, name):
+    people = pool()
+    features_standin.says(service, _broken(NOT_THE_CONTRACTS[name])(people, ["pts", "reb"], False))
+
+    _unavailable(_every_trip(people, cats("pts", "reb"))["rankings"], "rankings")
 
     assert shadow_rows() == [("stats_categories", "failed")]
 
@@ -309,13 +314,13 @@ def test_an_answer_that_cant_be_used_is_an_error(service, caller):
 @pytest.mark.parametrize("caller", ["rankings", "streamers", "matchup_values"])
 def test_without_the_service_set_up_a_pool_is_an_error_and_nobody_is_asked(service, caller):
     service.setattr(settings, "features_token", None)
-    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    features_standin.stand_in(service, {})
 
     _unavailable(_every_trip(pool(), cats("pts", "reb"))[caller], caller)
 
 
 def test_an_empty_pool_asks_nobody(service):
-    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    features_standin.stand_in(service, {})
     defs = cats("pts", "reb")
 
     assert run(engine.scores([], defs, caller="rankings")) == []
@@ -333,7 +338,7 @@ def test_an_empty_pool_is_no_error_without_the_service(service):
 
 
 def test_a_category_that_cant_be_ranked_is_refused_before_anyone_is_asked(service):
-    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    features_standin.stand_in(service, {})
     unranked = [CategoryDef(key="dd", label="DD", higher_is_better=True, is_rate=False)]
 
     with pytest.raises(ValueError, match="Unsupported ranking category 'dd'"):
@@ -351,7 +356,7 @@ def test_a_pools_values_are_the_services_for_the_players_with_a_game(service):
     values = engine.pool_values(people, cats("pts", "reb"), caller="streamers")
 
     # the player with no game is neither scored against nor valued
-    [(_path, payload, _timeout)] = asked
+    [(_route, payload)] = asked
     assert [r["id"] for r in payload["rows"]] == [WEMBY, GUARD, WING]
     assert values == {WING: (70.0, 9.0), GUARD: (69.0, 8.0), WEMBY: (68.0, 7.0)}
 
@@ -363,8 +368,8 @@ def test_a_matchups_values_and_weights_are_the_services(service):
 
     weighed = run(engine.matchup_values(people, defs, totals, 2.4, caller="matchup_values"))
 
-    [(path, payload, _timeout)] = asked
-    assert path == PATH and payload == engine.request_of(people, defs, totals=totals, games=2.4)
+    [(route, payload)] = asked
+    assert route is features.STATS_CATEGORIES and payload == engine.request_of(people, defs, totals=totals, games=2.4)
     assert weighed.values == {WING: 60.0, GUARD: 59.0, WEMBY: 58.0}
     assert [w["key"] for w in weighed.weights] == ["pts", "reb"]
 
@@ -373,7 +378,7 @@ def test_the_request_carries_what_the_scores_are_made_of(service):
     """Scored from the request alone, a pool comes back with every figure the stored lines hold: a
     rate from its makes and attempts, turnovers counted against, equal scores in the order of the
     fantasy points, and the matchup's margins."""
-    service.setattr(oc, "post", lambda path, payload, timeout: features_standin.stats_categories(payload))
+    features_standin.stand_in(service, {features.STATS_CATEGORIES: features_standin.stats_categories})
     twin = replace(pool()[1], id=7, espn_id=None, fpts_avg=40.0)        # the guard's line, two points better
     people = pool() + [twin]
 
@@ -419,7 +424,7 @@ def test_the_rankings_are_laid_out_from_the_services_answer(ranked):
     resp = rankings(min_games=5)
 
     # only the players with enough games are sent, so they alone are scored against each other
-    [(_path, payload, _timeout)] = asked
+    [(_route, payload)] = asked
     assert [r["id"] for r in payload["rows"]] == [WEMBY, GUARD, WING]
     assert resp.status == ApiStatus.SUCCESS
     assert [(p.rank, p.id, p.player_name, p.score) for p in resp.data] == [
@@ -432,7 +437,7 @@ def test_the_rankings_are_laid_out_from_the_services_answer(ranked):
 def test_the_rankings_are_an_error_when_the_service_cant(ranked):
     """The board is the service's or it is nothing: the error leaves the service as it is (the app
     answers 503), where a bad request is still an answer of its own."""
-    failing(ranked, httpx.ConnectError("no route"))
+    features_standin.stand_in(ranked, {features.STATS_CATEGORIES: httpx.ConnectError("no route")})
 
     with pytest.raises(ServiceUnavailableError):
         rankings(min_games=5)
@@ -442,7 +447,7 @@ def test_the_rankings_are_an_error_when_the_service_cant(ranked):
 
 
 def test_rankings_nobody_qualifies_for_ask_nobody(ranked):
-    ranked.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    features_standin.stand_in(ranked, {})
 
     resp = rankings(min_games=50)
 
@@ -493,7 +498,7 @@ def test_a_category_leagues_values_are_the_services_asked_once_a_load(valued):
     assert by_name == {"victor wembanyama": ValueResult(68.0, "rolling"), "nobody": ValueResult(None, None)}
     # one read of the pool and one question for it, however many lists are valued from it
     assert valued.loads == [14] and len(asked) == 1
-    [(_path, payload, _timeout)] = asked
+    [(_route, payload)] = asked
     assert [c["key"] for c in payload["categories"]] == ["pts", "reb", "blk"]
     # nothing here scores a pool: the points leagues' read refuses a category league
     with pytest.raises(ValueError, match="category_values_for"):
@@ -502,7 +507,7 @@ def test_a_category_leagues_values_are_the_services_asked_once_a_load(valued):
 
 
 def test_a_category_leagues_values_are_an_error_when_the_service_cant_and_asked_again_next_time(valued):
-    failing(valued, httpx.ReadTimeout("slow"))
+    features_standin.stand_in(valued, {features.STATS_CATEGORIES: httpx.ReadTimeout("slow")})
     scoring = league_scoring()
 
     with pytest.raises(ServiceUnavailableError):
@@ -518,7 +523,7 @@ def test_a_category_leagues_values_are_an_error_when_the_service_cant_and_asked_
 
 
 def test_the_streamer_list_is_an_error_when_a_category_leagues_pool_cant_be_scored(valued):
-    failing(valued, httpx.ConnectError("no route"))
+    features_standin.stand_in(valued, {features.STATS_CATEGORIES: httpx.ConnectError("no route")})
     scoring = league_scoring()
     valued.setattr(PlayerValueService, "scoring_for", staticmethod(lambda league_info, team_id=None: scoring))
 
@@ -527,7 +532,7 @@ def test_the_streamer_list_is_an_error_when_a_category_leagues_pool_cant_be_scor
 
 
 def test_nobody_to_value_reads_and_asks_nothing(valued):
-    valued.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    features_standin.stand_in(valued, {})
 
     assert run(PlayerValueService.category_values_for(league_scoring(), espn_ids=[], caller="streamers")) == {}
     assert run(PlayerValueService.category_values_for(league_scoring(), names=[], caller="streamers")) == {}
@@ -557,7 +562,7 @@ def test_the_streamer_list_values_a_category_league_through_the_service(valued):
 
 
 def test_the_streamer_list_values_a_points_league_from_the_stored_stats(valued):
-    valued.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    features_standin.stand_in(valued, {})
     points = SimpleNamespace(is_categories=False)
     seen = {}
 
@@ -597,8 +602,8 @@ def test_dimes_matchup_values_are_the_services(dime):
 
     valued_ = run(fantasy._matchup_values(league_scoring(), MARGINS, 2.4))
 
-    [(path, payload, _timeout)] = asked
-    assert path == PATH
+    [(route, payload)] = asked
+    assert route is features.STATS_CATEGORIES
     # the league's counting categories the matchup read carries, with your total and the opponent's
     assert payload["matchup"] == {"margins": [{"key": "pts", "you": 800.0, "opp": 812.0},
                                               {"key": "reb", "you": 310.0, "opp": 298.5},
@@ -613,14 +618,14 @@ def test_dimes_matchup_values_are_the_services(dime):
 
 def test_dimes_matchup_values_are_an_error_when_the_service_cant(dime):
     """Dime's tool runner hands the model an error for it; no plan is made on values worked out here."""
-    failing(dime, httpx.ConnectError("no route"))
+    features_standin.stand_in(dime, {features.STATS_CATEGORIES: httpx.ConnectError("no route")})
 
     with pytest.raises(ServiceUnavailableError):
         run(fantasy._matchup_values(league_scoring(), MARGINS, 2.4))
 
 
 def test_dime_values_as_the_league_when_no_counting_category_is_in_the_read(dime):
-    dime.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    features_standin.stand_in(dime, {})
 
     valued_ = run(fantasy._matchup_values(league_scoring(), {"fg_pct": (0.47, 0.46, True)}, 2.4))
 

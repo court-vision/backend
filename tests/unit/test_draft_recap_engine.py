@@ -18,6 +18,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from structlog.testing import capture_logs
+from typestry import features
 
 from api.deps import OwnedDraftSessionContext
 from core.errors import ServiceUnavailableError
@@ -32,6 +33,7 @@ from services.draft_recap import RecapPick
 from services.draft_recap_service import DraftRecapService
 from services.scoring.resolver import resolve_scoring
 
+from tests import features_standin
 from tests.unit.test_draft_board_engine import (
     GUARD,
     ROOKIE,
@@ -329,18 +331,12 @@ def unavailable() -> None:
 
 
 def test_the_recap_is_the_services_answer(service):
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append((path, payload, timeout))
-        return answer()
-
-    service.setattr(oc, "post", post)
+    asked = features_standin.stand_in(service, {features.DRAFT_RECAP: answer()})
     with capture_logs() as logs:
         resp = recap()
 
-    [(path, payload, timeout)] = asked
-    assert path == "/v1/draft/recap" and timeout.read == 5.0
+    [(route, payload)] = asked
+    assert route is features.DRAFT_RECAP
     assert [p["overall_pick"] for p in payload["picks"]] == [1, 2, 3, 4]
     assert [r.value for r in resp.data] == [55.2, 40.1, None, None]
     assert resp.meta.graded_by == "market_value_over_slot"
@@ -360,10 +356,7 @@ def test_the_recap_is_the_services_answer(service):
 def test_a_recap_the_service_cant_work_out_is_an_error(service, failure):
     """No route, a slow answer, an in-season board with no engine state, a request it refuses: none
     is worked out here."""
-    def post(*args, **kwargs):
-        raise failure
-
-    service.setattr(oc, "post", post)
+    features_standin.stand_in(service, {features.DRAFT_RECAP: failure})
     with capture_logs() as logs:
         unavailable()
 
@@ -382,7 +375,7 @@ def test_a_recap_the_service_cant_work_out_is_an_error(service, failure):
     {"unscored": None},
 ])
 def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken):
-    service.setattr(oc, "post", lambda *a, **k: answer(**broken))
+    features_standin.says(service, answer(**broken))
     with capture_logs() as logs:
         unavailable()
 
@@ -392,7 +385,7 @@ def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken):
 
 def test_without_the_service_set_up_the_recap_is_an_error_and_nobody_is_asked(service):
     service.setattr(settings, "features_token", None)
-    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    features_standin.stand_in(service, {})
 
     with capture_logs() as logs:
         unavailable()

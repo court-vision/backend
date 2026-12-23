@@ -15,6 +15,7 @@ from __future__ import annotations
 from typing import Any, Optional
 
 from pydantic import TypeAdapter
+from typestry import features
 
 from core.errors import BadRequestError
 from schemas.common import ApiStatus
@@ -28,6 +29,7 @@ from schemas.sample_week import (
 from schemas.team_week import MacroName, PlanWrite, TerminalMacroResp, TerminalWeekResp, WeekAsk
 from schemas.week_desk import WeekDeskBase
 from services import team_week, week_desk
+from services.fantasy_client import dumped
 from services.sample_week import desk as sample_desk
 from services.sample_week import week as sample
 
@@ -37,7 +39,7 @@ TEAM_ID = 1
 WRITE: TypeAdapter[PlanWrite] = TypeAdapter(PlanWrite)
 
 
-def _terminal(tz: Optional[str]) -> dict[str, Any]:
+def _terminal(tz: Optional[str]) -> features.TerminalAsk:
     return {"team_id": TEAM_ID, "team_name": sample.DATA["you"], "tz": tz}
 
 
@@ -48,7 +50,7 @@ async def week(ask: SampleTerminalWeekReq) -> TerminalWeekResp:
     state = sample.after(ask.sent)
     pool = sample_desk._pool(state, None) if ask.market else None
     answer = await team_week.answer(sample.facts(state), WeekAsk(), sample_desk.CONTEXT, _terminal(ask.tz), pool)
-    return TerminalWeekResp(status=ApiStatus.SUCCESS, message="Sample week", data=answer["terminal"])
+    return TerminalWeekResp(status=ApiStatus.SUCCESS, message="Sample week", data=dict(answer.get("terminal") or {}))
 
 
 async def macro(name: MacroName, ask: SampleTerminalMacroReq) -> TerminalMacroResp:
@@ -57,11 +59,11 @@ async def macro(name: MacroName, ask: SampleTerminalMacroReq) -> TerminalMacroRe
     state = sample.after(ask.sent)
     held = sample_desk._week(state)
     rows = sample_desk._pool(state, None) if name == "fa" else []
-    answer = await week_desk._answer(week_desk.MACRO, {
-        "week": held.body, "desk": sample_desk._facts(state, held, WeekDeskBase(), rows), "pool": rows,
-        "ask": {"name": name, "n": ask.n, "day": ask.day, "tz": ask.tz},
+    answer = await week_desk._answer(features.TERMINAL_MACRO, {
+        "week": team_week.facts_in(held.body), "desk": sample_desk._facts(state, held, WeekDeskBase(), rows),
+        "pool": rows, "ask": {"name": name, "n": ask.n, "day": ask.day, "tz": ask.tz},
     }, sample_desk.CONTEXT, week_desk._check_macro)
-    return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}", data=answer)
+    return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}", data=week_desk._drawn(answer))
 
 
 def _sent(write: PlanWrite) -> dict[str, Any]:
@@ -80,13 +82,15 @@ async def plan(ask: SampleTerminalPlanReq) -> SampleTerminalPlanResp:
     team_week.check_tz(ask.tz)
     state = sample.after(ask.sent)
     held = sample_desk._week(state)
-    op = ask.op.model_dump(mode="json")
+    op: features.WriteOp = dumped(ask.op)
     rows = sample_desk._pool(state, None) if op["kind"] == "add" else []
-    answer = await week_desk._answer(week_desk.PLAN, {
-        "week": held.body, "desk": sample_desk._facts(state, held, WeekDeskBase(), rows), "pool": rows,
-        "ask": {"team": sample.DATA["you"], "day": ask.day, "tz": ask.tz, "op": op},
+    answer = await week_desk._answer(features.TERMINAL_PLAN, {
+        "week": team_week.facts_in(held.body), "desk": sample_desk._facts(state, held, WeekDeskBase(), rows),
+        "pool": rows, "ask": {"team": sample.DATA["you"], "day": ask.day, "tz": ask.tz, "op": op},
     }, sample_desk.CONTEXT, week_desk._check_plan)
-    if isinstance(answer.get("error"), str):
-        raise BadRequestError(week_desk.PLAN_REFUSED, answer["error"])
+    if (error := answer.get("error")) is not None:
+        raise BadRequestError(week_desk.PLAN_REFUSED, error)
+    plan = answer.get("plan")
+    assert plan is not None                         # _check_plan
     return SampleTerminalPlanResp(status=ApiStatus.SUCCESS, message=f"{op['kind']} planned", data=SampleTerminalPlanData(
-        plan=answer["plan"], sent=_sent(WRITE.validate_python(answer["write"]))))
+        plan=dict(plan), sent=_sent(WRITE.validate_python(answer.get("write")))))

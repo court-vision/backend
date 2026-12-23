@@ -10,6 +10,7 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from typestry import features
 
 from core.errors import ServiceUnavailableError
 from schemas.common import ApiStatus
@@ -19,11 +20,10 @@ from schemas.lineup_editor import LineupState
 from schemas.scheduled_pickup import ScheduledPickupListData, ScheduledPickupListResp
 from services import terminal_reads, week_desk
 from services.sample_week import desk as sample_desk
-from tests.features_standin import no_service, serve
+from tests.features_standin import no_service, serve, whole
 
 BODY = {"week": {"matchup_period": 10, "days": [{"day_index": 0, "date": "2026-12-22", "day_type": "today"}]},
         "live": None, "matchup": None, "boards": [None], "today_day": None, "verdicts": []}
-READ = "/v1/terminal/read"
 
 
 @pytest.fixture
@@ -81,7 +81,8 @@ def move(kind, name, other=None):
 
 
 def echo(payload):
-    return {"asked": payload["ask"], "ms": 0.4}
+    """An empty answer to the ask, under its own word; a night's games say which night."""
+    return whole(features.TerminalRead, {k: v for k, v in payload["ask"].items() if k in ("what", "date")})
 
 
 @pytest.mark.api
@@ -94,14 +95,14 @@ def echo(payload):
     ("pickups", {"what": "pickups"}, "lineup"),
 ])
 def test_each_command_asks_the_service_for_its_read(authed_client, owned, week, monkeypatch, path, ask, read):
-    asked = serve(monkeypatch, {READ: echo})
+    asked = serve(monkeypatch, {features.TERMINAL_READ: echo})
     r = authed_client.get(f"/v1/internal/terminal/7/{path}", params=None)
     assert r.status_code == 200, r.text
     sent = asked[0][1]
     assert sent["ask"] == ask and sent["week"] == BODY and sent["desk"] == {"protected": [1]} and sent["tz"] is None
     assert week.strict == [ask["what"] in ("matchup", "free_agents", "roster")]
     assert week.reads == [read] and week.pools == (1 if ask["what"] == "free_agents" else 0)
-    assert r.json()["data"]["asked"] == ask and "ms" not in r.json()["data"]
+    assert r.json()["data"]["what"] == ask["what"] and "ms" not in r.json()["data"]
 
 
 @pytest.mark.api
@@ -109,7 +110,7 @@ def test_a_matchup_says_the_chance_to_win_and_how_old_it_is(authed_client, owned
     async def chance(team, week):
         return 0.62
     monkeypatch.setattr(terminal_reads, "_chance", chance)
-    serve(monkeypatch, {READ: echo})
+    serve(monkeypatch, {features.TERMINAL_READ: echo})
     data = authed_client.get("/v1/internal/terminal/7/matchup?tz=America/Chicago").json()["data"]
     assert data["chance"] == 0.62 and data["age"] > 1_000_000
 
@@ -146,7 +147,7 @@ def test_today_is_the_desks_own_list(authed_client, owned, week, actions):
 @pytest.mark.parametrize("path", ["today?tz=Mars/Olympus", "matchup?day=14", "fa?n=0", "fa?n=51", "fa?status=mine", "news?n=31",
                                   "roster?tz=Mars/Olympus", "matchup?tz=Mars/Olympus", "games?when=someday"])
 def test_an_ask_out_of_shape_reads_nothing(authed_client, owned, week, monkeypatch, path):
-    asked = serve(monkeypatch, {READ: echo})
+    asked = serve(monkeypatch, {features.TERMINAL_READ: echo})
     assert authed_client.get(f"/v1/internal/terminal/7/{path}").status_code in (400, 422)
     assert week.reads == [] and asked == []
 
@@ -154,10 +155,10 @@ def test_an_ask_out_of_shape_reads_nothing(authed_client, owned, week, monkeypat
 @pytest.mark.api
 def test_what_cant_be_answered_is_said_in_the_services_words(authed_client, owned, week, monkeypatch):
     def refuse(payload):
-        request = httpx.Request("POST", f"http://features.test:8080{READ}")
+        request = httpx.Request("POST", f"http://features.test:8080{features.TERMINAL_READ.path}")
         body = {"code": "WEEK_BAD_ASK", "error": "Mon 12/21 is already played"}
         raise httpx.HTTPStatusError("422", request=request, response=httpx.Response(422, json=body, request=request))
-    serve(monkeypatch, {READ: refuse})
+    serve(monkeypatch, {features.TERMINAL_READ: refuse})
     r = authed_client.get("/v1/internal/terminal/7/fa?day=0")
     assert r.status_code == 400 and r.json()["message"] == "Mon 12/21 is already played"
 
@@ -169,17 +170,17 @@ def test_what_cant_be_answered_is_said_in_the_services_words(authed_client, owne
 @pytest.mark.api
 def test_a_team_with_no_matchup_has_games_and_nothing_else(authed_client, owned, week, monkeypatch):
     week.now = week_desk.NoWeek(ApiStatus.SUCCESS, "No current matchup found")
-    asked = serve(monkeypatch, {READ: echo})
+    asked = serve(monkeypatch, {features.TERMINAL_READ: echo})
     r = authed_client.get("/v1/internal/terminal/7/roster")
     assert r.json()["data"] is None and r.json()["message"] == "No current matchup found" and asked == []
     r = authed_client.get("/v1/internal/terminal/7/games?when=2026-12-22")
-    assert r.json()["data"]["asked"]["date"] == "2026-12-22" and asked[0][1]["week"] == {}
+    assert r.json()["data"]["date"] == "2026-12-22" and asked[0][1]["week"] == {}
 
 
 @pytest.mark.api
 def test_a_bye_is_a_bye_when_the_search_fails(authed_client, owned, week, monkeypatch):
     week.no_pool = True
-    serve(monkeypatch, {READ: echo})
+    serve(monkeypatch, {features.TERMINAL_READ: echo})
     assert authed_client.get("/v1/internal/terminal/7/fa").status_code == 503
     week.now = week_desk.NoWeek(ApiStatus.SUCCESS, "No current matchup found")
     r = authed_client.get("/v1/internal/terminal/7/fa")
@@ -189,14 +190,14 @@ def test_a_bye_is_a_bye_when_the_search_fails(authed_client, owned, week, monkey
 @pytest.mark.api
 def test_a_lineup_espn_wont_give_now_is_never_an_old_one(authed_client, owned, week, monkeypatch):
     week.now = week_desk.team_week.LineupUnread()
-    asked = serve(monkeypatch, {READ: echo})
+    asked = serve(monkeypatch, {features.TERMINAL_READ: echo})
     r = authed_client.get("/v1/internal/terminal/7/roster")
     assert r.status_code == 503 and r.json()["message"] == week_desk.LINEUP_UNREAD and asked == []
 
 
 @pytest.mark.api
 def test_the_nights_games_need_no_team(client, week, monkeypatch):
-    asked = serve(monkeypatch, {READ: echo})
+    asked = serve(monkeypatch, {features.TERMINAL_READ: echo})
     r = client.get("/v1/terminal/games?when=12/25&tz=America/Chicago")
     assert r.status_code == 200, r.text
     assert asked[0][1]["week"] == {} and asked[0][1]["tz"] == "America/Chicago" and week.reads == []
@@ -215,7 +216,7 @@ def test_the_nights_games_need_no_team(client, week, monkeypatch):
     ("pickups", {}, {"what": "pickups"}),
 ])
 def test_the_sample_team_is_read_as_a_real_one(client, monkeypatch, what, body, ask):
-    asked = serve(monkeypatch, {READ: echo})
+    asked = serve(monkeypatch, {features.TERMINAL_READ: echo})
     r = client.post(f"/v1/week/sample/terminal/{what}", json=body)
     assert r.status_code == 200, r.text
     sent = asked[0][1]
@@ -241,7 +242,7 @@ def test_the_sample_teams_day_names_the_commands(client, monkeypatch):
 
 @pytest.mark.api
 def test_the_sample_team_reads_after_what_was_sent(client, monkeypatch):
-    asked = serve(monkeypatch, {READ: echo})
+    asked = serve(monkeypatch, {features.TERMINAL_READ: echo})
     pippen, murray = 4397077, 4594327
     sent = [{"do": "pickup", "add": pippen, "drop": murray, "day": 3}]
     r = client.post("/v1/week/sample/terminal/pickups", json={"sent": sent})

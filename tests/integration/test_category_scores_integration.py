@@ -12,6 +12,7 @@ itself is checked in the features repo (`fantasy/tests/stats.rs`).
 
 import httpx
 import pytest
+from typestry import features
 
 from core.errors import ServiceUnavailableError
 from services import optimizer_shadows
@@ -21,7 +22,7 @@ from services.rankings_service import RankingsService
 from services.scoring.resolver import resolve_scoring
 
 from tests import features_standin
-from tests.features_standin import STATS_CATEGORIES, stats_categories
+from tests.features_standin import stats_categories
 from tests.integration.test_category_value_cache_integration import ESPN_IDS, _seed
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -51,11 +52,11 @@ async def _every_reader() -> dict:
 @pytest.mark.parametrize("rolling", [True, False], ids=["rolling", "baseline"])
 async def test_each_reader_sends_the_stored_pool_and_lays_out_the_answer(integration_db, monkeypatch, rolling):
     _seed(rolling=rolling)
-    asked = features_standin.serve(monkeypatch, {STATS_CATEGORIES: stats_categories})
+    asked = features_standin.serve(monkeypatch, {features.STATS_CATEGORIES: stats_categories})
 
     out = await _every_reader()
 
-    assert {path for path, _ in asked} == {STATS_CATEGORIES}
+    assert {route for route, _ in asked} == {features.STATS_CATEGORIES}
     # the rankings ask once a board with anyone on it (they never read last season's pool), the
     # values once for the pool however many lists read it, Dime once with the matchup
     assert len(asked) == (4 if rolling else 2)
@@ -113,7 +114,7 @@ async def test_every_reader_is_an_error_when_the_service_cant_answer(integration
     def down(payload):
         raise httpx.ConnectError("no route")
 
-    features_standin.serve(monkeypatch, {STATS_CATEGORIES: down})
+    features_standin.serve(monkeypatch, {features.STATS_CATEGORIES: down})
     scoring = resolve_scoring(None, "categories")
     for name, read in READERS.items():
         with pytest.raises(ServiceUnavailableError):
@@ -121,7 +122,7 @@ async def test_every_reader_is_an_error_when_the_service_cant_answer(integration
     assert {(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(20)} == {("stats_categories", "failed")}
 
     # nothing of the failure is kept: with the service back, every reader answers
-    features_standin.serve(monkeypatch, {STATS_CATEGORIES: stats_categories})
+    features_standin.serve(monkeypatch, {features.STATS_CATEGORIES: stats_categories})
     out = {name: await read(scoring) for name, read in READERS.items()}
     assert out["rankings"].data and out["values"][ESPN_IDS[0]].value is not None and out["matchup"].values
 

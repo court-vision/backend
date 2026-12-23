@@ -34,6 +34,7 @@ from datetime import date, datetime
 
 import httpx
 import pytest
+from typestry import features
 
 from core.errors import BadRequestError, ConflictError, ServiceUnavailableError
 from db.models.drafts import DraftPick
@@ -70,8 +71,8 @@ MY_SLOT = 3        # seat 3 of the captured pick order is ESPN team 4
 
 @pytest.fixture(autouse=True)
 def asked(monkeypatch):
-    """The features service, stood in for. Returns what it was asked: (path, payload)."""
-    return features_standin.serve(monkeypatch, {features_standin.DRAFT_BOARD: features_standin.draft_board})
+    """The features service, stood in for. Returns what it was asked: (route, payload)."""
+    return features_standin.serve(monkeypatch, {features.DRAFT_BOARD: features_standin.draft_board})
 
 
 @pytest.fixture
@@ -281,8 +282,8 @@ async def test_the_board_and_roster_track_the_record(team, league, board_players
     opening = await DraftBoardService.get_board(scoring, session=room)
     # The service was asked about this room as the record has it: nobody drafted, pick 1 on the
     # clock, and seat 3's first turn its own number
-    [(path, first)] = asked
-    assert path == features_standin.DRAFT_BOARD
+    [(route, first)] = asked
+    assert route is features.DRAFT_BOARD
     assert (first["room"]["picked"], first["room"]["mine"], first["room"]["seats"]) == ([], [], {})
     assert (first["room"]["front"], first["room"]["my_next_pick"], first["room"]["my_slot"]) == (1, MY_SLOT, MY_SLOT)
     assert (first["league"]["league_size"], first["league"]["rounds"]) == (replay["league_size"], replay["rounds"])
@@ -527,7 +528,7 @@ async def test_a_board_the_service_cant_work_out_is_an_error(team, league, board
     def no_route(payload):
         raise httpx.ConnectError("no route")
 
-    features_standin.serve(monkeypatch, {features_standin.DRAFT_BOARD: no_route})
+    features_standin.serve(monkeypatch, {features.DRAFT_BOARD: no_route})
     with pytest.raises(ServiceUnavailableError) as raised:
         await DraftBoardService.get_board(resolve_scoring(league), session=room)
     assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
@@ -537,5 +538,5 @@ async def test_a_board_the_service_cant_work_out_is_an_error(team, league, board
         await DraftBoardService.get_board(resolve_scoring(league), session=room)
 
     # the record is untouched, and the board is back as soon as the service is
-    features_standin.serve(monkeypatch, {features_standin.DRAFT_BOARD: features_standin.draft_board})
+    features_standin.serve(monkeypatch, {features.DRAFT_BOARD: features_standin.draft_board})
     assert len((await DraftBoardService.get_board(resolve_scoring(league), session=room)).data) == len(replay["picks"])

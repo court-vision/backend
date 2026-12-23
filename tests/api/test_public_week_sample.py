@@ -6,10 +6,11 @@ a send that can't be made comes back with the code a real one has.
 """
 
 import pytest
+from typestry import features
 
 from services.multi_stream_planner import MultiStreamPlan
 from services.sample_week import desk as sample_desk
-from tests.features_standin import no_service, serve
+from tests.features_standin import no_service, serve, whole
 
 PG, UT, BE, IR = 0, 11, 12, 13
 MAXEY, HART, WHITE, KESSLER = 4431678, 4278073, 3078576, 4433136
@@ -20,7 +21,7 @@ pytestmark = pytest.mark.api
 
 
 def desk_answer(payload):
-    return {"choices": payload["choices"], "source": {}, "grid": {"act": payload["act"]}, "ms": 4.0}
+    return whole(features.DeskView, {"choices": payload["choices"], "ms": 4.0})
 
 
 @pytest.fixture
@@ -29,10 +30,10 @@ def asked(monkeypatch):
     start = {"player_id": WHITE, "from_slot_id": BE, "to_slot_id": UT, "role": "start", "note": None}
     bench = {"player_id": HART, "from_slot_id": UT, "to_slot_id": BE, "role": "bench", "note": None}
     return serve(monkeypatch, {
-        "/v1/desk": desk_answer,
-        "/v1/desk/pool": lambda p: {"rows": [], "drops": [], "asked": p["ask"]},
-        "/v1/day/plan": lambda p: {"fill": {"moves": [start, bench], "unfilled": [], "summary": "1 start, 1 bench"},
-                                   "ir": [], "engine": None},
+        features.WEEK_DESK: desk_answer,
+        features.WEEK_DESK_MARKET: lambda p: whole(features.PoolAnswer),
+        features.DAY_PLAN: lambda p: whole(features.DayAnswer, {
+            "fill": {"moves": [start, bench], "summary": "1 start, 1 bench"}, "ir": []}),
     })
 
 
@@ -51,8 +52,8 @@ def test_the_desk_opens_with_nothing_asked_or_sent(client, asked):
     assert r.status_code == 200, r.text
     data = r.json()["data"]
     assert (data["period"], data["protected"]) == (4, []) and data["pickups"]["pending"] == data["lanes"]["open"] == []
-    [(path, sent)] = asked
-    assert path == "/v1/desk" and sent["desk"]["sample"] is True and sent["desk"]["now"].startswith("2026-11-10T21:55")
+    [(route, sent)] = asked
+    assert route is features.WEEK_DESK and sent["desk"]["sample"] is True and sent["desk"]["now"].startswith("2026-11-10T21:55")
     assert "ms" not in data["desk"]
 
 
@@ -75,9 +76,9 @@ def test_a_press_is_worked_out_after_what_was_sent(client, asked):
 def test_autoslot_today_stages_the_lineup_editor_s_own_plan(client, asked):
     """Priced as the board has the players: the engine knows them at today's prices."""
     assert post(client, "/desk", act={"do": "autoslot", "days": [1, 2]}).status_code == 200
-    (plan_path, plan), (_, desk) = asked
-    assert plan_path == "/v1/day/plan" and all(p["nba_id"] is None for p in plan["players"])
-    assert desk["act"]["today"] == [[WHITE, UT], [HART, BE]]
+    (route, plan), (_, desk) = asked
+    assert route is features.DAY_PLAN and all(p["nba_id"] is None for p in plan["players"])
+    assert desk["act"]["today"] == [(WHITE, UT), (HART, BE)]
 
 
 def test_a_finished_week_opens_from_its_record(client, asked):
@@ -187,7 +188,7 @@ def terminal(monkeypatch):
     def plan(p):
         op = p["ask"]["op"]
         if op["kind"] == "bench" and op["p"] == WHITE:
-            return {"error": "Derrick White is on the bench already"}
+            return whole(features.WritePlanAnswer, {"error": "Derrick White is on the bench already"})
         writes = {
             "swap": {"kind": "lineup", "day": 2, "scoring_period_id": 30, "roster_version": "v",
                      "moves": [{"player_id": MAXEY, "from_slot_id": PG, "to_slot_id": UT},
@@ -197,33 +198,40 @@ def terminal(monkeypatch):
             "add": {"kind": "schedule", "add": op.get("fa"), "drop": op.get("drop"), "day": 3,
                     "scoring_period_id": 31},
         }
-        return {"plan": {"kind": op["kind"], "team": p["ask"]["team"], "day": "Wed"}, "write": writes[op["kind"]]}
+        planned = whole(features.WritePlan, {"kind": op["kind"], "team": p["ask"]["team"], "day": "Wed"})
+        return whole(features.WritePlanAnswer, {"plan": planned, "write": writes[op["kind"]]})
+
+    def week(p):
+        players = [whole(features.ShellPlayer, {"name": f["name"]}) for f in p.get("pool", [])]
+        return whole(features.WeekAnswer, {"terminal": {"label": p["terminal"]["team_name"], "players": players}})
 
     return serve(monkeypatch, {
-        "/v1/week": lambda p: {"source": {}, "grid": {}, "terminal": {**p["terminal"], "players": len(p.get("pool", []))}},
-        "/v1/terminal/macro": lambda p: {"picks": [], "about": p["ask"]["name"], "ms": 1.0},
-        "/v1/terminal/plan": plan,
+        features.TEAM_WEEK: week,
+        features.TERMINAL_MACRO: lambda p: whole(features.MacroAnswer, {"picks": [], "about": p["ask"]["name"], "ms": 1.0}),
+        features.TERMINAL_PLAN: plan,
     })
 
 
 def test_the_terminal_reads_the_sample_week_as_a_team_s(client, terminal):
     r = post(client, "/terminal/week", tz="America/Chicago", sent=[{"do": "roster", "add": CAMARA, "drop": HART}])
     assert r.status_code == 200, r.text
-    assert r.json()["data"] == {"team_id": 1, "team_name": "Paint Beasts", "tz": "America/Chicago", "players": 0}
-    [(path, sent)] = terminal
+    data = r.json()["data"]
+    assert (data["label"], data["players"]) == ("Paint Beasts", [])
+    [(route, sent)] = terminal
+    assert sent["terminal"] == {"team_id": 1, "team_name": "Paint Beasts", "tz": "America/Chicago"}
     tomorrow = [p["player_id"] for p in sent["facts"]["boards"][2]["players"]]
-    assert path == "/v1/week" and CAMARA in tomorrow and HART not in tomorrow and "market" not in sent
+    assert route is features.TEAM_WEEK and CAMARA in tomorrow and HART not in tomorrow and "market" not in sent
     # With the market, its free agents are named too.
     r = post(client, "/terminal/week", market=True)
-    assert r.json()["data"]["players"] > 0 and terminal[-1][1]["market"] is True
+    assert r.json()["data"]["players"] and terminal[-1][1]["market"] is True
 
 
 def test_a_macro_on_the_sample_week_names_its_free_agents_only_for_fa(client, terminal):
     r = post(client, "/terminal/macros/fa", day=2, n=5)
     assert r.status_code == 200, r.text
     assert r.json()["data"] == {"picks": [], "about": "fa"}                 # the service's timing stays behind
-    [(path, sent)] = terminal
-    assert path == "/v1/terminal/macro" and sent["ask"] == {"name": "fa", "n": 5, "day": 2, "tz": None}
+    [(route, sent)] = terminal
+    assert route is features.TERMINAL_MACRO and sent["ask"] == {"name": "fa", "n": 5, "day": 2, "tz": None}
     assert sent["pool"] and sent["desk"]["sample"] is True
     post(client, "/terminal/macros/bench")
     assert terminal[-1][1]["pool"] == []
@@ -238,9 +246,10 @@ def test_a_write_on_the_sample_is_planned_with_the_send_that_makes_it(client, te
     r = post(client, "/terminal/plans", day=2, op=op, sent=[{"do": "protect", "player": KESSLER}])
     assert r.status_code == 200, r.text
     data = r.json()["data"]
-    assert data == {"plan": {"kind": op["kind"], "team": "Paint Beasts", "day": "Wed"}, "sent": sent}
-    [(path, asked)] = terminal
-    assert path == "/v1/terminal/plan" and asked["ask"]["day"] == 2 and asked["desk"]["protected"] == [KESSLER]
+    assert (data["plan"]["kind"], data["plan"]["team"], data["plan"]["day"]) == (op["kind"], "Paint Beasts", "Wed")
+    assert data["sent"] == sent
+    [(route, asked)] = terminal
+    assert route is features.TERMINAL_PLAN and asked["ask"]["day"] == 2 and asked["desk"]["protected"] == [KESSLER]
     assert bool(asked["pool"]) == (op["kind"] == "add")
 
 

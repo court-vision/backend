@@ -11,6 +11,7 @@ from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
+from typestry import features
 
 from core.errors import BadRequestError
 from schemas.common import FantasyProvider
@@ -20,6 +21,7 @@ from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values_service as lvs
 from services import streaming_line_service as sls
+from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
 
@@ -80,7 +82,7 @@ GAME_DAY_ADDS = AcquisitionState(per="game_day", per_game_day=1)
 
 
 def _fake(monkeypatch, listed, *, acq=GAME_DAY_ADDS):
-    from services import acquisitions, roster_protection, stream_lane_service
+    from services import acquisitions, fantasy_client, roster_protection, stream_lane_service
     from services.espn_service import EspnService
     from services.lineup_read_service import ParsedEntry
     from services.stream_lane_service import LaneDay, PendingPickup
@@ -115,14 +117,6 @@ def _fake(monkeypatch, listed, *, acq=GAME_DAY_ADDS):
                         datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc) + timedelta(p)) for p in range(start, end + 1)]
 
     roster = (proj("Star", "ATL", 30, slot="UT"), proj("Depth", "BOS", 8, slot="BE"), proj("Hurt", "DEN", 25, slot="IR"))
-    asked = []
-
-    async def rust(kind, league, weeks, today, league_info, *, check=None, line=None, **kwargs):
-        asked.append({"kind": kind, "league": league, "line": line, **kwargs})
-        answer = rust_line(line, league.rosters[0].players)
-        if check is not None:
-            check(answer)
-        return answer
     monkeypatch.setattr(lps, "read_points_league", read)
     monkeypatch.setattr(lvs, "read_free_agents", free)
     monkeypatch.setattr(EspnService, "resolve_team", staticmethod(lambda info, teams: teams[0]))
@@ -133,14 +127,15 @@ def _fake(monkeypatch, listed, *, acq=GAME_DAY_ADDS):
         (f, proj(f.name, f.team, f.avg_points)) for f in fas])
     monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(weeks))
     monkeypatch.setattr(sls, "run_db", direct)
-    monkeypatch.setattr(lps, "rust_answer", rust)
+    monkeypatch.setattr(lps, "run_db", direct)
+    monkeypatch.setattr(fantasy_client, "league_weights", lambda info: {"pts": 1.0})
     monkeypatch.setattr(acquisitions, "matchup_game_days", game_days)
     monkeypatch.setattr(acquisitions, "parse_acquisitions", lambda payload, team: acq)
     monkeypatch.setattr(roster_protection, "ids_soft", soft)
     monkeypatch.setattr(stream_lane_service, "_days", lane_days)
     monkeypatch.setattr(stream_lane_service, "_pending_pickups", lambda team_id: [
         PendingPickup(1, 3, TUE + timedelta(2), 900, 102)])
-    return asked
+    return serve(monkeypatch, {features.LEAGUE_LINE: lambda body: rust_line(body["line"], roster)})
 
 
 def rust_line(line, roster, *, holder=102, line_value=20.0, as_of="2026-12-01"):
@@ -157,10 +152,11 @@ def rust_line(line, roster, *, holder=102, line_value=20.0, as_of="2026-12-01"):
             "worth_running": 1 if n else 0, "line": line_value if n else None, "line_low": None,
             "games": float(n), "low_games": 0.0, "streamed": [holder] if n else [],
             "worth": [[p["espn_id"], 0.0 if p["espn_id"] == holder else 10.0] for p in line["players"]]})
-    return {"matchups": matchups, "solves": 9,
-            "players": [{"espn_id": p.espn_id, "player_id": p.player_id, "nba_team": p.team, "per_game": p.value,
-                         "projected": True} for p in roster],
-            "engine": {"version": 7, "as_of": as_of}, "ms": 40.0}
+    return whole(features.LeagueLine, {
+        "matchups": matchups, "solves": 9,
+        "players": [{"espn_id": sent["espn_id"], "nba_team": p.team, "per_game": p.value, "projected": True}
+                    for sent, p in zip(line["players"], roster)],
+        "engine": {"version": 7, "as_of": as_of}, "ms": 40.0})
 
 
 def _fa(pid, name, team, avg):
@@ -175,9 +171,9 @@ def test_the_service_asks_the_line_matchup_by_matchup_and_reads_it_into_rows(mon
     out = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
     StreamingLineData.model_validate(out)
     assert (out["key"], out["first_matchup"], out["last_matchup"]) == ("next_4", 6, 9)
-    [ask] = asked
-    assert ask["kind"] == "league_line" and ask["context"] == {"caller": "streaming_line", "window": "6-9"}
-    line = ask["line"]
+    [(route, body)] = asked
+    line = body["line"]
+    assert route is features.LEAGUE_LINE
     # 7 game days, one add scheduled in the current matchup; the rest get the league's 7
     assert [m["adds"] for m in line["matchups"]] == [6, 7, 7, 7]
     assert line["matchups"][0]["days"][0] == "2026-12-02" and len(line["matchups"][0]["days"]) == 5
@@ -228,49 +224,20 @@ def test_without_free_agents_there_is_no_line_and_the_notes_say_so(monkeypatch):
     assert any(n.startswith("Court Vision couldn't read this league's add limits") for n in out["notes"])
 
 
-def _service_on(monkeypatch):
-    from pydantic import SecretStr
-
-    from core.settings import settings
-    from services import fantasy_client as fc
-    from services import optimizer_shadows
-
-    async def direct(name, fn, *args, **kwargs):
-        return fn(*args, **kwargs)
-
-    monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
-    monkeypatch.setattr(sls.oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", __import__("collections").deque())
-    monkeypatch.setattr(fc, "league_weights", lambda info: {"pts": 1.0})
-    monkeypatch.setattr(lps, "run_db", direct)
-
-
 def test_the_line_goes_to_the_service_as_it_takes_it_and_its_prices_are_the_rows(monkeypatch):
     from cv_core.errors import ServiceUnavailableError
     from structlog.testing import capture_logs
 
-    real = lps.rust_answer
     _fake(monkeypatch, [_fa(901, "Streamer", "DEN", 20.0)])
-    monkeypatch.setattr(lps, "rust_answer", real)
-    _service_on(monkeypatch)
     now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
-    asked = []
     # another morning than the stored snapshot's, so the rows show which prices they read
     shown = [{"espn_id": 101, "player_id": None, "nba_team": "ATL", "per_game": 30.0, "projected": True},
              {"espn_id": 102, "player_id": None, "nba_team": "BOS", "per_game": 9.04, "projected": True},
              {"espn_id": 103, "player_id": None, "nba_team": "DEN", "per_game": 25.0, "projected": True}]
-    answers = []
-
-    def post(path, body, timeout):
-        asked.append((path, body, timeout))
-        answer = {**rust_line(body["line"], (), as_of="2026-11-30"), "players": shown}
-        answers.append(answer)
-        return answer
-
-    monkeypatch.setattr(sls.oc, "post", post)
+    asked = serve(monkeypatch, {features.LEAGUE_LINE: lambda body: {
+        **rust_line(body["line"], (), as_of="2026-11-30"), "players": shown}})
     rust = asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
-    [(path, body, timeout)] = asked
-    assert path == "/v1/league/line" and timeout.read == 20.0
+    [(_route, body)] = asked
     league, line = body["league"], body["line"]
     assert [r["league_team_id"] for r in league["rosters"]] == [1] and league["mine"] == 1
     assert [p["espn_id"] for p in line["players"]] == [101, 102, 103]
@@ -289,3 +256,4 @@ def test_the_line_goes_to_the_service_as_it_takes_it_and_its_prices_are_the_rows
         asyncio.run(sls.streaming_line(5, _league_info(), window="next_4", today=TUE, now=now))
     failed = [e for e in logs if e["event"] == "optimizer_answer_failed"]
     assert failed[0]["endpoint"] == "league_line" and "roster" in failed[0]["detail"]
+    assert (failed[0]["caller"], failed[0]["window"]) == ("streaming_line", "6-9")

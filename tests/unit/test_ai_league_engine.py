@@ -16,12 +16,14 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
+from typestry import features
 
 from core.errors import BadRequestError
 from services.ai import agent, league_engine as le, prices as ai_prices, tools
 from services import live_projection as live
 from services.scoring.models import StatLine
 from services.scoring.resolver import ResolvedScoring
+from tests.features_standin import whole
 
 pytestmark = pytest.mark.unit
 
@@ -127,24 +129,21 @@ def _mp(name, espn_id, nba_id):
 
 
 def test_no_espn_id_survives_a_tested_move_or_a_found_trade():
-    tested = le.tested(22, {
-        "league_name": "League", "today": "2026-12-07", "from_day": "2026-12-08",
-        "move": {"give": [_mp("Victor Wembanyama", 4610139, 1641705)], "get": [], "add": [], "drop": [],
-                 "partner_drops": [], "partner_adds": [], "open_spots": 0},
+    tested = le.tested(22, {"league_name": "League", "today": "2026-12-07", "notes": [], **whole(features.MoveTest, {
+        "from_day": "2026-12-08", "move": {"give": [_mp("Victor Wembanyama", 4610139, 1641705)]},
         "you": {"league_team_id": 3, "team_name": "Mine", "before": {"playoff_odds": 0.9},
                 "after": {"playoff_odds": 0.8}, "change": {"playoff_odds": -0.1}},
-        "partner": None,
         "matchups": [{"matchup": 8, "status": "current", "before": {"you": 940.0, "opponent_score": 870.0,
                                                                      "win_chance": 0.7, "rank": 1},
                       "after": {"you": 900.0, "opponent_score": 870.0, "win_chance": 0.6, "rank": 2}}],
-        "simulations": 2000, "notes": [],
-    })
+        "simulations": 2000})})
     assert "4610139" not in json.dumps(tested)
     assert tested["move"]["give"][0]["player_id"] == 1641705
     assert tested["my_matchups"][0]["after"] == {"projected_you": 900.0, "projected_opponent": 870.0,
                                                  "win_chance": 0.6}
-    found = le.trades(22, {"trades": [{"give": [_mp("A", 1, 11)], "get": [_mp("B", 2, 12)]}] * 7,
-                           "free_agent_moves": [{"add": _mp("C", 3, 13)}], "window": {"key": "rest_of_season"}}, 2)
+    found = le.trades(22, {**whole(features.FoundTrades, {
+        "trades": [{"give": [_mp("A", 1, 11)], "get": [_mp("B", 2, 12)]}] * 7,
+        "free_agent_moves": [{"add": _mp("C", 3, 13)}]}), "window": {"key": "rest_of_season"}}, 2)
     assert len(found["trades"]) == 2 and found["trades_found"] == 7
     assert "espn_id" not in json.dumps(found)
 
