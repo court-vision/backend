@@ -28,17 +28,17 @@ from typing import Any, Awaitable, Iterable, Mapping, Optional, Sequence
 from peewee import Case, fn
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from core.errors import AppError
-from core.logging import get_logger
-from core.nba_calendar import nba_date_et
+from cv_core.errors import AppError
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import nba_date_et
 from core.settings import settings
-from core.season import previous_season, start_year
+from cv_core.season import previous_season, start_year
 from db.base import db_operation
-from db.models.nba.draft_market import DraftMarket
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.player_projections import PlayerProjection
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
+from cv_core.db.models.nba.draft_market import DraftMarket
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_projections import PlayerProjection
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
 from services import news_service
 from services.ai import prices as ai_prices, signals
 from services.game_context import GameContext
@@ -235,7 +235,7 @@ def news_view(item: Any) -> Optional[dict[str, Any]]:
 
 @db_operation("ai.player_cards_status")
 def _statuses(ids: list[int], today: date) -> dict[int, Optional[dict[str, Any]]]:
-    from db.models.nba.player_injuries import PlayerInjury
+    from cv_core.db.models.nba.player_injuries import PlayerInjury
 
     out: dict[int, Optional[dict[str, Any]]] = {}
     for pid in ids:
