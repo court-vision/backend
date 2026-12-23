@@ -12,10 +12,13 @@ from typing import Optional
 
 import structlog
 from fastapi import Depends, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.security import HTTPAuthorizationCredentials
 from peewee import JOIN
 
-from core.clerk_auth import get_current_user
-from core.errors import BadRequestError, NotFoundError
+from core import cv_tokens
+from core.clerk_auth import get_current_user, refuse_app_map_writes, security
+from core.errors import AuthenticationError, BadRequestError, NotFoundError
 from db.base import run_db
 from db.models.users import User
 from db.models.teams import Team
@@ -23,6 +26,7 @@ from db.models.leagues import League
 from db.models.drafts import DraftSession
 from schemas.common import LeagueInfo
 from schemas.league import LeagueDetail
+from services import cv_sign_in
 from services.league_service import LeagueService
 from services.team_service import TeamService
 from services.user_sync_service import UserSyncService
@@ -76,13 +80,37 @@ def _get_or_create_user_context(clerk_user_id: str | None, email: str | None) ->
     return UserContext(user_id=user.user_id)
 
 
-async def get_db_user(request: Request, current_user: dict = Depends(get_current_user)) -> UserContext:
-    user = await run_db(
-        "auth.resolve_user",
-        _get_or_create_user_context,
-        current_user.get("clerk_user_id"),
-        current_user.get("email"),
-    )
+async def signed_in_user(
+    request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
+) -> dict:
+    """Who is signed in: a browser with Clerk's session token, or a terminal with cv's own.
+
+    The only place a cv token is taken, and only for the routes the terminal uses (core/cv_tokens.py).
+    """
+    if credentials is None or not cv_tokens.is_cv_token(credentials.credentials):
+        return await run_in_threadpool(get_current_user, credentials, request)
+    # Who it is comes first, so a token that is no good learns nothing about the routes.
+    cv_user = await run_db("auth.cv_token", cv_sign_in.user_of, credentials.credentials)
+    if cv_user is None:
+        raise AuthenticationError("CV_TOKEN_INVALID", "This terminal is signed out. Run cv login.")
+    # The path the router matched on: `request.url` is built with the Host header, which the caller writes.
+    cv_tokens.refuse_other_routes(request.method, request.scope["path"])
+    refuse_app_map_writes(request)   # as for a Clerk session: whoever is signed in
+    structlog.contextvars.bind_contextvars(cv_token_id=cv_user.token_id)
+    request.state.cv_token_id = cv_user.token_id
+    return {"clerk_user_id": cv_user.clerk_user_id, "email": None, "user_id": cv_user.user_id}
+
+
+async def get_db_user(request: Request, current_user: dict = Depends(signed_in_user)) -> UserContext:
+    if current_user.get("user_id") is not None:   # a cv token names its user's row
+        user = UserContext(user_id=current_user["user_id"])
+    else:
+        user = await run_db(
+            "auth.resolve_user",
+            _get_or_create_user_context,
+            current_user.get("clerk_user_id"),
+            current_user.get("email"),
+        )
     structlog.contextvars.bind_contextvars(user_id=user.user_id)
     request.state.user_id = user.user_id
     return user

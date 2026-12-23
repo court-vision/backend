@@ -246,7 +246,7 @@ All routes are prefixed under `/v1`. The server exposes two route groups:
 
 ### Public Routes (`/v1/...`)
 
-No authentication required. Rate-limited to **100 requests/minute per endpoint per IP**. Supplying an unverified `X-API-Key` header does not change this quota. The SQLMate visual-query route has its own 30/minute quota.
+No authentication required. Rate-limited to **100 requests/minute per endpoint per IP**. Supplying an unverified `X-API-Key` header does not change this quota. The SQLMate visual-query route has its own 30/minute quota, and signing in to cv has its own two (below).
 
 | Method | Path | Description |
 |---|---|---|
@@ -275,6 +275,8 @@ No authentication required. Rate-limited to **100 requests/minute per endpoint p
 | `GET` | `/v1/schedule/weeks` | All NBA schedule weeks with dates and current week |
 | `GET` | `/v1/live/players/today` | Live box score stats for all players with games today (~60s cadence) |
 | `GET` | `/v1/live/scoreboard` | Live scoreboard from NBA CDN (real-time game status) |
+| `POST` | `/v1/cv/login` | Start signing a terminal in (`cv login`): a short code to approve on Court Vision, and the terminal's own long one. 10 a minute |
+| `POST` | `/v1/cv/login/token` | How that login stands, and cv's token, once, when it was approved. 120 a minute |
 
 #### Analytics Routes (API Key Required)
 
@@ -288,7 +290,18 @@ These routes live under `/v1/analytics/` and require an `X-API-Key` header with 
 
 ### Internal Routes (`/v1/internal/...`)
 
-Require a valid **Clerk JWT** in the `Authorization: Bearer <token>` header.
+Require a valid **Clerk JWT** in the `Authorization: Bearer <token>` header. The terminal's routes take cv's own token too (see [cv tokens](#cv-tokens-the-terminal-as-its-own-program)).
+
+#### Signing in to cv
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/v1/internal/cv/logins/{code}` | The terminal that shows this code, to check before approving it |
+| `POST` | `/v1/internal/cv/logins/{code}/approve` | Sign that terminal in to the caller's account |
+| `POST` | `/v1/internal/cv/logins/{code}/deny` | Turn it away |
+| `GET` | `/v1/internal/cv/terminals` | The terminals signed in to the account |
+| `DELETE` | `/v1/internal/cv/terminals/{id}` | Sign one out |
+| `GET`, `DELETE` | `/v1/internal/cv/me` | The calling terminal itself: `cv whoami`, `cv logout` |
 
 #### Teams
 
@@ -361,6 +374,12 @@ async def handler(current_user: dict = Depends(get_current_user)):
 ```
 
 The `clerk_user_id` is used to look up or lazily create a local `User` row via `UserSyncService.get_or_create_user()`.
+
+### cv tokens (the terminal as its own program)
+
+`cv login` signs a terminal in without a browser session: it shows a short code, the person approves it on Court Vision's `/cv` page, and the terminal gets a token of its own (`cvt_…`), which it sends as `Authorization: Bearer`. The database keeps only its hash; it ends when it is revoked on the Account desk, on `cv logout`, or after 90 days unused.
+
+`api.deps.get_db_user` is the one place that takes it, and only for the routes in `core/cv_tokens.py`: everything under `/v1/internal/terminal/`, the list of teams, and Dime. Anywhere else it is a 403 `CV_TOKEN_NOT_ALLOWED` (or a 401, where a route asks Clerk directly). A new route the terminal needs goes under `/v1/internal/terminal/`.
 
 ### Scoped API Keys (analytics routes)
 
