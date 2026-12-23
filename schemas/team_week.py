@@ -90,8 +90,8 @@ class TerminalMacroResp(BaseResponse):
 
 
 # ------------------------------- the terminal's writes ------------------------------- #
-# `swap`, `start`, `bench`, `drop` and `add`, as the shell asks them: planned on the server, printed
-# above `Send to ESPN? [y/N]`, and sent only after the y (services/week_desk.py).
+# `swap`, `start`, `bench`, `drop`, `add`, `ir`, `auto` and `cancel`, as the shell asks them: planned
+# on the server, printed above `Send to ESPN? [y/N]`, and sent only after the y (services/week_desk.py).
 
 TZ_MAX = 64
 
@@ -104,8 +104,8 @@ class OpSwap(ApiModel):
 
 
 class OpOne(ApiModel):
-    """Start one of your players, bench him or drop him."""
-    kind: Literal["start", "bench", "drop"]
+    """Start one of your players, bench him, drop him or put him on IR."""
+    kind: Literal["start", "bench", "drop", "ir"]
     p: int = Field(gt=0, description="ESPN player id")
 
 
@@ -116,7 +116,19 @@ class OpAdd(ApiModel):
     drop: Optional[int] = Field(default=None, gt=0, description="Who leaves for him; null: an open spot")
 
 
-PlanOp = Annotated[Union[OpSwap, OpOne, OpAdd], Field(discriminator="kind")]
+class OpAuto(ApiModel):
+    """The best lineup, as the Week desk's autoslot plans it."""
+    kind: Literal["auto"]
+    week: bool = Field(default=False, description="Every day left in the week; false: the day alone")
+
+
+class OpCancel(ApiModel):
+    """Call off a pickup scheduled for a later day."""
+    kind: Literal["cancel"]
+    pickup: int = Field(gt=0, description="The scheduled pickup's id")
+
+
+PlanOp = Annotated[Union[OpSwap, OpOne, OpAdd, OpAuto, OpCancel], Field(discriminator="kind")]
 
 
 class OpChip(ApiModel):
@@ -126,7 +138,7 @@ class OpChip(ApiModel):
     proposal: int = Field(gt=0, description="The chip's proposal_id")
 
 
-TerminalOp = Annotated[Union[OpSwap, OpOne, OpAdd, OpChip], Field(discriminator="kind")]
+TerminalOp = Annotated[Union[OpSwap, OpOne, OpAdd, OpAuto, OpCancel, OpChip], Field(discriminator="kind")]
 
 
 class TerminalPlanReq(ApiModel):
@@ -173,6 +185,20 @@ class WriteLineup(ApiModel):
     moves: list[LineupMoveReq] = Field(min_length=1, max_length=30)
 
 
+class DayLineup(ApiModel):
+    """A day's whole lineup: every player's slot, and its moves as the plan printed them."""
+    day: int = Field(ge=0, lt=MAX_DAYS)
+    scoring_period_id: int = Field(gt=0)
+    lineup: list[tuple[int, int]] = Field(min_length=1, max_length=60)
+    moves: list[LineupMoveReq] = Field(min_length=1, max_length=30)
+
+
+class WriteLineups(ApiModel):
+    """Several days' lineups, made in turn, soonest first."""
+    kind: Literal["lineups"]
+    days: list[DayLineup] = Field(min_length=1, max_length=MAX_DAYS)
+
+
 class WriteTransact(ApiModel):
     """An add, a drop or both, made now on today's board."""
     kind: Literal["transact"]
@@ -191,4 +217,11 @@ class WriteSchedule(ApiModel):
     scoring_period_id: int = Field(gt=0)
 
 
-PlanWrite = Annotated[Union[WriteLineup, WriteTransact, WriteSchedule], Field(discriminator="kind")]
+class WriteCancel(ApiModel):
+    """A pickup still to be made, called off."""
+    kind: Literal["cancel"]
+    pickup: int = Field(gt=0)
+
+
+PlanWrite = Annotated[Union[WriteLineup, WriteLineups, WriteTransact, WriteSchedule, WriteCancel],
+                      Field(discriminator="kind")]

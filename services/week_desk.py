@@ -33,9 +33,9 @@ and never names anyone on a lineup held from before: a board ESPN won't give now
 `error`. `@fa` weighs the market's own search. The terminal's other reads (`matchup`, `fa`, `roster`,
 `games`, `pickups`) are on that week too; services/terminal_reads.py is each command's own.
 
-So are its writes (`swap`, `start`, `bench`, `drop`, `add`; step 2c). The service plans one (what
-it moves, what it does to the week) with the write that makes it; the plan is kept for its send
-(PLAN_TTL_S, in Redis so any process can send it) and printed above `Send to ESPN? [y/N]`. The y
+So are its writes (`swap`, `start`, `bench`, `drop`, `add`, `ir`, `auto`, `cancel`). The service
+plans one (what it moves, what it does to the week) with the write that makes it; the plan is kept
+for its send (PLAN_TTL_S, in Redis so any process can send it) and printed above `Send to ESPN? [y/N]`. The y
 plans the same op again on a fresh read and makes the fresh write through the desk's own write
 paths (the lineup editor, the roster transaction, the scheduled pickup), with every check they
 make, only when it is still the write the user saw: a lineup that moved in between sends nothing.
@@ -75,6 +75,7 @@ from schemas.scheduled_pickup import ScheduledPickup, SchedulePickupReq
 from schemas.stream_lane import StreamLane
 from schemas.streamer import StreamerMode, StreamerPlayerResp
 from schemas.team_week import (
+    DayLineup,
     MacroName,
     PlanWrite,
     TerminalMacroResp,
@@ -83,7 +84,9 @@ from schemas.team_week import (
     TerminalPlanResp,
     TerminalSent,
     TerminalSentResp,
+    WriteCancel,
     WriteLineup,
+    WriteLineups,
     WriteSchedule,
     WriteTransact,
 )
@@ -300,8 +303,8 @@ def desk_facts(week: Week, ask: WeekDeskBase, *, now: datetime, lanes: Sequence[
         "free_agents": [dumped(f) for f in ask.free_agents],
         "schedules": schedules,
         "lanes": [dumped(lane) for lane in lanes],
-        "pickups": [{"add": {"id": p.add.player_id, "name": p.add.name}, "drop": p.drop.player_id if p.drop else None,
-                     "date": p.nba_date.isoformat()} for p in pickups],
+        "pickups": [{"id": p.id, "lane": p.lane_id is not None, "add": {"id": p.add.player_id, "name": p.add.name},
+                     "drop": p.drop.player_id if p.drop else None, "date": p.nba_date.isoformat()} for p in pickups],
         "protected": sorted(protected),
         "adds": board["acquisitions"] if board else None,
         "history": week.history,
@@ -620,17 +623,29 @@ async def _planned(team: OwnedTeamContext, team_name: str, op: features.WriteOp,
     searched = pool[0] if pool else {"rows": []}
     if isinstance(searched, BaseException):
         raise searched
+    asked: features.WriteAsk = {"team": team_name, "day": day, "tz": tz, "op": op}
+    if _fills_today(op, day, week):
+        week, asked["today"], error = await _today_plan(team, week)
+        if isinstance(week, NoWeek):
+            return week
+        if error is not None:
+            return error
     rows = searched["rows"]
     facts = await _facts(team, week, WeekDeskBase(), rows)
     answer = await _answer(features.TERMINAL_PLAN, {
-        "week": team_week.facts_in(week.body), "desk": facts, "pool": rows,
-        "ask": {"team": team_name, "day": day, "tz": tz, "op": op},
+        "week": team_week.facts_in(week.body), "desk": facts, "pool": rows, "ask": asked,
     }, {"team_id": team.team_id}, _check_plan)
     if (error := answer.get("error")) is not None:
         return error
     plan = answer.get("plan")
     assert plan is not None                         # _check_plan
     return Planned(plan=plan, write=WRITE.validate_python(answer.get("write")))
+
+
+def _fills_today(op: features.WriteOp, day: Optional[int], week: Week) -> bool:
+    """Whether an op asks for today's best lineup, which the lineup editor plans (`_today_plan`)."""
+    return op["kind"] == "auto" and (op.get("week") or day in (None, week.body["today_day"])) \
+        and _board_today(week) is not None
 
 
 # ------------------------------- Dime's moves, sent from the terminal ------------------------------- #
@@ -727,11 +742,16 @@ def _compared(write: Mapping[str, Any]) -> dict[str, Any]:
     out = {k: v for k, v in write.items() if k != "roster_version"}
     if "moves" in out:
         out["moves"] = sorted(out["moves"], key=lambda m: (m["player_id"], m["from_slot_id"], m["to_slot_id"]))
+    if "days" in out:
+        out["days"] = [_compared(day) for day in out["days"]]
     return out
 
 
 def _changed(plan: Mapping[str, Any]) -> str:
-    what = f"{plan['day']}'s lineup" if plan.get("kind") == "lineup" and plan.get("day") else "your roster"
+    if plan.get("kind") == "lineup":
+        what = f"{plan['day']}'s lineup" if plan.get("day") else "the week's lineups"
+    else:
+        what = "your roster"
     return f"{what} changed since this plan: nothing sent, run it again"
 
 
@@ -740,19 +760,46 @@ SEEN_ROSTER = "ESPN made it"
 UNSEEN = "sent; ESPN hasn't shown it yet, it is read again"
 STALE_LINEUP = "your lineup changed on ESPN since: run it again"
 STALE_ROSTER = "your roster changed on ESPN since: run it again"
+LINEUP_WRITES = (WriteLineup, DayLineup)
 
 
-async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: PlanWrite,
+async def _make_lineups(team: OwnedTeamContext, league_info: LeagueInfo, write: WriteLineups,
+                        plan: Mapping[str, Any]) -> tuple[bool, str]:
+    """Several days' lineups, made in turn: ESPN carries each into the days after it, so a later one
+    is read again before it is written. The first that isn't made ends it, and the sentence names the
+    days ESPN has by then."""
+    made, unseen = [], []
+    for day, printed in zip(write.days, plan["days"]):
+        ok, message = await _make(team, league_info, day, plan)
+        if not ok:
+            through = f" ({', '.join(made)} went through)" if made else ""
+            return False, f"{printed['day']}: {message}{through}"
+        made.append(printed["day"])
+        if message == UNSEEN:
+            unseen.append(printed["day"])
+    if unseen:
+        return True, f"{', '.join(unseen)}: {UNSEEN}"
+    return True, "ESPN has them" if len(made) > 1 else SEEN_LINEUP
+
+
+async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: Union[PlanWrite, DayLineup],
                 plan: Mapping[str, Any], proposal: Optional[int] = None) -> tuple[bool, str]:
     """The write made through the desk's own write paths, with every check they make: whether it
     was made, and the sentence the shell prints. A refusal, ESPN's or ours, is (False, why): each
     path raises its refusals, and one that answers anything but success is taken at its word. With
     `proposal` (a chip's), the path checks the write is the chip's move and marks the chip sent."""
+    if isinstance(write, WriteLineups):
+        return await _make_lineups(team, league_info, write, plan)
     try:
         if isinstance(write, WriteLineup):
             resp = await LineupEditorService.apply_manual(team, league_info, ApplyLineupMovesReq(
                 moves=write.moves, expected_scoring_period_id=write.scoring_period_id,
                 roster_version=write.roster_version, proposal_id=proposal))
+        elif isinstance(write, DayLineup):
+            resp = await LineupEditorService.apply_lineup(team, league_info, write.scoring_period_id,
+                                                          dict(write.lineup))
+        elif isinstance(write, WriteCancel):
+            resp = await ScheduledPickupService.cancel(team, write.pickup)
         elif isinstance(write, WriteTransact):
             resp = await RosterTransactionService.apply(team, league_info, RosterTransactionReq(
                 add_player_id=write.add, drop_player_id=write.drop,
@@ -763,7 +810,7 @@ async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: PlanWrit
                 add_player_id=write.add, drop_player_id=write.drop, scoring_period_id=write.scoring_period_id,
                 proposal_id=proposal))
     except RosterStale:
-        return False, STALE_LINEUP if isinstance(write, WriteLineup) else STALE_ROSTER
+        return False, STALE_LINEUP if isinstance(write, LINEUP_WRITES) else STALE_ROSTER
     except RosterMoveInvalid as exc:
         errors = (exc.data or {}).get("errors") or []
         return False, (errors[0].get("message") if errors else None) or exc.message
@@ -774,9 +821,13 @@ async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: PlanWrit
     if isinstance(write, WriteSchedule) or isinstance(resp.data, ScheduledPickup):      # the one makes the other
         return True, (f"queued: it tries before {plan.get('day') or 'that day'}'s games, and the Week desk's "
                       "pickups list shows how it goes")
+    if isinstance(write, WriteCancel):
+        return True, "called off: nothing goes to ESPN"
+    if isinstance(write, DayLineup) and resp.data is None:       # ESPN had it: an earlier day's was carried in
+        return True, SEEN_LINEUP
     if resp.data is None or not resp.data.verified:
         return True, UNSEEN
-    return True, SEEN_LINEUP if isinstance(write, WriteLineup) else SEEN_ROSTER
+    return True, SEEN_LINEUP if isinstance(write, LINEUP_WRITES) else SEEN_ROSTER
 
 
 async def _send(team: OwnedTeamContext, kept: Mapping[str, Any]) -> tuple[bool, str]:

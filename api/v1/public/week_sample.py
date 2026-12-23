@@ -1,10 +1,13 @@
 """The sample week behind the Week desk's demo (services/sample_week): a real team's desk routes, on a
 made-up week, for anyone. Nothing is stored; each ask carries what was sent in the demo so far."""
-from fastapi import APIRouter, Body, Path, Request
+from fastapi import APIRouter, Body, Path, Query, Request
 
+from core import public_read_cache as caches
+from core.http_cache import serve_cached_envelope
 from core.rate_limit import limiter
 from core.responses import respond
 from schemas.daily_actions import DailyActionsResp
+from schemas.player_lines import WINDOW_PATTERN, PlayerLinesResp
 from schemas.sample_week import (
     SampleBase,
     SampleDeskReq,
@@ -57,6 +60,19 @@ async def post_sample_market(
 ) -> WeekDeskMarketResp:
     """The sample's free agents weighed against the week on the desk."""
     return respond(await sample_desk.market(ask))
+
+
+@router.get("/player-lines", response_model=PlayerLinesResp)
+@limiter.limit(SAMPLE_RATE_LIMIT)
+async def get_sample_player_lines(
+    request: Request,
+    window: str = Query("season", pattern=WINDOW_PATTERN,
+                        description="'season', or 'lN' for each player's last N games (l1 to l99)"),
+) -> PlayerLinesResp:
+    """The sample's players' averages over the season or their last N games, as
+    `GET /teams/{id}/player-lines` gives a real team's: their own real games, on the standard scoring."""
+    return await serve_cached_envelope(request, caches.SAMPLE_PLAYER_LINES, caches.key(window),
+                                       lambda: sample_desk.player_lines(window))
 
 
 @router.post("/actions", response_model=DailyActionsResp)

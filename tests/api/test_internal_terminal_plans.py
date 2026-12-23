@@ -510,6 +510,151 @@ def test_a_redis_that_can_t_keep_a_plan_is_a_503_and_one_that_can_t_read_it_send
     assert authed_client.delete(f"/v1/internal/terminal/7/plans/{p['id']}").status_code == 200
 
 
+# ---- ir, auto and cancel ----
+
+AUTO = {"kind": "auto", "week": False}
+AUTO_WEEK = {"kind": "auto", "week": True}
+
+
+def bench_move(player):
+    return {"player_id": player, "from_slot_id": 0, "to_slot_id": 12}
+
+
+@pytest.fixture
+def auto(monkeypatch, planner):
+    """The service's plan for `ir`, `auto` and `cancel`, and what each write path beside the pinned one
+    is asked: `.lineups` the whole lineups sent, `.cancelled` the pickups called off. `.days` is the
+    days the week's plan writes, `.fill` today's fill (or the error it fails with), `.refuse` a
+    day's error by its ESPN number, `.has_it` the ones ESPN had already."""
+    seen = SimpleNamespace(days=[0, 1, 2], lineups=[], cancelled=[], fills=0, fill=[(5104157, 11)], refuse={},
+                           has_it=set(), version="v1")
+    other = planner.__call__
+
+    def answer(payload):
+        ask = payload["ask"]
+        op, day = ask["op"], ask["day"] if ask["day"] is not None else 0
+
+        def planned(kind, write, **shown):
+            plan = whole(features.WritePlan, {"team": ask["team"], "kind": kind, "gain": 1.5, **shown})
+            return {"plan": plan, "write": write, "ms": 0.1}
+        if op["kind"] == "cancel":
+            return planned("cancel", dict(op), day=DAYS[2])
+        if op["kind"] == "ir" or op["kind"] == "auto" and not op["week"]:
+            write = {"kind": "lineup", "day": day, "scoring_period_id": 60 + day, "roster_version": "v2",
+                     "moves": [bench_move(op.get("p", 5104157))]}
+            return planned("lineup", write, day=DAYS[day])
+        if op["kind"] == "auto":
+            days = [{"day": d, "scoring_period_id": 60 + d, "lineup": [[4066261, 0], [5104157, 12]],
+                     "moves": [bench_move(5104157)]} for d in seen.days]
+            return planned("lineup", {"kind": "lineups", "days": days},
+                           days=[{"day": DAYS[d], "moves": [{}]} for d in seen.days])
+        return other(payload)
+
+    planner.asked = serve(monkeypatch, {features.TERMINAL_PLAN: answer})
+
+    async def plan_today(team, league_info):
+        seen.fills += 1
+        if isinstance(seen.fill, Exception):
+            raise seen.fill
+        moves = [SimpleNamespace(player_id=p, to_slot_id=slot) for p, slot in seen.fill]
+        return SimpleNamespace(message="planned", data=SimpleNamespace(moves=moves, roster_version=seen.version))
+
+    async def apply_lineup(team, league_info, period, lineup):
+        if period in seen.refuse:
+            raise seen.refuse[period]
+        seen.lineups.append((period, lineup))
+        data = None if period in seen.has_it else SimpleNamespace(verified=period not in seen.unseen)
+        return SimpleNamespace(status=ApiStatus.SUCCESS, message="sent", data=data)
+
+    async def cancel(team, pickup_id):
+        if pickup_id in seen.refuse:
+            raise seen.refuse[pickup_id]
+        seen.cancelled.append((team.team_id, pickup_id))
+        return SimpleNamespace(status=ApiStatus.SUCCESS, message="cancelled", data=None)
+
+    seen.unseen = set()
+    monkeypatch.setattr(LineupEditorService, "plan_today", staticmethod(plan_today))
+    monkeypatch.setattr(LineupEditorService, "apply_lineup", staticmethod(apply_lineup))
+    monkeypatch.setattr(ScheduledPickupService, "cancel", staticmethod(cancel))
+    monkeypatch.setitem(BODY, "boards", [{"roster_version": "v1"}])
+    return seen
+
+
+@pytest.mark.api
+def test_ir_is_a_lineup_write(authed_client, owned, week, auto, writes):
+    p = plan(authed_client, {"kind": "ir", "p": 4066261})
+    assert sent(authed_client, p["id"]) == (True, "ESPN has it")
+    assert writes.made == [("lineup", {"moves": [bench_move(4066261)], "expected_scoring_period_id": 60,
+                                       "roster_version": "v2"})]
+    assert auto.fills == 0
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("op,day,filled", [(AUTO, None, True), (AUTO, 0, True), (AUTO, 1, False),
+                                           (AUTO_WEEK, 1, True)])
+def test_auto_takes_todays_fill_from_the_lineup_editor(authed_client, owned, week, planner, auto, op, day, filled):
+    plan(authed_client, op, day=day)
+    assert auto.fills == int(filled)
+    assert planner.asked[0][1]["ask"].get("today") == ([(5104157, 11)] if filled else None)
+
+
+@pytest.mark.api
+def test_auto_without_todays_fill_says_why(authed_client, owned, week, planner, auto):
+    auto.fill = ServiceUnavailableError("ESPN_DOWN", "ESPN isn't answering")
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": AUTO})
+    assert (r.status_code, r.json()["message"]) == (400, "ESPN isn't answering")
+    assert planner.asked == []
+
+
+@pytest.mark.api
+def test_a_week_of_lineups_is_sent_a_day_at_a_time(authed_client, owned, week, auto, writes):
+    auto.has_it = {61}
+    p = plan(authed_client, AUTO_WEEK)
+    assert [d["day"] for d in p["days"]] == DAYS
+    assert sent(authed_client, p["id"]) == (True, "ESPN has them")
+    assert auto.lineups == [(60 + d, {4066261: 0, 5104157: 12}) for d in range(3)]
+    assert writes.made == []
+
+
+@pytest.mark.api
+def test_a_week_of_lineups_stops_at_the_first_that_is_not_made(authed_client, owned, week, auto):
+    auto.refuse = {61: RosterStale()}
+    p = plan(authed_client, AUTO_WEEK)
+    assert sent(authed_client, p["id"]) == (
+        False, "Wed 12/23: your lineup changed on ESPN since: run it again (Tue 12/22 went through)")
+    assert [period for period, _ in auto.lineups] == [60]
+    auto.refuse = {60: RosterMoveInvalid()}
+    p = plan(authed_client, AUTO_WEEK)
+    assert sent(authed_client, p["id"]) == (False, "Tue 12/22: Those moves are not allowed")
+
+
+@pytest.mark.api
+def test_a_day_espn_hasn_t_shown_yet_is_named(authed_client, owned, week, auto):
+    auto.unseen = {62}
+    p = plan(authed_client, AUTO_WEEK)
+    assert sent(authed_client, p["id"]) == (True, "Thu 12/24: sent; ESPN hasn't shown it yet, it is read again")
+
+
+@pytest.mark.api
+def test_a_week_that_plans_other_days_now_sends_nothing(authed_client, owned, week, auto):
+    p = plan(authed_client, AUTO_WEEK)
+    auto.days = [1, 2]
+    assert sent(authed_client, p["id"]) == (
+        False, "the week's lineups changed since this plan: nothing sent, run it again")
+    assert auto.lineups == []
+
+
+@pytest.mark.api
+def test_a_pickup_is_called_off(authed_client, owned, week, auto):
+    p = plan(authed_client, {"kind": "cancel", "pickup": 31})
+    assert auto.cancelled == []
+    assert sent(authed_client, p["id"]) == (True, "called off: nothing goes to ESPN")
+    assert auto.cancelled == [(7, 31)]
+    auto.refuse = {32: ServiceUnavailableError("PICKUP_BUSY", "it is being made right now")}
+    p = plan(authed_client, {"kind": "cancel", "pickup": 32})
+    assert sent(authed_client, p["id"]) == (False, "it is being made right now")
+
+
 # ---- Dime's moves (chips), sent from the terminal ----
 
 WEMBY, MAXEY, NEW_GUY = 5104157, 4066261, 4432

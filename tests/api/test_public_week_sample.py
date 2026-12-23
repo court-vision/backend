@@ -197,6 +197,10 @@ def terminal(monkeypatch):
                      "roster_version": "v"},
             "add": {"kind": "schedule", "add": op.get("fa"), "drop": op.get("drop"), "day": 3,
                     "scoring_period_id": 31},
+            "auto": {"kind": "lineups", "days": [
+                {"day": day, "scoring_period_id": 28 + day, "lineup": [[MAXEY, UT], [HART, PG]],
+                 "moves": [{"player_id": MAXEY, "from_slot_id": PG, "to_slot_id": UT}]} for day in (1, 2)]},
+            "cancel": {"kind": "cancel", "pickup": 1},
         }
         planned = whole(features.WritePlan, {"kind": op["kind"], "team": p["ask"]["team"], "day": "Wed"})
         return whole(features.WritePlanAnswer, {"plan": planned, "write": writes[op["kind"]]})
@@ -209,6 +213,10 @@ def terminal(monkeypatch):
         features.TEAM_WEEK: week,
         features.TERMINAL_MACRO: lambda p: whole(features.MacroAnswer, {"picks": [], "about": p["ask"]["name"], "ms": 1.0}),
         features.TERMINAL_PLAN: plan,
+        features.DAY_PLAN: lambda p: whole(features.DayAnswer, {"fill": {"moves": [
+            {"player_id": WHITE, "from_slot_id": BE, "to_slot_id": UT, "role": "start", "note": None},
+            {"player_id": HART, "from_slot_id": UT, "to_slot_id": BE, "role": "bench", "note": None}],
+            "summary": "1 start, 1 bench"}, "ir": []}),
     })
 
 
@@ -251,6 +259,36 @@ def test_a_write_on_the_sample_is_planned_with_the_send_that_makes_it(client, te
     [(route, asked)] = terminal
     assert route is features.TERMINAL_PLAN and asked["ask"]["day"] == 2 and asked["desk"]["protected"] == [KESSLER]
     assert bool(asked["pool"]) == (op["kind"] == "add")
+
+
+def test_a_whole_week_s_lineups_on_the_sample_start_from_the_lineup_editor_s_today(client, terminal):
+    r = post(client, "/terminal/plans", op={"kind": "auto", "week": True})
+    assert r.status_code == 200, r.text
+    lineup = [[MAXEY, UT], [HART, PG]]
+    sent = {"do": "lineups", "days": [{"day": 1, "lineup": lineup}, {"day": 2, "lineup": lineup}]}
+    assert r.json()["data"]["sent"] == sent
+    assert [route for route, _ in terminal] == [features.DAY_PLAN, features.TERMINAL_PLAN]
+    assert terminal[-1][1]["ask"]["today"] == [(WHITE, UT), (HART, BE)]
+    # Made, tomorrow has it, and a later day carries it; the second day's own is made already by then.
+    r = post(client, "/terminal/week", sent=[sent])
+    assert r.status_code == 200, r.text
+    for day in (1, 2, 5):
+        seats = {p["player_id"]: p["lineup_slot_id"] for p in terminal[-1][1]["facts"]["boards"][day]["players"]}
+        assert (seats[MAXEY], seats[HART]) == (UT, PG)
+    # A later day alone is worked out without today's.
+    terminal.clear()
+    assert post(client, "/terminal/plans", day=3, op={"kind": "auto", "week": False}).status_code == 200
+    assert [route for route, _ in terminal] == [features.TERMINAL_PLAN]
+
+
+def test_a_pickup_on_the_sample_is_called_off(client, terminal):
+    made = {"do": "pickup", "add": CAMARA, "drop": HART, "day": 3}
+    r = post(client, "/terminal/plans", op={"kind": "cancel", "pickup": 1}, sent=[made])
+    assert r.status_code == 200, r.text
+    assert r.json()["data"]["sent"] == {"do": "cancel_pickup", "id": 1}
+    [held] = terminal[-1][1]["desk"]["pickups"]
+    assert held["id"] == 1 and held["add"]["id"] == CAMARA
+    assert post(client, "/terminal/week", sent=[made, r.json()["data"]["sent"]]).status_code == 200
 
 
 def test_a_write_the_sample_can_t_take_is_refused_as_a_team_s(client, terminal):

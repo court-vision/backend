@@ -27,7 +27,7 @@ import asyncio
 import hashlib
 import json
 from datetime import date, datetime
-from typing import Any, Awaitable, Optional
+from typing import Any, Awaitable, Mapping, Optional
 
 from core.errors import (
     AppError,
@@ -49,6 +49,7 @@ from schemas.lineup_editor import (
     LineupEvaluateReq,
     LineupEvaluationData,
     LineupEvaluationResp,
+    LineupMoveReq,
     LineupMoveResult,
     LineupPlanData,
     LineupPlanResp,
@@ -263,9 +264,10 @@ class LineupEditorService:
 
     @staticmethod
     async def apply_manual(team, league_info: LeagueInfo, req: ApplyLineupMovesReq, *,
-                           source: str = "manual") -> ApplyLineupMovesResp:
+                           source: str = "manual", board: Optional[LineupState] = None) -> ApplyLineupMovesResp:
         """The Week desk's lineup write. `source` is the audit row's: 'manual', or 'autopilot' when
-        Dime sends its own lineup chip (services/ai/acting.py), through every check made here."""
+        Dime sends its own lineup chip (services/ai/acting.py), through every check made here.
+        `board`: the day's, when the caller has just read it (`_board_to_write`)."""
         if not settings.roster_writes_enabled:
             raise RosterWriteDisabled()
         adapter = get_provider_adapter(league_info.provider)
@@ -274,8 +276,8 @@ class LineupEditorService:
                                      data={"reason": "provider_not_supported"})
 
         slots = _roster_slots(team)
-        state = await LineupEditorService._board_to_write(adapter, team.team_id, league_info,
-                                                          req.expected_scoring_period_id, slots)
+        state = board or await LineupEditorService._board_to_write(adapter, team.team_id, league_info,
+                                                                   req.expected_scoring_period_id, slots)
         if not state.can_write:
             raise RosterWriteBlocked(data={"reason": state.write_blocked_reason})
         if state.roster_version != req.roster_version or state.scoring_period_id != req.expected_scoring_period_id:
@@ -316,6 +318,26 @@ class LineupEditorService:
                     + ("" if verified else " — not yet confirmed"),
             data=ApplyLineupMovesData(lineup=fresh, applied_moves=applied, verified=verified, audit_id=audit_id),
         )
+
+    @staticmethod
+    async def apply_lineup(team, league_info: LeagueInfo, scoring_period_id: int,
+                           lineup: Mapping[int, int]) -> ApplyLineupMovesResp:
+        """A day's whole lineup (each player's slot), sent as the moves that make it from the board
+        ESPN has for the day now, through `apply_manual` and its checks. For days sent one after
+        another: a day's board changes when ESPN carries an earlier day's edit into it, so its moves
+        are known only once that edit is made. A roster that isn't the lineup's is 409 ROSTER_STALE;
+        a board that has it already has nothing sent (no data)."""
+        adapter = get_provider_adapter(league_info.provider)
+        state = await LineupEditorService._board_to_write(adapter, team.team_id, league_info, scoring_period_id,
+                                                          _roster_slots(team))
+        if state.scoring_period_id != scoring_period_id or {p.player_id for p in state.players} != set(lineup):
+            raise RosterStale()
+        moves = [LineupMoveReq(player_id=p.player_id, from_slot_id=p.lineup_slot_id, to_slot_id=lineup[p.player_id])
+                 for p in state.players if p.lineup_slot_id != lineup[p.player_id]]
+        if not moves:
+            return ApplyLineupMovesResp(status=ApiStatus.SUCCESS, message="ESPN has this lineup already", data=None)
+        return await LineupEditorService.apply_manual(team, league_info, ApplyLineupMovesReq(
+            moves=moves, expected_scoring_period_id=scoring_period_id, roster_version=state.roster_version), board=state)
 
     @staticmethod
     async def _board_to_write(adapter, team_id: int, league_info: LeagueInfo, expected: int,

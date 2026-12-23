@@ -6,6 +6,7 @@ of the reads:
     POST /week/sample/desk         -> desk(ask)       POST /teams/{id}/desk, with the pickups, lanes and
                                                       protected players a real desk reads apart
     POST /week/sample/desk/market  -> market(ask)     POST /teams/{id}/desk/market
+    GET  /week/sample/player-lines -> player_lines(window)    GET /teams/{id}/player-lines
     POST /week/sample/actions      -> actions(ask)    GET  /teams/{id}/actions
     POST /week/sample/lane-plan    -> lane_plan(ask)  POST /teams/{id}/stream-lanes/plan
     POST /week/sample/terminal/..  -> terminal(what, ask)   GET /terminal/{id}/{what}, all but the news
@@ -25,6 +26,7 @@ from core.errors import NotFoundError
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyActionsData, DailyActionsResp
 from schemas.lineup_editor import LineupState
+from schemas.player_lines import PlayerLinesResp
 from schemas.sample_week import (
     SampleBase,
     SampleDeskData,
@@ -57,6 +59,7 @@ from services.daily_actions_service import (
 from services.fantasy_client import dumped
 from services.lineup_editor_service import planner_players, slot_counts_of, unfilled_results
 from services.lineup_planner import IrAction, Plan
+from services.player_lines_service import PlayerLinesService
 from services.sample_week import week as sample
 from services.scheduled_pickup_service import et_at
 from services.stream_lane_service import (
@@ -154,6 +157,12 @@ async def market(ask: SampleMarketReq) -> WeekDeskMarketResp:
     return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(pool['rows'])} free agents",
                               data=await week_desk.weigh(week, _facts(state, week, ask, pool["rows"]), pool,
                                                          ask, CONTEXT))
+
+
+async def player_lines(window: str) -> PlayerLinesResp:
+    """The sample's players' averages over `window`: anyone on its roster may be dropped to the market."""
+    ids = [p["nba_id"] for who in ("free_agents", "roster") for p in sample.DATA[who] if p.get("nba_id")]
+    return await PlayerLinesService.standard(ids, window)
 
 
 def _swap(state: sample.State, board: LineupState) -> Optional[TransactionSuggestion]:

@@ -7,8 +7,8 @@ facts in place of the reads, for the terminal pane on the demo:
     POST /week/sample/terminal/plans          -> plan(ask)       POST /terminal/{id}/plans
 
 The sample stores nothing, so a plan isn't kept for a send: its answer carries what the browser adds
-to the demo's `sent` on a `y` (`SentLineup`, `SentRoster` or `SentPickup`), and the next ask works the
-week out after it, refusing what a real send would have been refused.
+to the demo's `sent` on a `y` (`SentLineup`, `SentLineups`, `SentRoster`, `SentPickup` or `SentCancel`),
+and the next ask works the week out after it, refusing what a real send would have been refused.
 """
 from __future__ import annotations
 
@@ -70,8 +70,12 @@ def _sent(write: PlanWrite) -> dict[str, Any]:
     """The demo's send that makes `write`, as `sent` lists it."""
     if write.kind == "lineup":
         return {"do": "lineup", "day": write.day, "moves": [[m.player_id, m.to_slot_id] for m in write.moves]}
+    if write.kind == "lineups":
+        return {"do": "lineups", "days": [{"day": d.day, "lineup": [list(one) for one in d.lineup]} for d in write.days]}
     if write.kind == "transact":
         return {"do": "roster", "add": write.add, "drop": write.drop}
+    if write.kind == "cancel":
+        return {"do": "cancel_pickup", "id": write.pickup}
     return {"do": "pickup", "add": write.add, "drop": write.drop, "day": write.day}
 
 
@@ -84,9 +88,13 @@ async def plan(ask: SampleTerminalPlanReq) -> SampleTerminalPlanResp:
     held = sample_desk._week(state)
     op: features.WriteOp = dumped(ask.op)
     rows = sample_desk._pool(state, None) if op["kind"] == "add" else []
+    asked: features.WriteAsk = {"team": sample.DATA["you"], "day": ask.day, "tz": ask.tz, "op": op}
+    if week_desk._fills_today(op, ask.day, held):
+        fill, _ = await sample_desk._plan_day(sample.board(state, sample.TODAY), ir=False)
+        asked["today"] = [(m.player_id, m.to_slot_id) for m in fill.moves]
     answer = await week_desk._answer(features.TERMINAL_PLAN, {
         "week": team_week.facts_in(held.body), "desk": sample_desk._facts(state, held, WeekDeskBase(), rows),
-        "pool": rows, "ask": {"team": sample.DATA["you"], "day": ask.day, "tz": ask.tz, "op": op},
+        "pool": rows, "ask": asked,
     }, sample_desk.CONTEXT, week_desk._check_plan)
     if (error := answer.get("error")) is not None:
         raise BadRequestError(week_desk.PLAN_REFUSED, error)

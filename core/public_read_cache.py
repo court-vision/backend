@@ -45,7 +45,7 @@ shapes, not yet measured: the board is one body of about 520 players at
 roughly 0.4 KB each, some 200 KB, and a player's history about 0.1 KB a stored
 day, so 17 KB by the end of a season. A game's plays are about 148 KB (620 of
 them; 2026-12-20's WAS game through the schema). The byte budgets below add up to
-47.3 MB, the most this module can ever hold however a caller varies the keys.
+47.6 MB, the most this module can ever hold however a caller varies the keys.
 """
 
 from __future__ import annotations
@@ -94,6 +94,9 @@ GAME_DETAIL_SETTLED = _cache("games.detail.settled", SETTLED_TTL_SECONDS, 256, 1
 # One game's every play (/games/{date}/{game_id}/plays): the largest body here, so few of them.
 GAME_PLAYS_SETTLED = _cache("games.plays.settled", SETTLED_TTL_SECONDS, 40, 6 * MB)
 
+# The Week desk demo's players over each stat window (season, l1 to l99): about 40 lines, 8 KB.
+SAMPLE_PLAYER_LINES = _cache("week.sample.lines", DAILY_TTL_SECONDS, 100, 256 * KB)
+
 SCHEDULE_WEEKS = _cache("schedule.weeks", SETTLED_TTL_SECONDS, 8, 64 * KB)
 
 # The live rankings: the boards stored once a morning (services/live_rankings_service.py).
@@ -115,6 +118,7 @@ ALL_CACHES: tuple[ResponseCache, ...] = (
     GAME_DETAIL,
     GAME_DETAIL_SETTLED,
     GAME_PLAYS_SETTLED,
+    SAMPLE_PLAYER_LINES,
     SCHEDULE_WEEKS,
     LIVE_RANKINGS,
     LIVE_RANKING_PLAYER,

@@ -33,6 +33,19 @@ class SentLineup(ApiModel):
     moves: Moves
 
 
+class SentDay(ApiModel):
+    """A day's whole lineup, [player id, slot id] each."""
+    day: Day
+    lineup: Moves
+
+
+class SentLineups(ApiModel):
+    """Several days' lineups, made in turn, soonest first: each as the moves that make it once those
+    before it are carried into its day."""
+    do: Literal["lineups"]
+    days: list[SentDay] = Field(min_length=1, max_length=MAX_DAYS)
+
+
 class SentRoster(ApiModel):
     """An add, a drop or both."""
     do: Literal["roster"]
@@ -88,7 +101,8 @@ class SentProtect(ApiModel):
 
 
 Sent = Annotated[
-    Union[SentLineup, SentRoster, SentPickup, SentCancel, SentLane, SentLaneUpdate, SentLaneStop, SentProtect],
+    Union[SentLineup, SentLineups, SentRoster, SentPickup, SentCancel, SentLane, SentLaneUpdate, SentLaneStop,
+          SentProtect],
     Field(discriminator="do"),
 ]
 
@@ -162,7 +176,8 @@ class SampleTerminalPlanData(ApiModel):
     plan: dict[str, Any] = Field(description="What the write does, as the shell prints it (`Plan`), without an id: "
                                              "the sample keeps no plans")
     # An object, as `SentLane.plan` is: a model both asked with and answered is documented twice.
-    sent: dict[str, Any] = Field(description="What a `y` adds to `sent`: a lineup, roster or pickup send")
+    sent: dict[str, Any] = Field(description="What a `y` adds to `sent`: a lineup, lineups, roster, pickup or "
+                                             "cancel_pickup send")
 
 
 class SampleTerminalPlanResp(BaseResponse):
