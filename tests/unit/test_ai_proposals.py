@@ -766,7 +766,35 @@ def test_get_lineup_lists_the_week_desk_s_ir_moves_and_says_ir_wins_over_the_fil
     boards.planned = DayPlan(fill=start, ir=())
     out = run(mod.get_lineup(TEAM, LEAGUE, mod.GetLineupInput(team_id=21)))
     assert boards.plans[-1]["verdicts"] == {NBA_KAWHI: ("available", "out")}
-    assert out["to_ir"] == [] and out["notes"] == []
+    assert out["to_ir"] == [] and out["notes"] == [mod.VERDICT_NOTE]
+
+
+@pytest.mark.unit
+def test_get_lineup_gives_our_verdict_where_it_differs_from_espn_s_injury(boards):
+    """An out starter nobody can replace is in no move of the fill, so the board itself has to say he is
+    out: a check-in looks further only at players the board gives a reason to."""
+    from schemas.availability import Verdict
+
+    def ours(nba_id, verdict, day=TODAY):
+        return Verdict(nba_player_id=nba_id, game_date=day.isoformat(), verdict=verdict, decided_by="nba_report",
+                       reason=None, previous_verdict=None)
+
+    def read():
+        out = run(mod.get_lineup(TEAM, LEAGUE, mod.GetLineupInput(team_id=21)))
+        return {p["name"]: (p["injury"], p.get("verdict")) for p in out["players"]}, out["notes"]
+
+    starter = lplayer(JOKIC, "Nikola Jokic", UT, nba_id=NBA_JOKIC, value=55.0)
+    kawhi = lplayer(KAWHI, "Kawhi Leonard", BE, nba_id=NBA_KAWHI, team="LAC", status="OUT", injured=True, value=30.0)
+    boards.today = state([starter, kawhi])
+    boards.planned = DayPlan(fill=Plan(moves=(), unfilled=(), summary="Nothing to fill"), ir=())
+
+    # ESPN has nothing on the starter and we have him out; on Kawhi the two agree
+    boards.verdicts = [ours(NBA_JOKIC, "out"), ours(NBA_KAWHI, "out")]
+    assert read() == ({"Nikola Jokic": (None, "out"), "Kawhi Leonard": ("OUT", None)}, [mod.VERDICT_NOTE])
+    # Agreeing that he plays, a verdict on another day's game and having none all add nothing
+    for verdicts in ([ours(NBA_JOKIC, "available")], [ours(NBA_JOKIC, "out", date(2026, 10, 22))], []):
+        boards.verdicts = verdicts
+        assert read() == ({"Nikola Jokic": (None, None), "Kawhi Leonard": ("OUT", None)}, [])
 
 
 @pytest.mark.unit

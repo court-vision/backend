@@ -133,6 +133,11 @@ class TestBrief:
         assert "get_decisions" in night and "get_game_log" in night and "Monday 2026-11-09" in night
         assert "propose_lineup" in checkins.brief("pre_lock", TUE, 23, manual=False)
 
+    def test_every_kind_says_how_far_to_read_after_its_steps(self):
+        for kind in checkins._STEPS:
+            text = checkins.brief(kind, TUE, 23, manual=False)
+            assert text.index(checkins._STEPS[kind]) < text.index(checkins._READING) < text.index("End with a short note")
+
     def test_the_title_says_the_kind_and_the_day(self):
         assert checkins.title_of("night", MON) == "Night follow-up · Mon Nov 9"
         assert checkins.title_of("weekly", MON) == "Weekly check-in · Mon Nov 9"
