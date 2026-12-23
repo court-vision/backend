@@ -1,0 +1,41 @@
+// What holds the backend to the features service's contract: every module that builds one of its
+// requests or reads one of its answers, checked against typestry's generated types. A field renamed
+// in features then fails here instead of in a request (.github/workflows/backend-tests.yml runs it;
+// locally: `pip install -r requirements-dev.txt && pyright`). Every module that imports typestry is
+// on the list (tests/unit/test_contract_checked.py).
+//
+// Peewee's fields are Any to it, in typings/peewee.pyi, which says why.
+{
+  "typeCheckingMode": "basic",
+  "pythonVersion": "3.12",
+  "include": [
+    "services/ai/fantasy.py",
+    "services/ai/league_engine.py",
+    "services/breakout_service.py",
+    "services/category_scores_engine.py",
+    "services/day_plan.py",
+    "services/draft_board_engine.py",
+    "services/draft_board_service.py",
+    "services/draft_market.py",
+    "services/draft_mock_service.py",
+    "services/draft_recap.py",
+    "services/draft_recap_engine.py",
+    "services/draft_recap_service.py",
+    "services/fantasy_client.py",
+    "services/game_chance.py",
+    "services/league_moves_service.py",
+    "services/league_projection_service.py",
+    "services/league_values.py",
+    "services/league_values_service.py",
+    "services/matchup_whatif.py",
+    "services/optimizer_client.py",
+    "services/sample_week",
+    "services/steering.py",
+    "services/stream_lane_service.py",
+    "services/stream_rank.py",
+    "services/streaming_line.py",
+    "services/streaming_line_service.py",
+    "services/team_week.py",
+    "services/week_desk.py",
+  ],
+}

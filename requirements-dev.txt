@@ -5,3 +5,5 @@ pytest-asyncio==1.3.0
 freezegun==1.5.2
 httpx==0.28.1
 pytest-xdist==3.8.0
+# Holds the modules that call the features service to its contract (pyrightconfig.json)
+pyright==1.1.414
