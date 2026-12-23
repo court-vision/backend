@@ -14,6 +14,7 @@ from schemas.sample_week import (
     SampleWeekResp,
 )
 from schemas.stream_lane import StreamLanePlanResp
+from schemas.terminal_reads import SampleRead, SampleReadReq, TerminalReadResp
 from schemas.week_desk import WeekDeskMarketResp
 from services.sample_week import desk as sample_desk
 
@@ -64,3 +65,13 @@ async def post_sample_actions(request: Request, ask: SampleBase = Body(default_f
 async def post_sample_lane_plan(request: Request, ask: SampleLaneReq) -> StreamLanePlanResp:
     """What a stream lane on a player's spot would do."""
     return respond(await sample_desk.lane_plan(ask))
+
+
+@router.post("/terminal/{what}", response_model=TerminalReadResp)
+@limiter.limit(SAMPLE_RATE_LIMIT)
+async def post_sample_terminal_read(
+    request: Request, what: SampleRead, ask: SampleReadReq = Body(default_factory=SampleReadReq),
+) -> TerminalReadResp:
+    """What the terminal's `today`, `matchup`, `fa`, `roster`, `games` and `pickups` read of the sample
+    team, as `GET /terminal/{team_id}/{what}` answers a real team's."""
+    return respond(await sample_desk.terminal(what, ask))

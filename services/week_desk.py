@@ -6,6 +6,7 @@ nothing about lineups, drops, adds or the score is worked out there or here.
     POST /teams/{team_id}/desk          -> desk(team, ask)      a press and everything the desk draws after it
     POST /teams/{team_id}/desk/market   -> market(team, ask)    the free agents weighed against that week
     GET  /terminal/{team_id}/macros/{name} -> terminal_macro(team, name, ...)    who a terminal macro names
+    GET  /terminal/{team_id}/{read}     -> terminal_read(team, ask, ...)    what the terminal reads of the week
     POST   /terminal/{team_id}/plans                -> terminal_plan(team, ask)        what a terminal write would do
     POST   /terminal/{team_id}/plans/{plan_id}/send -> terminal_send(team, plan_id)    that write, made
     DELETE /terminal/{team_id}/plans/{plan_id}      -> terminal_forget(team, plan_id)  a plan let go of unsent
@@ -29,7 +30,8 @@ The terminal's macros (`@fa:5`, `@worst`, `@out`, `@idle`, `@bench`, `@opp`; the
 are answered on the same week with nothing staged: the terminal sends what it changes straight to
 ESPN, never to the tray. Each reads today's lineup and tonight's box scores again (`Read` "lineup"),
 and never names anyone on a lineup held from before: a board ESPN won't give now is the macro's
-`error`. `@fa` weighs the market's own search.
+`error`. `@fa` weighs the market's own search. The terminal's other reads (`matchup`, `fa`, `roster`,
+`games`, `pickups`) are on that week too; services/terminal_reads.py is each command's own.
 
 So are its writes (`swap`, `start`, `bench`, `drop`, `add`; step 2c). The service plans one (what
 it moves, what it does to the week) with the write that makes it; the plan is kept for its send
@@ -108,6 +110,7 @@ log = get_logger("week_desk")
 DESK = "week_desk"
 MARKET = "week_desk_market"
 MACRO = "terminal_macro"
+READ = "terminal_read"
 PLAN = "terminal_plan"
 
 WEEK = "week"
@@ -194,7 +197,8 @@ async def _week(team: OwnedTeamContext, read: Read, *, strict: bool = False) -> 
     """The team's week, read again as far as `read` says. Raises the provider's errors when the
     whole week has to be read and can't be, unless a timer asked: it gets the week that was kept, as
     old as it is. `strict` (the terminal's asks) never falls back on a kept read: today's board that
-    can't be read now raises `team_week.LineupUnread`, and so does a whole week that can't be."""
+    can't be read now raises `team_week.LineupUnread`, whether the week under it is a kept one or
+    was read whole, and so does a whole week that can't be."""
     stamp = write_stamp()
     kept = None if read == "all" else await week_hold.take(team.user_id, team.team_id, WEEK)
     week = Week(**kept) if kept is not None else None
@@ -218,6 +222,8 @@ async def _week(team: OwnedTeamContext, read: Read, *, strict: bool = False) -> 
         return week
     if facts.body is None:
         return NoWeek(facts.status, facts.message)
+    if strict and facts.unread:
+        raise team_week.LineupUnread()
     now = _now_ms()
     week = Week(body=facts.body, read_at=now, history=await _history(team, facts.body["week"]),
                 boards_id=boards_id(facts.body["boards"]), whole_at=now)
@@ -470,8 +476,8 @@ async def market(team: OwnedTeamContext, ask: WeekDeskMarketReq) -> WeekDeskMark
 # ------------------------------- the terminal's macros ------------------------------- #
 
 
-# What a macro answers when today's board can't be read from ESPN now: it names nobody on a lineup
-# held from before.
+# What the terminal says when today's board can't be read from ESPN now: nothing it prints of a lineup
+# is from one held from before.
 LINEUP_UNREAD = "today's lineup can't be read from ESPN just now: try again in a minute"
 
 
@@ -503,6 +509,44 @@ async def terminal_macro(team: OwnedTeamContext, name: MacroName, *, day: Option
         "week": week.body, "desk": facts, "pool": rows, "ask": {"name": name, "n": n, "day": day, "tz": tz},
     }, {"team_id": team.team_id}, _check_macro)
     return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}", data=answer)
+
+
+# ------------------------------- the terminal's reads ------------------------------- #
+
+
+async def current_week(team: OwnedTeamContext, read: Read = "kept") -> Union[Week, NoWeek]:
+    """The team's week now, read again first as far as `read` says."""
+    return await _week(team, read)
+
+
+async def read_out(week: Optional[Week], facts: Mapping[str, Any], ask: Mapping[str, Any],
+                   context: Mapping[str, Any], **given: Any) -> dict[str, Any]:
+    """The service's answer to one read (`fantasy::terminal::read::ReadAsk`) of a week as it was read,
+    or of none (a night's games outside a team). `given`: what the read needs beside them (`tz`,
+    `pool`, `games`, `pickups`)."""
+    return await _answer(READ, {"week": week.body if week is not None else {}, "desk": facts, "ask": ask, **given},
+                         context, lambda answer: None)
+
+
+async def terminal_read(team: OwnedTeamContext, ask: Mapping[str, Any], *, read: Read = "lineup",
+                        strict: bool = False, pool: bool = False,
+                        **given: Any) -> Union[tuple[Week, dict[str, Any]], NoWeek]:
+    """A read of the team's week as ESPN holds it, read again first as far as `read` says, and that
+    week. `strict`: today's lineup as it is now, or a 503 LINEUP_UNREAD. `pool`: with the market's free
+    agents. An ask the week can't take is a 400 WEEK_BAD_ASK in the words the terminal prints."""
+    week, *found = await asyncio.gather(_week(team, read, strict=strict), *([_pool(team, None)] if pool else []),
+                                        return_exceptions=True)
+    if isinstance(week, team_week.LineupUnread):
+        raise ServiceUnavailableError("LINEUP_UNREAD", LINEUP_UNREAD) from week
+    if isinstance(week, BaseException):
+        raise week
+    if isinstance(week, NoWeek):                    # a bye: no matchup, whatever the search said
+        return week
+    if found and isinstance(found[0], BaseException):
+        raise found[0]
+    rows = found[0]["rows"] if found else []
+    facts = await _facts(team, week, WeekDeskBase(), rows)
+    return week, await read_out(week, facts, ask, {"team_id": team.team_id}, pool=rows, **given)
 
 
 # ------------------------------- the terminal's writes ------------------------------- #
