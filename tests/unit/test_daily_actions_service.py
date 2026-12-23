@@ -14,7 +14,7 @@ answer, and the pure rules that stay ours (`weigh_drop`, `drop_candidates`, seat
 """
 
 import asyncio
-from datetime import date, time, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -131,7 +131,8 @@ def harness(monkeypatch):
 
     h = SimpleNamespace(board=None, pool=NO_POOL, find_calls=[], games=[], game_days={},
                         verdicts=[], verdicts_error=None, verdict_calls=[], pending=[], pending_error=None,
-                        plan=planned(), plan_calls=[], swap=None, swap_calls=[])
+                        plan=planned(), plan_calls=[], swap=None, swap_calls=[],
+                        now=datetime(2026, 10, 20, 16, tzinfo=timezone.utc))        # noon ET, before any tip
 
     async def fake_today(nba_ids, game_date):
         h.verdict_calls.append((sorted(nba_ids), game_date))
@@ -177,6 +178,7 @@ def harness(monkeypatch):
         drop = next(p for p in state_.players if p.player_id == drop_id) if drop_id is not None else None
         return svc.TransactionSuggestion(pickup, drop, value)
 
+    monkeypatch.setattr(svc, "_now", lambda: h.now)
     monkeypatch.setattr(svc.LineupReadService, "read", staticmethod(fake_read))
     monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(fake_find))
     monkeypatch.setattr(svc, "run_db", direct_run_db)
@@ -551,6 +553,21 @@ def test_a_used_up_season_cap_blocks_the_pickup_too(harness):
     harness.pool = pool(pick(99, "Kawhi", value=20.0))
     resp = read()
     assert rows(resp) == [] and resp.data.adds_blocked.startswith("Every add the league allows this season is used")
+
+
+@pytest.mark.unit
+def test_no_pickup_for_tonight_once_the_first_game_has_started(harness):
+    harness.board = swap_board(harness, adds(matchup_used=1))          # the first tip is at 7 PM ET
+    harness.pool = pool(pick(99, "Kawhi", value=20.0))
+    tip = svc.EASTERN.localize(datetime.combine(OPENING, time(19, 0)))
+    harness.now = tip - timedelta(minutes=1)
+    assert rows(read()) == [("add_drop", 99, 12)]
+    harness.now = tip
+    resp = read()
+    assert rows(resp) == [] and resp.data.adds_blocked == svc.TIPPED_ADDS
+
+    harness.board = swap_board(harness, adds(matchup_used=7))          # none left: that is why
+    assert read().data.adds_blocked == "Every add this matchup allows is used (7 of 7)"
 
 
 @pytest.mark.unit

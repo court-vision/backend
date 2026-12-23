@@ -33,7 +33,9 @@ for the streamer pool — so the swap is offered only when both agree on the dat
 No pickup is offered once the league's adds are used up (`acquisitions.budget_block`
 for the board's day): the matchup's, counting the team's pickups still to be made in it
 (a stream lane's, a scheduled one, Dime's), or the season's. The list says why
-(`adds_blocked`) in place of the row, and the Act pass keeps an open spot open on it.
+(`adds_blocked`) in place of the row, and the Act pass keeps an open spot open on it. Nor is one
+offered after the day's first tip-off (`tipped`): ESPN counts an add made then from tomorrow, so it
+wouldn't play the game it is for.
 
 Each side is priced on the window its decision is about (the Live rankings plan,
 step 8; the pricing engine's prices, `services.stream_rank`). A drop cannot be taken back, so the player given up
@@ -49,8 +51,10 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Collection, Mapping, NamedTuple, Optional, Sequence
+
+import pytz
 
 from core.logging import get_logger
 from db.base import run_db
@@ -85,6 +89,9 @@ from services.streamer_service import StreamerService
 
 log = get_logger("daily_actions")
 # The drop candidate is "streamable" only when the day's pool holds a comparable player.
+EASTERN = pytz.timezone("US/Eastern")
+# Why no pickup is offered once the day's first game has started, as `budget_block` says its own
+TIPPED_ADDS = "Today's games have started, so an add made now counts from tomorrow"
 STREAMABLE_RATIO = 0.85
 DEFAULT_FA_COUNT = 100
 # The features service's swap still takes a sample floor (`SwapAsk.min_games`); with no samples
@@ -401,6 +408,19 @@ async def _answer(value):
 # ------------------------------- service ------------------------------- #
 
 
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def tipped(state: LineupState, now: datetime) -> bool:
+    """The board's day has passed its first tip-off (no tip known: not tipped)."""
+    if not state.nba_date or not state.first_game_time_et:
+        return False
+    tip = EASTERN.localize(datetime.combine(date.fromisoformat(state.nba_date),
+                                            time.fromisoformat(state.first_game_time_et)))
+    return now >= tip
+
+
 class DailyActionsService:
 
     @staticmethod
@@ -440,6 +460,8 @@ class DailyActionsService:
         # counted): no pickup row, whatever the pool holds
         adds_blocked = (budget_block(state.acquisitions, today, pending=pending if isinstance(pending, list) else [])
                         if today is not None else None)
+        if adds_blocked is None and tipped(state, _now()):
+            adds_blocked = TIPPED_ADDS
 
         # The pool suggests a move only when it is for the board's day and in its value kind, and an add can count
         board_day = today

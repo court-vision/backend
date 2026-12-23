@@ -42,10 +42,8 @@ ends the pass as applied with `held` saying what didn't go.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, timezone
 from typing import Any, Optional, Sequence
-
-import pytz
 
 from core.errors import ProviderAuthError
 from core.logging import get_logger
@@ -60,10 +58,10 @@ from schemas.daily_actions import (
     DailyActionsRunReq,
     DailyActionsRunResp,
 )
-from schemas.lineup_editor import LineupMoveResult, LineupState
+from schemas.lineup_editor import LineupMoveResult
 from services.acquisitions import budget_block
 from services.ai import autonomy, levels
-from services.daily_actions_service import DailyActionsService, open_spots
+from services.daily_actions_service import DailyActionsService, open_spots, tipped
 from services.lineup_editor_service import (
     LineupEditorService,
     RosterWriteRejected,
@@ -77,7 +75,6 @@ from services.roster_transaction_service import RosterTransactionInvalid, Roster
 log = get_logger("daily_actions_job")
 
 SOURCE = "daily_actions"
-EASTERN = pytz.timezone("US/Eastern")
 IR_KINDS = ("ir_in", "ir_out")
 # Writes a pass may make: IR moves a read at a time, then a pickup per open spot. Two IR reads
 # (a healthy player off a full IR, then an injured one into the seat he left) and two pickups
@@ -121,15 +118,6 @@ class Step:
 
 def _day(d: date) -> str:
     return f"{d:%a %b} {d.day}"
-
-
-def tipped(state: LineupState, now: datetime) -> bool:
-    """The board's day has passed its first tip-off (no tip known: not tipped)."""
-    if not state.nba_date or not state.first_game_time_et:
-        return False
-    tip = EASTERN.localize(datetime.combine(date.fromisoformat(state.nba_date),
-                                            time.fromisoformat(state.first_game_time_et)))
-    return now >= tip
 
 
 def next_step(data: DailyActionsData, pending: Pending, *, adds_left: bool = True) -> Step:
