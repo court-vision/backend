@@ -194,6 +194,33 @@ def test_a_later_days_write_never_reads_today(world):
     assert written_days(logs) == [(LATER, TODAY)]
 
 
+def whole(period, lineup):
+    return asyncio.run(svc.LineupEditorService.apply_lineup(TEAM, LEAGUE, period, lineup))
+
+
+@pytest.mark.unit
+def test_a_whole_lineup_is_sent_as_the_moves_from_the_board_found(world):
+    resp = whole(LATER, {8: BE, 11: UT, 20: BE})
+    assert [(m["player_id"], m["from_slot_id"], m["to_slot_id"]) for m in world.writes[0]["moves"]] == [
+        (8, UT, BE), (11, BE, UT)]
+    assert resp.data.verified is True
+    assert world.espn.calls == [LATER, LATER]         # one read to find the moves and check them, then its re-read
+
+    # The day an earlier edit was carried into has it already: nothing is sent.
+    assert whole(LATER, {8: BE, 11: UT, 20: BE}).data is None
+    assert len(world.writes) == 1
+
+
+@pytest.mark.unit
+def test_a_whole_lineup_of_another_roster_is_stale(world):
+    for lineup in ({8: BE, 11: UT}, {8: BE, 11: UT, 20: BE, 30: BE}):
+        with pytest.raises(svc.RosterStale):
+            whole(LATER, lineup)
+    with pytest.raises(svc.RosterMoveInvalid):
+        whole(LATER, {8: UT, 11: UT, 20: BE})
+    assert world.writes == []
+
+
 @pytest.mark.unit
 def test_a_failed_reread_hands_back_the_pre_write_board_with_its_values(world):
     before = reference(world)

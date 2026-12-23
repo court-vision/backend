@@ -32,6 +32,7 @@ from schemas.sample_week import (
     SentLaneStop,
     SentLaneUpdate,
     SentLineup,
+    SentLineups,
     SentPickup,
     SentProtect,
     SentRoster,
@@ -254,6 +255,14 @@ def _lineup(state: State, sent: SentLineup) -> State:
     return replace(state, lineups={**state.lineups, sent.day: seats}, version=state.version + 1)
 
 
+def _lineups(state: State, sent: SentLineups) -> State:
+    for one in sent.days:
+        seats = state.seats(one.day)
+        if moves := [(pid, slot) for pid, slot in one.lineup if seats.get(pid) != slot]:
+            state = _lineup(state, SentLineup(do="lineup", day=one.day, moves=moves))
+    return state
+
+
 def _transact(state: State, sent: SentRoster) -> State:
     if sent.drop is not None:
         _dropped(state, sent.drop)
@@ -359,6 +368,7 @@ def _protect(state: State, sent: SentProtect) -> State:
 
 _MAKE: dict[type, Callable[[State, Any, int], State]] = {
     SentLineup: lambda state, sent, _: _lineup(state, sent),
+    SentLineups: lambda state, sent, _: _lineups(state, sent),
     SentRoster: lambda state, sent, _: _transact(state, sent),
     SentPickup: _pickup,
     SentCancel: lambda state, sent, _: _cancel(state, sent),

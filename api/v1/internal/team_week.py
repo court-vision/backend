@@ -99,9 +99,10 @@ async def post_terminal_plan(
     What one of the terminal's writes would do on the team's week as ESPN holds it, as the shell
     prints it above `Send to ESPN? [y/N]`: `swap` two players' slots, `start` or `bench` one on
     the day, `drop` one, `add` a free agent (for an open spot or in place of one of yours; on a
-    later day the prompt is in, a pickup scheduled for that day). Nothing is sent: the plan is
-    kept for 15 minutes under its `id` for the send. Reads today's lineup from ESPN again; `add`
-    reads the market's search too. A write the week can't take is a 400 TERMINAL_PLAN_REFUSED
+    later day the prompt is in, a pickup scheduled for that day), `ir` an injured player to an IR
+    spot, `auto` the best lineup for the day or for every day left in the week, `cancel` a pickup
+    still to be made. Nothing is sent: the plan is kept for 15 minutes under its `id` for the
+    send. Reads today's lineup from ESPN again; `add` reads the market's search too. A write the week can't take is a 400 TERMINAL_PLAN_REFUSED
     with the reason as the message; a day the week doesn't have a 400 WEEK_BAD_ASK, a time zone
     that isn't one a 400 TZ_INVALID.
     """
