@@ -12,9 +12,12 @@ import httpx
 import pytest
 
 from schemas.common import ApiStatus
+from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData, DailyActionsResp
 from schemas.games import GameInfo, GamesOnDateData, GamesOnDateResp
+from schemas.lineup_editor import LineupState
 from schemas.scheduled_pickup import ScheduledPickupListData, ScheduledPickupListResp
 from services import terminal_reads, week_desk
+from services.sample_week import desk as sample_desk
 from tests.features_standin import no_service, serve
 
 BODY = {"week": {"matchup_period": 10, "days": [{"day_index": 0, "date": "2026-12-22", "day_type": "today"}]},
@@ -63,6 +66,14 @@ def week(monkeypatch):
     return seen
 
 
+def player(name):
+    return DailyActionPlayer(player_id=1, name=name, team="SAS")
+
+
+def move(kind, name, other=None):
+    return DailyAction(id=kind, kind=kind, title=name, player=player(name), counterpart=other and player(other))
+
+
 def echo(payload):
     return {"asked": payload["ask"], "ms": 0.4}
 
@@ -96,8 +107,36 @@ def test_a_matchup_says_the_chance_to_win_and_how_old_it_is(authed_client, owned
     assert data["chance"] == 0.62 and data["age"] > 1_000_000
 
 
+@pytest.fixture
+def actions(monkeypatch):
+    board = LineupState(provider="espn", team_name="Paint Beasts", roster_version="1", fetched_at="2026-12-23T12:00:00Z")
+    found = SimpleNamespace(data=DailyActionsData(
+        lineup=board, nba_date="2026-12-23", adds_blocked="Every add is used (7 of 7)"))
+
+    async def league(team):
+        return SimpleNamespace(team_name="Paint Beasts")
+
+    async def read(team, league_info):
+        return DailyActionsResp(status=ApiStatus.SUCCESS, message="Not on Yahoo", data=found.data)
+    monkeypatch.setattr(terminal_reads, "load_owned_league_info", league)
+    monkeypatch.setattr(terminal_reads.DailyActionsService, "read", staticmethod(read))
+    return found
+
+
 @pytest.mark.api
-@pytest.mark.parametrize("path", ["matchup?day=14", "fa?n=0", "fa?n=51", "fa?status=mine", "news?n=31",
+def test_today_is_the_desks_own_list(authed_client, owned, week, actions):
+    r = authed_client.get("/v1/internal/terminal/7/today")
+    assert r.status_code == 200, r.text
+    assert r.json()["data"] == {"day": "Wed 12/23", "moves": [], "idle": [], "no_pool": False,
+                                "adds_blocked": "Every add is used (7 of 7)"}
+    assert week.reads == [], "the list reads its own board"
+    actions.data = DailyActionsData(write_blocked_reason="provider_not_supported")
+    r = authed_client.get("/v1/internal/terminal/7/today")
+    assert r.json()["data"] is None and r.json()["message"] == "Not on Yahoo"
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("path", ["today?tz=Mars/Olympus", "matchup?day=14", "fa?n=0", "fa?n=51", "fa?status=mine", "news?n=31",
                                   "roster?tz=Mars/Olympus", "matchup?tz=Mars/Olympus", "games?when=someday"])
 def test_an_ask_out_of_shape_reads_nothing(authed_client, owned, week, monkeypatch, path):
     asked = serve(monkeypatch, {READ: echo})
@@ -159,6 +198,20 @@ def test_the_sample_team_is_read_as_a_real_one(client, monkeypatch, what, body, 
     assert bool(sent["pool"]) == (what == "fa")
     if what == "games":
         assert {g["status"] for g in sent["games"]} == {"scheduled", "in_progress", "final"}
+
+
+@pytest.mark.api
+def test_the_sample_teams_day_names_the_commands(client, monkeypatch):
+    found = [move("ir_in", "Tyrese Maxey"), move("add_drop", "Ausar Thompson", other="Walker Kessler")]
+
+    async def actions(ask):
+        return DailyActionsResp(status=ApiStatus.SUCCESS, message="", data=DailyActionsData(nba_date="2026-11-10", actions=found))
+    monkeypatch.setattr(sample_desk, "actions", actions)
+    r = client.post("/v1/week/sample/terminal/today", json={"tz": "America/Chicago"})
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["day"] == "Tue 11/10" and [m["write"] for m in data["moves"]] == [None, None]
+    assert [m["player"]["name"] for m in data["moves"]] == ["Tyrese Maxey", "Ausar Thompson"]
 
 
 @pytest.mark.api

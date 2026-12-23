@@ -12,7 +12,10 @@ import pytest
 
 from core.errors import BadRequestError, NotFoundError, ServiceUnavailableError
 from schemas.common import ApiStatus
+from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData, DailyActionTransaction
 from schemas.games import GameInfo, GamesOnDateData, GamesOnDateResp
+from schemas.lineup_editor import LineupMoveResult
+from schemas.streamer import StreamerPlayerResp
 from services import news_service, week_desk
 from services import terminal_reads as svc
 
@@ -51,6 +54,53 @@ def test_a_time_is_said_as_briefly_as_it_can_be():
     assert said(days=9) == "12/14"
     assert svc.moment(NOW, None, NOW) == "3:00P", "Eastern without a zone"
     assert svc.moment(None, None, NOW) is None
+
+
+# ---- today's moves ----
+
+
+def slot(player, frm, to, role="start"):
+    return LineupMoveResult(player_id=player, name="", from_slot_id=frm, from_slot="", to_slot_id=to, to_slot="", role=role)
+
+
+def move(kind, moves=(), other=None, **more):
+    return DailyAction(id=kind, kind=kind, title=kind, moves=list(moves), counterpart=other,
+                       player=DailyActionPlayer(player_id=1, nba_player_id=11, name="Victor Wembanyama", team="SAS"), **more)
+
+
+HART = DailyActionPlayer(player_id=2, name="Josh Hart", team="NYK")
+PICK = DailyActionTransaction(pickup=StreamerPlayerResp(
+    player_id=1, name="Victor Wembanyama", team="SAS", valid_positions=["C"], avg_points_last_n=50.0,
+    avg_points_season=50.0, games_remaining=2, has_b2b=False, b2b_game_count=0, game_days=[1], streamer_score=1.0, injured=False))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("action, write, other", [
+    (move("start", [slot(1, 12, 11)]), "start", None),
+    (move("start", [slot(1, 12, 11), slot(2, 11, 12, "bench")], HART), "swap", "Josh Hart"),
+    (move("scratch", [slot(1, 12, 11), slot(2, 11, 12, "bench")], HART), "swap", "Josh Hart"),
+    # a third player shifts to make the room: no one command does it
+    (move("start", [slot(1, 12, 4), slot(3, 4, 11, "shift"), slot(2, 11, 12, "bench")], HART), None, None),
+    (move("ir_in", [slot(1, 4, 13, "shift")]), None, None),
+    (move("ir_out", blocked_reason="roster_full"), None, None),
+    (move("add", transaction=PICK), "add", None),
+    (move("add_drop", other=HART, transaction=PICK), "add", "Josh Hart"),
+])
+def test_a_move_of_today_names_the_command_that_makes_it(action, write, other):
+    found = svc.todays_moves(DailyActionsData(nba_date="2026-12-23", actions=[action]), None)
+    made = found.moves[0]
+    assert found.day == "Wed 12/23" and made.write == write and made.player.nba_id == 11
+    assert (made.other and made.other.name) == other
+
+
+@pytest.mark.unit
+def test_todays_times_are_on_the_readers_clock():
+    late = move("start", [slot(1, 12, 11)], detail="@ LAL · 10:30 PM · UT over Josh Hart (no game today)")
+    noon = move("add", transaction=PICK, detail="plays tonight vs LAL · 12:00 PM · 24.1 tonight")
+    data = DailyActionsData(nba_date="2026-12-23", actions=[late, noon])
+    said = [m.detail for m in svc.todays_moves(data, "Europe/London").moves]
+    assert said == ["@ LAL · 3:30A · UT over Josh Hart (no game today)", "plays tonight vs LAL · 5:00P · 24.1 tonight"]
+    assert "10:30P" in svc.todays_moves(data, None).moves[0].detail, "Eastern without a zone"
 
 
 # ---- games ----

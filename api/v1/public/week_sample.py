@@ -72,6 +72,6 @@ async def post_sample_lane_plan(request: Request, ask: SampleLaneReq) -> StreamL
 async def post_sample_terminal_read(
     request: Request, what: SampleRead, ask: SampleReadReq = Body(default_factory=SampleReadReq),
 ) -> TerminalReadResp:
-    """What the terminal's `matchup`, `fa`, `roster`, `games` and `pickups` read of the sample team, as
-    `GET /terminal/{team_id}/{what}` answers a real team's."""
+    """What the terminal's `today`, `matchup`, `fa`, `roster`, `games` and `pickups` read of the sample
+    team, as `GET /terminal/{team_id}/{what}` answers a real team's."""
     return respond(await sample_desk.terminal(what, ask))

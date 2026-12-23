@@ -236,6 +236,9 @@ async def lane_plan(ask: SampleLaneReq) -> StreamLanePlanResp:
 async def terminal(what: SampleRead, ask: SampleReadReq) -> TerminalReadResp:
     """What the terminal reads of the sample team. No chance to win: the sample's prices are its own."""
     team_week.check_tz(ask.tz)
+    if what == "today":
+        moves = terminal_reads.todays_moves((await actions(ask)).data, ask.tz)
+        return TerminalReadResp(status=ApiStatus.SUCCESS, message="Sample team", data=moves.model_dump(mode="json"))
     state = sample.after(ask.sent)
     week = _week(state)
     pool = _pool(state, None) if what == "fa" else []

@@ -1,6 +1,7 @@
 """
 What the terminal reads to manage a team day to day, one command each:
 
+    today     what to do today: who to start, who to move to IR and off it, who to pick up
     matchup   the score, the chance to win, the categories and one day spot against spot
     fa        the free agents by what each adds to the week, or to a day they play
     roster    a side's players, their games this week, their health and what is up with them
@@ -12,7 +13,8 @@ What the terminal reads to manage a team day to day, one command each:
     GET /v1/terminal/games, /v1/terminal/news          outside a team
     POST /v1/week/sample/terminal/{command}            the demo's (services/sample_week/desk.py)
 
-All but the news is worked out by the features service on the team's week as ESPN holds it
+Today's moves are the Week desk's own list (`daily_actions_service`), and the news is read here. The
+rest is worked out by the features service on the team's week as ESPN holds it
 (`week_desk.terminal_read`, `fantasy::terminal::read`): the facts are read here. What an ask can't be
 answered with is refused in the words the terminal prints. Times are in the reader's zone (`tz`).
 """
@@ -32,20 +34,26 @@ from core.nba_calendar import nba_date_et
 from db.base import run_db
 from db.models.nba.players import Player
 from schemas.common import ApiStatus
+from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData
 from schemas.matchup import LiveMatchupData
 from schemas.scheduled_pickup import ScheduledPickupListData
 from schemas.terminal_reads import (
     FaStatus,
+    TerminalMove,
+    TerminalMovePlayer,
     TerminalNews,
     TerminalNewsItem,
     TerminalNewsPlayer,
     TerminalNewsResp,
     TerminalReadResp,
+    TerminalToday,
+    TerminalTodayResp,
     TerminalVerdict,
 )
 from schemas.week_desk import Read
 from services import matchup_whatif, news_service, team_week, week_desk
 from services.availability_service import SOURCE_WORDS
+from services.daily_actions_service import DailyActionsService
 from services.games_service import GamesService
 from services.scheduled_pickup_service import ScheduledPickupService
 
@@ -71,6 +79,67 @@ async def _read(team: OwnedTeamContext, ask: Mapping[str, Any], tz: Optional[str
     if isinstance(found, week_desk.NoWeek):
         return TerminalReadResp(status=found.status, message=found.message, data=None)
     return _done(found[1], "Read")
+
+
+# ------------------------------- today's moves ------------------------------- #
+
+_ET_CLOCK = re.compile(r"\b(\d{1,2}):(\d\d) ([AP])M\b")
+
+
+def _local_clocks(text: Optional[str], on: Optional[date], tz: Optional[str]) -> Optional[str]:
+    """A sentence's Eastern times ("7:30 PM") on the reader's clock, as the other commands write them ("6:30P")."""
+    if text is None or on is None:
+        return text
+
+    def local(found: re.Match[str]) -> str:
+        hour = int(found[1]) % 12 + (12 if found[3] == "P" else 0)
+        at = datetime(on.year, on.month, on.day, hour, int(found[2]), tzinfo=ZoneInfo(ET))
+        return _clock(at.astimezone(ZoneInfo(tz or ET)))
+    return _ET_CLOCK.sub(local, text)
+
+
+def _move_player(p: DailyActionPlayer) -> TerminalMovePlayer:
+    return TerminalMovePlayer(name=p.name, nba_id=p.nba_player_id, espn_id=p.player_id)
+
+
+def _write_of(a: DailyAction) -> Optional[str]:
+    """The one command that makes a move: `start` for an open spot, `swap` for two players trading
+    theirs, `add` for a pickup. None for a longer chain of moves, or one to IR or off it."""
+    if a.transaction is not None:
+        return "add"
+    if a.kind not in ("start", "scratch"):
+        return None
+    if len(a.moves) == 1:
+        return "start"
+    if len(a.moves) == 2 and a.counterpart is not None:
+        one, two = a.moves
+        if (one.from_slot_id, one.to_slot_id) == (two.to_slot_id, two.from_slot_id):
+            return "swap"
+    return None
+
+
+def todays_moves(found: DailyActionsData, tz: Optional[str]) -> TerminalToday:
+    """The Week desk's moves for today, each with the command that makes it."""
+    on = date.fromisoformat(found.nba_date) if found.nba_date else None
+    moves = []
+    for a in found.actions:
+        write = _write_of(a)
+        moves.append(TerminalMove(
+            kind=a.kind, title=a.title, detail=_local_clocks(a.detail, on, tz), write=write,
+            player=_move_player(a.player),
+            other=_move_player(a.counterpart) if a.counterpart is not None and write in ("swap", "add") else None))
+    return TerminalToday(day=_short(found.nba_date, weekday=True), moves=moves,
+                         idle=[p.name for p in found.unfilled], adds_blocked=found.adds_blocked,
+                         no_pool=found.streamers_error is not None)
+
+
+async def today(team: OwnedTeamContext, tz: Optional[str]) -> TerminalTodayResp:
+    team_week.check_tz(tz)
+    found = await DailyActionsService.read(team, await load_owned_league_info(team))
+    if found.data is None or found.data.lineup is None:         # a provider whose lineups aren't read
+        return TerminalTodayResp(status=found.status, message=found.message, data=None)
+    data = todays_moves(found.data, tz)
+    return TerminalTodayResp(status=ApiStatus.SUCCESS, message=f"{len(data.moves)} moves", data=data)
 
 
 # ------------------------------- the week ------------------------------- #
@@ -176,13 +245,17 @@ async def games(team: Optional[OwnedTeamContext], when: Optional[str], tz: Optio
 # ------------------------------- the news ------------------------------- #
 
 
+def _clock(wall: datetime) -> str:
+    return f"{wall.hour % 12 or 12}:{wall.minute:02}{'P' if wall.hour >= 12 else 'A'}"
+
+
 def moment(at: Optional[datetime], tz: Optional[str], now: datetime) -> Optional[str]:
     """When something was, on the reader's clock: "3:12P" today, "Tue 3:12P" this week, "12/14" before."""
     if at is None:
         return None
     zone = ZoneInfo(tz or ET)
     wall, here = at.astimezone(zone), now.astimezone(zone)
-    clock = f"{wall.hour % 12 or 12}:{wall.minute:02}{'P' if wall.hour >= 12 else 'A'}"
+    clock = _clock(wall)
     days = (here.date() - wall.date()).days
     if days == 0:
         return clock

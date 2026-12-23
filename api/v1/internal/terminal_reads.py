@@ -9,13 +9,20 @@ from fastapi import APIRouter, Depends, Query
 from api.deps import OwnedTeamContext, get_owned_team
 from core.responses import respond
 from schemas.team_week import MAX_DAYS
-from schemas.terminal_reads import MAX_FREE_AGENTS, MAX_NEWS, FaStatus, TerminalNewsResp, TerminalReadResp
+from schemas.terminal_reads import MAX_FREE_AGENTS, MAX_NEWS, FaStatus, TerminalNewsResp, TerminalReadResp, TerminalTodayResp
 from services import terminal_reads
 
 router = APIRouter(prefix="/terminal/{team_id}", tags=["terminal"])
 
 Tz = Query(default=None, max_length=64, description="IANA time zone for times (America/Chicago); default ET")
 Day = Query(default=None, ge=0, lt=MAX_DAYS, description="A day of the week, by index")
+
+
+@router.get("/today", response_model=TerminalTodayResp)
+async def get_today(tz: Optional[str] = Tz, team: OwnedTeamContext = Depends(get_owned_team)) -> TerminalTodayResp:
+    """Today's moves, as the Week desk lists them (`GET /teams/{team_id}/actions`), each with the
+    terminal command that makes it."""
+    return respond(await terminal_reads.today(team, tz))
 
 
 @router.get("/matchup", response_model=TerminalReadResp)
