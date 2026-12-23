@@ -21,7 +21,7 @@ from schemas.common import ApiStatus, LeagueInfo, LeagueInfoPublic, FantasyProvi
 from schemas.espn import ValidateLeagueResp
 from schemas.team import TeamGetResp, TeamAddResp, TeamRemoveResp, TeamUpdateResp, TeamResponse
 from services import credential_service, settings_flow
-from services.espn_team_match import find_espn_team
+from cv_core.espn_vocab import find_espn_team
 from services.league_service import LeagueService
 from services.providers import get_provider_adapter
 from schemas.common import ProviderCapabilitiesResp

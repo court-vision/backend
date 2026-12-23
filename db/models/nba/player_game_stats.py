@@ -288,20 +288,3 @@ class PlayerGameStats(BaseModel):
         if since_season:
             query = query.where((cls.season >= since_season) | cls.season.is_null())
         return list(query.order_by(cls.game_date.desc()).limit(limit))
-
-    @classmethod
-    def get_games_by_date(cls, game_date) -> list["PlayerGameStats"]:
-        """
-        Get all player stats for a specific date.
-
-        Args:
-            game_date: Date to query
-
-        Returns:
-            List of all PlayerGameStats for that date
-        """
-        return list(
-            cls.select()
-            .where(cls.game_date == game_date)
-            .order_by(cls.fpts.desc())
-        )

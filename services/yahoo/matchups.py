@@ -16,7 +16,7 @@ from services.schedule_service import get_current_matchup, get_nba_today, get_re
 from services.scoring.providers.yahoo_settings import parse_yahoo_matchup_categories
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
 from services.yahoo.rosters import YahooRosterService
-from utils.yahoo_helpers import (
+from cv_core.yahoo_helpers import (
     YAHOO_POSITION_MAP, normalize_team_abbr, parse_yahoo_player_positions, parse_yahoo_team_key,
 )
 

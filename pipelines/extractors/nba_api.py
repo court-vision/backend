@@ -11,7 +11,7 @@ from datetime import date
 from typing import Any
 
 from core.settings import settings
-from core.resilience import (
+from cv_core.resilience import (
     with_retry,
     nba_api_circuit,
     NetworkError,

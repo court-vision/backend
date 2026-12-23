@@ -6,7 +6,6 @@ mirror-drift guard. Do not add code here — change cv-core and bump the pin.
 """
 
 from cv_core.logging import (  # noqa: F401
-    LoggerAdapter,
     add_correlation_id,
     add_service_info,
     correlation_id_var,

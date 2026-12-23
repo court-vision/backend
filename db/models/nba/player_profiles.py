@@ -105,28 +105,3 @@ class PlayerProfile(BaseModel):
             return int(feet) * 12 + int(inches)
         except (ValueError, TypeError):
             return None
-
-    @classmethod
-    def upsert_profile(cls, player_id: int, profile_data: dict) -> "PlayerProfile":
-        """
-        Insert or update a player profile.
-
-        Args:
-            player_id: NBA player ID
-            profile_data: Dict with profile fields
-
-        Returns:
-            The created or updated PlayerProfile instance
-        """
-        profile, created = cls.get_or_create(
-            player_id=player_id,
-            defaults=profile_data,
-        )
-
-        if not created:
-            for key, value in profile_data.items():
-                if value is not None:
-                    setattr(profile, key, value)
-            profile.save()
-
-        return profile

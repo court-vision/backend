@@ -1,10 +1,12 @@
-"""A team renamed on ESPN is still the user's team (find_espn_team)."""
+"""A team renamed on ESPN is still the user's team (cv_core.espn_vocab.find_espn_team), and
+resolving it brings the stored id and name up to date."""
 
 import pytest
 
 from schemas.common import LeagueInfo
 from services.espn_service import EspnService
-from services.espn_team_match import find_espn_team
+
+pytestmark = pytest.mark.unit
 
 SWID = "{AAAAAAAA-1111-2222-3333-444444444444}"
 TEAMS = [
@@ -14,31 +16,9 @@ TEAMS = [
 ]
 
 
-def test_finds_by_id_before_name():
-    assert find_espn_team(TEAMS, team_name="Someone Else", espn_team_id=7)["id"] == 7
-
-
-def test_finds_by_name():
-    assert find_espn_team(TEAMS, team_name="  New Name ")["id"] == 7
-
-
-def test_renamed_team_found_by_owner_swid():
-    swid = SWID.strip("{}").lower()  # any spelling of the cookie
-    assert find_espn_team(TEAMS, team_name="Old Name", swid=swid)["id"] == 7
-
-
-def test_ambiguous_owner_is_not_a_match():
-    teams = TEAMS + [{"id": 9, "name": "Second Team", "owners": [SWID]}]
-    assert find_espn_team(teams, team_name="Old Name", swid=SWID) is None
-
-
-def test_unknown_team_without_swid():
-    assert find_espn_team(TEAMS, team_name="Old Name") is None
-
-
 def test_resolve_team_brings_league_info_up_to_date():
     info = LeagueInfo(league_id=1, team_name="Old Name", year=2026, swid=SWID, espn_s2="x")
-    assert EspnService.get_roster(info, TEAMS) == [{"playerId": 1}]
+    assert EspnService.resolve_team(info, TEAMS)["id"] == 7
     assert (info.espn_team_id, info.team_name) == (7, "New Name")
 
 

@@ -8,7 +8,7 @@ from schemas.espn import PlayerResp, TeamDataResp
 from services.player_service import _normalize_name
 from services.providers.http import provider_get
 from services.yahoo.discovery import YahooDiscoveryService
-from utils.yahoo_helpers import normalize_team_abbr, parse_yahoo_player_positions, parse_yahoo_team_key
+from cv_core.yahoo_helpers import normalize_team_abbr, parse_yahoo_player_positions, parse_yahoo_team_key
 
 YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
 

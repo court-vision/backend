@@ -11,7 +11,6 @@ from peewee import (
     DateField,
     DateTimeField,
     IntegerField,
-    BooleanField,
     ForeignKeyField,
     TimeField,
 )
@@ -128,22 +127,6 @@ class Game(BaseModel):
         self.season_type = season_type_for(self.game_id)
         self.updated_at = datetime.utcnow()
         return super().save(*args, **kwargs)
-
-    @property
-    def is_completed(self) -> bool:
-        """Check if game has been completed."""
-        return self.status == "final"
-
-    @property
-    def winner(self) -> str | None:
-        """Get the winning team ID, or None if not completed or tie."""
-        if not self.is_completed or self.home_score is None or self.away_score is None:
-            return None
-        if self.home_score > self.away_score:
-            return self.home_team_id
-        elif self.away_score > self.home_score:
-            return self.away_team_id
-        return None  # Tie (shouldn't happen in NBA)
 
     @classmethod
     def get_team_games(

@@ -30,12 +30,12 @@ needed (provider calls), never on the path that builds an API response.
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 from core import crypto
 from core.logging import get_logger
+from cv_core.espn_vocab import normalize_swid
 
 log = get_logger("credentials")
 
@@ -49,8 +49,6 @@ SECRET_FIELDS: dict[str, tuple[str, ...]] = {
 
 ALL_SECRET_FIELDS: frozenset[str] = frozenset(f for fields in SECRET_FIELDS.values() for f in fields)
 
-_SWID_NOISE = re.compile(r"[\s{}]")
-
 
 def _provider_of(payload: dict) -> str:
     provider = payload.get("provider", "espn")
@@ -63,18 +61,6 @@ def split_secrets(payload: dict) -> tuple[dict, dict]:
     secrets = {k: payload[k] for k in fields if payload.get(k)}
     public = {k: v for k, v in payload.items() if k not in ALL_SECRET_FIELDS}
     return public, secrets
-
-
-def normalize_swid(value: Optional[str]) -> str:
-    """ESPN's SWID in its canonical form: an upper-case GUID in braces.
-
-    ESPN issues the cookie as `{XXXXXXXX-XXXX-...}`; people paste it with or
-    without the braces, in either case, with stray whitespace. It keys the
-    connection row, so every spelling of one account must be one string. Empty
-    stays empty. Migration 0024 applies the same rule to rows written before.
-    """
-    guid = _SWID_NOISE.sub("", value or "").upper()
-    return "{" + guid + "}" if guid else ""
 
 
 def _external_account_id(provider: str, secrets: dict) -> str:

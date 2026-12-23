@@ -127,8 +127,6 @@ class TestTheRecordOfItsReads:
         AnalystRead.create(season="2025-26", as_of_date=DAY, player=2, reasons=[], fingerprint="6" * 64,
                            outcome="none")
 
-        assert AnalystRead.settled_fingerprints(SEASON, [1, 2, 3]) == {1: "2" * 64, 3: "5" * 64}
-        assert AnalystRead.settled_fingerprints(SEASON, []) == {}
         assert set(SETTLED) == {"note", "unchanged", "none", "retired", "refused"}
 
     def test_a_mornings_reads_newest_first(self):

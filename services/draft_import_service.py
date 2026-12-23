@@ -34,7 +34,7 @@ from services.draft_sync_service import (
     fold_picks,
 )
 from services.espn_service import EspnService
-from services.espn_team_match import find_espn_team
+from cv_core.espn_vocab import find_espn_team
 from services.providers.http import provider_get
 from utils.constants import ESPN_FANTASY_ENDPOINT
 from services.providers import get_provider_adapter

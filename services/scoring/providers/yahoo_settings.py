@@ -11,7 +11,7 @@ from typing import Any
 from services.providers.http import provider_get
 from services.scoring.models import CategoryDef, CategoryTeamScoreData, LeagueSettings, StatLine
 from services.scoring.vocab import STATS, YAHOO_COMPOSITE_IDS, YAHOO_ID_TO_KEY
-from utils.yahoo_helpers import normalize_position
+from cv_core.yahoo_helpers import normalize_position
 
 YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
 

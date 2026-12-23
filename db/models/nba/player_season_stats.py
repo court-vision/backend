@@ -164,27 +164,6 @@ class PlayerSeasonStats(BaseModel):
             return settings.nba_season
         return previous_season(settings.nba_season)
 
-    @property
-    def ppg(self) -> float:
-        """Calculate points per game."""
-        if self.gp and self.gp > 0:
-            return round(self.pts / self.gp, 1)
-        return 0.0
-
-    @property
-    def rpg(self) -> float:
-        """Calculate rebounds per game."""
-        if self.gp and self.gp > 0:
-            return round(self.reb / self.gp, 1)
-        return 0.0
-
-    @property
-    def apg(self) -> float:
-        """Calculate assists per game."""
-        if self.gp and self.gp > 0:
-            return round(self.ast / self.gp, 1)
-        return 0.0
-
     @classmethod
     def upsert_season_stats(
         cls,

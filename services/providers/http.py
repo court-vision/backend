@@ -16,7 +16,7 @@ from core.errors import AppError, BadRequestError, ProviderAuthError, ProviderEr
 from core.http_phases import mark_shared, phase_hooks
 from core.inflight import InFlight, provider_write, write_epoch
 from core.logging import get_logger
-from core.resilience import ClientError, NetworkError, RateLimitError, ServerError
+from cv_core.resilience import ClientError, NetworkError, RateLimitError, ServerError
 from core.settings import settings
 from core.telemetry import scrub_string
 from core.tracing import timed, waiting

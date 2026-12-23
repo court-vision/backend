@@ -42,14 +42,13 @@ from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupSlotDef, LineupState, WriteBlockedReason
 from services.acquisitions import matchup_game_days, parse_acquisitions, with_game_days
-from services.credential_service import normalize_swid
-from services.espn_team_match import find_espn_team, persist_espn_identity
+from cv_core.espn_vocab import find_espn_team, normalize_swid
+from services.espn_team_match import persist_espn_identity
 from services.espn_service import EspnService
-from services.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID, IR_SLOT_ID, OUT_STATUSES
+from services.lineup_planner import OUT_STATUSES
 from services.matchup_days import index_games
 from services.nba_id_resolver import nba_ids_by_espn_id
 from services import espn_trim, schedule_service
-from utils.constants import ESPN_FANTASY_ENDPOINT
 from utils.espn_helpers import POSITION_MAP, PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 
 EASTERN = pytz.timezone("US/Eastern")

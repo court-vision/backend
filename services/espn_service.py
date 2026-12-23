@@ -8,7 +8,7 @@ from core.errors import BadRequestError
 from core.logging import get_logger
 from db.base import run_db
 from services import espn_trim
-from services.espn_team_match import find_espn_team
+from cv_core.espn_vocab import find_espn_team
 from services.nba_id_resolver import nba_ids_by_espn_id
 from services.providers.http import provider_get
 from services.player_value_service import PlayerValueService

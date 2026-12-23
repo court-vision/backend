@@ -27,7 +27,6 @@ Mirrored byte-for-byte between backend and data-platform
 """
 
 from datetime import datetime, timezone
-from typing import Iterable
 
 from peewee import (
     BigAutoField,
@@ -94,23 +93,6 @@ class AnalystRead(BaseModel):
     def __repr__(self) -> str:
         return (f"<AnalystRead(id={self.id}, player_id={self.player_id}, "
                 f"as_of_date={self.as_of_date}, outcome='{self.outcome}')>")
-
-    @classmethod
-    def settled_fingerprints(cls, season: str, player_ids: Iterable[int]) -> dict[int, str]:
-        """Each player's fingerprint at his newest read that came to an answer."""
-        ids = list(player_ids)
-        if not ids:
-            return {}
-        found: dict[int, str] = {}
-        rows = (
-            cls.select(cls.player, cls.fingerprint)
-            .where((cls.season == season) & cls.player.in_(ids) & cls.outcome.in_(SETTLED))
-            .order_by(cls.created_at.desc(), cls.id.desc())
-            .tuples()
-        )
-        for player_id, fingerprint in rows:
-            found.setdefault(player_id, fingerprint)
-        return found
 
     @classmethod
     def of_day(cls, season: str, day) -> list["AnalystRead"]:

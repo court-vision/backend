@@ -24,15 +24,10 @@ from db.models.nba.news import NewsItem, NewsItemPlayer, NewsItemTeam
 from db.models.nba.availability import AvailabilityReport, PlayerAvailability
 from db.models.nba.news_claims import NewsClaim
 from db.models.nba.live_player_stats import LivePlayerStats
-from db.models.nba.model_scores import ModelScore
-from db.models.nba.night_prices import NightPrice
-from db.models.nba.morning_inputs import MorningInputs
-from db.models.nba.injury_reports import InjuryReport, InjuryReportLine
 from db.models.nba.game_plays import GamePlay, GamePlayFeed
 from db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
 from db.models.nba.player_rolling_stats import PlayerRollingStats
 from db.models.nba.team_stats import TeamStats
-from db.models.nba.breakout_candidates import BreakoutCandidate
 
 __all__ = [
     # Dimension tables
@@ -49,12 +44,7 @@ __all__ = [
     # Live rankings: a board stored every morning, and what the analyst read
     "DailyRanking",
     # How the pricing model's stored lines did, a night at a time, and every price of a night
-    "ModelScore",
-    "NightPrice",
     # What a replay of the pricing model needs: each morning as it was read, the old injury reports
-    "MorningInputs",
-    "InjuryReport",
-    "InjuryReportLine",
     "AnalystRead",
     # Court Vision projection inputs
     "PlayerHistory",
@@ -80,5 +70,4 @@ __all__ = [
     "GamePlay",
     "GamePlayFeed",
     # Breakout detection
-    "BreakoutCandidate",
 ]

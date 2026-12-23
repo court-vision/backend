@@ -22,7 +22,7 @@ from fastapi.testclient import TestClient
 from slowapi.errors import RateLimitExceeded
 
 from core.clerk_auth import get_current_user, verify_clerk_token
-from core.correlation_middleware import RequestContextMiddleware
+from cv_core.correlation_middleware import RequestContextMiddleware
 from core.middleware import setup_middleware
 from core.rate_limit import limiter, rate_limit_exceeded_handler
 

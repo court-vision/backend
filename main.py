@@ -10,7 +10,7 @@ import utils.patches  # noqa: F401 - imported for side effect (patches nba_api)
 
 from core.compute import start_cpu_runtime, stop_cpu_runtime
 from core.middleware import setup_middleware
-from core.correlation_middleware import RequestContextMiddleware
+from cv_core.correlation_middleware import RequestContextMiddleware
 from core.health import health_response
 from core.inflight import WriteFenceMiddleware
 from core.logging import setup_logging, get_logger
