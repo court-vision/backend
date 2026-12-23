@@ -26,6 +26,7 @@ from db.models.nba.news_claims import NewsClaim
 from db.models.nba.live_player_stats import LivePlayerStats
 from db.models.nba.model_scores import ModelScore
 from db.models.nba.night_prices import NightPrice
+from db.models.nba.game_plays import GamePlay, GamePlayFeed
 from db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
 from db.models.nba.player_rolling_stats import PlayerRollingStats
 from db.models.nba.team_stats import TeamStats
@@ -69,6 +70,9 @@ __all__ = [
     # Live data
     "LivePlayerStats",
     "LiveGameScoreSnapshot",
+    # Every play of a game, and how far each game has been read
+    "GamePlay",
+    "GamePlayFeed",
     # Breakout detection
     "BreakoutCandidate",
 ]

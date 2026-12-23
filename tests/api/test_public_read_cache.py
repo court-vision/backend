@@ -22,7 +22,7 @@ from core import public_read_cache as caches
 from core.errors import NotFoundError
 from core.settings import settings
 from schemas.common import ApiStatus, BaseResponse
-from schemas.games import GameDetailResp, GamesOnDateResp
+from schemas.games import GameDetailResp, GamePlaysResp, GamesOnDateResp
 from schemas.live_rankings import LivePlayerRankResp, LiveRankingsResp
 from schemas.market import PlayerProjectionResp
 from schemas.player import PlayerOwnershipResp, PlayerPercentilesResp, PlayerStatsResp, PlayerStatusResp
@@ -136,6 +136,20 @@ GAME_DETAIL = GameDetailResp.model_validate({
         "lines_source": "settled",
     },
 })
+GAME_PLAYS = GamePlaysResp.model_validate({
+    "status": "success", "message": "2 plays",
+    "data": {
+        "game_id": "0022500900", "rev": 41, "final": True,
+        "plays": [
+            {"play_id": 7, "position": 3016404, "period": 1, "clock": "PT11M42.00S", "kind": "3pt", "team": "DEN",
+             "player_id": 203999, "player": "N. Jokić", "words": "makes 25-ft three", "note": "3 pts",
+             "made": True, "points": 3, "home_score": 3, "away_score": 0},
+            {"play_id": 747, "position": 430069800, "period": 4, "clock": "PT00M00.00S", "kind": "game", "team": None,
+             "player_id": None, "player": None, "words": "end of the game", "note": None, "made": None, "points": 0,
+             "home_score": 121, "away_score": 117},
+        ],
+    },
+})
 LIVE_BOARD = LiveRankingsResp.model_validate({
     "status": "success", "message": "Court Vision live rankings",
     "data": {
@@ -191,6 +205,7 @@ ROUTES = [
     ("/v1/teams/DEN/roster", "nba_team_roster_service", "NBATeamRosterService", "get_team_roster", ROSTER, "TEAM_ROSTER"),
     ("/v1/games/2026-03-04", "games_service", "GamesService", "get_games_on_date", GAMES, "GAMES_SETTLED"),
     ("/v1/games/2026-03-02/0022500900", "game_detail_service", "GameDetailService", "get_game", GAME_DETAIL, "GAME_DETAIL_SETTLED"),
+    ("/v1/games/2026-03-02/0022500900/plays", "game_plays_service", "GamePlaysService", "get_plays", GAME_PLAYS, "GAME_PLAYS_SETTLED"),
     ("/v1/rankings/live", "live_rankings_service", "LiveRankingsService", "get_board", LIVE_BOARD, "LIVE_RANKINGS"),
     ("/v1/rankings/live/players/203999", "live_rankings_service", "LiveRankingsService", "get_player", LIVE_PLAYER, "LIVE_RANKING_PLAYER"),
 ]
@@ -614,6 +629,21 @@ def test_a_final_whose_win_chance_the_service_did_not_answer_is_asked_again(clie
     stub(monkeypatch, "game_detail_service", "GameDetailService", "get_game", answered)
     assert client.get("/v1/games/2026-03-04/0022500900").headers["x-cache"] == "MISS"
     assert caches.GAME_DETAIL.stats()["entries"] == 1
+
+
+@pytest.mark.parametrize("day,final", [("2026-03-04", True), ("2026-03-03", True), ("2026-03-02", False)],
+                         ids=["tonight", "last-night", "a-past-game-not-read-to-its-end"])
+def test_plays_that_can_still_change_are_not_cached(client, monkeypatch, frozen_nba_date, day, final):
+    response = GAME_PLAYS.model_copy(update={"data": GAME_PLAYS.data.model_copy(update={"final": final})})
+    service = stub(monkeypatch, "game_plays_service", "GamePlaysService", "get_plays", response)
+    frozen_nba_date(date(2026, 3, 4))
+
+    first, second = (client.get(f"/v1/games/{day}/0022500900/plays") for _ in range(2))
+
+    assert first.status_code == second.status_code == 200
+    assert first.content == second.content
+    assert service.await_count == 2
+    assert not {"cache-control", "etag", "x-cache"} & set(first.headers)
 
 
 def test_game_keys_separate_games_and_nights(client, monkeypatch, frozen_nba_date):
