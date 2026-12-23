@@ -594,12 +594,19 @@ def _check_plan(answer: Mapping[str, Any]) -> None:
 async def _planned(team: OwnedTeamContext, team_name: str, op: Mapping[str, Any], day: Optional[int],
                    tz: Optional[str]) -> Union[Planned, NoWeek]:
     """`op` planned on the team's week with today's lineup read again, and for an add the market's
-    free agents (kept five minutes). Raises the service's refusal of a day the week doesn't have
-    (400 WEEK_BAD_ASK) and its 503."""
-    reads = [_week(team, "lineup"), *([_pool(team, None)] if op["kind"] == "add" else [])]
-    week, *pool = await asyncio.gather(*reads)
-    if isinstance(week, NoWeek):
+    free agents (kept five minutes). A lineup that can't be read again is never planned on from the
+    one held from before: that is the plan's error. Raises the service's refusal of a day the week
+    doesn't have (400 WEEK_BAD_ASK) and its 503."""
+    reads = [_week(team, "lineup", strict=True), *([_pool(team, None)] if op["kind"] == "add" else [])]
+    week, *pool = await asyncio.gather(*reads, return_exceptions=True)
+    if isinstance(week, team_week.LineupUnread):
+        return Planned(error=LINEUP_UNREAD)
+    if isinstance(week, BaseException):
+        raise week
+    if isinstance(week, NoWeek):                    # a bye: no matchup, whatever the search said
         return week
+    if pool and isinstance(pool[0], BaseException):
+        raise pool[0]
     rows = pool[0]["rows"] if pool else []
     facts = await _facts(team, week, WeekDeskBase(), rows)
     answer = await _answer(PLAN, {

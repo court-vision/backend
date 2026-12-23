@@ -56,12 +56,17 @@ def owned(monkeypatch):
 
 @pytest.fixture
 def week(monkeypatch):
-    """The week as kept; `.reads` is how much of it each ask read again, `.pools` how often the
-    market's free agents were read. Set `.none` for a team with no matchup now."""
-    seen = SimpleNamespace(reads=[], pools=0, none=False)
+    """The week as kept; `.reads` is how much of it each ask read again (and `.strict` whether a
+    lineup that can't be read again may stand on the one held), `.pools` how often the market's free
+    agents were read. Set `.none` for a team with no matchup now, `.unread` for a lineup ESPN
+    can't give again, `.search_fails` for a market search that fails."""
+    seen = SimpleNamespace(reads=[], strict=[], pools=0, none=False, unread=False, search_fails=None)
 
-    async def read(team, how):
+    async def read(team, how, *, strict=False):
         seen.reads.append(how)
+        seen.strict.append(strict)
+        if seen.unread and strict:
+            raise svc.team_week.LineupUnread()
         if seen.none:
             return svc.NoWeek(ApiStatus.SUCCESS, "No current matchup found")
         return svc.Week(body=BODY, read_at=1, history=[], boards_id="b1")
@@ -71,6 +76,8 @@ def week(monkeypatch):
 
     async def pool(team, day):
         seen.pools += 1
+        if seen.search_fails is not None:
+            raise seen.search_fails
         return {"id": "p1", "rows": POOL}
 
     async def league_info(team):
@@ -199,8 +206,38 @@ def test_a_plan_comes_back_named_and_is_kept_for_its_send(authed_client, owned, 
     path, asked = planner.asked[0]
     assert path == PLAN_PATH and asked["week"] == BODY and asked["pool"] == []
     assert asked["ask"] == {"team": TEAM_NAME, "day": 1, "tz": "America/Chicago", "op": SWAP}
-    assert week.reads == ["lineup"] and week.pools == 0 and writes.made == []
+    assert week.reads == ["lineup"] and week.strict == [True] and week.pools == 0 and writes.made == []
     assert sent(authed_client, p["id"])[0] is True
+
+
+@pytest.mark.api
+def test_a_lineup_that_can_t_be_read_again_is_never_planned_on_from_the_one_held(authed_client, owned, week, planner):
+    week.unread = True
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": SWAP})
+    assert r.status_code == 400 and r.json()["error_code"] == "TERMINAL_PLAN_REFUSED"
+    assert r.json()["message"] == svc.LINEUP_UNREAD and planner.asked == []
+
+
+@pytest.mark.api
+def test_a_send_whose_lineup_can_t_be_read_again_makes_nothing(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, SWAP)
+    week.unread = True
+    assert sent(authed_client, p["id"]) == (False, svc.LINEUP_UNREAD)
+    assert writes.made == [] and len(planner.asked) == 1
+
+
+@pytest.mark.api
+def test_an_add_on_a_bye_has_no_plan_even_when_the_search_fails(authed_client, owned, week, planner):
+    week.none, week.search_fails = True, ServiceUnavailableError("STREAMERS_UNAVAILABLE", "no search")
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": {"kind": "add", "fa": 4432}})
+    assert r.status_code == 200 and r.json()["data"] is None and planner.asked == []
+
+
+@pytest.mark.api
+def test_an_add_whose_search_fails_is_the_search_s_error(authed_client, owned, week, planner):
+    week.search_fails = ServiceUnavailableError("STREAMERS_UNAVAILABLE", "The free agents can't be read just now.")
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": {"kind": "add", "fa": 4432}})
+    assert r.status_code == 503 and planner.asked == []
 
 
 @pytest.mark.api

@@ -170,3 +170,21 @@ def test_the_terminal_s_week_without_the_market_reads_no_free_agents(authed_clie
     monkeypatch.setattr(week_desk, "_pool", pool)
     assert authed_client.get("/v1/internal/terminal/7/week").status_code == 200
     assert "pool" not in asked[0][1] and "market" not in asked[0][1]
+
+
+@pytest.mark.api
+def test_a_bye_with_the_market_has_no_week_even_when_the_search_fails(authed_client, owned, facts, monkeypatch):
+    from core.errors import ServiceUnavailableError
+    from services import week_desk
+    asked = serve(monkeypatch, {"/v1/week": week_answer})
+
+    async def pool(team, day):
+        raise ServiceUnavailableError("STREAMERS_UNAVAILABLE", "The free agents can't be read just now.")
+
+    monkeypatch.setattr(week_desk, "_pool", pool)
+    facts.body = None
+    r = authed_client.get("/v1/internal/terminal/7/week", params={"market": "true"})
+    assert r.status_code == 200 and r.json()["data"] is None and asked == []
+    facts.body = FACTS
+    r = authed_client.get("/v1/internal/terminal/7/week", params={"market": "true"})
+    assert r.status_code == 503 and asked == []

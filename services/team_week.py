@@ -329,8 +329,13 @@ async def terminal_week(team: OwnedTeamContext, tz: Optional[str], *, market: bo
     if market:
         from services import week_desk  # it reads its week through this module
 
-        facts, found = await asyncio.gather(read_facts(team), week_desk._pool(team, None))
-        pool = found["rows"]
+        facts, found = await asyncio.gather(read_facts(team), week_desk._pool(team, None), return_exceptions=True)
+        if isinstance(facts, BaseException):
+            raise facts
+        # A bye has no week to name free agents on, whatever the search said.
+        if facts.body is not None and isinstance(found, BaseException):
+            raise found
+        pool = None if isinstance(found, BaseException) else found["rows"]
     else:
         facts = await read_facts(team)
     if facts.body is None:
