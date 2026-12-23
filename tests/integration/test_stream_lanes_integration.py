@@ -419,7 +419,7 @@ def test_0030_rollback_and_forward(user, team):
     db.execute_sql((Path(MIGRATIONS_DIR) / "0037__stream_lanes_per_spot.sql").read_text())   # as the chain left it
     db.execute_sql((Path(MIGRATIONS_DIR) / "0069__due_events.sql").read_text())               # and 0069's trigger
     db.execute_sql((Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.sql").read_text())          # as 0077 redefined it
-    db.execute_sql((Path(MIGRATIONS_DIR) / "0080__asks_and_lanes_in_flows.sql").read_text())   # which 0080 took away
+    db.execute_sql((Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text())   # which 0081 took away
 
 
 def test_0037_rollback_and_forward(user, team):

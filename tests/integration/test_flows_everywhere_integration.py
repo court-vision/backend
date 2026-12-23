@@ -1,10 +1,10 @@
 """
-Integration: migration 0080 (every pickup, stream lane and ask timed by the flows service, step 3 of
+Integration: migration 0081 (every pickup, stream lane and ask timed by the flows service, step 3 of
 Backboard row `restate-flows`), the Lane object's steps and the flows service's list of timers, against
 the real schema.
 
 No row records a due event any more; what is waiting is read by `services/flow_timers.py` instead, one
-timer per pickup and one per team's lanes and asks. Rolling 0080 back puts every waiting row on the bus
+timer per pickup and one per team's lanes and asks. Rolling 0081 back puts every waiting row on the bus
 again, at its time.
 """
 
@@ -35,8 +35,8 @@ DAY = date(2026, 12, 23)
 PROJECTION = {"as_of": "2026-12-22T12:00:00+00:00", "days": [], "value": 40.0, "hold_value": 36.0, "gain": 4.0,
               "adds": 1, "rehold_after": 0}
 WEMBY, HOLDER, OTHER = 5104157, 4594268, 6450
-FORWARD = (Path(MIGRATIONS_DIR) / "0080__asks_and_lanes_in_flows.sql").read_text()
-ROLLBACK = (Path(MIGRATIONS_DIR) / "0080__asks_and_lanes_in_flows.rollback.sql").read_text()
+FORWARD = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()
+ROLLBACK = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.rollback.sql").read_text()
 
 
 def run(coro):
@@ -119,7 +119,7 @@ def test_the_timers_are_the_waiting_pickups_and_each_teams_soonest_lane_and_ask(
     assert _due() == {}
 
 
-def test_0080_rollback_puts_what_waits_back_on_the_bus_and_forward_takes_it_off(user, team):
+def test_0081_rollback_puts_what_waits_back_on_the_bus_and_forward_takes_it_off(user, team):
     now = _now()
     pickup = _pickup(user, team, now + timedelta(hours=2), timed_by="restate")
     lane, ask = _lane(user, team, now + timedelta(hours=3)), _ask(user, team, now + timedelta(hours=4))

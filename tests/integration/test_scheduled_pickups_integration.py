@@ -299,7 +299,7 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
     daily_forward = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.sql").read_text()   # and 0057 ('daily_actions')
     due_forward = (Path(MIGRATIONS_DIR) / "0069__due_events.sql").read_text()   # 0069's triggers go with the tables
     flows_forward = (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.sql").read_text()   # 0077's timed_by, and its trigger
-    in_flows = (Path(MIGRATIONS_DIR) / "0080__asks_and_lanes_in_flows.sql").read_text()   # and 0080 takes them away
+    in_flows = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()   # and 0081 takes them away
 
     def table_exists():
         return db.execute_sql("SELECT to_regclass('usr.scheduled_pickups')").fetchone()[0] is not None

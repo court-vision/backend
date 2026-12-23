@@ -4,7 +4,7 @@ Integration: migration 0069 (due events, the trigger runner's step 4) against th
 looks, the calendar jobs' own next looks), and its rollback.
 
 The pickups' and stream lanes' due events, which 0069 also brought, went when both became durable flows
-(migration 0080; tests/integration/test_flows_everywhere_integration.py).
+(migration 0081; tests/integration/test_flows_everywhere_integration.py).
 """
 
 import json
@@ -64,12 +64,12 @@ def test_a_cancelled_one_is_gone_and_a_handled_one_stays_as_the_record_of_its_ru
 def test_0069_rollback_and_forward():
     _emit({"teams": [21]}, NOW)
     # As yoyo would: what came after it first. The pickups' trigger is 0077's version of 0069's.
-    db.execute_sql(_sql("0080__asks_and_lanes_in_flows.rollback"))
+    db.execute_sql(_sql("0081__asks_and_lanes_in_flows.rollback"))
     db.execute_sql(_sql("0069__due_events.rollback"))
     cols = {r[0] for r in db.execute_sql(
         "SELECT column_name FROM information_schema.columns WHERE table_schema = 'ops' AND table_name = 'events'")}
     assert "due_at" not in cols and db.execute_sql("SELECT count(*) FROM ops.events").fetchone()[0] == 0
-    for name in ("0069__due_events", "0077__pickups_in_flows", "0080__asks_and_lanes_in_flows"):
+    for name in ("0069__due_events", "0077__pickups_in_flows", "0081__asks_and_lanes_in_flows"):
         db.execute_sql(_sql(name))
     _emit({"teams": [21]}, NOW)
     assert len(_events()) == 1

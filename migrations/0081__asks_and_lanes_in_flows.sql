@@ -1,4 +1,4 @@
--- Migration 0080: every pickup, stream lane and ask is timed by the flows service on Restate.
+-- Migration 0081: every pickup, stream lane and ask is timed by the flows service on Restate.
 --
 -- Durable flows on Restate (Backboard row restate-flows), step 3. Step 1 put the pilot teams' pickups
 -- in flows (migration 0077); now every team's are, with the stream lanes and what a user asks Dime to

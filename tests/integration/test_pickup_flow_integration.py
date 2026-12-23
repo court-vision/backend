@@ -29,8 +29,8 @@ DAY = date(2026, 12, 22)
 WEMBY, HOLDER = 5104157, 4594268
 FORWARD = (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.sql").read_text()
 ROLLBACK = (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.rollback.sql").read_text()
-IN_FLOWS = (Path(MIGRATIONS_DIR) / "0080__asks_and_lanes_in_flows.sql").read_text()
-OFF_FLOWS = (Path(MIGRATIONS_DIR) / "0080__asks_and_lanes_in_flows.rollback.sql").read_text()
+IN_FLOWS = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()
+OFF_FLOWS = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.rollback.sql").read_text()
 
 
 @pytest.fixture(autouse=True)

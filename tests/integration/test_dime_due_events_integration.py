@@ -8,7 +8,7 @@ that stops being due drops it. A check-in leaving `running` puts the look that w
 its stale time) back on the bus. The runs take only what the events name and put back what is not due
 yet. Plus the backfill and the rollback.
 
-The asks' due events, which 0070 also brought, went when the asks became a durable flow (migration 0080;
+The asks' due events, which 0070 also brought, went when the asks became a durable flow (migration 0081;
 tests/integration/test_flows_everywhere_integration.py).
 """
 
@@ -32,8 +32,8 @@ pytestmark = [pytest.mark.integration]
 DAY = date(2026, 12, 13)
 FORWARD = (Path(MIGRATIONS_DIR) / "0070__dime_due_events.sql").read_text()
 ROLLBACK = (Path(MIGRATIONS_DIR) / "0070__dime_due_events.rollback.sql").read_text()
-# 0070 brings the asks' trigger back; 0080 took it away for good
-IN_FLOWS = (Path(MIGRATIONS_DIR) / "0080__asks_and_lanes_in_flows.sql").read_text()
+# 0070 brings the asks' trigger back; 0081 took it away for good
+IN_FLOWS = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()
 
 
 def run(coro):
