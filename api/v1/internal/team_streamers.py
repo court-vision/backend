@@ -1,14 +1,17 @@
 """
-Streaming picks for a saved team. Clerk-authenticated; ownership via
-`get_owned_team`; the league and its credentials are hydrated here, at the
-provider boundary, never sent in the body.
+Streaming picks for a saved team, and free agents' recent averages under its league's scoring.
+Clerk-authenticated; ownership via `get_owned_team`; the league and its credentials are hydrated
+here, at the provider boundary, never sent in the body.
 """
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from api.deps import OwnedTeamContext, get_owned_team, load_owned_league_info
+from core.errors import AppError
 from core.responses import respond
+from schemas.player_lines import WINDOW_PATTERN, PlayerLinesResp
 from schemas.streamer import StreamerFindReq, StreamerResp
+from services.player_lines_service import MAX_PLAYERS, PlayerLinesService
 from services.streamer_service import StreamerService
 
 router = APIRouter(prefix="/teams", tags=["Streamers"])
@@ -36,3 +39,23 @@ async def find_team_streamers(req: StreamerFindReq, team: OwnedTeamContext = Dep
         avg_days=req.avg_days,
         team_id=team.team_id,
     ))
+
+
+@router.get("/{team_id}/player-lines", response_model=PlayerLinesResp)
+async def get_player_lines(
+    window: str = Query("season", pattern=WINDOW_PATTERN,
+                        description="'season', or 'lN' for each player's last N games (l1 to l99)"),
+    nba_ids: list[int] = Query(default=[], description=f"NBA player ids (at most {MAX_PLAYERS})"),
+    team: OwnedTeamContext = Depends(get_owned_team),
+) -> PlayerLinesResp:
+    """
+    These players' averages a game over the season or their last N games, with fantasy points under
+    the team's league (null in a category league): the stats the Week desk's market shows beside its
+    free agents.
+
+    A window counts games, not days. A player with no game this season has no line; before the
+    season's first game every line is last season's (`season`). Never reads ESPN.
+    """
+    if len(nba_ids) > MAX_PLAYERS:
+        raise AppError("PLAYER_LINES_TOO_MANY_PLAYERS", f"At most {MAX_PLAYERS} players", status_code=422)
+    return respond(await PlayerLinesService.for_team(team.team_id, nba_ids, window))
