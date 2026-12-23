@@ -13,9 +13,10 @@ coalescing, gates. Three things are not, and ask Redis here:
   wait for the first one to cache Dime's prompt prefix, across processes.
 
 One more is only cheaper shared, never wrong per process: **kept values**
-(`read_kept`, `keep`), such as a league projection one process made for the
-Home page (services/team_overview_service.py), so another doesn't spend a
-second making it again.
+(`read_kept`, `keep`, `forget`), such as a league projection one process made
+for the Home page (services/team_overview_service.py), so another doesn't spend
+a second making it again. The terminal's plans are kept the same way, so the
+send of one reaches whichever process made it (services/week_desk.py).
 
 It is the Redis the rate limits already share (REDIS_URL). Without one (local
 development, tests) nothing here is configured and each caller keeps its own
@@ -245,6 +246,12 @@ async def read_kept(name: str) -> Optional[str]:
 async def keep(name: str, value: str, *, ttl_s: float) -> None:
     """Keep `value` under `name` for every process, for `ttl_s` seconds."""
     await _run("SET", lambda r: r.set(key("kept", name), value, px=max(1, int(ttl_s * 1000))))
+
+
+async def forget(name: str) -> bool:
+    """Let go of what was kept under `name`: whether it was there to let go of. Of two callers
+    forgetting the same value, only one hears True."""
+    return bool(await _run("DEL", lambda r: r.delete(key("kept", name))))
 
 
 def use_client_for_tests(client: Optional[Any]) -> None:

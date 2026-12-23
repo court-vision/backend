@@ -7,6 +7,8 @@ the terminal's step 2a): the Week desk's week math, read once for the desk, the 
                                                                   (`source`) and every day's
                                                                   lineup, cells and totals (`grid`)
     GET  /terminal/{team_id}/week   -> terminal_week(team, tz)    the terminal's layout of it
+                                                                  (`market`: with the week's free
+                                                                  agents among its players)
 
 The backend reads the facts (`read_facts`) as the Week desk reads them and the service works out
 the rest (`fantasy::week`); nothing is worked out here:
@@ -281,10 +283,14 @@ def _check(terminal: bool):
 
 
 async def _answer(team: OwnedTeamContext, facts: Facts, ask: WeekAsk,
-                  terminal: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-    """The service's answer. Its refusal of the ask (422 WEEK_BAD_ASK) is the caller's 400; a
-    service that can't answer is 503 WEEK_UNAVAILABLE (logged by the client)."""
-    body = {"facts": facts.body, "ask": ask.body(), "terminal": terminal}
+                  terminal: Optional[dict[str, Any]] = None,
+                  pool: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
+    """The service's answer; with `pool` (the market's free agents), the terminal's layout names
+    them too. Its refusal of the ask (422 WEEK_BAD_ASK) is the caller's 400; a service that can't
+    answer is 503 WEEK_UNAVAILABLE (logged by the client)."""
+    body: dict[str, Any] = {"facts": facts.body, "ask": ask.body(), "terminal": terminal}
+    if pool is not None:
+        body.update(pool=list(pool), market=True)
     try:
         return await asyncio.to_thread(fantasy_client.answer, KIND, body, {"team_id": team.team_id},
                                        check=_check(terminal is not None))
@@ -314,13 +320,21 @@ def check_tz(tz: Optional[str]) -> None:
         raise BadRequestError("TZ_INVALID", f"{tz!r} is not a time zone name like America/Chicago") from None
 
 
-async def terminal_week(team: OwnedTeamContext, tz: Optional[str]) -> TerminalWeekResp:
+async def terminal_week(team: OwnedTeamContext, tz: Optional[str], *, market: bool = False) -> TerminalWeekResp:
     """The terminal's layout of the team's week as ESPN holds it (no what-ifs), tip times in `tz`
-    (default ET)."""
+    (default ET). With `market`, the free agents the market lists for the week (its search, kept
+    five minutes: services/week_desk.py) are named among its players, for an `add`."""
     check_tz(tz)
-    facts = await read_facts(team)
+    pool = None
+    if market:
+        from services import week_desk  # it reads its week through this module
+
+        facts, found = await asyncio.gather(read_facts(team), week_desk._pool(team, None))
+        pool = found["rows"]
+    else:
+        facts = await read_facts(team)
     if facts.body is None:
         return TerminalWeekResp(status=facts.status, message=facts.message, data=None)
     answer = await _answer(team, facts, WeekAsk(),
-                           {"team_id": team.team_id, "team_name": facts.team_name, "tz": tz})
+                           {"team_id": team.team_id, "team_name": facts.team_name, "tz": tz}, pool)
     return TerminalWeekResp(status=ApiStatus.SUCCESS, message=facts.message, data=answer["terminal"])

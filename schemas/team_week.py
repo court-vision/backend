@@ -2,15 +2,18 @@
 
 The ask is the Week desk's what-ifs, as `fantasy::week::WeekAsk` reads them; the answers are the
 service's own shapes (`WeekAnswer`, `TeamWeek`), passed on as they come: the Rust crate is where
-they are defined and tested, so they are typed here only as objects.
+they are defined and tested, so they are typed here only as objects. The terminal's writes (`swap`,
+`add`, ...) are asked as the shell names them (`TerminalPlanReq`); the write a plan comes with is
+typed (`PlanWrite`), since the backend makes it.
 """
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional, Union
 
 from pydantic import ConfigDict, Field, field_validator
 
 from schemas.common import ApiModel, BaseResponse
+from schemas.lineup_editor import LineupMoveReq
 
 # Generous bounds on what a desk stages: a week is at most a fortnight (the All-Star break's) and
 # a roster a few dozen players.
@@ -88,3 +91,97 @@ class TerminalMacroResp(BaseResponse):
     `where`); or `{"error": ...}`, why it names nobody (no day to work on, a lineup that can't be
     read, nobody who can be dropped)."""
     data: Optional[dict[str, Any]] = None
+
+
+# ------------------------------- the terminal's writes ------------------------------- #
+# `swap`, `start`, `bench`, `drop` and `add`, as the shell asks them: planned on the server, printed
+# above `Send to ESPN? [y/N]`, and sent only after the y (services/week_desk.py).
+
+TZ_MAX = 64
+
+
+class OpSwap(ApiModel):
+    """Swap two of your players' slots."""
+    kind: Literal["swap"]
+    a: int = Field(gt=0, description="ESPN player id")
+    b: int = Field(gt=0, description="ESPN player id")
+
+
+class OpOne(ApiModel):
+    """Start one of your players, bench him or drop him."""
+    kind: Literal["start", "bench", "drop"]
+    p: int = Field(gt=0, description="ESPN player id")
+
+
+class OpAdd(ApiModel):
+    """Pick up a free agent, into an open spot or in place of one of your players."""
+    kind: Literal["add"]
+    fa: int = Field(gt=0, description="The free agent's ESPN player id")
+    drop: Optional[int] = Field(default=None, gt=0, description="Who leaves for him; null: an open spot")
+
+
+PlanOp = Annotated[Union[OpSwap, OpOne, OpAdd], Field(discriminator="kind")]
+
+
+class TerminalPlanReq(ApiModel):
+    """A write the shell asks to plan."""
+    day: Optional[int] = Field(default=None, ge=0, lt=MAX_DAYS,
+                               description="The day the prompt is in, by index in the week; default today")
+    op: PlanOp
+    tz: Optional[str] = Field(default=None, max_length=TZ_MAX,
+                              description="IANA time zone for tip times (America/Chicago); default ET")
+
+
+class TerminalPlanData(ApiModel):
+    plan: dict[str, Any] = Field(description="What the write does, as the shell prints it (`Plan`); its `id` names "
+                                             "it to the send")
+
+
+class TerminalPlanResp(BaseResponse):
+    """`data`: the plan, kept for its send for 15 minutes."""
+    data: Optional[TerminalPlanData] = None
+
+
+class TerminalSent(ApiModel):
+    """How a send went: made (`ok`), or not made and why."""
+    ok: bool
+    message: str
+    ms: int = Field(description="How long the send took, in milliseconds")
+
+
+class TerminalSentResp(BaseResponse):
+    data: Optional[TerminalSent] = None
+
+
+# What the features service answers beside a plan (POST /v1/terminal/plan): the write that makes it,
+# which the send makes. Never in a response.
+
+
+class WriteLineup(ApiModel):
+    """Lineup moves on one ESPN day."""
+    kind: Literal["lineup"]
+    day: int = Field(ge=0, lt=MAX_DAYS)
+    scoring_period_id: int = Field(gt=0)
+    roster_version: str = Field(min_length=1, max_length=64)
+    moves: list[LineupMoveReq] = Field(min_length=1, max_length=30)
+
+
+class WriteTransact(ApiModel):
+    """An add, a drop or both, made now on today's board."""
+    kind: Literal["transact"]
+    add: Optional[int] = Field(default=None, gt=0)
+    drop: Optional[int] = Field(default=None, gt=0)
+    scoring_period_id: int = Field(gt=0)
+    roster_version: str = Field(min_length=1, max_length=64)
+
+
+class WriteSchedule(ApiModel):
+    """A pickup for a later day, made before that day's games."""
+    kind: Literal["schedule"]
+    add: int = Field(gt=0)
+    drop: Optional[int] = Field(default=None, gt=0)
+    day: int = Field(ge=0, lt=MAX_DAYS)
+    scoring_period_id: int = Field(gt=0)
+
+
+PlanWrite = Annotated[Union[WriteLineup, WriteTransact, WriteSchedule], Field(discriminator="kind")]

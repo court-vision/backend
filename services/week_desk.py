@@ -6,6 +6,9 @@ nothing about lineups, drops, adds or the score is worked out there or here.
     POST /teams/{team_id}/desk          -> desk(team, ask)      a press and everything the desk draws after it
     POST /teams/{team_id}/desk/market   -> market(team, ask)    the free agents weighed against that week
     GET  /terminal/{team_id}/macros/{name} -> terminal_macro(team, name, ...)    who a terminal macro names
+    POST   /terminal/{team_id}/plans                -> terminal_plan(team, ask)        what a terminal write would do
+    POST   /terminal/{team_id}/plans/{plan_id}/send -> terminal_send(team, plan_id)    that write, made
+    DELETE /terminal/{team_id}/plans/{plan_id}      -> terminal_forget(team, plan_id)  a plan let go of unsent
 
 What goes with each ask (`fantasy::desk::state::DeskFacts`, beside the week's own facts):
 
@@ -28,6 +31,13 @@ ESPN, never to the tray. Each reads today's lineup and tonight's box scores agai
 and never names anyone on a lineup held from before: a board ESPN won't give now is the macro's
 `error`. `@fa` weighs the market's own search.
 
+So are its writes (`swap`, `start`, `bench`, `drop`, `add`; step 2c). The service plans one (what
+it moves, what it does to the week) with the write that makes it; the plan is kept for its send
+(PLAN_TTL_S, in Redis so any process can send it) and printed above `Send to ESPN? [y/N]`. The y
+plans the same op again on a fresh read and makes the fresh write through the desk's own write
+paths (the lineup editor, the roster transaction, the scheduled pickup), with every check they
+make, only when it is still the write the user saw: a lineup that moved in between sends nothing.
+
 Autoslot's plan for today is the lineup editor's own fill (`LineupEditorService.plan_today`), which
 knows ESPN's locks and Dime's pins; the service plans the other days. When ESPN's board isn't the one
 the kept week has, the week is read again first, so the plan lands on the lineup it was made for.
@@ -37,23 +47,42 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import secrets
 import time
+from collections import OrderedDict
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence, Union
 
+from pydantic import TypeAdapter
+
 from api.deps import OwnedTeamContext, load_owned_league_info
-from core.errors import AppError, NotFoundError, ServiceUnavailableError
+from core import shared_state
+from core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
 from core.inflight import write_stamp
 from core.logging import get_logger
 from core.nba_calendar import EASTERN
 from db.base import run_db
 from db.models.nba.games import FANTASY_SEASON_TYPES, Game
-from schemas.common import ApiStatus
-from schemas.scheduled_pickup import ScheduledPickup
+from schemas.common import ApiStatus, BaseResponse, LeagueInfo
+from schemas.lineup_editor import ApplyLineupMovesReq
+from schemas.roster_transaction import RosterTransactionReq
+from schemas.scheduled_pickup import ScheduledPickup, SchedulePickupReq
 from schemas.stream_lane import StreamLane
 from schemas.streamer import StreamerMode, StreamerPlayerResp
-from schemas.team_week import MacroName, TerminalMacroResp
+from schemas.team_week import (
+    MacroName,
+    PlanWrite,
+    TerminalMacroResp,
+    TerminalPlanData,
+    TerminalPlanReq,
+    TerminalPlanResp,
+    TerminalSent,
+    TerminalSentResp,
+    WriteLineup,
+    WriteSchedule,
+    WriteTransact,
+)
 from schemas.week_desk import (
     ActAutoslot,
     Read,
@@ -66,9 +95,10 @@ from schemas.week_desk import (
     WeekDeskResp,
 )
 from services import fantasy_client, roster_protection, team_week, week_hold
-from services.lineup_editor_service import LineupEditorService
+from services.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
 from services.matchup_service import MatchupService
 from services.past_week_service import PastWeekService
+from services.roster_transaction_service import RosterTransactionService
 from services.scheduled_pickup_service import ScheduledPickupService
 from services.stream_lane_service import StreamLaneService
 from services.streamer_service import StreamerService
@@ -78,6 +108,7 @@ log = get_logger("week_desk")
 DESK = "week_desk"
 MARKET = "week_desk_market"
 MACRO = "terminal_macro"
+PLAN = "terminal_plan"
 
 WEEK = "week"
 # The market's free agents: the service weighs the best 150 of a list.
@@ -472,3 +503,240 @@ async def terminal_macro(team: OwnedTeamContext, name: MacroName, *, day: Option
         "week": week.body, "desk": facts, "pool": rows, "ask": {"name": name, "n": n, "day": day, "tz": tz},
     }, {"team_id": team.team_id}, _check_macro)
     return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}", data=answer)
+
+
+# ------------------------------- the terminal's writes ------------------------------- #
+
+
+PLAN_REFUSED = "TERMINAL_PLAN_REFUSED"
+PLAN_GONE = "TERMINAL_PLAN_GONE"
+PLAN_UNAVAILABLE = "TERMINAL_PLAN_UNAVAILABLE"
+GONE = "that plan is gone: run the command again"
+# Long enough to read a plan and answer y/N; a plan left longer is planned again.
+PLAN_TTL_S = 15 * 60.0
+# Without Redis: the plans of the last few prompts.
+MAX_OWN_PLANS = 256
+# The ids a plan is named by: whole numbers the shell's JSON carries exactly.
+PLAN_IDS = 2 ** 53
+
+WRITE: TypeAdapter[PlanWrite] = TypeAdapter(PlanWrite)
+
+_own_plans: OrderedDict[str, tuple[float, str]] = OrderedDict()
+
+
+def _plan_name(team_id: int, plan_id: int) -> str:
+    return f"terminal_plan:{team_id}:{plan_id}"
+
+
+async def _keep_plan(name: str, kept: dict[str, Any]) -> None:
+    """Keep a plan for its send. A Redis that can't keep it now is a 503: the send would find nothing."""
+    text = json.dumps(kept, separators=(",", ":"))
+    if not shared_state.configured():
+        _own_plans[name] = (time.monotonic() + PLAN_TTL_S, text)
+        _own_plans.move_to_end(name)
+        while len(_own_plans) > MAX_OWN_PLANS:
+            _own_plans.popitem(last=False)
+        return
+    try:
+        await shared_state.keep(name, text, ttl_s=PLAN_TTL_S)
+    except shared_state.SharedStateUnavailable:
+        raise ServiceUnavailableError(PLAN_UNAVAILABLE, "The plan couldn't be kept for its send just now. "
+                                                        "Run it again in a minute.") from None
+
+
+async def _read_plan(team: OwnedTeamContext, name: str) -> Optional[dict[str, Any]]:
+    """The plan kept as `name`, when it is this user's for this team; None when it is gone (never
+    made, expired, sent, forgotten) or someone else's. Raises SharedStateUnavailable."""
+    if shared_state.configured():
+        text = await shared_state.read_kept(name)
+    else:
+        until, text = _own_plans.get(name, (0.0, None))
+        if time.monotonic() >= until:
+            _own_plans.pop(name, None)
+            text = None
+    if text is None:
+        return None
+    kept = json.loads(text)
+    if kept["user_id"] != team.user_id or kept["team_id"] != team.team_id:
+        return None
+    return kept
+
+
+async def _forget_plan(name: str) -> bool:
+    """Let go of a kept plan: whether it was there. Raises SharedStateUnavailable."""
+    if shared_state.configured():
+        return await shared_state.forget(name)
+    return _own_plans.pop(name, None) is not None
+
+
+def clear_plans() -> None:
+    """Drop every plan this process keeps (tests)."""
+    _own_plans.clear()
+
+
+@dataclass(frozen=True)
+class Planned:
+    """What the service made of a write on the week as it was read: the plan the shell prints and
+    the write that makes it, or why it can't be made (`error`)."""
+    plan: Optional[dict[str, Any]] = None
+    write: Optional[PlanWrite] = None
+    error: Optional[str] = None
+
+
+def _check_plan(answer: Mapping[str, Any]) -> None:
+    if isinstance(answer.get("error"), str):
+        return
+    if not isinstance(answer.get("plan"), dict):
+        raise ValueError("an answer with neither a plan nor an error")
+    WRITE.validate_python(answer.get("write"))
+
+
+async def _planned(team: OwnedTeamContext, team_name: str, op: Mapping[str, Any], day: Optional[int],
+                   tz: Optional[str]) -> Union[Planned, NoWeek]:
+    """`op` planned on the team's week with today's lineup read again, and for an add the market's
+    free agents (kept five minutes). Raises the service's refusal of a day the week doesn't have
+    (400 WEEK_BAD_ASK) and its 503."""
+    reads = [_week(team, "lineup"), *([_pool(team, None)] if op["kind"] == "add" else [])]
+    week, *pool = await asyncio.gather(*reads)
+    if isinstance(week, NoWeek):
+        return week
+    rows = pool[0]["rows"] if pool else []
+    facts = await _facts(team, week, WeekDeskBase(), rows)
+    answer = await _answer(PLAN, {
+        "week": week.body, "desk": facts, "pool": rows,
+        "ask": {"team": team_name, "day": day, "tz": tz, "op": dict(op)},
+    }, {"team_id": team.team_id}, _check_plan)
+    if isinstance(answer.get("error"), str):
+        return Planned(error=answer["error"])
+    return Planned(plan=answer["plan"], write=WRITE.validate_python(answer["write"]))
+
+
+async def terminal_plan(team: OwnedTeamContext, ask: TerminalPlanReq) -> TerminalPlanResp:
+    """What one of the terminal's writes would do on the team's week as ESPN holds it, kept for
+    PLAN_TTL_S for its send under a new id. A write the week can't take (a player locked, a drop
+    protected, a free agent nobody lists) is a 400 TERMINAL_PLAN_REFUSED with the service's
+    sentence; a time zone that isn't one a 400 TZ_INVALID, a day the week doesn't have a 400
+    WEEK_BAD_ASK. A team with no matchup now answers with no data."""
+    team_week.check_tz(ask.tz)
+    league_info = await load_owned_league_info(team)
+    op = ask.op.model_dump(mode="json")
+    planned = await _planned(team, league_info.team_name, op, ask.day, ask.tz)
+    if isinstance(planned, NoWeek):
+        return TerminalPlanResp(status=planned.status, message=planned.message, data=None)
+    if planned.error is not None:
+        raise BadRequestError(PLAN_REFUSED, planned.error)
+    plan_id = secrets.randbelow(PLAN_IDS - 1) + 1
+    plan = {**planned.plan, "id": plan_id}
+    await _keep_plan(_plan_name(team.team_id, plan_id), {
+        "user_id": team.user_id, "team_id": team.team_id, "day": ask.day, "tz": ask.tz, "op": op,
+        "write": planned.write.model_dump(mode="json"), "plan": plan,
+    })
+    return TerminalPlanResp(status=ApiStatus.SUCCESS, message=f"{op['kind']} planned", data=TerminalPlanData(plan=plan))
+
+
+def _compared(write: Mapping[str, Any]) -> dict[str, Any]:
+    """A write as two plans are compared: without the roster's version, which ESPN changes on any
+    read of a board that moved, and with its moves in one order."""
+    out = {k: v for k, v in write.items() if k != "roster_version"}
+    if "moves" in out:
+        out["moves"] = sorted(out["moves"], key=lambda m: (m["player_id"], m["from_slot_id"], m["to_slot_id"]))
+    return out
+
+
+def _changed(plan: Mapping[str, Any]) -> str:
+    what = f"{plan['day']}'s lineup" if plan.get("kind") == "lineup" and plan.get("day") else "your roster"
+    return f"{what} changed since this plan: nothing sent, run it again"
+
+
+SEEN_LINEUP = "ESPN has it"
+SEEN_ROSTER = "ESPN made it"
+UNSEEN = "sent; ESPN hasn't shown it yet, it is read again"
+STALE_LINEUP = "your lineup changed on ESPN since: run it again"
+STALE_ROSTER = "your roster changed on ESPN since: run it again"
+
+
+async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: PlanWrite,
+                plan: Mapping[str, Any]) -> tuple[bool, str]:
+    """The write made through the desk's own write paths, with every check they make: whether it
+    was made, and the sentence the shell prints. A refusal, ESPN's or ours, is (False, why): each
+    path raises its refusals, and one that answers anything but success is taken at its word."""
+    try:
+        if isinstance(write, WriteLineup):
+            resp = await LineupEditorService.apply_manual(team, league_info, ApplyLineupMovesReq(
+                moves=write.moves, expected_scoring_period_id=write.scoring_period_id,
+                roster_version=write.roster_version))
+        elif isinstance(write, WriteTransact):
+            resp = await RosterTransactionService.apply(team, league_info, RosterTransactionReq(
+                add_player_id=write.add, drop_player_id=write.drop,
+                expected_scoring_period_id=write.scoring_period_id, roster_version=write.roster_version))
+        else:
+            resp = await ScheduledPickupService.schedule(team, league_info, SchedulePickupReq(
+                add_player_id=write.add, drop_player_id=write.drop, scoring_period_id=write.scoring_period_id))
+    except RosterStale:
+        return False, STALE_LINEUP if isinstance(write, WriteLineup) else STALE_ROSTER
+    except RosterMoveInvalid as exc:
+        errors = (exc.data or {}).get("errors") or []
+        return False, (errors[0].get("message") if errors else None) or exc.message
+    except AppError as exc:                          # ServiceUnavailableError among them
+        return False, exc.message
+    if resp.status != ApiStatus.SUCCESS:
+        return False, resp.message
+    if isinstance(write, WriteSchedule):
+        return True, (f"queued: it tries before {plan.get('day') or 'that day'}'s games, and the Week desk's "
+                      "pickups list shows how it goes")
+    if resp.data is None or not resp.data.verified:
+        return True, UNSEEN
+    return True, SEEN_LINEUP if isinstance(write, WriteLineup) else SEEN_ROSTER
+
+
+async def _send(team: OwnedTeamContext, kept: Mapping[str, Any]) -> tuple[bool, str]:
+    """A kept plan planned again on a fresh read and, when it still comes out as the same write,
+    that fresh write made."""
+    league_info = await load_owned_league_info(team)
+    try:
+        planned = await _planned(team, league_info.team_name, kept["op"], kept["day"], kept["tz"])
+    except AppError as exc:                          # the week or the service couldn't be read: nothing sent
+        return False, exc.message
+    if isinstance(planned, NoWeek):
+        return False, planned.message
+    if planned.error is not None:
+        return False, planned.error
+    if _compared(planned.write.model_dump(mode="json")) != _compared(kept["write"]):
+        return False, _changed(kept["plan"])
+    return await _make(team, league_info, planned.write, kept["plan"])
+
+
+async def terminal_send(team: OwnedTeamContext, plan_id: int) -> TerminalSentResp:
+    """A kept plan sent to ESPN, once. Its op is planned again on the week read now: a plan that no
+    longer comes out as the write it was kept with sends nothing, and the write made is the fresh
+    one. Whether it was made is the answer (`ok`), never an error status: a refusal, ESPN's or ours,
+    is `ok` false with the sentence. A plan that is gone (never made, expired, sent, forgotten, or
+    another user's or team's) is a 404 TERMINAL_PLAN_GONE. A send uses its plan up, whatever it
+    made."""
+    started = time.perf_counter()
+    name = _plan_name(team.team_id, plan_id)
+    try:
+        kept = await _read_plan(team, name)
+        # The send that lets go of the plan is the one that makes it: of two at once, one is gone.
+        if kept is None or not await _forget_plan(name):
+            raise NotFoundError(PLAN_GONE, GONE)
+    except shared_state.SharedStateUnavailable:
+        ok, message = False, "the kept plan couldn't be reached just now: nothing sent, run it again"
+    else:
+        ok, message = await _send(team, kept)
+    ms = int(round((time.perf_counter() - started) * 1000))
+    log.info("terminal_sent", team_id=team.team_id, plan_id=plan_id, ok=ok, ms=ms)
+    return TerminalSentResp(status=ApiStatus.SUCCESS, message="Sent" if ok else "Not made",
+                            data=TerminalSent(ok=ok, message=message, ms=ms))
+
+
+async def terminal_forget(team: OwnedTeamContext, plan_id: int) -> BaseResponse:
+    """A plan let go of unsent (`n` at the y/N, `--dry`). The same answer whether it was kept or
+    not; one Redis can't reach now expires on its own."""
+    name = _plan_name(team.team_id, plan_id)
+    try:
+        if await _read_plan(team, name) is not None:
+            await _forget_plan(name)
+    except shared_state.SharedStateUnavailable:
+        pass
+    return BaseResponse(status=ApiStatus.SUCCESS, message="Forgotten")
