@@ -41,6 +41,9 @@ matchup's `streaming_line.MatchupLine`, with your players' points per game besid
   scores the service can't answer is the same 503.
 - The terminal's step 2a adds a team's matchup week (`team_week`, asked by `services.team_week`):
   the Week desk's week math on the facts sent, answered without engine state.
+- The Week desk itself is drawn from two more (`services.week_desk`), also on the facts sent:
+  `week_desk`, what a press leaves staged and everything the desk shows for it, and
+  `week_desk_market`, the free agents weighed against that week.
 """
 
 from __future__ import annotations
@@ -74,6 +77,8 @@ PATHS = {
     "draft_mock": "/v1/draft/mock",
     "stats_categories": "/v1/stats/categories",
     "team_week": "/v1/week",
+    "week_desk": "/v1/desk",
+    "week_desk_market": "/v1/desk/pool",
 }
 # A projection plays 10,000 runs in tens of milliseconds; a move plays two. A user waits on these.
 TIMEOUT = httpx.Timeout(10.0, connect=0.5)
@@ -100,16 +105,20 @@ TIMEOUTS = {"league_line": httpx.Timeout(20.0, connect=0.5),
             # list and Dime's plan wait on it (`services.category_scores_engine`)
             "stats_categories": httpx.Timeout(2.0, connect=0.5),
             # A team's week lays out in about a millisecond; the Week desk and the terminal wait on it
-            "team_week": httpx.Timeout(2.0, connect=0.5)}
+            "team_week": httpx.Timeout(2.0, connect=0.5),
+            # A press on the Week desk is some 5 ms of work and a market of 120 free agents some 15; the
+            # user waits on both
+            "week_desk": httpx.Timeout(2.0, connect=0.5),
+            "week_desk_market": httpx.Timeout(2.0, connect=0.5)}
 # Answered with or without engine state: the day's plan orders by the board's own values when the
 # engine has none (`services.day_plan`), the streamer list by the stored averages (`services.stream_rank`).
 # A draft board before opening night carries every fact itself, and one in season stands on the
 # blend when the engine's state is too old to price the day (`services.draft_board_engine`). A recap
 # values the same pool the same way, and the mock seats draft by the market's order, which needs no
 # engine at all. The category scores of a pool of stat lines read only the lines sent. A team's week
-# reads only the facts sent: the prices are the ones the boards carry.
+# and its desk read only the facts sent: the prices are the ones the boards and the free agents carry.
 ENGINE_OPTIONAL = frozenset({"day_plan", "streamers_rank", "draft_board", "draft_recap", "draft_mock",
-                             "stats_categories", "team_week"})
+                             "stats_categories", "team_week", "week_desk", "week_desk_market"})
 # The engine's stat keys and minutes, the stats its line carries, and the double-double and
 # triple-double, which the service prices as the line's chance of one (`fantasy::scoring::tens`).
 ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta", "min",

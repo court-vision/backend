@@ -37,7 +37,9 @@ Rules:
   handed (services/matchup_hold.py, the team overview's kept rows), a read that
   began before the move. A request that began before the move may still share
   one, as it would have in one process. When Redis can't be read, the request
-  counts as a write (nothing begun before it is shared). Without Redis (local
+  counts as a write (nothing begun before it is shared), and a write Redis
+  couldn't be told of is announced by this process's next request that reaches
+  it, so nothing kept from before the write outlives the outage. Without Redis (local
   development, tests) the fence is this process's alone, as it always was.
 """
 
@@ -64,6 +66,8 @@ Seal = Callable[[], None]
 _write_epoch = 0
 # The shared counter (core/shared_state.py) as this process last saw it.
 _shared_seen = 0
+# The epoch as it was when Redis last couldn't be told of a write; 0 once it has been.
+_untold = 0
 SHARED_WRITES = "provider-writes"
 # The requests whose reads the fence covers: every user and job route. The public
 # routes read no league with a user's credentials.
@@ -73,6 +77,14 @@ FENCED_PREFIX = "/v1/internal/"
 def write_epoch() -> int:
     """The current write epoch; part of every coalescing key."""
     return _write_epoch
+
+
+def write_stamp() -> str:
+    """The provider writes seen so far, as every process reads them: the mark on something kept
+    where another process may take it up (services/week_hold.py). `write_epoch` counts this
+    process's own bumps, so it means nothing to another one; this is the shared counter, or the
+    epoch when there is no Redis and so no other process, or while the counter lacks a write made here."""
+    return f"shared:{_shared_seen}" if shared_state.configured() and not _untold else f"own:{_write_epoch}"
 
 
 def _bump_write_epoch() -> None:
@@ -96,7 +108,8 @@ def _saw_shared(value: int) -> None:
 
 
 async def observe_shared_writes() -> None:
-    """Catch this process's epoch up with every process's writes (before a request runs).
+    """Catch this process's epoch up with every process's writes (before a request runs), and tell
+    the others of one made here that Redis couldn't be told of then.
 
     Redis that can't be read counts as a write: nothing begun before this request
     is shared with it, at the cost of a coalesce or a kept read.
@@ -104,20 +117,33 @@ async def observe_shared_writes() -> None:
     if not shared_state.configured():
         return
     try:
-        _saw_shared(await shared_state.read_counter(SHARED_WRITES))
+        if _untold:
+            await _tell()
+        else:
+            _saw_shared(await shared_state.read_counter(SHARED_WRITES))
     except shared_state.SharedStateUnavailable:
         _bump_write_epoch()
 
 
+async def _tell() -> None:
+    """Move the shared counter on: every write made here so far is behind it."""
+    global _untold
+    upto = _write_epoch
+    _saw_shared(await shared_state.bump_counter(SHARED_WRITES))
+    if _untold <= upto:
+        _untold = 0
+
+
 async def _announce_write() -> None:
+    global _untold
     if not shared_state.configured():
         return
     try:
-        _saw_shared(await shared_state.bump_counter(SHARED_WRITES))
+        await _tell()
     except shared_state.SharedStateUnavailable:
-        # Logged by shared_state. This process is fenced; another one learns of the
-        # write only from a later write, or a desk's own re-read after its move.
-        pass
+        # Logged by shared_state. This process is fenced; another one learns of the write once
+        # Redis is back, from the next request here (`observe_shared_writes`).
+        _untold = _write_epoch
 
 
 @asynccontextmanager
