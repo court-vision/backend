@@ -130,7 +130,7 @@ class TestBrief:
         assert "The user asked for it from the AI desk." in checkins.brief("pre_lock", TUE, 23, manual=True)
         assert "get_league" in checkins.brief("weekly", MON, 23, manual=False)
         night = checkins.brief("night", MON, 23, manual=False)
-        assert "get_decisions" in night and "get_game_log" in night and "Monday 2026-11-09" in night
+        assert "get_decisions" in night and "get_players" in night and "Monday 2026-11-09" in night
         assert "propose_lineup" in checkins.brief("pre_lock", TUE, 23, manual=False)
 
     def test_every_kind_says_how_far_to_read_after_its_steps(self):

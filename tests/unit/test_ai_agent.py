@@ -504,6 +504,24 @@ class TestTurn:
         assert all("tool_choice" not in call for call in fake.calls)
         assert recorded.rows[0]["outcome"] == "ok" and turn.decisions == 1 and turn.empty_replies == 0
 
+    def test_the_log_says_what_each_tool_handed_back_and_which_failed(self, agent_on, recorded, monkeypatch):
+        """query_stats failed on every call for weeks and the log only counted errors, never whose."""
+        async def fake_run(name, raw, *, ctx=None, allowed=None):
+            if name == "query_stats":
+                return ToolOutcome("Database unavailable", is_error=True)
+            return ToolOutcome('{"rows": []}', is_error=False)
+
+        monkeypatch.setattr(agent, "run_tool", fake_run)
+        _client(monkeypatch, [msg("tool_use", tool_use("a", "query_stats", {}), tool_use("b", "get_matchup", {}),
+                                  tool_use("c", "get_matchup", {})), msg("end_turn", text("done"))])
+        turn = _turn()
+
+        _run(turn)
+
+        assert turn.failed_tools == ["query_stats"]
+        assert turn.tool_chars["query_stats"] == len("Database unavailable")
+        assert turn.tool_chars["get_matchup"] == 2 * len('{"result_id": "r1", "rows": []}')
+
     def test_the_answer_tools_have_a_limit_of_their_own(self, agent_on, recorded, monkeypatch):
         monkeypatch.setattr(settings, "ai_agent_max_tool_calls", 1)
         calls = _tools(monkeypatch, {"get_matchup": MATCHUP, "remember": {"saved": True}})
@@ -1417,14 +1435,14 @@ class TestStartTurn:
         assert follow_up.tools is agent.CHECKIN_TOOLS and follow_up.allowed == agent.CHECKIN_ALLOWED
         assert follow_up.checkin_id is None and follow_up.limits == agent.Limits.chat()
         # Every list keeps the prefix it had: the desk's and the check-in's add the asks at their end, and the
-        # desk's alone the league engine's reads and the audit's next three after them (a check-in's list stays
-        # the size it was)
+        # desk's alone the league engine's reads and the audit's next three after them. get_players ends both
         base = [t["name"] for t in agent._BASE]
         assert [t["name"] for t in agent.TOOLS] == [*base, "schedule_ask", "cancel_ask",
                                                      "get_league_outlook", "test_move", "find_trades",
                                                      "get_ownership_trends", "get_injury_beneficiaries",
-                                                     "get_bench_points"]
-        assert [t["name"] for t in agent.CHECKIN_TOOLS] == [*base, "log_decision", "schedule_ask", "cancel_ask"]
+                                                     "get_bench_points", "get_players"]
+        assert [t["name"] for t in agent.CHECKIN_TOOLS] == [*base, "log_decision", "schedule_ask", "cancel_ask",
+                                                             "get_players"]
         assert "log_decision" not in agent.ALLOWED and {"schedule_ask", "cancel_ask"} <= agent.CHECKIN_ALLOWED
 
     def test_off_and_invite_only_come_first(self, service_stubs, monkeypatch):

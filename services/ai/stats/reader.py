@@ -4,10 +4,13 @@ The connection query_stats runs on.
 With ASK_READER_DATABASE_URL set, a second small pool as the read-only
 `ask_reader` role (ops/roles.sql): SELECT on the two nba.ask_* views only, a
 2 s statement timeout, read-only transactions, all set at the role level and
-repeated here as connection options. Without it (tests, local dev), the main
-pool inside a transaction made read-only with the same timeout, which is
-logged once at first use so a production process running that way is
-noticed.
+repeated here as connection options. Only the role and its password come from
+that URL: the address is DATABASE_URL's, because it is always the same database
+and an address kept twice goes stale (the production one still named a public
+proxy after the proxy was deleted, and every query_stats failed). Without
+ASK_READER_DATABASE_URL (tests, local dev), the main pool inside a transaction
+made read-only with the same timeout, which is logged once at first use so a
+production process running that way is noticed.
 
 The server writes every statement it runs here (the compiler), so the role is
 defence in depth: a compiler bug must still be unable to read usr.* or to
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import threading
 from typing import Any, Optional, Sequence
+from urllib.parse import urlsplit, urlunsplit
 
 from peewee import InterfaceError, OperationalError
 from playhouse.db_url import parse
@@ -130,6 +134,11 @@ class StatsReader:
             except (OperationalError, InterfaceError) as again:
                 if _sqlstate(again) == _QUERY_CANCELED:
                     raise
+                # The model is told the tool failed and works around it, so this line is the
+                # only sign that query_stats is down. The driver's own text stays out of it: it
+                # names the host and the role.
+                log.error("ai_stats_reader_unavailable", error=type(again).__name__,
+                          sqlstate=_sqlstate(again))
                 raise DatabaseUnavailableError() from again
 
     @staticmethod
@@ -179,6 +188,18 @@ def _sqlstate(exc: BaseException) -> str | None:
     return None
 
 
+def reader_url(role_url: Optional[str], main_url: str) -> Optional[str]:
+    """The URL query_stats connects with: the role and password of `role_url`, at the
+    address (host, port, database, options) of `main_url`. None when no role is set."""
+    if not role_url:
+        return None
+    role, main = urlsplit(role_url), urlsplit(main_url)
+    credentials = role.netloc.rpartition("@")[0]
+    address = main.netloc.rpartition("@")[2]
+    return urlunsplit((main.scheme, f"{credentials}@{address}" if credentials else address,
+                       main.path, main.query, ""))
+
+
 _reader: StatsReader | None = None
 _reader_lock = threading.Lock()
 
@@ -189,5 +210,5 @@ def get_reader() -> StatsReader:
     if _reader is None:
         with _reader_lock:
             if _reader is None:
-                _reader = StatsReader(settings.ask_reader_database_url)
+                _reader = StatsReader(reader_url(settings.ask_reader_database_url, settings.database_url))
     return _reader

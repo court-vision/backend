@@ -510,7 +510,7 @@ _STEPS = {
         "Go through the day:\n"
         "- recall your plans for the team, then get_automations for what the automations will do today "
         "and next.\n"
-        "- get_lineup for today, get_player_status for anyone doubtful, project_matchup for where the "
+        "- get_lineup for today, get_players for anyone doubtful, project_matchup for where the "
         "matchup stands.\n" + _REVIEW
     ),
     WEEKLY: (
@@ -524,14 +524,14 @@ _STEPS = {
     PRE_LOCK: (
         "The first game tips soon:\n"
         "- get_automations for what auto-lineup wrote today and any late-scratch swap, then get_lineup for "
-        "today and get_player_status for anyone doubtful.\n"
+        "today and get_players for anyone doubtful.\n"
         "- Log one lineup decision: hold if the lineup is right, or propose_lineup the change and cite it.\n"
         "- Log another call only if something changed since the morning (a scratch, a lane's pickup that "
         "no longer fits)."
     ),
     NIGHT: (
         "Follow up on that day's games:\n"
-        "- get_decisions since that day for what your check-ins decided, then get_game_log for the players "
+        "- get_decisions since that day for what your check-ins decided, then get_players for everyone "
         "the calls were about and get_move_outcomes for the moves.\n"
         "- For each call, say whether it was right and why, against what happened. A disagree from the "
         "user is a call to learn from too: read why if they said.\n"
@@ -541,7 +541,7 @@ _STEPS = {
     ),
     EVENT: (
         "Something came in about players on the team (listed above). Decide whether anything should change now:\n"
-        "- get_player_status for each player named (his verdict for his next game, its source, the latest news), "
+        "- get_players for everyone named (the verdict for his next game, the latest news, his form), "
         "get_player_news when the news needs more, and get_automations for what auto-lineup and the "
         "late-scratch check have written or will write today.\n"
         "- get_lineup for the day his game is on. If he is out and in a starting slot, or cleared and on the bench "
@@ -561,8 +561,9 @@ _STEPS = {
 # each later step. Opus 5.6 reads far more than 5.5 did on the same brief (35 tool calls against 5 to 13 in an
 # event check-in, 2026-12-22), so the brief says when a further look is worth it
 _READING = (
-    "Look up only what a call turns on. After the reads above, look further at a player (his status, game log, "
-    "stats, projection or news) only when what you find could change a call you are weighing, and look once. "
+    "Look up only what a call turns on. After the reads above, look further at a player only when what you find "
+    "could change a call you are weighing, and look once: one get_players call names everyone in question and "
+    "holds the status, news, form, projection, last season and draft cost your playbook's checks ask for. "
     "get_lineup already gives every player's injury, with Court Vision's own verdict where it differs, and in a "
     "points league what he is expected to score that day and is worth from here: a healthy player whose place "
     "isn't in question needs no look of his own."
@@ -645,7 +646,7 @@ def ask_brief(team_id: int, what: str, due_at: datetime, asked_at: datetime, act
     return (
         f"{head}\n\nWhat they asked:\n\"{what}\"\n\n"
         "Do it now:\n"
-        "- recall your notes on the team, then read what the ask needs (get_lineup, get_player_status, "
+        "- recall your notes on the team, then read what the ask needs (get_lineup, get_players, "
         "get_automations, get_matchup, ...).\n"
         "- If it calls for a change, propose it (propose_lineup, propose_move, or steer, set_lane or cancel_pickup) "
         "and log it as a change citing the chip; run your playbook's checks before an add or a drop. If nothing "
