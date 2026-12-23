@@ -156,7 +156,7 @@ def item(**kw):
 
 @pytest.fixture
 def news(monkeypatch):
-    seen = SimpleNamespace(feeds=[], player=SimpleNamespace(id=1641705, name="Victor Wembanyama"), week=None)
+    seen = SimpleNamespace(feeds=[], player=SimpleNamespace(id=1641705, name="Victor Wembanyama"), week=None, reads=[])
 
     async def run_db(name, fn, *args):
         return seen.player
@@ -174,6 +174,7 @@ def news(monkeypatch):
         return [item()]
 
     async def current_week(team, read="kept"):
+        seen.reads.append(read)
         return seen.week
 
     monkeypatch.setattr(svc, "run_db", run_db)
@@ -207,6 +208,7 @@ def test_a_teams_news_is_its_rosters(news):
     news.week = week_of({"your_team": {"roster": [{"nba_player_id": 1641705}, {"nba_player_id": None}]}})
     found = asyncio.run(svc.news(TEAM)).data
     assert news.feeds[0]["player_ids"] == [1641705]
+    assert news.reads == ["live"], "a player added in ESPN's own app is on the roster at once"
     assert found.player is None and found.items[0].body is None
     assert found.items[0].players[0].nba_id == 1641705
 

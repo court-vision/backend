@@ -59,11 +59,13 @@ UNAVAILABLE = "WEEK_UNAVAILABLE"
 @dataclass(frozen=True)
 class Facts:
     """One read of a team's week. `body` is the service's `facts` (`fantasy::week::facts::Facts`);
-    None when the team has no week now, with `status` and `message` saying why."""
+    None when the team has no week now, with `status` and `message` saying why. `unread`: ESPN
+    wouldn't give today's board, so the days are the matchup's alone."""
     body: Optional[dict[str, Any]]
     status: ApiStatus
     message: str
     team_name: str
+    unread: bool = False
 
 
 def _json(model: Any) -> Any:
@@ -213,7 +215,8 @@ async def read_facts(team: OwnedTeamContext) -> Facts:
     current = None if live is not None else matchup.data
     body = {"week": week, "live": _json(live), "matchup": _json(current),
             "boards": [_json(b) for b in boards], "today_day": today_day, "verdicts": []}
-    return Facts(await _with_verdicts(team, body), ApiStatus.SUCCESS, "Week fetched", league_info.team_name)
+    return Facts(await _with_verdicts(team, body), ApiStatus.SUCCESS, "Week fetched", league_info.team_name,
+                 unread=espn and anchor is None)
 
 
 async def _with_verdicts(team: OwnedTeamContext, body: dict[str, Any]) -> dict[str, Any]:

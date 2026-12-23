@@ -197,7 +197,8 @@ async def _week(team: OwnedTeamContext, read: Read, *, strict: bool = False) -> 
     """The team's week, read again as far as `read` says. Raises the provider's errors when the
     whole week has to be read and can't be, unless a timer asked: it gets the week that was kept, as
     old as it is. `strict` (the terminal's asks) never falls back on a kept read: today's board that
-    can't be read now raises `team_week.LineupUnread`, and so does a whole week that can't be."""
+    can't be read now raises `team_week.LineupUnread`, whether the week under it is a kept one or
+    was read whole, and so does a whole week that can't be."""
     stamp = write_stamp()
     kept = None if read == "all" else await week_hold.take(team.user_id, team.team_id, WEEK)
     week = Week(**kept) if kept is not None else None
@@ -221,6 +222,8 @@ async def _week(team: OwnedTeamContext, read: Read, *, strict: bool = False) -> 
         return week
     if facts.body is None:
         return NoWeek(facts.status, facts.message)
+    if strict and facts.unread:
+        raise team_week.LineupUnread()
     now = _now_ms()
     week = Week(body=facts.body, read_at=now, history=await _history(team, facts.body["week"]),
                 boards_id=boards_id(facts.body["boards"]), whole_at=now)

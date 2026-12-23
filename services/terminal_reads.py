@@ -317,7 +317,7 @@ async def news(team: Optional[OwnedTeamContext], *, player: Optional[int] = None
                             items=[_item(i, tz, now, body=True) for i in items])
         return TerminalNewsResp(status=ApiStatus.SUCCESS, message=f"{len(items)} items", data=data)
     if team is not None:
-        week = await week_desk.current_week(team)
+        week = await week_desk.current_week(team, "live")
         if isinstance(week, week_desk.NoWeek):
             return TerminalNewsResp(status=week.status, message=week.message, data=None)
         items = await news_service.news_feed(hours=ROSTER_HOURS, player_ids=_rostered(week), limit=limit, now=now)
