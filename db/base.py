@@ -9,7 +9,8 @@ from functools import wraps
 from typing import Any, Callable, TypeVar
 
 import sentry_sdk
-from peewee import InterfaceError, Model, OperationalError
+from cv_core.db import BaseModel, use_database  # noqa: F401 (this service's own tables sit on BaseModel)
+from peewee import InterfaceError, OperationalError
 from playhouse.db_url import parse
 from playhouse.pool import PooledPostgresqlExtDatabase
 
@@ -46,6 +47,9 @@ db = PooledPostgresqlExtDatabase(
     options="-c statement_timeout=30000 -c idle_in_transaction_session_timeout=30000",
     **parsed_url
 )
+
+# The tables both services share (cv_core.db.models) and this service's own are on this connection
+use_database(db)
 
 log = get_logger("db")
 
@@ -227,11 +231,6 @@ def _ensure_db_runtime() -> tuple[ThreadPoolExecutor, asyncio.Semaphore]:
         start_db_runtime()
     assert _executor is not None and _capacity is not None
     return _executor, _capacity
-
-
-class BaseModel(Model):
-    class Meta:
-        database = db
 
 
 def init_db():
