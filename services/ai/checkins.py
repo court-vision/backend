@@ -563,8 +563,9 @@ _STEPS = {
 _READING = (
     "Look up only what a call turns on. After the reads above, look further at a player (his status, game log, "
     "stats, projection or news) only when what you find could change a call you are weighing, and look once. "
-    "get_lineup already gives every player's injury, and in a points league what he is expected to score that day "
-    "and is worth from here: a healthy player whose place isn't in question needs no look of his own."
+    "get_lineup already gives every player's injury, with Court Vision's own verdict where it differs, and in a "
+    "points league what he is expected to score that day and is worth from here: a healthy player whose place "
+    "isn't in question needs no look of his own."
 )
 
 

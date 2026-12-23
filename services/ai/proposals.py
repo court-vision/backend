@@ -75,7 +75,13 @@ from services.ai import prices as ai_prices
 from services.ai.fantasy import MoveInput, ProjectMatchupInput, _first_open_day, _identities, project_matchup
 from services.availability_service import AvailabilityService, board_verdicts  # noqa: F401  (tests stand in for its read here)
 from services.daily_actions_service import has_open_seat
-from services.lineup_editor_service import _roster_slots, _slot_name, planner_players, slot_counts_of
+from services.lineup_editor_service import (
+    VERDICT_STATUS,
+    _roster_slots,
+    _slot_name,
+    planner_players,
+    slot_counts_of,
+)
 from services.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID, IR_SLOT_ID, Move, validate_moves
 from services.providers import get_provider_adapter
 from services.roster_transaction_service import (
@@ -808,10 +814,24 @@ TO_IR_NOTE = (
     "where fill starts them (auto-lineup never moves anyone to IR). With IR full nobody is listed, and "
     "starting an out player over one without a game costs nothing."
 )
+VERDICT_NOTE = (
+    "verdict is Court Vision's own availability verdict for that day's game, given where it differs from ESPN's "
+    "injury. It is newer: go by it. fill and to_ir already do."
+)
+
+
+def _own_verdict(p: Any, verdicts: Optional[dict[int, tuple[str, Optional[str]]]]) -> Optional[str]:
+    """Our verdict on a board's player where it says something else than ESPN's status; None where
+    they agree, or we hold none."""
+    verdict = (verdicts or {}).get(p.nba_player_id, (None, None))[0] if p.nba_player_id is not None else None
+    if verdict not in VERDICT_STATUS or VERDICT_STATUS[verdict] == (p.injury_status or "ACTIVE"):
+        return None
+    return verdict
 
 
 def lineup_view(board: _DayBoard, team_id: int, planned: day_plan.DayPlan, holds: Sequence[steering.Hold] = (),
-                protected: Collection[int] = (), prices: Any = None) -> dict[str, Any]:
+                protected: Collection[int] = (), prices: Any = None,
+                verdicts: Optional[dict[int, tuple[str, Optional[str]]]] = None) -> dict[str, Any]:
     """The model's view of a day's board (NBA ids only): slots, every player's slot, eligibility,
     game, lock and value, and the server's own fill for the day (`planned.fill`), as auto-lineup
     would make it with the team's holds (a pinned player marked `pinned`). A player the user
@@ -822,7 +842,9 @@ def lineup_view(board: _DayBoard, team_id: int, planned: day_plan.DayPlan, holds
     wins over a start, which the note says, since auto-lineup's fill never moves anyone to IR and
     may start one of them. `prices` (the pricing engine's, `services.ai.prices.roster_prices`, asked
     on the board's day) give each player his expected points that day; his rest-of-season price is
-    the board's own (`live_season`)."""
+    the board's own (`live_season`). `verdicts` (`verdicts_on`) put our own verdict beside a player's
+    ESPN injury where the two differ: an out starter nobody can replace is in no move of the fill, so
+    without it the board would show him healthy."""
     state = board.state
     planners = {pp.player_id: pp for pp in planner_players(state)}
     plan = planned.fill
@@ -840,6 +862,7 @@ def lineup_view(board: _DayBoard, team_id: int, planned: day_plan.DayPlan, holds
             "player_id": p.nba_player_id, "name": p.name, "team": p.team or None, "slot": p.lineup_slot,
             "eligible_slots": eligible, "game": pp.game_note if p.has_game_today else None,
             "locked": p.locked, "injury": p.injury_status if (p.injured or p.injury_status) else None,
+            **({"verdict": own} if (own := _own_verdict(p, verdicts)) else {}),
             "avg_value": p.avg_points, "value_kind": p.value_kind,
             **({"pinned": True} if p.player_id in pinned else {}),
             **({"protected": True} if p.player_id in protected else {}),
@@ -859,6 +882,7 @@ def lineup_view(board: _DayBoard, team_id: int, planned: day_plan.DayPlan, holds
         "to_ir": [_move_view(m, by_id) for m in to_ir],
         "notes": [*(["Players without a player_id have no NBA id in Court Vision and can't be moved from here."]
                     if any(p["player_id"] is None for p in players) else []),
+                  *([VERDICT_NOTE] if any(p.get("verdict") for p in players) else []),
                   *([roster_protection.DIME_NOTE] if any(p.get("protected") for p in players) else []),
                   *([TO_IR_NOTE] if to_ir else [])],
     }
@@ -876,12 +900,14 @@ async def get_lineup(team: Any, league_info: LeagueInfo, args: GetLineupInput) -
     prices = await ai_prices.roster_prices(league_info, team.team_id,
                                            [p.nba_player_id for p in board.state.players], days=[board.nba_date])
     holds = await steering.holds_for(team.team_id)
+    verdicts = await verdicts_on(board)
     # The fill as auto-lineup makes it (our verdicts, the holds), IR with who plays by our verdicts:
     # planned on the engine's prices for the board's day (services/day_plan.py)
-    planned = await day_plan.plan(board.state, league_info, day=board.nba_date, verdicts=await verdicts_on(board),
+    planned = await day_plan.plan(board.state, league_info, day=board.nba_date, verdicts=verdicts,
                                   holds=holds, fill="verdicts", ir="verdicts",
                                   context={"team_id": team.team_id, "caller": "dime_get_lineup"})
-    return lineup_view(board, team.team_id, planned, holds, await roster_protection.ids_soft(team.team_id), prices)
+    return lineup_view(board, team.team_id, planned, holds, await roster_protection.ids_soft(team.team_id), prices,
+                       verdicts)
 
 
 def _resolve_moves(state: LineupState, wanted: Sequence[LineupMoveInput]) -> list[Move]:
