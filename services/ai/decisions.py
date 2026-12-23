@@ -34,7 +34,7 @@ from typing import Any, Literal, Optional
 from peewee import JOIN
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from core.errors import AppError, NotFoundError
+from cv_core.errors import AppError, NotFoundError
 from db.base import db_operation
 from db.models.ai_conversations import AiProposal, AiTurn
 from db.models.autopilot import AiCheckin, AiDecision

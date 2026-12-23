@@ -2,7 +2,7 @@ from datetime import date as date_type, datetime
 from types import SimpleNamespace
 
 from core.live_age import live_age_ms
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from services import matchup_hold
 from services.matchup_days import comparison_to_schema, nba_today as _nba_today, score_stat_row
@@ -28,7 +28,7 @@ from schemas.matchup import (
     DailyMatchupFuturePlayer,
 )
 from schemas.common import ApiStatus
-from db.models.stats.daily_matchup_score import DailyMatchupScore
+from cv_core.db.models.stats.daily_matchup_score import DailyMatchupScore
 from db.base import run_db
 from services.matchup_window import (
     DayWatermark, MatchupWindow, WatermarkSource, resolve_matchup_window,
@@ -90,7 +90,7 @@ class MatchupService(MatchupHistoryService):
 
     @staticmethod
     def _live_stat_maps(espn_ids: list[int], names: list[str], overlay_date):
-        from db.models.nba.live_player_stats import LivePlayerStats as LiveStatsModel
+        from cv_core.db.models.nba.live_player_stats import LivePlayerStats as LiveStatsModel
 
         by_espn = {
             stat.player.espn_id: MatchupService._live_stat_snapshot(stat)
@@ -143,7 +143,7 @@ class MatchupService(MatchupHistoryService):
     @staticmethod
     def _watermark_window(md, baseline) -> MatchupWindow:
         """Resolve the overlay day from the stored watermarks."""
-        from services.schedule_service import date_for_espn_scoring_period
+        from cv_core.schedule_service import date_for_espn_scoring_period
 
         stored = None
         if baseline is not None:

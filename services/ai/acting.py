@@ -66,13 +66,14 @@ from typing import Any, Optional
 
 from peewee import IntegrityError, fn
 
-from core.errors import AppError, ProviderAuthError
-from core.logging import get_logger
+from cv_core.errors import AppError, ProviderAuthError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db_operation, run_db
 from db.models.ai_conversations import AiProposal
 from db.models.autopilot import AiCheckin, Autopilot, AutopilotAction
-from services import roster_protection, schedule_service, steering
+from cv_core import schedule_service
+from services import roster_protection, steering
 from services.acquisitions import budget_block, matchup_room, season_room
 from services.ai import autonomy, proposals
 from services.scheduled_pickup_service import rollover_at
@@ -462,8 +463,8 @@ async def _after(team: Any, league_info: Any, verdict: Verdict, now: datetime) -
 
 @db_operation("acting.recipient")
 def _recipient(user_id: int) -> Optional[str]:
-    from db.models.notifications import NotificationPreference
-    from db.models.users import User
+    from cv_core.db.models.notifications import NotificationPreference
+    from cv_core.db.models.users import User
     user = User.get_or_none(User.user_id == user_id)
     if user is None:
         return None
@@ -490,7 +491,8 @@ def pause_email(team_name: str, reason: str, last: str) -> tuple[str, str]:
 async def _email_paused(team: Any, league_info: Any, reason: str, verdict: Verdict) -> None:
     """Tell the owner Dime paused: by email, push or both, as their account chose (a tap on the push
     opens Account, AI and automation, where Dime is resumed)."""
-    from services.notification_service import PUSH_URL_AUTOMATION, NotificationService
+    from cv_core.notifications import PUSH_URL_AUTOMATION
+    from services.notification_service import NotificationService
     to = await _recipient(team.user_id)
     if not to:
         return

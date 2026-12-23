@@ -37,8 +37,8 @@ from typing import Any, Iterable, Optional, Sequence
 
 from peewee import IntegrityError
 
-from core.errors import AppError, NotFoundError
-from core.logging import get_logger
+from cv_core.errors import AppError, NotFoundError
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.lineup_editor import LineupPlayer

@@ -11,15 +11,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.nba_calendar import nba_date_et
+from cv_core.nba_calendar import nba_date_et
 from core.settings import settings
-from db.models.nba.draft_market import DraftMarket
-from db.models.nba.games import Game
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.player_injuries import PlayerInjury
-from db.models.nba.player_projections import PlayerProjection
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.draft_market import DraftMarket
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_injuries import PlayerInjury
+from cv_core.db.models.nba.player_projections import PlayerProjection
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 from services.ai import player_cards, tools
 
 pytestmark = [pytest.mark.integration]

@@ -33,12 +33,12 @@ from typing import Any, Mapping, Optional
 
 from cv_core.alert_channels import check_channels
 
-from core.errors import AppError, api_status_for
-from core.logging import get_logger
+from cv_core.errors import AppError, api_status_for
+from cv_core.logging import get_logger
 from db.base import db, run_db
 from db.models.autopilot import Autopilot
-from db.models.notifications import NotificationPreference, NotificationTeamPreference
-from db.models.teams import Team
+from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
+from cv_core.db.models.teams import Team
 from schemas.flows import (
     ACCOUNT_SAVE, CALENDAR_LOOK, TEAM_LOOK, Look, SaveSettings, SettingsAnswer, SettingsKind, SettingsRefusal, Timer,
 )

@@ -25,7 +25,7 @@ from datetime import date, datetime, timedelta
 import pytest
 from freezegun import freeze_time
 
-from db.models.nba.live_game_score_snapshots import LatestSnapshot
+from cv_core.db.models.nba.live_game_score_snapshots import LatestSnapshot
 from schemas.common import ApiStatus
 from services import games_service
 from services.games_service import GamesService, SNAPSHOT_FRESH_SECONDS, live_fields, needs_scoreboard

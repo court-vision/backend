@@ -28,7 +28,7 @@ routes out of the app's own OpenAPI: only the flows service calls them.
 
 from fastapi import APIRouter, Security
 
-from core.pipeline_auth import verify_pipeline_token
+from cv_core.pipeline_auth import verify_pipeline_token
 from schemas.common import ApiStatus
 from schemas.flows import (
     AskAnswer,

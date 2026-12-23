@@ -21,7 +21,7 @@ from structlog.testing import capture_logs
 from typestry import features
 
 from api.deps import OwnedDraftSessionContext
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 from db import base as db_base
 from services import draft_board_engine as board_engine

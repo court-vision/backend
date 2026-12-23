@@ -32,9 +32,9 @@ from datetime import date
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from api.deps import OwnedTeamContext
-from core.errors import BadRequestError, NotFoundError
+from cv_core.errors import BadRequestError, NotFoundError
 from db.base import run_db
-from db.models.lineup_snapshots import LineupSnapshot as SnapshotRow, LineupSnapshotPlayer as SnapshotPlayerRow
+from cv_core.db.models.lineup_snapshots import LineupSnapshot as SnapshotRow, LineupSnapshotPlayer as SnapshotPlayerRow
 from schemas.common import FantasyProvider, LeagueInfo
 from services.lineup_planner import ACTIVE_SLOT_IDS, IR_SLOT_ID
 from services.lineup_read_service import slot_counts_from_names
@@ -190,7 +190,7 @@ def _league_scores_points(team_id: int) -> bool:
     scoring preview: a preview changes how Court Vision shows the team, not what ESPN stores, and
     ESPN stores no points for a player's day in a categories or roto league. A league whose
     settings never synced is taken at its word below (the stored days must carry points)."""
-    from db.models.teams import Team
+    from cv_core.db.models.teams import Team
 
     team = Team.get_or_none(Team.team_id == team_id)
     league = team.league if (team is not None and team.league_id is not None) else None

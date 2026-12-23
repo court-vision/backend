@@ -31,7 +31,7 @@ import time
 from datetime import date
 from typing import Any, Iterable, Mapping, Optional
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from schemas.lineup_editor import AcquisitionState
 
 log = get_logger("acquisitions")
@@ -127,7 +127,7 @@ async def espn_game_days(year: int) -> Optional[frozenset[int]]:
 async def matchup_game_days(year: int, start: date, end: date) -> Optional[int]:
     """How many days from `start` through `end` have at least one NBA game on ESPN's own schedule;
     None when it can't be read (no total then, so nothing is refused over one)."""
-    from services import schedule_service
+    from cv_core import schedule_service
 
     espn = await espn_game_days(year)
     if espn is None:

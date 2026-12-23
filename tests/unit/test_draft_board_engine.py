@@ -22,10 +22,10 @@ from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 from db import base as db_base
-from db.models.nba.daily_rankings import BOARD_CATEGORIES, BOARD_POINTS
+from cv_core.db.models.nba.daily_rankings import BOARD_CATEGORIES, BOARD_POINTS
 from services import draft_board_engine as engine
 from services import draft_live
 from services import optimizer_client as oc

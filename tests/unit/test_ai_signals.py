@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import AppError
+from cv_core.errors import AppError
 from services import bench_points as bp
 from services.ai import agent, signals, tools
 from services.past_week_service import TeamDay

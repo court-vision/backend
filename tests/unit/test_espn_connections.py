@@ -24,8 +24,8 @@ import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
 
-from core import crypto
-from core.errors import (
+from cv_core import crypto
+from cv_core.errors import (
     BadRequestError,
     NotFoundError,
     ProviderAuthError,

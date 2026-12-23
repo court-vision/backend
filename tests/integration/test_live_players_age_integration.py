@@ -10,8 +10,8 @@ import pytest
 from freezegun import freeze_time
 
 from api.v1.public import live
-from db.models.nba.live_player_stats import LivePlayerStats
-from db.models.nba.players import Player
+from cv_core.db.models.nba.live_player_stats import LivePlayerStats
+from cv_core.db.models.nba.players import Player
 from schemas.live import LivePlayersResp
 
 pytestmark = pytest.mark.integration

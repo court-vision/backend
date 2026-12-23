@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from fastapi import Request, Security
 from fastapi.security import APIKeyHeader
 
-from core.errors import AuthenticationError, AuthorizationError
+from cv_core.errors import AuthenticationError, AuthorizationError
 from db.models.api_keys import APIKey
 from db.base import run_db
 

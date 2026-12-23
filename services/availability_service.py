@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.availability import TeamAvailabilityData, TeamAvailabilityResp, Verdict
 from schemas.common import ApiStatus
@@ -50,7 +50,7 @@ def _aware(value: Optional[datetime]) -> Optional[datetime]:
 
 def rows(nba_ids: Sequence[int], start: date, end: date) -> list[Verdict]:
     """Blocking: every verdict for these players from `start` to `end`, by player then date."""
-    from db.models.nba.availability import PlayerAvailability
+    from cv_core.db.models.nba.availability import PlayerAvailability
     ids = sorted({int(i) for i in nba_ids})
     if not ids:
         return []

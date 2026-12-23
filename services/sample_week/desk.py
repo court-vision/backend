@@ -22,7 +22,7 @@ from typing import Any, Optional, Sequence
 
 from typestry import features
 
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyActionsData, DailyActionsResp
 from schemas.lineup_editor import LineupState
@@ -74,7 +74,7 @@ from services.stream_lane_service import (
     rehold_after_for,
     solve_lanes,
 )
-from utils.espn_helpers import normalize_nba_abbrev
+from cv_core.espn_vocab import normalize_nba_abbrev
 
 CONTEXT = {"team": "sample"}
 # The sample never moves by itself, so every ask reads the same week: the desk asks its market again

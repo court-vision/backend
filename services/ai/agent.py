@@ -51,9 +51,9 @@ from typing import Any, Optional
 import anthropic
 from anthropic.types import ToolUseBlock
 
-from core.errors import AppError, ProviderError
-from core.logging import get_logger
-from core.nba_calendar import EASTERN, nba_date_et
+from cv_core.errors import AppError, ProviderError
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import EASTERN, nba_date_et
 from core.settings import settings
 from core.tracing import timed
 from schemas.ai import AiToolCall

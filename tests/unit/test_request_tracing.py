@@ -18,7 +18,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
 from core import tracing
-from core.correlation_middleware import RequestContextMiddleware
+from cv_core.correlation_middleware import RequestContextMiddleware
 from core.middleware import setup_middleware
 from core.request_timing import BUCKET_ATTR, summarize
 from core.settings import settings

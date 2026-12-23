@@ -11,7 +11,7 @@ from datetime import date
 
 import pytest
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from services import optimizer_client, stream_rank
 from services.scoring.resolver import resolve_scoring
 from services.stream_rank import PlayerPrices, RosterPrices

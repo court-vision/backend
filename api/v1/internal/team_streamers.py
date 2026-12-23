@@ -7,7 +7,7 @@ here, at the provider boundary, never sent in the body.
 from fastapi import APIRouter, Depends, Query
 
 from api.deps import OwnedTeamContext, get_owned_team, load_owned_league_info
-from core.errors import AppError
+from cv_core.errors import AppError
 from core.responses import respond
 from schemas.player_lines import WINDOW_PATTERN, PlayerLinesResp
 from schemas.streamer import StreamerFindReq, StreamerResp

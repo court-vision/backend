@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from api.v1.internal import scheduled_pickups as routes
-from core.errors import BadRequestError, NotFoundError
+from cv_core.errors import BadRequestError, NotFoundError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.scheduled_pickup import (
     ScheduledPickup,

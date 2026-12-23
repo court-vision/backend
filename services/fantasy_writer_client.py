@@ -22,7 +22,7 @@ import httpx
 
 from core.inflight import provider_write
 from core.http_phases import phase_hooks
-from core.logging import get_correlation_id, get_logger
+from cv_core.logging import get_correlation_id, get_logger
 from core.settings import settings
 from core.tracing import timed, trace_headers, waiting
 

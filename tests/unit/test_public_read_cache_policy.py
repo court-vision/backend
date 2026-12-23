@@ -9,7 +9,7 @@ from freezegun import freeze_time
 
 from core import public_read_cache as caches
 from core.settings import settings
-from services import schedule_service
+from cv_core import schedule_service
 
 pytestmark = pytest.mark.unit
 

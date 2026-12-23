@@ -5,7 +5,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, Field
 
-from core.season import validate_season
+from cv_core.season import validate_season
 from schemas.common import ApiModel, BaseResponse
 
 SeasonKey = Annotated[str, Field(pattern=r"^\d{4}-\d{2}$"), AfterValidator(validate_season)]

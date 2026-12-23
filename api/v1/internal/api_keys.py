@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 from core.clerk_auth import verify_clerk_token
 from db.models.api_keys import APIKey
-from db.models.users import User
+from cv_core.db.models.users import User
 from db.base import db_operation
 from schemas.api_keys import (
     ApiKeyListItem,

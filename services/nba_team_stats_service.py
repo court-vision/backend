@@ -2,9 +2,9 @@
 Service for NBA team season stats.
 """
 
-from core.logging import get_logger
-from db.models.nba.teams import NBATeam
-from db.models.nba.team_stats import TeamStats
+from cv_core.logging import get_logger
+from cv_core.db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.team_stats import TeamStats
 from db.base import DB_RUNTIME_ERRORS, db_operation
 from schemas.common import ApiStatus
 from schemas.teams import NBATeamStatsResp, NBATeamStatsData

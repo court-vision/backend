@@ -75,16 +75,16 @@ from typing import Any, Optional, Sequence
 from peewee import fn
 
 from core import shared_state
-from core.errors import AppError, AuthorizationError, ConflictError, NotFoundError, ServiceUnavailableError
-from core.logging import get_logger
-from core.nba_calendar import fantasy_day
+from cv_core.errors import AppError, AuthorizationError, ConflictError, NotFoundError, ServiceUnavailableError
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import fantasy_day
 from core.settings import settings
 from db.base import db, db_operation
 from db.models.autopilot import AiAsk, AiCheckin, AiDecision, Autopilot, AutopilotAction
-from db.models.nba.games import FANTASY_SEASON_TYPES, Game
-from db.models.teams import Team
+from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES, Game
+from cv_core.db.models.teams import Team
 from schemas.common import ApiStatus
-from services import schedule_service
+from cv_core import schedule_service
 from services.ai import agent, autonomy, conversations, levels, spend
 from services.scheduled_pickup_service import et_at
 

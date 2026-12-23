@@ -26,8 +26,8 @@ from typing import Any, Callable, TypeVar
 
 import sentry_sdk
 
-from core.errors import ServiceUnavailableError
-from core.logging import get_logger
+from cv_core.errors import ServiceUnavailableError
+from cv_core.logging import get_logger
 from core.settings import settings
 from core.tracing import waiting
 

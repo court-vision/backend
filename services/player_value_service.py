@@ -33,20 +33,20 @@ from typing import TYPE_CHECKING, Literal, Mapping, Optional
 
 from peewee import fn
 
-from core.nba_calendar import nba_date_et
+from cv_core.nba_calendar import nba_date_et
 from core.settings import settings
 from core.sync_cache import SyncTTLCache
 from db import base as db_base
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.player_rolling_stats import PlayerRollingStats
-from db.models.nba.players import Player
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
+from cv_core.db.models.nba.players import Player
 from schemas.common import LeagueInfo
 from services.scoring.category_rank import PoolRow
 from services.scoring.category_value import rankable_categories
 from services.scoring.models import CategoryDef, StatLine
 from services.scoring.points import PointsScoring
 from services.scoring.pool import BASELINE_MIN_GP, baseline_records, load_baseline_pool, load_pool
-from services.scoring.vocab import DEFAULT_POINT_WEIGHTS
+from cv_core.scoring_vocab import DEFAULT_POINT_WEIGHTS
 
 if TYPE_CHECKING:  # pragma: no cover
     from services.scoring.resolver import ResolvedScoring

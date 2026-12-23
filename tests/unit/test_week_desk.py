@@ -13,7 +13,7 @@ from freezegun import freeze_time
 from typestry import features
 
 from api.deps import OwnedTeamContext
-from core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
+from cv_core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
 from core.inflight import provider_write
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupMoveResult, LineupPlanData, LineupPlanResp

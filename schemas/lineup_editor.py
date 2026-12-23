@@ -7,7 +7,7 @@ manual editor, the manual `POST .../lineup/moves` write, the
 pipeline-token `POST /jobs/lineup/evaluate` route the data-platform alerts
 pipeline calls for every opted-in team, and `POST /events/late-scratch`, the
 late-scratch swap after a verdict change. Slot ids are ESPN's
-(`utils.espn_helpers.POSITION_MAP`): 0-11 active, 12 bench, 13 IR.
+(`cv_core.espn_vocab.POSITION_MAP`): 0-11 active, 12 bench, 13 IR.
 """
 
 from __future__ import annotations

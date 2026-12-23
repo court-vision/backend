@@ -14,12 +14,12 @@ from datetime import datetime
 import pytest
 from peewee import IntegrityError
 
-from core.errors import BadRequestError, ConflictError, NotFoundError
+from cv_core.errors import BadRequestError, ConflictError, NotFoundError
 from db.models.drafts import DraftPick, DraftSession
-from db.models.leagues import League
-from db.models.nba.players import Player
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.draft import DraftPickCreate, DraftSessionCreate, DraftSessionUpdate
 from services import draft_board_engine
 from services.draft_service import DraftService
@@ -437,7 +437,7 @@ async def test_a_punt_survives_the_round_trip_and_an_empty_list_clears_it(user, 
     """The column migration 0015 adds, exercised through the service that
     validates it: a category league's own keys go in, anything else is refused,
     and clearing the build is an empty list rather than a null."""
-    from db.models.leagues import League
+    from cv_core.db.models.leagues import League
 
     league = League.create(
         provider="espn", provider_league_id="993431466", season=2027, name="Cat League",
@@ -450,7 +450,7 @@ async def test_a_punt_survives_the_round_trip_and_an_empty_list_clears_it(user, 
     )
     # Through a team, which is how a real room is created: scoring (and so the
     # punt vocabulary) resolves team -> league, preview included.
-    from db.models.teams import Team
+    from cv_core.db.models.teams import Team
 
     team = Team.create(user_id=user.user_id, team_identifier="punt", league_info="{}", league=league)
     session = (await DraftService.create_session(

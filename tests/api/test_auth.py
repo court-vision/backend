@@ -81,7 +81,7 @@ def test_every_internal_route_carries_an_auth_dependency(unauthed_app):
     from api.deps import get_db_user
     from core.app_map_auth import verify_app_map_token, verify_app_map_upload_token
     from core.clerk_auth import get_current_user, verify_clerk_token
-    from core.pipeline_auth import verify_pipeline_token
+    from cv_core.pipeline_auth import verify_pipeline_token
 
     guards = {get_db_user, get_current_user, verify_clerk_token, verify_pipeline_token, verify_app_map_token,
               verify_app_map_upload_token}

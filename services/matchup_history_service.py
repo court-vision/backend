@@ -2,10 +2,10 @@
 
 from datetime import date as date_type, timedelta
 
-from core.errors import NotFoundError
-from core.logging import get_logger
+from cv_core.errors import NotFoundError
+from cv_core.logging import get_logger
 from db.base import db_operation, run_db
-from db.models.stats.daily_matchup_score import DailyMatchupScore
+from cv_core.db.models.stats.daily_matchup_score import DailyMatchupScore
 from schemas.common import ApiStatus
 from schemas.matchup import (
     DailyScorePoint,
@@ -92,8 +92,8 @@ class MatchupHistoryService:
         not be there) keeps the live pipeline's rows, which stay until the next
         night's games start writing; today's games are only ever live rows.
         """
-        from db.models.nba.live_player_stats import LivePlayerStats
-        from db.models.nba.player_game_stats import PlayerGameStats
+        from cv_core.db.models.nba.live_player_stats import LivePlayerStats
+        from cv_core.db.models.nba.player_game_stats import PlayerGameStats
 
         rows: dict[tuple[int, date_type], object] = {}
         if not nba_ids or not days:
@@ -112,7 +112,7 @@ class MatchupHistoryService:
     def _build_weekly_from_db(md, team_id: int, dates: list[date_type], period_start: date_type,
                               today: date_type, rosters_by_day: dict[date_type, DayRosters] | None = None
                               ) -> WeeklyMatchupResp:
-        from db.models.nba.games import Game
+        from cv_core.db.models.nba.games import Game
 
         scoring = resolve_scoring_for_team(team_id)
         by_day = rosters_by_day or {}

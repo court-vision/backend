@@ -14,7 +14,7 @@ from peewee import IntegrityError
 
 from db.base import db
 from db.models.ai_questions import AiQuestion
-from db.models.users import User
+from cv_core.db.models.users import User
 from services.ai import questions
 
 pytestmark = [pytest.mark.integration]

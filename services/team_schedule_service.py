@@ -4,12 +4,12 @@ Service for NBA team schedule operations.
 
 from datetime import date, timedelta
 
-from core.logging import get_logger
-from core.nba_calendar import nba_date_et
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import nba_date_et
 from core.settings import get_settings
-from db.models.nba.games import FANTASY_SEASON_TYPES, Game
-from db.models.nba.teams import NBATeam
-from db.models.nba.team_stats import TeamStats
+from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES, Game
+from cv_core.db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.team_stats import TeamStats
 from db.base import DB_RUNTIME_ERRORS, db_operation
 from schemas.common import ApiStatus
 from schemas.teams import TeamScheduleResp, TeamScheduleData, ScheduleGame
@@ -52,7 +52,7 @@ class TeamScheduleService:
             # Get games filtered to current season.
             # Use regular season start date to exclude preseason games
             # (which share the same season tag but consume limit slots).
-            from services.schedule_service import get_matchup_by_number
+            from cv_core.schedule_service import get_matchup_by_number
             settings = get_settings()
             if upcoming:
                 start_date = nba_date_et()

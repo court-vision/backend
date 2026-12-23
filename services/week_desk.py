@@ -62,12 +62,12 @@ from pydantic import TypeAdapter
 
 from api.deps import OwnedTeamContext, load_owned_league_info
 from core import shared_state
-from core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
+from cv_core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
 from core.inflight import write_stamp
-from core.logging import get_logger
-from core.nba_calendar import EASTERN
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import EASTERN
 from db.base import run_db
-from db.models.nba.games import FANTASY_SEASON_TYPES, Game
+from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES, Game
 from schemas.common import ApiStatus, BaseResponse, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq
 from schemas.roster_transaction import RosterTransactionReq
@@ -112,7 +112,7 @@ from services.roster_transaction_service import RosterTransactionService
 from services.scheduled_pickup_service import ScheduledPickupService
 from services.stream_lane_service import StreamLaneService
 from services.streamer_service import StreamerService
-from utils.espn_helpers import POSITION_MAP
+from cv_core.espn_vocab import POSITION_MAP
 
 log = get_logger("week_desk")
 

@@ -26,9 +26,9 @@ from typing import Any, Iterable, Optional, Sequence
 from peewee import fn
 
 from db.base import run_db
-from db.models.nba.availability import PlayerAvailability
-from db.models.nba.news import NEWS_KINDS, NewsItem, NewsItemPlayer, NewsItemTeam
-from db.models.nba.players import Player
+from cv_core.db.models.nba.availability import PlayerAvailability
+from cv_core.db.models.nba.news import NEWS_KINDS, NewsItem, NewsItemPlayer, NewsItemTeam
+from cv_core.db.models.nba.players import Player
 
 # Dime reads a blurb this long at most: Rotowire's paragraph fits, an ESPN long comment is cut
 BODY_CHARS = 300

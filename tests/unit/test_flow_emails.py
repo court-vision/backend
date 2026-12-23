@@ -11,7 +11,7 @@ import pytest
 
 from schemas.scheduled_pickup import LaneNotice, PickupLane, PickupResult, ScheduledPickupPlayer
 from services import flow_emails
-from services.notification_service import NotificationResult
+from cv_core.notifications import NotificationResult
 
 WEMBY = ScheduledPickupPlayer(player_id=5104157, name="Victor Wembanyama", team="SAS", nba_player_id=1641705)
 HOLDER = ScheduledPickupPlayer(player_id=4278073, name="Keldon Johnson", team="SAS")

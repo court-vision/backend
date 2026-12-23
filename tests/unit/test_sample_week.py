@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 
 import pytest
 
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from schemas.sample_week import SampleBase
 from schemas.stream_lane import LanePlayer, LaneProjection, StreamLanePlan, StreamLanePlanOther
 from services.lineup_editor_service import RosterMoveInvalid

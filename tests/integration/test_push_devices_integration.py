@@ -19,12 +19,12 @@ from cv_core.web_push import PushOutcome, generate_vapid_keys
 from pydantic import SecretStr
 
 from api.v1.internal import notifications as route
-from core.errors import BadRequestError, NotFoundError
+from cv_core.errors import BadRequestError, NotFoundError
 from core.settings import settings
-from db.models.notifications import NotificationPreference, PushSubscription
-from db.models.users import User
+from cv_core.db.models.notifications import NotificationPreference, PushSubscription
+from cv_core.db.models.users import User
 from schemas.notifications import NotificationPreferenceReq, PushDeviceReq, PushEndpointReq, PushTestReq
-from services import notification_service
+from cv_core.notifications import NotificationResult
 from services.notification_service import NotificationService
 
 pytestmark = [pytest.mark.integration]
@@ -79,7 +79,7 @@ def emails(monkeypatch):
 
     def fake(self, to, subject, body):
         sent.append((to, subject))
-        return notification_service.NotificationResult(success=True, message_id="m1")
+        return NotificationResult(success=True, message_id="m1")
 
     monkeypatch.setattr(NotificationService, "_send_email", fake)
     return sent

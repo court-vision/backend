@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from schemas.common import ApiStatus
 from schemas.market import (
     ESPNMarketMovementData,

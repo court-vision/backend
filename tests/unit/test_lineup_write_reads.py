@@ -25,7 +25,7 @@ import pytest
 from freezegun import freeze_time
 from structlog.testing import capture_logs
 
-from core.errors import BadRequestError, ProviderTimeout
+from cv_core.errors import BadRequestError, ProviderTimeout
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq, LineupMoveReq
 from services import fantasy_writer_client, lineup_editor_service as svc, lineup_read_service as reader
@@ -33,7 +33,7 @@ from services.fantasy_writer_client import FantasyWriterRejected, WriterResult
 from services import stream_rank
 from services.stream_rank import PlayerPrices, RosterPrices
 from services.providers.adapters import EspnAdapter
-from utils.espn_helpers import PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
+from cv_core.espn_vocab import PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 from tests.conftest import espn_roster_filter
 
 SWID = "{ABCDEF01-2345-6789-ABCD-EF0123456789}"

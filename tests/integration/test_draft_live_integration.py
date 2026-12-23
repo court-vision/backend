@@ -13,16 +13,17 @@ import pytest
 from core.settings import settings
 from db.base import db
 from db.models.drafts import DraftSession
-from db.models.nba.daily_rankings import (
+from cv_core.db.models.nba.daily_rankings import (
     BOARD_CATEGORIES,
     BOARD_POINTS,
     SOURCE_CV,
     SOURCE_ESPN,
     DailyRanking,
 )
-from db.models.nba.players import Player
-from db.models.users import User
-from services import draft_live, schedule_service
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.users import User
+from cv_core import schedule_service
+from services import draft_live
 from services.draft_board_service import DraftBoardService
 from services.draft_live import EspnNow
 

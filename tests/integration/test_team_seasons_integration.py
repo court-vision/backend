@@ -17,9 +17,9 @@ from pathlib import Path
 
 import pytest
 
-from db.models.leagues import League
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.leagues import League
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.common import FantasyProvider, LeagueInfo
 from services.league_service import LeagueService
 from services.team_service import TeamService

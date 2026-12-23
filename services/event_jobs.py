@@ -30,7 +30,7 @@ from typing import Any, Iterable
 
 from pydantic import ValidationError
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from schemas.autopilot import CheckinStarted
 from schemas.common import ApiStatus
 from schemas.events import (

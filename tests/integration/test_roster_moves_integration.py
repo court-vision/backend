@@ -21,10 +21,10 @@ from api.deps import UserContext
 from api.v1.internal.notifications import upsert_team_preference
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
-from db.models.notifications import NotificationPreference, NotificationTeamPreference
+from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from db.models.roster_moves import RosterMove
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.notifications import NotificationTeamPreferenceReq
 from services import lineup_editor_service as svc
 

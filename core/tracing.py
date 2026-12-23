@@ -43,7 +43,7 @@ from opentelemetry.trace import SpanKind
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from core.correlation_middleware import QUIET_PATHS, route_template
+from cv_core.correlation_middleware import QUIET_PATHS, route_template
 from core.middleware import cors_allows
 from core.request_timing import BUCKET_ATTR, REQUEST_ATTR, RequestRollup, RequestSink
 

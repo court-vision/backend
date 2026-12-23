@@ -24,7 +24,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Optional
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.models.autopilot import AiAsk
 from schemas.flows import ASK_CANCEL, ASK_LOOK, ASK_SCHEDULE, AskAnswer, AskOutcome, CancelAsk, Look, ScheduleAsk
 from services import flows_client

@@ -460,7 +460,8 @@ class Espn:
     def __init__(self, monkeypatch, *, league=None, listed=(), read=True, rows=None, raises=None):
         from api import deps
         from schemas.common import LeagueInfo
-        from services import espn_transactions, schedule_service
+        from cv_core import schedule_service
+        from services import espn_transactions
 
         self.asked, self.named, self.hydrated = [], [], 0
         league = {"league_id": 99, "team_name": "A team", "year": 2027, "espn_s2": "s2", "swid": "{me}",

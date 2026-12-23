@@ -26,18 +26,18 @@ from __future__ import annotations
 from datetime import date, timedelta
 from typing import Iterable, Optional
 
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from core.settings import settings
 from db.base import db_operation
-from db.models.nba.daily_rankings import (
+from cv_core.db.models.nba.daily_rankings import (
     BOARD_CATEGORIES,
     BOARD_POINTS,
     SOURCE_CV,
     SOURCE_ESPN,
     DailyRanking,
 )
-from db.models.nba.player_profiles import PlayerProfile
-from db.models.nba.players import Player
+from cv_core.db.models.nba.player_profiles import PlayerProfile
+from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.live_rankings import (
     EspnRankAge,

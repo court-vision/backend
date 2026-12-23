@@ -10,13 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import BadRequestError, NotFoundError
-from db.models.leagues import League
-from db.models.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
-from db.models.nba.player_ownership import PlayerOwnership
-from db.models.nba.players import Player
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.errors import BadRequestError, NotFoundError
+from cv_core.db.models.leagues import League
+from cv_core.db.models.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
+from cv_core.db.models.nba.player_ownership import PlayerOwnership
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services import bench_points as bp
 from services.lineup_snapshot_service import league_ref, public_league_info
 from services.ownership_service import roster_pcts

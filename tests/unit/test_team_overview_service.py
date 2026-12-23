@@ -17,7 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from core import inflight
-from core.errors import ProviderAuthError
+from cv_core.errors import ProviderAuthError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData, DailyActionsResp
 from schemas.lineup_editor import LineupMoveResult, LineupPlayer, LineupSlotDef, LineupState

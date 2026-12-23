@@ -61,7 +61,7 @@ REPO_ROOT = BACKEND_ROOT.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from utils.espn_helpers import PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS  # noqa: E402
+from cv_core.espn_vocab import PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS  # noqa: E402
 
 NBA_CDN_SCHEDULE_URL = "https://cdn.nba.com/static/json/staticData/scheduleLeagueV2_1.json"
 

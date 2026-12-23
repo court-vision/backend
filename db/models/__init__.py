@@ -1,27 +1,15 @@
-# Import all models to ensure they are registered with the database
-from .users import User
-from .verifications import Verification
-from .leagues import League
-from .teams import Team
-from .lineups import Lineup
+"""The tables only the backend has a use for. The ones data-platform reads or writes too are in cv_core.db.models."""
+
 from .drafts import DraftPick, DraftSession
 from .roster_moves import RosterMove
 from .scheduled_pickups import ScheduledPickup
 from .stream_lanes import StreamLane, StreamLaneEvent
-from .lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
 
 __all__ = [
-    'User',
-    'Verification',
-    'League',
-    'Team',
-    'Lineup',
     'DraftSession',
     'DraftPick',
     'RosterMove',
     'ScheduledPickup',
     'StreamLane',
     'StreamLaneEvent',
-    'LineupSnapshot',
-    'LineupSnapshotPlayer',
 ]

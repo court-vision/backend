@@ -16,8 +16,8 @@ from peewee import (
 
 from db.base import BaseModel
 from db.models.ai_conversations import AiProposal
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 
 KINDS = ("keep", "block", "override", "pin")
 

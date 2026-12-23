@@ -26,7 +26,7 @@ import anthropic
 import httpx2
 import pytest
 
-from core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
+from cv_core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
 from core.settings import settings
 from services.ai import agent, agent_service, conversations, display, spend
 from services.ai.tools import ToolOutcome

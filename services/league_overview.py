@@ -33,11 +33,11 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from core.errors import AppError, BadRequestError
-from core.logging import get_logger
+from cv_core.errors import AppError, BadRequestError
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
-from utils.espn_helpers import POSITION_MAP, espn_scoring_format
+from cv_core.espn_vocab import POSITION_MAP, espn_scoring_format
 
 log = get_logger("league_overview")
 
@@ -371,7 +371,7 @@ async def read_league(league_info: LeagueInfo, *, roster_ids: Iterable[int] = ()
     """The league for one of the user's ESPN teams: standings, playoff picture, scoreboard,
     the team's schedule, and the rosters asked for (as ESPN has them now, or as they stood
     on a finished `day`, from the stored snapshots)."""
-    from services import schedule_service
+    from cv_core import schedule_service
     from services.espn_service import EspnService
     from services.lineup_snapshot_service import LineupSnapshotService
     from services.matchup_days import fantasy_today
@@ -573,9 +573,9 @@ def read_activity(q: ActivityQuery) -> dict[str, Any]:
     per-team summary over all of them. Sync: call through run_db."""
     from peewee import fn
 
-    from db.models.lineup_snapshots import LineupSnapshot
-    from db.models.move_outcomes import MoveOutcome
-    from db.models.nba.players import Player
+    from cv_core.db.models.lineup_snapshots import LineupSnapshot
+    from cv_core.db.models.move_outcomes import MoveOutcome
+    from cv_core.db.models.nba.players import Player
 
     league = (
         (MoveOutcome.provider == q.provider)

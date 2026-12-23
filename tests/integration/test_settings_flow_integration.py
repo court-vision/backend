@@ -14,13 +14,13 @@ from types import SimpleNamespace
 import pytest
 
 from api.v1.internal import notifications as route
-from core.errors import AppError
+from cv_core.errors import AppError
 from core.settings import settings
 from db.base import db, run_db
 from db.models.autopilot import Autopilot
-from db.models.notifications import NotificationPreference, NotificationTeamPreference
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.flows import SaveSettings
 from schemas.notifications import NotificationPreferenceReq, NotificationTeamPreferenceReq
 from services import flows_client, settings_flow

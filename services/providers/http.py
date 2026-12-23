@@ -12,11 +12,11 @@ import httpx
 import orjson
 import sentry_sdk
 
-from core.errors import AppError, BadRequestError, ProviderAuthError, ProviderError, ProviderTimeout
+from cv_core.errors import AppError, BadRequestError, ProviderAuthError, ProviderError, ProviderTimeout
 from core.http_phases import mark_shared, phase_hooks
 from core.inflight import InFlight, provider_write, write_epoch
-from core.logging import get_logger
-from core.resilience import ClientError, NetworkError, RateLimitError, ServerError
+from cv_core.logging import get_logger
+from cv_core.resilience import ClientError, NetworkError, RateLimitError, ServerError
 from core.settings import settings
 from core.telemetry import scrub_string
 from core.tracing import timed, waiting

@@ -317,7 +317,7 @@ def test_a_body_with_no_length_is_cut_at_the_cap(monkeypatch):
     """A chunked body declares no length: it is read only up to the cap."""
     import asyncio
 
-    from core.errors import AppError
+    from cv_core.errors import AppError
 
     monkeypatch.setattr(app_map, "MAX_MAP_BYTES", 10)
     read = []

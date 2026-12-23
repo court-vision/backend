@@ -13,7 +13,7 @@ from services import game_chance
 from services.games_service import GamesService
 from core import public_read_cache as caches
 from core.http_cache import Uncacheable, serve_cached, serialize_model, serve_cached_envelope
-from core.nba_calendar import nba_date_et
+from cv_core.nba_calendar import nba_date_et
 from core.responses import respond
 from core.rate_limit import limiter, PUBLIC_RATE_LIMIT
 

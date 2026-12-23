@@ -52,8 +52,8 @@ from pydantic import ValidationError
 
 from cv_core import flows
 from cv_core.flows import Command, Message
-from core.errors import ServiceUnavailableError
-from core.logging import get_logger
+from cv_core.errors import ServiceUnavailableError
+from cv_core.logging import get_logger
 from core.settings import settings
 
 log = get_logger("flows_client")

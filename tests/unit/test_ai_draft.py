@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import ConflictError, ServiceUnavailableError
+from cv_core.errors import ConflictError, ServiceUnavailableError
 from core.settings import settings
 from services.ai import agent, draft, tools
 

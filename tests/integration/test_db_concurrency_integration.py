@@ -9,7 +9,7 @@ import pytest
 
 from core.settings import settings
 from db import base as db_base
-from db.models.users import User
+from cv_core.db.models.users import User
 
 
 @pytest.mark.integration

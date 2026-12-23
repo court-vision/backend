@@ -16,8 +16,8 @@ import pytest
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.scheduled_pickups import ScheduledPickup
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.flows import SchedulePickup
 from services import pickup_flow
 from services import scheduled_pickup_service as pickups

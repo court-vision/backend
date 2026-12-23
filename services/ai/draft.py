@@ -57,9 +57,9 @@ from peewee import IntegrityError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from api.deps import OwnedDraftSessionContext, _owned_session
-from core.errors import AppError, ConflictError, ServiceUnavailableError
-from core.logging import get_logger
-from core.nba_calendar import nba_date_et
+from cv_core.errors import AppError, ConflictError, ServiceUnavailableError
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import nba_date_et
 from core.settings import settings
 from db.base import db, db_operation, run_db
 from db.models.dime_draft import AiDraftNote, AiDraftRoom

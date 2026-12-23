@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Optional
 
 from services.scoring.category_rank import RANKABLE_KEYS
 from services.scoring.models import CategoryDef
-from services.scoring.vocab import DEFAULT_CATEGORIES
+from cv_core.scoring_vocab import DEFAULT_CATEGORIES
 
 if TYPE_CHECKING:  # pragma: no cover
     from services.scoring.resolver import ResolvedScoring

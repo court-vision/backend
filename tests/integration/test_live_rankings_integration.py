@@ -9,19 +9,19 @@ from datetime import date
 
 import pytest
 
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from core.settings import settings
 from db.base import db
-from db.models.nba.daily_rankings import (
+from cv_core.db.models.nba.daily_rankings import (
     BOARD_CATEGORIES,
     BOARD_POINTS,
     SOURCE_CV,
     SOURCE_ESPN,
     DailyRanking,
 )
-from db.models.nba.player_profiles import PlayerProfile
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.player_profiles import PlayerProfile
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 from services.live_rankings_service import LiveRankingsService
 
 pytestmark = pytest.mark.integration

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.scheduled_pickup import PickupLane, SchedulePickupReq
@@ -713,7 +713,7 @@ def test_a_blocked_board_fails_for_a_lasting_reason_and_waits_for_a_passing_one(
 
 @pytest.mark.unit
 def test_a_missing_team_fails_the_row(h, monkeypatch):
-    from core.errors import NotFoundError
+    from cv_core.errors import NotFoundError
 
     def gone(team_id, user_id):
         raise NotFoundError("TEAM_NOT_FOUND", "Team not found")
@@ -929,7 +929,7 @@ def scheduling(h, monkeypatch):
     monkeypatch.setattr(svc, "_window_for", window_for)
     monkeypatch.setattr(pickup_flow, "schedule", flow_schedule)
     # The lineup reader maps an ESPN day through the season calendar; pin it to 2026-27 here.
-    from services import schedule_service
+    from cv_core import schedule_service
     monkeypatch.setattr(schedule_service, "date_for_espn_scoring_period",
                         lambda period, season=None: date(2026, 10, 20) + timedelta(days=int(period) - 1))
     h.boards = {None: state([player(JOKIC, "Nikola Jokic", UT, game=True, started=True),
@@ -1029,7 +1029,7 @@ def test_schedule_refuses_a_player_on_another_team_or_unknown(scheduling):
 
 @pytest.mark.unit
 def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(scheduling, monkeypatch):
-    from core.errors import AppError
+    from cv_core.errors import AppError
     from services.ai import proposals
     h = scheduling
     seen = SimpleNamespace(for_send=[], sent=[], refuse=None)
@@ -1119,7 +1119,7 @@ def cancelling(monkeypatch):
 
 @pytest.mark.unit
 def test_cancel_outcomes(h, cancelling):
-    from core.errors import NotFoundError
+    from cv_core.errors import NotFoundError
     resp = run(svc.ScheduledPickupService.cancel(TEAM, 5))
     assert cancelling.asked == [(21, 5)] and resp.data.status == "cancelled" and "cancelled" in resp.message
 
@@ -1141,7 +1141,7 @@ def test_cancel_outcomes(h, cancelling):
 
 @pytest.mark.unit
 def test_dimes_cancel_chip_is_checked_as_this_pickup_first_and_marked_sent_once_cancelled(h, monkeypatch, cancelling):
-    from core.errors import ConflictError
+    from cv_core.errors import ConflictError
     from services.ai import proposals, steering as ai_steering
     asked, sent, refuse = [], [], []
 

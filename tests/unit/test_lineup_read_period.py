@@ -16,12 +16,12 @@ from types import SimpleNamespace
 import pytest
 import pytz
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
 from services import lineup_read_service as svc
 from services import stream_rank
 from services.stream_rank import PlayerPrices, RosterPrices
-from utils.espn_helpers import PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
+from cv_core.espn_vocab import PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 from tests.conftest import espn_roster_filter
 
 SWID = "{ABCDEF01-2345-6789-ABCD-EF0123456789}"

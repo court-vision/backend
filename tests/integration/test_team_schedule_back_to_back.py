@@ -16,12 +16,12 @@ import pytest
 from freezegun import freeze_time
 from peewee import OperationalError
 
-from core.nba_calendar import nba_date_et
+from cv_core.nba_calendar import nba_date_et
 from core.settings import get_settings, settings as app_settings
 from db.base import db
-from db.models.nba.games import FANTASY_SEASON_TYPES, Game
-from db.models.nba.team_stats import TeamStats
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES, Game
+from cv_core.db.models.nba.team_stats import TeamStats
+from cv_core.db.models.nba.teams import NBATeam
 from schemas.common import ApiStatus
 from schemas.teams import ScheduleGame, TeamScheduleData, TeamScheduleResp
 from services.team_schedule_service import TeamScheduleService
@@ -39,7 +39,7 @@ def _schedule_before_the_fix(team_abbrev: str, upcoming: bool = False, limit: in
     if not team:
         return TeamScheduleResp(status=ApiStatus.NOT_FOUND, message=f"Team '{team_id}' not found", data=None)
 
-    from services.schedule_service import get_matchup_by_number
+    from cv_core.schedule_service import get_matchup_by_number
     settings = get_settings()
     if upcoming:
         start_date = nba_date_et()

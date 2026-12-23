@@ -35,22 +35,22 @@ from typing import Any, Awaitable, Callable, Collection, Literal, Optional, Unio
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from api.deps import OwnedTeamContext, ensure_team_owned, load_owned_league_info
-from core.errors import AppError
-from core.logging import get_logger
+from cv_core.errors import AppError
+from cv_core.logging import get_logger
 from db.base import db_operation, run_db
-from db.models.nba.games import Game
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.player_projections import PlayerProjection
-from db.models.nba.players import Player
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_projections import PlayerProjection
+from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.streamer import StreamerMode
-from core.nba_calendar import EASTERN, nba_date_et
+from cv_core.nba_calendar import EASTERN, nba_date_et
 from core.settings import settings
 from services.draft_service import DraftService
 from services.game_context import GameContext
 from services.matchup_service import MatchupService
 from services.public_market_service import PublicMarketService, _snapshot_date
-from services.schedule_service import get_matchup_by_number, get_streaming_matchup
+from cv_core.schedule_service import get_matchup_by_number, get_streaming_matchup
 from services import matchup_whatif, move_ledger, roster_protection
 from services import news_service
 from services.ai import (

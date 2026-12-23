@@ -105,7 +105,7 @@ def _patches(loaded: Any, model: Optional[str]) -> ExitStack:
 
 
 async def header_line() -> str:
-    from core.nba_calendar import nba_date_et
+    from cv_core.nba_calendar import nba_date_et
     from services.ai import agent
     from services.ai.service import _season_line
 

@@ -4,7 +4,7 @@ Clerk JWT Token Verification Module
 This module handles verification of Clerk-issued JWT tokens for API authentication.
 It fetches Clerk's JWKS (JSON Web Key Set) and validates tokens using RS256.
 
-Failures raise `core.errors` exceptions, rendered as the standard envelope:
+Failures raise `cv_core.errors` exceptions, rendered as the standard envelope:
 missing/invalid/expired tokens are 401 (`AUTH_REQUIRED`, `INVALID_TOKEN`,
 `TOKEN_EXPIRED`); a JWKS outage is 503 `AUTH_UNAVAILABLE`; a write from the app
 map's crawl is 403 `APP_MAP_READ_ONLY`.
@@ -29,8 +29,8 @@ from fastapi import Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from typing import Optional
 
-from core.errors import AppError, AuthenticationError, AuthorizationError, ServiceUnavailableError
-from core.logging import get_logger
+from cv_core.errors import AppError, AuthenticationError, AuthorizationError, ServiceUnavailableError
+from cv_core.logging import get_logger
 from core.settings import settings
 from core.tracing import timed
 

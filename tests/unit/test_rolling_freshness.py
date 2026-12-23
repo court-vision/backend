@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from db.models.nba.player_rolling_stats import PlayerRollingStats
+from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
 from services.player_service import scaled_min_games
 
 

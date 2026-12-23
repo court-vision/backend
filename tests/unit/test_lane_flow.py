@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from schemas.flows import LANE_CHANGE, LANE_START, ChangeLane, LaneAnswer, StartLane
 from services import flows_client, lane_flow
 from services import stream_lane_service as svc

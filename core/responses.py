@@ -13,7 +13,7 @@ feeds the `http_request` log line.
 Rule: an empty state is a SUCCESS envelope with `data: null` / `[]` and a
 `message` ("No current matchup found", "No 2026-27 data yet") -> 200. Only
 failures get 4xx/5xx. A failure the service can name should be *raised* as a
-`core.errors.AppError` (the handlers log it and stamp the correlation id);
+`cv_core.errors.AppError` (the handlers log it and stamp the correlation id);
 `respond` covers envelopes that still carry their status themselves, such as
 the roster writes' `ROSTER_*` codes and rankings' BAD_REQUEST.
 
@@ -29,7 +29,7 @@ from typing import Union
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from schemas.common import ApiStatus, BaseResponse
 
 ERROR_CODE_HEADER = "X-Error-Code"

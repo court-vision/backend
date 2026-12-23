@@ -56,7 +56,7 @@ from typing import Collection, Mapping, NamedTuple, Optional, Sequence
 
 import pytz
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.daily_actions import (
@@ -69,7 +69,8 @@ from schemas.daily_actions import (
 from schemas.availability import Verdict
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
-from services import day_plan, flagged_drops, roster_protection, schedule_service, steering
+from cv_core import schedule_service
+from services import day_plan, flagged_drops, roster_protection, steering
 from services.acquisitions import budget_block
 from services.availability_service import SITS, SOURCE_WORDS, AvailabilityService, planner_verdicts
 from services.lineup_editor_service import (

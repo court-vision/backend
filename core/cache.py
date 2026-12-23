@@ -39,7 +39,7 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Hashable, Optional
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 
 log = get_logger("cache")
 

@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 from typing import Awaitable, Callable, Optional, Sequence
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from schemas.lineup_editor import LineupState
 
 log = get_logger("write_readback")

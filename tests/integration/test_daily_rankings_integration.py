@@ -12,14 +12,14 @@ import pytest
 from peewee import IntegrityError
 
 from db.base import db
-from db.models.nba.daily_rankings import (
+from cv_core.db.models.nba.daily_rankings import (
     BOARD_CATEGORIES,
     BOARD_POINTS,
     SOURCE_CV,
     SOURCE_ESPN,
     DailyRanking,
 )
-from db.models.nba.players import Player
+from cv_core.db.models.nba.players import Player
 
 pytestmark = pytest.mark.integration
 

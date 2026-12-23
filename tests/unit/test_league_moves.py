@@ -10,7 +10,7 @@ import httpx
 import pytest
 from typestry import features
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.league_moves import LeagueMoveTestData, LeagueTradesData
 from services import league_moves as lm

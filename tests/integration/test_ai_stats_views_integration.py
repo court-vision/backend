@@ -29,12 +29,12 @@ from cv_core.transformers.fantasy_points import calculate_fantasy_points
 from peewee import InternalError
 
 from db.base import db
-from db.models.nba.games import Game
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.player_history import PlayerHistory
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_history import PlayerHistory
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 from services.ai.stats import catalog, query
 from services.ai.stats.catalog import GAMES_VIEW, METRICS, SEASONS_VIEW
 from services.ai.stats.compiler import GAME_METRICS, StatsSpec

@@ -23,8 +23,8 @@ from db.migrate import MIGRATIONS_DIR
 from db.models.roster_protections import RosterProtection
 from db.models.scheduled_pickups import ScheduledPickup
 from db.models.stream_lanes import StreamLane
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
 from services import roster_protection as svc

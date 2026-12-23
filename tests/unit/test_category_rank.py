@@ -8,7 +8,7 @@ import pytest
 
 from services.scoring.category_rank import RANKABLE_KEYS, check_rankable
 from services.scoring.models import CategoryDef
-from services.scoring.vocab import DEFAULT_CATEGORIES, STATS
+from cv_core.scoring_vocab import DEFAULT_CATEGORIES, STATS
 
 
 def _cats(*keys: str) -> list[CategoryDef]:

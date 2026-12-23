@@ -117,7 +117,7 @@ def test_a_week_number_reads_the_finished_week_and_none_reads_the_current(authed
 
 @pytest.mark.api
 def test_a_week_not_stored_is_a_404(authed_client, owned, monkeypatch):
-    from core.errors import NotFoundError
+    from cv_core.errors import NotFoundError
     from services import past_week_service
 
     async def past(team, period):

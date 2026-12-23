@@ -2,11 +2,11 @@
 Service for NBA team roster data.
 """
 
-from core.logging import get_logger
-from db.models.nba.teams import NBATeam
-from db.models.nba.players import Player
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.player_injuries import PlayerInjury
+from cv_core.logging import get_logger
+from cv_core.db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.player_injuries import PlayerInjury
 from db.base import DB_RUNTIME_ERRORS, db_operation
 from schemas.common import ApiStatus
 from schemas.teams import NBATeamRosterResp, NBATeamRosterData, NBATeamRosterPlayer

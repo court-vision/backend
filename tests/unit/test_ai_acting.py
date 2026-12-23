@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import AppError, ProviderAuthError
+from cv_core.errors import AppError, ProviderAuthError
 from core.settings import settings
 from schemas.lineup_editor import AcquisitionState
 from services.ai import acting, autonomy, decisions, levels, proposals

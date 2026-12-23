@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import db_operation, run_db
 from services.lineup_planner import Plan
 
@@ -174,7 +174,7 @@ def _live(team_id: int, today: date) -> list[Any]:
 
 
 async def live_rows(team_id: int, today: Optional[date] = None) -> list[Any]:
-    from services import schedule_service
+    from cv_core import schedule_service
     return await _live(team_id, today or schedule_service.get_nba_today())
 
 

@@ -22,7 +22,7 @@ from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 from schemas.league_moves import LeagueMoveTestData
