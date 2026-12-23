@@ -45,7 +45,7 @@ jobs:
 
       # Who reads which message is found in the readers' code, for the ops dashboard's Messages page
       - name: Say which of the features service's messages are used here
-        uses: court-vision/typestry/uses@c29e69b903bec3814b0284cab2bd31bd2b9eae83
+        uses: court-vision/typestry/uses@3c8577fb8677cdf47c2d91f06f528e8372203232
         with:
           reader: backend
 
@@ -73,21 +73,21 @@ jobs:
           name: contracts
 
       - name: Publish the contract
-        uses: court-vision/typestry@c29e69b903bec3814b0284cab2bd31bd2b9eae83
+        uses: court-vision/typestry@3c8577fb8677cdf47c2d91f06f528e8372203232
         with:
           service: backend
           document: backend.json
           key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
 
       - name: Check the API against open tabs, and publish it from main
-        uses: court-vision/typestry@c29e69b903bec3814b0284cab2bd31bd2b9eae83
+        uses: court-vision/typestry@3c8577fb8677cdf47c2d91f06f528e8372203232
         with:
           service: backend-api
           document: backend-api.json
           key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
 
       - name: Tell it which messages are used here
-        uses: court-vision/typestry/tell@c29e69b903bec3814b0284cab2bd31bd2b9eae83
+        uses: court-vision/typestry/tell@3c8577fb8677cdf47c2d91f06f528e8372203232
         with:
           reader: backend
           key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
