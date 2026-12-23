@@ -76,6 +76,10 @@ class PlayerAvailability(BaseModel):
     previous_verdict = CharField(max_length=12, null=True)
     changed_at = DateTimeField(default=_now)       # last time `verdict` changed
     updated_at = DateTimeField(default=_now)
+    # Migration 0083: when `verdict` or `expected_return` last moved, and when a verdict change was
+    # last news on the game's own date
+    moved_at = DateTimeField(null=True)
+    news_at = DateTimeField(null=True)
 
     class Meta:
         table_name = "player_availability"

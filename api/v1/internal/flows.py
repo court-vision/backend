@@ -11,6 +11,9 @@ service with the shared pipeline bearer token.
     POST /v1/internal/flows/asks/{team}/store       store what the user asked Dime to do, under its id
     POST /v1/internal/flows/asks/{team}/cancel      call one off
     POST /v1/internal/flows/asks/{team}/run         start the team's asks that are due
+    POST /v1/internal/flows/late-scratches/answer   the swap a verdict change calls for, on every team
+    POST /v1/internal/flows/teams/{team}/look       a look at a team Dime runs: a check-in that is due
+    POST /v1/internal/flows/accounts/{user}/save    store settings a user saved
     POST /v1/internal/flows/questions/redact        the daily sweep of old question texts
     POST /v1/internal/flows/timers                  every timer the rows call for
 
@@ -35,15 +38,30 @@ from schemas.flows import (
     ChangeLane,
     LaneAnswer,
     LaneStepResp,
+    LookAtTeam,
     PickupAnswer,
     PickupStepResp,
     RetentionStepResp,
+    SaveSettings,
     ScheduleAsk,
     SchedulePickup,
+    ScratchedPlayer,
+    ScratchStepResp,
+    SettingsStepResp,
     StartLane,
+    TeamStepResp,
     TimersStepResp,
 )
-from services import ask_flow, flow_timers, lane_flow, pickup_flow, retention_flow
+from services import (
+    ask_flow,
+    flow_timers,
+    lane_flow,
+    late_scratch_flow,
+    pickup_flow,
+    retention_flow,
+    settings_flow,
+    team_flow,
+)
 
 router = APIRouter(prefix="/flows", tags=["internal flows"], dependencies=[Security(verify_pipeline_token)])
 
@@ -112,6 +130,29 @@ async def cancel_ask(team_id: int, req: CancelAsk):
 async def run_asks(team_id: int):
     """Start the team's oldest ask that is due, as a check-in that goes on by itself."""
     return _ask(await ask_flow.run(team_id))
+
+
+@router.post("/late-scratches/answer", response_model=ScratchStepResp)
+async def answer_late_scratch(req: ScratchedPlayer):
+    """Make, or suggest, the swap a verdict change calls for on every team that wants one, once each."""
+    got = await late_scratch_flow.answer(req)
+    return ScratchStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
+
+
+@router.post("/teams/{team_id}/look", response_model=TeamStepResp)
+async def look_at_team(team_id: int, req: LookAtTeam):
+    """Look at a team Dime runs: record what came in about its players, start a check-in that is due, and say
+    when to look next."""
+    got = await team_flow.look(team_id, req)
+    return TeamStepResp(status=ApiStatus.SUCCESS, message=got.did, data=got)
+
+
+@router.post("/accounts/{user_id}/save", response_model=SettingsStepResp)
+async def save_settings(user_id: int, req: SaveSettings):
+    """Store the settings a user saved, and say which objects have to look again. Run again, it answers as it
+    did."""
+    got = await settings_flow.save_step(user_id, req)
+    return SettingsStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
 
 
 @router.post("/questions/redact", response_model=RetentionStepResp)

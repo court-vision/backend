@@ -3,6 +3,7 @@ Notification API Routes
 
 Endpoints for managing notification preferences, and the devices that get alerts as push
 notifications (migration 0074: the Account desk turns push on in a browser, tests it, turns it off).
+A save of preferences goes through services/settings_flow.py, since what is due on a team rests on them.
 Uses Clerk authentication (same as teams, matchups, etc.).
 """
 
@@ -38,6 +39,7 @@ from schemas.notifications import (
     PushTestResp,
     PushTestResponse,
 )
+from services import settings_flow
 from services.notification_service import PUSH_URL_TEAM, NotificationService
 
 # Devices an account keeps; turning push on in one more drops the oldest
@@ -47,12 +49,9 @@ MAX_PUSH_DEVICES = 10
 router = APIRouter(prefix="/notifications", tags=["notifications"])
 
 
-def _stored(channels: Optional[dict]) -> Optional[dict]:
-    """Picks as the `channels` column keeps them: in the table's order, and NULL for none (every
-    alert goes by the next level)."""
-    if channels is None:
-        return None
-    return check_channels(channels) or None
+def _picks(stored: Optional[dict]) -> dict[str, str]:
+    """The channel picks of a row in the table's order (the column keeps its own)."""
+    return check_channels(parse_channels(stored))
 
 
 def _prefs_resp(prefs: NotificationPreference) -> NotificationPreferenceResp:
@@ -64,7 +63,7 @@ def _prefs_resp(prefs: NotificationPreference) -> NotificationPreferenceResp:
         daily_actions_level=prefs.daily_actions_level,
         email=prefs.email,
         delivery=prefs.delivery or "email",
-        channels=parse_channels(prefs.channels),
+        channels=_picks(prefs.channels),
     )
 
 
@@ -78,7 +77,7 @@ def _team_resp(row: NotificationTeamPreference) -> NotificationTeamPreferenceRes
         late_scratch_level=row.late_scratch_level,
         daily_actions_level=row.daily_actions_level,
         email=row.email,
-        channels=parse_channels(row.channels) or None,
+        channels=_picks(row.channels) or None,
     )
 
 
@@ -104,57 +103,24 @@ def get_preferences(user: UserContext = Depends(get_db_user)):
     )
 
 
+def _account_row(user_id: int) -> Optional[NotificationPreference]:
+    return NotificationPreference.get_or_none(NotificationPreference.user == user_id)
+
+
 @router.put("/preferences", response_model=NotificationPreferenceResponse)
-@db_operation("notifications.update_preferences")
-def update_preferences(
+async def update_preferences(
     req: NotificationPreferenceReq,
     user: UserContext = Depends(get_db_user),
 ):
     """Create or update notification preferences for the current user."""
     user_id = user.user_id
-
-    prefs = (
-        NotificationPreference.select()
-        .where(NotificationPreference.user == user_id)
-        .first()
-    )
-
-    if prefs:
-        # Only the fields the caller sent are written, so a save of one setting (the channels
-        # table's) leaves the rest as stored. A null level, delivery or channels keeps the stored
-        # value too, as before; a null email clears the address.
-        supplied = req.model_dump(exclude_unset=True)
-        for keep_on_null in ("late_scratch_level", "daily_actions_level", "delivery", "channels"):
-            if keep_on_null in supplied and supplied[keep_on_null] is None:
-                del supplied[keep_on_null]
-        if "channels" in supplied:
-            supplied["channels"] = _stored(supplied["channels"])
-        for field, value in supplied.items():
-            setattr(prefs, field, value)
-        # Only those columns go in the UPDATE: a request that left `channels` out can't write
-        # back the picks it loaded over ones another request saved in between
-        if supplied:
-            prefs.save(only=[*supplied, "updated_at"])
-    else:
-        prefs = NotificationPreference.create(
-            user=user_id,
-            lineup_alerts_enabled=req.lineup_alerts_enabled,
-            alert_minutes_before=req.alert_minutes_before,
-            auto_lineup_enabled=req.auto_lineup_enabled,
-            late_scratch_level=req.late_scratch_level or "off",
-            daily_actions_level=req.daily_actions_level or "off",
-            email=req.email,
-            # Left out: not picked yet, so the first device still sets Both
-            delivery=req.delivery,
-            channels=_stored(req.channels),
-        )
-
-    data = _prefs_resp(prefs)
+    await settings_flow.put(user_id, "account", req.model_dump(mode="json", exclude_unset=True))
+    prefs = await run_db("notifications.update_preferences", _account_row, user_id)
 
     return NotificationPreferenceResponse(
         status=ApiStatus.SUCCESS,
         message="Notification preferences updated",
-        data=data,
+        data=_prefs_resp(prefs) if prefs is not None else NotificationPreferenceResp(),
     )
 
 
@@ -178,95 +144,56 @@ def get_team_preferences(user: UserContext = Depends(get_db_user)):
     )
 
 
+def _owns(user_id: int, team_id: int) -> bool:
+    return Team.select().where((Team.team_id == team_id) & (Team.user_id == user_id)).exists()
+
+
+def _team_row(user_id: int, team_id: int) -> Optional[NotificationTeamPreference]:
+    return NotificationTeamPreference.get_or_none(
+        (NotificationTeamPreference.user == user_id) & (NotificationTeamPreference.team_id == team_id)
+    )
+
+
 @router.put("/team-preferences/{team_id}", response_model=NotificationTeamPreferenceSingleResponse)
-@db_operation("notifications.upsert_team_preference")
-def upsert_team_preference(
+async def upsert_team_preference(
     team_id: int,
     req: NotificationTeamPreferenceReq,
     user: UserContext = Depends(get_db_user),
 ):
     """Create or update a team-level notification preference override."""
     user_id = user.user_id
-
-    # Verify team belongs to user
-    team = (
-        Team.select()
-        .where((Team.team_id == team_id) & (Team.user_id == user_id))
-        .first()
+    not_found = NotificationTeamPreferenceSingleResponse(
+        status=ApiStatus.NOT_FOUND,
+        message="Team not found",
+        data=None,
     )
-    if not team:
-        return NotificationTeamPreferenceSingleResponse(
-            status=ApiStatus.NOT_FOUND,
-            message="Team not found",
-            data=None,
-        )
-
-    # Upsert
-    existing = (
-        NotificationTeamPreference.select()
-        .where(
-            (NotificationTeamPreference.user == user_id)
-            & (NotificationTeamPreference.team_id == team_id)
-        )
-        .first()
-    )
-
-    # Only the fields the caller actually sent are written, as the request model promises: an
-    # omitted field keeps whatever the override already held, while an explicit null clears it
-    # back to the global preference.
-    supplied = req.model_dump(exclude_unset=True)
-    if "channels" in supplied:
-        supplied["channels"] = _stored(supplied["channels"])
-
-    if existing:
-        for field, value in supplied.items():
-            setattr(existing, field, value)
-        if supplied:  # only the columns sent, as on the account's row
-            existing.save(only=[*supplied, "updated_at"])
-        row = existing
-    else:
-        row = NotificationTeamPreference.create(user=user_id, team_id=team_id, **supplied)
-
-    data = _team_resp(row)
+    if not await run_db("notifications.owns_team", _owns, user_id, team_id):
+        return not_found
+    await settings_flow.put(user_id, "team", req.model_dump(mode="json", exclude_unset=True), team_id)
+    row = await run_db("notifications.upsert_team_preference", _team_row, user_id, team_id)
+    if row is None:     # put back to the account's meanwhile
+        return not_found
 
     return NotificationTeamPreferenceSingleResponse(
         status=ApiStatus.SUCCESS,
         message="Team preference override saved",
-        data=data,
+        data=_team_resp(row),
     )
 
 
 @router.delete("/team-preferences/{team_id}")
-@db_operation("notifications.delete_team_preference")
-def delete_team_preference(
+async def delete_team_preference(
     team_id: int,
     user: UserContext = Depends(get_db_user),
 ):
     """Delete a team-level override, reverting that team to global defaults."""
     user_id = user.user_id
-
-    # Verify team belongs to user
-    team = (
-        Team.select()
-        .where((Team.team_id == team_id) & (Team.user_id == user_id))
-        .first()
-    )
-    if not team:
+    if not await run_db("notifications.owns_team", _owns, user_id, team_id):
         return {"status": ApiStatus.NOT_FOUND.value, "message": "Team not found"}
-
-    deleted = (
-        NotificationTeamPreference.delete()
-        .where(
-            (NotificationTeamPreference.user == user_id)
-            & (NotificationTeamPreference.team_id == team_id)
-        )
-        .execute()
-    )
-
-    if deleted:
-        return {"status": ApiStatus.SUCCESS.value, "message": "Team preference override deleted"}
-    else:
+    if await run_db("notifications.team_preference", _team_row, user_id, team_id) is None:
         return {"status": ApiStatus.NOT_FOUND.value, "message": "No override found for this team"}
+    await settings_flow.put(user_id, "team_default", {}, team_id)
+    return {"status": ApiStatus.SUCCESS.value, "message": "Team preference override deleted"}
 
 
 # ------------------------------- push devices ------------------------------- #

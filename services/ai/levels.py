@@ -165,6 +165,9 @@ def check(change: Change) -> Change:
             levels[row] = level
     if change.checkins is not None and checkins != change.checkins:
         raise AppError("AI_AUTOPILOT_INVALID", "checkins and levels.checkins disagree", status_code=422)
+    if change.autopilot is True and checkins is False:
+        # Switching autopilot on switches check-ins on. With both sent, a save that ran twice would end otherwise than one
+        raise AppError("AI_AUTOPILOT_INVALID", "Autopilot runs on check-ins: it can't go on with them off", status_code=422)
     if checkins is None and change.autopilot is None and not levels:
         raise AppError("AI_AUTOPILOT_INVALID", "Nothing to change: send checkins, autopilot or levels",
                        status_code=422)
@@ -178,9 +181,9 @@ def _features_on(user_id: int, now: datetime) -> None:
      .execute())
 
 
-@db_operation("ai.levels_apply")
-def apply(team_id: int, user_id: int, change: Change, now: datetime) -> Autopilot:
-    """Write a checked change in one transaction; returns the team's row as it now stands."""
+def write(team_id: int, user_id: int, change: Change, now: datetime) -> Autopilot:
+    """Write a checked change in one transaction; returns the team's row as it now stands. Written twice, it
+    leaves what it left the first time (services/settings_flow.py runs it as a step that may run again)."""
     with db.atomic():
         row = Autopilot.get_or_none(Autopilot.team_id == team_id)
         if row is None:
@@ -239,8 +242,8 @@ def apply(team_id: int, user_id: int, change: Change, now: datetime) -> Autopilo
          .where(Autopilot.team_id == team_id).execute())
         if checkins is True and row.paused_at is not None:
             # Resumed (a pause Dime made itself included): what fell due while it was paused is not missed.
-            # The schedule looks at the team now (its next look, migration 0070's checkin.due), which
-            # starts a check-in whose window is open and writes the next one's time
+            # The schedule looks at the team now (its next look: the Team object's time, and migration
+            # 0070's checkin.due), which starts a check-in whose window is open and writes the next one's time
             (Autopilot.update(paused_at=None, paused_by=None, paused_reason=None, active_since=now, updated_at=now,
                               user_id=user_id, next_checkin_at=now)
              .where(Autopilot.team_id == team_id).execute())
@@ -254,6 +257,12 @@ def apply(team_id: int, user_id: int, change: Change, now: datetime) -> Autopilo
             Autopilot.update(next_checkin_at=now).where(Autopilot.team_id == team_id).execute()
             after = Autopilot.get(Autopilot.team_id == team_id)
         return after
+
+
+@db_operation("ai.levels_apply")
+def apply(team_id: int, user_id: int, change: Change, now: datetime) -> Autopilot:
+    """`write`, off the event loop."""
+    return write(team_id, user_id, change, now)
 
 
 def _listens(row: Autopilot) -> bool:

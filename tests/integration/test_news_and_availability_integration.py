@@ -139,6 +139,7 @@ def test_0035_rollback_applies_and_the_forward_file_restores_it(integration_db):
     day_to_day_forward = (Path(MIGRATIONS_DIR) / "0061__day_to_day_verdict.sql").read_text()
     claims_forward = (Path(MIGRATIONS_DIR) / "0062__news_claims.sql").read_text()
     claims_rollback = (Path(MIGRATIONS_DIR) / "0062__news_claims.rollback.sql").read_text()
+    times_forward = (Path(MIGRATIONS_DIR) / "0083__polls_and_teams_in_flows.sql").read_text()
     assert _tables() == set(NEW_TABLES) and _trigger_column()
     try:
         with db.atomic():
@@ -152,6 +153,7 @@ def test_0035_rollback_applies_and_the_forward_file_restores_it(integration_db):
             db.execute_sql(daily_forward)           # and 0057 after that ('daily_actions')
             db.execute_sql(day_to_day_forward)      # and 0061 the verdict CHECKs ('day_to_day')
             db.execute_sql(claims_forward)          # and 0062 the claims read from the items
+            db.execute_sql(times_forward)           # and 0083 when a verdict moved and was news
     assert _tables() == set(NEW_TABLES) and _trigger_column()
     with db.atomic():
         db.execute_sql(forward)                     # idempotent: a second apply is a no-op

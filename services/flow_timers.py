@@ -16,6 +16,7 @@ from datetime import timezone
 from db.base import db, run_db
 from schemas.flows import Timer, Timers
 from services import retention_flow
+from services.team_flow import TEAM_TIMES_SQL
 
 # One row per object: which kind, its key, and when its next step is due. A row that is already due says so.
 TIMERS_SQL = """
@@ -27,6 +28,8 @@ FROM usr.stream_lanes WHERE status = 'active' AND next_decision_at IS NOT NULL G
 UNION ALL
 SELECT 'Ask', team_id::text, MIN(due_at)
 FROM usr.ai_asks WHERE state = 'pending' GROUP BY team_id
+UNION ALL
+SELECT 'Team', team_id::text, at FROM (""" + TEAM_TIMES_SQL + """) teams
 ORDER BY 1, 2
 """
 

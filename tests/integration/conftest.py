@@ -48,6 +48,7 @@ def clean_tables(integration_db):
             usr.lineup_snapshot_players,
             usr.lineup_snapshots,
             usr.roster_moves,
+            usr.late_scratches,
             usr.lineups,
             usr.teams,
             usr.leagues,

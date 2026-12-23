@@ -17,8 +17,9 @@ The rows follow the roster three ways:
 A move made on ESPN itself shows at the team's next look, three or more a day.
 
 The endpoint stays the judge: services/ai/events.receive reads the live roster again before it
-records anything. A team the server would not run (its owner without CV AI access, or the kill
-switches off) has its rows dropped there (`drop`, `drop_all`), so its players start nothing.
+records anything, and goes by the one stored here when ESPN can't be read (`last_read`). A team the
+server would not run (its owner without CV AI access, or the kill switches off) has its rows dropped
+there (`drop`, `drop_all`), so its players start nothing.
 
 None of these raises: a failed write is logged, and the roster is written again at the next read.
 """
@@ -122,6 +123,22 @@ async def stored(team_id: int) -> bool:
     except Exception as exc:
         log.warning("ai_roster_stored_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
         return True
+
+
+@db_operation("ai.rosters_last_read")
+def _last_read_op(team_id: int) -> frozenset[int]:
+    return frozenset(p for (p,) in db.execute_sql(
+        "SELECT player_id FROM usr.autopilot_rosters WHERE team_id = %s", (team_id,)).fetchall())
+
+
+async def last_read(team_id: int) -> Optional[frozenset[int]]:
+    """The team's stored roster (NBA ids), for when ESPN can't be read. None when none is stored, or the
+    database can't say."""
+    try:
+        return await _last_read_op(team_id) or None
+    except Exception as exc:
+        log.warning("ai_roster_last_read_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
+        return None
 
 
 @db_operation("ai.rosters_drop")

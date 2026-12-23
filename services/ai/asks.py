@@ -469,7 +469,8 @@ async def run_team(team_id: int, now: Optional[datetime] = None) -> dict[str, An
         for row in due:
             out["closed"] += bool(await close(row.id, SKIPPED, OFF, now))
         return out
-    await checkins.sweep_team(team_id, now)
+    for dead in await checkins.sweep_team(team_id, now):
+        await checkins._look_again(team_id, dead)
     failed: list[int] = []
     for row in due:
         if out["started"] and _aware(row.due_at) >= now - GRACE:

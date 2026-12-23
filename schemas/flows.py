@@ -1,7 +1,8 @@
 """
 The messages of the durable flows on Restate (Backboard row `restate-flows`): what the backend sends
 the flows service as commands, and what its step routes (api/v1/internal/flows.py) take and answer.
-Scheduled pickups, stream lanes and what the user asks Dime to do at a time.
+Scheduled pickups, stream lanes, what the user asks Dime to do at a time, a user's settings, the teams Dime
+runs, and the swap a late scratch calls for.
 
 These models are the only place a message is described. `api/contract.py` writes them out as the
 backend's contract, the type registry generates the flows service's Go types from that, and CI
@@ -34,6 +35,9 @@ type TeamId = Annotated[int, Field(gt=0, description="a team someone saved in Co
                                                      "not an NBA team")]
 type EspnPlayerId = Annotated[int, Field(gt=0, description="a player in ESPN's numbering, not the NBA's "
                                                            "(nba.players.id)")]
+type NbaPlayerId = Annotated[int, Field(gt=0, description="a player in the NBA's numbering (nba.players.id), not "
+                                                          "ESPN's")]
+type NewsItemId = Annotated[int, Field(gt=0, description="a stored news item (nba.news_items.id)")]
 type EspnDayId = Annotated[int, Field(gt=0, description="a day of the season in ESPN's count (its scoringPeriodId)")]
 type PickupId = Annotated[int, Field(gt=0, description="a scheduled pickup (usr.scheduled_pickups.id)")]
 type LaneId = Annotated[int, Field(gt=0, description="a stream lane (usr.stream_lanes.id)")]
@@ -338,6 +342,107 @@ class AskStepResp(BaseResponse):
     data: Optional[AskAnswer] = None
 
 
+# ------------------------------- late scratches ------------------------------- #
+
+type ScratchOutcome = Annotated[
+    Literal["answered", "again", "superseded", "known"],
+    Field(description="What the step did about a verdict change. An answer, never an error, so nothing retries a "
+                      "step that gave one."),
+    Words({
+        "answered": "every team that wants it has had its swap or its email",
+        "again": "some teams couldn't be answered yet (ESPN was busy, or another swap held the team): ask again at "
+                 "`due_at`. The others are done",
+        "superseded": "the verdict has moved on since, so this change calls for nothing",
+        "known": "it was answered before, or his game has tipped: there is nothing left to do",
+    }),
+]
+
+
+class ScratchedPlayer(Message):
+    """A player's verdict for a game not yet tipped has changed: the swap it calls for, on every team that
+    wants one."""
+
+    player_id: NbaPlayerId
+    """who"""
+    game_date: date
+    """the night of his game, an Eastern date"""
+    verdict: str
+    """what it is now (out, doubtful, available)"""
+    previous_verdict: Optional[str] = None
+    """what it was; none: he had no verdict before"""
+    reason: Optional[str] = None
+    """the injury, as the source words it"""
+    source: Optional[str] = None
+    """which source decided it"""
+    changed_at: AwareDatetime
+    """when it changed: with the player and the night, which change this is"""
+
+
+class ScratchAnswer(Message):
+    """What came of a verdict change."""
+
+    outcome: ScratchOutcome
+    """what happened"""
+    teams: int = 0
+    """how many teams this step answered"""
+    applied: int = 0
+    """how many of them had a swap made"""
+    emailed: int = 0
+    """how many owners were emailed"""
+    due_at: Optional[AwareDatetime] = None
+    """again: when to ask again. None once his game day is over"""
+
+
+class ScratchStepResp(BaseResponse):
+    """The envelope around a late scratch's answer."""
+
+    data: Optional[ScratchAnswer] = None
+
+
+# ------------------------------- the teams Dime runs ------------------------------- #
+
+
+class VerdictKey(Message):
+    """A player's verdict for one night, by its key: the rest is read from the database."""
+
+    player_id: NbaPlayerId
+    """who"""
+    game_date: date
+    """the night, an Eastern date"""
+
+
+class LookAtTeam(Message):
+    """What has come in about a team's players since the last look that was answered."""
+
+    verdicts: list[VerdictKey]
+    """the players whose verdict changed"""
+    news: list[NewsItemId]
+    """the news items about its players"""
+
+
+class TeamAnswer(Message):
+    """What a look at a team Dime runs did: started a check-in, or didn't."""
+
+    did: str
+    """what it did or found, in words, for the logs"""
+    due_at: Optional[AwareDatetime] = None
+    """when the team is looked at next: its next check-in, or when the one now running is given up on. None:
+    Dime doesn't run it, and nothing is running on it"""
+
+
+class TeamStepResp(BaseResponse):
+    """The envelope around a team look's answer."""
+
+    data: Optional[TeamAnswer] = None
+
+
+class Told(Message):
+    """What an object answers a word that something has changed."""
+
+    due_at: Optional[AwareDatetime] = None
+    """when it looks"""
+
+
 # ------------------------------- the calendar ------------------------------- #
 
 
@@ -359,13 +464,15 @@ class RetentionStepResp(BaseResponse):
 # ------------------------------- timers ------------------------------- #
 
 type TimedObject = Annotated[
-    Literal["Pickup", "Lane", "Ask", "Calendar"],
+    Literal["Pickup", "Lane", "Ask", "Calendar", "Team"],
     Field(description="An object of the flows service that holds a timer for rows in the database."),
     Words({
         "Pickup": "one scheduled pickup, by its id",
         "Lane": "a team's stream lanes, by the team's id",
         "Ask": "a team's asks, by the team's id",
-        "Calendar": "a job of the calendar, by its name (question-retention)",
+        "Calendar": "a job of the calendar, by its name (question-retention; the data platform's pre-game, which a "
+                    "save of settings has look again)",
+        "Team": "a team Dime runs, by its id: its check-ins",
     }),
 ]
 
@@ -394,6 +501,73 @@ class TimersStepResp(BaseResponse):
     data: Optional[Timers] = None
 
 
+# ------------------------------- settings ------------------------------- #
+
+type SettingsKind = Annotated[
+    Literal["account", "team", "team_default", "dime"],
+    Field(description="Which of a user's settings are saved."),
+    Words({
+        "account": "the account's notification and automation settings, which every team without its own follows",
+        "team": "one team's own values for them",
+        "team_default": "one team's own values go, so it follows the account again",
+        "dime": "what Dime does on a team: its switch, its check-ins and each automation's level",
+    }),
+]
+
+type SettingsOutcome = Annotated[
+    Literal["saved", "refused", "late"],
+    Field(description="What the step did about a save. An answer, never an error, so nothing retries a step that "
+                      "gave one."),
+    Words({
+        "saved": "it is in (by this call, or an earlier run of it)",
+        "refused": "it can't be saved, and why",
+        "late": "the caller had stopped waiting by the time it ran, so nothing was done",
+    }),
+]
+
+
+class SaveSettings(Message):
+    """Settings a user saved, checked by the backend, to store and to act on: what is due on a team follows
+    from them."""
+
+    kind: SettingsKind
+    """which settings"""
+    team_id: Optional[TeamId] = None
+    """the team they are for; none for the account's"""
+    values: dict[str, Any]
+    """the fields that were sent, as the backend stores them, passed on unread"""
+    good_until: AwareDatetime
+    """when the caller stops waiting: a write that would land later doesn't"""
+
+
+class SettingsRefusal(Message):
+    """Why settings weren't saved, for the desk to show."""
+
+    status_code: int
+    """the API's status for it"""
+    error_code: str
+    """the API's code for it"""
+    message: str
+    """the sentence the desk shows"""
+
+
+class SettingsAnswer(Message):
+    """What a save did, and the times that follow from it."""
+
+    outcome: SettingsOutcome
+    """what happened"""
+    error: Optional[SettingsRefusal] = None
+    """refused: why"""
+    timed: list[Timer]
+    """the objects whose times rest on what was saved, and when each looks next"""
+
+
+class SettingsStepResp(BaseResponse):
+    """The envelope around a save's answer."""
+
+    data: Optional[SettingsAnswer] = None
+
+
 # ------------------------------- commands ------------------------------- #
 # Handlers of the flows service that the backend calls through Restate's ingress (services/flows_client.py).
 
@@ -409,6 +583,14 @@ ASK_CANCEL = Command("Ask", "cancel", CancelAsk, AskAnswer, "Call the ask off an
 ASK_LOOK = Command("Ask", "look", Look, AskAnswer,
                    "Run the team's asks that are due: its check-in has ended, so the ones that waited for it can go.")
 
+TEAM_LOOK = Command("Team", "look", Look, Told,
+                    "Look at a team Dime runs: its check-in has ended, so what came in meanwhile can be answered.")
+ACCOUNT_SAVE = Command("Account", "save", SaveSettings, SettingsAnswer,
+                       "Save a user's settings, and have what follows from them look again. The key is the user's id: "
+                       "the account's own settings reach every team of the user's, so one save at a time.")
+CALENDAR_LOOK = Command("Calendar", "look", Look, Told,
+                        "Have a job of the calendar look now: a team was added, say, which pre-game doesn't know yet.")
+
 # Every command the backend sends, for the contract.
 COMMANDS: tuple[Command, ...] = (PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE, ASK_SCHEDULE, ASK_CANCEL,
-                                 ASK_LOOK)
+                                 ASK_LOOK, TEAM_LOOK, ACCOUNT_SAVE, CALENDAR_LOOK)

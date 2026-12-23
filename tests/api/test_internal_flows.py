@@ -1,7 +1,8 @@
 """
-/v1/internal/flows: the steps of the durable flows on Restate (scheduled pickups, stream lanes, asks) and
-the list of timers the rows call for. The flows service calls them with the pipeline token; a missing or wrong bearer is
-refused, the right one reaches the (stubbed) step, and the routes stay out of the OpenAPI schema.
+/v1/internal/flows: the steps of the durable flows on Restate (scheduled pickups, stream lanes, asks, late
+scratches, the teams Dime runs, settings) and the list of timers the rows call for. The flows service calls
+them with the pipeline token; a missing or wrong bearer is refused, the right one reaches the (stubbed) step,
+and the routes stay out of the OpenAPI schema.
 """
 
 from datetime import date, datetime, timedelta, timezone
@@ -9,8 +10,10 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from core import pipeline_auth
-from schemas.flows import AskAnswer, LaneAnswer, PickupAnswer, Timer, Timers
-from services import ask_flow, flow_timers, lane_flow, pickup_flow
+from schemas.flows import (
+    AskAnswer, LaneAnswer, PickupAnswer, ScratchAnswer, SettingsAnswer, TeamAnswer, Timer, Timers,
+)
+from services import ask_flow, flow_timers, lane_flow, late_scratch_flow, pickup_flow, settings_flow, team_flow
 
 WEMBY = 5104157
 BASE = "/v1/internal/flows/pickups/41"
@@ -34,10 +37,14 @@ START = {"lane_id": 7, "user_id": 11, "team_id": 21, "holder_player_id": WEMBY, 
 CHANGE = {"lane_id": 7, "team_id": 21, "status": "paused", "good_until": UNTIL}
 ASK = {"ask_id": 5, "user_id": 11, "team_id": 21, "conversation_id": 31, "what": "Start Wemby if he plays",
        "due_at": "2026-12-23T23:30:00+00:00", "good_until": UNTIL}
+SCRATCH = {"player_id": 1641705, "game_date": "2026-12-22", "verdict": "out", "previous_verdict": "available",
+           "changed_at": "2026-12-22T22:40:00+00:00"}
+HEARD = {"verdicts": [{"player_id": 1641705, "game_date": "2026-12-22"}], "news": [40]}
+SAVE = {"kind": "team", "team_id": 21, "values": {"lineup_alerts_enabled": True}, "good_until": UNTIL}
 STEPS = [("pickups/41/write", WRITE), ("pickups/41/cancel", {"team_id": 21}), ("pickups/41/attempt", {}),
          ("lanes/21/start", START), ("lanes/21/change", CHANGE), ("lanes/21/decide", {}),
          ("asks/21/store", ASK), ("asks/21/cancel", {"ask_id": 5}), ("asks/21/run", {}), ("questions/redact", {}),
-         ("timers", {})]
+         ("timers", {}), ("late-scratches/answer", SCRATCH), ("teams/21/look", HEARD), ("accounts/11/save", SAVE)]
 
 
 @pytest.mark.api
@@ -104,6 +111,33 @@ def test_the_lane_and_ask_steps_reach_theirs_with_the_team_and_answer_the_next_l
     lane, ask = answers[2].json()["data"], answers[5].json()["data"]
     assert lane["due_at"].startswith("2026-12-22T22:00:00") and lane["timed"][0]["pickup_id"] == 41
     assert ask["outcome"] == "looked" and ask["due_at"].startswith("2026-12-22T22:00:00")
+
+
+@pytest.mark.api
+def test_the_scratch_team_and_account_steps_reach_theirs_and_answer(client, token, monkeypatch):
+    seen = []
+
+    async def answer(req):
+        seen.append((req.player_id, req.verdict, req.changed_at.isoformat()))
+        return ScratchAnswer(outcome="again", teams=2, applied=1, emailed=2, due_at=DUE)
+
+    async def look(team_id, req):
+        seen.append((team_id, req.verdicts[0].player_id, req.news))
+        return TeamAnswer(did="started a event check-in", due_at=DUE)
+
+    async def save_step(user_id, req):
+        seen.append((user_id, req.kind, req.team_id, req.values))
+        return SettingsAnswer(outcome="saved", timed=[Timer(object="Calendar", key="pre-game", due_at=DUE)])
+    monkeypatch.setattr(late_scratch_flow, "answer", answer)
+    monkeypatch.setattr(team_flow, "look", look)
+    monkeypatch.setattr(settings_flow, "save_step", save_step)
+    scratch, team, save = (client.post(f"{FLOWS}/{path}", json=body, headers=AUTH) for path, body in STEPS[-3:])
+    assert [r.status_code for r in (scratch, team, save)] == [200] * 3
+    assert seen == [(1641705, "out", "2026-12-22T22:40:00+00:00"), (21, 1641705, [40]),
+                    (11, "team", 21, {"lineup_alerts_enabled": True})]
+    assert (scratch.json()["data"]["outcome"], scratch.json()["data"]["applied"]) == ("again", 1)
+    assert team.json()["data"]["due_at"].startswith("2026-12-22T22:00:00")
+    assert save.json()["data"]["timed"][0]["key"] == "pre-game"
 
 
 @pytest.mark.api

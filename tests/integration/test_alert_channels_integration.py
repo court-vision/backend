@@ -8,6 +8,7 @@ account's, else the account's delivery; Off sends nothing. A preferences row ins
 three retired lineup-check toggles still goes in. Only the push service and the email are faked.
 """
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -47,11 +48,11 @@ def _team(user, name: str) -> Team:
 
 
 def put(user, **fields):
-    return route.update_preferences.__wrapped__(NotificationPreferenceReq(**fields), user).data
+    return asyncio.run(route.update_preferences(NotificationPreferenceReq(**fields), user)).data
 
 
 def put_team(user, team, **fields):
-    return route.upsert_team_preference.__wrapped__(team.team_id, NotificationTeamPreferenceReq(**fields), user).data
+    return asyncio.run(route.upsert_team_preference(team.team_id, NotificationTeamPreferenceReq(**fields), user)).data
 
 
 def stored(user, team=None):
@@ -134,7 +135,7 @@ def test_a_save_without_channels_never_writes_back_older_picks(integration_db, m
 
 
 class _Rows:
-    """A select whose first() hands back a row loaded earlier (the other request's view)."""
+    """A select that hands back a row loaded earlier (the other request's view)."""
 
     def __init__(self, row, query):
         self.row, self.query = row, query
@@ -142,7 +143,7 @@ class _Rows:
     def where(self, *a):
         return self
 
-    def first(self):
+    def get(self, *a):
         return self.row
 
 

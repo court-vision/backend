@@ -9,6 +9,7 @@ editor service runs through `run_db`, the new preference column defaults, and
 0022's `kind` column (lineup | transaction) with its CHECK and rollback.
 """
 
+import asyncio
 import json
 from datetime import date, datetime
 from pathlib import Path
@@ -106,8 +107,10 @@ def test_auto_lineup_preference_defaults(user, team):
 
 def test_team_preference_upsert_only_writes_the_fields_the_caller_sent(user, team):
     """The request model promises a partial update; an omitted field must survive it."""
-    upsert = upsert_team_preference.__wrapped__      # the sync body, without the run_db boundary
     ctx = UserContext(user_id=user.user_id)
+
+    def upsert(*args):
+        return asyncio.run(upsert_team_preference(*args))
 
     def stored():
         return NotificationTeamPreference.get(

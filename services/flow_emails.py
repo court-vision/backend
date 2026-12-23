@@ -8,7 +8,8 @@ something (services/pickup_flow.py, services/lane_flow.py):
   pickup's result.
 
 Never raises: the pickup or the lane decision has happened whatever happens here, so a failure costs
-that one its email and nothing else.
+that one its email and nothing else. A late scratch's email is its own step's (services/late_scratch_flow.py),
+to the same `recipient`.
 """
 
 from __future__ import annotations
@@ -18,14 +19,34 @@ from typing import Any, Callable
 
 from core.logging import get_logger
 from db.base import run_db
+from db.models.notifications import NotificationPreference, NotificationTeamPreference
+from db.models.teams import Team
+from db.models.users import User
 from schemas.scheduled_pickup import LaneNotice, PickupResult
-from services.event_jobs import recipient
 from services.notification_service import NotificationService
 
 log = get_logger("flow_emails")
 
 # Outcomes that end a pickup, and get an email
 SETTLED_OUTCOMES = frozenset({"executed", "skipped", "failed", "expired"})
+
+
+def recipient(user_id: int, team_id: int):
+    """(user, team, prefs) for the email, or None when the row's owner is gone.
+
+    The address is the one lineup alerts use for the team: the team's override email where it sets
+    one, else the account preference's, else (NotificationService._recipient) the account's."""
+    user = User.get_or_none(User.user_id == user_id)
+    team = Team.get_or_none(Team.team_id == team_id)
+    if user is None or team is None:
+        return None
+    prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)
+    team_pref = NotificationTeamPreference.get_or_none(
+        (NotificationTeamPreference.user == user_id) & (NotificationTeamPreference.team_id == team_id)
+    )
+    if team_pref is not None and team_pref.email is not None:
+        prefs = team_pref  # the notification service reads only prefs.email
+    return user, team, prefs
 
 
 async def pickup_result(result: PickupResult) -> bool:

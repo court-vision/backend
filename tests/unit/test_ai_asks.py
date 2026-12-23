@@ -219,7 +219,7 @@ def team_asks(monkeypatch):
 
     async def sweep_team(team_id, now):
         state.swept.append(team_id)
-        return 0
+        return []
 
     async def running_on(team_id):
         return state.running
