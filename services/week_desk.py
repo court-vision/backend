@@ -442,8 +442,8 @@ async def market(team: OwnedTeamContext, ask: WeekDeskMarketReq) -> WeekDeskMark
 # ------------------------------- the terminal's macros ------------------------------- #
 
 
-# What a macro answers when today's board can't be read from ESPN now: it names nobody on a lineup
-# held from before.
+# What the terminal says when today's board can't be read from ESPN now: nothing it prints of a lineup
+# is from one held from before.
 LINEUP_UNREAD = "today's lineup can't be read from ESPN just now: try again in a minute"
 
 
@@ -495,13 +495,21 @@ async def read_out(week: Optional[Week], facts: Mapping[str, Any], ask: Mapping[
 
 
 async def terminal_read(team: OwnedTeamContext, ask: Mapping[str, Any], *, read: Read = "lineup",
-                        pool: bool = False, **given: Any) -> Union[tuple[Week, dict[str, Any]], NoWeek]:
+                        strict: bool = False, pool: bool = False,
+                        **given: Any) -> Union[tuple[Week, dict[str, Any]], NoWeek]:
     """A read of the team's week as ESPN holds it, read again first as far as `read` says, and that
-    week. `pool`: with the market's free agents. An ask the week can't take is a 400 WEEK_BAD_ASK in
-    the words the terminal prints."""
-    week, *found = await asyncio.gather(_week(team, read), *([_pool(team, None)] if pool else []))
-    if isinstance(week, NoWeek):
+    week. `strict`: today's lineup as it is now, or a 503 LINEUP_UNREAD. `pool`: with the market's free
+    agents. An ask the week can't take is a 400 WEEK_BAD_ASK in the words the terminal prints."""
+    week, *found = await asyncio.gather(_week(team, read, strict=strict), *([_pool(team, None)] if pool else []),
+                                        return_exceptions=True)
+    if isinstance(week, team_week.LineupUnread):
+        raise ServiceUnavailableError("LINEUP_UNREAD", LINEUP_UNREAD) from week
+    if isinstance(week, BaseException):
+        raise week
+    if isinstance(week, NoWeek):                    # a bye: no matchup, whatever the search said
         return week
+    if found and isinstance(found[0], BaseException):
+        raise found[0]
     rows = found[0]["rows"] if found else []
     facts = await _facts(team, week, WeekDeskBase(), rows)
     return week, await read_out(week, facts, ask, {"team_id": team.team_id}, pool=rows, **given)

@@ -50,7 +50,6 @@ from schemas.terminal_reads import (
     TerminalTodayResp,
     TerminalVerdict,
 )
-from schemas.week_desk import Read
 from services import matchup_whatif, news_service, team_week, week_desk
 from services.availability_service import SOURCE_WORDS
 from services.daily_actions_service import DailyActionsService
@@ -72,10 +71,11 @@ def _done(data: Optional[Mapping[str, Any]], message: str) -> TerminalReadResp:
     return TerminalReadResp(status=ApiStatus.SUCCESS, message=message, data=None if data is None else dict(data))
 
 
-async def _read(team: OwnedTeamContext, ask: Mapping[str, Any], tz: Optional[str], *, read: Read = "lineup",
+async def _read(team: OwnedTeamContext, ask: Mapping[str, Any], tz: Optional[str], *, strict: bool = True,
                 **given: Any) -> TerminalReadResp:
+    """One read of the week, today's lineup as it is now; without `strict`, the one held will do."""
     team_week.check_tz(tz)
-    found = await week_desk.terminal_read(team, ask, read=read, tz=tz, **given)
+    found = await week_desk.terminal_read(team, ask, strict=strict, tz=tz, **given)
     if isinstance(found, week_desk.NoWeek):
         return TerminalReadResp(status=found.status, message=found.message, data=None)
     return _done(found[1], "Read")
@@ -159,7 +159,7 @@ async def _chance(team: OwnedTeamContext, week: week_desk.Week) -> Optional[floa
 async def matchup(team: OwnedTeamContext, day: Optional[int], tz: Optional[str]) -> TerminalReadResp:
     """The matchup, with `chance` and how many seconds ago its scores were read (`age`)."""
     team_week.check_tz(tz)
-    found = await week_desk.terminal_read(team, {"what": "matchup", "day": day}, tz=tz)
+    found = await week_desk.terminal_read(team, {"what": "matchup", "day": day}, strict=True, tz=tz)
     if isinstance(found, week_desk.NoWeek):
         return TerminalReadResp(status=found.status, message=found.message, data=None)
     week, answer = found
@@ -183,7 +183,7 @@ def pickup_rows(found: ScheduledPickupListData) -> list[dict[str, Any]]:
 
 async def pickups(team: OwnedTeamContext, tz: Optional[str]) -> TerminalReadResp:
     listed = await ScheduledPickupService.list_for_team(team)
-    return await _read(team, {"what": "pickups"}, tz, pickups=pickup_rows(listed.data))
+    return await _read(team, {"what": "pickups"}, tz, strict=False, pickups=pickup_rows(listed.data))
 
 
 # ------------------------------- a night's games ------------------------------- #

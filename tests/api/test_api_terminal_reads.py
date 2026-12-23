@@ -11,6 +11,7 @@ from unittest.mock import MagicMock
 import httpx
 import pytest
 
+from core.errors import ServiceUnavailableError
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData, DailyActionsResp
 from schemas.games import GameInfo, GamesOnDateData, GamesOnDateResp
@@ -36,10 +37,13 @@ def owned(monkeypatch):
 
 @pytest.fixture
 def week(monkeypatch):
-    seen = SimpleNamespace(reads=[], pools=0, now=week_desk.Week(body=BODY, read_at=1, history=[], boards_id="b1"))
+    seen = SimpleNamespace(reads=[], strict=[], pools=0, no_pool=False, now=week_desk.Week(body=BODY, read_at=1, history=[], boards_id="b1"))
 
-    async def read(team, how):
+    async def read(team, how, *, strict=False):
         seen.reads.append(how)
+        seen.strict.append(strict)
+        if isinstance(seen.now, Exception):
+            raise seen.now
         return seen.now
 
     async def facts(team, week, ask, pool=()):
@@ -47,6 +51,8 @@ def week(monkeypatch):
 
     async def pool(team, day):
         seen.pools += 1
+        if seen.no_pool:
+            raise ServiceUnavailableError("ESPN_DOWN", "ESPN is down")
         assert day is None, "a day's free agents are found among the week's"
         return {"id": "p1", "rows": [{"player_id": 9, "team": "SAS"}]}
 
@@ -93,6 +99,7 @@ def test_each_command_asks_the_service_for_its_read(authed_client, owned, week, 
     assert r.status_code == 200, r.text
     sent = asked[0][1]
     assert sent["ask"] == ask and sent["week"] == BODY and sent["desk"] == {"protected": [1]} and sent["tz"] is None
+    assert week.strict == [ask["what"] in ("matchup", "free_agents", "roster")]
     assert week.reads == [read] and week.pools == (1 if ask["what"] == "free_agents" else 0)
     assert r.json()["data"]["asked"] == ask and "ms" not in r.json()["data"]
 
@@ -167,6 +174,24 @@ def test_a_team_with_no_matchup_has_games_and_nothing_else(authed_client, owned,
     assert r.json()["data"] is None and r.json()["message"] == "No current matchup found" and asked == []
     r = authed_client.get("/v1/internal/terminal/7/games?when=2026-12-22")
     assert r.json()["data"]["asked"]["date"] == "2026-12-22" and asked[0][1]["week"] == {}
+
+
+@pytest.mark.api
+def test_a_bye_is_a_bye_when_the_search_fails(authed_client, owned, week, monkeypatch):
+    week.no_pool = True
+    serve(monkeypatch, {READ: echo})
+    assert authed_client.get("/v1/internal/terminal/7/fa").status_code == 503
+    week.now = week_desk.NoWeek(ApiStatus.SUCCESS, "No current matchup found")
+    r = authed_client.get("/v1/internal/terminal/7/fa")
+    assert r.status_code == 200 and r.json()["message"] == "No current matchup found"
+
+
+@pytest.mark.api
+def test_a_lineup_espn_wont_give_now_is_never_an_old_one(authed_client, owned, week, monkeypatch):
+    week.now = week_desk.team_week.LineupUnread()
+    asked = serve(monkeypatch, {READ: echo})
+    r = authed_client.get("/v1/internal/terminal/7/roster")
+    assert r.status_code == 503 and r.json()["message"] == week_desk.LINEUP_UNREAD and asked == []
 
 
 @pytest.mark.api
