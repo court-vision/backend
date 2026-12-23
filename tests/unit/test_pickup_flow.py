@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from cv_core.flows import signature
 from schemas.flows import ASK_LOOK, PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, Look, PickupAnswer, SchedulePickup
@@ -117,6 +118,7 @@ def test_a_failed_call_says_whether_restate_may_have_it(restate, answers, maybe_
 
 @pytest.mark.unit
 def test_a_send_is_signed_waits_for_nothing_and_never_raises(restate, monkeypatch):
+    monkeypatch.setattr(flows_client.settings, "pipeline_api_token", SecretStr("test-token"))
     restate.answers = [(503, {"message": "starting"}), (202, {"invocationId": "inv_1", "status": "Accepted"})]
     assert run(flows_client.send(ASK_LOOK, 21, Look(why="check-in 5 ended"), idempotency_key="look-5"))
     first, second = restate.requests
@@ -142,7 +144,6 @@ def test_a_call_waits_for_the_answer_and_resends_with_the_same_key(restate):
 def test_a_call_is_signed_as_the_flows_service_checks_it(restate, monkeypatch):
     """The flows service runs only commands the backend signed (gofer's internal/flows/command.go,
     whose test checks this same vector): the body goes as signed, compact JSON."""
-    from pydantic import SecretStr
     monkeypatch.setattr(flows_client.settings, "pipeline_api_token", SecretStr("test-token"))
     assert signature("test-token", "Pickup", 9, "schedule", b'{"team_id":21}') == (
         "v1=03903f207ee5db7781af610ab5a164328a66a9777e9ab93fc6b4ed8c490729b7")
