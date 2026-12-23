@@ -1,6 +1,6 @@
 """
 The backend's contract (api/contract.py) says what the backend really does: its paths are the flow
-routes main.py serves, and its webhooks are the commands services/pickup_flow.py sends. The type
+routes main.py serves, and its webhooks are the commands the flow services send. The type
 registry checks what a change to it would break (.github/workflows/contract.yml).
 """
 
@@ -44,17 +44,25 @@ def test_its_webhooks_are_the_commands_sent(doc):
 @pytest.mark.api
 def test_every_operation_has_a_name_of_its_own(doc):
     ids = [op["operationId"] for ops in (*doc["paths"].values(), *doc["webhooks"].values()) for op in ops.values()]
-    assert sorted(ids) == ["attempt_pickup", "cancel_pickup", "pickup_cancel", "pickup_schedule", "write_pickup"]
+    assert sorted(ids) == [
+        "ask_cancel", "ask_look", "ask_schedule", "attempt_pickup", "cancel_ask", "cancel_pickup", "change_lane",
+        "decide_lanes", "lane_change", "lane_start", "pickup_cancel", "pickup_schedule", "read_timers", "run_asks",
+        "start_lane", "store_ask", "write_pickup"]
 
 
 @pytest.mark.api
 def test_ids_and_words_stay_named(doc):
     """What the registry builds distinct types from: an id inlined as a plain integer would be one anywhere."""
     schemas = doc["components"]["schemas"]
-    for message in (flows.SchedulePickup, flows.CancelPickup):
+    counts = {("LanePlan", "attempts")}      # the integers that aren't ids
+    messages = {c.takes for c in flows.COMMANDS} | {c.answers for c in flows.COMMANDS} | {flows.LanePlan,
+                                                                                          flows.PickupTimer}
+    for message in messages:
         for name, field in schemas[message.__name__]["properties"].items():
             shape = next((s for s in field.get("anyOf", ()) if s != {"type": "null"}), field)
-            assert shape.get("type") != "integer", f"{message.__name__}.{name} is a bare integer"
+            assert shape.get("type") != "integer" or (message.__name__, name) in counts, \
+                f"{message.__name__}.{name} is a bare integer"
+            assert shape.get("type") != "array" or "$ref" in shape["items"], f"{message.__name__}.{name} holds bare values"
     outcome = schemas["PickupOutcome"]
     assert set(pickup_flow.CANCEL_OUTCOMES) < set(outcome["enum"])
     assert len(outcome["x-enum-descriptions"]) == len(outcome["enum"])

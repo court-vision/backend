@@ -4,8 +4,8 @@ for the rest of the matchup, up to four spots per team, planned together. Previe
 what a lane would do, start one, list them with their history, pause / resume /
 change how one tells you, stop it. Clerk-authenticated;
 ownership via `get_owned_team`; credentials hydrated only here, at the provider
-boundary. The decisions themselves run in the scheduled-pickups executor
-(`jobs.py`), before each day of the matchup.
+boundary. The decisions themselves are a step of the flows service
+(`flows.py`), before each day of the matchup.
 
 Dime's lane chips (the Dime autopilot plan, step 4) are applied through these same
 routes with `proposal_id` (the start and update bodies, the stop's query): the chip

@@ -8,7 +8,7 @@ one lane each.
     list_for_team  GET    /teams/{id}/stream-lanes            the open lanes, and the last week's ended ones
     update         PATCH  /teams/{id}/stream-lanes/{lane}     pause, resume, notify mode
     stop           DELETE /teams/{id}/stream-lanes/{lane}     end it
-    decide_due     the scheduled-pickups run                  claim the due decisions and make them, by team
+    decide_due     POST   /flows/lanes/{team}/decide          claim the team's due decisions and make them
 
 A lane is intent, not a list of pickups. What it shows is a projection: the best
 plan if nobody else touched the market. What it does is decide each day afresh,
@@ -19,9 +19,15 @@ switch for the day and the player dropped plays the previous day out. A decision
 re-reads the board, the pool and the adds left, re-plans the rest of the matchup
 (the stream planner on the features service, `optimizer_client.answer_plan`), and
 for each switch the plan makes that day inserts a scheduled pickup carrying its
-lane's id; the pickup executor then makes it like any other (locks, waivers, the
+lane's id, which is then made like any other (locks, waivers, the
 roster check, the seat, the email). Otherwise it records a keep. A projected player
 who is gone is not a failure: the plan picks again.
+
+The flow. A team's lanes are one durable flow (services/lane_flow.py): its Lane object on
+Restate, keyed by the team, holds a timer for the next decision, asks for the decisions that
+are due when it comes, and has each pickup they scheduled timed by its own Pickup object. A
+start, a pause, a resume and a stop are commands to it: what they ask is checked and planned
+here, in the request, and the object's step writes it. Nothing scans for due decisions.
 
 Together. A team's lanes deciding the same day are planned as one: they share the
 adds (the budget) and the lineup's seats, and a free agent goes to
@@ -33,7 +39,7 @@ others, with its pending pickup made on its day; from the next day it decides wi
 them.
 
 Holder. An executed lane pickup makes the added player the lane's holder
-(`note_pickup_settled`, from the pickup executor's settle). If the holder leaves
+(`note_pickup_settled`, from the pickup's settle). If the holder leaves
 the roster any other way the lane pauses and says so. Scheduled pickups and the
 desk's transactions refuse to drop an active lane's holder
 (`db.models.stream_lanes.active_lane_holder`).
@@ -62,12 +68,14 @@ Fencing. As for pickups: a claim bumps `attempts`, and a decision's writes (the
 pickup, the events, the lane's next step) land in one transaction, only while the
 lane is still active and still that claim's. A pause or stop in between wins, and
 either one cancels the pickup the lane has scheduled (refused while it is being
-made); the executor makes a lane's pickup only while the lane is active.
+made); a lane's pickup is made only while the lane is active. The Lane object runs one
+step at a time for a team; the fencing is for a step rerun while its first run still
+works, and for a stop done in the database while Restate doesn't answer.
 
 The rules (`first_open_period`, `rehold_after_for`, `lane_budget`, `active_slots`,
 `lane_problem`, `projections_of`, `compare_to_projection`) are pure and table-tested. A plan the
 service can't answer is an error (`optimizer_client.unavailable`): the dry run shows it, and a
-due decision is left for the next run.
+due decision is put off.
 """
 
 from __future__ import annotations
@@ -87,6 +95,7 @@ from core.logging import get_logger
 from core.settings import settings
 from db.base import db, run_db
 from schemas.common import ApiStatus, LeagueInfo
+from schemas.flows import ChangeLane, LanePlan, StartLane
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.scheduled_pickup import LaneNotice, PickupLane, ScheduledPickupPlayer
 from schemas.stream_lane import (
@@ -105,7 +114,7 @@ from schemas.stream_lane import (
     StreamLaneStartReq,
     StreamLaneUpdateReq,
 )
-from services import roster_protection
+from services import flows_client, roster_protection
 from services.acquisitions import in_current_matchup, matchup_room, season_room
 from services.lineup_editor_service import (
     RosterWriteBlocked,
@@ -121,6 +130,7 @@ from services.scheduled_pickup_service import (
     EXECUTED,
     IN_PROGRESS,
     PENDING,
+    RESTATE,
     _cancel_pickup,
     _window_for,
     et_at,
@@ -139,7 +149,7 @@ MAX_LANES = 4                        # open lanes per team: they are planned tog
 FA_COUNT = 300                       # the pool read, as the Week desk's market reads it
 RETRY = timedelta(minutes=10)        # a decision that could not be made tries again after this
 PICKUP_WAIT = timedelta(minutes=5)   # while the lane's last pickup is still pending
-LEASE = timedelta(minutes=5)         # a claimed decision is invisible to the next run this long (and due again when it ends)
+LEASE = timedelta(minutes=5)         # a claimed decision is invisible to another run this long (and due again when it ends)
 RECENT_DAYS = 7
 EVENTS_SHOWN = 60
 
@@ -532,9 +542,12 @@ def _open_lanes(team_id: int) -> list:
                 .order_by(Lane.created_at, Lane.id))
 
 
-def _insert_lane(lane_fields: dict, event_fields: dict):
+def _insert_lane(lane_fields: dict, event_fields: dict, others: Sequence[tuple[int, int, dict]] = (),
+                 good_until: Optional[datetime] = None):
     """The new lane and its first event; refused when its spot already has an open lane, or the
-    team has `MAX_LANES`."""
+    team has `MAX_LANES`. `others`: the lanes planned again with it, whose projections change too, each
+    only while it is active and no decision has claimed it since it was read (a decision writes its
+    own). An id already stored (the step run again) is returned as it is. TooLate past `good_until`."""
     from db.models.teams import Team
     Lane, Event = _models()
     try:
@@ -542,102 +555,82 @@ def _insert_lane(lane_fields: dict, event_fields: dict):
             # Two starts for different spots at once would each count the others' lanes out: the team's
             # row lock makes the count and the insert one step per team.
             Team.select(Team.team_id).where(Team.team_id == lane_fields["team"]).for_update().first()
+            stored = Lane.get_or_none(Lane.id == lane_fields["id"]) if lane_fields.get("id") else None
+            if stored is not None:
+                return stored
+            flows_client.in_time(good_until)
             open_ = Lane.select().where((Lane.team == lane_fields["team"]) & (Lane.status.in_((ACTIVE, PAUSED))))
             if open_.count() >= MAX_LANES:
                 raise StreamLaneLimit()
             lane = Lane.create(**lane_fields)
             Event.create(lane=lane.id, **event_fields)
+            for lane_id, attempts, projection in others:
+                (Lane.update(projection=projection, updated_at=lane_fields["updated_at"])
+                 .where(_held(Lane, lane_id, attempts)).execute())
             return lane
     except IntegrityError as exc:
         raise StreamLaneExists() from exc
 
 
-def _set_projections(projections: Sequence[tuple[int, int, dict]], now: datetime) -> None:
-    """Other lanes' projections after a lane joined their plan: each only while it is active and
-    no decision has claimed it since it was read (a decision writes its own)."""
+def _next_lane_id() -> int:
+    """The id the lane will have, taken before anything is written, so that its write is an upsert."""
+    return int(db.execute_sql("SELECT nextval(pg_get_serial_sequence('usr.stream_lanes', 'id'))").fetchone()[0])
+
+
+def _running(Lane, team_id: int, now: datetime):
+    """The team's lanes a decision is going for now (claimed, its lease not run out)."""
+    return Lane.select().where((Lane.team == team_id) & (Lane.status == ACTIVE) & (Lane.reason == IN_PROGRESS)
+                               & (Lane.next_decision_at > now))
+
+
+def _due_lanes(Lane, team_id: int, now: datetime):
+    return ((Lane.team == team_id) & (Lane.status == ACTIVE) & Lane.next_decision_at.is_null(False)
+            & (Lane.next_decision_at <= now))
+
+
+def _claim_due_lanes(now: datetime, team_id: int) -> list:
+    """Lease the team's due decisions to this run, all at once: bump attempts, push the due time by
+    the lease, mark the decision running. Another run sees nothing until it ends, and claims nothing
+    of the team's until then: a lane started meanwhile would plan with the adds those decisions are
+    about to spend."""
     Lane, _ = _models()
-    for lane_id, attempts, projection in projections:
-        Lane.update(projection=projection, updated_at=now).where(_held(Lane, lane_id, attempts)).execute()
+    with db.atomic():
+        due = _due_lanes(Lane, team_id, now)
+        Lane.select(Lane.id).where(due).for_update().execute()
+        if _running(Lane, team_id, now).exists():
+            return []
+        rows = list(Lane.update(next_decision_at=now + LEASE, attempts=Lane.attempts + 1, reason=IN_PROGRESS,
+                                updated_at=now)
+                    .where(due).returning(Lane).execute())
+    return sorted(rows, key=lambda r: r.id)
 
 
-def _running_teams(Lane, now: datetime):
-    """Teams with a decision going now (claimed, its lease not run out)."""
-    Running = Lane.alias()
-    return Running.select(Running.team).where((Running.status == ACTIVE) & (Running.reason == IN_PROGRESS)
-                                              & (Running.next_decision_at > now))
-
-
-def _claim_due_lanes(now: datetime, limit: Optional[int], ids: Optional[Sequence[int]] = None) -> list:
-    """Lease the due decisions of up to `limit` lanes' teams to this run (soonest first), every due
-    lane of a team at once: bump attempts, push the due time by the lease, mark the decision
-    running. A concurrent run sees nothing until it ends, and leaves the team alone until then: a
-    lane started meanwhile would plan with the adds those decisions are about to spend.
-
-    With `ids` (the lanes gofer's due events name) the teams are those of the named lanes
-    that are due, and `limit` is not used; a team's other due lanes come along as ever."""
+def _release_due_lanes(now: datetime, until: datetime, team_id: int) -> int:
+    """Roster writes are off: push the team's due decisions back without claiming them."""
     Lane, _ = _models()
-    due = ((Lane.status == ACTIVE) & Lane.next_decision_at.is_null(False) & (Lane.next_decision_at <= now)
-           & Lane.team.not_in(_running_teams(Lane, now)))
-    if ids is None:
-        first = list(Lane.select(Lane.id, Lane.team).where(due).order_by(Lane.next_decision_at, Lane.id).limit(limit))
-    else:
-        first = list(Lane.select(Lane.id, Lane.team).where(due & Lane.id.in_(list(ids)))) if ids else []
-    if not first:
-        return []
-    teams = {r.team_id for r in first}
-    rows = list(Lane.update(next_decision_at=now + LEASE, attempts=Lane.attempts + 1, reason=IN_PROGRESS,
-                            updated_at=now)
-                .where(due & Lane.team.in_(teams)).returning(Lane).execute())
-    return sorted(rows, key=lambda r: (r.next_decision_at, r.id))
+    return (Lane.update(next_decision_at=until, reason="writes_disabled", updated_at=now)
+            .where(_due_lanes(Lane, team_id, now)).execute())
 
 
-def _requeue_lanes(now: datetime, ids: Sequence[int], claimed: set[int], *, due: bool = True) -> int:
-    """Named lanes this run did not claim, back on the bus (their trigger, migration 0069, records
-    a new due event when next_decision_at is written): one not due yet at its own time (an event
-    sent before the lane was due by this clock, or a lane a decision holds now: its lease), and,
-    with `due`, a due one whose team another run is deciding when that run's lease ends. A lane
-    that is no longer active has nothing due. Returns how many were put back."""
+def _lane_timers(team_id: int, now: datetime) -> tuple[Optional[datetime], list[tuple[int, datetime]]]:
+    """When the team's next decision is due (None with no active lane), and the pickups its lanes have
+    waiting, each with when it is due. A decision that is due while another run holds the team's is due
+    when that run's lease ends."""
     Lane, _ = _models()
-    rest = [i for i in ids if i not in claimed]
-    if not rest:
-        return 0
-    named = Lane.id.in_(rest) & (Lane.status == ACTIVE) & Lane.next_decision_at.is_null(False)
-    n = Lane.update(next_decision_at=Lane.next_decision_at).where(named & (Lane.next_decision_at > now)).execute()
-    held = list(Lane.select(Lane.id, Lane.team).where(named & (Lane.next_decision_at <= now))) if due else []
-    for lane in held:
-        lease_end = (Lane.select(fn.MAX(Lane.next_decision_at))
-                     .where((Lane.team == lane.team_id) & (Lane.status == ACTIVE) & (Lane.reason == IN_PROGRESS)
-                            & (Lane.next_decision_at > now))
-                     .scalar())
-        n += Lane.update(next_decision_at=lease_end or now + LEASE).where(
-            (Lane.id == lane.id) & (Lane.status == ACTIVE) & (Lane.next_decision_at <= now)).execute()
-    return n
-
-
-def _release_due_lanes(now: datetime, until: datetime, ids: Optional[Sequence[int]] = None) -> int:
-    """Roster writes are off: push due decisions back without claiming them. Every due lane on a
-    hand call; with `ids` (the lanes gofer's due events name) only those."""
-    Lane, _ = _models()
-    due = (Lane.status == ACTIVE) & Lane.next_decision_at.is_null(False) & (Lane.next_decision_at <= now)
-    if ids is not None:
-        if not ids:
-            return 0
-        due = due & Lane.id.in_(list(ids))
-    return Lane.update(next_decision_at=until, reason="writes_disabled", updated_at=now).where(due).execute()
+    Pickup = _pickup_model()
+    due_at = (Lane.select(fn.MIN(Lane.next_decision_at))
+              .where((Lane.team == team_id) & (Lane.status == ACTIVE) & Lane.next_decision_at.is_null(False)).scalar())
+    if due_at is not None and due_at <= now:
+        held = [lane.next_decision_at for lane in _running(Lane, team_id, now)]
+        due_at = max(held, default=due_at)
+    waiting = (Pickup.select().where((Pickup.team == team_id) & (Pickup.status == PENDING) & Pickup.lane_id.is_null(False))
+               .order_by(Pickup.id))
+    return due_at, [(p.id, max(p.not_before_at, p.next_attempt_at or p.not_before_at)) for p in waiting]
 
 
 def _held(Lane, lane_id: int, attempts: int):
     """Still the claim's: active (no pause or stop landed) and not claimed again since."""
     return (Lane.id == lane_id) & (Lane.status == ACTIVE) & (Lane.attempts == attempts)
-
-
-@dataclass(frozen=True)
-class DecidedLanes:
-    """What one run's lane decisions come to: the notices users hear, and how many named lanes it put
-    back on the bus (not due yet, or their team busy)."""
-    notices: list[LaneNotice]
-    requeued: int = 0
-    claimed: tuple[int, ...] = ()    # every lane the run decided: the named ones' teammates came along
 
 
 @dataclass(frozen=True)
@@ -672,10 +665,11 @@ def _record_decision(lane_id: int, attempts: int, now: datetime, lane_fields: di
 
 
 def _lane_step(lane_id: int, attempts: Optional[int], now: datetime, lane_fields: dict,
-               event: Optional[dict] = None) -> bool:
+               event: Optional[dict] = None, good_until: Optional[datetime] = None) -> bool:
     """A lane update (and its event) outside a decision: fenced on the claim when `attempts` is
     given. Otherwise it is the user's (pause, resume, stop, notify), on an open lane, and it bumps
-    `attempts` so that a decision already running can no longer write. False when nothing changed."""
+    `attempts` so that a decision already running can no longer write. False when nothing changed.
+    TooLate past `good_until`, with nothing written."""
     Lane, Event = _models()
     if attempts is not None:
         where = _held(Lane, lane_id, attempts)
@@ -683,6 +677,9 @@ def _lane_step(lane_id: int, attempts: Optional[int], now: datetime, lane_fields
         where = (Lane.id == lane_id) & (Lane.status.in_((ACTIVE, PAUSED)))
         lane_fields = {**lane_fields, "attempts": Lane.attempts + 1}
     with db.atomic():
+        if good_until is not None:
+            Lane.select(Lane.id).where(where).for_update().first()
+            flows_client.in_time(good_until)
         if not Lane.update(**lane_fields, updated_at=now).where(where).execute():
             return False
         if event is not None:
@@ -1050,26 +1047,24 @@ class StreamLaneService:
                                                                 rehold, now, open_lanes)
         projection = prepared.projections[-1]
         window = await run_db("lane.window", _window_for, prepared.days[0].nba_date)
-        lane = await run_db("lane.insert", _insert_lane, dict(
-            user=team.user_id, team=team.team_id, holder_player_id=holder.player_id, holder_name=holder.name,
-            holder_team=holder.team, original_player_id=holder.player_id, original_name=holder.name,
-            start_period=start, end_period=end, end_date=end_date, status=ACTIVE, notify=req.notify,
-            next_period=start, next_decision_at=window.not_before_at, attempts=0,
-            projection=projection.model_dump(mode="json"), created_at=now, updated_at=now,
-        ), dict(scoring_period_id=start, nba_date=prepared.days[0].nba_date, action="started", created_at=now,
-                **_by_dime(chip, "start", by)))
-        if together:
+        from services import lane_flow
+        lane = await lane_flow.start(StartLane(
+            lane_id=await run_db("lane.next_id", _next_lane_id), user_id=team.user_id, team_id=team.team_id,
+            holder_player_id=holder.player_id, holder_name=holder.name, holder_team=holder.team,
+            start_period=start, start_date=prepared.days[0].nba_date, end_period=end, end_date=end_date,
+            first_decision_at=window.not_before_at, notify=req.notify,
+            projection=projection.model_dump(mode="json"),
             # The lanes it decides with share their adds and seats with it now: their projections change too.
-            await run_db("lane.projections", _set_projections,
-                         [(other.id, other.attempts, p.model_dump(mode="json"))
-                          for other, p in zip(together, prepared.projections)], now)
+            others=[LanePlan(lane_id=other.id, attempts=other.attempts, projection=p.model_dump(mode="json"))
+                    for other, p in zip(together, prepared.projections)],
+            good_until=flows_client.good_until(), **_by_dime(chip, "start", by)))
         log.info("stream_lane_started", team_id=team.team_id, lane_id=lane.id, holder=holder.player_id,
                  start=start, end=end, gain=projection.gain, adds=projection.adds, together=len(together),
                  first_decision_at=window.not_before_at.isoformat(), proposal_id=req.proposal_id)
         await _chip_sent(chip)
         return StreamLaneResp(status=ApiStatus.SUCCESS,
                               message=f"Streaming {holder.name}'s spot through {end_date:%a %b %-d}",
-                              data=lane_schema(lane))
+                              data=lane)
 
     @staticmethod
     async def list_for_team(team) -> StreamLaneListResp:
@@ -1101,42 +1096,32 @@ class StreamLaneService:
             raise ConflictError("AI_PROPOSAL_STALE", f"That lane is already {'paused' if op == 'pause' else 'running'}")
         now = datetime.now(timezone.utc)
         changes: dict[str, Any] = {}
-        event = None
         message = "Stream lane updated"
         if req.notify is not None and req.notify != lane.notify:
             changes["notify"] = req.notify
         if req.status == PAUSED and lane.status == ACTIVE:
             # Nothing more changes on ESPN while it is paused: the pickup the lane scheduled goes (unless it
             # is being made right now), and its day is decided again on resume.
-            cancelled = await StreamLaneService._cancel_pickups(team, lane, now)
-            nxt = min([lane.next_period, *cancelled])
-            dime = _by_dime(chip, "pause", by)
-            changes.update(status=PAUSED, next_period=nxt, next_decision_at=None,
-                           **(dime or dict(reason="paused_by_user", detail=None)))
-            event = dict(action="paused", scoring_period_id=nxt, **(dime or dict(reason="paused_by_user")))
+            changes.update(status=PAUSED, **(_by_dime(chip, "pause", by) or dict(reason="paused_by_user")))
             message = "Stream lane paused"
         elif req.status == ACTIVE and lane.status == PAUSED:
             resumed = await StreamLaneService._resume_fields(team, league_info, lane, now)
             if resumed is None:      # the matchup has no day left: the lane ends instead
-                changes.update(status=ENDED, next_decision_at=None, reason="matchup_over", ended_at=now)
-                event = dict(action="ended", reason="matchup_over")
+                changes.update(status=ENDED, reason="matchup_over")
                 message = "The matchup has no day left a pickup could count for — the lane has ended"
             else:
-                changes.update(resumed)
-                event = dict(action="resumed", scoring_period_id=resumed["next_period"],
-                             **_by_dime(chip, "resume", by))
+                changes.update(status=ACTIVE, **resumed, **_by_dime(chip, "resume", by))
                 message = "Stream lane resumed"
         if changes:
-            if not await run_db("lane.update", _lane_step, lane.id, None, now, changes, event):
-                raise StreamLaneEnded()
-            if changes.get("status") == PAUSED:
-                # As for a stop: a decision that landed after the loop above may have scheduled one since.
-                await StreamLaneService._cancel_pickups(team, lane, now, busy=False)
+            from services import lane_flow
+            data = await lane_flow.change(ChangeLane(lane_id=lane.id, team_id=team.team_id,
+                                                     good_until=flows_client.good_until(), **changes))
             log.info("stream_lane_updated", team_id=team.team_id, lane_id=lane.id, changes=sorted(changes),
                      proposal_id=req.proposal_id)
+        else:
+            data = lane_schema(lane)
         await _chip_sent(chip)
-        lane = await run_db("lane.get", _team_lane, team.team_id, lane_id)
-        return StreamLaneResp(status=ApiStatus.SUCCESS, message=message, data=lane_schema(lane))
+        return StreamLaneResp(status=ApiStatus.SUCCESS, message=message, data=data)
 
     @staticmethod
     async def _resume_fields(team, league_info: LeagueInfo, lane, now: datetime) -> Optional[dict]:
@@ -1158,7 +1143,7 @@ class StreamLaneService:
         if nxt > lane.end_period:
             return None
         window = await run_db("lane.window", _window_for, today_date + timedelta(days=nxt - period))
-        return dict(status=ACTIVE, next_period=nxt, next_decision_at=window.not_before_at, reason=None, detail=None)
+        return dict(next_period=nxt, next_decision_at=window.not_before_at)
 
     @staticmethod
     async def stop(team, lane_id: int, proposal_id: Optional[int] = None, *, by: str = "user",
@@ -1171,70 +1156,79 @@ class StreamLaneService:
         if lane.status == ENDED:
             raise StreamLaneEnded()
         chip = await _dime_chip(team, proposal_id, "stop", lane_id=lane.id)
-        why = _by_dime(chip, "stop", by) or why or dict(reason="stopped", detail=None)
-        now = datetime.now(timezone.utc)
+        why = _by_dime(chip, "stop", by) or why or dict(reason="stopped")
         # A pickup the lane scheduled goes with it — unless it is being made right now.
-        await StreamLaneService._cancel_pickups(team, lane, now)
-        if not await run_db("lane.stop", _lane_step, lane.id, None, now,
-                            dict(status=ENDED, next_decision_at=None, ended_at=now, **why),
-                            dict(action="ended", **why)):
-            raise StreamLaneEnded()
+        from services import lane_flow
+        data = await lane_flow.change(ChangeLane(lane_id=lane.id, team_id=team.team_id, status=ENDED,
+                                                 good_until=flows_client.good_until(), **why))
         await _chip_sent(chip)
-        # A decision that was mid-flight is fenced out by the stop; one that landed first may have
-        # scheduled a pickup since the loop above.
-        await StreamLaneService._cancel_pickups(team, lane, now, busy=False)
         log.info("stream_lane_stopped", team_id=team.team_id, lane_id=lane.id)
-        lane = await run_db("lane.get", _team_lane, team.team_id, lane_id)
-        return StreamLaneResp(status=ApiStatus.SUCCESS, message="Stream lane stopped", data=lane_schema(lane))
+        return StreamLaneResp(status=ApiStatus.SUCCESS, message="Stream lane stopped", data=data)
+
+    # ---- the Lane object's steps (services/lane_flow.py) ----
 
     @staticmethod
-    async def _cancel_pickups(team, lane, now: datetime, *, busy: bool = True) -> list[int]:
-        """Cancel the lane's pending pickups; the ESPN days of those cancelled. With `busy`, one being
+    async def apply_change(lane, req: ChangeLane, now: datetime) -> list[int]:
+        """Write a checked change on an open lane, and its event; the pickups it called off. A pause or a
+        stop cancels the pickup the lane scheduled first, and refuses while one is being made
+        (StreamLaneBusy). Raises StreamLaneEnded when the lane ended meanwhile, and TooLate for a resume
+        past its `good_until`."""
+        quiet = req.status in (PAUSED, ENDED)
+        cancelled = await StreamLaneService._cancel_pickups(lane, now) if quiet else []
+        changes: dict[str, Any] = {"notify": req.notify} if req.notify is not None else {}
+        event: Optional[dict[str, Any]] = None
+        why = dict(reason=req.reason, detail=req.detail)
+        if req.status == PAUSED:
+            nxt = min([lane.next_period, *(p.scoring_period_id for p in cancelled)])
+            changes.update(status=PAUSED, next_period=nxt, next_decision_at=None, **why)
+            event = dict(action="paused", scoring_period_id=nxt, **why)
+        elif req.status == ACTIVE:
+            changes.update(status=ACTIVE, next_period=req.next_period, next_decision_at=req.next_decision_at,
+                           reason=None, detail=None)
+            event = dict(action="resumed", scoring_period_id=req.next_period, **why)
+        elif req.status == ENDED:
+            changes.update(status=ENDED, next_decision_at=None, ended_at=now, **why)
+            event = dict(action="ended", **why)
+        # Only a resume can come too late: a pause or a stop is what its caller does anyway
+        good_until = req.good_until if req.status == ACTIVE else None
+        if not await run_db("lane.change", _lane_step, lane.id, None, now, changes, event, good_until):
+            raise StreamLaneEnded()
+        if quiet:
+            # A decision that was mid-flight is fenced out by the change; one that landed first may have
+            # scheduled a pickup since the cancels above.
+            cancelled += await StreamLaneService._cancel_pickups(lane, now, busy=False)
+        return [p.id for p in cancelled]
+
+    @staticmethod
+    async def _cancel_pickups(lane, now: datetime, *, busy: bool = True) -> list:
+        """Cancel the lane's pending pickups; the ones cancelled. With `busy`, one being
         made right now refuses (StreamLaneBusy): the user's pause or stop must not land under it."""
-        cancelled: list[int] = []
+        cancelled = []
         for pickup in await run_db("lane.pickups", _lane_pickups, lane.id):
-            found = await run_db("pickup.cancel", _cancel_pickup, team.team_id, pickup.id, now)
+            found = await run_db("pickup.cancel", _cancel_pickup, lane.team_id, pickup.id, now)
             if found is not None and found[0] == IN_PROGRESS and busy:
                 raise StreamLaneBusy()
             if found is not None and found[0] == PENDING:
-                cancelled.append(pickup.scoring_period_id)
+                cancelled.append(pickup)
         return cancelled
 
-    # ---- the executor's run ----
-
     @staticmethod
-    async def release_due(now: datetime, until: datetime, ids: Optional[Sequence[int]] = None) -> int:
-        return await run_db("lane.release", _release_due_lanes, now, until, ids)
-
-    @staticmethod
-    async def requeue(now: datetime, ids: Sequence[int], claimed: Iterable[int] = (), *, due: bool = True) -> int:
-        """Put named lanes this run did not claim back on the bus (`_requeue_lanes`)."""
-        return await run_db("lane.requeue", _requeue_lanes, now, list(ids), set(claimed), due=due)
-
-    @staticmethod
-    async def decide_due(now: datetime, limit: int, ids: Optional[Sequence[int]] = None) -> DecidedLanes:
-        """Make every due decision, for up to `limit` lanes' teams, each team's at once. With `ids`
-        (gofer's lane.due events) the teams are those of the named lanes that are due, and a
-        named lane not claimed is put back on the bus (`requeue`). Returns what the users hear about:
-        a lane that paused, a day it missed (a switch is told by its pickup's result)."""
-        lanes = await run_db("lane.claim", _claim_due_lanes, now, limit, ids)
-        requeued = await StreamLaneService.requeue(now, ids, {lane.id for lane in lanes}) if ids else 0
-        by_team: dict[int, list] = {}
-        for lane in lanes:
-            by_team.setdefault(lane.team_id, []).append(lane)
-        notices: list[LaneNotice] = []
-        for team_lanes in by_team.values():
-            try:
-                notices.extend(await StreamLaneService._decide_team(team_lanes, now))
-            except Exception as exc:  # one broken team must not take the tick down
-                log.exception("stream_lane_error", lane_ids=[lane.id for lane in team_lanes],
-                              team_id=team_lanes[0].team_id, error=str(exc))
-                # Retry soon; a lane this run already paused or ended is fenced out of the write.
-                for lane in team_lanes:
-                    await StreamLaneService._wait(lane, now, "error", detail=str(exc)[:300])
-        if lanes or requeued:
-            log.info("stream_lanes_run", due=len(lanes), teams=len(by_team), notices=len(notices), requeued=requeued)
-        return DecidedLanes(notices=notices, requeued=requeued, claimed=tuple(lane.id for lane in lanes))
+    async def decide_due(now: datetime, team_id: int) -> list[LaneNotice]:
+        """Make the team's due decisions, all at once. Returns what its owner hears about: a lane that
+        paused, a day it missed (a switch is told by its pickup's result)."""
+        lanes = await run_db("lane.claim", _claim_due_lanes, now, team_id)
+        if not lanes:
+            return []
+        try:
+            notices = await StreamLaneService._decide_team(lanes, now)
+        except Exception as exc:
+            log.exception("stream_lane_error", lane_ids=[lane.id for lane in lanes], team_id=team_id, error=str(exc))
+            # Retry soon; a lane this run already paused or ended is fenced out of the write.
+            for lane in lanes:
+                await StreamLaneService._wait(lane, now, "error", detail=str(exc)[:300])
+            return []
+        log.info("stream_lanes_decided", team_id=team_id, due=len(lanes), notices=len(notices))
+        return notices
 
     @staticmethod
     async def _decide_team(lanes: Sequence, now: datetime) -> list[LaneNotice]:
@@ -1424,7 +1418,7 @@ class StreamLaneService:
                               drop_name=holder.name, drop_team=holder.team, scoring_period_id=period,
                               nba_date=day.nba_date, not_before_at=window.not_before_at,
                               deadline_at=window.deadline_at, status=PENDING, created_at=now, updated_at=now,
-                              lane_id=lane.id)
+                              lane_id=lane.id, timed_by=RESTATE)
                 events.append(dict(action="switch", add_player_id=incoming.player_id, add_name=incoming.name,
                                    drop_player_id=holder.player_id, drop_name=holder.name, **base_event))
             else:
@@ -1492,7 +1486,7 @@ class StreamLaneService:
         # A notice that comes with the end (days missed up to the matchup's last) says the lane is over.
         return notice.model_copy(update={"ended": True}) if notice is not None else None
 
-    # ---- the pickup executor's settle ----
+    # ---- a pickup's settle ----
 
     @staticmethod
     async def note_pickup_settled(row, status: str, reason: Optional[str], detail: Optional[str],
