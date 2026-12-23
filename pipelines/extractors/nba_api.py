@@ -8,20 +8,19 @@ platform's copy of this extractor, not here.
 
 import json
 from datetime import date
-from typing import Any
 
 from core.settings import settings
+from cv_core.logging import get_logger
 from cv_core.resilience import (
     with_retry,
     nba_api_circuit,
     NetworkError,
 )
-from pipelines.extractors.base import BaseExtractor
 
 
-class NBAApiExtractor(BaseExtractor):
+class NBAApiExtractor:
     """
-    Extractor for the NBA's live endpoints via nba_api library.
+    The NBA's live endpoints via nba_api library.
 
     Provides methods to fetch:
     - Tonight's games from the live scoreboard
@@ -29,11 +28,7 @@ class NBAApiExtractor(BaseExtractor):
     """
 
     def __init__(self):
-        super().__init__("nba_api")
-
-    def extract(self, **kwargs: Any) -> Any:
-        """Not used directly - use specific methods below."""
-        raise NotImplementedError("Use specific methods like get_scoreboard_games, get_live_box_score.")
+        self.log = get_logger("extractor.nba_api")
 
     @with_retry(
         max_attempts=settings.retry_max_attempts,

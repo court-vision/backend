@@ -40,7 +40,8 @@ from schemas.notifications import (
     PushTestResponse,
 )
 from services import settings_flow
-from services.notification_service import PUSH_URL_TEAM, NotificationService
+from cv_core.notifications import PUSH_URL_TEAM
+from services.notification_service import NotificationService
 
 # Devices an account keeps; turning push on in one more drops the oldest
 MAX_PUSH_DEVICES = 10

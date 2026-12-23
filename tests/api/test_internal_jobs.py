@@ -8,7 +8,6 @@ from datetime import date, timedelta
 
 import pytest
 
-from cv_core import pipeline_auth
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupEvaluationData, LineupEvaluationResp
 from services import lineup_editor_service as svc
@@ -18,7 +17,7 @@ BODY = {"team_id": 21, "user_id": 11, "nba_date": "2026-10-20", "apply": False}
 
 @pytest.fixture
 def token(monkeypatch):
-    monkeypatch.setattr(pipeline_auth, "PIPELINE_API_TOKEN", "pipe-token")
+    monkeypatch.setenv("PIPELINE_API_TOKEN", "pipe-token")
 
 
 @pytest.mark.api
@@ -49,7 +48,7 @@ def test_right_bearer_reaches_the_service(client, token, monkeypatch):
 
 @pytest.mark.api
 def test_unconfigured_token_is_a_500(client, monkeypatch):
-    monkeypatch.setattr(pipeline_auth, "PIPELINE_API_TOKEN", None)
+    monkeypatch.delenv("PIPELINE_API_TOKEN")
     r = client.post("/v1/internal/jobs/lineup/evaluate", json=BODY, headers={"Authorization": "Bearer x"})
     assert r.status_code == 500
 

@@ -27,7 +27,8 @@ from cv_core.db.models.notifications import NotificationPreference, Notification
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.notifications import NotificationPreferenceReq, NotificationTeamPreferenceReq
-from services.notification_service import NotificationResult, NotificationService
+from cv_core.notifications import NotificationResult
+from services.notification_service import NotificationService
 
 pytestmark = [pytest.mark.integration]
 

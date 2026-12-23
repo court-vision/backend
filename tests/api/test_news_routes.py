@@ -7,7 +7,6 @@ from datetime import datetime, timezone
 
 import pytest
 
-from cv_core import pipeline_auth
 from services import news_service
 
 pytestmark = pytest.mark.api
@@ -17,7 +16,7 @@ AT = datetime(2026, 11, 5, 3, 12, tzinfo=timezone.utc)
 
 @pytest.fixture
 def token(monkeypatch):
-    monkeypatch.setattr(pipeline_auth, "PIPELINE_API_TOKEN", "pipe-token")
+    monkeypatch.setenv("PIPELINE_API_TOKEN", "pipe-token")
 
 
 def item(news_id=1):

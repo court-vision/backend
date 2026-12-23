@@ -139,8 +139,7 @@ class TestDualRead:
                 return stored
             id = SimpleNamespace()
 
-        module = SimpleNamespace(ProviderConnection=FakeConnection)
-        monkeypatch.setitem(__import__("sys").modules, "cv_core.db.models.provider_connections", module)
+        monkeypatch.setattr("cv_core.db.credentials.ProviderConnection", FakeConnection)
 
         public, _ = credential_service.split_secrets(ESPN_PAYLOAD)
         team = SimpleNamespace(team_id=1, provider_connection_id=7)

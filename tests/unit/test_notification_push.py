@@ -19,7 +19,8 @@ from pydantic import SecretStr
 
 from cv_core.db.models import notifications as models
 from services import notification_service
-from services.notification_service import NotificationResult, NotificationService
+from cv_core.notifications import NotificationResult
+from services.notification_service import NotificationService
 
 USER = SimpleNamespace(user_id=42, email="owner@courtvision.dev")
 TEAM = SimpleNamespace(team_id=7, league_info=json.dumps({"team_name": "Wemby's Team"}))

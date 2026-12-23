@@ -491,7 +491,8 @@ def pause_email(team_name: str, reason: str, last: str) -> tuple[str, str]:
 async def _email_paused(team: Any, league_info: Any, reason: str, verdict: Verdict) -> None:
     """Tell the owner Dime paused: by email, push or both, as their account chose (a tap on the push
     opens Account, AI and automation, where Dime is resumed)."""
-    from services.notification_service import PUSH_URL_AUTOMATION, NotificationService
+    from cv_core.notifications import PUSH_URL_AUTOMATION
+    from services.notification_service import NotificationService
     to = await _recipient(team.user_id)
     if not to:
         return

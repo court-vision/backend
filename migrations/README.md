@@ -15,7 +15,9 @@ A failing migration aborts startup — Railway keeps the previous deployment ser
 1. Create `NNNN__short_snake_description.sql` with the next four-digit number.
 2. Write idempotent-where-possible SQL (`IF NOT EXISTS`, `DROP VIEW IF EXISTS` + `CREATE VIEW`).
 3. Optionally add `NNNN__short_snake_description.rollback.sql`.
-4. Keep the Peewee model in `db/models/` in sync — models describe the schema, they do not create it.
+4. Keep the Peewee model in sync — models describe the schema, they do not create it. A table data-platform
+   touches too has its model in cv-core (`cv_core/db/models/`; the cv-core README says in which order the
+   pull requests merge), any other in `db/models/`.
 5. Run it locally: `.venv/bin/yoyo apply --batch --database "$DATABASE_URL" ./migrations`
    (or just start the app — it applies pending migrations on boot).
 

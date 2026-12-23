@@ -62,40 +62,13 @@ backend/
 │   ├── settings.py          # Pydantic Settings, all env var config
 │   ├── clerk_auth.py        # Clerk JWT verification + JWKS caching
 │   ├── api_key_auth.py      # Scoped API key verification
-│   ├── resilience.py        # Retry decorators, circuit breakers, ResilientHTTPClient
-│   ├── logging.py           # structlog setup
 │   ├── rate_limit.py        # slowapi limiter, rate limit constants
-│   ├── middleware.py        # CORS, GZip setup
-│   └── correlation_middleware.py  # Request correlation IDs
+│   └── middleware.py        # CORS, GZip setup
 │
 ├── db/
-│   ├── base.py              # DB pool init; applies pending migrations on startup
+│   ├── base.py              # DB pool init, plugged into cv-core's tables; applies pending migrations on startup
 │   ├── migrate.py           # yoyo-migrations runner (see migrations/README.md)
-│   └── models/
-│       ├── users.py
-│       ├── teams.py
-│       ├── lineups.py
-│       ├── api_keys.py
-│       ├── notifications.py
-│       ├── pipeline_run.py
-│       ├── nba/             # Normalized NBA schema models
-│       │   ├── players.py
-│       │   ├── teams.py
-│       │   ├── games.py
-│       │   ├── player_game_stats.py
-│       │   ├── player_season_stats.py
-│       │   ├── player_rolling_stats.py
-│       │   ├── player_advanced_stats.py
-│       │   ├── player_profiles.py
-│       │   ├── player_ownership.py
-│       │   ├── player_injuries.py
-│       │   ├── live_player_stats.py
-│       │   ├── team_stats.py
-│       │   └── breakout_candidates.py
-│       └── stats/           # Legacy stats_s2 schema (being deprecated)
-│           ├── daily_player_stats.py
-│           ├── cumulative_player_stats.py
-│           └── daily_matchup_score.py
+│   └── models/              # Only the tables no other service has a use for (drafts, stream lanes, Dime's own, ...)
 │
 ├── services/                # Business logic layer
 │   ├── player_service.py
@@ -107,7 +80,6 @@ backend/
 │   ├── breakout_service.py
 │   ├── ownership_service.py
 │   ├── games_service.py
-│   ├── schedule_service.py
 │   ├── espn_service.py
 │   ├── yahoo_service.py
 │   ├── notification_service.py
@@ -132,6 +104,14 @@ backend/
 ├── migrations/              # yoyo SQL migrations — the schema source of truth for the shared DB
 └── tests/
 ```
+
+### Shared with data-platform
+
+Anything this service and data-platform both need is written once, in
+[cv-core](https://github.com/court-vision/cv-core), pinned in `requirements.txt`: the tables both use
+(`cv_core.db.models`: players, games, stats, users, teams, ...), the calendar and season rules, ESPN's
+words and ids, the scoring vocabulary, error codes, the alert sender, logging, crypto. The cv-core
+README says how a table or a column is added, and in which order the pull requests merge.
 
 ---
 

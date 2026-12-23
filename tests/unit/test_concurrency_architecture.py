@@ -52,7 +52,7 @@ def _loop_body(function: ast.AST):
 def _model_symbols(tree: ast.AST) -> set[str]:
     symbols = set()
     for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("db.models"):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").startswith(("db.models", "cv_core.db.models")):
             symbols.update(alias.asname or alias.name for alias in node.names)
     return symbols
 
