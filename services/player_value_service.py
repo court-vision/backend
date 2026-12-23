@@ -2,9 +2,8 @@
 Per-player scalar values under a league's scoring.
 
 One helper for every place that produces `avg_points`: rolling-window averages
-(nba.player_rolling_stats), decay-weighted recent averages (nba.player_game_stats),
-raw StatLines for category projections, and -- for H2H-category leagues -- the
-fpts-scale category value (services.scoring.category_value). When the point
+(nba.player_rolling_stats), raw StatLines for category projections, and -- for
+H2H-category leagues -- the fpts-scale category value (services.scoring.category_value). When the point
 weights are the global default, values are read straight from the stored `fpts`
 columns (exact parity with the pre-league behavior); otherwise they are
 recomputed from raw stats.
@@ -25,12 +24,12 @@ leagues' read and refuses a category league.
 from __future__ import annotations
 
 import asyncio
-import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Literal, Mapping, Optional
 
+from cv_core.transformers import normalize_name
 from peewee import fn
 
 from cv_core.nba_calendar import nba_date_et
@@ -53,7 +52,7 @@ if TYPE_CHECKING:  # pragma: no cover
 
 ROLLING_WINDOWS = (7, 14, 30)
 
-ValueSource = Literal["rolling", "recent", "baseline"]
+ValueSource = Literal["rolling", "baseline"]
 ValueKind = Literal["fpts", "cat_value"]
 
 __all__ = ["BASELINE_MIN_GP", "PlayerValueService", "ValueKind", "ValueResult", "ValueSource"]
@@ -64,15 +63,6 @@ class ValueResult:
     """A per-player scalar and where it came from (None value = nothing known)."""
     value: Optional[float]
     source: Optional[ValueSource]
-
-    @property
-    def is_baseline(self) -> bool:
-        return self.source == "baseline"
-
-
-def _normalize(name: str) -> str:
-    from services.player_service import _normalize_name
-    return _normalize_name(name)
 
 
 @dataclass(frozen=True, eq=False)
@@ -218,7 +208,7 @@ class PlayerValueService:
         name_team: dict[str, str] = {}
         names: list[str] = []
         for name, team in players:
-            n = _normalize(name)
+            n = normalize_name(name)
             name_team[n] = team
             names.append(n)
         result: dict[str, Optional[StatLine]] = {n: None for n in names}
@@ -284,61 +274,6 @@ class PlayerValueService:
         lines = PlayerValueService.rolling_lines_by_name(players, days)
         return {n: (round(scorer.score(line), 1) if line else None) for n, line in lines.items()}
 
-    @staticmethod
-    def recent_weighted_avg_by_espn_id(espn_ids: list[int], days: int = 14, half_life: int = 7,
-                                       weights: Optional[Mapping[str, float]] = None) -> dict[int, Optional[float]]:
-        """Exponentially decay-weighted average of per-game values (a game `half_life` days ago counts 0.5x)."""
-        if not espn_ids:
-            return {}
-        scorer = PlayerValueService._scorer(weights)
-        today = nba_date_et()
-        cutoff = today - timedelta(days=days)
-        rate = math.log(2) / half_life
-        query = (
-            PlayerGameStats.select(PlayerGameStats, Player.espn_id)
-            .join(Player, on=(PlayerGameStats.player_id == Player.id))
-            .where((Player.espn_id.in_(espn_ids)) & (PlayerGameStats.game_date >= cutoff) & PlayerGameStats.for_fantasy())
-        )
-        acc: dict[int, list[tuple[float, float]]] = {eid: [] for eid in espn_ids}
-        for g in query:
-            eid = g.player.espn_id
-            if eid in acc:
-                value = float(g.fpts) if scorer.is_default else scorer.score(StatLine.from_game_row(g))
-                acc[eid].append((value, math.exp(-rate * (today - g.game_date).days)))
-        return {eid: PlayerValueService._weighted_mean(pairs) for eid, pairs in acc.items()}
-
-    @staticmethod
-    def recent_weighted_avg_by_name(players: list[tuple[str, str]], days: int = 14, half_life: int = 7,
-                                    weights: Optional[Mapping[str, float]] = None) -> dict[str, Optional[float]]:
-        if not players:
-            return {}
-        scorer = PlayerValueService._scorer(weights)
-        name_team = {_normalize(n): t for n, t in players}
-        names = list(name_team.keys())
-        today = nba_date_et()
-        cutoff = today - timedelta(days=days)
-        rate = math.log(2) / half_life
-        query = (
-            PlayerGameStats.select(PlayerGameStats, Player.name_normalized)
-            .join(Player, on=(PlayerGameStats.player_id == Player.id))
-            .where((Player.name_normalized.in_(names)) & (PlayerGameStats.game_date >= cutoff) & PlayerGameStats.for_fantasy())
-        )
-        acc: dict[str, list[tuple[float, float]]] = {n: [] for n in names}
-        for g in query:
-            n = g.player.name_normalized
-            expected = name_team.get(n)
-            if n in acc and (expected is None or g.team_id == expected):
-                value = float(g.fpts) if scorer.is_default else scorer.score(StatLine.from_game_row(g))
-                acc[n].append((value, math.exp(-rate * (today - g.game_date).days)))
-        return {n: PlayerValueService._weighted_mean(pairs) for n, pairs in acc.items()}
-
-    @staticmethod
-    def _weighted_mean(pairs: list[tuple[float, float]]) -> Optional[float]:
-        if not pairs:
-            return None
-        total_w = sum(w for _, w in pairs)
-        return round(sum(v * w for v, w in pairs) / total_w, 1) if total_w > 0 else None
-
     # ---- previous-season baseline ---------------------------------------------
 
     @staticmethod
@@ -368,7 +303,7 @@ class PlayerValueService:
         """Same, keyed by normalized name (team is not matched — rosters change between seasons)."""
         if not players:
             return {}
-        names = [_normalize(n) for n, _ in players]
+        names = [normalize_name(n) for n, _ in players]
         result: dict[str, Optional[StatLine]] = {n: None for n in names}
         for rec in PlayerValueService._baseline_records(season, Player.name_normalized.in_(names)):
             result[rec.player.name_normalized] = PlayerValueService._per_game(rec)
@@ -377,12 +312,11 @@ class PlayerValueService:
     # ---- composed values: current window → previous-season baseline ------------
 
     @staticmethod
-    def _fill_baseline(primary: dict, primary_source: ValueSource, baseline_lines: dict,
-                       scorer: PointsScoring) -> dict:
+    def _fill_baseline(primary: dict, baseline_lines: dict, scorer: PointsScoring) -> dict:
         out = {}
         for key, value in primary.items():
             if value is not None:
-                out[key] = ValueResult(value, primary_source)
+                out[key] = ValueResult(value, "rolling")
                 continue
             line = baseline_lines.get(key)
             out[key] = ValueResult(round(scorer.score(line), 1), "baseline") if line else ValueResult(None, None)
@@ -397,7 +331,7 @@ class PlayerValueService:
         primary = PlayerValueService.rolling_avg_by_espn_id(espn_ids, days, weights)
         missing = [eid for eid, v in primary.items() if v is None]
         baseline = PlayerValueService.baseline_lines_by_espn_id(missing) if missing else {}
-        return PlayerValueService._fill_baseline(primary, "rolling", baseline, PlayerValueService._scorer(weights))
+        return PlayerValueService._fill_baseline(primary, baseline, PlayerValueService._scorer(weights))
 
     @staticmethod
     def value_by_name(players: list[tuple[str, str]], weights: Optional[Mapping[str, float]] = None,
@@ -405,30 +339,9 @@ class PlayerValueService:
         if not players:
             return {}
         primary = PlayerValueService.rolling_avg_by_name(players, days, weights)
-        missing = [(n, t) for n, t in players if primary.get(_normalize(n)) is None]
+        missing = [(n, t) for n, t in players if primary.get(normalize_name(n)) is None]
         baseline = PlayerValueService.baseline_lines_by_name(missing) if missing else {}
-        return PlayerValueService._fill_baseline(primary, "rolling", baseline, PlayerValueService._scorer(weights))
-
-    @staticmethod
-    def recent_value_by_espn_id(espn_ids: list[int], days: int = 14, half_life: int = 7,
-                                weights: Optional[Mapping[str, float]] = None) -> dict[int, ValueResult]:
-        """Decay-weighted recent average, falling back to last season's baseline."""
-        if not espn_ids:
-            return {}
-        primary = PlayerValueService.recent_weighted_avg_by_espn_id(espn_ids, days, half_life, weights)
-        missing = [eid for eid, v in primary.items() if v is None]
-        baseline = PlayerValueService.baseline_lines_by_espn_id(missing) if missing else {}
-        return PlayerValueService._fill_baseline(primary, "recent", baseline, PlayerValueService._scorer(weights))
-
-    @staticmethod
-    def recent_value_by_name(players: list[tuple[str, str]], days: int = 14, half_life: int = 7,
-                             weights: Optional[Mapping[str, float]] = None) -> dict[str, ValueResult]:
-        if not players:
-            return {}
-        primary = PlayerValueService.recent_weighted_avg_by_name(players, days, half_life, weights)
-        missing = [(n, t) for n, t in players if primary.get(_normalize(n)) is None]
-        baseline = PlayerValueService.baseline_lines_by_name(missing) if missing else {}
-        return PlayerValueService._fill_baseline(primary, "recent", baseline, PlayerValueService._scorer(weights))
+        return PlayerValueService._fill_baseline(primary, baseline, PlayerValueService._scorer(weights))
 
     # ---- category value (H2H-category leagues) ----------------------------------
 
@@ -506,7 +419,7 @@ class PlayerValueService:
         for row in pool:
             if row.id not in values:
                 continue
-            for key in {_normalize(row.name), row.name_normalized}:
+            for key in {normalize_name(row.name), row.name_normalized}:
                 if key:
                     by_name.setdefault(key, []).append(row)
         return _ScoredPool(
@@ -564,7 +477,7 @@ class PlayerValueService:
     def _values_by_name(scored: _ScoredPool, players: list[tuple[str, str]]) -> dict[str, ValueResult]:
         out: dict[str, ValueResult] = {}
         for name, team in players:
-            n = _normalize(name)
+            n = normalize_name(name)
             candidates = scored.by_name.get(n, ())
             match = next((r for r in candidates if team and r.team == team), None) or (candidates[0] if candidates else None)
             out[n] = ValueResult(scored.values[match.id], scored.source) if match is not None else ValueResult(None, None)
@@ -574,11 +487,9 @@ class PlayerValueService:
 
     @staticmethod
     def avg_points_for(scoring: "ResolvedScoring", *, espn_ids: Optional[list[int]] = None,
-                       names: Optional[list[tuple[str, str]]] = None, days: int = 14,
-                       recent: bool = False) -> dict:
+                       names: Optional[list[tuple[str, str]]] = None, days: int = 14) -> dict:
         """`avg_points` for a set of players under a points league's resolved scoring:
-        fantasy points under the league's weights (rolling window, or the
-        decay-weighted recent average with `recent=True`), falling back to last
+        fantasy points under the league's weights (rolling window), falling back to last
         season's per-game baseline. Keys are ESPN ids or normalized names,
         matching the `espn_ids` / `names` (name, team) input given.
 
@@ -591,31 +502,25 @@ class PlayerValueService:
 
         weights = scoring.point_weights
         if names is not None:
-            if recent:
-                return PlayerValueService.recent_value_by_name(names, days=days, weights=weights)
             return PlayerValueService.value_by_name(names, weights=weights, days=days)
-        if recent:
-            return PlayerValueService.recent_value_by_espn_id(espn_ids or [], days=days, weights=weights)
         return PlayerValueService.value_by_espn_id(espn_ids or [], weights=weights, days=days)
 
     @staticmethod
     async def category_values_for(scoring: "ResolvedScoring", *, espn_ids: Optional[list[int]] = None,
                                   names: Optional[list[tuple[str, str]]] = None, days: int = 14,
-                                  recent: bool = False, caller: str) -> dict:
+                                  caller: str) -> dict:
         """`avg_points_for` for a category league (including a `scoring_preview="categories"`
         team): the fpts-scale category value over the league's rankable categories, the pool
         scored by the features service (`category_scored`; 503 when it can't answer). The pool is
         the rolling window's, or last season's baseline before the window has games. Keyed as
         `avg_points_for` keys its results."""
         cats = rankable_categories(scoring)
-        # No decay-weighted category pool exists; "recent" means the shortest window.
-        window = min(days, ROLLING_WINDOWS[0]) if recent else days
         if names is not None:
             if not names:
                 return {}
             return PlayerValueService._values_by_name(
-                await PlayerValueService.category_scored(cats, window, caller=caller), names)
+                await PlayerValueService.category_scored(cats, days, caller=caller), names)
         if not espn_ids:
             return {}
         return PlayerValueService._values_by_espn_id(
-            await PlayerValueService.category_scored(cats, window, caller=caller), espn_ids)
+            await PlayerValueService.category_scored(cats, days, caller=caller), espn_ids)

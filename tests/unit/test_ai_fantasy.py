@@ -111,9 +111,9 @@ def on_averages(kw) -> matchup_whatif.WhatIf:
 
     you, opponent = kw["current"]
     return matchup_whatif.WhatIf(
-        before=final(you, matchup_projection.games_counted(kw["you"], last_day=last)),
+        before=final(you, matchup_projection.apply_moves(kw["you"], [], last_day=last).counted),
         after=final(you, after.counted),
-        opponent=final(opponent, matchup_projection.games_counted(kw["opponent"], last_day=last)),
+        opponent=final(opponent, matchup_projection.apply_moves(kw["opponent"], [], last_day=last).counted),
         chance_before=0.6, chance_after=0.65,
         moves=[applied(m.day, m.add.player_id if m.add else None, m.add_games, points(m.add, m.add_games),
                        m.drop.player_id if m.drop else None, m.drop_games, points(m.drop, m.drop_games))

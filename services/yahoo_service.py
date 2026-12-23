@@ -14,13 +14,10 @@ from schemas.common import ApiStatus, LeagueInfo
 from schemas.espn import ValidateLeagueResp
 from cv_core.errors import BadRequestError, ProviderAuthError
 from services.providers.http import provider_get
-from services.yahoo.oauth import YAHOO_AUTH_URL, YAHOO_TOKEN_URL
+from services.yahoo.oauth import YAHOO_API_BASE
 from services.yahoo.matchups import YahooMatchupService
 from services.player_value_service import PlayerValueService
 
-
-# Yahoo API endpoint
-YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
 
 class YahooService(YahooMatchupService):
     """Service for Yahoo Fantasy Basketball API integration."""

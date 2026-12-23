@@ -22,6 +22,8 @@ from services import notification_service
 from cv_core.notifications import NotificationResult
 from services.notification_service import NotificationService
 
+pytestmark = pytest.mark.unit
+
 USER = SimpleNamespace(user_id=42, email="owner@courtvision.dev")
 TEAM = SimpleNamespace(team_id=7, league_info=json.dumps({"team_name": "Wemby's Team"}))
 DEVICES = [SimpleNamespace(id=1, user_id=42, endpoint="https://web.push.apple.com/a", p256dh="k", auth="a"),

@@ -3,8 +3,8 @@
 One Week open fires about 11 ESPN reads at once. Three of them are the same full
 league read (/matchups/week, /live and /current each value the same matchup)
 and two are the same roster read (/lineup and /actions). Each took a slot of the
-process-wide ESPN cap of 8, so the burst queued 130-220 ms for a slot
-(docs/PERF_AUDIT_2026-10.md, item A6). `InFlight` lets concurrent identical
+process-wide ESPN cap of 8, so the burst queued 130-220 ms for a slot.
+`InFlight` lets concurrent identical
 calls share one execution; the provider layer keys it on everything that makes
 two reads the same read (services/providers/http.py).
 

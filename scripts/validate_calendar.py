@@ -43,7 +43,7 @@ BACKEND_ROOT = Path(__file__).resolve().parent.parent
 if str(BACKEND_ROOT) not in sys.path:
     sys.path.insert(0, str(BACKEND_ROOT))
 
-from cv_core.season_calendar import CALENDAR_DIR  # noqa: E402
+from cv_core.season_calendar import CALENDAR_DIR, parse_date  # noqa: E402
 
 from scripts.build_season_calendar import (  # noqa: E402
     NBA_TRICODES,
@@ -54,7 +54,6 @@ from scripts.build_season_calendar import (  # noqa: E402
     load_raw,
     matchups_filename,
     meta_filename,
-    parse_mdy,
     preseason_games,
     regular_season_games,
     schedule_filename,
@@ -129,7 +128,7 @@ def check_week_structure(week_map: dict, feed: dict, meta: Optional[dict] = None
     span14 = []
     for number, week in weeks:
         try:
-            start, end = parse_mdy(week["startDate"]), parse_mdy(week["endDate"])
+            start, end = parse_date(week["startDate"]), parse_date(week["endDate"])
         except (KeyError, ValueError) as exc:
             problems.append(f"week {number}: bad startDate/endDate ({exc})")
             continue
@@ -155,8 +154,8 @@ def check_week_structure(week_map: dict, feed: dict, meta: Optional[dict] = None
             if bad:
                 problems.append(f"week {number} {tri}: day indices out of range {bad}")
 
-    first_start = parse_mdy(weeks[0][1]["startDate"])
-    last_end = parse_mdy(weeks[-1][1]["endDate"])
+    first_start = parse_date(weeks[0][1]["startDate"])
+    last_end = parse_date(weeks[-1][1]["endDate"])
     if first_start != bounds.opening_night:
         problems.append(f"week 1 starts {first_start}, opening night is {bounds.opening_night}")
     if last_end != bounds.regular_season_end:
@@ -179,7 +178,7 @@ def _team_days(week_map: dict) -> Counter:
     """(tricode, date) -> occurrences in the week map."""
     found: Counter = Counter()
     for _, week in _weeks_in_order(week_map.get("schedule", {})):
-        start = parse_mdy(week["startDate"])
+        start = parse_date(week["startDate"])
         for tri, days in week.get("games", {}).items():
             for day in days:
                 found[(tri, start + timedelta(days=int(day)))] += 1
@@ -270,7 +269,7 @@ def check_matchups_per_day(per_day: dict, feed: dict) -> CheckResult:
     if not per_day:
         return CheckResult(name, False, ["file is empty"])
     try:
-        dates = [parse_mdy(k) for k in per_day]
+        dates = [parse_date(k) for k in per_day]
     except ValueError as exc:
         return CheckResult(name, False, [f"bad date key: {exc}"])
     if dates != sorted(dates):
@@ -305,7 +304,7 @@ def check_espn_scoring_span(week_map: dict, feed: dict) -> CheckResult:
     if week is None:
         return CheckResult(name, False, [f"week {ESPN_FINAL_WEEK} not in week map"])
     bounds = season_bounds(feed)
-    end = parse_mdy(week["endDate"])
+    end = parse_date(week["endDate"])
     span = (end - bounds.opening_night).days + 1
     detail = f"opening night {bounds.opening_night}, week {ESPN_FINAL_WEEK} ends {end}: {span} days"
     return CheckResult(name, span == ESPN_FINAL_SCORING_PERIOD, [detail])

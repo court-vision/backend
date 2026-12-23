@@ -220,10 +220,9 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
     own = [(tid, name, es) for tid, name, es in entries if tid == mine]
     if not own:
         raise BadRequestError("LEAGUE_STREAMING_LINE_NO_TEAM", "Your roster isn't in this league's read")
-    rosters, snapshot = await run_db("streaming_line.roster", lps.value_players, own, league_info, today)
+    rosters, snapshot = await run_db("streaming_line.roster", lps.value_players, own, today)
     rostered = {e.player_id for _, _, es in entries for e in es}
-    pool = await run_db("streaming_line.free_agents", lvs.value_free_agents, listed or [], league_info, snapshot,
-                        rostered)
+    pool = await run_db("streaming_line.free_agents", lvs.value_free_agents, listed or [], snapshot, rostered)
     weeks = await run_db("streaming_line.calendar", lps.dated_calendar)
     if weeks is None:
         raise ServiceUnavailableError("LEAGUE_PROJECTION_NO_CALENDAR",

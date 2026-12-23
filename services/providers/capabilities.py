@@ -8,8 +8,7 @@ lineup), one per connection (the scope Yahoo granted). The adapter answers
 record: `if not caps.lineup_write: ... reason="provider_not_supported"`. The
 wire shape of a refusal is unchanged; only the question moved.
 
-The Yahoo row is what is built today. docs/YAHOO_PARITY_PLAN.md flips its
-fields phase by phase (P5 the board, P6 the writes, P9 draft import).
+The Yahoo row is what is built today.
 """
 
 from __future__ import annotations

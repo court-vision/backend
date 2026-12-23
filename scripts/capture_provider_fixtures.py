@@ -8,7 +8,7 @@ writes JSON fixtures named by the provider's scoring type. The settings parsers
 are tested against these files, so provider shapes are verified before any
 parser ships. Yahoo also gets the roster on a date, a free-agent page, the
 account's teams, the scoreboard, draft results and per-day player stats --
-the inputs of the Yahoo parity work (docs/YAHOO_PARITY_PLAN.md, P0).
+the inputs of the Yahoo parity work.
 
 Yahoo: an expired access token is refreshed through the normal persisting path
 (YahooService._ensure_valid_token with team_id), so run this against the

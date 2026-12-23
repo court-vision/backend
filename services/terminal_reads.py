@@ -30,6 +30,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Literal, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
 
+from cv_core.notifications import VERDICT_SOURCES
 from typestry import features
 
 from api.deps import OwnedTeamContext, load_owned_league_info
@@ -64,7 +65,6 @@ from schemas.terminal_reads import (
     TerminalWhereResp,
 )
 from services import matchup_whatif, news_service, team_week, week_desk
-from services.availability_service import SOURCE_WORDS
 from services.daily_actions_service import DailyActionsService
 from services.espn_service import EspnService
 from services.fantasy_client import dumped
@@ -301,7 +301,7 @@ def _verdict(found: Optional[Mapping[str, Any]], tz: Optional[str], now: datetim
         word=found["verdict"].replace("_", " "), day=_short(found["game_date"], weekday=True) if found["has_game"] else None,
         # the box score's reason is a code (INACTIVE_INJURY), not an injury
         why=found["reason"] if found["decided_by"] != "nba_boxscore" else None,
-        source=SOURCE_WORDS.get(found["decided_by"], found["decided_by"]),
+        source=VERDICT_SOURCES.get(found["decided_by"], found["decided_by"]),
         back=_short(found["expected_return"]), since=moment(changed and datetime.fromisoformat(changed), tz, now))
 
 

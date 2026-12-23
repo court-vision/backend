@@ -31,8 +31,7 @@ import asyncio
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Collection, Optional
 
-import pytz
-
+from cv_core.nba_calendar import EASTERN
 from cv_core.errors import AppError, ProviderAuthError
 from utils.constants import PROVIDER_AUTH_MESSAGES
 from cv_core.logging import get_logger
@@ -46,8 +45,8 @@ from schemas.roster_transaction import (
     RosterTransactionReq,
     RosterTransactionResp,
 )
-from services import fantasy_writer_client, roster_protection
-from services.espn_service import EspnService, PoolEntry
+from services import roster_protection
+from services.espn_service import PoolEntry
 from services.fantasy_writer_client import (
     FantasyWriterAuthRejected,
     FantasyWriterRejected,
@@ -68,8 +67,6 @@ from services.providers import get_provider_adapter, get_roster_writer, provider
 from services.write_readback import read_until_shown
 
 log = get_logger("roster_transaction")
-
-EASTERN = pytz.timezone("US/Eastern")
 
 
 def _now() -> datetime:

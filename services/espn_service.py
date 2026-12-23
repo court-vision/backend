@@ -2,25 +2,25 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional, Sequence
 
-import pytz
-
+from cv_core.nba_calendar import EASTERN
 from cv_core.errors import BadRequestError
 from cv_core.logging import get_logger
 from db.base import run_db
 from services import espn_trim
 from cv_core.espn_vocab import find_espn_team
-from services.nba_id_resolver import nba_ids_by_espn_id
+from services.matchup_days import comparison_to_schema
 from services.providers.http import provider_get
+from services.providers.identity import nba_ids_by_espn_id
 from services.player_value_service import PlayerValueService
 from services.scoring.models import CategoryTeamScoreData, StatLine
 from services.scoring.providers.espn_settings import parse_espn_category_score, statline_from_espn_stats
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
-from schemas.matchup import CategoryTeamScore, CategoryComparison, CategoryScoreItem
+from schemas.matchup import CategoryTeamScore
 import json
 from schemas.espn import ValidateLeagueResp, PlayerResp, LeagueInfo, TeamDataResp
 from schemas.matchup import MatchupResp, MatchupData, MatchupTeamResp, MatchupPlayerResp
 from utils.constants import ESPN_FANTASY_ENDPOINT
-from cv_core.espn_vocab import TEAM_ABBREV_CORRECTIONS, POSITION_MAP, PRO_TEAM_MAP, STATS_MAP, STAT_ID_MAP, AVG_WINDOW_MAP, first_values
+from cv_core.espn_vocab import TEAM_ABBREV_CORRECTIONS, POSITION_MAP, PRO_TEAM_MAP, first_values
 from schemas.common import ApiStatus
 from cv_core.schedule_service import (
     get_current_matchup,
@@ -32,7 +32,6 @@ from cv_core.schedule_service import (
 # ESPN's pool-entry `status` -> the acquisition status we expose. ONTEAM (or a
 # missing status) maps to nothing: the player is not in the free-agent pool.
 ACQUISITION_STATUS = {"FREEAGENT": "free_agent", "WAIVERS": "waivers"}
-_EASTERN = pytz.timezone("US/Eastern")
 
 # ESPN's account ("fan") API: one ESPN account, looked up by its SWID, with its
 # fantasy entries. It answers 200 for any SWID it knows whatever the cookies, so
@@ -54,7 +53,7 @@ def waiver_date(ms: Optional[int]) -> Optional[date]:
     if not ms:
         return None
     try:
-        return datetime.fromtimestamp(int(ms) / 1000.0, tz=timezone.utc).astimezone(_EASTERN).date()
+        return datetime.fromtimestamp(int(ms) / 1000.0, tz=timezone.utc).astimezone(EASTERN).date()
     except (TypeError, ValueError, OverflowError, OSError):
         return None
 
@@ -73,13 +72,12 @@ class PoolEntry:
 
 
 # The keys Player finds by search (json_parsing's first match), all read in one walk
-_PLAYER_KEYS = ('fullName', 'id', 'defaultPositionId', 'eligibleSlots', 'acquisitionType', 'proTeamId',
-                'injuryStatus', 'positionalRanking', 'expectedReturnDate')
+_PLAYER_KEYS = ('fullName', 'id', 'defaultPositionId', 'eligibleSlots', 'proTeamId', 'injuryStatus')
 
 
 class Player(object):
     '''Player are part of team'''
-    def __init__(self, data, year, pro_team_schedule = None):
+    def __init__(self, data):
         found = first_values(data, _PLAYER_KEYS)
 
         def first(key):
@@ -87,28 +85,10 @@ class Player(object):
 
         self.name = first('fullName')
         self.playerId = first('id')
-        self.year = year
         self.defaultPositionId = first('defaultPositionId')
-        self.position = POSITION_MAP[self.defaultPositionId - 1]
-        self.lineupSlot = POSITION_MAP.get(data.get('lineupSlotId'), '')
         self.eligibleSlots = [POSITION_MAP[pos] for pos in first('eligibleSlots')]
-        self.acquisitionType = first('acquisitionType')
         self.proTeam = PRO_TEAM_MAP[first('proTeamId')]
         self.injuryStatus = first('injuryStatus')
-        self.posRank = first('positionalRanking')
-        self.stats = {}
-        self.schedule = {}
-        self.news = {}
-        expected_return_date = first('expectedReturnDate')
-        self.expected_return_date = datetime(*expected_return_date).date() if expected_return_date else None
-
-        if pro_team_schedule:
-            pro_team_id = first('proTeamId')
-            pro_team = pro_team_schedule.get(pro_team_id, {})
-            for key in pro_team:
-                game = pro_team[key][0]
-                team = game['awayProTeamId'] if game['awayProTeamId'] != pro_team_id else game['homeProTeamId']
-                self.schedule[key] = { 'team': PRO_TEAM_MAP[team], 'date': datetime.fromtimestamp(game['date']/1000.0) }
 
         player = data['playerPoolEntry']['player'] if 'playerPoolEntry' in data else data['player']
         self.injuryStatus = player.get('injuryStatus', self.injuryStatus)
@@ -118,37 +98,10 @@ class Player(object):
         # unrostered), rosterLocked, and waiverProcessDate (ms epoch) while on waivers.
         pool = _pool_entry(data)
         self.poolStatus = pool.get('status') if isinstance(pool.get('status'), str) else None
-        self.onTeamId = int(pool.get('onTeamId') or 0)
-        self.rosterLocked = bool(pool.get('rosterLocked', False))
         self.waiverProcessDate = waiver_date(pool.get('waiverProcessDate'))
-
-        for split in  player.get('stats', []):
-            if split['seasonId'] == year:
-                id = self._stat_id_pretty(split['id'], split['scoringPeriodId'])
-                applied_total = split.get('appliedTotal', 0)
-                applied_avg =  round(split.get('appliedAverage', 0), 2)
-                game = self.schedule.get(id, {})
-                self.stats[id] = dict(applied_total=applied_total, applied_avg=applied_avg, team=game.get('team', None), date=game.get('date', None))
-                if split.get('stats'):
-                    if 'averageStats' in split.keys():
-                        self.stats[id]['avg_raw'] = split['averageStats']   # stat-id keyed, for scoring fallbacks
-                        self.stats[id]['avg'] = {STATS_MAP.get(i, i): split['averageStats'][i] for i in split['averageStats'].keys() if STATS_MAP.get(i) != ''}
-                        self.stats[id]['total'] = {STATS_MAP.get(i, i): split['stats'][i] for i in split['stats'].keys() if STATS_MAP.get(i) != ''}
-                    else:
-                        self.stats[id]['avg'] = None
-                        self.stats[id]['total'] = {STATS_MAP.get(i, i): split['stats'][i] for i in split['stats'].keys() if STATS_MAP.get(i) != ''}
-        self.total_points = self.stats.get(f'{year}_total', {}).get('applied_total', 0)
-        # ESPN's own average (not what we show: `EspnService._to_player_resps` prices off the engine)
-        self.avg_points = self.stats.get(f'{year}_total', {}).get('applied_avg', 0)
-        self.projected_total_points= self.stats.get(f'{year}_projected', {}).get('applied_total', 0)
-        self.projected_avg_points = self.stats.get(f'{year}_projected', {}).get('applied_avg', 0)
 
     def __repr__(self):
         return f'Player({self.name})'
-
-    def _stat_id_pretty(self, id: str, scoring_period):
-        id_type = STAT_ID_MAP.get(id[:2])
-        return f'{id[2:]}_{id_type}' if id_type else str(scoring_period)
 
 
 class EspnService:
@@ -362,15 +315,15 @@ class EspnService:
             'view': 'kona_player_info',
             'scoringPeriodId': 0,
         }
-        # Only the season's totals ride along: the one split `Player` reads for a free agent
-        # (its last-resort average); the other five tripled the payload (services.espn_trim).
+        # Only the season's totals ride along: with every split ESPN sends unasked, the payload
+        # is three times the size (services.espn_trim). `Player` reads none of them.
         players_filter = {**filters["players"], **espn_trim.season_totals(league_info.year)}
         headers = {'x-fantasy-filter': json.dumps({**filters, "players": players_filter})}
 
         endpoint = ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id)
         data = await provider_get("espn", endpoint, params=params, headers=headers,
                             cookies=EspnService._cookies(league_info), expect_key="players")
-        players = [Player(player, league_info.year) for player in data['players']]
+        players = [Player(player) for player in data['players']]
         scoring = await run_db("espn.free_agent_scoring", EspnService._scoring_for, league_info)
         prices = await EspnService._prices(league_info, [p.playerId for p in players], caller="free_agents",
                                            scoring=scoring)
@@ -420,14 +373,6 @@ class EspnService:
                 waivers_until=waiver_date(entry.get('waiverProcessDate')),
             )
         return out
-
-    @staticmethod
-    def _comparison_schema(cmp) -> CategoryComparison:
-        return CategoryComparison(
-            items=[CategoryScoreItem(key=i.key, label=i.label, you=i.you, opp=i.opp, winner=i.winner,
-                                     higher_is_better=i.higher_is_better, is_rate=i.is_rate) for i in cmp.items],
-            wins=cmp.wins, losses=cmp.losses, ties=cmp.ties,
-        )
 
     @staticmethod
     async def get_matchup_data(
@@ -563,9 +508,6 @@ class EspnService:
             opp_cat = parse_espn_category_score(away_data if is_home else home_data) or CategoryTeamScoreData(totals={})
 
         # Build roster responses
-        stat_key = f"{league_info.year}_{AVG_WINDOW_MAP.get(avg_window, 'total')}"
-        projected_key = f"{league_info.year}_projected"
-
         window_prefix = {'season': '00', 'last_7': '01', 'last_14': '02', 'last_30': '03'}.get(avg_window, '00')
 
         def _entry_player(entry: dict) -> dict:
@@ -686,8 +628,8 @@ class EspnService:
                 your_cat.wins, your_cat.losses, your_cat.ties = current_cmp.wins, current_cmp.losses, current_cmp.ties
                 opp_cat.wins, opp_cat.losses, opp_cat.ties = current_cmp.losses, current_cmp.wins, current_cmp.ties
             proj_cmp = cats.compare(cats.project(your_cat, our_inputs), cats.project(opp_cat, opp_inputs))
-            category_comparison = EspnService._comparison_schema(current_cmp)
-            projected_category_comparison = EspnService._comparison_schema(proj_cmp)
+            category_comparison = comparison_to_schema(current_cmp)
+            projected_category_comparison = comparison_to_schema(proj_cmp)
             your_cat_schema = CategoryTeamScore(**your_cat.__dict__)
             opp_cat_schema = CategoryTeamScore(**opp_cat.__dict__)
             # Scalars keep the frontend contract: categories won now / projected

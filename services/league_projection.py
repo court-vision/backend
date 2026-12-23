@@ -8,9 +8,8 @@ a seller in the next. So every roster in the league is projected the same way, a
 team's number is read against the rest: the median, the playoff line (the score of
 the last team in, `playoff_teams`-th best) and the best.
 
-**A roster's day.** Each player carries his points per game under the league's
-scoring and, from the live projection (`services.live_projection`), the chance he
-plays each of his team's games. On every day left, the players whose team plays are
+**A roster's day.** The pricing engine gives each player his points per game under
+the league's scoring and the chance he plays each of his team's games. On every day left, the players whose team plays are
 seated in the league's lineup slots best first (the matching the draft board's
 lineup congestion is measured with), each at his points times his chance; the
 seated values are the roster's day. A day's sum is an expectation, not a lineup: a
@@ -42,12 +41,12 @@ played over the league's playoff matchups with the same noise, re-paired by seed
 each round when the league reseeds. Divisions aren't modeled: the league is one
 table. Seeds, playoff and title odds are counts over
 the runs. The noise is not yet calibrated against this season's results; the
-constants are the prototype's.
+constants are the features service's (`features/fantasy/src/odds.rs`).
 
 The features service projects the league (the Rust port, `/v1/league/projection`, asked through
 `league_projection_service.rust_answer`); "Facts in Python, processing in Rust" step 7c deleted the
-Python `project` that answered before. What stays here is pure: the shapes a request is built from,
-the calendar's weeks and the chance math other readers share.
+Python `project` that answered before. What stays here is pure: the shapes a request is built from
+and the calendar's weeks.
 """
 
 from __future__ import annotations
@@ -58,12 +57,7 @@ from datetime import date, timedelta
 from typing import Mapping, Optional, Sequence
 
 from services.fantasy_weeks import SampleWeek
-from services.live_projection import Run
 
-# A full week's score varies by this share of a typical week (sd), the matchup's noise.
-WEEK_SD = 0.08
-# A roster's projection is off by this share for the whole season (sd), shared by all its weeks.
-TEAM_SD = 0.03
 SIMULATIONS = 10_000
 
 
@@ -76,10 +70,7 @@ class ProjPlayer:
 
     name: str
     team: Optional[str]                     # NBA tricode whose games he plays; None plays none
-    value: float                            # points per game he plays, under the league's scoring
     slots: frozenset[str]                   # ESPN lineup slots he can start in
-    timeline: tuple[Run, ...] = ()          # chance per game (live projection); empty = `chance`
-    chance: float = 1.0                     # chance per game when there is no timeline
     player_id: Optional[int] = None         # NBA id
     projected: bool = True                  # False: no live projection, so he plays no games
     slot: Optional[str] = None              # the ESPN lineup slot he's in now; None when not known
@@ -179,30 +170,6 @@ def matchup_weeks(periods: Mapping[int, Sequence[int]], matchup: int) -> tuple[i
     """The calendar weeks a matchup is played over (its own number when ESPN maps none)."""
     weeks = periods.get(matchup)
     return tuple(int(w) for w in weeks) if weeks else (matchup,)
-
-
-# ------------------------------- the noise ------------------------------- #
-
-
-def score_sd(mean: float, typical_week: float) -> float:
-    """The spread of a score still to come: `WEEK_SD` of a typical week for a typical
-    week's points, growing with the square root of the points left (a score is a sum
-    of many games, so its variance grows with them)."""
-    if mean <= 0 or typical_week <= 0:
-        return 0.0
-    return WEEK_SD * math.sqrt(mean * typical_week)
-
-
-def win_chance(my_base: float, my_mean: float, their_base: float, their_mean: float,
-               typical_week: float) -> float:
-    """The chance one side outscores the other: normal over both sides' noise and
-    their season-long errors."""
-    diff = (my_base + my_mean) - (their_base + their_mean)
-    var = (score_sd(my_mean, typical_week) ** 2 + score_sd(their_mean, typical_week) ** 2
-           + (TEAM_SD * my_mean) ** 2 + (TEAM_SD * their_mean) ** 2)
-    if var <= 0:
-        return 1.0 if diff > 0 else (0.0 if diff < 0 else 0.5)
-    return 0.5 * (1 + math.erf(diff / math.sqrt(2 * var)))
 
 
 # ------------------------------- the bracket ------------------------------- #

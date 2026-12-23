@@ -20,7 +20,6 @@ from core import cv_tokens
 from core.clerk_auth import get_current_user, refuse_app_map_writes, security
 from cv_core.errors import AuthenticationError, BadRequestError, NotFoundError
 from db.base import run_db
-from cv_core.db.models.users import User
 from cv_core.db.models.teams import Team
 from cv_core.db.models.leagues import League
 from db.models.drafts import DraftSession

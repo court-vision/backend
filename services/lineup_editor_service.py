@@ -311,7 +311,7 @@ class LineupEditorService:
             await proposals.mark_sent(req.proposal_id, audit_id=audit_id)
             # Dime benched them on purpose: auto-lineup's fill leaves the ones who play that day benched
             await steering.pin_benched(req.proposal_id, state, by="dime" if source == "autopilot" else "user")
-        applied = _describe(moves, state, fresh)
+        applied = _describe(moves, state)
         return ApplyLineupMovesResp(
             status=ApiStatus.SUCCESS,
             message=f"{len(moves)} move(s) sent to {provider_name(league_info.provider)}"
@@ -532,7 +532,7 @@ def _audit_noop(user_id: int, team_id: int, nba_date: date, period: Optional[int
                       source="auto", status="noop", moves=[])
 
 
-def _describe(moves: list[Move], before: LineupState, after: LineupState) -> list[LineupMoveResult]:
+def _describe(moves: list[Move], before: LineupState) -> list[LineupMoveResult]:
     """The applied moves with roles inferred from the board (manual moves carry none)."""
     results = move_results(moves, before)
     for r in results:

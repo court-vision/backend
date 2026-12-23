@@ -1,5 +1,5 @@
 """
-Schemas for the AI layer (docs/AI_LAYER_PLAN.md).
+Schemas for the AI layer.
 
 The answer is prose, but everything around it is structured on purpose: the
 tool calls say which Court Vision lookups the answer rests on.

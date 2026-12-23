@@ -131,11 +131,6 @@ def apply_moves(roster: Sequence[SidePlayer], moves: Sequence[Move], *, last_day
     return WhatIf(tuple(counted.values()), tuple(applied))
 
 
-def games_counted(roster: Sequence[SidePlayer], *, last_day: int) -> tuple[tuple[SidePlayer, int], ...]:
-    """The roster as it stands: every player and his games left (the projection without moves)."""
-    return apply_moves(roster, [], last_day=last_day).counted
-
-
 # ------------------------------- the drop choice ------------------------------- #
 
 

@@ -1,5 +1,5 @@
-"""League projections (services/league_projection.py and its service): the calendar's gaps, the
-chance a matchup is won, and the service's reads around the features service's projection (the
+"""League projections (services/league_projection.py and its service): the calendar's gaps
+and the service's reads around the features service's projection (the
 seated days, benchmarks, bracket and simulated odds are the service's own since Rust plan step 7c)."""
 
 import asyncio
@@ -14,7 +14,6 @@ from schemas.common import FantasyProvider, LeagueInfo
 from services import fantasy_client
 from services import league_projection as lp
 from services import league_projection_service as lps
-from services.live_projection import Run
 from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
@@ -47,17 +46,6 @@ def test_a_matchup_without_a_period_map_is_its_own_week():
 
 
 # ------------------------------- a roster's day ------------------------------- #
-
-
-# ------------------------------- benchmarks ------------------------------- #
-
-
-def test_an_even_matchup_is_a_coin_flip_and_a_lead_already_scored_counts():
-    assert lp.win_chance(0, 1000, 0, 1000, 1000) == pytest.approx(0.5)
-    banked = lp.win_chance(300, 800, 0, 1000, 1000)      # 100 ahead, 300 of it already scored
-    to_play = lp.win_chance(0, 1100, 0, 1000, 1000)      # 100 ahead, all of it still to play
-    assert 0.5 < to_play < banked
-    assert lp.win_chance(0, 0, 0, 0, 1000) == 0.5
 
 
 # ------------------------------- the bracket and the odds ------------------------------- #
@@ -126,7 +114,7 @@ def test_without_a_calendar_the_league_is_not_projected(monkeypatch):
     monkeypatch.setattr(EspnService, "resolve_team", staticmethod(lambda info, teams: None))
     monkeypatch.setattr(lps, "run_db", direct)
     monkeypatch.setattr(lps, "parse_inputs", lambda payload, mine: ([], [], []))
-    monkeypatch.setattr(lps, "value_players", lambda rosters, info, today: ((), None))
+    monkeypatch.setattr(lps, "value_players", lambda rosters, today: ((), None))
     with pytest.raises(ServiceUnavailableError) as err:
         asyncio.run(lps.league_projection(_league_info(), today=MON))
     assert err.value.error_code == "LEAGUE_PROJECTION_NO_CALENDAR" and err.value.status_code == 503
@@ -171,26 +159,14 @@ def test_without_a_settled_score_the_current_matchup_never_takes_the_live_one(mo
     assert err.value.error_code == "LEAGUE_PROJECTION_NO_SETTLED_SCORE" and err.value.status_code == 502
 
 
-def test_players_are_valued_off_the_live_projection_and_else_play_no_games(monkeypatch):
+def test_a_player_the_live_projection_does_not_carry_is_marked_unprojected(monkeypatch):
     from services import live_projection
     from services.lineup_read_service import ParsedEntry
-    from services.player_value_service import PlayerValueService
     from services.providers import identity
-    from services.scoring.models import StatLine
 
-    weights = SimpleNamespace(points=SimpleNamespace(score=lambda line: line.pts * 1.0))
-    previews = []
-
-    def scoring_for(info):
-        previews.append(info.scoring_preview)
-        return weights
-
-    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(scoring_for))
     monkeypatch.setattr(identity, "nba_ids_by_espn_id", lambda ids: {101: 1, 102: 2, 104: 4})
-    timeline = (Run(MON, MON + timedelta(60), 30, 0.9),)
-    snapshot = live_projection.LiveSnapshot(as_of=MON, version="v", players={
-        1: live_projection.LivePlayer(player_id=1, name="Live", espn_id=101, name_normalized="live", team="DEN",
-                                      line=StatLine(pts=30.0), games=27.0, timeline=timeline)})
+    snapshot = live_projection.LiveSnapshot(as_of=MON, players={
+        1: live_projection.LivePlayer(player_id=1, name="Live", espn_id=101, name_normalized="live", team="DEN")})
     monkeypatch.setattr(live_projection, "load", lambda season, day: snapshot)
     entries = (
         ParsedEntry(101, "Live", "DEN", 0, (0, 5, 11, 12), False, None, False),
@@ -198,19 +174,16 @@ def test_players_are_valued_off_the_live_projection_and_else_play_no_games(monke
         ParsedEntry(103, "Hurt", "FA", 13, (2, 6, 11), True, "OUT", False),
         ParsedEntry(104, "Idle", "ORL", 12, (0, 11, 12), False, None, False),
     )
-    shown_as_categories = LeagueInfo(provider="espn", league_id=7, team_name="Atlas", year=2027,
-                                     scoring_preview="categories")
-    rosters, snap = lps.value_players([(1, "Atlas", entries)], shown_as_categories, MON)
+    rosters, snap = lps.value_players([(1, "Atlas", entries)], MON)
     live, kept, hurt, idle = rosters[0].players
-    assert previews == [None]                    # the league's own points, not the team's preview
     assert snap is snapshot
-    assert (live.value, live.team, live.timeline, live.projected) == (30.0, "DEN", timeline, True)
+    assert (live.team, live.projected) == ("DEN", True)
     assert live.slots == {"PG", "G", "UT", "BE"}
     # one the morning's projection doesn't carry plays no games: no stored average stands in
     # (Rust plan step 7e), whether he has played this season or not
-    assert (kept.value, kept.chance, kept.projected, kept.team, kept.player_id) == (0.0, 0.0, False, "BOS", 2)
-    assert (hurt.value, hurt.chance, hurt.team, hurt.player_id) == (0.0, 0.0, None, None)
-    assert (idle.value, idle.chance, idle.projected, idle.player_id) == (0.0, 0.0, False, 4)
+    assert (kept.projected, kept.team, kept.player_id) == (False, "BOS", 2)
+    assert (hurt.projected, hurt.team, hurt.player_id) == (False, None, None)
+    assert (idle.projected, idle.player_id) == (False, 4)
 
 
 def test_the_notes_name_the_calendar_s_gaps_and_the_unprojected():
@@ -300,7 +273,7 @@ def test_the_projection_starts_from_the_live_score_beside_tonight_s_games(monkey
     monkeypatch.setattr(fantasy_client, "league_weights", lambda info: {"pts": 1.0})
     asked = serve(monkeypatch, {features.LEAGUE_PROJECTION: whole(
         features.LeagueProjection, {"engine": {"as_of": "2026-12-15"}})})
-    monkeypatch.setattr(lps, "value_players", lambda rosters, info, today: ((), None))
+    monkeypatch.setattr(lps, "value_players", lambda rosters, today: ((), None))
     monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(WEEKS))
     monkeypatch.setattr(lps, "games_left_today", games)
     monkeypatch.setattr(lps, "tonight_scored", lambda rosters, info, today, started: scored)

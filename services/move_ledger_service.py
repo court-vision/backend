@@ -15,7 +15,7 @@ from db.base import run_db
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.move_outcomes import MoveOutcomeListData, MoveOutcomeListResp
 from services import move_ledger
-from services.lineup_snapshot_service import public_league_info
+from services.lineup_snapshot_service import league_ref, public_league_info
 
 NOT_FOUND = "MOVE_LEDGER_NOT_FOUND"
 
@@ -26,7 +26,7 @@ async def query_for_team(team: OwnedTeamContext, *, scope: str = "team", sources
     info = public_league_info(team)
     if info.provider != FantasyProvider.ESPN:
         raise NotFoundError(NOT_FOUND, "The move ledger is kept for ESPN teams only")
-    key = move_ledger.league_key_of(info)
+    key = league_ref(info)
     own = await run_db("move_ledger.own_team", move_ledger.own_provider_team_id, key, info)
     return move_ledger.OutcomeQuery(
         team_id=team.team_id, key=key, provider_team_id=own, scope=scope, sources=tuple(sources),

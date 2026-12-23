@@ -10,7 +10,7 @@ category leagues get per-category day totals plus a comparison.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date
 from typing import Any, Callable, Iterable, Optional
 
 from schemas.matchup import (

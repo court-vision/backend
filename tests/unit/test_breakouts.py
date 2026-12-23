@@ -18,7 +18,6 @@ from cv_core.errors import ServiceUnavailableError
 from services import breakout_service as service
 from services import breakouts, optimizer_shadows
 from services import live_projection as live
-from services.scoring.models import StatLine
 from tests import features_standin
 
 pytestmark = pytest.mark.unit
@@ -26,28 +25,28 @@ pytestmark = pytest.mark.unit
 TUE = date(2026, 12, 8)
 WED = TUE + timedelta(days=1)
 WEMBY = 1641705
+NEXT = {}                    # the chance and minutes of each row's next game, by the row's id()
 
 
 def player(pid, season, minutes, *, chance=0.97, games=20, team="SAS", name=None, known=None, espn_id=None):
-    """A snapshot row: `season` minutes a game so far, `minutes` and `chance` in his next games."""
+    """A snapshot row: `season` minutes a game so far; `minutes` and `chance` in his next game (`next_of`)."""
     parts = {"season_minutes": season, "games_played": games}
     if known is not None:
         parts["known"] = known
-    return live.LivePlayer(
-        player_id=pid, name=name or f"P{pid}", espn_id=espn_id, name_normalized=None, team=team,
-        line=StatLine(min=minutes, gp=1.0), games=0.0,
-        timeline=live.parse_timeline([[TUE.isoformat(), "2026-12-20", 6, chance, minutes, 1.0]]), parts=parts,
-    )
+    row = live.LivePlayer(player_id=pid, name=name or f"P{pid}", espn_id=espn_id, name_normalized=None, team=team,
+                          parts=parts)
+    NEXT[id(row)] = (chance, minutes)
+    return row
 
 
 def snapshot(*players):
-    return live.LiveSnapshot(as_of=TUE, version="v", players={p.player_id: p for p in players}, run_id="run-1")
+    return live.LiveSnapshot(as_of=TUE, players={p.player_id: p for p in players}, run_id="run-1")
 
 
 def next_of(p, day=WED):
-    """His next game as the engine would answer it: the snapshot row's chance and minutes."""
-    run = p.timeline[0] if p.timeline else None
-    return breakouts.Next(day=day, chance=run.chance if run else 0.0, minutes=run.minutes if run else None)
+    """His next game as the engine would answer it: the chance and minutes `player` was given."""
+    chance, minutes = NEXT[id(p)]
+    return breakouts.Next(day=day, chance=chance, minutes=minutes)
 
 
 def nexts(snap, **over):

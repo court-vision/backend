@@ -7,8 +7,6 @@ ROSTER_STALE / ROSTER_WRITE_REJECTED, 422 ROSTER_TRANSACTION_INVALID with
 `data.reason`, 503 ROSTER_WRITE_UNAVAILABLE, and FastAPI's own 422.
 """
 
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -33,15 +31,6 @@ OK = RosterTransactionResp(status=ApiStatus.SUCCESS, message="Added Kawhi Leonar
                                lineup=STATE, verified=True, audit_id=9, scoring_period_id=1,
                                added=RosterTransactionPlayer(player_id=6450, name="Kawhi Leonard", team="LAC"),
                                dropped=RosterTransactionPlayer(player_id=4594268, name="Anthony Edwards", team="MIN")))
-
-
-@pytest.fixture
-def owned(monkeypatch):
-    from api import deps
-    from services import user_sync_service
-    user = MagicMock(); user.user_id = 42
-    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
-    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
 
 
 def _league(monkeypatch, league_info):

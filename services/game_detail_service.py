@@ -37,12 +37,12 @@ from schemas.common import ApiStatus
 from schemas.games import GameDetailData, GameDetailResp, GameInfo, GameLine
 from schemas.teams import GameScoreSnapshot
 from services.game_chance import with_chances
+from services.games_service import _GAME_STATUS_MAP
 from services.providers.blocking import run_blocking_provider
 
 from cv_core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
 
 
-_GAME_STATUS_MAP = {1: "scheduled", 2: "in_progress", 3: "final"}
 _STATS = ("fpts", "pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta")
 
 

@@ -75,7 +75,7 @@ class EspnRosterWriter:
 
 
 class YahooRosterWriter:
-    """Not built yet (docs/YAHOO_PARITY_PLAN.md P6); refuses before anything is sent."""
+    """Not built yet; refuses before anything is sent."""
 
     provider = FantasyProvider.YAHOO
 

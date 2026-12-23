@@ -158,11 +158,6 @@ class ResponseCache:
         self._entries.clear()
         self._bytes = 0
 
-    @property
-    def size_bytes(self) -> int:
-        """Total body bytes held (what `max_bytes` bounds)."""
-        return self._bytes
-
     def stats(self) -> dict[str, Any]:
         return {
             "name": self.name,

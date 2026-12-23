@@ -17,7 +17,6 @@ Field notes:
 
 from typing import Optional
 
-from pydantic import BaseModel
 
 from schemas.common import ApiModel, BaseResponse
 

@@ -617,6 +617,17 @@ def _pick_resp(pick: DraftPick) -> DraftPickResp:
     )
 
 
+def _room_resp(session: DraftSession, picks: list[DraftPick]) -> DraftSessionResp:
+    """The session with every pick it holds."""
+    return _session_resp(
+        session,
+        used_picks=[p.overall_pick for p in picks],
+        picks=picks,
+        keeper_count=DraftService._keeper_count_of(session),
+        keeper_picks=[p.overall_pick for p in picks if p.source == "keeper"],
+    )
+
+
 def _session_resp(
     session: DraftSession,
     used_picks: Iterable[int],
@@ -785,13 +796,7 @@ class DraftService:
         return DraftSessionResponse(
             status=ApiStatus.SUCCESS,
             message="Draft session fetched",
-            data=_session_resp(
-                session,
-                used_picks=[p.overall_pick for p in picks],
-                picks=picks,
-                keeper_count=DraftService._keeper_count_of(session),
-                keeper_picks=[p.overall_pick for p in picks if p.source == "keeper"],
-            ),
+            data=_room_resp(session, picks),
         )
 
     @staticmethod
@@ -890,13 +895,7 @@ class DraftService:
         return DraftSessionResponse(
             status=ApiStatus.SUCCESS,
             message="Draft session updated",
-            data=_session_resp(
-                session,
-                used_picks=[p.overall_pick for p in picks],
-                picks=picks,
-                keeper_count=DraftService._keeper_count_of(session),
-                keeper_picks=[p.overall_pick for p in picks if p.source == "keeper"],
-            ),
+            data=_room_resp(session, picks),
         )
 
     @staticmethod

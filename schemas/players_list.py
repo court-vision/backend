@@ -3,7 +3,7 @@ Schemas for player list API responses.
 """
 
 from typing import Optional
-from pydantic import BaseModel, Field
+from pydantic import Field
 from schemas.common import ApiModel, BaseResponse
 
 

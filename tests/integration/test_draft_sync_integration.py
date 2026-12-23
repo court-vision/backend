@@ -27,7 +27,7 @@ from services.draft_adoption_service import DraftAdoptionService
 from services.draft_service import DraftService
 from services.draft_sync_service import DraftSyncService
 from services.team_service import TeamService
-from utils.espn_draft_init import decode_init, made_picks, pick_order_of, strip_init_prefix
+from utils.espn_draft_init import decode_init, pick_order_of, strip_init_prefix
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 

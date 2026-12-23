@@ -1,7 +1,7 @@
 """
 services/terminal_reads.py: the words a night and a time are said in, whose news is read, and what
 goes with a read when part of it can't be had. The week and the features service are stood in for
-(tests/api/test_terminal_reads.py checks the routes).
+(tests/api/test_api_terminal_reads.py checks the routes).
 """
 
 import asyncio

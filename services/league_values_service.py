@@ -56,17 +56,15 @@ async def read_free_agents(league_info: LeagueInfo, count: int = FREE_AGENTS_REA
     return list(resp.data or [])
 
 
-def value_free_agents(free_agents: list, league_info: LeagueInfo, snapshot, rostered: set[int]) -> list:
-    """Each free agent ESPN listed (a rostered one left out) beside his ProjPlayer, valued
-    as `league_projection_service.value_players` values a rostered player. Sync: runs
+def value_free_agents(free_agents: list, snapshot, rostered: set[int]) -> list:
+    """Each free agent ESPN listed (a rostered one left out) beside his ProjPlayer, built
+    as `league_projection_service.value_players` builds a rostered player's. Sync: runs
     through run_db."""
-    from services.player_value_service import PlayerValueService
     from services.providers.identity import nba_ids_by_espn_id
 
     listed = [f for f in free_agents if f.player_id not in rostered]
     if not listed:
         return []
-    scoring = PlayerValueService.scoring_for(league_info.model_copy(update={"scoring_preview": None}))
     nba_ids = nba_ids_by_espn_id(sorted({f.player_id for f in listed}))
     live = snapshot.players if snapshot is not None else {}
     out = []
@@ -76,11 +74,10 @@ def value_free_agents(free_agents: list, league_info: LeagueInfo, snapshot, rost
         nba = nba_ids.get(f.player_id)
         row = live.get(nba) if nba is not None else None
         if row is not None:
-            p = lp.ProjPlayer(name=f.name, team=row.team or team, value=max(scoring.points.score(row.line), 0.0),
-                              slots=slots, timeline=row.timeline, player_id=nba, projected=True,
-                              espn_id=f.player_id)
+            p = lp.ProjPlayer(name=f.name, team=row.team or team, slots=slots, player_id=nba,
+                              projected=True, espn_id=f.player_id)
         else:
-            p = lp.ProjPlayer(name=f.name, team=team, value=0.0, slots=slots, chance=0.0, player_id=nba,
+            p = lp.ProjPlayer(name=f.name, team=team, slots=slots, player_id=nba,
                               projected=False, espn_id=f.player_id)
         out.append((f, p))
     return out
@@ -157,10 +154,9 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         raise BadRequestError(e.code, e.message) from None
     key = (window or lv.DEFAULT_WINDOW) if first_matchup is None and last_matchup is None else None
 
-    rosters, snapshot = await run_db("league_values.rosters", lps.value_players, entries, league_info, today)
+    rosters, snapshot = await run_db("league_values.rosters", lps.value_players, entries, today)
     rostered = {e.player_id for _, _, es in entries for e in es}
-    pool = await run_db("league_values.free_agents", value_free_agents, listed or [], league_info, snapshot,
-                        rostered)
+    pool = await run_db("league_values.free_agents", value_free_agents, listed or [], snapshot, rostered)
     weeks = await run_db("league_values.calendar", lps.dated_calendar)
     if weeks is None:
         raise ServiceUnavailableError("LEAGUE_PROJECTION_NO_CALENDAR",

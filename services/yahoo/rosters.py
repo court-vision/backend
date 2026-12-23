@@ -1,16 +1,61 @@
 """Yahoo roster and free-agent retrieval."""
 
+from typing import Any, Callable, Iterator
+
 from cv_core.errors import BadRequestError
 from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.espn import PlayerResp, TeamDataResp
-from services.player_service import _normalize_name
 from services.providers.http import provider_get
 from services.yahoo.discovery import YahooDiscoveryService
+from services.yahoo.oauth import YAHOO_API_BASE
+from cv_core.transformers import normalize_name
 from cv_core.yahoo_helpers import normalize_team_abbr, parse_yahoo_player_positions, parse_yahoo_team_key
 
-YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
+
+def _players(data: dict, section: str, players_of: Callable[[dict], Any]) -> Iterator[tuple[dict, str]]:
+    """Each player of a Yahoo players list (a dict of numbered entries or a list), as
+    {player_id, name, team, positions, injured, injury_status}, with the slot he is selected in
+    ("UT" when the payload names none). `players_of` finds the list in one item of the section."""
+    for item in data.get("fantasy_content", {}).get(section, []):
+        players = players_of(item) if isinstance(item, dict) else None
+        if isinstance(players, dict):
+            entries = players.items()
+        elif isinstance(players, list):
+            entries = enumerate(players)
+        else:
+            continue
+        for key, entry in entries:
+            if key == "count" or not isinstance(entry, dict) or "player" not in entry:
+                continue
+            details: dict = {}
+            eligible: list = []
+            slot = "UT"
+            for part in entry["player"]:
+                for sub in part if isinstance(part, list) else [part]:
+                    if not isinstance(sub, dict):
+                        continue
+                    if "eligible_positions" in sub:
+                        eligible = sub["eligible_positions"]
+                    elif "selected_position" in sub:
+                        selected = sub["selected_position"]
+                        if isinstance(selected, list) and selected:
+                            slot = selected[0].get("position", "UT")
+                        elif isinstance(selected, dict):
+                            slot = selected.get("position", "UT")
+                    else:
+                        details.update(sub)
+            name = details.get("name", {})
+            status = details.get("status", "")
+            yield {
+                "player_id": int(details.get("player_id", 0)),
+                "name": name.get("full", "Unknown") if isinstance(name, dict) else str(name),
+                "team": normalize_team_abbr(details.get("editorial_team_abbr", "FA").upper()),
+                "positions": parse_yahoo_player_positions(eligible),
+                "injured": status in ("IL", "IL+", "O", "GTD", "DTD"),
+                "injury_status": status or None,
+            }, slot
 
 
 class YahooRosterService(YahooDiscoveryService):
@@ -25,7 +70,7 @@ class YahooRosterService(YahooDiscoveryService):
         from services import stream_rank
 
         try:
-            return await stream_rank.name_prices([(_normalize_name(p["name"]), p.get("team")) for p in players],
+            return await stream_rank.name_prices([(normalize_name(p["name"]), p.get("team")) for p in players],
                                                  scoring, days=days, context={"caller": f"yahoo_{caller}"})
         except Exception as exc:
             get_logger().warning("yahoo_prices_failed", caller=caller, error=f"{type(exc).__name__}: {exc}")
@@ -62,66 +107,11 @@ class YahooRosterService(YahooDiscoveryService):
 
         # First pass: collect player info for batch stat lookup
         parsed_players = []
-        fantasy_content = data.get("fantasy_content", {})
-        league = fantasy_content.get("league", [])
-
-        for item in league:
-            if isinstance(item, dict) and "players" in item:
-                players_data = item["players"]
-
-                # Handle both dict and list responses from Yahoo API
-                if isinstance(players_data, dict):
-                    players_iter = players_data.items()
-                elif isinstance(players_data, list):
-                    players_iter = enumerate(players_data)
-                else:
-                    continue
-                for player_key, player_data in players_iter:
-                    if player_key == "count":
-                        continue
-                    if isinstance(player_data, dict) and "player" in player_data:
-                        player_info = player_data["player"]
-                        player_details = {}
-                        eligible_positions = []
-
-                        for player_item in player_info:
-                            if isinstance(player_item, list):
-                                for sub_item in player_item:
-                                    if isinstance(sub_item, dict):
-                                        if "eligible_positions" in sub_item:
-                                            eligible_positions = sub_item["eligible_positions"]
-                                        else:
-                                            player_details.update(sub_item)
-                            elif isinstance(player_item, dict):
-                                player_details.update(player_item)
-
-                        player_id = int(player_details.get("player_id", 0))
-                        name = player_details.get("name", {})
-                        if isinstance(name, dict):
-                            full_name = name.get("full", "Unknown")
-                        else:
-                            full_name = str(name)
-
-                        team_abbrev = normalize_team_abbr(
-                            player_details.get("editorial_team_abbr", "FA").upper()
-                        )
-
-                        positions = parse_yahoo_player_positions(eligible_positions)
-                        pos_to_keep = {"PG", "SG", "SF", "PF", "C", "G", "F"}
-                        valid_positions = [p for p in positions if p in pos_to_keep]
-                        valid_positions.extend(["UT1", "UT2", "UT3"])
-
-                        status = player_details.get("status", "")
-                        injured = status in ("IL", "IL+", "O", "GTD", "DTD")
-
-                        parsed_players.append({
-                            "player_id": player_id,
-                            "name": full_name,
-                            "team": team_abbrev,
-                            "valid_positions": valid_positions,
-                            "injured": injured,
-                            "injury_status": status if status else None,
-                        })
+        for player, _slot in _players(data, "league", lambda item: item.get("players")):
+            positions = player.pop("positions")
+            player["valid_positions"] = [p for p in positions if p in {"PG", "SG", "SF", "PF", "C", "G", "F"}]
+            player["valid_positions"].extend(["UT1", "UT2", "UT3"])
+            parsed_players.append(player)
 
         # Players priced by the pricing engine under the league's scoring: fantasy points under
         # its weights, or the category value for H2H-category leagues (Rust plan step 7e). One
@@ -134,7 +124,7 @@ class YahooRosterService(YahooDiscoveryService):
         # Build final player list with stats
         players = []
         for p in parsed_players:
-            normalized_name = _normalize_name(p["name"])
+            normalized_name = normalize_name(p["name"])
             per_game = prices.per_game(normalized_name) if prices is not None else None
             avg_points = per_game if per_game is not None else 0.0
 

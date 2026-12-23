@@ -15,7 +15,7 @@ email comes from the session token's `email` claim (Clerk dashboard → Sessions
 is None: it is fetched from Clerk's Backend API only where it is needed, when
 `UserSyncService.get_or_create_user` has to create or link a user. Fetching it
 here on every request cost about 100 ms alone and 300-480 ms in a desk-open
-burst (docs/PERF_AUDIT_2026-10.md, A1).
+burst.
 """
 
 import re

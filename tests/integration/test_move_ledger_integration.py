@@ -22,7 +22,7 @@ from services.move_ledger_service import MoveLedgerService
 pytestmark = pytest.mark.integration
 
 OPENING = date(2026, 10, 20)
-KEY = ml.LeagueKey("espn", "1001", 2027)
+KEY = ml.LeagueRef("espn", "1001", 2027)
 
 
 def run(coro):

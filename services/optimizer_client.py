@@ -170,8 +170,7 @@ def own_ms(answer: object) -> Optional[float]:
 def answer_failed(endpoint: str, exc: Exception, context: dict[str, Any]) -> None:
     log.warning("optimizer_answer_failed", endpoint=endpoint, error=type(exc).__name__,
                 detail=str(exc)[:200], **context)
-    shadows.record(endpoint, "failed", error=type(exc).__name__, context=context,
-                   detail={"message": str(exc)[:200]})
+    shadows.record(endpoint, error=type(exc).__name__, context=context, detail={"message": str(exc)[:200]})
 
 
 def unavailable() -> ServiceUnavailableError:

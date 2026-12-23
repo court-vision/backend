@@ -5,7 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields
 from typing import Any, ClassVar, Iterable, Mapping
 
-from cv_core.scoring_vocab import STATS, label_for
+from cv_core.league_scoring import CategorySpec as CategoryDef
+
+from cv_core.scoring_vocab import STATS
 
 
 @dataclass
@@ -89,30 +91,6 @@ class StatLine:
 
     def to_dict(self, keys: Iterable[str]) -> dict[str, float]:
         return {k: self.get(k) for k in keys}
-
-
-@dataclass(frozen=True)
-class CategoryDef:
-    key: str
-    label: str
-    higher_is_better: bool = True
-    is_rate: bool = False
-
-    def to_json(self) -> dict:
-        return {"key": self.key, "label": self.label,
-                "higher_is_better": self.higher_is_better, "is_rate": self.is_rate}
-
-    @classmethod
-    def from_json(cls, d: Mapping[str, Any]) -> "CategoryDef":
-        return cls(key=d["key"], label=d.get("label") or label_for(d["key"]),
-                   higher_is_better=bool(d.get("higher_is_better", True)), is_rate=bool(d.get("is_rate", False)))
-
-    @classmethod
-    def for_key(cls, key: str, higher_is_better: bool | None = None) -> "CategoryDef":
-        d = STATS[key]
-        return cls(key=key, label=d.label,
-                   higher_is_better=d.higher_is_better if higher_is_better is None else higher_is_better,
-                   is_rate=d.is_rate)
 
 
 @dataclass

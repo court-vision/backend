@@ -1,9 +1,7 @@
 """Discovery of Yahoo fantasy basketball leagues and teams."""
 
 from services.providers.http import provider_get
-from services.yahoo.oauth import YahooOAuthService
-
-YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
+from services.yahoo.oauth import YAHOO_API_BASE, YahooOAuthService
 
 
 def login_guid(data: dict) -> str:

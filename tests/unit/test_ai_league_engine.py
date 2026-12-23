@@ -21,7 +21,6 @@ from typestry import features
 from cv_core.errors import BadRequestError
 from services.ai import agent, league_engine as le, prices as ai_prices, tools
 from services import live_projection as live
-from services.scoring.models import StatLine
 from services.scoring.resolver import ResolvedScoring
 from tests.features_standin import whole
 
@@ -225,10 +224,9 @@ def test_the_tools_check_the_team_is_the_user_s_before_reading_the_league(monkey
 POINTS = ResolvedScoring("points", None, True, {"pts": 1.0, "reb": 1.0})
 
 
-def _live(pid, team="SAS", timeline=(("2026-12-07", "2026-12-31", 10, 1.0, 30.0, 1.0),), parts=None):
+def _live(pid, team="SAS", parts=None):
     return live.LivePlayer(player_id=pid, name=f"P{pid}", espn_id=9000 + pid, name_normalized=f"p{pid}", team=team,
-                           line=StatLine(pts=20.0, reb=10.0, min=30.0, gp=1.0), games=0.0,
-                           timeline=live.parse_timeline([list(t) for t in timeline]), parts=parts or {})
+                           parts=parts or {})
 
 
 def test_roster_prices_are_the_engine_s_under_the_team_s_scoring(monkeypatch):

@@ -15,6 +15,8 @@ as the 500 envelope rather than re-raised into the test.
 """
 
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -186,3 +188,21 @@ def authed_client(app):
         headers={"Authorization": "Bearer fake-jwt-token"},
         raise_server_exceptions=False,
     )
+
+
+@pytest.fixture
+def owned(monkeypatch):
+    from api import deps
+    from services import user_sync_service
+    user = MagicMock(); user.user_id = 42
+    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
+    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
+
+
+@pytest.fixture
+def as_user_42(monkeypatch):
+    from services import user_sync_service
+    user = MagicMock()
+    user.user_id = 42
+    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user",
+                        staticmethod(lambda clerk_id, email: user))

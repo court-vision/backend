@@ -6,7 +6,6 @@ answer comes back as the desk and the terminal read it, and refusals keep their 
 """
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -19,15 +18,6 @@ from tests.features_standin import no_service, serve, whole
 FACTS = {"week": {"matchup_period": 10, "days": []}, "live": None, "matchup": None, "boards": [],
          "today_day": None, "verdicts": []}
 NEW_GUY = {"id": 4432, "name": "New Guy", "team": "MEM", "avg": 22.5, "eligible": [0, 11], "games": [None] * 7}
-
-
-@pytest.fixture
-def owned(monkeypatch):
-    from api import deps
-    from services import user_sync_service
-    user = MagicMock(); user.user_id = 42
-    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
-    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
 
 
 @pytest.fixture

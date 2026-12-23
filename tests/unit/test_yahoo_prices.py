@@ -124,7 +124,7 @@ def yahoo(monkeypatch):
 
 def _roster():
     """The roster and whether the engine priced it."""
-    return asyncio.run(YahooMatchupService._fetch_roster_for_matchup("t.1", "token", "season", POINTS, DAYS))
+    return asyncio.run(YahooMatchupService._fetch_roster_for_matchup("t.1", "token", POINTS, DAYS))
 
 
 @pytest.mark.unit
@@ -194,7 +194,7 @@ def test_a_yahoo_points_matchup_without_prices_on_a_roster_says_it_has_no_projec
     async def provider_get(provider, url, **kwargs):
         return MATCHUPS
 
-    async def roster(cls, team_key, access_token, avg_window, scoring, days_left):
+    async def roster(cls, team_key, access_token, scoring, days_left):
         return [], next(answers)
 
     monkeypatch.setattr(YahooService, "_ensure_valid_token", classmethod(token))

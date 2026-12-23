@@ -77,11 +77,6 @@ SERVICE_MS_ATTR = "cv.service_ms"
 APP = "app"
 WAIT = "wait"
 OTHER_HTTP = "other_http"
-BUCKETS = (
-    "espn", "yahoo", "nba", "claude", "clerk", OTHER_HTTP,
-    "features", "sqlmate", "fantasy_writer",
-    "postgres", "redis", WAIT, APP,
-)
 # Buckets that are never an outside call, so their time has no phases.
 _NO_PHASES = frozenset({APP, WAIT})
 # Our own pieces: the time their calls spend in transit is time on our own wire.
@@ -102,9 +97,6 @@ def set_round_trip(bucket: str, ms: Optional[float]) -> None:
     else:
         _round_trips[bucket] = ms
 
-
-def round_trips() -> dict[str, float]:
-    return dict(_round_trips)
 
 # A request with more spans than this (thousands of queries) keeps its first
 # ones; the rest of its time reads as our own code.

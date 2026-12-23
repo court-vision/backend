@@ -40,23 +40,16 @@ def test_baseline_is_scored_with_the_league_weights(monkeypatch):
 
 
 @pytest.mark.unit
-def test_recent_and_by_name_variants(monkeypatch):
-    monkeypatch.setattr(PlayerValueService, "recent_weighted_avg_by_espn_id",
-                        staticmethod(lambda ids, days, hl, weights: {1: 22.5, 2: None}))
-    monkeypatch.setattr(PlayerValueService, "baseline_lines_by_espn_id", staticmethod(lambda ids, season=None: {2: BASE_LINE}))
-    recent = PlayerValueService.recent_value_by_espn_id([1, 2])
-    assert recent[1] == ValueResult(22.5, "recent") and recent[2].is_baseline
-
+def test_the_by_name_variant(monkeypatch):
     monkeypatch.setattr(PlayerValueService, "rolling_avg_by_name",
                         staticmethod(lambda players, days, weights: {"nikola jokic": None, "role player": 12.0}))
     monkeypatch.setattr(PlayerValueService, "baseline_lines_by_name",
                         staticmethod(lambda players, season=None: {"nikola jokic": BASE_LINE}))
     by_name = PlayerValueService.value_by_name([("Nikola Jokić", "DEN"), ("Role Player", "LAL")])
-    assert by_name["nikola jokic"].is_baseline and by_name["role player"] == ValueResult(12.0, "rolling")
+    assert by_name["nikola jokic"].source == "baseline" and by_name["role player"] == ValueResult(12.0, "rolling")
 
 
 @pytest.mark.unit
 def test_empty_inputs():
     assert PlayerValueService.value_by_espn_id([]) == {}
     assert PlayerValueService.value_by_name([]) == {}
-    assert PlayerValueService.recent_value_by_espn_id([]) == {}

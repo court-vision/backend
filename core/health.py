@@ -5,8 +5,7 @@ Health endpoint.
 
 Body: `service`, `version` (git SHA[:7], "dev" locally), `environment`,
 `uptime_s`, `checks` = {name: {"ok": bool, "latency_ms"?, "error"?, ...}}.
-`database` gates the status; `calendar` is informational. Extra checks a
-caller passes (the data-platform public port's `private_server`) gate too.
+`database` gates the status; `calendar` is informational.
 `/ping` stays a static liveness probe; Railway / Better Stack / CI use
 `/health` (`.status == "ok"`).
 """
@@ -15,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Iterable, Optional
+from typing import Any
 
 from fastapi.responses import JSONResponse
 
@@ -58,20 +57,12 @@ def calendar_check() -> dict[str, Any]:
     return {"ok": weeks > 0, "season": settings.nba_season, "weeks": weeks}
 
 
-async def build_health(
-    extra_checks: Optional[dict[str, dict[str, Any]]] = None,
-    *,
-    gating: Iterable[str] = ("database",),
-) -> dict[str, Any]:
+async def build_health() -> dict[str, Any]:
     checks: dict[str, dict[str, Any]] = {
         "database": await database_check(),
         "calendar": calendar_check(),
     }
-    if extra_checks:
-        checks.update(extra_checks)
-
-    gating_names = set(gating) | set((extra_checks or {}).keys())
-    ok = all(bool(checks[name].get("ok")) for name in gating_names if name in checks)
+    ok = bool(checks["database"].get("ok"))
 
     return {
         "status": "ok" if ok else "degraded",
@@ -94,8 +85,8 @@ def _log_degraded(payload: dict[str, Any]) -> None:
     get_logger("health").error("health_degraded", checks=failing, version=payload["version"])
 
 
-async def health_response(extra_checks: Optional[dict[str, dict[str, Any]]] = None) -> JSONResponse:
-    payload = await build_health(extra_checks)
+async def health_response() -> JSONResponse:
+    payload = await build_health()
     status_code = 200 if payload["status"] == "ok" else 503
     if status_code != 200:
         _log_degraded(payload)

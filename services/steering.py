@@ -149,14 +149,6 @@ def blocking(holds: Sequence[Hold], *, add: Optional[int], drop: Optional[int], 
     return None
 
 
-def kind_words(kind: str, share: Optional[float] = None) -> str:
-    if kind == OVERRIDE:
-        if share is not None and share <= 0:
-            return "expected to miss"
-        return f"counted at {round((share or 0) * 100)}% of his value"
-    return {KEEP: "kept", BLOCK: "not added", PIN: "pinned in his slot"}[kind]
-
-
 def day_span(starts_on: date, ends_on: date) -> str:
     """'Thu 11/6' or 'Thu 11/6 to Sat 11/8'."""
     def one(d: date) -> str:

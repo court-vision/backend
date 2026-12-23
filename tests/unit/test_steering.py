@@ -72,12 +72,9 @@ def test_a_proposed_move_runs_into_a_block_on_its_add_or_a_keep_on_its_drop():
 
 
 @pytest.mark.unit
-def test_the_words():
+def test_the_days_a_hold_covers_in_words():
     assert steering.day_span(D0, D0) == "Mon 11/16"
     assert steering.day_span(D0, D2) == "Mon 11/16 to Wed 11/18"
-    assert steering.kind_words(OVERRIDE, 0) == "expected to miss"
-    assert steering.kind_words(OVERRIDE, 0.5) == "counted at 50% of his value"
-    assert steering.kind_words(PIN) == "pinned in his slot"
 
 
 # ---- the read -------------------------------------------------------------------------------

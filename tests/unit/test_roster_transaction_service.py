@@ -22,7 +22,7 @@ from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.roster_transaction import RosterTransactionReq
 from services import fantasy_writer_client, roster_transaction_service as svc
-from services.espn_service import PoolEntry
+from services.espn_service import EspnService, PoolEntry
 from services.fantasy_writer_client import (
     FantasyWriterAuthRejected,
     FantasyWriterRejected,
@@ -115,7 +115,7 @@ def harness(monkeypatch):
         return min(rows, key=lambda r: (r.nba_date, r.id), default=None)
 
     monkeypatch.setattr(svc.LineupReadService, "read", staticmethod(fake_read))
-    monkeypatch.setattr(svc.EspnService, "get_player_pool_entries", staticmethod(fake_pool))
+    monkeypatch.setattr(EspnService, "get_player_pool_entries", staticmethod(fake_pool))
     monkeypatch.setattr(fantasy_writer_client, "apply_transaction", fake_apply)
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(svc, "_lane_holders", lambda team_id: h.lane_holders)   # no lane unless a test sets one

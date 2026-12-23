@@ -21,6 +21,7 @@ absent opponent costs a label; a wrong one names the wrong team.
 from typing import Iterable
 
 from cv_core.db.models.nba.games import Game
+from schemas.player_games import GameLog
 
 
 class GameContext:
@@ -104,3 +105,25 @@ class GameContext:
             "team_score": game.home_score if home else game.away_score,
             "opp_score": game.away_score if home else game.home_score,
         }
+
+    def log(self, row) -> GameLog:
+        """One row as a game-log line."""
+        return GameLog(
+            date=row.game_date.isoformat(),
+            **self.of(row),
+            **self.score(row),
+            fpts=row.fpts,
+            pts=row.pts,
+            reb=row.reb,
+            ast=row.ast,
+            stl=row.stl,
+            blk=row.blk,
+            tov=row.tov,
+            min=row.min,
+            fgm=row.fgm,
+            fga=row.fga,
+            fg3m=row.fg3m,
+            fg3a=row.fg3a,
+            ftm=row.ftm,
+            fta=row.fta,
+        )

@@ -11,9 +11,8 @@ from typing import Any
 from services.providers.http import provider_get
 from services.scoring.models import CategoryDef, CategoryTeamScoreData, LeagueSettings, StatLine
 from cv_core.scoring_vocab import STATS, YAHOO_COMPOSITE_IDS, YAHOO_ID_TO_KEY
+from services.yahoo.oauth import YAHOO_API_BASE
 from cv_core.yahoo_helpers import normalize_position
-
-YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
 
 YAHOO_SCORING_TYPE_MAP: dict[str, tuple[str, str | None]] = {
     "head": ("categories", "each_category"),

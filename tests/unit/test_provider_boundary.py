@@ -59,7 +59,7 @@ def test_capabilities_are_a_complete_record_per_provider():
         assert set(caps.as_dict()) == set(ProviderCapabilities.__dataclass_fields__)
     assert get_provider_adapter("espn").capabilities(ESPN) == ESPN_CAPABILITIES
     assert get_provider_adapter("yahoo").capabilities(YAHOO) == YAHOO_CAPABILITIES
-    # What is built today: ESPN writes, Yahoo reads (docs/YAHOO_PARITY_PLAN.md flips these)
+    # What is built today: ESPN writes, Yahoo reads
     assert ESPN_CAPABILITIES.lineup_write and ESPN_CAPABILITIES.transactions
     assert not YAHOO_CAPABILITIES.lineup_read and not YAHOO_CAPABILITIES.write_scope
 
