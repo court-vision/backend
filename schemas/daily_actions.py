@@ -77,8 +77,9 @@ class DailyActionsData(ApiModel):
     # "value_kind_mismatch"). Lineup rows are unaffected.
     streamers_error: Optional[str] = None
     # Why the list offers no pickup today though it might: the league's adds are used up (the
-    # matchup's, counting the team's pickups still to be made in it, or the season's), as a
-    # sentence ("Every add this matchup allows is used (7 of 7)"); None when an add can count.
+    # matchup's, counting the team's pickups still to be made in it, or the season's), or the day's
+    # games have started, as a sentence ("Every add this matchup allows is used (7 of 7)"); None when
+    # an add can count.
     adds_blocked: Optional[str] = None
 
 
