@@ -109,6 +109,14 @@ class OpOne(ApiModel):
     p: int = Field(gt=0, description="ESPN player id")
 
 
+class OpMove(ApiModel):
+    """Put one of your players in the open spot named, where `start` takes the first he can play."""
+    kind: Literal["move"]
+    p: int = Field(gt=0, description="ESPN player id")
+    slot: Literal["PG", "SG", "SF", "PF", "C", "G", "F", "SG/SF", "G/F", "PF/C", "F/C", "UT", "BE", "IR"] = Field(
+        description="The spot, as the roster shows it")
+
+
 class OpAdd(ApiModel):
     """Pick up a free agent, into an open spot or in place of one of your players."""
     kind: Literal["add"]
@@ -128,7 +136,7 @@ class OpCancel(ApiModel):
     pickup: int = Field(gt=0, description="The scheduled pickup's id")
 
 
-PlanOp = Annotated[Union[OpSwap, OpOne, OpAdd, OpAuto, OpCancel], Field(discriminator="kind")]
+PlanOp = Annotated[Union[OpSwap, OpOne, OpMove, OpAdd, OpAuto, OpCancel], Field(discriminator="kind")]
 
 
 class OpChip(ApiModel):
@@ -138,7 +146,7 @@ class OpChip(ApiModel):
     proposal: int = Field(gt=0, description="The chip's proposal_id")
 
 
-TerminalOp = Annotated[Union[OpSwap, OpOne, OpAdd, OpAuto, OpCancel, OpChip], Field(discriminator="kind")]
+TerminalOp = Annotated[Union[OpSwap, OpOne, OpMove, OpAdd, OpAuto, OpCancel, OpChip], Field(discriminator="kind")]
 
 
 class TerminalPlanReq(ApiModel):

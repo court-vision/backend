@@ -45,6 +45,7 @@ from schemas.scheduled_pickup import ScheduledPickup, ScheduledPickupListData, S
 from schemas.team_activity import ActivityEntry, ActivityMove, TeamActivityData
 from schemas.terminal_reads import (
     FaStatus,
+    MoveCommand,
     TerminalLog,
     TerminalLogEntry,
     TerminalLogMove,
@@ -69,6 +70,7 @@ from services.espn_service import EspnService
 from services.fantasy_client import dumped
 from services.games_service import GamesService
 from services.league_overview import team_name
+from services.lineup_planner import BENCH_SLOT_ID
 from services.scheduled_pickup_service import ScheduledPickupService
 from services.team_activity_service import MAX_DAYS as LOG_DAYS
 from services.team_activity_service import IN_FLIGHT, TeamActivityService, is_change
@@ -119,20 +121,24 @@ def _move_player(p: DailyActionPlayer) -> TerminalMovePlayer:
     return TerminalMovePlayer(name=p.name, nba_id=p.nba_player_id, espn_id=p.player_id)
 
 
-def _write_of(a: DailyAction) -> Optional[Literal["start", "swap", "add"]]:
-    """The one command that makes a move: `start` for an open spot, `swap` for two players trading
-    theirs, `add` for a pickup. None for a longer chain of moves, or one to IR or off it."""
+def _write_of(a: DailyAction) -> Optional[MoveCommand]:
+    """The command that makes a move: `start` for an open spot, `swap` for two players trading
+    theirs, `add` for a pickup, `ir` for one to IR, and `auto` (with today's other lineup moves) for
+    a longer chain. Off IR is a `start` or a `bench`. None when nothing can yet: a player to come off
+    IR with no roster spot for him."""
     if a.transaction is not None:
         return "add"
-    if a.kind not in ("start", "scratch"):
+    if not a.moves:
         return None
+    if a.kind == "ir_in":
+        return "ir"
     if len(a.moves) == 1:
-        return "start"
+        return "bench" if a.moves[0].to_slot_id == BENCH_SLOT_ID else "start"
     if len(a.moves) == 2 and a.counterpart is not None:
         one, two = a.moves
         if (one.from_slot_id, one.to_slot_id) == (two.to_slot_id, two.from_slot_id):
             return "swap"
-    return None
+    return "auto"
 
 
 def todays_moves(found: DailyActionsData, tz: Optional[str]) -> TerminalToday:
