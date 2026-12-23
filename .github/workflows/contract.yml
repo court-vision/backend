@@ -3,6 +3,10 @@ name: Contract
 # What the backend serves other services and what it sends them (api/contract.py), checked against
 # the type registry and published there. The registry generates the other side's types from it. A
 # change that a build without it can't take fails here.
+#
+# So does a change to the whole API that a browser tab from before it can't take. The frontend writes
+# its types from the same document (its `bun run generate:api`), and pins no commit for it, so a pull
+# request is only checked and main publishes, to the registry's branch backend-api/main.
 
 on:
   pull_request:
@@ -37,8 +41,25 @@ jobs:
         run: python scripts/export_contract.py > "$RUNNER_TEMP/backend.json"
 
       - name: Publish it
-        uses: court-vision/typestry@dfe90151a5a36414fa77fc1b3a16958af1194e3c
+        uses: court-vision/typestry@6c388b96679b12578e0b1ec7bc55d861b261f20a
         with:
           service: backend
           document: ${{ runner.temp }}/backend.json
+          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
+
+      - name: Write the whole API
+        run: python scripts/export_openapi.py > "$RUNNER_TEMP/backend-api.json"
+
+      - name: Check the API against open tabs, and publish it from main
+        uses: court-vision/typestry@6c388b96679b12578e0b1ec7bc55d861b261f20a
+        with:
+          service: backend-api
+          document: ${{ runner.temp }}/backend-api.json
+          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
+
+      # Who reads which message is found in the readers' code, for the ops dashboard's Messages page
+      - name: Say which of the features service's messages are used here
+        uses: court-vision/typestry/uses@6c388b96679b12578e0b1ec7bc55d861b261f20a
+        with:
+          reader: backend
           key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}

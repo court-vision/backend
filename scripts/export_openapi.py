@@ -8,11 +8,9 @@ which never runs here — importing the app is enough to build the schema. The
 env vars below only need to *exist* for settings to import; their values are
 never used.
 
-The frontend checks a copy of this output into `frontend/openapi/openapi.json`
-and generates its API types from it (`bun run generate:api`). Regenerate the
-snapshot from this script after any schema-visible backend change; the
-frontend's scheduled openapi-drift workflow compares the live /openapi.json
-against the snapshot and fails when they diverge.
+The frontend writes its API types from this (`bun run generate:api`, with this checkout beside it).
+CI hands it to typestry, the type registry, which refuses a change that a browser tab from before it
+can't take (.github/workflows/contract.yml).
 
 Output is sorted and indented so diffs are stable.
 """
