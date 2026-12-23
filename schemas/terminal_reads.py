@@ -20,8 +20,6 @@ MAX_FREE_AGENTS = 50
 MAX_NEWS = 30
 
 FaStatus = Literal["waivers", "free"]
-# The terminal's command that makes one of today's moves.
-MoveCommand = Literal["start", "bench", "swap", "add", "ir", "auto"]
 # What the sample team can be asked (`POST /week/sample/terminal/{what}`): all but the news, which it
 # has none of.
 SampleRead = Literal["today", "matchup", "fa", "roster", "games", "pickups"]
@@ -78,9 +76,8 @@ class TerminalMove(ApiModel):
     kind: DailyActionKind
     title: str = Field(description="Start Victor Wembanyama")
     detail: Optional[str] = Field(default=None, description="Why, its times on the reader's clock")
-    write: Optional[MoveCommand] = Field(
-        default=None, description="The terminal's command for it (`auto`: with today's other lineup moves); none when "
-                                  "nothing can make it yet")
+    write: Optional[Literal["start", "swap", "add"]] = Field(
+        default=None, description="The terminal's command for it; none when no one command makes it")
     player: TerminalMovePlayer
     other: Optional[TerminalMovePlayer] = Field(
         default=None, description="Who he trades spots with (`swap`), or who is dropped for him (`add`)")

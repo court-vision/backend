@@ -79,11 +79,9 @@ PICK = DailyActionTransaction(pickup=StreamerPlayerResp(
     (move("start", [slot(1, 12, 11)]), "start", None),
     (move("start", [slot(1, 12, 11), slot(2, 11, 12, "bench")], HART), "swap", "Josh Hart"),
     (move("scratch", [slot(1, 12, 11), slot(2, 11, 12, "bench")], HART), "swap", "Josh Hart"),
-    # a third player shifts to make the room: that takes the whole lineup's command
-    (move("start", [slot(1, 12, 4), slot(3, 4, 11, "shift"), slot(2, 11, 12, "bench")], HART), "auto", None),
-    (move("ir_in", [slot(1, 4, 13, "shift")]), "ir", None),
-    (move("ir_out", [slot(1, 13, 12, "shift")]), "bench", None),
-    (move("ir_out", [slot(1, 13, 4)]), "start", None),
+    # a third player shifts to make the room: no one command does it
+    (move("start", [slot(1, 12, 4), slot(3, 4, 11, "shift"), slot(2, 11, 12, "bench")], HART), None, None),
+    (move("ir_in", [slot(1, 4, 13, "shift")]), None, None),
     (move("ir_out", blocked_reason="roster_full"), None, None),
     (move("add", transaction=PICK), "add", None),
     (move("add_drop", other=HART, transaction=PICK), "add", "Josh Hart"),
