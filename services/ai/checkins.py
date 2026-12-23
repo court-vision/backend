@@ -557,6 +557,17 @@ _STEPS = {
 }
 
 
+# What a check-in reads is most of what it costs: every result is written to the prompt cache and read back at
+# each later step. Opus 5.6 reads far more than 5.5 did on the same brief (35 tool calls against 5 to 13 in an
+# event check-in, 2026-12-22), so the brief says when a further look is worth it
+_READING = (
+    "Look up only what a call turns on. After the reads above, look further at a player (his status, game log, "
+    "stats, projection or news) only when what you find could change a call you are weighing, and look once. "
+    "get_lineup already gives every player's injury, and in a points league what he is expected to score that day "
+    "and is worth from here: a healthy player whose place isn't in question needs no look of his own."
+)
+
+
 def acting_rules(rows: list[str], *, event: bool = False) -> str:
     """The rules of a check-in on a team where Dime acts on some automations (the plan's step 5). An
     event check-in's moves all count under late scratches (autonomy.rows_of), so its rules say that."""
@@ -580,8 +591,8 @@ def acting_rules(rows: list[str], *, event: bool = False) -> str:
 def brief(kind: str, nba_date: date, team_id: int, *, manual: bool,
           acting: Optional[list[str]] = None, events: Sequence[str] = ()) -> str:
     """The check-in's opening message: what it is, its rules (shadow, or which automations Dime acts
-    on), what came in since the last check-in (`events`, one line each), and the steps for its kind.
-    Acting on none and no events, it is step 3's brief exactly."""
+    on), what came in since the last check-in (`events`, one line each), the steps for its kind, and how
+    far to read. Acting on none and no events, it is step 3's brief but for that last part."""
     who = ("The user asked for it from the AI desk." if manual
            else "It started because news came in about the roster." if kind == EVENT
            else "It started on its schedule.")
@@ -606,7 +617,7 @@ def brief(kind: str, nba_date: date, team_id: int, *, manual: bool,
                 "What came in since your last check-in (weigh it in your calls, and log a call on any that "
                 "changes one):")
         news = lead + "\n" + "\n".join(events) + "\n\n"
-    return f"{head}\n\n{news}{_STEPS[kind]}\n\n{close}"
+    return f"{head}\n\n{news}{_STEPS[kind]}\n\n{_READING}\n\n{close}"
 
 
 def ask_brief(team_id: int, what: str, due_at: datetime, asked_at: datetime, acting: Optional[list[str]]) -> str:
