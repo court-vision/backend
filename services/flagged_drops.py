@@ -41,7 +41,11 @@ async def read(team_id: int, league_info: Any, state: LineupState, *,
     """The players a move made after today's first tip drops, when `state` is today's ESPN board and
     the tip has passed: tomorrow's board is read to find them. None otherwise (before the tip, a later
     day's board, the season's last day, another provider), and none when tomorrow's board can't be
-    read (logged): ESPN still refuses such a move itself."""
+    read (logged) or doesn't look whole: ESPN still refuses such a move itself, so a player held
+    wrongly costs more than one left free.
+
+    Tomorrow's board is read for today's own ESPN team (its id, never a name or SWID match), and a
+    board for another team or day, or with nobody on it, names nobody."""
     from services.providers import get_provider_adapter
     from services.roster_transaction_service import next_day_period
 
@@ -50,11 +54,18 @@ async def read(team_id: int, league_info: Any, state: LineupState, *,
     tomorrow = next_day_period(state, now or datetime.now(timezone.utc))
     if tomorrow is None:
         return frozenset()
+    if state.espn_team_id is None or not state.players:
+        return frozenset()
+    bound = league_info.model_copy(update={"espn_team_id": state.espn_team_id})
     try:
         later = await get_provider_adapter(league_info.provider).read_lineup(
-            team_id, league_info, fallback_slot_counts=slots, scoring_period_id=tomorrow, with_values=False)
+            team_id, bound, fallback_slot_counts=slots, scoring_period_id=tomorrow, with_values=False)
     except Exception as exc:
         log.warning("flagged_drops_tomorrow_read_failed", team_id=team_id, error=str(exc))
+        return frozenset()
+    if later.espn_team_id != state.espn_team_id or later.scoring_period_id != tomorrow or not later.players:
+        log.warning("flagged_drops_tomorrow_not_whole", team_id=team_id, espn_team_id=later.espn_team_id,
+                    period=later.scoring_period_id, players=len(later.players))
         return frozenset()
     return gone(state, later)
 

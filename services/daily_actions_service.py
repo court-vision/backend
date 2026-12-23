@@ -489,13 +489,14 @@ class DailyActionsService:
         # verdicts; IR on ESPN's own statuses, for the players who sit today. IR wins: the fill
         # doesn't start a bench player headed there. Planned on the engine's prices for the day
         # (services/day_plan.py; the team waits for the next run when the features service can't)
+        # A player a move made after today's tip drops stays where ESPN has him: no lineup move and
+        # no suggested drop names him
+        held = await flagged_drops.held_board(team.team_id, league_info, state, slots=_roster_slots(team))
         if today is None:
             # A board with no game day (ESPN names no scoring period, off the season): nothing to
             # plan, so it reads with no lineup actions
             fill, ir = Plan((), (), "no game day"), []
         else:
-            # A player a move made after today's tip drops stays where ESPN has him
-            held = await flagged_drops.held_board(team.team_id, league_info, state, slots=_roster_slots(team))
             planned = await day_plan.plan(
                 held, league_info, day=today,
                 verdicts=planner_verdicts(list(verdicts.values()), today) if verdicts else None,
@@ -509,14 +510,14 @@ class DailyActionsService:
         drop_next: Optional[str] = None
         if pool_fits:
             ir_eligible = {p.player_id: p.ir_eligible for p in players}
-            candidates = [] if has_open_seat(state) else drop_candidates(state, ir_eligible, protected)
+            candidates = [] if has_open_seat(state) else drop_candidates(held, ir_eligible, protected)
             evidence = drop_evidence(candidates) if candidates else None
             # On the engine's prices (services/stream_rank.py: the pickup at tonight's expected
             # points, the drop at his rest-of-season price); raises when the service can't answer
             from services import stream_rank   # here: it reads this module's rules
 
             suggestion = await stream_rank.swap(
-                state, pool_data, league_info, team_id=team.team_id, ir_eligible=ir_eligible, evidence=evidence,
+                held, pool_data, league_info, team_id=team.team_id, ir_eligible=ir_eligible, evidence=evidence,
                 protected=protected, ratio=ratio, context={"caller": "daily_actions"},
             )
             if suggestion is not None and board_day is not None:

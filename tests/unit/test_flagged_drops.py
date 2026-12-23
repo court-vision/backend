@@ -54,15 +54,16 @@ def tomorrow():
 
 @pytest.fixture
 def espn(monkeypatch):
-    h = SimpleNamespace(reads=[], fails=False)
+    h = SimpleNamespace(reads=[], fails=False, board=tomorrow)
 
     class Adapter:
         async def read_lineup(self, team_id, league_info, *, fallback_slot_counts=None, now=None,
                               scoring_period_id=None, with_values=True):
             h.reads.append(scoring_period_id)
+            h.asked_for = league_info.espn_team_id
             if h.fails:
                 raise RuntimeError("ESPN said no")
-            return tomorrow()
+            return h.board()
 
     monkeypatch.setattr("services.providers.get_provider_adapter", lambda provider: Adapter())
     return h
@@ -96,6 +97,16 @@ def test_a_tomorrow_that_cant_be_read_holds_nobody(espn):
     espn.fails = True
     assert run(flagged_drops.read(21, LEAGUE, today(), now=AFTER_TIP)) == frozenset()
     assert flagged_drops.held(today(), frozenset()) == today()
+
+
+@pytest.mark.unit
+def test_tomorrow_is_read_for_todays_own_team_and_a_board_that_isnt_whole_holds_nobody(espn):
+    renamed = LEAGUE.model_copy(update={"espn_team_id": None, "team_name": "Old Name"})
+    assert run(flagged_drops.read(21, renamed, today(), now=AFTER_TIP)) == {GONE}
+    assert espn.asked_for == 1   # today's resolved team, not a name match
+    for wrong in ({"espn_team_id": 2}, {"scoring_period_id": 65}, {"players": []}):
+        espn.board = lambda: tomorrow().model_copy(update=wrong)
+        assert run(flagged_drops.read(21, LEAGUE, today(), now=AFTER_TIP)) == frozenset(), wrong
 
 
 @pytest.mark.unit
