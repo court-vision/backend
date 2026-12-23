@@ -6,8 +6,9 @@ from datetime import date, timedelta
 
 from fastapi import APIRouter, Request, Path
 from schemas.common import ApiStatus
-from schemas.games import GameDetailResp, GamesOnDateResp
+from schemas.games import GameDetailResp, GamePlaysResp, GamesOnDateResp
 from services.game_detail_service import GameDetailService
+from services.game_plays_service import GamePlaysService
 from services import game_chance
 from services.games_service import GamesService
 from core import public_read_cache as caches
@@ -91,3 +92,40 @@ async def get_game(
         return serialize_model(resp)
 
     return await serve_cached(request, cache, caches.key(game_date, game_id), render)
+
+
+@router.get(
+    "/{game_date}/{game_id}/plays",
+    response_model=GamePlaysResp,
+    summary="Get a game's plays",
+    description=(
+        "Every play of one game, in order: shots, free throws, rebounds, turnovers, fouls and the rest, each "
+        "with the score after it. A game in play has them up to a few seconds ago. The league corrects plays "
+        "as it goes, so one can change, move or disappear between two reads."
+    ),
+    responses={
+        200: {"description": "Plays retrieved successfully"},
+        404: {"description": "No such game on this date"},
+        429: {"description": "Rate limit exceeded"},
+    },
+)
+@limiter.limit(PUBLIC_RATE_LIMIT)
+async def get_game_plays(
+    request: Request,
+    game_date: date = Path(..., description="Date in YYYY-MM-DD format"),
+    game_id: str = Path(..., pattern=r"^\d{10}$", description="NBA game ID (e.g. 0022600001)"),
+) -> GamePlaysResp:
+    """Get every play of one game, in order."""
+    produce = lambda: GamePlaysService.get_plays(game_date, game_id)  # noqa: E731
+    # Last night's can still be corrected (the post-game run reads each game once more)
+    if game_date >= nba_date_et() - timedelta(days=1) or not caches.GAME_PLAYS_SETTLED.enabled:
+        return respond(await produce())
+
+    async def render() -> bytes:
+        resp = await produce()
+        # A past game with no plays yet, or cut short, is filled in by a later post-game run
+        if resp.status != ApiStatus.SUCCESS or resp.data is None or not resp.data.final:
+            raise Uncacheable(resp)
+        return serialize_model(resp)
+
+    return await serve_cached(request, caches.GAME_PLAYS_SETTLED, caches.key(game_date, game_id), render)
