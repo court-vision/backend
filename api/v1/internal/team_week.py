@@ -1,18 +1,22 @@
 """A team's matchup week, worked out on the features service (services/team_week.py): the Week
-desk's what-ifs answered with its grid, the terminal's layout of the week as ESPN holds it, and who
-the terminal's macros name on it (services/week_desk.py)."""
-from typing import Optional
+desk's what-ifs answered with its grid, the terminal's layout of the week as ESPN holds it, who the
+terminal's macros name on it, and the terminal's writes, planned and then sent (services/week_desk.py)."""
+from typing import Annotated, Optional
 
 from fastapi import APIRouter, Body, Depends, Path, Query
 
 from api.deps import OwnedTeamContext, get_owned_team
 from core.responses import respond
+from schemas.common import BaseResponse
 from schemas.team_week import (
     MAX_DAYS,
     MAX_FA,
     MacroName,
     TeamWeekResp,
     TerminalMacroResp,
+    TerminalPlanReq,
+    TerminalPlanResp,
+    TerminalSentResp,
     TerminalWeekResp,
     WeekAsk,
 )
@@ -45,14 +49,17 @@ async def get_terminal_week(
         default=None, max_length=64,
         description="IANA time zone for tip times (America/Chicago); default ET",
     ),
+    market: bool = Query(default=False, description="Also name the free agents the market lists for the week"),
     team: OwnedTeamContext = Depends(get_owned_team),
 ) -> TerminalWeekResp:
     """
     The terminal's layout of the team's week as ESPN holds it (`TeamWeek`): its days, both sides'
-    totals and each player's cells, what `ls` prints in the pane and in `cv`. A time zone that
-    isn't one is a 400 TZ_INVALID.
+    totals and each player's cells, what `ls` prints in the pane and in `cv`. With `market`, the
+    free agents the market lists for the week are among its players (`marketReady`), for an `add`
+    to name; they are the market's search, kept for five minutes. A time zone that isn't one is a
+    400 TZ_INVALID.
     """
-    return respond(await team_week.terminal_week(team, tz))
+    return respond(await team_week.terminal_week(team, tz, market=market))
 
 
 @router.get("/terminal/{team_id}/macros/{name}", response_model=TerminalMacroResp)
@@ -77,3 +84,49 @@ async def get_terminal_macro(
     have is a 400 WEEK_BAD_ASK, a time zone that isn't one a 400 TZ_INVALID.
     """
     return respond(await week_desk.terminal_macro(team, name, day=day, n=n, tz=tz))
+
+
+# Plan ids are whole numbers below 2**53, which the shell's JSON carries exactly.
+PlanId = Annotated[int, Path(gt=0, lt=2 ** 53, description="The plan's id, from its plan")]
+
+
+@router.post("/terminal/{team_id}/plans", response_model=TerminalPlanResp)
+async def post_terminal_plan(
+    ask: TerminalPlanReq,
+    team: OwnedTeamContext = Depends(get_owned_team),
+) -> TerminalPlanResp:
+    """
+    What one of the terminal's writes would do on the team's week as ESPN holds it, as the shell
+    prints it above `Send to ESPN? [y/N]`: `swap` two players' slots, `start` or `bench` one on
+    the day, `drop` one, `add` a free agent (for an open spot or in place of one of yours; on a
+    later day the prompt is in, a pickup scheduled for that day). Nothing is sent: the plan is
+    kept for 15 minutes under its `id` for the send. Reads today's lineup from ESPN again; `add`
+    reads the market's search too. A write the week can't take is a 400 TERMINAL_PLAN_REFUSED
+    with the reason as the message; a day the week doesn't have a 400 WEEK_BAD_ASK, a time zone
+    that isn't one a 400 TZ_INVALID.
+    """
+    return respond(await week_desk.terminal_plan(team, ask))
+
+
+@router.post("/terminal/{team_id}/plans/{plan_id}/send", response_model=TerminalSentResp)
+async def post_terminal_send(
+    plan_id: PlanId,
+    team: OwnedTeamContext = Depends(get_owned_team),
+) -> TerminalSentResp:
+    """
+    Send a plan to ESPN, once. Its write is planned again on the week read now and made only when
+    it comes out the same (a lineup that moved since sends nothing), through the Week desk's own
+    write paths. Whether it was made is `ok`, with the sentence the shell prints: a refusal,
+    ESPN's or ours, is `ok` false, never an error status. A plan that is gone (expired, sent,
+    forgotten, or not yours) is a 404 TERMINAL_PLAN_GONE.
+    """
+    return respond(await week_desk.terminal_send(team, plan_id))
+
+
+@router.delete("/terminal/{team_id}/plans/{plan_id}", response_model=BaseResponse)
+async def delete_terminal_plan(
+    plan_id: PlanId,
+    team: OwnedTeamContext = Depends(get_owned_team),
+) -> BaseResponse:
+    """Let go of a plan that won't be sent. The same answer whether it was kept or not."""
+    return respond(await week_desk.terminal_forget(team, plan_id))

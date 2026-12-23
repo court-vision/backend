@@ -138,3 +138,53 @@ def test_a_time_zone_that_isn_t_one_is_refused(authed_client, owned, facts, monk
     r = authed_client.get("/v1/internal/terminal/7/week", params={"tz": "Mars/Olympus"})
     assert r.status_code == 400 and r.json()["error_code"] == "TZ_INVALID"
     assert facts.calls == 0 and asked == []
+
+
+@pytest.mark.api
+def test_the_terminal_s_week_with_the_market_names_its_free_agents(authed_client, owned, facts, monkeypatch):
+    from services import week_desk
+    asked = serve(monkeypatch, {"/v1/week": week_answer})
+    pools = []
+
+    async def pool(team, day):
+        pools.append(day)
+        return {"id": "p1", "rows": [{"player_id": 4432, "name": "New Guy", "team": "SAS"}]}
+
+    monkeypatch.setattr(week_desk, "_pool", pool)
+    r = authed_client.get("/v1/internal/terminal/7/week", params={"market": "true"})
+    assert r.status_code == 200, r.text
+    sent = asked[0][1]
+    assert sent["market"] is True and sent["pool"] == [{"player_id": 4432, "name": "New Guy", "team": "SAS"}]
+    assert sent["terminal"] == {"team_id": 7, "team_name": "James's Finest Team", "tz": None}
+    assert pools == [None]                                      # the week's pool, not a day's
+
+
+@pytest.mark.api
+def test_the_terminal_s_week_without_the_market_reads_no_free_agents(authed_client, owned, facts, monkeypatch):
+    from services import week_desk
+    asked = serve(monkeypatch, {"/v1/week": week_answer})
+
+    async def pool(team, day):
+        raise AssertionError("the market was read")
+
+    monkeypatch.setattr(week_desk, "_pool", pool)
+    assert authed_client.get("/v1/internal/terminal/7/week").status_code == 200
+    assert "pool" not in asked[0][1] and "market" not in asked[0][1]
+
+
+@pytest.mark.api
+def test_a_bye_with_the_market_has_no_week_even_when_the_search_fails(authed_client, owned, facts, monkeypatch):
+    from core.errors import ServiceUnavailableError
+    from services import week_desk
+    asked = serve(monkeypatch, {"/v1/week": week_answer})
+
+    async def pool(team, day):
+        raise ServiceUnavailableError("STREAMERS_UNAVAILABLE", "The free agents can't be read just now.")
+
+    monkeypatch.setattr(week_desk, "_pool", pool)
+    facts.body = None
+    r = authed_client.get("/v1/internal/terminal/7/week", params={"market": "true"})
+    assert r.status_code == 200 and r.json()["data"] is None and asked == []
+    facts.body = FACTS
+    r = authed_client.get("/v1/internal/terminal/7/week", params={"market": "true"})
+    assert r.status_code == 503 and asked == []
