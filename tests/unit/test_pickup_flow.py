@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
+from cv_core.flows import signature
 from schemas.flows import ASK_LOOK, PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, Look, PickupAnswer, SchedulePickup
 from schemas.scheduled_pickup import PickupResult, ScheduledPickupPlayer
 from services import flows_client, pickup_flow
@@ -121,7 +122,7 @@ def test_a_send_is_signed_waits_for_nothing_and_never_raises(restate, monkeypatc
     first, second = restate.requests
     assert str(first.url) == str(second.url) == "http://restate:8080/Ask/21/look/send"
     assert second.headers["idempotency-key"] == "look-5"
-    assert second.headers["x-cv-command"] == flows_client.sign("Ask", 21, "look", second.content)
+    assert second.headers["x-cv-command"] == signature("test-token", "Ask", 21, "look", second.content)
     restate.answers = [httpx.ConnectError("refused")] * 3
     assert run(flows_client.send(ASK_LOOK, 21, Look(why="x"), idempotency_key="k")) is False
     monkeypatch.setattr(flows_client.settings, "restate_ingress_url", None)
@@ -143,14 +144,14 @@ def test_a_call_is_signed_as_the_flows_service_checks_it(restate, monkeypatch):
     whose test checks this same vector): the body goes as signed, compact JSON."""
     from pydantic import SecretStr
     monkeypatch.setattr(flows_client.settings, "pipeline_api_token", SecretStr("test-token"))
-    assert flows_client.sign("Pickup", 9, "schedule", b'{"team_id":21}') == (
+    assert signature("test-token", "Pickup", 9, "schedule", b'{"team_id":21}') == (
         "v1=03903f207ee5db7781af610ab5a164328a66a9777e9ab93fc6b4ed8c490729b7")
     restate.answers = [(200, {"outcome": "stored"})]
     run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(add_name="Nikola Jokić"), idempotency_key="pickup-9-schedule"))
     sent = restate.requests[0]
     assert sent.headers["content-type"] == "application/json"
     assert SchedulePickup.model_validate_json(sent.content) == write_req(add_name="Nikola Jokić")
-    assert sent.headers["x-cv-command"] == flows_client.sign("Pickup", 9, "schedule", sent.content)
+    assert sent.headers["x-cv-command"] == signature("test-token", "Pickup", 9, "schedule", sent.content)
 
 
 @pytest.mark.unit

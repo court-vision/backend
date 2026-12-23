@@ -17,37 +17,13 @@ registry's check refuses the rest.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date
-from typing import Annotated, Any, Literal, Mapping, Optional
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
-from pydantic.annotated_handlers import GetJsonSchemaHandler
-from pydantic_core import CoreSchema
+from pydantic import AwareDatetime, Field
 
+from cv_core.flows import Command, Message, Words
 from schemas.common import BaseResponse
-
-
-class Message(BaseModel):
-    """A field a reader doesn't know is ignored, so a writer may gain an optional one before every
-    reader has it; one with a wrong or missing value is refused. A string under a field is its
-    description in the contract."""
-
-    model_config = ConfigDict(extra="ignore", frozen=True, use_attribute_docstrings=True)
-
-
-@dataclass(frozen=True)
-class Words:
-    """What each word of a Literal means, for the contract (`x-enum-descriptions`, in the words' order).
-    Writing the contract fails on a word that has no meaning here."""
-
-    says: Mapping[str, str]
-
-    def __get_pydantic_json_schema__(self, core: CoreSchema, handler: GetJsonSchemaHandler) -> dict[str, Any]:
-        schema = handler(core)
-        schema["x-enum-descriptions"] = [self.says[word] for word in schema["enum"]]
-        return schema
-
 
 # ------------------------------- ids ------------------------------- #
 # Named (`type`), so each stays a type of its own in the contract and in Go, where one can't be passed
@@ -362,15 +338,34 @@ class AskStepResp(BaseResponse):
     data: Optional[AskAnswer] = None
 
 
+# ------------------------------- the calendar ------------------------------- #
+
+
+class RetentionAnswer(Message):
+    """What the daily sweep of old question texts did."""
+
+    redacted: int
+    """how many questions lost their text and context"""
+    due_at: AwareDatetime
+    """when the next sweep is"""
+
+
+class RetentionStepResp(BaseResponse):
+    """The envelope around the sweep's answer."""
+
+    data: Optional[RetentionAnswer] = None
+
+
 # ------------------------------- timers ------------------------------- #
 
 type TimedObject = Annotated[
-    Literal["Pickup", "Lane", "Ask"],
+    Literal["Pickup", "Lane", "Ask", "Calendar"],
     Field(description="An object of the flows service that holds a timer for rows in the database."),
     Words({
         "Pickup": "one scheduled pickup, by its id",
         "Lane": "a team's stream lanes, by the team's id",
         "Ask": "a team's asks, by the team's id",
+        "Calendar": "a job of the calendar, by its name (question-retention)",
     }),
 ]
 
@@ -400,19 +395,7 @@ class TimersStepResp(BaseResponse):
 
 
 # ------------------------------- commands ------------------------------- #
-
-
-@dataclass(frozen=True)
-class Command[In: Message, Out: Message]:
-    """A handler of the flows service that the backend calls through Restate's ingress, at
-    /{object}/{key}/{handler} (services/flows_client.py)."""
-
-    object: str
-    handler: str
-    takes: type[In]
-    answers: type[Out]
-    says: str
-
+# Handlers of the flows service that the backend calls through Restate's ingress (services/flows_client.py).
 
 PICKUP_SCHEDULE = Command("Pickup", "schedule", SchedulePickup, PickupAnswer,
                           "Store the pickup and time its first attempt.")

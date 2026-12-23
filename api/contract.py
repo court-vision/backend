@@ -15,7 +15,8 @@ from typing import Any
 from fastapi import FastAPI
 
 from api.v1.internal import flows
-from schemas.flows import COMMANDS, Command
+from cv_core.flows import Command
+from schemas.flows import COMMANDS
 
 
 def _send(app: FastAPI, command: Command) -> None:

@@ -5,7 +5,8 @@ A flow's timer is Restate's, set by the step that wrote the row. This is the sam
 other side: which rows are waiting, and for when. The flows service asks for it when it starts, and sets
 whichever timer is missing or late, so what a flow holds always follows from the database: after
 Restate's own storage was lost, after a hand-made change to a row, and once at the switch from due
-events to flows, for the rows stored before it.
+events to flows, for the rows stored before it. The calendar's timer (the daily sweep of old question texts) has no
+row: its time is worked out.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from datetime import timezone
 
 from db.base import db, run_db
 from schemas.flows import Timer, Timers
+from services import retention_flow
 
 # One row per object: which kind, its key, and when its next step is due. A row that is already due says so.
 TIMERS_SQL = """
@@ -35,4 +37,4 @@ def _read() -> list[Timer]:
 
 
 async def timers() -> Timers:
-    return Timers(timers=await run_db("flow_timers.read", _read))
+    return Timers(timers=[*await run_db("flow_timers.read", _read), retention_flow.timer()])

@@ -46,8 +46,8 @@ def test_every_operation_has_a_name_of_its_own(doc):
     ids = [op["operationId"] for ops in (*doc["paths"].values(), *doc["webhooks"].values()) for op in ops.values()]
     assert sorted(ids) == [
         "ask_cancel", "ask_look", "ask_schedule", "attempt_pickup", "cancel_ask", "cancel_pickup", "change_lane",
-        "decide_lanes", "lane_change", "lane_start", "pickup_cancel", "pickup_schedule", "read_timers", "run_asks",
-        "start_lane", "store_ask", "write_pickup"]
+        "decide_lanes", "lane_change", "lane_start", "pickup_cancel", "pickup_schedule", "read_timers",
+        "redact_old_questions", "run_asks", "start_lane", "store_ask", "write_pickup"]
 
 
 @pytest.mark.api

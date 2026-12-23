@@ -112,6 +112,8 @@ def test_the_timers_are_the_waiting_pickups_and_each_teams_soonest_lane_and_ask(
     _ask(user, other, now + timedelta(hours=4))
     _ask(user, team, now, state="cancelled")
     got = {(t.object, t.key): t.due_at for t in run(flow_timers.timers()).timers}
+    # The daily sweep of old question texts has no row (services/retention_flow.py).
+    assert now < got.pop(("Calendar", "question-retention")) <= now + timedelta(days=1)
     assert got == {("Pickup", str(waiting.id)): now + timedelta(hours=2),
                    ("Pickup", str(retry.id)): now + timedelta(minutes=10),
                    ("Lane", str(team.team_id)): now + timedelta(hours=1),
