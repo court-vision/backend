@@ -1,0 +1,48 @@
+"""
+usr.cv_logins and usr.cv_tokens (migration 0082): signing in to cv, the terminal as a
+program of its own. services/cv_sign_in.py is the one place that reads and writes them.
+"""
+
+from datetime import datetime, timezone
+
+from peewee import AutoField, CharField, ForeignKeyField
+from playhouse.postgres_ext import DateTimeTZField
+
+from db.base import BaseModel
+from db.models.users import User
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class CvLogin(BaseModel):
+    """A login on its way: asked for by a terminal, and not yet handed its token."""
+
+    id = AutoField(primary_key=True)
+    device_hash = CharField(max_length=64, unique=True)
+    code = CharField(max_length=9, unique=True)
+    name = CharField(max_length=60)
+    status = CharField(max_length=8, default="pending")
+    user = ForeignKeyField(User, null=True, on_delete="CASCADE")
+    created_at = DateTimeTZField(default=_now)
+    expires_at = DateTimeTZField()
+
+    class Meta:
+        table_name = "cv_logins"
+        schema = "usr"
+
+
+class CvToken(BaseModel):
+    """A terminal that is signed in. The token itself is never stored, only its hash."""
+
+    id = AutoField(primary_key=True)
+    user = ForeignKeyField(User, on_delete="CASCADE")
+    token_hash = CharField(max_length=64, unique=True)
+    name = CharField(max_length=60)
+    created_at = DateTimeTZField(default=_now)
+    last_used_at = DateTimeTZField(default=_now)
+
+    class Meta:
+        table_name = "cv_tokens"
+        schema = "usr"

@@ -74,6 +74,7 @@ def make_test_app() -> FastAPI:
     overridden via dependency_overrides so Clerk JWT validation is bypassed.
     """
     from fastapi import APIRouter
+    from api.deps import signed_in_user
     from api.v1.internal import (
         teams, yahoo,
         matchups, streamers, notifications, api_keys,
@@ -81,7 +82,7 @@ def make_test_app() -> FastAPI:
         drafts, lineup_editor, jobs, team_streamers, roster_transactions,
         connections, ai, scheduled_pickups, stream_lanes, lineup_snapshots,
         app_map, holds, protections, team_activity, flows, team_week,
-        week_desk,
+        week_desk, cv,
     )
     from api.v1.public import (
         rankings, players, games,
@@ -90,6 +91,7 @@ def make_test_app() -> FastAPI:
         live as live_public,
         sqlmate as public_sqlmate,
         week_sample,
+        cv as public_cv,
     )
 
     app = FastAPI(title="Court Vision API (test)")
@@ -102,10 +104,11 @@ def make_test_app() -> FastAPI:
     app.add_middleware(RequestContextMiddleware)
     setup_middleware(app)
 
-    # Override auth — replaces both verify_clerk_token and get_current_user
-    # with a no-arg lambda so no HTTPBearer / JWKS validation runs
+    # Override auth — replaces verify_clerk_token, get_current_user and what get_db_user
+    # asks with a no-arg lambda so no HTTPBearer / JWKS validation runs
     app.dependency_overrides[verify_clerk_token] = lambda: FAKE_USER
     app.dependency_overrides[get_current_user] = lambda: FAKE_USER
+    app.dependency_overrides[signed_in_user] = lambda: FAKE_USER
 
     # Public routes
     api_v1_public = APIRouter(prefix="/v1")
@@ -119,6 +122,7 @@ def make_test_app() -> FastAPI:
     api_v1_public.include_router(live_public.router)
     api_v1_public.include_router(public_sqlmate.router)
     api_v1_public.include_router(week_sample.router)
+    api_v1_public.include_router(public_cv.router)
     app.include_router(api_v1_public)
 
     # Internal routes
@@ -148,6 +152,7 @@ def make_test_app() -> FastAPI:
     api_v1_internal.include_router(flows.router)
     api_v1_internal.include_router(team_week.router)
     api_v1_internal.include_router(week_desk.router)
+    api_v1_internal.include_router(cv.router)
     app.include_router(api_v1_internal)
 
     return app

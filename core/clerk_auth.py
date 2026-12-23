@@ -334,7 +334,7 @@ def is_app_map_crawl(request: Optional[Request]) -> bool:
     return request is not None and APP_MAP_CRAWL_HEADER in request.headers
 
 
-def _refuse_app_map_writes(request: Optional[Request]) -> None:
+def refuse_app_map_writes(request: Optional[Request]) -> None:
     """The app map's crawl only reads.
 
     The crawler aborts every request but a GET and the searches in
@@ -414,7 +414,7 @@ def verify_clerk_token(
         log.exception("clerk_auth_unexpected_error", error=type(e).__name__)
         raise AuthenticationError("INVALID_TOKEN", "Authentication failed")
 
-    _refuse_app_map_writes(request)
+    refuse_app_map_writes(request)
     return user
 
 
