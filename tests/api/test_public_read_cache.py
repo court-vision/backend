@@ -76,6 +76,7 @@ STATS = PlayerStatsResp.model_validate({
              "pts": 27, "reb": 11, "ast": 9, "stl": 1, "blk": 0, "tov": 2, "min": 35, "fgm": 10, "fga": 17,
              "fg3m": 1, "fg3a": 3, "ftm": 6, "fta": 7},
         ],
+        "point_weights": {"pts": 1.0, "reb": 1.0, "ast": 2.0},
     },
 })
 TRENDS = PlayerTrendsResp.model_validate({

@@ -11,6 +11,7 @@ import pytest
 
 from core.errors import BadRequestError, ProviderError
 from schemas.common import FantasyProvider
+from schemas.league_values import LeagueValuesData
 from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
@@ -203,6 +204,11 @@ def _fake_reads(monkeypatch, listed, today_left=None):
     return asked
 
 
+EDGE = {"total": -12.5, "ahead": 4, "tiers": 10, "best": 1, "worst": 7}
+TRACK = {"id": "lineup", "higher": True, "you": 3456.2, "median": 3400.0, "line": 3380.5, "best": 3900.1,
+         "worst": 2800.0, "rank": 3, "teams": 8}
+
+
 def rust_priced(league, free_agents, window):
     """The service's answer as `from_rust` reads it: each player at his value a game for four games
     at his chance, ranked by that (the pricing itself is the features service's own)."""
@@ -220,7 +226,7 @@ def rust_priced(league, free_agents, window):
             "free_agents": [price(p, None) for p in free_agents], "final_matchup": 8, "season_end": "2027-04-11",
             "window": {"key": window["key"], "first_matchup": window["first"], "last_matchup": window["last"],
                        "weeks": [window["first"]], "days": 7, "incomplete_weeks": []},
-            "tiers": [], "engine": {"as_of": MON.isoformat()}, "ms": 1.0}
+            "starters": 10, "tiers": [], "edge": EDGE, "tracks": [TRACK], "engine": {"as_of": MON.isoformat()}, "ms": 1.0}
 
 
 def _fa(pid, name, team, avg, status="free_agent"):
@@ -262,6 +268,13 @@ def test_the_service_refuses_a_window_with_its_code_and_prices_rosters_alone_wit
     assert out["free_agents_read"] is None and out["ranked_players"] == 6
     assert all(p["league_team_id"] is not None for p in out["players"])
     assert any(n.startswith("ESPN's free agent list didn't load") for n in out["notes"])
+
+
+def test_where_the_points_come_from_is_the_service_s_answer(monkeypatch):
+    _fake_reads(monkeypatch, [])
+    out = LeagueValuesData(**asyncio.run(lvs.league_values(_league_info(), today=MON)))
+    assert out.starters == 10 and out.edge.model_dump() == EDGE
+    assert [t.model_dump() for t in out.tracks] == [TRACK]
 
 
 def test_tonight_s_games_under_way_reach_the_pricing(monkeypatch):

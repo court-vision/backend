@@ -404,6 +404,11 @@ def draft_board(payload: dict) -> dict:
     return {
         "players": players, "market_only": market_only, "recommendations": cards,
         "rank_source": "espn" if by_espn else "cv", "fit": fit,
+        "lineup": {
+            "seats": [], "open": [], "caps": [],
+            "overflow": ([{"player_id": pid, "pick": None} for pid in mine]
+                         + [{"player_id": None, "pick": n} for n in payload["room"]["unlisted"]]),
+        },
         "congestion": {
             "benched_per_week": 0.0, "benched_season": 0.0,
             "sample_weeks": [week["number"] for week in payload["calendar"]],

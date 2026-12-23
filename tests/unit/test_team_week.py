@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from api.deps import OwnedTeamContext
-from core.errors import AppError
+from core.errors import AppError, ServiceUnavailableError
 from schemas.availability import TeamAvailabilityData, TeamAvailabilityResp, Verdict
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.lineup_editor import LineupPlayer, LineupState, LineupStateResp
@@ -43,25 +43,28 @@ WEMBY, OPP = 5104157, 4066261                 # ESPN ids
 WEMBY_NBA, OPP_NBA, FA_NBA = 1641705, 1630162, 1631094
 
 
-def matchup_player(pid, nba, name):
-    return MatchupPlayerResp(player_id=pid, nba_player_id=nba, name=name, team="SAS", position="C",
-                             lineup_slot="C", avg_points=52.0, projected_points=50.0, games_remaining=3,
-                             injured=False)
+def matchup_player(pid, nba, name, source="engine"):
+    p = MatchupPlayerResp(player_id=pid, nba_player_id=nba, name=name, team="SAS", position="C",
+                          lineup_slot="C", avg_points=52.0 if source else 0.0, projected_points=50.0,
+                          games_remaining=3, injured=False)
+    p._value_source = source
+    return p
 
 
-def matchup(period=10):
+def matchup(period=10, source="engine"):
     side = lambda name, p: MatchupTeamResp(team_name=name, team_id=1, current_score=100.0,  # noqa: E731
                                            projected_score=500.0, roster=[p])
     return MatchupResp(status=ApiStatus.SUCCESS, message="ok", data=MatchupData(
         matchup_period=period, matchup_period_start=DATES[0], matchup_period_end=DATES[-1],
-        your_team=side("James's Finest Team", matchup_player(WEMBY, WEMBY_NBA, "Victor Wembanyama")),
-        opponent_team=side("Rival", matchup_player(OPP, OPP_NBA, "Someone Else")),
+        your_team=side("James's Finest Team", matchup_player(WEMBY, WEMBY_NBA, "Victor Wembanyama", source)),
+        opponent_team=side("Rival", matchup_player(OPP, OPP_NBA, "Someone Else", source)),
         projected_winner="James's Finest Team", projected_margin=10.0, scoring_period_id=64))
 
 
-def live(period=10):
+def live(period=10, source="engine"):
     def side(name, pid, nba):
-        p = LiveMatchupPlayer(**matchup_player(pid, nba, name).model_dump())
+        p = LiveMatchupPlayer(**matchup_player(pid, nba, name, source).model_dump())
+        p._value_source = source
         return LiveMatchupTeam(team_name=name, team_id=1, current_score=120.0, projected_score=510.0, roster=[p])
     return LiveMatchupResp(status=ApiStatus.SUCCESS, message="ok", data=LiveMatchupData(
         matchup_period=period, matchup_period_start=DATES[0], matchup_period_end=DATES[-1],
@@ -197,6 +200,26 @@ def test_an_overlay_read_into_another_matchup_period_isn_t_this_week_s(reads):
     assert facts.body["live"] is None and facts.body["matchup"]["matchup_period"] == 10
 
 
+def test_a_matchup_read_without_prices_is_no_week_and_isn_t_kept(reads):
+    reads.state.matchup = matchup(source=None)
+    with pytest.raises(ServiceUnavailableError) as failed:
+        asyncio.run(svc.read_facts(TEAM))
+    assert failed.value.error_code == svc.UNAVAILABLE
+    assert matchup_hold.reusable(TEAM.user_id, TEAM.team_id, 0) is None
+
+
+def test_an_overlay_read_without_prices_leaves_the_priced_matchup(reads):
+    reads.state.live = live(source=None)
+    facts = asyncio.run(svc.read_facts(TEAM))
+    assert facts.body["live"] is None
+    assert facts.body["matchup"]["your_team"]["roster"][0]["avg_points"] == 52.0
+
+
+def test_one_player_the_engine_doesn_t_know_leaves_the_week_priced(reads):
+    reads.state.matchup.data.opponent_team.roster[0]._value_source = None
+    assert asyncio.run(svc.read_facts(TEAM)).body is not None
+
+
 def test_a_board_that_can_t_be_read_is_missing_and_the_rest_stand(reads):
     reads.state.broken = {67}
     facts = asyncio.run(svc.read_facts(TEAM))
@@ -259,6 +282,13 @@ def test_a_live_read_that_fails_is_the_caller_s_to_hear(reads):
     body = read_whole(reads)
     reads.state.live = AppError("PROVIDER_UNAVAILABLE", "ESPN is down", status_code=502)
     with pytest.raises(AppError):
+        asyncio.run(svc.with_live(TEAM, body))
+
+
+def test_a_live_read_without_prices_is_the_caller_s_to_hear(reads):
+    body = read_whole(reads)
+    reads.state.live = live(source=None)
+    with pytest.raises(ServiceUnavailableError):
         asyncio.run(svc.with_live(TEAM, body))
 
 
