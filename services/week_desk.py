@@ -6,6 +6,7 @@ nothing about lineups, drops, adds or the score is worked out there or here.
     POST /teams/{team_id}/desk          -> desk(team, ask)      a press and everything the desk draws after it
     POST /teams/{team_id}/desk/market   -> market(team, ask)    the free agents weighed against that week
     GET  /terminal/{team_id}/macros/{name} -> terminal_macro(team, name, ...)    who a terminal macro names
+    GET  /terminal/{team_id}/{read}     -> terminal_read(team, ask, ...)    what the terminal reads of the week
 
 What goes with each ask (`fantasy::desk::state::DeskFacts`, beside the week's own facts):
 
@@ -26,7 +27,8 @@ The terminal's macros (`@fa:5`, `@worst`, `@out`, `@idle`, `@bench`, `@opp`; the
 are answered on the same week with nothing staged: the terminal sends what it changes straight to
 ESPN, never to the tray. Each reads today's lineup and tonight's box scores again (`Read` "lineup"),
 and never names anyone on a lineup held from before: a board ESPN won't give now is the macro's
-`error`. `@fa` weighs the market's own search.
+`error`. `@fa` weighs the market's own search. The terminal's other reads (`matchup`, `fa`, `roster`,
+`games`, `pickups`) are on that week too; services/terminal_reads.py is each command's own.
 
 Autoslot's plan for today is the lineup editor's own fill (`LineupEditorService.plan_today`), which
 knows ESPN's locks and Dime's pins; the service plans the other days. When ESPN's board isn't the one
@@ -78,6 +80,7 @@ log = get_logger("week_desk")
 DESK = "week_desk"
 MARKET = "week_desk_market"
 MACRO = "terminal_macro"
+READ = "terminal_read"
 
 WEEK = "week"
 # The market's free agents: the service weighs the best 150 of a list.
@@ -472,3 +475,33 @@ async def terminal_macro(team: OwnedTeamContext, name: MacroName, *, day: Option
         "week": week.body, "desk": facts, "pool": rows, "ask": {"name": name, "n": n, "day": day, "tz": tz},
     }, {"team_id": team.team_id}, _check_macro)
     return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}", data=answer)
+
+
+# ------------------------------- the terminal's reads ------------------------------- #
+
+
+async def current_week(team: OwnedTeamContext, read: Read = "kept") -> Union[Week, NoWeek]:
+    """The team's week now, read again first as far as `read` says."""
+    return await _week(team, read)
+
+
+async def read_out(week: Optional[Week], facts: Mapping[str, Any], ask: Mapping[str, Any],
+                   context: Mapping[str, Any], **given: Any) -> dict[str, Any]:
+    """The service's answer to one read (`fantasy::terminal::read::ReadAsk`) of a week as it was read,
+    or of none (a night's games outside a team). `given`: what the read needs beside them (`tz`,
+    `pool`, `games`, `pickups`)."""
+    return await _answer(READ, {"week": week.body if week is not None else {}, "desk": facts, "ask": ask, **given},
+                         context, lambda answer: None)
+
+
+async def terminal_read(team: OwnedTeamContext, ask: Mapping[str, Any], *, read: Read = "lineup",
+                        pool: bool = False, **given: Any) -> Union[tuple[Week, dict[str, Any]], NoWeek]:
+    """A read of the team's week as ESPN holds it, read again first as far as `read` says, and that
+    week. `pool`: with the market's free agents. An ask the week can't take is a 400 WEEK_BAD_ASK in
+    the words the terminal prints."""
+    week, *found = await asyncio.gather(_week(team, read), *([_pool(team, None)] if pool else []))
+    if isinstance(week, NoWeek):
+        return week
+    rows = found[0]["rows"] if found else []
+    facts = await _facts(team, week, WeekDeskBase(), rows)
+    return week, await read_out(week, facts, ask, {"team_id": team.team_id}, pool=rows, **given)
