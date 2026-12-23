@@ -20,6 +20,7 @@ import copy
 
 import httpx
 import pytest
+from typestry import features
 
 from api import deps
 from core.errors import ServiceUnavailableError
@@ -47,7 +48,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 @pytest.fixture
 def asked(monkeypatch):
     """The features service, stood in for. What it was asked, in order."""
-    return features_standin.serve(monkeypatch, {features_standin.DRAFT_RECAP: features_standin.draft_recap})
+    return features_standin.serve(monkeypatch, {features.DRAFT_RECAP: features_standin.draft_recap})
 
 
 async def _recap(session_id, user_id):
@@ -79,8 +80,8 @@ async def test_the_captured_draft_is_sent_pick_for_pick(team, board_players, rep
 
     await _recap(session.id, team.user_id)
 
-    [(path, body)] = asked                         # one room, one ask
-    assert path == "/v1/draft/recap"
+    [(route, body)] = asked                        # one room, one ask
+    assert route is features.DRAFT_RECAP
     order, mine = replay["pick_order"], replay["pick_order"][MY_SLOT - 1]
     assert [p["overall_pick"] for p in body["picks"]] == [p["overall"] for p in replay["picks"]]
     assert [order[p["slot"] - 1] for p in body["picks"]] == [p["team"] for p in replay["picks"]]
@@ -276,7 +277,7 @@ def _another_rooms_seats(payload):
 async def test_a_recap_the_service_cant_work_out_is_an_error(team, board_players, replay, monkeypatch, answers):
     """Nobody else works one out: the page and Dime's recap tool get a 503."""
     session = await _replay_all(team, replay, board_players, picks=replay["picks"][:8])
-    asked = features_standin.serve(monkeypatch, {features_standin.DRAFT_RECAP: answers})
+    asked = features_standin.serve(monkeypatch, {features.DRAFT_RECAP: answers})
 
     with pytest.raises(ServiceUnavailableError) as raised:
         await _recap(session.id, team.user_id)

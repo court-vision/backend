@@ -11,9 +11,9 @@ weeks, category fit, lineup congestion, the room score and the pick cards.
   market snapshot, names and teams, the room's picks, the calendar, and in season today's injury
   report and the stored daily boards. It does not read the stored live projection's lines: the
   features service prices an in-season board from the pricing engine's own state in process.
-- `request_of` writes them as one request (`fantasy::draft::DraftRequest`).
+- `request_of` writes them as one request (`typestry.features.DraftRequest`).
 - The service answers with every number the Draft lab shows and the cards' sentences
-  (`fantasy::draft::board`).
+  (`typestry.features.DraftAnswer`, which its contract holds it to: `fantasy_client.answer`).
 - `response_of` lays the answer out in rows: names, ESPN ids, positions, ESPN's ranks and ADP, the
   stored boards' moves, the reason beside a rank (`services.draft_live.reason_of`), the order the
   room asked for.
@@ -29,9 +29,10 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import date
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Mapping, Optional
 
 from pydantic import ValidationError
+from typestry import features
 
 from core.compute import run_cpu
 from core.settings import settings
@@ -61,12 +62,11 @@ from services.rankings_service import GAME_ONLY_KEYS
 from services.scoring.category_value import rankable_categories
 from services.scoring.models import StatLine
 from services.scoring.points import DEFAULT_POINTS
-from services.scoring.vocab import STATS
 
 if TYPE_CHECKING:  # pragma: no cover
     from services.scoring.resolver import ResolvedScoring
 
-KIND = "draft_board"
+KIND = features.DRAFT_BOARD.name
 # Every stat a line carries, by its canonical key (the service's `StatLine`)
 LINE_KEYS = StatLine.field_names()
 
@@ -153,16 +153,12 @@ def _line(line: StatLine) -> dict[str, float]:
     return {key: float(getattr(line, key)) for key in LINE_KEYS}
 
 
-def _league(scoring: "ResolvedScoring", session: BoardSession) -> dict[str, Any]:
+def _league(scoring: "ResolvedScoring", session: BoardSession) -> features.LeagueIn:
     cats = scoring.categories
     roto = scoring.is_categories and cats is not None and cats.win_mode == "roto"
-    categories = []
-    for c in rankable_categories(scoring) if scoring.is_categories else []:
-        d = STATS.get(c.key)
-        rate = d is not None and d.is_rate
-        categories.append({"key": c.key, "label": c.label, "higher_is_better": bool(c.higher_is_better),
-                           "numerator": d.numerator if rate else None,
-                           "denominator": d.denominator if rate else None})
+    categories: list[features.CategoryIn] = [
+        {**fantasy_client.category_of(c.key, bool(c.higher_is_better)), "label": c.label}
+        for c in (rankable_categories(scoring) if scoring.is_categories else [])]
     roster_slots = DraftBoardService._roster_slots(scoring)
     league = scoring.league
     provider = getattr(league, "provider", None) if league is not None else None
@@ -172,12 +168,12 @@ def _league(scoring: "ResolvedScoring", session: BoardSession) -> dict[str, Any]
         "format": "roto" if roto else ("categories" if scoring.is_categories else "points"),
         # A weight on a stat no line carries scores nothing
         "weights": ([] if scoring.is_categories else
-                    [[k, float(w)] for k, w in scoring.points.weights.items() if k in LINE_KEYS]),
-        "default_weights": [[k, float(w)] for k, w in DEFAULT_POINTS.weights.items()],
+                    [(k, float(w)) for k, w in scoring.points.weights.items() if k in LINE_KEYS]),
+        "default_weights": [(k, float(w)) for k, w in DEFAULT_POINTS.weights.items()],
         "categories": categories,
         "league_size": DraftBoardService._league_size(scoring, session),
         "rounds": session.rounds or rounds_from_roster_slots(roster_slots),
-        "roster_slots": [[str(slot), int(count)] for slot, count in roster_slots.items()],
+        "roster_slots": [(str(slot), int(count)) for slot, count in roster_slots.items()],
         "position_limits": {str(k): int(v) for k, v in DraftBoardService._position_limits(scoring).items()},
         "provider": str(provider) if provider is not None else None,
         "matchup_periods": dict(periods) if isinstance(periods, Mapping) else None,
@@ -188,8 +184,8 @@ def _league(scoring: "ResolvedScoring", session: BoardSession) -> dict[str, Any]
 def request_of(
     scoring: "ResolvedScoring", picked: frozenset[int], mine: frozenset[int], facts: BoardFacts,
     session: BoardSession, *, auction: bool = False,
-) -> dict[str, Any]:
-    """One room as the service takes it (`fantasy::draft::DraftRequest`). `session` knows where the
+) -> features.DraftRequest:
+    """One room as the service takes it. `session` knows where the
     draft has got to (`DraftBoardService._with_geometry`). `auction` adds the market snapshot's
     auction value to each player ESPN ranks, which only the recap prices picks on."""
     priors, reads = facts.priors, facts.reads
@@ -198,7 +194,7 @@ def request_of(
     primary = DraftBoardService._primary_positions(facts)
     eligible = DraftBoardService._eligible_slots(facts)
 
-    players = []
+    players: list[features.PriorIn] = []
     for row in priors.pool.values():
         source = priors.source.get(row.id, "baseline")
         rates = priors.game_rates.get(row.id)
@@ -213,7 +209,7 @@ def request_of(
 
     # ESPN's players first, in its order: the order the rows nobody can value come back in
     known = set(facts.names) | set(facts.positions) | set(facts.current_team) | set(priors.pool)
-    people = []
+    people: list[features.PersonIn] = []
     for pid in [*facts.market, *sorted(known - set(facts.market))]:
         market = facts.market.get(pid, {})
         people.append({
@@ -258,31 +254,14 @@ def request_of(
 # ---- the answer ------------------------------------------------------------------------------
 
 
-def _check(answer: Mapping[str, Any]) -> None:
-    """The parts every board has, and a player id on every row: an answer without them is not one
-    (`fantasy_client.answer`). Every answer passes here, the second ask's too, so a row whose id
-    is no whole number fails the board and is never dropped quietly by a name lookup."""
-    for key in ("players", "market_only", "recommendations"):
-        if not isinstance(answer.get(key), list):
-            raise ValueError(f"a draft board without its {key}")
-    for key in ("lineup", "congestion", "counts"):
-        if not isinstance(answer.get(key), Mapping):
-            raise ValueError(f"a draft board without its {key}")
-    for key in ("players", "market_only"):
-        for row in answer[key]:
-            player_id = row.get("player_id") if isinstance(row, Mapping) else None
-            if not isinstance(player_id, int) or isinstance(player_id, bool):
-                raise ValueError(f"a draft board row in {key} without a player id")
-
-
-def answer_ids(answer: Mapping[str, Any]) -> set[int]:
-    """Every player the answer names (`_check` has seen that each id is a whole number)."""
+def answer_ids(answer: features.DraftAnswer) -> set[int]:
+    """Every player the answer names."""
     return {p["player_id"] for p in answer["players"]} | {p["player_id"] for p in answer["market_only"]}
 
 
 def response_of(
     scoring: "ResolvedScoring", picked: frozenset[int], mine: frozenset[int], facts: BoardFacts,
-    session: BoardSession, answer: Mapping[str, Any],
+    session: BoardSession, answer: features.DraftAnswer,
 ) -> DraftBoardResp:
     """The service's answer laid out as the Draft lab's board. Every number is the answer's; the
     rows carry beside it what the backend read (names, positions, ESPN's ranks, the stored boards'
@@ -328,8 +307,8 @@ def response_of(
             continue
         market = facts.market.get(pid, {})
         market_rank = _espn_rank(pid, market, espn_now, rank_type)
-        cv_rank, room_rank = p["cv_rank"], p.get("room_rank")
-        playoff = p.get("playoff")
+        cv_rank, room_rank = p["cv_rank"], p["room_rank"]
+        playoff = p["playoff"]
         move_1d, move_7d = stored.moves.get(pid, (None, None))
         since, since_first = espn_since(pid)
         source = p["value_source"]
@@ -337,15 +316,15 @@ def response_of(
             player_id=pid,
             espn_id=espn_ids.get(pid),
             name=names[pid],
-            team=p.get("team"),
+            team=p["team"],
             position=facts.positions.get(pid),
             primary_position=primary.get(pid),
             positions=eligible.get(pid),
-            injury_status=p.get("injury_status"),
+            injury_status=p["injury_status"],
             cv_rank=cv_rank,
             board_rank=(market_rank if basis == "espn" else cv_rank if basis == "cv" else room_rank),
             value=p["value"],
-            value_source=source,
+            value_source=fantasy_client.word(source),
             # The live projection's line is this season's, whatever the baseline was
             value_season=None if source == "live" else facts.priors.value_season.get(pid),
             last_season_gp=facts.priors.last_season_gp.get(pid),
@@ -355,12 +334,12 @@ def response_of(
             playoff_light_games=playoff["light"] if playoff else None,
             playoff_games_by_week=list(playoff["per_week"]) if playoff else None,
             fpts_avg=p["fpts_avg"],
-            season_gp=p.get("season_gp"),
-            season_fpts_avg=p.get("season_fpts_avg"),
+            season_gp=p["season_gp"],
+            season_fpts_avg=p["season_fpts_avg"],
             market_rank=market_rank,
             adp=market.get("adp"),
             auction_value=espn_auction(pid, market),
-            market_delta=p.get("market_delta"),
+            market_delta=p["market_delta"],
             move_1d=move_1d,
             move_7d=move_7d,
             rank_reason=(draft_live.reason_of(
@@ -369,15 +348,15 @@ def response_of(
             ) if today is not None else None),
             espn_rank_since=since,
             espn_rank_since_first_stored=since_first,
-            fit_value=p.get("fit_value"),
-            fit_rank=p.get("fit_rank"),
-            availability=p.get("availability"),
+            fit_value=p["fit_value"],
+            fit_rank=p["fit_rank"],
+            availability=fantasy_client.word(p["availability"]),
             cap_blocked=p["cap_blocked"],
             room_rank=room_rank,
-            room_score=p.get("room_score"),
-            categories=p.get("categories"),
-            category_z=p.get("category_z"),
-            score=p.get("score"),
+            room_score=p["room_score"],
+            categories=p["categories"],
+            category_z=p["category_z"],
+            score=p["score"],
         ))
 
     # Ranked players nothing can value yet: no value to rank by, only ESPN's opinion that they
@@ -389,17 +368,17 @@ def response_of(
             continue
         market = facts.market.get(pid, {})
         market_rank = _espn_rank(pid, market, espn_now, rank_type)
-        playoff = m.get("playoff")
+        playoff = m["playoff"]
         since, since_first = espn_since(pid)
         rows.append(DraftBoardRow(
             player_id=pid,
             espn_id=espn_ids.get(pid),
             name=names[pid],
-            team=m.get("team"),
+            team=m["team"],
             position=facts.positions.get(pid),
             primary_position=primary.get(pid),
             positions=eligible.get(pid),
-            injury_status=m.get("injury_status"),
+            injury_status=m["injury_status"],
             cv_rank=None,
             board_rank=(market_rank if basis == "espn" else None),
             value=None,
@@ -419,7 +398,7 @@ def response_of(
             espn_rank_since_first_stored=since_first,
             fit_value=None,
             fit_rank=None,
-            availability=m.get("availability"),
+            availability=fantasy_client.word(m["availability"]),
             cap_blocked=m["cap_blocked"],
             categories=None,
             category_z=None,
@@ -431,15 +410,15 @@ def response_of(
         DraftRecommendation(
             player_id=card["player_id"],
             name=names[card["player_id"]],
-            primary_position=card.get("primary_position"),
+            primary_position=card["primary_position"],
             value=card["value"],
             season_value=card["season_value"],
             vorp=card["vorp"],
             score=card["score"],
-            source=card["source"],
-            market_rank=card.get("market_rank"),
-            cv_rank=card.get("cv_rank"),
-            components=[RecommendationComponent(**component) for component in card["components"]],
+            source=fantasy_client.word(card["source"]),
+            market_rank=card["market_rank"],
+            cv_rank=card["cv_rank"],
+            components=[RecommendationComponent.model_validate(component) for component in card["components"]],
             reason=f"{names[card['player_id']]}: {card['reason']}",
         )
         for card in answer["recommendations"] if card["player_id"] in names
@@ -449,16 +428,17 @@ def response_of(
     # order; the session's picks say when each was taken.
     roster = [
         DraftRosterEntry(
-            player_id=p["player_id"], name=names[p["player_id"]], team=p.get("team"),
+            player_id=p["player_id"], name=names[p["player_id"]], team=p["team"],
             primary_position=primary.get(p["player_id"]), positions=eligible.get(p["player_id"]),
-            value=p["value"], value_source=p["value_source"], injury_status=p.get("injury_status"),
+            value=p["value"], value_source=fantasy_client.word(p["value_source"]),
+            injury_status=p["injury_status"],
         )
         for p in valued if p["player_id"] in mine
     ] + [
         DraftRosterEntry(
-            player_id=m["player_id"], name=names[m["player_id"]], team=m.get("team"),
+            player_id=m["player_id"], name=names[m["player_id"]], team=m["team"],
             primary_position=primary.get(m["player_id"]), positions=eligible.get(m["player_id"]),
-            value=None, value_source="market", injury_status=m.get("injury_status"),
+            value=None, value_source="market", injury_status=m["injury_status"],
         )
         for m in market_only if m["player_id"] in mine
     ]
@@ -474,7 +454,7 @@ def response_of(
             value=None, value_source="baseline", injury_status=_injury_for(facts, pid),
         ))
 
-    fit, counts = answer.get("fit"), answer["counts"]
+    fit, counts, playoffs = answer["fit"], answer["counts"], answer["playoffs"]
     available = len(rows)
     if rows:
         message = f"Draft board fetched successfully ({available} available of {len(valued) + len(market_only)})"
@@ -497,7 +477,7 @@ def response_of(
             market_only_count=len(market_only),
             projections_as_of=facts.priors.projections_as_of,
             market_as_of=facts.market_as_of,
-            rank_source=answer["rank_source"],
+            rank_source=fantasy_client.word(answer["rank_source"]),
             rank_source_requested=session.rank_source,
             market_rank_type=rank_type,
             rank_basis=basis,
@@ -512,25 +492,25 @@ def response_of(
             # The keys actually weighing zero, which for a category league is what "punted"
             # means; a points league has none to apply and simply echoes what the session stores.
             punts=(list(fit["punts"]) if fit is not None else list(session.punts)),
-            category_need=[CategoryNeedResp(**need) for need in fit["needs"]] if fit is not None else [],
-            pace_source=(fit["pace_source"] if fit is not None else None),
+            category_need=[CategoryNeedResp.model_validate(need) for need in fit["needs"]] if fit is not None else [],
+            pace_source=(fantasy_client.word(fit["pace_source"]) if fit is not None else None),
             seats_drafted=(fit["seats_drafted"] if fit is not None else 0),
-            lineup=DraftLineupResp(**answer["lineup"]),
+            lineup=DraftLineupResp.model_validate(answer["lineup"]),
             congestion=_congestion(answer["congestion"]),
-            playoffs=DraftPlayoffsResp(**answer["playoffs"]) if answer.get("playoffs") else None,
+            playoffs=DraftPlayoffsResp.model_validate(playoffs) if playoffs is not None else None,
             settings_synced=scoring.settings_synced if scoring.league is not None else None,
             # dd/td weights score 0 against aggregate lines; name them rather than imply the
             # league's weights were fully applied.
             unsupported=([k for k in GAME_ONLY_KEYS if k in scoring.points.weights]
                          if not scoring.is_categories and not facts.priors.game_rates else []),
             projection_source=facts.priors.projection_source,
-            in_season=_in_season(facts, answer.get("in_season")),
+            in_season=_in_season(facts, answer["in_season"]),
             live_ranks=_live_ranks(facts, scoring.is_categories),
         ),
     )
 
 
-def _congestion(found: Mapping[str, Any]) -> DraftCongestionResp:
+def _congestion(found: features.CongestionOut) -> DraftCongestionResp:
     return DraftCongestionResp(
         benched_per_week=found["benched_per_week"],
         benched_season=found["benched_season"],
@@ -544,15 +524,15 @@ def _congestion(found: Mapping[str, Any]) -> DraftCongestionResp:
     )
 
 
-def _in_season(facts: BoardFacts, found: Optional[Mapping[str, Any]]) -> Optional[DraftInSeasonResp]:
+def _in_season(facts: BoardFacts, found: Optional[features.InSeasonOut]) -> Optional[DraftInSeasonResp]:
     """What a draft held in season valued differently; None before opening night."""
     if facts.reads is None or found is None:
         return None
     return DraftInSeasonResp(
-        games_from=found["games_from"],
+        games_from=date.fromisoformat(found["games_from"]),
         season_as_of=facts.reads.as_of,
         model=found["model"],
-        live_as_of=found.get("live_as_of"),
+        live_as_of=date.fromisoformat(found["live_as_of"]) if found["live_as_of"] else None,
         live=found["live"],
         prior_games=found["prior_games"],
         blended=found["blended"],
@@ -589,7 +569,7 @@ async def board(
     facts = await db_base.run_db("draft_board.facts", fetch_facts, mine, session.session_id)
     session = DraftBoardService._with_geometry(session, facts.picks)
     body = await run_cpu("draft_board.request", request_of, scoring, picked, mine, facts, session)
-    answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, context, check=_check)
+    answer = await asyncio.to_thread(fantasy_client.answer, features.DRAFT_BOARD, body, context)
     try:
         # A player the engine values whom nothing here named yet (it priced him since the stored
         # snapshot was written). The service valued him with no position to go by, so read who he
@@ -604,7 +584,7 @@ async def board(
                 facts.names.update(names)
                 facts.current_team.update(current_team)
                 body = await run_cpu("draft_board.request", request_of, scoring, picked, mine, facts, session)
-                answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, context, check=_check)
+                answer = await asyncio.to_thread(fantasy_client.answer, features.DRAFT_BOARD, body, context)
         return await run_cpu("draft_board.layout", response_of, scoring, picked, mine, facts, session, answer)
     except (KeyError, TypeError, ValueError, OverflowError, ValidationError) as exc:
         raise fantasy_client.failed(KIND, exc, context) from None

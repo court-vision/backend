@@ -21,6 +21,22 @@ ClientPickSource = Literal["manual", "espn_sync", "import", "keeper"]
 MockUntil = Literal["my_turn", "end"]
 ScoringFormat = Literal["points", "categories"]
 MockStopReason = Literal["my_turn", "end", "pool_exhausted", "cap_blocked"]
+# Which of ESPN's two boards a rank or an auction value is read from (services.draft_market)
+RankType = Literal["standard", "roto"]
+# What orders the pick cards, and whose projection the pool was valued from
+RankSource = Literal["cv", "espn"]
+# Whose board a finished room is graded against, and why
+GradeBasis = Literal["espn", "cv"]
+RoomBasisReason = Literal[
+    "espn_league", "league_less_room", "linked_espn_draft", "provider_not_espn", "no_market_snapshot",
+]
+GradeBasisReason = Literal[RoomBasisReason, "no_auction_values"]
+# Whose board orders a room's rows, and why: the same rule, or the caller's own choice
+RankBasis = Literal["espn", "cv", "my_team"]
+RankBasisReason = Literal[
+    "espn_league", "league_less_room", "linked_espn_draft", "caller_chose_cv",
+    "caller_chose_my_team", "provider_not_espn", "no_market_snapshot",
+]
 
 
 # ------------------------------- Sessions ------------------------------- #
@@ -922,18 +938,18 @@ class DraftBoardMeta(ApiModel):
         ),
     )
     market_as_of: Optional[date] = None         # snapshot date of the market ranks used
-    rank_source: Literal["cv", "espn"] = Field(
+    rank_source: RankSource = Field(
         default="cv",
         description="What actually ordered `recommendations` on this response",
     )
-    rank_source_requested: Literal["cv", "espn"] = Field(
+    rank_source_requested: RankSource = Field(
         default="cv",
         description=(
             "What the caller asked for. Differs from `rank_source` only when `espn` was asked "
             "for and no market snapshot exists yet, which falls back to `cv`."
         ),
     )
-    market_rank_type: Literal["standard", "roto"] = Field(
+    market_rank_type: RankType = Field(
         default="standard",
         description=(
             "Which of ESPN's two boards `market_rank` and `auction_value` come from: `standard` "
@@ -941,7 +957,7 @@ class DraftBoardMeta(ApiModel):
             "ESPN's own top 150 they disagree by a mean of 28 places."
         ),
     )
-    rank_basis: Literal["espn", "cv", "my_team"] = Field(
+    rank_basis: RankBasis = Field(
         default="cv",
         description=(
             "Whose rank orders the rows and fills `board_rank`. `espn` in an ESPN room: a league "
@@ -952,14 +968,11 @@ class DraftBoardMeta(ApiModel):
             "is what ran."
         ),
     )
-    rank_basis_reason: Literal[
-        "espn_league", "league_less_room", "linked_espn_draft", "caller_chose_cv",
-        "caller_chose_my_team", "provider_not_espn", "no_market_snapshot",
-    ] = Field(
+    rank_basis_reason: RankBasisReason = Field(
         default="provider_not_espn",
         description="Why `rank_basis` is what it is, in the words the room shows",
     )
-    rank_basis_requested: Literal["espn", "cv", "my_team"] = Field(
+    rank_basis_requested: RankBasis = Field(
         default="espn",
         description=(
             "What the caller asked `board` for. Differs from `rank_basis` only when `espn` was asked "
@@ -1235,7 +1248,7 @@ class RecapMeta(ApiModel):
             "ladder to price picks against, on total value."
         )
     )
-    grade_basis: Literal["espn", "cv"] = Field(
+    grade_basis: GradeBasis = Field(
         default="cv",
         description=(
             "Whose board the seats are graded against: ESPN's published board in an ESPN room, "
@@ -1243,11 +1256,8 @@ class RecapMeta(ApiModel):
             "to `cv` when the snapshot carries no auction values to price picks with."
         ),
     )
-    grade_basis_reason: Optional[Literal[
-        "espn_league", "league_less_room", "linked_espn_draft", "provider_not_espn",
-        "no_market_snapshot", "no_auction_values",
-    ]] = Field(default=None, description="Why `grade_basis` is what it is")
-    market_rank_type: Literal["standard", "roto"] = Field(
+    grade_basis_reason: Optional[GradeBasisReason] = Field(default=None, description="Why `grade_basis` is what it is")
+    market_rank_type: RankType = Field(
         default="standard",
         description="Which of ESPN's two boards `market_rank` and `market_value` come from",
     )

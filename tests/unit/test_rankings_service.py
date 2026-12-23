@@ -8,6 +8,7 @@ import asyncio
 from datetime import date
 
 import pytest
+from typestry import features
 
 from schemas.common import ApiStatus
 from services.rankings_service import DEFAULT_MIN_GAMES, RankingsService
@@ -43,7 +44,7 @@ def direct_db_boundary(monkeypatch):
 
 @pytest.fixture
 def stub_pool(monkeypatch):
-    features_standin.serve(monkeypatch, {features_standin.STATS_CATEGORIES: features_standin.stats_categories})
+    features_standin.serve(monkeypatch, {features.STATS_CATEGORIES: features_standin.stats_categories})
     calls = []
 
     def fake_load_pool(window):

@@ -21,6 +21,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from typestry import features
 
 from core.errors import ConflictError, ServiceUnavailableError
 from core.settings import settings
@@ -65,9 +66,9 @@ def service(monkeypatch):
     """The features service, stood in for: it works the board out, plays the other seats of a
     mock and works the recap out (`tests.features_standin`). No Python does any of the three."""
     return features_standin.serve(monkeypatch, {
-        features_standin.DRAFT_BOARD: features_standin.draft_board,
-        features_standin.DRAFT_MOCK: features_standin.draft_mock,
-        features_standin.DRAFT_RECAP: features_standin.draft_recap,
+        features.DRAFT_BOARD: features_standin.draft_board,
+        features.DRAFT_MOCK: features_standin.draft_mock,
+        features.DRAFT_RECAP: features_standin.draft_recap,
     })
 
 
@@ -253,19 +254,19 @@ async def test_with_no_board_a_pick_note_isnt_started_and_a_choice_is_refused(te
     refused before anything is claimed or spent, and a choice made in a turn that lost the board
     mid-way comes back to Dime as an error it can say."""
     room = await _room(team)
-    features_standin.serve(monkeypatch, {features_standin.DRAFT_BOARD: _no_route})
+    features_standin.serve(monkeypatch, {features.DRAFT_BOARD: _no_route})
     with pytest.raises(ServiceUnavailableError) as err:
         await draft.start(team.user_id_id, room, draft.PICK)
     assert err.value.error_code == "PRICING_UNAVAILABLE"
     assert AiDraftNote.select().count() == 0 and AiSpend.select().count() == 0
 
     # The service is back for the note's brief, and gone again when Dime chooses
-    features_standin.serve(monkeypatch, {features_standin.DRAFT_BOARD: features_standin.draft_board})
+    features_standin.serve(monkeypatch, {features.DRAFT_BOARD: features_standin.draft_board})
     outcomes = {}
 
     async def act(turn):
         top = _board_in(turn.message)["recommendations"][0]["player_id"]
-        features_standin.serve(monkeypatch, {features_standin.DRAFT_BOARD: _no_route})
+        features_standin.serve(monkeypatch, {features.DRAFT_BOARD: _no_route})
         outcomes["chosen"] = await _tool(turn, "recommend_pick", {
             "room_id": room.session_id, "player_id": top, "reason": "Best on the board"})
         return "I couldn't read the board."
@@ -285,15 +286,15 @@ async def test_with_no_recap_a_recap_note_isnt_started(team, pool, monkeypatch):
     from schemas.draft import MockAdvanceRequest
     room = await _room(team)
     await DraftMockService.advance(room.session_id, MockAdvanceRequest(until="my_turn"))
-    asked = features_standin.serve(monkeypatch, {features_standin.DRAFT_RECAP: _no_route})
+    asked = features_standin.serve(monkeypatch, {features.DRAFT_RECAP: _no_route})
     with pytest.raises(ServiceUnavailableError) as err:
         await draft.start(team.user_id_id, room, draft.RECAP)
     assert err.value.error_code == "PRICING_UNAVAILABLE"
-    assert [path for path, _ in asked] == [features_standin.DRAFT_RECAP]
+    assert [route for route, _ in asked] == [features.DRAFT_RECAP]
     assert AiDraftNote.select().count() == 0 and AiSpend.select().count() == 0
     assert AiConversation.select().count() == 0
 
-    features_standin.serve(monkeypatch, {features_standin.DRAFT_RECAP: features_standin.draft_recap})
+    features_standin.serve(monkeypatch, {features.DRAFT_RECAP: features_standin.draft_recap})
 
     async def act(turn):
         out = await _tool(turn, "get_draft_recap", {"room_id": room.session_id})
