@@ -18,12 +18,12 @@ from types import SimpleNamespace
 import pytest
 from peewee import IntegrityError
 
-from core.errors import ConflictError
+from cv_core.errors import ConflictError
 from db.base import db
 from db.models.ai_conversations import AiProposal
 from db.models.team_holds import TeamHold, live_holds
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services import steering
 from services.ai import conversations
 from services.ai import steering as ai_steering

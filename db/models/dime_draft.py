@@ -19,7 +19,7 @@ from playhouse.postgres_ext import BinaryJSONField
 from db.base import BaseModel
 from db.models.ai_conversations import AiConversation, AiTurn
 from db.models.drafts import DraftSession
-from db.models.users import User
+from cv_core.db.models.users import User
 
 
 def _now() -> datetime:

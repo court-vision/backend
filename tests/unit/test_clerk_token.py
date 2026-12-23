@@ -20,7 +20,7 @@ from fastapi import Request
 from fastapi.security import HTTPAuthorizationCredentials
 
 from core import clerk_auth
-from core.errors import AuthenticationError, AuthorizationError, ServiceUnavailableError
+from cv_core.errors import AuthenticationError, AuthorizationError, ServiceUnavailableError
 from core.settings import settings
 
 

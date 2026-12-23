@@ -18,7 +18,7 @@ from services.scoring.resolver import (
     resolve_scoring_for_room,
     resolve_scoring_for_team,
 )
-from services.scoring.vocab import (
+from cv_core.scoring_vocab import (
     DEFAULT_CATEGORIES,
     DEFAULT_POINT_WEIGHTS,
     ESPN_ID_TO_KEY,

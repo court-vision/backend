@@ -12,8 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from db.models.nba import player_injuries
-from db.models.nba.player_injuries import (
+from cv_core.db.models.nba import player_injuries
+from cv_core.db.models.nba.player_injuries import (
     CURRENT_REPORT_MAX_AGE_DAYS,
     PlayerInjury,
     current_report_window,

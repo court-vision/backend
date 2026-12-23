@@ -6,13 +6,13 @@ from datetime import date, datetime, timedelta
 from typing import Optional
 import pytz
 
-from core.logging import get_logger
-from core.season import previous_season
+from cv_core.logging import get_logger
+from cv_core.season import previous_season
 from core.settings import settings
-from db.models.nba.players import Player
-from db.models.nba.player_ownership import PlayerOwnership
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.player_ownership import PlayerOwnership
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
 from db.base import DB_RUNTIME_ERRORS, db_operation
 from schemas.common import ApiStatus
 from schemas.ownership import (

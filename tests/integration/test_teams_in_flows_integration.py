@@ -10,14 +10,14 @@ from datetime import datetime, time, timedelta, timezone
 
 import pytest
 
-from core.nba_calendar import nba_date_et
+from cv_core.nba_calendar import nba_date_et
 from core.settings import settings
 from db.base import db
 from db.models.autopilot import AiCheckin, Autopilot
-from db.models.nba.games import Game
-from db.models.nba.teams import NBATeam
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.teams import NBATeam
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.flows import LookAtTeam
 from services import flow_timers, flows_client, team_flow
 from services.ai import asks, checkins, events

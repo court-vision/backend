@@ -32,15 +32,16 @@ from typing import Any, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.logging import get_logger
-from core.nba_calendar import EASTERN
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import EASTERN
 from db.base import run_db
-from db.models.nba.games import Game
-from db.models.nba.players import Player
-from db.models.notifications import NotificationPreference, NotificationTeamPreference
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
-from services import roster_protection, schedule_service, steering
+from cv_core import schedule_service
+from services import roster_protection, steering
 from services.ai import steering as ai_steering
 from services.lineup_editor_service import _slot_name
 from services.scheduled_pickup_service import et_at
@@ -91,7 +92,7 @@ class FillSetting:
     minutes_before: int
 
 
-# The account row's defaults (db/models/notifications.py) for a user who never saved one, except that
+# The account row's defaults (cv_core/db/models/notifications.py) for a user who never saved one, except that
 # the email stays off: without a row only a team's own setting runs.
 _UNSAVED = {"lineup_alerts_enabled": False, "auto_lineup_enabled": False, "alert_minutes_before": 90}
 

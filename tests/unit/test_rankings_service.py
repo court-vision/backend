@@ -14,7 +14,7 @@ from schemas.common import ApiStatus
 from services.rankings_service import DEFAULT_MIN_GAMES, RankingsService
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
-from services.scoring.vocab import DEFAULT_CATEGORIES
+from cv_core.scoring_vocab import DEFAULT_CATEGORIES
 
 from tests import features_standin
 

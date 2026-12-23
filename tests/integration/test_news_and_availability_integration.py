@@ -18,7 +18,7 @@ from peewee import IntegrityError
 
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
-from db.models.nba import (
+from cv_core.db.models.nba import (
     AvailabilityReport,
     NBATeam,
     NewsClaim,
@@ -29,8 +29,8 @@ from db.models.nba import (
     PlayerAvailability,
 )
 from db.models.roster_moves import RosterMove
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 
 pytestmark = [pytest.mark.integration]
 

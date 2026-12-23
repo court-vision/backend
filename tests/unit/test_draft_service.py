@@ -15,7 +15,7 @@ import pytest
 
 from peewee import IntegrityError
 
-from core.errors import BadRequestError, ConflictError
+from cv_core.errors import BadRequestError, ConflictError
 from services.draft_service import (
     DraftService,
     _session_resp,
@@ -612,7 +612,7 @@ def test_a_league_less_room_punts_the_categories_it_was_created_for():
     to inherit categories from, so without this it could only ever draft for
     points -- and a points room has nothing to punt."""
     from services.draft_service import punt_options
-    from services.scoring.vocab import DEFAULT_CATEGORIES
+    from cv_core.scoring_vocab import DEFAULT_CATEGORIES
 
     assert punt_options(_punt_session(None, scoring_format="categories")) == list(DEFAULT_CATEGORIES)
     assert punt_options(_punt_session(None, scoring_format="points")) == []

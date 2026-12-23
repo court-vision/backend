@@ -11,10 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import ConflictError
+from cv_core.errors import ConflictError
 from schemas.common import ApiStatus
 from schemas.draft import DraftBoardMeta, DraftBoardResp, DraftBoardRow, DraftSessionResp
-from services.scoring.vocab import DEFAULT_CATEGORIES
+from cv_core.scoring_vocab import DEFAULT_CATEGORIES
 
 NINE_CAT = [
     {"key": k, "label": k.upper(), "higher_is_better": k != "tov", "is_rate": k.endswith("_pct")}

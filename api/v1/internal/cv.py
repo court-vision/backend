@@ -7,7 +7,7 @@ calls with its own token: a terminal can't approve another one (core/cv_tokens.p
 from fastapi import APIRouter, Depends, Path, Request
 
 from api.deps import UserContext, get_db_user
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from db.base import run_db
 from db.models.cv_sign_in import CvLogin
 from schemas.common import ApiStatus, BaseResponse

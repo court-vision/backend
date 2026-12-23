@@ -127,7 +127,7 @@ def test_the_market_s_ranking_comes_back_with_its_free_agents(authed_client, own
 @pytest.mark.parametrize("path", ["desk", "desk/market"])
 def test_somebody_else_s_team_is_not_shown(authed_client, week, monkeypatch, path):
     from api import deps
-    from core.errors import NotFoundError
+    from cv_core.errors import NotFoundError
     from services import user_sync_service
     user = MagicMock(); user.user_id = 42
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))

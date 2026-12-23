@@ -25,8 +25,8 @@ from pydantic import ValidationError
 
 from core.app_map_auth import verify_app_map_token, verify_app_map_upload_token
 from core.clerk_auth import create_sign_in_token
-from core.errors import AppError, BadRequestError
-from core.logging import get_logger
+from cv_core.errors import AppError, BadRequestError
+from cv_core.logging import get_logger
 from core.settings import settings
 from schemas.app_map import (
     BUILD_PATTERN,

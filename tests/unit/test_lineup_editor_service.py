@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import BadRequestError, ProviderAuthError, ProviderTimeout, ServiceUnavailableError
+from cv_core.errors import BadRequestError, ProviderAuthError, ProviderTimeout, ServiceUnavailableError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq, LineupEvaluateReq, LineupMoveReq, LineupPlayer, LineupState
 from services import fantasy_writer_client, lineup_editor_service as svc, optimizer_client
@@ -172,7 +172,7 @@ def test_an_ai_chip_s_moves_are_checked_before_the_write_and_marked_sent_after(h
     and the slot he goes to; where he starts from is that board's, checked here) on the same day
     before ESPN is asked, and records the send with the write's audit id after. A chip that isn't
     this move stops the write."""
-    from core.errors import AppError
+    from cv_core.errors import AppError
     from services.ai import proposals
     seen = {"for_send": [], "sent": []}
 

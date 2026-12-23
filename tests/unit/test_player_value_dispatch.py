@@ -23,7 +23,7 @@ from services.scoring.category_rank import PoolRow
 from services.scoring.models import CategoryDef, StatLine
 from services.scoring.points import PointsScoring
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
-from services.scoring.vocab import DEFAULT_CATEGORIES, DEFAULT_POINT_WEIGHTS
+from cv_core.scoring_vocab import DEFAULT_CATEGORIES, DEFAULT_POINT_WEIGHTS
 
 from tests.unit.test_category_value_cache import hand_values
 

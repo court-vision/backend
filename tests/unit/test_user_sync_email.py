@@ -16,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 from peewee import IntegrityError
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from services import user_sync_service
 from services.user_sync_service import UserSyncService
 

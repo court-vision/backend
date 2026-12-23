@@ -19,14 +19,14 @@ from typing import Any
 
 import anthropic
 
-from core.errors import AppError, ProviderError, ProviderTimeout, ServiceUnavailableError
-from core.nba_calendar import nba_date_et
-from core.season import previous_season
+from cv_core.errors import AppError, ProviderError, ProviderTimeout, ServiceUnavailableError
+from cv_core.nba_calendar import nba_date_et
+from cv_core.season import previous_season
 from core.settings import settings
 from core.tracing import timed
 from schemas.ai import AiToolCall
 from services.ai.client import get_client
-from services.schedule_service import get_season_bounds
+from cv_core.schedule_service import get_season_bounds
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 

@@ -30,12 +30,13 @@ needed (provider calls), never on the path that builds an API response.
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from core import crypto
-from core.logging import get_logger
+from cv_core import crypto
+from cv_core.db.credentials import hydrate, update_yahoo_tokens  # noqa: F401 (callers take both from here)
+from cv_core.logging import get_logger
+from cv_core.espn_vocab import normalize_swid
 
 log = get_logger("credentials")
 
@@ -49,8 +50,6 @@ SECRET_FIELDS: dict[str, tuple[str, ...]] = {
 
 ALL_SECRET_FIELDS: frozenset[str] = frozenset(f for fields in SECRET_FIELDS.values() for f in fields)
 
-_SWID_NOISE = re.compile(r"[\s{}]")
-
 
 def _provider_of(payload: dict) -> str:
     provider = payload.get("provider", "espn")
@@ -63,18 +62,6 @@ def split_secrets(payload: dict) -> tuple[dict, dict]:
     secrets = {k: payload[k] for k in fields if payload.get(k)}
     public = {k: v for k, v in payload.items() if k not in ALL_SECRET_FIELDS}
     return public, secrets
-
-
-def normalize_swid(value: Optional[str]) -> str:
-    """ESPN's SWID in its canonical form: an upper-case GUID in braces.
-
-    ESPN issues the cookie as `{XXXXXXXX-XXXX-...}`; people paste it with or
-    without the braces, in either case, with stray whitespace. It keys the
-    connection row, so every spelling of one account must be one string. Empty
-    stays empty. Migration 0024 applies the same rule to rows written before.
-    """
-    guid = _SWID_NOISE.sub("", value or "").upper()
-    return "{" + guid + "}" if guid else ""
 
 
 def _external_account_id(provider: str, secrets: dict) -> str:
@@ -111,7 +98,7 @@ def _fingerprint(connection) -> tuple[str, int]:
 
 
 def _find_connection(user_id: int, provider: str, account: str):
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     return ProviderConnection.get_or_none(
         (ProviderConnection.user == user_id)
@@ -127,7 +114,7 @@ def _row_holding(user_id: int, provider: str, secrets: dict):
     that arrives without one still has to find the callback's row rather than
     open a second, unkeyed one for the same tokens.
     """
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     rows = (
         ProviderConnection.select()
@@ -164,7 +151,7 @@ def _upsert_connection(
     from peewee import IntegrityError
 
     from db.base import db
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     if provider == "espn" and secrets.get("swid"):
         secrets = {**secrets, "swid": normalize_swid(secrets["swid"])}
@@ -256,7 +243,7 @@ def store_espn_cookies(user_id: int, espn_s2: str, swid: str, *, verified: bool 
 
 
 def _owned_connection(user_id: int, connection_id: int, provider: Optional[str]):
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     where = (ProviderConnection.id == connection_id) & (ProviderConnection.user == user_id)
     if provider is not None:
@@ -303,7 +290,7 @@ def connection_ids(user_id: int, provider: str) -> list[int]:
     if not crypto.is_enabled():
         return []
 
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     rows = (
         ProviderConnection.select(ProviderConnection.id)
@@ -322,7 +309,7 @@ def mark_checked(connection_id: int, ok: bool, *, fingerprint: tuple[str, int]) 
     purpose: it means "credentials last written", which is what migration 0024
     went by to keep the newest of two duplicates.
     """
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     now = _utcnow()
     if ok:
@@ -349,8 +336,8 @@ def delete_connection(user_id: int, connection_id: int) -> Optional[list[int]]:
     `usr.teams.provider_connection_id` is ON DELETE SET NULL, so a public
     league keeps working and a private one asks for cookies again.
     """
-    from db.models.provider_connections import ProviderConnection
-    from db.models.teams import Team
+    from cv_core.db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.teams import Team
 
     connection = ProviderConnection.get_or_none(
         (ProviderConnection.id == connection_id) & (ProviderConnection.user == user_id)
@@ -438,59 +425,3 @@ def _linked_account(user_id: int, team) -> Optional[str]:
         return None
     connection = _owned_connection(user_id, connection_id, None)
     return connection.external_account_id if connection is not None else None
-
-
-def hydrate(team, payload: dict) -> dict:
-    """Merge this team's stored credentials into `payload`.
-
-    Only call this where the credentials are about to be used. A team with no
-    connection is returned unchanged -- its secrets are still in league_info.
-    """
-    connection_id = getattr(team, "provider_connection_id", None)
-    if not connection_id or not crypto.is_enabled():
-        return payload
-
-    from db.models.provider_connections import ProviderConnection
-
-    connection = ProviderConnection.get_or_none(ProviderConnection.id == connection_id)
-    if connection is None:
-        log.warning("provider_connection_missing", team_id=getattr(team, "team_id", None),
-                    connection_id=connection_id)
-        return payload
-
-    try:
-        secrets = json.loads(crypto.decrypt(connection.secret_ciphertext, connection.key_version))
-    except crypto.CredentialDecryptionError:
-        # Loud, and without the ciphertext: a key that cannot decrypt its own
-        # rows is an operational error, not a per-request one.
-        log.error("credential_decrypt_failed", team_id=getattr(team, "team_id", None),
-                  connection_id=connection_id, key_version=connection.key_version)
-        raise
-
-    return {**payload, **secrets}
-
-
-def update_yahoo_tokens(team, access_token: str, refresh_token: str, token_expiry: str) -> bool:
-    """Persist refreshed Yahoo tokens wherever this team's credentials live.
-
-    Returns True when the write landed in the encrypted store, False when the
-    caller should fall back to rewriting league_info.
-    """
-    if not (crypto.is_enabled() and getattr(team, "provider_connection_id", None)):
-        return False
-
-    from db.models.provider_connections import ProviderConnection
-
-    connection = ProviderConnection.get_or_none(ProviderConnection.id == team.provider_connection_id)
-    if connection is None:
-        return False
-
-    secrets = {
-        "yahoo_access_token": access_token,
-        "yahoo_refresh_token": refresh_token,
-        "yahoo_token_expiry": token_expiry,
-    }
-    connection.secret_ciphertext, connection.key_version = crypto.encrypt(json.dumps(secrets))
-    connection.expires_at = token_expiry or None
-    connection.save()
-    return True

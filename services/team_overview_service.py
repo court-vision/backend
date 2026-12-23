@@ -72,14 +72,14 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequen
 
 from api.deps import OwnedTeamContext, ensure_team_owned, load_owned_league_info
 from core import shared_state
-from core.errors import AppError
+from cv_core.errors import AppError
 from core.inflight import InFlight, write_epoch
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
-from db.models.nba.games import Game
+from cv_core.db.models.nba.games import Game
 from db.models.roster_moves import COUNTED_AUTO_STATUSES
-from db.models.teams import Team
+from cv_core.db.models.teams import Team
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.daily_actions import DailyAction, DailyActionsData
 from schemas.lineup_editor import LineupPlayer, LineupState
@@ -110,7 +110,7 @@ from services.matchup_service import MatchupService
 from services.providers import unavailable_message
 from services.scheduled_pickup_service import et_at
 from services.stream_lane_service import StreamLaneService
-from utils.espn_helpers import MAY_SIT_STATUSES
+from cv_core.espn_vocab import MAY_SIT_STATUSES
 
 log = get_logger("team_overview")
 

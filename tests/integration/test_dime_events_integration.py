@@ -24,10 +24,10 @@ from core.settings import settings
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.autopilot import AiCheckin, AutopilotEvent
-from db.models.nba import NBATeam, NewsItem, NewsItemPlayer, NewsItemTeam, Player, PlayerAvailability
-from db.models.nba.games import Game
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.nba import NBATeam, NewsItem, NewsItemPlayer, NewsItemTeam, Player, PlayerAvailability
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services import news_service
 from services.ai import checkins, events
 

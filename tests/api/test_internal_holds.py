@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.errors import ConflictError
+from cv_core.errors import ConflictError
 from core.settings import settings
 from services import steering
 from services.ai import steering as ai_steering

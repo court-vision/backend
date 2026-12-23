@@ -39,7 +39,7 @@ async def _remember_espn_identity(team_id: int | None, before: tuple, league_inf
     """
     if team_id is None or before == (league_info.espn_team_id, league_info.team_name):
         return
-    from core.logging import get_logger
+    from cv_core.logging import get_logger
     from db.base import run_db
     from services.espn_team_match import persist_espn_identity
 

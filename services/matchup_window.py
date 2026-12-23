@@ -21,7 +21,7 @@ the provider's current one. Two things follow:
 
 A watermark is the 1-based day of the regular season (1 = opening night) --
 the same integer space as ESPN's `status.latestScoringPeriod` and as
-`services.schedule_service.season_day`. The snapshot's `date` column plays no
+`cv_core.schedule_service.season_day`. The snapshot's `date` column plays no
 part in this decision, which is why it is not a parameter.
 
 The provider's watermark is used only to measure staleness (how many days the

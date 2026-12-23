@@ -9,11 +9,11 @@ from datetime import date, time
 
 import pytest
 
-from db.models.nba.games import Game
-from db.models.nba.live_player_stats import LivePlayerStats
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.live_player_stats import LivePlayerStats
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 from schemas.lineup_snapshots import LineupSnapshotPlayer
 from schemas.matchup import MatchupData, MatchupPlayerResp, MatchupTeamResp
 from services.matchup_days import DayRosters, RosterSide

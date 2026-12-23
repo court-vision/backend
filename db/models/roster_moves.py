@@ -18,8 +18,8 @@ from peewee import AutoField, CharField, DateField, DateTimeField, ForeignKeyFie
 from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 
 SOURCES = ("manual", "auto", "scheduled", "availability", "autopilot")
 KINDS = ("lineup", "transaction")

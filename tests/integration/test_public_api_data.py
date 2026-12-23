@@ -5,19 +5,19 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 from freezegun import freeze_time
 
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from core.settings import settings
 from db.base import db
 from db.models.api_keys import APIKey
-from db.models.nba.draft_market import DraftMarket
-from db.models.nba.games import Game
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.player_profiles import PlayerProfile
-from db.models.nba.player_projections import PlayerProjection
-from db.models.nba.player_rolling_stats import PlayerRollingStats
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.draft_market import DraftMarket
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_profiles import PlayerProfile
+from cv_core.db.models.nba.player_projections import PlayerProjection
+from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 from services.nba_team_live_game_service import _get_team_player_ids
 from services.nba_team_roster_service import NBATeamRosterService
 from services.player_games_service import PlayerGamesService

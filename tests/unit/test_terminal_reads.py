@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import BadRequestError, NotFoundError, ServiceUnavailableError
+from cv_core.errors import BadRequestError, NotFoundError, ServiceUnavailableError
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData, DailyActionTransaction
 from schemas.games import GameInfo, GamesOnDateData, GamesOnDateResp

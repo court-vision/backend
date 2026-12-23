@@ -18,7 +18,7 @@ import argparse
 import json
 import sys
 
-from core import crypto
+from cv_core import crypto
 from db.base import db
 from services import credential_service
 
@@ -32,7 +32,7 @@ def main() -> int:
         print("CREDENTIAL_KEYS is not set — nothing to encrypt with. Refusing.", file=sys.stderr)
         return 1
 
-    from db.models.teams import Team
+    from cv_core.db.models.teams import Team
 
     db.connect(reuse_if_open=True)
     try:

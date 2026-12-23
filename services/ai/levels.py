@@ -40,10 +40,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
-from core.errors import AppError, ConflictError
+from cv_core.errors import AppError, ConflictError
 from db.base import db, db_operation
 from db.models.autopilot import AiSettings, Autopilot
-from db.models.notifications import NotificationPreference, NotificationTeamPreference
+from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from services.ai import autonomy
 
 

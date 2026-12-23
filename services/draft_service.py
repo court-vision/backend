@@ -30,12 +30,12 @@ from typing import Iterable, Mapping, Optional
 
 from peewee import JOIN, IntegrityError
 
-from core.errors import BadRequestError, ConflictError, NotFoundError
+from cv_core.errors import BadRequestError, ConflictError, NotFoundError
 from db.base import db, db_operation
 from db.models.drafts import DraftPick, DraftSession
-from db.models.leagues import League
-from db.models.nba.players import Player
-from db.models.teams import Team
+from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.teams import Team
 from schemas.common import ApiStatus
 from schemas.draft import (
     DraftKeeper,

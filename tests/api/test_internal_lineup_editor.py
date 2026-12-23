@@ -81,7 +81,7 @@ def test_get_lineup_passes_a_requested_day_through(authed_client, owned, monkeyp
 
 @pytest.mark.api
 def test_out_of_range_day_is_a_400(authed_client, owned, monkeypatch):
-    from core.errors import BadRequestError
+    from cv_core.errors import BadRequestError
     _league(monkeypatch, ESPN)
     _stub(monkeypatch, "read_state", BadRequestError("SCORING_PERIOD_OUT_OF_RANGE", "ESPN day 1 has passed"))
     r = authed_client.get("/v1/internal/teams/7/lineup?scoring_period_id=1")

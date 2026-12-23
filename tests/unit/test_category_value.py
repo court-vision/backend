@@ -9,7 +9,7 @@ import pytest
 
 from services.scoring.category_value import rankable_categories
 from services.scoring.resolver import resolve_scoring
-from services.scoring.vocab import DEFAULT_CATEGORIES
+from cv_core.scoring_vocab import DEFAULT_CATEGORIES
 
 
 def _league(scoring_type="points", categories=None, weights=None):

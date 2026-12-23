@@ -25,8 +25,8 @@ from peewee import (
 from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 
 
 def _now() -> datetime:

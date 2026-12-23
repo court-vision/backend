@@ -3,7 +3,7 @@
 import pytest
 
 from core.settings import settings
-from services import schedule_service as ss
+from cv_core import schedule_service as ss
 
 
 @pytest.fixture

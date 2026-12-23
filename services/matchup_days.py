@@ -23,11 +23,11 @@ from schemas.matchup import (
     MatchupData,
     RosterSource,
 )
-from core.nba_calendar import nba_date_et
-from services import schedule_service
+from cv_core.nba_calendar import nba_date_et
+from cv_core import schedule_service
 from services.scoring.models import CategoryComparisonData, StatLine
 from services.scoring.resolver import ResolvedScoring
-from utils.espn_helpers import BENCH_SLOT_ID, IR_SLOT_ID  # noqa: F401  (team_overview imports BENCH_SLOT_ID here)
+from cv_core.espn_vocab import BENCH_SLOT_ID, IR_SLOT_ID  # noqa: F401  (team_overview imports BENCH_SLOT_ID here)
 
 STAT_FIELDS = ("pts", "reb", "ast", "stl", "blk", "tov", "min", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta")
 
@@ -102,7 +102,7 @@ def matchup_today(md: Any, fallback: Callable[[], date] = fantasy_today) -> date
 
 def make_nba_id_resolver(all_roster: Iterable[Any]) -> Callable[[Any], Optional[int]]:
     """Resolve fantasy roster players to nba.players ids: ESPN id first, normalized name second."""
-    from db.models.nba.players import Player
+    from cv_core.db.models.nba.players import Player
 
     roster = list(all_roster)
     espn_ids = [p.player_id for p in roster]

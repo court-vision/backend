@@ -36,9 +36,9 @@ from types import SimpleNamespace
 from typing import Iterable, Optional
 
 from api.deps import OwnedTeamContext
-from core.errors import BadRequestError, NotFoundError
+from cv_core.errors import BadRequestError, NotFoundError
 from db.base import run_db
-from db.models.lineup_snapshots import LineupSnapshot as SnapshotRow
+from cv_core.db.models.lineup_snapshots import LineupSnapshot as SnapshotRow
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_snapshots import LineupSnapshot
 from schemas.matchup import (
@@ -50,7 +50,7 @@ from schemas.matchup import (
     WeeklyMatchupData,
     WeeklyMatchupResp,
 )
-from services import schedule_service
+from cv_core import schedule_service
 from services.lineup_snapshot_service import LeagueRef, _load_snapshots, league_ref, public_league_info
 from services.matchup_days import (
     DayRosters,

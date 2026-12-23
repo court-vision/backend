@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from services.lineup_read_service import (
     ParsedLineup,
     parse_espn_lineup,

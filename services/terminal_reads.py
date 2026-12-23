@@ -33,11 +33,11 @@ from zoneinfo import ZoneInfo
 from typestry import features
 
 from api.deps import OwnedTeamContext, load_owned_league_info
-from core.errors import BadRequestError, NotFoundError, ServiceUnavailableError
-from core.logging import get_logger
-from core.nba_calendar import nba_date_et
+from cv_core.errors import BadRequestError, NotFoundError, ServiceUnavailableError
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import nba_date_et
 from db.base import run_db
-from db.models.nba.players import Player
+from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData
 from schemas.matchup import LiveMatchupData

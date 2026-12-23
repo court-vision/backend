@@ -10,10 +10,10 @@ import utils.patches  # noqa: F401 - imported for side effect (patches nba_api)
 
 from core.compute import start_cpu_runtime, stop_cpu_runtime
 from core.middleware import setup_middleware
-from core.correlation_middleware import RequestContextMiddleware
+from cv_core.correlation_middleware import RequestContextMiddleware
 from core.health import health_response
 from core.inflight import WriteFenceMiddleware
-from core.logging import setup_logging, get_logger
+from cv_core.logging import setup_logging, get_logger
 from core.settings import settings
 from core.shared_state import start_shared_state, stop_shared_state
 from core.telemetry import init_sentry
@@ -27,7 +27,7 @@ from services.sqlmate_client import start_sqlmate_runtime, stop_sqlmate_runtime
 from services.fantasy_writer_client import start_fantasy_writer_runtime, stop_fantasy_writer_runtime
 from services.providers.http import start_provider_runtime, stop_provider_runtime
 from services.providers.blocking import start_blocking_provider_runtime, stop_blocking_provider_runtime
-from services.schedule_service import assert_calendar_available
+from cv_core.schedule_service import assert_calendar_available
 from api.v1.internal import (teams, yahoo, matchups, streamers, notifications,
                              api_keys, rankings as internal_rankings, sqlmate as internal_sqlmate,
                              drafts, dime_draft, lineup_editor, jobs, team_streamers, roster_transactions,

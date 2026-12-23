@@ -21,8 +21,8 @@ from db.migrate import MIGRATIONS_DIR
 from db.models.autopilot import AiAsk
 from db.models.scheduled_pickups import ScheduledPickup
 from db.models.stream_lanes import StreamLane, StreamLaneEvent
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.flows import ChangeLane, LanePlan, StartLane
 from services import flow_timers, flows_client, lane_flow, pickup_flow
 from services import scheduled_pickup_service as pickups

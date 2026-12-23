@@ -25,21 +25,21 @@ from __future__ import annotations
 
 from datetime import date
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import DB_RUNTIME_ERRORS, run_db
-from db.models.nba.games import Game
-from db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
-from db.models.nba.live_player_stats import LivePlayerStats
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
+from cv_core.db.models.nba.live_player_stats import LivePlayerStats
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.games import GameDetailData, GameDetailResp, GameInfo, GameLine
 from schemas.teams import GameScoreSnapshot
 from services.game_chance import with_chances
 from services.providers.blocking import run_blocking_provider
 
-from core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
+from cv_core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
 
 
 _GAME_STATUS_MAP = {1: "scheduled", 2: "in_progress", 3: "final"}

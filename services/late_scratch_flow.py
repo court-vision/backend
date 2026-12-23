@@ -31,12 +31,12 @@ from typing import Any, Literal, NamedTuple, Optional, get_args
 
 from peewee import fn
 
-from core.logging import get_logger
-from core.nba_calendar import nba_date_et
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import nba_date_et
 from db.base import db, run_db
 from db.models.late_scratches import LateScratch, LateScratchTeam
-from db.models.nba.availability import PlayerAvailability
-from db.models.nba.games import Game
+from cv_core.db.models.nba.availability import PlayerAvailability
+from cv_core.db.models.nba.games import Game
 from schemas.flows import ScratchAnswer, ScratchedPlayer
 from schemas.lineup_editor import LineupReactReq, LineupReactTeam, ReactionVerdict
 from services.flow_emails import recipient

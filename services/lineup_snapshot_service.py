@@ -28,10 +28,10 @@ from datetime import date, timedelta
 from typing import Any, Iterable, Optional
 
 from api.deps import OwnedTeamContext, load_owned_league_info
-from core.errors import BadRequestError, NotFoundError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError, NotFoundError
+from cv_core.logging import get_logger
 from db.base import run_db
-from db.models.lineup_snapshots import LineupSnapshot as SnapshotRow, LineupSnapshotPlayer as SnapshotPlayerRow
+from cv_core.db.models.lineup_snapshots import LineupSnapshot as SnapshotRow, LineupSnapshotPlayer as SnapshotPlayerRow
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_snapshots import (
     LineupSnapshot,
@@ -40,13 +40,14 @@ from schemas.lineup_snapshots import (
     LineupSnapshotPlayer,
     LineupSnapshotResp,
 )
-from services import espn_trim, schedule_service
+from cv_core import schedule_service
+from services import espn_trim
 from services.espn_service import EspnService
 from services.lineup_read_service import ParsedLineup, _persist_espn_team_id, parse_espn_lineup
 from services.matchup_days import fantasy_today
 from services.providers.identity import nba_ids_by_espn_id
 from services.team_service import TeamService
-from utils.espn_helpers import POSITION_MAP
+from cv_core.espn_vocab import POSITION_MAP
 
 HISTORY_VIEWS = ["mTeam", "mRoster"]
 MAX_RANGE_DAYS = 31

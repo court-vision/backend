@@ -8,7 +8,7 @@ import pytest
 import pytest_asyncio
 from structlog.testing import capture_logs
 
-from core.errors import BadRequestError, ProviderAuthError, ProviderError, ProviderTimeout
+from cv_core.errors import BadRequestError, ProviderAuthError, ProviderError, ProviderTimeout
 from services.providers import http as provider_http
 
 URL = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/fba/seasons/2027/segments/0/leagues/555"

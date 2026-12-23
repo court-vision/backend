@@ -25,7 +25,7 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.deps import OwnedDraftSessionContext, OwnedTeamContext
-from core.errors import AppError
+from cv_core.errors import AppError
 from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
 from services import league_overview

@@ -13,12 +13,12 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 
-from core import crypto
+from cv_core import crypto
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
-from db.models.provider_connections import ProviderConnection
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.provider_connections import ProviderConnection
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.common import FantasyProvider, LeagueInfo
 from services import connection_service, credential_service
 from services.team_service import TeamService

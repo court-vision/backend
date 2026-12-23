@@ -93,7 +93,7 @@ def test_unowned_team_is_404_before_any_provider_call(authed_client, owned, monk
 
 @pytest.mark.api
 def test_provider_errors_keep_their_statuses(authed_client, owned, monkeypatch):
-    from core.errors import ProviderAuthError
+    from cv_core.errors import ProviderAuthError
     _league(monkeypatch, ESPN)
     _stub(monkeypatch, ProviderAuthError("espn"))
     r = authed_client.get("/v1/internal/teams/7/actions")

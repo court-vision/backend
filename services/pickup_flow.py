@@ -45,7 +45,7 @@ from typing import Any, Optional
 from peewee import IntegrityError
 from pydantic import ValidationError
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db, run_db
 from schemas.flows import (

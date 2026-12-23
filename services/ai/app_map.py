@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import db, db_operation
 from db.models.ai_app_maps import AiAppMap
 from schemas.app_map import AppMapStats, AppMapUpload, MapScreen

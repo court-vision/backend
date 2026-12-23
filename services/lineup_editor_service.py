@@ -29,7 +29,7 @@ import json
 from datetime import date, datetime
 from typing import Any, Awaitable, Mapping, Optional
 
-from core.errors import (
+from cv_core.errors import (
     AppError,
     AuthorizationError,
     BadRequestError,
@@ -38,7 +38,7 @@ from core.errors import (
     ProviderAuthError,
     ServiceUnavailableError,
 )
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
@@ -69,7 +69,7 @@ from services.lineup_read_service import LineupReadService  # noqa: F401  (tests
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
 from services.write_readback import read_until_shown
 from utils.constants import PROVIDER_AUTH_MESSAGES
-from utils.espn_helpers import POSITION_MAP
+from cv_core.espn_vocab import POSITION_MAP
 
 log = get_logger("lineup_editor")
 
@@ -219,7 +219,7 @@ def _auto_counted_today(team_id: int, nba_date: date) -> bool:
 
 def _load_team_for_job(team_id: int, user_id: int) -> tuple[LeagueInfo, dict[str, int]]:
     """League info WITH credentials plus the synced roster slots, for a token-authed job."""
-    from db.models.teams import Team
+    from cv_core.db.models.teams import Team
     from services.team_service import TeamService
     team = Team.get_or_none((Team.team_id == team_id) & (Team.user_id == user_id))
     if team is None:

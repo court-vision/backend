@@ -18,8 +18,8 @@ import pytest
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.ai_conversations import AiConversation, AiSpend, AiTurn
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services.ai import conversations, spend
 
 pytestmark = [pytest.mark.integration]
@@ -284,7 +284,7 @@ class TestSpendLedger:
         assert AiSpend.get_by_id(kept).settled is False
 
     def test_a_reservation_past_a_cap_is_refused(self, integration_db, caps):
-        from core.errors import AppError
+        from cv_core.errors import AppError
         me = _user(1)
         for _ in range(5):  # $5 user cap, $1 each
             run(spend.reserve(me.user_id))

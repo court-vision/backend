@@ -15,13 +15,13 @@ from pathlib import Path
 
 import pytest
 
-from core.errors import ConflictError
+from cv_core.errors import ConflictError
 from db.models.drafts import DraftPick, DraftSession
-from db.models.leagues import League
-from db.models.nba.players import Player
-from db.models.users import User
+from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.users import User
 from schemas.draft import DraftInitSyncRequest, DraftPickCreate, DraftSessionCreate, DraftSessionUpdate
-from db.models.teams import Team
+from cv_core.db.models.teams import Team
 from schemas.common import FantasyProvider, LeagueInfo
 from services.draft_adoption_service import DraftAdoptionService
 from services.draft_service import DraftService

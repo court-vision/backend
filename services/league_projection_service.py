@@ -38,15 +38,16 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 import pytz
 from typestry import Route, features
 
-from core.errors import BadRequestError, ProviderError, ServiceUnavailableError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError, ProviderError, ServiceUnavailableError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
-from services import fantasy_client, league_overview, live_projection, schedule_service
+from cv_core import schedule_service
+from services import fantasy_client, league_overview, live_projection
 from services import league_projection as lp
 from services.fantasy_weeks import NON_STARTING_SLOTS, week_from_calendar
-from utils.espn_helpers import POSITION_MAP
+from cv_core.espn_vocab import POSITION_MAP
 
 log = get_logger("league_projection")
 
@@ -132,7 +133,7 @@ def tonight_scored(rosters: list, league_info: LeagueInfo, today: date,
     league's weights: its players in a starting slot whose game is read live (`started`,
     NBA teams with fresh box scores, `games_left_today`), as the Week desk's live score
     counts them (`MatchupService.get_live_matchup_by_team_id`). Sync: runs through run_db."""
-    from db.models.nba.live_player_stats import LivePlayerStats
+    from cv_core.db.models.nba.live_player_stats import LivePlayerStats
     from services.matchup_days import score_stat_row
     from services.player_value_service import PlayerValueService
 
@@ -228,7 +229,7 @@ def fresh_game_ids(rows: Iterable[Any], now_utc: datetime) -> set[str]:
 def fresh_games(today: date, now_utc: datetime) -> set[str]:
     """`fresh_game_ids` off the live pipeline's box scores for the day. Sync: runs through run_db."""
     from peewee import fn
-    from db.models.nba.live_player_stats import LivePlayerStats as L
+    from cv_core.db.models.nba.live_player_stats import LivePlayerStats as L
 
     rows = (L.select(L.game_id, fn.MAX(L.game_status).alias("status"), fn.MAX(L.last_updated).alias("updated"))
             .where(L.game_date == today).group_by(L.game_id))

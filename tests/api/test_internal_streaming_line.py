@@ -71,7 +71,7 @@ def test_the_line_answers_for_an_owned_team_over_the_window_asked(authed_client,
 @pytest.mark.api
 def test_a_window_too_long_answers_400_with_its_code(authed_client, as_user_42, monkeypatch):
     from api.v1.internal import teams as teams_routes
-    from core.errors import BadRequestError
+    from cv_core.errors import BadRequestError
     _own_team(monkeypatch, SimpleNamespace(team_id=7, user_id_id=42, league_info=LEAGUE_INFO))
 
     async def refuse(team_id, league_info, **kwargs):

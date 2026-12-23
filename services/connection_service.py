@@ -15,9 +15,9 @@ import json
 from datetime import datetime
 from typing import Any, Literal, Optional
 
-from core import crypto
-from core.errors import BadRequestError, NotFoundError, ProviderAuthError, ServiceUnavailableError
-from core.logging import get_logger
+from cv_core import crypto
+from cv_core.errors import BadRequestError, NotFoundError, ProviderAuthError, ServiceUnavailableError
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import ApiStatus
 from schemas.connections import (
@@ -187,8 +187,8 @@ async def _check_espn_cookies(espn_s2: str, swid: str) -> tuple[CookieVerdict, d
 
 def _views(user_id: int, connection_id: Optional[int] = None) -> list[ProviderConnectionInfo]:
     """The client-facing rows for a user's connections, or one of them. Never decrypts."""
-    from db.models.provider_connections import ProviderConnection
-    from db.models.teams import Team
+    from cv_core.db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.teams import Team
 
     query = ProviderConnection.select().where(ProviderConnection.user == user_id)
     if connection_id is not None:
@@ -231,7 +231,7 @@ def _views(user_id: int, connection_id: Optional[int] = None) -> list[ProviderCo
 
 def _tracked_espn_teams(user_id: int) -> list[tuple[int, dict]]:
     """(team_id, league_info) for the user's ESPN teams -- non-secret fields only."""
-    from db.models.teams import Team
+    from cv_core.db.models.teams import Team
 
     tracked = []
     for team in Team.select(Team.team_id, Team.league_info).where(Team.user_id == user_id).order_by(Team.team_id):
@@ -287,7 +287,7 @@ def _adopt_account_teams(user_id: int, connection_id: int, account_teams: list[E
     of the cookies an adopted team still holds is dropped -- the connection's
     pair has just been accepted. Returns the adopted team ids.
     """
-    from db.models.teams import Team
+    from cv_core.db.models.teams import Team
 
     account_keys = {
         key for team in account_teams for key in _team_keys(team.league_id, team.espn_team_id, team.team_name)

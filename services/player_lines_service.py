@@ -21,10 +21,10 @@ from typing import Any, Mapping, Optional, Sequence
 
 from peewee import Case, fn
 
-from core.season import previous_season, start_year
+from cv_core.season import previous_season, start_year
 from core.settings import settings
 from db.base import run_db
-from db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
 from schemas.common import ApiStatus
 from schemas.player_lines import PlayerLine, PlayerLinesData, PlayerLinesResp
 from services.player_service import _parse_window_size, _season_opening_night

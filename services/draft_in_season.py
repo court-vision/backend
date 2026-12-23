@@ -42,7 +42,7 @@ from typing import Optional
 
 from cv_core.espn_vocab import report_status
 
-from core import nba_calendar
+from cv_core import nba_calendar
 from services.fantasy_weeks import SampleWeek
 from services.scoring.category_rank import PoolRow
 
@@ -95,7 +95,7 @@ def load_season_rows(season: str) -> tuple[Optional[date], list[PoolRow]]:
 def load_live_injuries(as_of: date) -> dict[int, str]:
     """Today's injury flag per player, in the board's vocabulary: the newest
     current report of every player who isn't cleared to play."""
-    from db.models.nba.player_injuries import PlayerInjury
+    from cv_core.db.models.nba.player_injuries import PlayerInjury
     out: dict[int, str] = {}
     for report in PlayerInjury.get_injured_players(as_of):
         status = report_status(report.status)

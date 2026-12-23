@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from api.deps import OwnedTeamContext
-from core.errors import AppError, ServiceUnavailableError
+from cv_core.errors import AppError, ServiceUnavailableError
 from schemas.availability import TeamAvailabilityData, TeamAvailabilityResp, Verdict
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.lineup_editor import LineupPlayer, LineupState, LineupStateResp

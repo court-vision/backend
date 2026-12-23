@@ -33,8 +33,8 @@ from peewee import InterfaceError, OperationalError
 from playhouse.db_url import parse
 from playhouse.pool import PooledPostgresqlExtDatabase
 
-from core.errors import AppError, DatabaseUnavailableError
-from core.logging import get_logger
+from cv_core.errors import AppError, DatabaseUnavailableError
+from cv_core.logging import get_logger
 from core.settings import settings
 from core.tracing import trace_queries
 from db.base import db, run_db

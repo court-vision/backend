@@ -9,7 +9,7 @@ from peewee import AutoField, CharField, ForeignKeyField
 from playhouse.postgres_ext import DateTimeTZField
 
 from db.base import BaseModel
-from db.models.users import User
+from cv_core.db.models.users import User
 
 
 def _now() -> datetime:

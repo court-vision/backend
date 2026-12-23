@@ -16,8 +16,8 @@ from datetime import date, datetime, timedelta
 import pytest
 from freezegun import freeze_time
 
-from db.models.nba.player_ownership import PlayerOwnership
-from db.models.nba.players import Player
+from cv_core.db.models.nba.player_ownership import PlayerOwnership
+from cv_core.db.models.nba.players import Player
 from services.ownership_service import OwnershipService
 
 NIGHT = date(2026, 3, 4)  # the game date the newest snapshot is stamped with

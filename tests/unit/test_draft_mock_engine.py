@@ -23,7 +23,7 @@ from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
 
-from core.errors import ConflictError, ServiceUnavailableError
+from cv_core.errors import ConflictError, ServiceUnavailableError
 from core.settings import settings
 from db import base as db_base
 from schemas.draft import MockAdvanceRequest

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from freezegun import freeze_time
 
-from db.models.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
+from cv_core.db.models.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
 from services.lineup_snapshot_service import LineupSnapshotService
 
 pytestmark = pytest.mark.integration

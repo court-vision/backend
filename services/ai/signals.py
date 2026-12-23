@@ -23,8 +23,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.errors import AppError
-from core.logging import get_logger
+from cv_core.errors import AppError
+from cv_core.logging import get_logger
 from services import bench_points
 from services.breakout_service import BreakoutService
 from services.ownership_service import OwnershipService

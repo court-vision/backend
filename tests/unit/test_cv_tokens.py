@@ -3,7 +3,7 @@
 import pytest
 
 from core import cv_tokens
-from core.errors import AuthorizationError
+from cv_core.errors import AuthorizationError
 from services import cv_sign_in
 
 pytestmark = [pytest.mark.unit]

@@ -3,7 +3,7 @@
 from typing import Mapping
 
 from services.scoring.models import StatLine
-from services.scoring.vocab import COUNTING_KEYS, DEFAULT_POINT_WEIGHTS
+from cv_core.scoring_vocab import COUNTING_KEYS, DEFAULT_POINT_WEIGHTS
 
 
 class PointsScoring:

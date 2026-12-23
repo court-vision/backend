@@ -28,7 +28,7 @@ from collections import deque
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db_operation
 from db.models.optimizer_shadow import OptimizerShadow

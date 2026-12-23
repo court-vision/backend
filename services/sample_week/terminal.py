@@ -17,7 +17,7 @@ from typing import Any, Optional
 from pydantic import TypeAdapter
 from typestry import features
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from schemas.common import ApiStatus
 from schemas.sample_week import (
     SampleTerminalMacroReq,

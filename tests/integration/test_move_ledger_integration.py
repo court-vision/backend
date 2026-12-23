@@ -11,11 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from db.models.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
-from db.models.move_outcomes import MoveOutcome
-from db.models.nba.players import Player
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
+from cv_core.db.models.move_outcomes import MoveOutcome
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services import move_ledger as ml
 from services.move_ledger_service import MoveLedgerService
 

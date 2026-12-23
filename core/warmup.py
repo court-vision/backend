@@ -22,7 +22,7 @@ import time
 from fastapi import FastAPI
 
 from core.clerk_auth import warm_clerk_jwks
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import warm_db_pool
 

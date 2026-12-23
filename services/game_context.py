@@ -20,7 +20,7 @@ absent opponent costs a label; a wrong one names the wrong team.
 
 from typing import Iterable
 
-from db.models.nba.games import Game
+from cv_core.db.models.nba.games import Game
 
 
 class GameContext:

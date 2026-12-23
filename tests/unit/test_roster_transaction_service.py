@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import ProviderAuthError, ProviderTimeout
+from cv_core.errors import ProviderAuthError, ProviderTimeout
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.roster_transaction import RosterTransactionReq
@@ -386,7 +386,7 @@ def test_add_and_drop_are_one_transaction_verified_by_the_reread(harness):
 
 @pytest.mark.unit
 def test_an_ai_chip_is_checked_before_the_write_and_marked_sent_after_it(harness, monkeypatch):
-    from core.errors import ConflictError
+    from cv_core.errors import ConflictError
     from services.ai import proposals
     seen = SimpleNamespace(for_send=[], sent=[], refuse=None)
 
@@ -789,7 +789,7 @@ def test_the_check_before_espn_refuses_a_drop_protected_since_the_validation(har
 @pytest.mark.unit
 def test_a_drop_whose_protection_cant_be_read_is_refused(harness, monkeypatch):
     """Fails closed: nothing reaches ESPN when the lock can't be checked."""
-    from core.errors import DatabaseUnavailableError
+    from cv_core.errors import DatabaseUnavailableError
     from services import roster_protection
 
     async def down(team_id):

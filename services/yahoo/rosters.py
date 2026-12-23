@@ -1,14 +1,14 @@
 """Yahoo roster and free-agent retrieval."""
 
-from core.errors import BadRequestError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.espn import PlayerResp, TeamDataResp
 from services.player_service import _normalize_name
 from services.providers.http import provider_get
 from services.yahoo.discovery import YahooDiscoveryService
-from utils.yahoo_helpers import normalize_team_abbr, parse_yahoo_player_positions, parse_yahoo_team_key
+from cv_core.yahoo_helpers import normalize_team_abbr, parse_yahoo_player_positions, parse_yahoo_team_key
 
 YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
 

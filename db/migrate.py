@@ -9,7 +9,7 @@ from pathlib import Path
 
 from yoyo import get_backend, read_migrations
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 
 MIGRATIONS_DIR = Path(__file__).resolve().parents[1] / "migrations"
 

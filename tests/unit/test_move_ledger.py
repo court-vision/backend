@@ -87,7 +87,7 @@ def test_get_move_outcomes_reads_an_owned_team_s_ledger(monkeypatch):
 
     async def owned(ctx, team_id):
         if team_id != 21:
-            from core.errors import AppError
+            from cv_core.errors import AppError
             raise AppError("TEAM_NOT_FOUND", f"Team {team_id} is not one of the user's teams")
         return SimpleNamespace(team_id=21), None
 

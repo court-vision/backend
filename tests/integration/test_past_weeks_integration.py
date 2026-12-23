@@ -10,12 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import BadRequestError, NotFoundError
-from db.models.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
-from db.models.nba.games import Game
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.errors import BadRequestError, NotFoundError
+from cv_core.db.models.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 from services import past_week_service as pw
 from services.lineup_snapshot_service import league_ref, public_league_info
 

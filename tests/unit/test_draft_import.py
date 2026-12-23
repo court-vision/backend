@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from services.draft_import_service import header_from_detail, made_picks, my_team_id
 
 pytestmark = pytest.mark.unit

@@ -12,8 +12,8 @@ import pytest_asyncio
 from fastapi import FastAPI
 
 from core import compute
-from core.errors import ServiceUnavailableError
-from core.logging import get_correlation_id, set_correlation_id
+from cv_core.errors import ServiceUnavailableError
+from cv_core.logging import get_correlation_id, set_correlation_id
 from core.settings import settings
 
 

@@ -4,7 +4,7 @@ from datetime import date
 
 import pytest
 
-from services.schedule_service import espn_scoring_periods, get_dates_for_scoring_periods, get_matchup_by_number
+from cv_core.schedule_service import espn_scoring_periods, get_dates_for_scoring_periods, get_matchup_by_number
 
 
 @pytest.mark.unit

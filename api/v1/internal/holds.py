@@ -12,7 +12,7 @@ who owns the team.
 from fastapi import APIRouter, Depends
 
 from api.deps import OwnedTeamContext, get_owned_team
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from core.responses import respond
 from schemas.team_hold import ApplyHoldsReq, TeamHoldsResp
 from services import steering

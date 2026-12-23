@@ -9,7 +9,7 @@ the two repos' hand-copied maps disagreed on for a season.
 
 import pytest
 
-from utils.yahoo_helpers import YAHOO_TEAM_MAP, normalize_team_abbr
+from cv_core.yahoo_helpers import YAHOO_TEAM_MAP, normalize_team_abbr
 
 # The 30 abbreviations NBATeam.seed_teams() writes as nba.teams primary keys.
 SEEDED = {

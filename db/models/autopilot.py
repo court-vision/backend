@@ -28,8 +28,8 @@ from playhouse.postgres_ext import ArrayField, BinaryJSONField
 
 from db.base import BaseModel
 from db.models.ai_conversations import AiConversation, AiProposal, AiTurn
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 
 
 def _now() -> datetime:

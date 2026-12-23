@@ -11,8 +11,8 @@ from datetime import date, datetime
 import pytest
 
 from db.base import db
-from db.models.nba.players import Player
-from db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from db.models.nba.rankings import Rankings
 
 SEASON = "2026-27"

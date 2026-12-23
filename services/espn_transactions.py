@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Optional
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from schemas.common import LeagueInfo
 
 log = get_logger(__name__)

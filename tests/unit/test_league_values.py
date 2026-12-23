@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from typestry import features
 
-from core.errors import BadRequestError, ProviderError
+from cv_core.errors import BadRequestError, ProviderError
 from schemas.common import FantasyProvider
 from schemas.league_values import LeagueValuesData
 from services import league_projection as lp
