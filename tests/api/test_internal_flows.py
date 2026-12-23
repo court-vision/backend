@@ -36,7 +36,8 @@ ASK = {"ask_id": 5, "user_id": 11, "team_id": 21, "conversation_id": 31, "what":
        "due_at": "2026-12-23T23:30:00+00:00", "good_until": UNTIL}
 STEPS = [("pickups/41/write", WRITE), ("pickups/41/cancel", {"team_id": 21}), ("pickups/41/attempt", {}),
          ("lanes/21/start", START), ("lanes/21/change", CHANGE), ("lanes/21/decide", {}),
-         ("asks/21/store", ASK), ("asks/21/cancel", {"ask_id": 5}), ("asks/21/run", {}), ("timers", {})]
+         ("asks/21/store", ASK), ("asks/21/cancel", {"ask_id": 5}), ("asks/21/run", {}), ("questions/redact", {}),
+         ("timers", {})]
 
 
 @pytest.mark.api

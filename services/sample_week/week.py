@@ -490,6 +490,37 @@ def history() -> list[dict[str, Any]]:
              "your_categories": None, "opponent_categories": None} for i, (you, opp) in enumerate(scores)]
 
 
+# ------------------------------- the games ------------------------------- #
+
+
+def _score(team: str, on: date, played: float) -> int:
+    """A made-up score, always the same for a team's night: about 115 a game, as much of it as is played."""
+    return _half_up((102 + 26 * _unit(f"{team}:{on.isoformat()}:score")) * played)
+
+
+def games(on: date) -> list[dict[str, Any]]:
+    """The night's games as `schemas.games.GameInfo` has them, their clocks the box scores' own."""
+    if on not in DATES:
+        return []
+    day = DATES.index(on)
+    tonight = {p["team"]: p["tonight"] for p in [*DATA["roster"], *DATA["opponents"]] if "tonight" in p}
+    out = []
+    for away, home, tip in DATA["slate"][day]:
+        t = (tonight.get(away) or tonight.get(home)) if day == TODAY else None
+        final = day < TODAY or (t is not None and t["status"] == "final")
+        live = t if t is not None and not final else None
+        played = 1.0 if final else 1 - _left(live) if live else 0.0
+        out.append({
+            "game_id": None, "game_date": on.isoformat(), "home_team": home, "away_team": away,
+            "home_score": _score(home, on, played) if played else None,
+            "away_score": _score(away, on, played) if played else None,
+            "status": "final" if final else "in_progress" if live else "scheduled",
+            "period": live["period"] if live else None, "game_clock": live["clock"] if live else None,
+            "start_time_et": tip,
+        })
+    return out
+
+
 # ------------------------------- the finished weeks ------------------------------- #
 
 

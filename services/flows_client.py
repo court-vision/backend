@@ -13,8 +13,8 @@ step answered, and the desk reads its own write.
 
 Restate's ingress takes calls from anything on the private network, so the flows service runs a
 command only when the backend signed it: the HMAC-SHA256, under the pipeline token (which flows
-holds for its step calls), of "{Object}/{key}/{handler}", a newline and the body as sent (`sign`;
-gofer's internal/flows/command.go checks it).
+holds for its step calls), of "{Object}/{key}/{handler}", a newline and the body as sent
+(cv_core.flows, which the data platform sends with too; gofer's internal/flows/command.go checks it).
 
 The same idempotency key sent again returns the first answer (or waits on the first call while it
 runs), so a call that lost its connection is sent once more with it. A call that times out isn't
@@ -39,18 +39,17 @@ With no RESTATE_INGRESS_URL the command's step runs right here, in a development
 from __future__ import annotations
 
 import asyncio
-import hashlib
-import hmac
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, Optional
 
 import httpx
 from pydantic import ValidationError
 
+from cv_core import flows
+from cv_core.flows import Command, Message
 from core.errors import ServiceUnavailableError
 from core.logging import get_logger
 from core.settings import settings
-from schemas.flows import Command, Message
 
 log = get_logger("flows_client")
 
@@ -103,20 +102,10 @@ def _http() -> httpx.AsyncClient:
     return _client
 
 
-def sign(obj: str, key: str | int, handler: str, raw: bytes) -> str:
-    """The command's signature, as the flows service checks it."""
-    mac = hmac.new(settings.pipeline_api_token.get_secret_value().encode(), digestmod=hashlib.sha256)
-    mac.update(f"{obj}/{key}/{handler}\n".encode())
-    mac.update(raw)
-    return "v1=" + mac.hexdigest()
-
-
-def _request(command: Command, key: str | int, message: Message, idempotency_key: str) -> tuple[str, bytes, dict]:
-    obj, handler = command.object, command.handler
-    raw = message.model_dump_json().encode()
-    return (f"{(settings.restate_ingress_url or '').rstrip('/')}/{obj}/{key}/{handler}", raw,
-            {"content-type": "application/json", "idempotency-key": idempotency_key,
-             "x-cv-command": sign(obj, key, handler, raw)})
+def _request(command: Command, key: str | int, message: Message, idempotency_key: str, *,
+             wait: bool = True) -> flows.Request:
+    return flows.request(settings.restate_ingress_url or "", settings.pipeline_api_token.get_secret_value(), command,
+                         key, message, idempotency_key=idempotency_key, wait=wait)
 
 
 async def run[In: Message, Out: Message](command: Command[In, Out], key: str | int, message: In, *,
@@ -136,11 +125,11 @@ async def send(command: Command, key: str | int, message: Message, *, idempotenc
     tells the object, the object finds out by itself later."""
     if not settings.restate_ingress_url:
         return False
-    url, raw, headers = _request(command, key, message, idempotency_key)
+    sent = _request(command, key, message, idempotency_key, wait=False)
     last = ""
     for _ in range(SENDS):
         try:
-            resp = await _http().post(f"{url}/send", content=raw, headers=headers)
+            resp = await _http().post(sent.url, content=sent.body, headers=sent.headers)
         except httpx.HTTPError as exc:
             last = f"{type(exc).__name__}: {exc}"
             continue
@@ -157,11 +146,11 @@ async def call[In: Message, Out: Message](command: Command[In, Out], key: str | 
                                           idempotency_key: str) -> Out:
     """Send `command` to its object under `key` and wait for its answer."""
     obj, handler = command.object, command.handler
-    url, raw, headers = _request(command, key, message, idempotency_key)
+    sent = _request(command, key, message, idempotency_key)
     last, maybe_taken = "", False
     for n in range(1, SENDS + 1):
         try:
-            resp = await _http().post(url, content=raw, headers=headers)
+            resp = await _http().post(sent.url, content=sent.body, headers=sent.headers)
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             last = f"{type(exc).__name__}: {exc}"      # no connection: this send never left
             log.warning("flows_call_unanswered", obj=obj, key=str(key), handler=handler, send=n, error=last)

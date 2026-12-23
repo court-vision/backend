@@ -78,13 +78,14 @@ def desk(monkeypatch):
     """Every read stood in for, and the service: `.asked` is what each was asked."""
     week_hold.clear()
     asked = {"whole": 0, "live": 0, "today": 0, "history": [], "games": [], "plan": 0, "streamers": []}
-    state = SimpleNamespace(body=body(), live=lambda b: b, today=lambda b: b, history=None, plan=None, past=None)
+    state = SimpleNamespace(body=body(), live=lambda b: b, today=lambda b: b, history=None, plan=None, past=None,
+                            unread=False)
 
     async def read_facts(team):
         asked["whole"] += 1
         if state.body is None:
             return team_week.Facts(None, ApiStatus.SUCCESS, "No current matchup found", "t")
-        return team_week.Facts(state.body, ApiStatus.SUCCESS, "Week fetched", "t")
+        return team_week.Facts(state.body, ApiStatus.SUCCESS, "Week fetched", "t", unread=state.unread)
 
     async def with_live(team, held):
         asked["live"] += 1
@@ -464,6 +465,13 @@ def test_a_macro_never_names_anyone_on_a_lineup_held_from_before(desk):
     assert desk.asked["strict"] is True
     assert r.data == {"error": svc.LINEUP_UNREAD}
     assert desk.sent[-1][0] == "/v1/desk"                           # the service wasn't asked
+
+
+def test_a_macro_on_a_week_read_whole_without_today_s_board_says_so(desk):
+    desk.state.unread = True
+    assert desk.macro("bench").data == {"error": svc.LINEUP_UNREAD}
+    assert desk.sent == []
+    assert desk.ask().data is not None                              # the desk draws the days it has
 
 
 def test_a_macro_whose_whole_week_can_t_be_read_again_says_so(desk):
