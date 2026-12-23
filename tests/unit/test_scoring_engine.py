@@ -4,6 +4,7 @@ Scoring engine unit tests: canonical vocabulary, points strategy, category strat
 
 import pytest
 
+from schemas.player_games import GameLog
 from services.scoring import (
     DEFAULT_CATEGORIES,
     DEFAULT_POINT_WEIGHTS,
@@ -26,6 +27,12 @@ VECTOR_49 = dict(pts=20, reb=10, ast=5, stl=2, blk=1, tov=3, fgm=8, fga=15, fg3m
 def test_default_weights_reproduce_hardcoded_formula():
     assert DEFAULT_POINTS.score(StatLine.from_dict(VECTOR_49)) == 49
     assert DEFAULT_POINTS.is_default
+
+
+@pytest.mark.unit
+def test_the_default_points_weigh_only_what_a_game_log_shows():
+    # a player's games go out with these weights, for the chart of what each stat was worth
+    assert set(DEFAULT_POINTS.weights) <= set(GameLog.model_fields)
 
 
 @pytest.mark.unit
