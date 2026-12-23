@@ -742,37 +742,35 @@ def protection_refusal(kind: str, name: str, protected: bool) -> Optional[str]:
     return None
 
 
-async def _protection(team: OwnedTeamContext, team_name: str, op: Mapping[str, Any]) -> Union[dict[str, Any], str, NoWeek]:
+async def _protection(team: OwnedTeamContext, league_info: LeagueInfo, op: Mapping[str, Any]) -> Union[dict[str, Any], str]:
     """What setting or lifting the roster lock on one of the team's players would do; a sentence is
     why there is nothing to do."""
     listed = (await RosterProtectionService.list_for_team(team)).data
     held = next((p for p in listed.players if p.espn_id == op["p"]), None) if listed else None
     if held is not None:
         # A protected player may have left the roster since: the lock can still be lifted.
-        found: Optional[Mapping[str, Any]] = {"name": held.name, "nba_player_id": held.nba_player_id,
-                                              "player_id": held.espn_id, "team": held.team}
+        found: Mapping[str, Any] = {"name": held.name, "nba_player_id": held.nba_player_id,
+                                    "player_id": held.espn_id, "team": held.team}
     else:
-        week = await _week(team, "kept")
-        if isinstance(week, NoWeek):
-            return week
-        sides = [d["your_team"]["roster"] for d in week.body["week"]["days"] if d.get("your_team")]
-        found = next((r for side in reversed(sides) for r in side if r["player_id"] == op["p"]), None)
-    if found is None:
-        return "he isn't on your roster"
+        try:
+            # The roster ESPN has now, as the lock itself reads it: the kept week may miss a player just added there.
+            found = (await RosterProtectionService.on_roster(team, league_info, op["p"])).model_dump()
+        except AppError as exc:
+            if exc.error_code != roster_protection.NOT_ON_ROSTER:
+                raise
+            return "he isn't on your roster"
     if (why := protection_refusal(op["kind"], found["name"], held is not None)) is not None:
         return why
     cancels = (await roster_protection.would_cancel(team.team_id, op["p"], found["name"])
                if op["kind"] == "protect" else [])
-    return protection_plan(op["kind"], team_name, found, cancels)
+    return protection_plan(op["kind"], league_info.team_name, found, cancels)
 
 
 async def _send_protection(team: OwnedTeamContext, league_info: LeagueInfo, kept: Mapping[str, Any]) -> tuple[bool, str]:
     """The lock set or lifted, when it would still do what was printed."""
     op = kept["op"]
     try:
-        again = await _protection(team, league_info.team_name, op)
-        if isinstance(again, NoWeek):
-            return False, again.message
+        again = await _protection(team, league_info, op)
         if isinstance(again, str):
             return False, again
         if {**again, "id": kept["plan"]["id"]} != kept["plan"]:
@@ -794,7 +792,7 @@ async def terminal_plan(team: OwnedTeamContext, ask: TerminalPlanReq) -> Termina
     league_info = await load_owned_league_info(team)
     op = dumped(ask.op)
     locks = op["kind"] in PROTECTIONS
-    made = (await _protection(team, league_info.team_name, op) if locks
+    made = (await _protection(team, league_info, op) if locks
             else await _plan_op(team, league_info.team_name, op, ask.day, ask.tz))
     if isinstance(made, NoWeek):
         return TerminalPlanResp(status=made.status, message=made.message, data=None)

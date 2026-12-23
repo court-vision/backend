@@ -14,8 +14,9 @@ import httpx
 import pytest
 from typestry import features
 
-from core.errors import ServiceUnavailableError
+from core.errors import AppError, ServiceUnavailableError
 from schemas.common import ApiStatus
+from schemas.lineup_editor import LineupPlayer
 from services import week_desk as svc
 from services.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
 from services.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
@@ -527,8 +528,8 @@ def test_a_move_to_a_spot_is_that_one_move_planned_and_sent(authed_client, owned
 
 @pytest.fixture
 def lock(monkeypatch):
-    """The team's roster lock: `.held` who is protected, `.cancels` what protecting would call off, `.set` what was sent."""
-    seen = SimpleNamespace(held={}, cancels=[], set=[])
+    """The team's roster lock: `.roster` who ESPN has on the team now, `.held` who is protected, `.cancels` what protecting would call off, `.set` what was sent."""
+    seen = SimpleNamespace(held={}, cancels=[], set=[], roster={5104157: "Victor Wembanyama"})
 
     def listed():
         return SimpleNamespace(message="", data=SimpleNamespace(players=[
@@ -548,10 +549,15 @@ def lock(monkeypatch):
         seen.set.append(("unprotect", player_id))
         return SimpleNamespace(message="Victor Wembanyama is no longer protected")
 
-    monkeypatch.setitem(BODY["week"]["days"][0], "your_team", {"roster": [
-        {"player_id": 5104157, "nba_player_id": 1641705, "name": "Victor Wembanyama", "team": "SAS"}]})
+    async def on_roster(team, league_info, player_id):
+        if player_id not in seen.roster:
+            raise AppError(svc.roster_protection.NOT_ON_ROSTER, "That player is not on your roster", status_code=422)
+        return LineupPlayer(player_id=player_id, nba_player_id=1641705, name=seen.roster[player_id], team="SAS",
+                            lineup_slot_id=11, lineup_slot="UT", eligible_slot_ids=[11, 12],
+                            eligible_slots=["UT", "BE"])
+
     monkeypatch.setattr(svc.roster_protection, "would_cancel", would_cancel)
-    for name, fn in (("list_for_team", list_for_team), ("protect", protect), ("unprotect", unprotect)):
+    for name, fn in (("list_for_team", list_for_team), ("on_roster", on_roster), ("protect", protect), ("unprotect", unprotect)):
         monkeypatch.setattr(svc.RosterProtectionService, name, staticmethod(fn))
     return seen
 
@@ -583,7 +589,10 @@ def test_the_lock_is_lifted_and_says_when_there_is_nothing_to_do(authed_client, 
         assert r.status_code == 400 and r.json()["error_code"] == "TERMINAL_PLAN_REFUSED"
         return r.json()["message"]
     assert refused({"kind": "unprotect", "p": 5104157}) == "Victor Wembanyama isn't protected"
+    # Whoever ESPN has on the team now can be protected: the week kept for the desk names neither player.
     assert refused({"kind": "protect", "p": 1}) == "he isn't on your roster"
+    lock.roster[1] = "Coby White"
+    assert plan(authed_client, {"kind": "protect", "p": 1})["add"]["who"]["name"] == "Coby White"
     lock.held = {5104157: "Victor Wembanyama"}
     assert refused({"kind": "protect", "p": 5104157}) == "Victor Wembanyama is protected already"
     p = plan(authed_client, {"kind": "unprotect", "p": 5104157})
