@@ -1,0 +1,508 @@
+"""
+POST /v1/internal/terminal/{id}/plans, .../plans/{plan_id}/send and DELETE .../plans/{plan_id} over
+the test app: the week read and the desk's facts are stood in for (tests/unit/test_week_desk.py
+checks them), and so are the features service and the three write paths a send goes through. What
+is checked: the shell's op reaches the service as it reads it, the plan comes back named and kept,
+a send plans again and makes the fresh write only when it is still the one planned, and every way
+it isn't made is `ok` false with the sentence the shell prints.
+"""
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import httpx
+import pytest
+from typestry import features
+
+from core.errors import ServiceUnavailableError
+from schemas.common import ApiStatus
+from services import week_desk as svc
+from services.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
+from services.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
+from services.scheduled_pickup_service import ScheduledPickupService
+from tests.features_standin import serve, whole
+
+BODY = {"week": {"matchup_period": 10, "days": [{"day_index": 0, "date": "2026-12-22", "day_type": "today"}]},
+        "live": None, "matchup": None, "boards": [None], "today_day": 0, "verdicts": []}
+TEAM_NAME = "James's Finest Team"
+POOL = [{"player_id": 4432, "name": "New Guy", "team": "SAS"}]
+DAYS = ["Tue 12/22", "Wed 12/23", "Thu 12/24"]
+
+
+@pytest.fixture(autouse=True)
+def no_plans():
+    svc.clear_plans()
+    yield
+    svc.clear_plans()
+
+
+@pytest.fixture
+def owned(monkeypatch):
+    """The caller owns whichever team the path names; `.user_id` is who the caller is."""
+    from api import deps
+    from services import user_sync_service
+    me = SimpleNamespace(user_id=42)
+
+    def user(clerk_id, email):
+        u = MagicMock()
+        u.user_id = me.user_id
+        return u
+
+    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(user))
+    monkeypatch.setattr(deps, "ensure_team_owned",
+                        lambda team_id, user_id: SimpleNamespace(team_id=team_id, user_id_id=user_id))
+    return me
+
+
+@pytest.fixture
+def week(monkeypatch):
+    """The week as kept; `.reads` is how much of it each ask read again (and `.strict` whether a
+    lineup that can't be read again may stand on the one held), `.pools` how often the market's free
+    agents were read. Set `.none` for a team with no matchup now, `.unread` for a lineup ESPN
+    can't give again, `.search_fails` for a market search that fails."""
+    seen = SimpleNamespace(reads=[], strict=[], pools=0, none=False, unread=False, search_fails=None)
+
+    async def read(team, how, *, strict=False):
+        seen.reads.append(how)
+        seen.strict.append(strict)
+        if seen.unread and strict:
+            raise svc.team_week.LineupUnread()
+        if seen.none:
+            return svc.NoWeek(ApiStatus.SUCCESS, "No current matchup found")
+        return svc.Week(body=BODY, read_at=1, history=[], boards_id="b1")
+
+    async def facts(team, week, ask, pool=()):
+        return {"pool_teams": sorted({r["team"] for r in pool})}
+
+    async def pool(team, day):
+        seen.pools += 1
+        if seen.search_fails is not None:
+            raise seen.search_fails
+        return {"id": "p1", "rows": POOL}
+
+    async def league_info(team):
+        return SimpleNamespace(team_name=TEAM_NAME)
+
+    monkeypatch.setattr(svc, "_week", read)
+    monkeypatch.setattr(svc, "_facts", facts)
+    monkeypatch.setattr(svc, "_pool", pool)
+    monkeypatch.setattr(svc, "load_owned_league_info", league_info)
+    return seen
+
+
+class Planner:
+    """`POST /v1/terminal/plan`, by hand: a swap, start or bench is a lineup write on the ask's day
+    (today when none) moving its players to `.to_slot`; an add is a pickup scheduled for its day
+    from `.later` on, made now otherwise; a drop is made now. Every read is a new roster version, as
+    ESPN's would be after any change. `.error` answers that instead."""
+
+    def __init__(self):
+        self.to_slot = 12
+        self.later = 1
+        self.error = None
+        self.reads = 0
+
+    def __call__(self, payload):
+        self.reads += 1
+        if self.error is not None:
+            return {"error": self.error, "ms": 0.2}
+        ask, version = payload["ask"], f"v{self.reads}"
+        op, day = ask["op"], ask["day"] if ask["day"] is not None else 0
+        plan = {"id": 0, "team": ask["team"], "day": None, "moves": [], "carries": None, "add": None, "games": None,
+                "lands": None, "drop": None, "timing": None, "leaves": None, "scheduled": False, "gain": 1.5,
+                "addsLeft": None}
+        if op["kind"] in ("swap", "start", "bench"):
+            players = [op["a"], op["b"]] if op["kind"] == "swap" else [op["p"]]
+            moves = [{"player_id": p, "from_slot_id": 0, "to_slot_id": self.to_slot} for p in players]
+            plan.update(kind="lineup", day=DAYS[day], moves=[
+                whole(features.WritePlanMove, {"who": {"espnId": p}}) for p in players])
+            write = {"kind": "lineup", "day": day, "scoring_period_id": 60 + day, "roster_version": version,
+                     "moves": moves}
+        elif op["kind"] == "add" and day >= self.later:
+            plan.update(kind="add", day=DAYS[day], scheduled=True)
+            write = {"kind": "schedule", "add": op["fa"], "drop": op["drop"], "day": day, "scoring_period_id": 60 + day}
+        elif op["kind"] == "add":
+            plan.update(kind="add")
+            write = {"kind": "transact", "add": op["fa"], "drop": op["drop"], "scoring_period_id": 60,
+                     "roster_version": version}
+        else:
+            plan.update(kind="drop")
+            write = {"kind": "transact", "add": None, "drop": op["p"], "scoring_period_id": 60,
+                     "roster_version": version}
+        return {"plan": plan, "write": write, "ms": 0.4}
+
+
+@pytest.fixture
+def planner(monkeypatch):
+    planner = Planner()
+    planner.asked = serve(monkeypatch, {features.TERMINAL_PLAN: planner})
+    return planner
+
+
+@pytest.fixture
+def writes(monkeypatch):
+    """The three write paths a send makes its write through. `.made` is what each was asked;
+    `.fails` an error the next one raises, `.answers` a failure it answers instead; `.verified`
+    whether ESPN's read after it shows it."""
+    seen = SimpleNamespace(made=[], fails=None, answers=None, verified=True)
+
+    def made(kind, req):
+        seen.made.append((kind, req.model_dump(exclude_none=True)))
+        if seen.fails is not None:
+            raise seen.fails
+        if seen.answers is not None:
+            return SimpleNamespace(status=seen.answers[0], message=seen.answers[1], data=None)
+        return SimpleNamespace(status=ApiStatus.SUCCESS, message="sent", data=SimpleNamespace(verified=seen.verified))
+
+    async def lineup(team, league_info, req, **kw):
+        return made("lineup", req)
+
+    async def transact(team, league_info, req, **kw):
+        return made("transact", req)
+
+    async def schedule(team, league_info, req, **kw):
+        return made("schedule", req)
+
+    monkeypatch.setattr(LineupEditorService, "apply_manual", staticmethod(lineup))
+    monkeypatch.setattr(RosterTransactionService, "apply", staticmethod(transact))
+    monkeypatch.setattr(ScheduledPickupService, "schedule", staticmethod(schedule))
+    return seen
+
+
+def plan(client, op, day=None, tz=None, team=7):
+    r = client.post(f"/v1/internal/terminal/{team}/plans", json={"op": op, "day": day, "tz": tz})
+    assert r.status_code == 200, r.text
+    return r.json()["data"]["plan"]
+
+
+def send(client, plan_id, team=7):
+    return client.post(f"/v1/internal/terminal/{team}/plans/{plan_id}/send")
+
+
+def sent(client, plan_id, team=7):
+    r = send(client, plan_id, team)
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert isinstance(data["ms"], int) and data["ms"] >= 0
+    return data["ok"], data["message"]
+
+
+def gone(r):
+    assert r.status_code == 404, r.text
+    assert r.json()["error_code"] == "TERMINAL_PLAN_GONE"
+    assert r.json()["message"] == "that plan is gone: run the command again"
+
+
+SWAP = {"kind": "swap", "a": 5104157, "b": 4066261}
+
+
+# ---- planning ----
+
+
+@pytest.mark.api
+def test_a_plan_comes_back_named_and_is_kept_for_its_send(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, SWAP, day=1, tz="America/Chicago")
+    assert isinstance(p["id"], int) and 0 < p["id"] < 2 ** 53
+    assert p["kind"] == "lineup" and p["day"] == "Wed 12/23" and p["team"] == TEAM_NAME
+    route, asked = planner.asked[0]
+    assert route is features.TERMINAL_PLAN and asked["week"] == BODY and asked["pool"] == []
+    assert asked["ask"] == {"team": TEAM_NAME, "day": 1, "tz": "America/Chicago", "op": SWAP}
+    assert week.reads == ["lineup"] and week.strict == [True] and week.pools == 0 and writes.made == []
+    assert sent(authed_client, p["id"])[0] is True
+
+
+@pytest.mark.api
+def test_a_lineup_that_can_t_be_read_again_is_never_planned_on_from_the_one_held(authed_client, owned, week, planner):
+    week.unread = True
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": SWAP})
+    assert r.status_code == 400 and r.json()["error_code"] == "TERMINAL_PLAN_REFUSED"
+    assert r.json()["message"] == svc.LINEUP_UNREAD and planner.asked == []
+
+
+@pytest.mark.api
+def test_a_send_whose_lineup_can_t_be_read_again_makes_nothing(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, SWAP)
+    week.unread = True
+    assert sent(authed_client, p["id"]) == (False, svc.LINEUP_UNREAD)
+    assert writes.made == [] and len(planner.asked) == 1
+
+
+@pytest.mark.api
+def test_an_add_on_a_bye_has_no_plan_even_when_the_search_fails(authed_client, owned, week, planner):
+    week.none, week.search_fails = True, ServiceUnavailableError("STREAMERS_UNAVAILABLE", "no search")
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": {"kind": "add", "fa": 4432}})
+    assert r.status_code == 200 and r.json()["data"] is None and planner.asked == []
+
+
+@pytest.mark.api
+def test_an_add_whose_search_fails_is_the_search_s_error(authed_client, owned, week, planner):
+    week.search_fails = ServiceUnavailableError("STREAMERS_UNAVAILABLE", "The free agents can't be read just now.")
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": {"kind": "add", "fa": 4432}})
+    assert r.status_code == 503 and planner.asked == []
+
+
+@pytest.mark.api
+def test_an_add_is_planned_with_the_market_s_free_agents(authed_client, owned, week, planner, writes):
+    plan(authed_client, {"kind": "add", "fa": 4432, "drop": None})
+    asked = planner.asked[0][1]
+    assert asked["pool"] == POOL and asked["desk"] == {"pool_teams": ["SAS"]}
+    assert asked["ask"]["op"] == {"kind": "add", "fa": 4432, "drop": None}
+    assert week.pools == 1
+
+
+@pytest.mark.api
+def test_a_write_the_week_can_t_take_is_refused_with_the_service_s_sentence(authed_client, owned, week, planner):
+    planner.error = "Victor Wembanyama is locked: his game has started"
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": {"kind": "bench", "p": 5104157}})
+    assert r.status_code == 400
+    assert r.json()["error_code"] == "TERMINAL_PLAN_REFUSED"
+    assert r.json()["message"] == "Victor Wembanyama is locked: his game has started"
+
+
+@pytest.mark.api
+def test_a_team_with_no_matchup_now_has_no_plan(authed_client, owned, week, planner):
+    week.none = True
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": SWAP})
+    assert r.status_code == 200 and r.json()["data"] is None
+    assert r.json()["message"] == "No current matchup found" and planner.asked == []
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("answer", [{"ms": 0.4}, {"write": {"kind": "transact", "add": None, "drop": 5104157,
+                                                            "scoring_period_id": 60, "roster_version": "v1"}, "ms": 0.4}])
+def test_an_answer_with_neither_a_plan_nor_an_error_is_a_503(authed_client, owned, week, monkeypatch, answer):
+    serve(monkeypatch, {features.TERMINAL_PLAN: answer})
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": SWAP, "day": None, "tz": None})
+    assert r.status_code == 503 and r.json()["error_code"] == "WEEK_UNAVAILABLE"
+
+
+@pytest.mark.api
+def test_a_day_the_week_doesn_t_have_is_the_caller_s_400(authed_client, owned, week, monkeypatch):
+    def refuse(payload):
+        request = httpx.Request("POST", "http://features.test:8080/v1/terminal/plan")
+        response = httpx.Response(422, json={"code": "WEEK_BAD_ASK", "error": "the week has no day 6"}, request=request)
+        raise httpx.HTTPStatusError("422", request=request, response=response)
+
+    serve(monkeypatch, {features.TERMINAL_PLAN: refuse})
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": SWAP, "day": 6})
+    assert r.status_code == 400 and r.json()["error_code"] == "WEEK_BAD_ASK"
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("body", [
+    {}, {"op": {"kind": "teleport", "p": 1}}, {"op": {"kind": "swap", "a": 1}}, {"op": {"kind": "start"}},
+    {"op": {"kind": "add", "drop": 3}}, {"op": {"kind": "drop", "p": 0}}, {"op": SWAP, "day": 14},
+    {"op": SWAP, "day": -1}, {"op": SWAP, "tz": "x" * 65}, {"op": SWAP, "tz": "Mars/Olympus"}])
+def test_an_ask_out_of_shape_is_refused_before_anything_is_read(authed_client, owned, week, planner, body):
+    r = authed_client.post("/v1/internal/terminal/7/plans", json=body)
+    assert r.status_code in (400, 422), r.text
+    assert week.reads == [] and planner.asked == []
+
+
+# ---- sending ----
+
+
+@pytest.mark.api
+def test_a_send_plans_again_and_makes_the_fresh_write(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, SWAP, day=1, tz="America/Chicago")
+    assert sent(authed_client, p["id"]) == (True, "ESPN has it")
+    # planned again with the same ask, and the write made is the fresh read's (roster version v2)
+    assert [a[1]["ask"] for a in planner.asked] == [planner.asked[0][1]["ask"]] * 2
+    assert writes.made == [("lineup", {
+        "moves": [{"player_id": 5104157, "from_slot_id": 0, "to_slot_id": 12},
+                  {"player_id": 4066261, "from_slot_id": 0, "to_slot_id": 12}],
+        "expected_scoring_period_id": 61, "roster_version": "v2"})]
+    assert week.reads == ["lineup", "lineup"]
+    gone(send(authed_client, p["id"]))                          # a send uses its plan up
+
+
+@pytest.mark.api
+def test_a_write_espn_hasn_t_shown_yet_is_sent_and_says_so(authed_client, owned, week, planner, writes):
+    writes.verified = False
+    p = plan(authed_client, {"kind": "start", "p": 5104157})
+    assert sent(authed_client, p["id"]) == (True, "sent; ESPN hasn't shown it yet, it is read again")
+
+
+@pytest.mark.api
+def test_an_add_made_now_is_a_roster_transaction(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, {"kind": "add", "fa": 4432, "drop": 4066261})
+    assert sent(authed_client, p["id"]) == (True, "ESPN made it")
+    assert writes.made == [("transact", {"add_player_id": 4432, "drop_player_id": 4066261,
+                                         "expected_scoring_period_id": 60, "roster_version": "v2"})]
+    assert week.pools == 2                                      # the market read with each plan
+
+
+@pytest.mark.api
+def test_a_drop_is_a_roster_transaction(authed_client, owned, week, planner, writes):
+    writes.verified = False
+    p = plan(authed_client, {"kind": "drop", "p": 4066261})
+    assert sent(authed_client, p["id"]) == (True, "sent; ESPN hasn't shown it yet, it is read again")
+    assert writes.made == [("transact", {"drop_player_id": 4066261, "expected_scoring_period_id": 60,
+                                         "roster_version": "v2"})]
+    assert week.pools == 0
+
+
+@pytest.mark.api
+def test_an_add_on_a_later_day_is_a_scheduled_pickup(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, {"kind": "add", "fa": 4432, "drop": None}, day=2)
+    assert sent(authed_client, p["id"]) == (
+        True, "queued: it tries before Thu 12/24's games, and the Week desk's pickups list shows how it goes")
+    assert writes.made == [("schedule", {"add_player_id": 4432, "scoring_period_id": 62})]
+
+
+@pytest.mark.api
+def test_a_lineup_that_moved_since_the_plan_sends_nothing(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, SWAP, day=1)
+    planner.to_slot = 11
+    assert sent(authed_client, p["id"]) == (False, "Wed 12/23's lineup changed since this plan: nothing sent, "
+                                                   "run it again")
+    assert writes.made == []
+    gone(send(authed_client, p["id"]))
+
+
+@pytest.mark.api
+def test_a_roster_that_moved_since_the_plan_sends_nothing(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, {"kind": "add", "fa": 4432, "drop": None}, day=1)
+    planner.later = 2                                           # day 1 is today now: the add would be made now
+    assert sent(authed_client, p["id"]) == (False, "your roster changed since this plan: nothing sent, run it again")
+    assert writes.made == []
+
+
+@pytest.mark.api
+def test_a_plan_the_fresh_week_refuses_is_not_made(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, {"kind": "bench", "p": 5104157})
+    planner.error = "Victor Wembanyama is locked: his game has started"
+    assert sent(authed_client, p["id"]) == (False, "Victor Wembanyama is locked: his game has started")
+    assert writes.made == []
+    gone(send(authed_client, p["id"]))
+
+
+@pytest.mark.api
+def test_a_week_that_can_t_be_planned_again_sends_nothing(authed_client, owned, week, planner, writes, monkeypatch):
+    p = plan(authed_client, SWAP)
+    from tests.features_standin import no_service
+    no_service(monkeypatch)
+    ok, message = sent(authed_client, p["id"])
+    assert ok is False and message.startswith("The week couldn't be worked out just now")
+    assert writes.made == []
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("op,error,message", [
+    (SWAP, RosterStale(data={"lineup": {}}), "your lineup changed on ESPN since: run it again"),
+    ({"kind": "drop", "p": 4066261}, RosterStale(data={"lineup": {}}), "your roster changed on ESPN since: run it again"),
+    (SWAP, RosterMoveInvalid(data={"errors": [{"player_id": 5104157, "code": "not_eligible",
+                                               "message": "Victor Wembanyama can't play PG"}]}),
+     "Victor Wembanyama can't play PG"),
+    (SWAP, RosterMoveInvalid(), "Those moves are not allowed"),
+    ({"kind": "add", "fa": 4432, "drop": None},
+     RosterTransactionInvalid(message="New Guy is on waivers until Thu", data={"reason": "add_on_waivers"}),
+     "New Guy is on waivers until Thu"),
+    ({"kind": "drop", "p": 4066261}, ServiceUnavailableError("ROSTER_WRITE_UNAVAILABLE", "ESPN writes are down"),
+     "ESPN writes are down"),
+])
+def test_a_refused_write_is_not_made_with_the_sentence(authed_client, owned, week, planner, writes, op, error, message):
+    p = plan(authed_client, op)
+    writes.fails = error
+    assert sent(authed_client, p["id"]) == (False, message)
+    assert len(writes.made) == 1
+    gone(send(authed_client, p["id"]))                          # it reached the write path: used up
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("op,day", [(SWAP, None), ({"kind": "drop", "p": 4066261}, None),
+                                    ({"kind": "add", "fa": 4432, "drop": None}, 2)])
+def test_a_write_path_that_answers_a_failure_is_taken_at_its_word(authed_client, owned, week, planner, writes,
+                                                                  op, day):
+    p = plan(authed_client, op, day=day)
+    writes.answers = (ApiStatus.CONFLICT, "ESPN said no")
+    assert sent(authed_client, p["id"]) == (False, "ESPN said no")
+
+
+@pytest.mark.api
+def test_an_unknown_plan_is_gone(authed_client, owned, week, planner, writes):
+    gone(send(authed_client, 12345))
+    assert planner.asked == [] and writes.made == []
+
+
+@pytest.mark.api
+def test_another_user_s_plan_is_gone(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, SWAP)
+    owned.user_id = 43
+    gone(send(authed_client, p["id"]))
+    owned.user_id = 42                                          # still the planner's to send
+    assert sent(authed_client, p["id"]) == (True, "ESPN has it")
+
+
+@pytest.mark.api
+def test_a_plan_for_another_team_is_gone(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, SWAP, team=7)
+    gone(send(authed_client, p["id"], team=8))
+    assert writes.made == []
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("plan_id", [0, -1, 2 ** 53])
+def test_a_plan_id_out_of_range_is_refused(authed_client, owned, week, planner, plan_id):
+    assert send(authed_client, plan_id).status_code == 422
+
+
+# ---- forgetting ----
+
+
+@pytest.mark.api
+def test_a_plan_let_go_of_can_t_be_sent(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, SWAP)
+    assert authed_client.delete(f"/v1/internal/terminal/7/plans/{p['id']}").status_code == 200
+    gone(send(authed_client, p["id"]))
+    assert authed_client.delete(f"/v1/internal/terminal/7/plans/{p['id']}").status_code == 200
+    assert writes.made == []
+
+
+@pytest.mark.api
+def test_another_user_can_t_let_go_of_a_plan(authed_client, owned, week, planner, writes):
+    p = plan(authed_client, SWAP)
+    owned.user_id = 43
+    assert authed_client.delete(f"/v1/internal/terminal/7/plans/{p['id']}").status_code == 200
+    owned.user_id = 42
+    assert sent(authed_client, p["id"]) == (True, "ESPN has it")
+
+
+# ---- kept in Redis ----
+
+
+@pytest.mark.api
+def test_a_plan_is_kept_in_redis_for_fifteen_minutes(authed_client, owned, week, planner, writes, shared_redis):
+    p = plan(authed_client, SWAP)
+    key = next(k for k in shared_redis.values if k.endswith(f":kept:terminal_plan:7:{p['id']}"))
+    assert shared_redis.expires[key] == pytest.approx(15 * 60)
+    assert svc._own_plans == {}
+    shared_redis.now = 15 * 60
+    gone(send(authed_client, p["id"]))
+
+
+@pytest.mark.api
+def test_a_plan_kept_in_redis_is_sent_once(authed_client, owned, week, planner, writes, shared_redis):
+    p = plan(authed_client, SWAP)
+    assert sent(authed_client, p["id"]) == (True, "ESPN has it")
+    assert not any(":terminal_plan:" in k for k in shared_redis.values)
+    gone(send(authed_client, p["id"]))
+    assert len(writes.made) == 1
+
+
+@pytest.mark.api
+def test_a_redis_that_can_t_keep_a_plan_is_a_503_and_one_that_can_t_read_it_sends_nothing(
+        authed_client, owned, week, planner, writes, shared_redis):
+    shared_redis.fail = True
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": SWAP})
+    assert r.status_code == 503 and r.json()["error_code"] == "TERMINAL_PLAN_UNAVAILABLE"
+    from core import shared_state
+    shared_state.use_client_for_tests(shared_redis)            # the breaker closed again
+    shared_redis.fail = False
+    p = plan(authed_client, SWAP)
+    shared_redis.fail = True
+    shared_state.use_client_for_tests(shared_redis)
+    assert sent(authed_client, p["id"]) == (False, "the kept plan couldn't be reached just now: nothing sent, "
+                                                   "run it again")
+    assert writes.made == []
+    assert authed_client.delete(f"/v1/internal/terminal/7/plans/{p['id']}").status_code == 200

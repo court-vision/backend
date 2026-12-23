@@ -13,7 +13,7 @@ from freezegun import freeze_time
 from typestry import features
 
 from api.deps import OwnedTeamContext
-from core.errors import AppError, BadRequestError, NotFoundError
+from core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
 from core.inflight import provider_write
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupMoveResult, LineupPlanData, LineupPlanResp
@@ -499,6 +499,14 @@ def test_a_failing_search_still_fails_fa_when_there_is_a_week(desk, monkeypatch)
     monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(failing))
     with pytest.raises(RuntimeError):
         desk.macro("fa")
+
+
+def test_a_macro_that_neither_names_anyone_nor_says_why_is_no_answer(desk, monkeypatch):
+    """The contract lets such an answer through; the shell would print nothing at all."""
+    serve(monkeypatch, {features.TERMINAL_MACRO: {"about": "bench", "ms": 0.4}})
+    with pytest.raises(ServiceUnavailableError) as caught:
+        desk.macro("bench")
+    assert caught.value.error_code == "WEEK_UNAVAILABLE"
 
 
 def test_a_macro_s_time_zone_must_be_one(desk):
