@@ -9,7 +9,17 @@ from fastapi import APIRouter, Depends, Query
 from api.deps import OwnedTeamContext, get_owned_team
 from core.responses import respond
 from schemas.team_week import MAX_DAYS
-from schemas.terminal_reads import MAX_FREE_AGENTS, MAX_NEWS, FaStatus, TerminalNewsResp, TerminalReadResp, TerminalTodayResp
+from schemas.terminal_reads import (
+    MAX_FREE_AGENTS,
+    MAX_LOG,
+    MAX_NEWS,
+    FaStatus,
+    TerminalLogResp,
+    TerminalNewsResp,
+    TerminalReadResp,
+    TerminalTodayResp,
+    TerminalWhereResp,
+)
 from services import terminal_reads
 
 router = APIRouter(prefix="/terminal/{team_id}", tags=["terminal"])
@@ -85,3 +95,24 @@ async def get_news(
 ) -> TerminalNewsResp:
     """One player's verdict and latest news items, or without one the latest on the roster."""
     return respond(await terminal_reads.news(team, player=player, espn_id=espn_id, n=n, tz=tz))
+
+
+@router.get("/log", response_model=TerminalLogResp)
+async def get_log(
+    n: Optional[int] = Query(default=None, ge=1, le=MAX_LOG, description="How many changes; default 12"),
+    tz: Optional[str] = Tz, team: OwnedTeamContext = Depends(get_owned_team),
+) -> TerminalLogResp:
+    """The changes made to the roster and the lineups in the last two weeks, newest first: by you, by an
+    automation, by Dime, or on ESPN itself. `ok` is false for one ESPN refused or that never ran."""
+    return respond(await terminal_reads.changes(team, n, tz))
+
+
+@router.get("/whereis", response_model=TerminalWhereResp)
+async def get_whereis(
+    player: Optional[int] = Query(default=None, gt=0, description="NBA player id"),
+    espn_id: Optional[int] = Query(default=None, gt=0, description="ESPN player id"),
+    team: OwnedTeamContext = Depends(get_owned_team),
+) -> TerminalWhereResp:
+    """Who in the team's league has a player: the team, or nobody (free to add, or on waivers). ESPN
+    leagues only."""
+    return respond(await terminal_reads.whereis(team, player=player, espn_id=espn_id))

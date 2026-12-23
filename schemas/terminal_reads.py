@@ -13,15 +13,18 @@ from pydantic import Field
 from schemas.common import ApiModel, BaseResponse
 from schemas.daily_actions import DailyActionKind
 from schemas.sample_week import SampleBase
+from schemas.team_activity import ActivityMoveAction
 from schemas.team_week import MAX_DAYS
 
 # The most free agents `fa` lists, and items `news` does.
 MAX_FREE_AGENTS = 50
 MAX_NEWS = 30
+# The most moves `git log` lists.
+MAX_LOG = 100
 
 FaStatus = Literal["waivers", "free"]
-# What the sample team can be asked (`POST /week/sample/terminal/{what}`): all but the news, which it
-# has none of.
+# What the sample team can be asked (`POST /week/sample/terminal/{what}`): all but the news, the
+# moves made and who has a player, which it has none of.
 SampleRead = Literal["today", "matchup", "fa", "roster", "games", "pickups"]
 
 
@@ -93,6 +96,53 @@ class TerminalToday(ApiModel):
 
 class TerminalTodayResp(BaseResponse):
     data: Optional[TerminalToday] = None
+
+
+class TerminalLogMove(ApiModel):
+    """One player of a change: who starts or sits, or who came and went."""
+    name: str
+    nba_id: Optional[int] = None
+    action: ActivityMoveAction
+    from_slot: Optional[str] = Field(default=None, description="A lineup move's: BE, UT, IR")
+    to_slot: Optional[str] = None
+    why: Optional[str] = Field(default=None, description="The planner's reason: no game today")
+
+
+class TerminalLogEntry(ApiModel):
+    """One change made to the roster or a lineup, or tried."""
+    id: str = Field(description="The same on every read: w812, p44, or ESPN's own for a move made there")
+    at: Optional[str] = Field(default=None, description="When, on the reader's clock: Tue 5:12P")
+    by: str = Field(description="you, auto-lineup, late scratch, daily actions, scheduled pickup, stream lane, "
+                                "Dime or ESPN (its own app)")
+    day: Optional[str] = Field(default=None, description="The day it is for, when it wasn't made that day: Thu 12/24")
+    moves: list[TerminalLogMove] = []
+    ok: bool = Field(description="ESPN has it; false: it was refused, failed or never ran")
+    why: Optional[str] = Field(default=None, description="Why it isn't made, or that ESPN hadn't shown it yet")
+
+
+class TerminalLog(ApiModel):
+    since: str = Field(description="How far back it goes: 12/9")
+    entries: list[TerminalLogEntry] = Field(default=[], description="Newest first")
+    more: bool = Field(default=False, description="There are older ones since then")
+    espn_read: bool = Field(default=True, description="false: ESPN's own list couldn't be read, so a move made in its "
+                                                      "app may be missing")
+
+
+class TerminalLogResp(BaseResponse):
+    data: Optional[TerminalLog] = None
+
+
+class TerminalWhere(ApiModel):
+    """Who in the league has a player."""
+    player: TerminalMovePlayer
+    nba_team: Optional[str] = None
+    place: Literal["yours", "taken", "waivers", "free"]
+    holder: Optional[str] = Field(default=None, description="The fantasy team that has him")
+    until: Optional[str] = Field(default=None, description="On waivers: the day the claims are settled, Thu 12/24")
+
+
+class TerminalWhereResp(BaseResponse):
+    data: Optional[TerminalWhere] = None
 
 
 class SampleReadReq(SampleBase):

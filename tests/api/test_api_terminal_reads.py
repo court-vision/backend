@@ -5,6 +5,7 @@ week and the features service are stood in for. What is checked: what each comma
 that its answer comes back, and that an ask out of shape reads nothing.
 """
 
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -13,12 +14,27 @@ import pytest
 from typestry import features
 
 from core.errors import ServiceUnavailableError
-from schemas.common import ApiStatus
+from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData, DailyActionsResp
 from schemas.games import GameInfo, GamesOnDateData, GamesOnDateResp
 from schemas.lineup_editor import LineupState
-from schemas.scheduled_pickup import ScheduledPickupListData, ScheduledPickupListResp
+from schemas.scheduled_pickup import (
+    ScheduledPickup,
+    ScheduledPickupListData,
+    ScheduledPickupListResp,
+    ScheduledPickupPlayer,
+)
+from schemas.team_activity import (
+    ActivityEmail,
+    ActivityEntry,
+    ActivityEspn,
+    ActivityMove,
+    ActivityWrite,
+    TeamActivityData,
+    TeamActivityResp,
+)
 from services import terminal_reads, week_desk
+from services.espn_service import PoolEntry
 from services.sample_week import desk as sample_desk
 from tests.features_standin import no_service, serve, whole
 
@@ -249,3 +265,91 @@ def test_the_sample_team_reads_after_what_was_sent(client, monkeypatch):
     assert r.status_code == 200, r.text
     assert [p["add"]["player_id"] for p in asked[0][1]["pickups"]] == [pippen]
     assert client.post("/v1/week/sample/terminal/news", json={}).status_code == 422
+
+
+# ------------------------------- the changes made, and who has a player ------------------------------- #
+
+
+def entry(id, by, **what):
+    return ActivityEntry(id=id, at=datetime(2026, 12, 22, 23, 12, tzinfo=timezone.utc), by=by,
+                         kind=next(iter(what)).replace("_event", ""), nba_date=date(2026, 12, 22), **what)
+
+
+def lineup(status="applied", error=None):
+    return ActivityWrite(audit_id=812, kind="lineup", status=status, error=error, moves=[
+        ActivityMove(player_id=1, nba_player_id=11, name="Derrick White", action="start", from_slot="BE", to_slot="G")])
+
+
+@pytest.mark.api
+def test_the_log_lists_the_changes_alone(authed_client, owned, monkeypatch):
+    pickup = ScheduledPickup(
+        id=44, team_id=7, scoring_period_id=65, nba_date=date(2026, 12, 24), status="skipped", reason="drop_locked",
+        add=ScheduledPickupPlayer(player_id=9, name="Jeremy Sochan", nba_player_id=99),
+        drop=ScheduledPickupPlayer(player_id=8, name="Josh Hart"), not_before_at=datetime(2026, 12, 22, tzinfo=timezone.utc),
+        created_at=datetime(2026, 12, 22, tzinfo=timezone.utc))
+    late = entry("p:44", "scheduled_pickup", pickup=pickup).model_copy(update={"nba_date": date(2026, 12, 24)})
+    found = [entry("w:812", "you", write=lineup()), late,
+             entry("e:1", "alerts", email=ActivityEmail(type="lineup_alert")),
+             entry("w:811", "auto_lineup", write=lineup("noop")),
+             entry("w:810", "dime", write=lineup("failed", "in_flight")),
+             entry("w:809", "dime", write=lineup("applied_unverified")),
+             entry("x:77", "espn", espn=ActivityEspn(transaction_id="77", how="roster", moves=[
+                 ActivityMove(name="Josh Hart", action="drop")]))]
+    asked = []
+
+    async def for_team(team, **how):
+        asked.append(how)
+        return TeamActivityResp(status=ApiStatus.SUCCESS, message="", data=TeamActivityData(
+            team_id=7, as_of=how["now"], since=datetime(2026, 12, 9, 12, tzinfo=timezone.utc), entries=found, espn_read=False))
+
+    monkeypatch.setattr(terminal_reads.TeamActivityService, "for_team", staticmethod(for_team))
+    data = authed_client.get("/v1/internal/terminal/7/log?n=4&tz=America/Chicago").json()["data"]
+    assert asked[0]["espn"] is True and asked[0]["days"] == 14
+    assert [(e["id"], e["by"], e["ok"], e["why"]) for e in data["entries"]] == [
+        ("w812", "you", True, None), ("p44", "scheduled pickup", False, "drop locked"),
+        ("w810", "Dime", False, "it never finished"), ("w809", "Dime", True, "sent; ESPN hadn't shown it yet")]
+    assert [e["day"] for e in data["entries"]] == [None, "Thu 12/24", None, None]
+    assert data["entries"][0]["moves"] == [{"name": "Derrick White", "nba_id": 11, "action": "start",
+                                           "from_slot": "BE", "to_slot": "G", "why": None}]
+    assert [m["action"] for m in data["entries"][1]["moves"]] == ["add", "drop"]
+    assert (data["since"], data["more"], data["espn_read"]) == ("12/9", True, False)
+    everything = authed_client.get("/v1/internal/terminal/7/log").json()["data"]
+    assert everything["entries"][-1]["by"] == "ESPN" and everything["more"] is False
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("pool, place, holder, until", [
+    ({"status": "ONTEAM", "on_team_id": 3}, "yours", "Paint Beasts", None),
+    ({"status": "ONTEAM", "on_team_id": 4}, "taken", "Lvl. 9 Ogres", None),
+    ({"status": "FREEAGENT", "on_team_id": 0}, "free", None, None),
+    ({"status": "WAIVERS", "on_team_id": 0, "waivers_until": date(2026, 12, 24)}, "waivers", None, "Thu 12/24"),
+])
+def test_whereis_says_who_has_him(authed_client, owned, monkeypatch, pool, place, holder, until):
+    league = LeagueInfo(provider="espn", league_id=1, team_name="Paint Beasts", year=2027, espn_team_id=3)
+
+    async def info(team):
+        return league
+
+    async def entries(league_info, ids):
+        assert ids == [5104157]
+        return {5104157: PoolEntry(player_id=5104157, roster_locked=False, name="Victor Wembanyama", pro_team="SAS", **pool)}
+
+    async def teams(league_info, views):
+        return {"teams": [{"id": 3, "name": "Paint Beasts"}, {"id": 4, "location": "Lvl. 9", "nickname": "Ogres"}]}
+
+    async def run_db(name, read, *args):
+        return read(*args)
+
+    monkeypatch.setattr(terminal_reads, "run_db", run_db)
+    monkeypatch.setattr(terminal_reads, "load_owned_league_info", info)
+    monkeypatch.setattr(terminal_reads, "_player", lambda nba, espn: SimpleNamespace(id=1641705, espn_id=5104157, name="V"))
+    monkeypatch.setattr(terminal_reads.EspnService, "get_player_pool_entries", staticmethod(entries))
+    monkeypatch.setattr(terminal_reads.EspnService, "fetch_league", staticmethod(teams))
+    data = authed_client.get("/v1/internal/terminal/7/whereis?player=1641705").json()["data"]
+    assert data == {"player": {"name": "Victor Wembanyama", "nba_id": 1641705, "espn_id": 5104157},
+                    "nba_team": "SAS", "place": place, "holder": holder, "until": until}
+    # A Yahoo league isn't read, and nobody named is nobody asked for.
+    assert authed_client.get("/v1/internal/terminal/7/whereis").json()["error_code"] == "PLAYER_MISSING"
+    league.provider = FantasyProvider.YAHOO
+    refused = authed_client.get("/v1/internal/terminal/7/whereis?player=1641705")
+    assert refused.status_code == 400 and refused.json()["error_code"] == "LEAGUE_ESPN_ONLY"
