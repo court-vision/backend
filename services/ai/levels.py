@@ -165,6 +165,9 @@ def check(change: Change) -> Change:
             levels[row] = level
     if change.checkins is not None and checkins != change.checkins:
         raise AppError("AI_AUTOPILOT_INVALID", "checkins and levels.checkins disagree", status_code=422)
+    if change.autopilot is True and checkins is False:
+        # Switching autopilot on switches check-ins on. With both sent, a save that ran twice would end otherwise than one
+        raise AppError("AI_AUTOPILOT_INVALID", "Autopilot runs on check-ins: it can't go on with them off", status_code=422)
     if checkins is None and change.autopilot is None and not levels:
         raise AppError("AI_AUTOPILOT_INVALID", "Nothing to change: send checkins, autopilot or levels",
                        status_code=422)

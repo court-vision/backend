@@ -15,6 +15,7 @@ from schemas.flows import (
     ACCOUNT_SAVE, CALENDAR_LOOK, TEAM_LOOK, SaveSettings, SettingsAnswer, SettingsRefusal, Timer,
 )
 from services import flows_client, settings_flow
+from services.ai import levels
 
 pytestmark = [pytest.mark.unit]
 
@@ -121,3 +122,12 @@ def test_pre_game_looks_when_a_team_is_added_to_an_account_with_something_on(flo
     flow.on = RuntimeError("no database")        # the team is added all the same
     run(settings_flow.team_added(11, 23))
     assert len(flow.sent) == 1
+
+
+def test_autopilot_cant_be_switched_on_with_check_ins_off():
+    """The switch turns check-ins on, once: the same save run again would then turn them off."""
+    with pytest.raises(AppError) as refused:
+        levels.check(levels.Change(autopilot=True, checkins=False))
+    assert (refused.value.status_code, refused.value.error_code) == (422, "AI_AUTOPILOT_INVALID")
+    assert levels.check(levels.Change(autopilot=True, checkins=True)).checkins is True
+    assert levels.check(levels.Change(autopilot=False, checkins=False)).checkins is False
