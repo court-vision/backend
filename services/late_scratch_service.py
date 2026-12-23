@@ -57,7 +57,7 @@ from services.lineup_editor_service import (
     _load_team_for_job,
     move_results,
 )
-from services import day_plan
+from services import day_plan, flagged_drops
 from services.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID
 from services.providers import get_provider_adapter
 
@@ -232,6 +232,8 @@ class LateScratchService:
 
         if state.nba_date != req.game_date.isoformat():
             return done("skipped", reason="not_today")
+        # A player a move made after today's tip drops stays where ESPN has him: locked, as the swap reads
+        state = await flagged_drops.held_board(team_id, league_info, state, slots=roster_slots)
         trigger = next((p for p in state.players if p.nba_player_id == req.player_id), None)
         if trigger is None:
             return done("skipped", reason="not_rostered")

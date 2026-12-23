@@ -69,7 +69,7 @@ from schemas.daily_actions import (
 from schemas.availability import Verdict
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
-from services import day_plan, roster_protection, schedule_service, steering
+from services import day_plan, flagged_drops, roster_protection, schedule_service, steering
 from services.acquisitions import budget_block
 from services.availability_service import SITS, SOURCE_WORDS, AvailabilityService, planner_verdicts
 from services.lineup_editor_service import (
@@ -494,8 +494,10 @@ class DailyActionsService:
             # plan, so it reads with no lineup actions
             fill, ir = Plan((), (), "no game day"), []
         else:
+            # A player a move made after today's tip drops stays where ESPN has him
+            held = await flagged_drops.held_board(team.team_id, league_info, state, slots=_roster_slots(team))
             planned = await day_plan.plan(
-                state, league_info, day=today,
+                held, league_info, day=today,
                 verdicts=planner_verdicts(list(verdicts.values()), today) if verdicts else None,
                 holds=holds, fill="verdicts", ir_first_=True, ir="verdicts",
                 context={"team_id": team.team_id, "caller": "daily_actions"},
