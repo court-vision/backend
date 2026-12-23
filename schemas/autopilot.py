@@ -1,11 +1,7 @@
 """
-The check-ins' jobs: POST /v1/internal/jobs/checkins/run, one tick of Dime's
-schedule, called by gofer's dime-checkins job every fifteen minutes
-(services/ai/checkins.py); and
-POST /v1/internal/jobs/asks/run, the asks that fell due, called by gofer's
-dime-asks job every minute (services/ai/asks.py). Until the trigger runner's
-step 3 the data platform made the scheduled calls. The check-ins they
-start run on in the backend; the response says what started, not how it went.
+The check-ins' job: POST /v1/internal/jobs/checkins/run, a look at Dime's schedule on its due
+events, called by gofer's dime-checkins job (services/ai/checkins.py). The check-ins it starts
+run on in the backend; the response says what started, not how it went.
 """
 
 from datetime import date
@@ -34,23 +30,3 @@ class CheckinRunData(ApiModel):
 
 class CheckinRunResp(BaseResponse):
     data: Optional[CheckinRunData] = None
-
-
-class AskStarted(ApiModel):
-    ask_id: int
-    team_id: int
-    checkin_id: int
-
-
-class AskRunData(ApiModel):
-    off: bool                                    # AI_ENABLED or AUTOPILOT_ENABLED is off: nothing ran
-    started: list[AskStarted]                    # due asks whose check-in started
-    waiting: int                                 # due, but their team has a check-in running: its end runs them
-    closed: int                                  # due and closed instead: missed (an hour late) or skipped
-    stale: int                                   # running check-ins whose process died, closed as failed
-    requeued: int = 0                            # named asks not due yet: back on the bus at their time
-    events: int = 0                              # the events the call carried (none for a hand call)
-
-
-class AskRunResp(BaseResponse):
-    data: Optional[AskRunData] = None

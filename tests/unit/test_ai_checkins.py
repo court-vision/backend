@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
 from core.nba_calendar import EASTERN
 from core.settings import settings
+from services import ask_flow
 from services.ai import agent, automations, checkins, conversations, decisions, proposals, spend
 from services.scheduled_pickup_service import et_at
 
@@ -31,6 +32,17 @@ def et(d, hh, mm=0):
 
 def run(coro):
     return asyncio.run(coro)
+
+
+@pytest.fixture(autouse=True)
+def freed(monkeypatch):
+    """The teams whose asks were told a check-in ended (services/ask_flow.py), with that check-in."""
+    told = []
+
+    async def record(team_id, checkin_id):
+        told.append((team_id, checkin_id))
+    monkeypatch.setattr(ask_flow, "freed", record)
+    return told
 
 
 # ------------------------------- the schedule ------------------------------- #
@@ -128,7 +140,7 @@ def tick(monkeypatch):
     # Switched on Monday night, after Monday's own check-ins had closed
     state = SimpleNamespace(rows=[SimpleNamespace(team_id_id=23, user_id_id=42, active_since=et(MON, 23),
                                                   paused_at=None, next_checkin_at=None)],
-                            taken=set(), busy=False, ran=0, ran_scheduled_only=[], claims=[], started=[], swept=0,
+                            taken=set(), busy=False, ran=0, ran_scheduled_only=[], claims=[], started=[], swept=[],
                             broken=set(), running=None, nexts=[], next_game=None, sweeps=[], requeued=[],
                             look_broken=set(), done=[], kicked=[], cleared=[])
 
@@ -156,7 +168,7 @@ def tick(monkeypatch):
 
     state_ = state
 
-    async def sweep(before, now, ids=None):
+    async def sweep(before, now, ids=None, team_id=None):
         state.sweeps.append(ids)
         return state.swept
 
@@ -204,7 +216,7 @@ def tick(monkeypatch):
     monkeypatch.setattr(checkins, "_teams_done", teams_done)
     monkeypatch.setattr(checkins, "_kick_events", kick_events)
     monkeypatch.setattr(checkins, "_start", start)
-    monkeypatch.setattr(checkins, "_running", running)
+    monkeypatch.setattr(checkins, "running_on", running)
     monkeypatch.setattr(checkins, "_set_next", set_next)
     monkeypatch.setattr(checkins, "_clear_next", clear_next)
     monkeypatch.setattr(checkins, "_next_game_day", next_game_day)
@@ -421,6 +433,11 @@ class TestNamedLook:
         assert tick.sweeps == [[5, 6]] and tick.requeued == [[5, 6]] and tick.started == []
         assert out["teams"] == 0
 
+    def test_a_swept_check_in_s_team_has_its_asks_told(self, tick, freed):
+        tick.swept = [(5, 23)]
+        out = run(checkins.run_due(et(TUE, 9, 30), team_ids=[], checkin_ids=[5, 6]))
+        assert out["stale"] == 1 and freed == [(23, 5)]
+
     def test_the_team_of_a_check_in_that_died_gets_its_waiting_events_and_a_look(self, tick):
         # Its turn never ended, so nothing kicked the events that came in while it ran
         tick.taken, tick.done = {("night", MON), ("morning", TUE)}, [23]
@@ -573,6 +590,11 @@ class TestStart:
         assert starting.cancelled == [55] and starting.released == [31]
         assert starting.settled == [(7, "failed", "start_failed", None, 0)] and starting.launched == []
 
+    def test_the_team_s_asks_hear_of_a_start_that_failed(self, starting, freed):
+        starting.header_error = RuntimeError("teams unavailable")
+        _start()
+        assert freed == [(23, 7)]
+
 
 class TestRun:
     def _run(self, monkeypatch, result):
@@ -589,9 +611,10 @@ class TestRun:
         run(checkins._run(turn, "[h]", 7, 23, "morning"))
         return settled
 
-    def test_a_finished_turn_settles_it_done_with_its_cost(self, monkeypatch):
+    def test_a_finished_turn_settles_it_done_with_its_cost(self, monkeypatch, freed):
         assert self._run(monkeypatch, agent.TurnResult(turn_id=80, outcome="ok", cost=41_000)) == \
             [(7, "done", None, 80, 41_000)]
+        assert freed == [(23, 7)]      # the asks that fell due while it ran go now
 
     def test_a_failed_turn_settles_it_failed_with_the_outcome(self, monkeypatch):
         assert self._run(monkeypatch, agent.TurnResult(turn_id=81, outcome="AI_TIMEOUT", cost=900_000)) == \

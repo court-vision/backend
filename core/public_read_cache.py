@@ -21,7 +21,8 @@ TTL follows how often the data behind a route can change:
   300 s: the post-game run that writes its final scores can still be retrying
   after the 6 AM ET date flip. One game's sheet follows the same split, and is
   kept only once the game is final with its period line (tonight's finals on
-  300 s, as their game log has yet to land).
+  300 s, as their game log has yet to land). A game's plays are kept from the
+  second night on: until then the league may still correct one.
 - **3600 s** for schedule weeks, keyed by the fantasy day and never held by a
   client past the 3 AM ET rollover that moves `current_week` and `season_day`.
 
@@ -42,8 +43,9 @@ is budgeted at 47 KB (an estimate from the point size, to be measured on the
 first night of such games). The live rankings (2026-11) are sized from their
 shapes, not yet measured: the board is one body of about 520 players at
 roughly 0.4 KB each, some 200 KB, and a player's history about 0.1 KB a stored
-day, so 17 KB by the end of a season. The byte budgets below add up to
-41.3 MB, the most this module can ever hold however a caller varies the keys.
+day, so 17 KB by the end of a season. A game's plays are about 148 KB (620 of
+them; 2026-12-20's WAS game through the schema). The byte budgets below add up to
+47.3 MB, the most this module can ever hold however a caller varies the keys.
 """
 
 from __future__ import annotations
@@ -89,6 +91,9 @@ GAMES_SETTLED = _cache("games.settled", SETTLED_TTL_SECONDS, 1024, 3 * MB)
 GAME_DETAIL = _cache("games.detail.recent", DAILY_TTL_SECONDS, 32, 2 * MB)
 GAME_DETAIL_SETTLED = _cache("games.detail.settled", SETTLED_TTL_SECONDS, 256, 12 * MB)
 
+# One game's every play (/games/{date}/{game_id}/plays): the largest body here, so few of them.
+GAME_PLAYS_SETTLED = _cache("games.plays.settled", SETTLED_TTL_SECONDS, 40, 6 * MB)
+
 SCHEDULE_WEEKS = _cache("schedule.weeks", SETTLED_TTL_SECONDS, 8, 64 * KB)
 
 # The live rankings: the boards stored once a morning (services/live_rankings_service.py).
@@ -109,6 +114,7 @@ ALL_CACHES: tuple[ResponseCache, ...] = (
     GAMES_SETTLED,
     GAME_DETAIL,
     GAME_DETAIL_SETTLED,
+    GAME_PLAYS_SETTLED,
     SCHEDULE_WEEKS,
     LIVE_RANKINGS,
     LIVE_RANKING_PLAYER,

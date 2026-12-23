@@ -207,7 +207,7 @@ docker run -p 8000:8080 --env-file .env cv-backend
 The container starts with `python serve.py`, not the `uvicorn` command line: it
 listens on port 8080 over IPv4, which is how Railway's public proxy reaches it, and
 over IPv6, which is the only protocol Railway's private network carries in this
-environment. Data-platform calls the jobs routes (`/v1/internal/jobs/*`) at
+environment. gofer calls the jobs and flows routes (`/v1/internal/jobs/*`, `/v1/internal/flows/*`) at
 `http://backend.railway.internal:8080`; with an IPv4-only listener those calls are
 refused.
 
@@ -483,6 +483,7 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
 - The Team desk's league projection, values over a window, the move tester, the day's lineup, the streamer list, Dime's what-ifs, the win chance where the league projection has none, the stream lanes' nightly prices and the Breakouts list's next games run on the features service as well, priced by the pricing engine in process; `services/fantasy_client.py` asks it
 - The Draft lab's board (`services/draft_board_engine.py`), the mock seats' picks, the draft recap and the category scores of a pool of stat lines (the stats rankings, a category league's streamer values, Dime's matchup values) are worked out there too: the backend reads the facts and lays the answer out
 - There is no Python fallback: a question the features service can't answer is an error (503 `PRICING_UNAVAILABLE`)
+- A scheduled pickup, a stream lane and something a user asks Dime to do at a time are durable flows: the backend checks what is asked and sends a command to Restate (`services/flows_client.py`), gofer's `flows` service holds the timer and calls the step back here (`api/v1/internal/flows.py`; `services/pickup_flow.py`, `lane_flow.py`, `ask_flow.py`). Nothing scans for due rows. Without `RESTATE_INGRESS_URL` a development backend runs the step itself, so the row is stored and nothing times it
 - What other services call here, and the commands sent to them, is the backend's contract: `api/contract.py` writes it from the routes and models (`schemas/flows.py`), and CI publishes it to the type registry ([court-vision/typestry](https://github.com/court-vision/typestry)), which generates the types gofer's flows use. A change to it is made here and nowhere else; the registry's README has the rules for one
 
 The backend has no pipeline or ETL code — it is a pure read API. The `pipelines/extractors/` stub exists only for the live scoreboard and games endpoints that need direct NBA CDN access without going through the data-platform pipeline.

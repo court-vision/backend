@@ -26,6 +26,8 @@ from db.models.ai_conversations import AiConversation, AiSpend
 from db.models.autopilot import AiAsk, AiCheckin
 from db.models.teams import Team
 from db.models.users import User
+from schemas.flows import CancelAsk, ScheduleAsk
+from services import ask_flow, flows_client
 from services.ai import agent, asks, checkins, conversations, spend, timeline, tools
 
 pytestmark = [pytest.mark.integration]
@@ -148,10 +150,11 @@ class TestSaving:
         for n in range(asks.PER_TEAM - 1):
             _ask(me, team, chat, _now() + timedelta(hours=n + 1))
         at = _now() + timedelta(hours=20)
+        asks_ids = [run(asks._next_id()), run(asks._next_id())]
 
         async def both():
-            return await asyncio.gather(asks._admit(me.user_id, team.team_id, chat.id, "One", at, _now()),
-                                        asks._admit(me.user_id, team.team_id, other.id, "Two", at, _now()))
+            return await asyncio.gather(asks.admit(asks_ids[0], me.user_id, team.team_id, chat.id, "One", at, _now()),
+                                        asks.admit(asks_ids[1], me.user_id, team.team_id, other.id, "Two", at, _now()))
 
         saved = [r for r in run(both()) if r is not None]
         assert len(saved) == 1
@@ -211,7 +214,7 @@ class TestRunning:
         calls = _fake_turn(monkeypatch, act)
 
         async def go():
-            out = await asks.run_due()
+            out = await asks.run_team(team.team_id)
             await _drain()
             return out
 
@@ -240,7 +243,7 @@ class TestRunning:
         calls = _fake_turn(monkeypatch)
 
         async def go():
-            out = await asks.run_due()
+            out = await asks.run_team(team.team_id)
             await _drain()
             return out
 
@@ -262,12 +265,12 @@ class TestRunning:
         calls = _fake_turn(monkeypatch)
 
         async def go():
-            out = await asks.run_due()
+            out = await asks.run_team(team.team_id)
             await _drain()
             return out
 
         out = run(go())
-        assert _counts(out) == (1, 0, 0) and out["stale"] == 1
+        assert _counts(out) == (1, 0, 0)
         assert out["started"][0]["ask_id"] == ask.id and out["started"][0]["team_id"] == team.team_id
         assert (AiCheckin.get_by_id(dead).state, AiCheckin.get_by_id(dead).reason) == ("failed", "stale")
         assert AiAsk.get_by_id(ask.id).state == "started" and len(calls) == 1
@@ -279,7 +282,7 @@ class TestRunning:
         _fake_turn(monkeypatch)
 
         async def go():
-            out = await asks.run_due()
+            out = await asks.run_team(team.team_id)
             await _drain()
             return out
 
@@ -290,17 +293,17 @@ class TestRunning:
         me, team, chat = mine
         late = _ask(me, team, chat, _now() - asks.GRACE - timedelta(minutes=1))
         calls = _fake_turn(monkeypatch)
-        run(asks.run_due())
+        run(asks.run_team(team.team_id))
         assert (AiAsk.get_by_id(late.id).state, AiAsk.get_by_id(late.id).reason) == ("missed", "late")
 
         budget = _ask(me, team, chat, _now() - timedelta(minutes=1))
         on.setattr(settings, "autopilot_monthly_budget_usd", 0.5)
-        run(asks.run_due())
+        run(asks.run_team(team.team_id))
         assert (AiAsk.get_by_id(budget.id).state, AiAsk.get_by_id(budget.id).reason) == ("skipped", "budget")
 
         gone = _ask(me, team, chat, _now() - timedelta(minutes=1))
         on.setattr(settings, "ai_agent_user_ids", [])
-        run(asks.run_due())
+        run(asks.run_team(team.team_id))
         assert (AiAsk.get_by_id(gone.id).state, AiAsk.get_by_id(gone.id).reason) == ("skipped", "not_allowed")
         assert calls == [] and AiCheckin.select().count() == 0
 
@@ -314,11 +317,75 @@ class TestRunning:
         assert calls == [] and AiCheckin.select().count() == 0
         assert AiAsk.get_by_id(ask.id).state == "cancelled"
 
-    def test_off_on_the_server_nothing_is_read(self, mine, on):
+    def test_off_on_the_server_a_due_ask_is_skipped(self, mine, on):
         me, team, chat = mine
-        _ask(me, team, chat, _now() - timedelta(minutes=1))
+        ask = _ask(me, team, chat, _now() - timedelta(minutes=1))
         on.setattr(settings, "autopilot_enabled", False)
-        assert run(asks.run_due())["off"] is True
+        assert run(asks.run_team(team.team_id))["off"] is True
+        assert (AiAsk.get_by_id(ask.id).state, AiAsk.get_by_id(ask.id).reason) == ("skipped", "off")
+
+    def test_another_team_s_asks_are_left_alone(self, mine, monkeypatch):
+        me, team, chat = mine
+        elsewhere = _team(me, "Elsewhere")
+        ask = _ask(me, elsewhere, chat, _now() - timedelta(minutes=1))
+        calls = _fake_turn(monkeypatch)
+        assert _counts(run(asks.run_team(team.team_id))) == (0, 0, 0)
+        assert calls == [] and AiAsk.get_by_id(ask.id).state == "pending"
+
+
+class TestSteps:
+    """The Ask object's steps (services/ask_flow.py), as the flows service calls them."""
+
+    def _req(self, me, team, chat, at, **kw):
+        fields = dict(ask_id=run(asks._next_id()), user_id=me.user_id, team_id=team.team_id,
+                      conversation_id=chat.id, what="Start Wemby if he plays", due_at=at,
+                      good_until=_now() + timedelta(seconds=13))
+        return ScheduleAsk(**{**fields, **kw})
+
+    def test_store_is_an_upsert_by_id_and_says_when_the_next_one_is_due(self, mine):
+        me, team, chat = mine
+        soon, later = _now() + timedelta(hours=1), _now() + timedelta(hours=2)
+        second = self._req(me, team, chat, later)
+        assert run(ask_flow.store(team.team_id, second)).due_at == later
+        first = self._req(me, team, chat, soon)
+        for _ in range(2):
+            got = run(ask_flow.store(team.team_id, first))
+            assert (got.outcome, got.due_at) == ("stored", soon)
+        assert AiAsk.select().count() == 2
+        got = run(ask_flow.cancel_step(team.team_id, CancelAsk(ask_id=first.ask_id)))
+        assert (got.outcome, got.due_at) == ("cancelled", later)
+
+    def test_a_write_past_its_caller_never_lands(self, mine):
+        me, team, chat = mine
+        req = self._req(me, team, chat, _now() + timedelta(hours=1), good_until=_now() - timedelta(seconds=1))
+        assert run(ask_flow.store(team.team_id, req)).outcome == "late" and AiAsk.select().count() == 0
+
+    def test_a_look_behind_a_running_check_in_comes_back_at_its_stale_time(self, mine, monkeypatch):
+        me, team, chat = mine
+        _ask(me, team, chat, _now() - timedelta(minutes=2))
+        busy = run(checkins._claim(team.team_id, me.user_id, "morning", date.today(), _now(), manual=False,
+                                   now=_now()))
+        _fake_turn(monkeypatch)
+        got = run(ask_flow.run(team.team_id))
+        assert got.outcome == "looked" and got.due_at == AiCheckin.get_by_id(busy).stale_at
+
+    def test_a_check_in_s_end_tells_the_team_s_ask_object(self, mine, monkeypatch):
+        me, team, chat = mine
+        told = []
+
+        async def send(command, key, message, *, idempotency_key):
+            told.append((command.object, command.handler, key))
+            return True
+        monkeypatch.setattr(flows_client, "send", send)
+        ran = _ask(me, team, chat, _now() - timedelta(minutes=3))
+        _ask(me, team, chat, _now() - timedelta(minutes=2))
+        _fake_turn(monkeypatch)
+
+        async def go():
+            await asks.run_team(team.team_id)
+            await _drain()
+        run(go())
+        assert AiAsk.get_by_id(ran.id).state == "started" and told == [("Ask", "look", team.team_id)]
 
 
 class TestViews:
@@ -331,7 +398,7 @@ class TestViews:
         _fake_turn(monkeypatch)
 
         async def go():
-            await asks.run_due()
+            await asks.run_team(team.team_id)
             await _drain()
 
         run(go())
@@ -376,8 +443,9 @@ def test_0055_rollback_applies_and_the_forward_file_restores_it(integration_db):
         assert db.execute_sql("SELECT to_regclass('usr.ai_asks')").fetchone()[0] is None
     finally:
         db.execute_sql(forward)
-        # 0070's due-event trigger went with the table
+        # 0070's due-event trigger went with the table, and comes back with it: 0081 takes it away again
         db.execute_sql((Path(MIGRATIONS_DIR) / "0070__dime_due_events.sql").read_text())
+        db.execute_sql((Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text())
     assert db.execute_sql("SELECT to_regclass('usr.ai_asks')").fetchone()[0] is not None
     check = db.execute_sql("SELECT pg_get_constraintdef(oid) FROM pg_constraint "
                            "WHERE conname = 'ai_checkins_kind_check'").fetchone()[0]
