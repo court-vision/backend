@@ -16,7 +16,8 @@ What the terminal reads to manage a team day to day, one command each:
     POST /v1/week/sample/terminal/{command}            the demo's (services/sample_week/desk.py)
 
 Today's moves are the Week desk's own list (`daily_actions_service`), the changes made are the team's
-activity log (`team_activity_service`), and the news and who has a player are read here. The rest is worked out by the features service on the team's week as ESPN holds it
+activity log (`team_activity_service`), and the news and who has a player are read here. The rest is worked
+out by the features service on the team's week as ESPN holds it
 (`week_desk.terminal_read`, `typestry.features.TerminalRead`): the facts are read here. What an ask can't be
 answered with is refused in the words the terminal prints. Times are in the reader's zone (`tz`).
 """
@@ -70,7 +71,7 @@ from services.games_service import GamesService
 from services.league_overview import team_name
 from services.scheduled_pickup_service import ScheduledPickupService
 from services.team_activity_service import MAX_DAYS as LOG_DAYS
-from services.team_activity_service import IN_FLIGHT, MAX_LIMIT, TeamActivityService
+from services.team_activity_service import IN_FLIGHT, TeamActivityService, is_change
 
 log = get_logger("terminal_reads")
 
@@ -355,6 +356,23 @@ LOG_BY = {"you": "you", "auto_lineup": "auto-lineup", "late_scratch": "late scra
           "espn": "ESPN"}
 UNVERIFIED = "sent; ESPN hadn't shown it yet"
 NEVER_FINISHED = "it never finished"
+# Why a scheduled pickup settled as it did, as the Week desk says it (`REASONS` in its pickups.ts).
+PICKUP_WORDS = {
+    "add_on_waivers": "he's on waivers", "add_locked": "his game has started",
+    "drop_locked": "the player to drop was locked", "drop_missing": "the player to drop had already left the roster",
+    "already_on_roster": "he was already on your roster", "already_rostered": "he was already on your roster",
+    "unavailable": "he was no longer available", "roster_full": "your roster was full",
+    "acquisition_limit": "your league's add limit", "locked_on_day": "his game had started",
+    "deadline": "that day's games started first", "max_attempts": "too many tries",
+    "auth_expired": "your ESPN connection expired", "writer_unavailable": "ESPN couldn't be reached",
+    "provider_error": "ESPN couldn't be reached", "writes_disabled": "roster changes are paused",
+    "espn_rejected": "ESPN refused it", "team_not_found": "the team is no longer connected",
+    "drop_protected": "the player to drop is protected", "protections_unread": "your protected players couldn't be read",
+    "unverified": UNVERIFIED, "dime_off": "Dime is switched off", "dime_paused": "Dime is paused on this team",
+    "dime_not_allowed": "the account no longer has Dime", "dime_not_acting": "daily actions aren't at AI on this team any more",
+    "dime_reserve": "it would have used the add Dime keeps for you",
+}
+SEAT_WORDS = {"no_open_slot": "no open spot", "not_on_board": "ESPN hadn't listed him yet"}
 
 
 def _log_move(m: ActivityMove) -> TerminalLogMove:
@@ -369,25 +387,45 @@ def _picked_up(p: ScheduledPickup) -> list[TerminalLogMove]:
     return [move(p.add, "add"), *([move(p.drop, "drop")] if p.drop is not None else [])]
 
 
+def _settled(p: ScheduledPickup) -> Optional[str]:
+    """Why a pickup wasn't made, or what fell short in one that was: nobody dropped, or left on the bench."""
+    said = PICKUP_WORDS.get(p.reason, p.reason.replace("_", " ")) if p.reason else None
+    if p.status == "failed":
+        return p.detail or said or "ESPN refused it"
+    if p.status != "executed":
+        return said or p.status
+    if p.reason == "drop_protected":
+        said = f"nobody dropped: {said}"
+    # His spot in that day's lineup, when he didn't get one: "seat:<code>[: ESPN's sentence]".
+    code, _, sentence = (p.detail or "").partition("seat:")[2].partition(": ")
+    seat = None
+    if code == "unverified":
+        seat = "ESPN hadn't shown him started yet"
+    elif code:
+        why = SEAT_WORDS.get(code) or (sentence if code != "error" else None) or "he couldn't be started"
+        seat = f"left on the bench: {why}"
+    return "; ".join(s for s in (said, seat) if s) or None
+
+
 def _change(e: ActivityEntry) -> Optional[tuple[list[TerminalLogMove], bool, Optional[str]]]:
-    """What an entry of the activity log changed, whether ESPN has it, and why not; None for one that is
-    no change to the team: a check-in, an email, a lane's own history, an automation that found nothing to do."""
-    if e.write is not None and e.write.status != "noop":
+    """What a change of the activity log did, whether ESPN has it, and why not or what fell short;
+    None for an entry that is no change (`is_change`)."""
+    if not is_change(e):
+        return None
+    if e.write is not None:
         moves = [_log_move(m) for m in e.write.moves]
         if e.write.status in ("applied", "applied_unverified"):
             return moves, True, None if e.write.status == "applied" else UNVERIFIED
         return moves, False, NEVER_FINISHED if e.write.error == IN_FLIGHT else e.write.error or e.write.status
     if e.pickup is not None:
-        made = e.pickup.status == "executed"
-        why = e.pickup.detail or (e.pickup.reason or e.pickup.status).replace("_", " ")
-        return _picked_up(e.pickup), made, None if made else why
+        return _picked_up(e.pickup), e.pickup.status == "executed", _settled(e.pickup)
     if e.espn is not None:
         return [_log_move(m) for m in e.espn.moves], True, None
     return None
 
 
-def log_of(found: TeamActivityData, limit: int, tz: Optional[str], now: datetime) -> TerminalLog:
-    """The team's activity log as `git log` lists it: the changes alone, newest first."""
+def log_of(found: TeamActivityData, tz: Optional[str], now: datetime) -> TerminalLog:
+    """The team's changes as `git log` lists them, newest first."""
     zone = ZoneInfo(tz or ET)
     entries: list[TerminalLogEntry] = []
     for e in found.entries:
@@ -398,16 +436,16 @@ def log_of(found: TeamActivityData, limit: int, tz: Optional[str], now: datetime
         day = e.nba_date.isoformat() if e.nba_date is not None and e.nba_date != nba_date_et(e.at) else None
         entries.append(TerminalLogEntry(id=e.id.replace(":", "", 1), at=moment(e.at, tz, now), by=LOG_BY[e.by],
                                         day=_short(day, weekday=True), moves=moves, ok=ok, why=why))
-    return TerminalLog(since=_short(found.since.astimezone(zone).date().isoformat()) or "", entries=entries[:limit],
-                       more=found.more or len(entries) > limit, espn_read=found.espn_read is not False)
+    return TerminalLog(since=_short(found.since.astimezone(zone).date().isoformat()) or "", entries=entries,
+                       more=found.more, espn_read=found.espn_read is not False)
 
 
 async def changes(team: OwnedTeamContext, n: Optional[int], tz: Optional[str]) -> TerminalLogResp:
     """The changes made to the team lately, ours and those made on ESPN itself."""
     team_week.check_tz(tz)
     now = datetime.now(timezone.utc)
-    found = await TeamActivityService.for_team(team, days=LOG_DAYS, limit=MAX_LIMIT, espn=True, now=now)
-    data = None if found.data is None else log_of(found.data, n or LOG_DEFAULT, tz, now)
+    found = await TeamActivityService.for_team(team, days=LOG_DAYS, limit=n or LOG_DEFAULT, espn=True, changes=True, now=now)
+    data = None if found.data is None else log_of(found.data, tz, now)
     return TerminalLogResp(status=found.status, message=found.message, data=data)
 
 
