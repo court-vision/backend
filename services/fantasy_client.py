@@ -47,6 +47,8 @@ matchup's lanes, with your players' points per game beside them).
 - The Week desk itself is drawn from two more (`services.week_desk`), also on the facts sent:
   `week_desk`, what a press leaves staged and everything the desk shows for it, and
   `week_desk_market`, the free agents weighed against that week.
+- The terminal's step 2b adds its macros (`terminal_macro`, asked by `services.week_desk`): who
+  `@fa:5`, `@worst`, `@out`, `@idle`, `@bench` and `@opp` name on the desk's week as ESPN holds it.
 """
 
 from __future__ import annotations
@@ -98,9 +100,11 @@ TIMEOUTS: Mapping[Route[Any, Any], httpx.Timeout] = {
     # user waits on both
     features.WEEK_DESK: httpx.Timeout(2.0, connect=0.5),
     features.WEEK_DESK_MARKET: httpx.Timeout(2.0, connect=0.5),
+    # A macro is at most 40 weeks worked out (`@fa`), a few milliseconds; the terminal waits on it
+    features.TERMINAL_MACRO: httpx.Timeout(2.0, connect=0.5),
 }
 # The contract says which answers always name the engine state they were priced from (the league's)
-# and which carry none (a team's week, the category scores: they read only the facts sent). It lets
+# and which carry none (a team's week and its macros, the category scores: they read only the facts sent). It lets
 # the rest answer without one, and most of those are still an answer: the day's plan orders by the
 # board's own values (`services.day_plan`), the streamer list by the stored averages
 # (`services.stream_rank`), a draft board, its recap and the mock seats stand on the blend or the

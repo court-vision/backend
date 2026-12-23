@@ -13,7 +13,7 @@ from freezegun import freeze_time
 from typestry import features
 
 from api.deps import OwnedTeamContext
-from core.errors import AppError, NotFoundError
+from core.errors import AppError, BadRequestError, NotFoundError
 from core.inflight import provider_write
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupMoveResult, LineupPlanData, LineupPlanResp
@@ -91,8 +91,9 @@ def desk(monkeypatch):
         asked["live"] += 1
         return state.live(held)
 
-    async def with_today(team, held):
+    async def with_today(team, held, *, strict=False):
         asked["today"] += 1
+        asked["strict"] = strict
         return state.today(held)
 
     async def get_score_history(team_id, period=None):
@@ -149,7 +150,9 @@ def desk(monkeypatch):
     sent = serve(monkeypatch, {
         features.WEEK_DESK: lambda p: whole(features.DeskView, {"choices": p["choices"], "ms": 4.6}),
         features.WEEK_DESK_MARKET: lambda p: whole(features.PoolAnswer, {
-            "rows": [{"player": f["player_id"]} for f in p["pool"]], "ms": 16.0})})
+            "rows": [{"player": f["player_id"]} for f in p["pool"]], "ms": 16.0}),
+        features.TERMINAL_MACRO: lambda p: whole(features.MacroAnswer, {
+            "picks": [{"player": {"espnId": f["player_id"]}} for f in p["pool"]], "about": p["ask"]["name"], "ms": 0.4})})
 
     def ask(**kw):
         return asyncio.run(svc.desk(TEAM, WeekDeskReq.model_validate(kw)))
@@ -157,7 +160,10 @@ def desk(monkeypatch):
     def search(**kw):
         return asyncio.run(svc.market(TEAM, WeekDeskMarketReq.model_validate(kw)))
 
-    yield SimpleNamespace(asked=asked, state=state, sent=sent, ask=ask, search=search)
+    def macro(name, **kw):
+        return asyncio.run(svc.terminal_macro(TEAM, name, **kw))
+
+    yield SimpleNamespace(asked=asked, state=state, sent=sent, ask=ask, search=search, macro=macro)
     week_hold.clear()
 
 
@@ -410,3 +416,92 @@ def test_one_free_agent_s_drops_name_him_even_off_the_list(desk):
 def test_an_ask_that_names_no_subject_is_refused(ask):
     with pytest.raises(ValueError):
         WeekDeskMarketReq.model_validate(ask)
+
+
+# ---- the terminal's macros ----
+
+
+def test_a_macro_reads_today_s_lineup_again_on_the_week_kept(desk):
+    desk.ask(read="all")
+    r = desk.macro("bench", day=2, tz="America/Chicago")
+    assert r.data == {"picks": [], "about": "bench"}                # the service's own timings left out
+    assert reads(desk) == (1, 1, 1) and desk.asked["streamers"] == []
+    route, sent = desk.sent[-1]
+    assert route is features.TERMINAL_MACRO and sent["pool"] == []
+    assert sent["ask"] == {"name": "bench", "n": None, "day": 2, "tz": "America/Chicago"}
+    # What a drop is checked against: the lanes, the pickups waiting, the protections.
+    assert sent["desk"]["protected"] == [WEMBY] and sent["desk"]["pickups"][0]["drop"] == BENCH
+    assert sent["week"] == body()
+
+
+def test_a_macro_with_no_week_kept_reads_it_whole(desk):
+    desk.macro("opp")
+    assert reads(desk) == (1, 0, 0)
+
+
+def test_fa_weighs_the_market_s_search(desk):
+    r = desk.macro("fa", n=5)
+    assert [p["player"]["espnId"] for p in r.data["picks"]] == [NEW, 99]
+    assert desk.asked["streamers"] == [(StreamerMode.WEEK, None, 150)]
+    assert desk.asked["games"][-1][0] == ["MEM"]                    # who the pool's teams play
+    assert desk.sent[-1][1]["ask"]["n"] == 5
+    desk.macro("fa")
+    assert len(desk.asked["streamers"]) == 1                        # the search is kept, as the market's
+
+
+def test_a_team_with_no_matchup_now_names_nobody(desk):
+    desk.state.body = None
+    r = desk.macro("worst")
+    assert r.data is None and r.message == "No current matchup found"
+    assert desk.sent == []
+
+
+def test_a_macro_never_names_anyone_on_a_lineup_held_from_before(desk):
+    desk.ask(read="all")
+
+    def unread(held):
+        raise svc.team_week.LineupUnread()
+    desk.state.today = unread
+    r = desk.macro("bench", day=2)
+    assert desk.asked["strict"] is True
+    assert r.data == {"error": svc.LINEUP_UNREAD}
+    assert desk.sent[-1][0] is features.WEEK_DESK                      # the service wasn't asked
+
+
+def test_a_macro_whose_whole_week_can_t_be_read_again_says_so(desk):
+    desk.ask(read="all")
+    week_hold_kept = desk.asked["whole"]
+
+    async def broken(team):
+        raise RuntimeError("ESPN is down")
+    desk.state.today = lambda held: None                            # today's board moved: read it whole
+    svc.team_week.read_facts, kept = broken, svc.team_week.read_facts
+    try:
+        r = desk.macro("idle", day=2)
+    finally:
+        svc.team_week.read_facts = kept
+    assert r.data == {"error": svc.LINEUP_UNREAD} and desk.asked["whole"] == week_hold_kept
+
+
+def test_a_bye_names_nobody_even_when_the_search_fails(desk, monkeypatch):
+    desk.state.body = None
+
+    async def failing(**kw):
+        raise RuntimeError("search down")
+    monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(failing))
+    r = desk.macro("fa")
+    assert r.data is None and r.message == "No current matchup found"
+
+
+def test_a_failing_search_still_fails_fa_when_there_is_a_week(desk, monkeypatch):
+    async def failing(**kw):
+        raise RuntimeError("search down")
+    monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(failing))
+    with pytest.raises(RuntimeError):
+        desk.macro("fa")
+
+
+def test_a_macro_s_time_zone_must_be_one(desk):
+    with pytest.raises(BadRequestError):
+        desk.macro("bench", tz="Mars/Olympus")
+    assert desk.sent == []

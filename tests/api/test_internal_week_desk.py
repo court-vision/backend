@@ -33,7 +33,7 @@ def week(monkeypatch):
     """The week as kept; `.reads` is how much of it each ask read again."""
     seen = SimpleNamespace(reads=[])
 
-    async def read(team, how):
+    async def read(team, how, *, strict=False):
         seen.reads.append(how)
         return svc.Week(body=BODY, read_at=1, history=[], boards_id="b1")
 
@@ -139,3 +139,42 @@ def test_somebody_else_s_team_is_not_shown(authed_client, week, monkeypatch, pat
     r = authed_client.post(f"/v1/internal/teams/7/{path}")
     assert r.status_code == 404 and r.json()["error_code"] == "TEAM_NOT_FOUND"
     assert week.reads == []
+
+
+# ---- GET /v1/internal/terminal/{id}/macros/{name} ----
+
+
+WEMBY = {"name": "Victor Wembanyama", "team": "SAS", "pos": "C", "nbaId": 1641705, "espnId": 5104157, "where": "roster"}
+
+
+def macro_answer(payload):
+    ask = payload["ask"]
+    return {"picks": [{"player": WEMBY, "note": "BE · LAL 6:30P"}], "about": f"{ask['name']} on {ask['day']} in {ask['tz']}",
+            "ms": 0.3}
+
+
+@pytest.mark.api
+def test_a_macro_goes_to_the_service_with_the_prompt_s_day_and_zone(authed_client, owned, week, monkeypatch):
+    asked = serve(monkeypatch, {features.TERMINAL_MACRO: macro_answer})
+    r = authed_client.get("/v1/internal/terminal/7/macros/bench", params={"day": 2, "tz": "America/Chicago"})
+    assert r.status_code == 200, r.text
+    assert r.json()["data"] == {"picks": [{"player": WEMBY, "note": "BE · LAL 6:30P"}], "about": "bench on 2 in America/Chicago"}
+    assert asked[0][1]["ask"] == {"name": "bench", "n": None, "day": 2, "tz": "America/Chicago"}
+    assert week.reads == ["lineup"]
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("path", ["macros/best", "macros/fa?n=26", "macros/fa?n=0", "macros/out?day=14",
+                                  "macros/bench?tz=Mars/Olympus"])
+def test_a_macro_out_of_shape_is_refused_before_anything_is_read(authed_client, owned, week, monkeypatch, path):
+    asked = serve(monkeypatch, {features.TERMINAL_MACRO: macro_answer})
+    r = authed_client.get(f"/v1/internal/terminal/7/{path}")
+    assert r.status_code in (400, 422), r.text
+    assert week.reads == [] and asked == []
+
+
+@pytest.mark.api
+def test_a_macro_on_a_day_the_week_doesn_t_have_is_the_caller_s_400(authed_client, owned, week, monkeypatch):
+    serve(monkeypatch, {features.TERMINAL_MACRO: refuse})
+    r = authed_client.get("/v1/internal/terminal/7/macros/out", params={"day": 6})
+    assert r.status_code == 400 and r.json()["error_code"] == "WEEK_BAD_ASK"
