@@ -299,7 +299,8 @@ def test_the_facts_beside_the_week(desk):
     assert facts["schedules"]["MEM"][0]["opponent"] == "SAS"
     assert desk.asked["games"] == [(["MEM"], date(2026, 12, 21), date(2026, 12, 23))]
     assert facts["lanes"][0]["holder"]["player_id"] == BENCH and facts["lanes"][0]["status"] == "active"
-    assert facts["pickups"] == [{"add": {"id": NEW, "name": "New Guy"}, "drop": BENCH, "date": "2026-12-23"}]
+    assert facts["pickups"] == [{"id": 5, "lane": False, "add": {"id": NEW, "name": "New Guy"}, "drop": BENCH,
+                                 "date": "2026-12-23"}]
     assert facts["protected"] == [WEMBY]
     assert facts["adds"] == {"per": "matchup", "limit": 7, "matchup_used": 2}
     assert facts["history"][0]["day_of_matchup"] == 0 and desk.asked["history"] == [(7, 10)]
