@@ -5,6 +5,7 @@ nothing about lineups, drops, adds or the score is worked out there or here.
 
     POST /teams/{team_id}/desk          -> desk(team, ask)      a press and everything the desk draws after it
     POST /teams/{team_id}/desk/market   -> market(team, ask)    the free agents weighed against that week
+    GET  /terminal/{team_id}/macros/{name} -> terminal_macro(team, name, ...)    who a terminal macro names
 
 What goes with each ask (`fantasy::desk::state::DeskFacts`, beside the week's own facts):
 
@@ -20,6 +21,12 @@ What goes with each ask (`fantasy::desk::state::DeskFacts`, beside the week's ow
 - **The free agents the ask names**, as the searches gave them to the browser, with their teams'
   games over the week for who they play.
 - **Today's moves on screen**, as the browser was given them: staging one is the service's to do.
+
+The terminal's macros (`@fa:5`, `@worst`, `@out`, `@idle`, `@bench`, `@opp`; the terminal's step 2b)
+are answered on the same week with nothing staged: the terminal sends what it changes straight to
+ESPN, never to the tray. Each reads today's lineup and tonight's box scores again (`Read` "lineup"),
+and never names anyone on a lineup held from before: a board ESPN won't give now is the macro's
+`error`. `@fa` weighs the market's own search.
 
 Autoslot's plan for today is the lineup editor's own fill (`LineupEditorService.plan_today`), which
 knows ESPN's locks and Dime's pins; the service plans the other days. When ESPN's board isn't the one
@@ -46,6 +53,7 @@ from schemas.common import ApiStatus
 from schemas.scheduled_pickup import ScheduledPickup
 from schemas.stream_lane import StreamLane
 from schemas.streamer import StreamerMode, StreamerPlayerResp
+from schemas.team_week import MacroName, TerminalMacroResp
 from schemas.week_desk import (
     ActAutoslot,
     Read,
@@ -69,6 +77,7 @@ log = get_logger("week_desk")
 
 DESK = "week_desk"
 MARKET = "week_desk_market"
+MACRO = "terminal_macro"
 
 WEEK = "week"
 # The market's free agents: the service weighs the best 150 of a list.
@@ -135,11 +144,12 @@ async def _history(team: OwnedTeamContext, week: Mapping[str, Any]) -> list[dict
     return points
 
 
-async def _again(team: OwnedTeamContext, body: dict[str, Any], read: Read) -> tuple[Optional[dict[str, Any]], bool]:
+async def _again(team: OwnedTeamContext, body: dict[str, Any], read: Read,
+                 strict: bool = False) -> tuple[Optional[dict[str, Any]], bool]:
     """The kept facts with the parts `read` names read again, and whether they were. No facts: the
-    whole week has to be read."""
+    whole week has to be read. `strict`: today's board must be read now (`team_week.with_today`)."""
     if read == "lineup":
-        body = await team_week.with_today(team, body)
+        body = await team_week.with_today(team, body, strict=strict)
         if body is None:
             return None, False
     try:
@@ -149,17 +159,18 @@ async def _again(team: OwnedTeamContext, body: dict[str, Any], read: Read) -> tu
         return body, False
 
 
-async def _week(team: OwnedTeamContext, read: Read) -> Union[Week, NoWeek]:
+async def _week(team: OwnedTeamContext, read: Read, *, strict: bool = False) -> Union[Week, NoWeek]:
     """The team's week, read again as far as `read` says. Raises the provider's errors when the
     whole week has to be read and can't be, unless a timer asked: it gets the week that was kept, as
-    old as it is."""
+    old as it is. `strict` (the terminal's asks) never falls back on a kept read: today's board that
+    can't be read now raises `team_week.LineupUnread`, and so does a whole week that can't be."""
     stamp = write_stamp()
     kept = None if read == "all" else await week_hold.take(team.user_id, team.team_id, WEEK)
     week = Week(**kept) if kept is not None else None
     if week is not None and read == "kept":
         return week
     if week is not None and _now_ms() - week.whole_at < WHOLE_FOR_S * 1000:
-        body, fresh = await _again(team, week.body, read)
+        body, fresh = await _again(team, week.body, read, strict)
         if body is not None:
             week = replace(week, body=body, read_at=_now_ms() if fresh else week.read_at,
                            boards_id=boards_id(body["boards"]))
@@ -170,6 +181,8 @@ async def _week(team: OwnedTeamContext, read: Read) -> Union[Week, NoWeek]:
     except Exception as exc:
         if week is None:
             raise
+        if strict:
+            raise team_week.LineupUnread() from exc
         log.warning("week_desk_whole_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
         return week
     if facts.body is None:
@@ -421,3 +434,41 @@ async def market(team: OwnedTeamContext, ask: WeekDeskMarketReq) -> WeekDeskMark
     return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(pool['rows'])} free agents",
                               data=await weigh(week, await _facts(team, week, ask, pool["rows"]), pool, ask,
                                                {"team_id": team.team_id}))
+
+
+# ------------------------------- the terminal's macros ------------------------------- #
+
+
+# What a macro answers when today's board can't be read from ESPN now: it names nobody on a lineup
+# held from before.
+LINEUP_UNREAD = "today's lineup can't be read from ESPN just now: try again in a minute"
+
+
+def _check_macro(answer: Mapping[str, Any]) -> None:
+    if not isinstance(answer.get("picks"), list) and not isinstance(answer.get("error"), str):
+        raise ValueError("an answer with neither picks nor an error")
+
+
+async def terminal_macro(team: OwnedTeamContext, name: MacroName, *, day: Optional[int] = None,
+                         n: Optional[int] = None, tz: Optional[str] = None) -> TerminalMacroResp:
+    """Who one of the terminal's macros names on the team's week as ESPN holds it, each with a note,
+    or why it names nobody. `day` is the prompt's day (none: today), `n` how many `@fa` names (10),
+    `tz` the zone tip times are in (ET). A time zone that isn't one is a 400 TZ_INVALID, a day the week
+    doesn't have a 400 WEEK_BAD_ASK; a team with no matchup now answers with no data."""
+    team_week.check_tz(tz)
+    reads = [_week(team, "lineup", strict=True), *([_pool(team, None)] if name == "fa" else [])]
+    week, *pool = await asyncio.gather(*reads, return_exceptions=True)
+    if isinstance(week, team_week.LineupUnread):
+        return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}", data={"error": LINEUP_UNREAD})
+    if isinstance(week, BaseException):
+        raise week
+    if isinstance(week, NoWeek):                    # a bye: no matchup, whatever the search said
+        return TerminalMacroResp(status=week.status, message=week.message, data=None)
+    if pool and isinstance(pool[0], BaseException):
+        raise pool[0]
+    rows = pool[0]["rows"] if pool else []
+    facts = await _facts(team, week, WeekDeskBase(), rows)
+    answer = await _answer(MACRO, {
+        "week": week.body, "desk": facts, "pool": rows, "ask": {"name": name, "n": n, "day": day, "tz": tz},
+    }, {"team_id": team.team_id}, _check_macro)
+    return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}", data=answer)
