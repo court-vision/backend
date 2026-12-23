@@ -198,6 +198,14 @@ def test_a_players_news_opens_with_whether_he_plays(news):
         asyncio.run(svc.news(None, player=5))
 
 
+@pytest.mark.unit
+def test_the_box_scores_code_isnt_printed_as_an_injury():
+    found = {"game_date": "2026-12-22", "has_game": True, "verdict": "out", "decided_by": "nba_boxscore",
+             "reason": "INACTIVE_INJURY", "expected_return": None, "changed_at": None}
+    verdict = svc._verdict(found, None, NOW)
+    assert (verdict.word, verdict.why, verdict.source) == ("out", None, "the NBA box score")
+
+
 def week_of(live, days=()):
     return week_desk.Week(body={"week": {"matchup_period": 10, "days": list(days)}, "live": live, "matchup": None,
                                 "boards": None, "today_day": None, "verdicts": []}, read_at=1, history=[], boards_id="b")

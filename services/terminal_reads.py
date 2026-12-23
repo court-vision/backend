@@ -279,7 +279,9 @@ def _verdict(found: Optional[Mapping[str, Any]], tz: Optional[str], now: datetim
     changed = found["changed_at"]
     return TerminalVerdict(
         word=found["verdict"].replace("_", " "), day=_short(found["game_date"], weekday=True) if found["has_game"] else None,
-        why=found["reason"], source=SOURCE_WORDS.get(found["decided_by"], found["decided_by"]),
+        # the box score's reason is a code (INACTIVE_INJURY), not an injury
+        why=found["reason"] if found["decided_by"] != "nba_boxscore" else None,
+        source=SOURCE_WORDS.get(found["decided_by"], found["decided_by"]),
         back=_short(found["expected_return"]), since=moment(changed and datetime.fromisoformat(changed), tz, now))
 
 

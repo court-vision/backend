@@ -15,6 +15,7 @@ from schemas.common import ApiModel, BaseResponse
 from schemas.matchup import PastWeek
 from schemas.scheduled_pickup import ScheduledPickupListData
 from schemas.stream_lane import LaneNotify, StreamLaneListData, StreamLanePlan
+from schemas.team_week import MAX_DAYS, MAX_FA, TZ_MAX, TerminalPlanReq
 from schemas.teams import ScheduleGame
 from schemas.week_desk import Moves, WeekDeskData, WeekDeskMarketReq, WeekDeskReq
 
@@ -130,3 +131,38 @@ class SampleWeekData(ApiModel):
 
 class SampleWeekResp(BaseResponse):
     data: Optional[SampleWeekData] = None
+
+
+# ------------------------------- the terminal on the demo ------------------------------- #
+# The terminal pane's asks of the sample (services/sample_week/terminal.py), each a real team's own
+# (schemas/team_week.py) with what was sent in the demo so far.
+
+Tz = Annotated[Optional[str], Field(default=None, max_length=TZ_MAX,
+                                    description="IANA time zone for tip times (America/Chicago); default ET")]
+
+
+class SampleTerminalWeekReq(SampleBase):
+    tz: Tz = None
+    market: bool = Field(default=False, description="Also name the sample's free agents")
+
+
+class SampleTerminalMacroReq(SampleBase):
+    day: Optional[int] = Field(default=None, ge=0, lt=MAX_DAYS,
+                               description="The day the prompt is in, by index in the week; default today")
+    n: Optional[int] = Field(default=None, ge=1, le=MAX_FA, description="How many `@fa` names; default 10")
+    tz: Tz = None
+
+
+class SampleTerminalPlanReq(SampleBase, TerminalPlanReq):
+    """A write the terminal asks to plan on the sample."""
+
+
+class SampleTerminalPlanData(ApiModel):
+    plan: dict[str, Any] = Field(description="What the write does, as the shell prints it (`Plan`), without an id: "
+                                             "the sample keeps no plans")
+    # An object, as `SentLane.plan` is: a model both asked with and answered is documented twice.
+    sent: dict[str, Any] = Field(description="What a `y` adds to `sent`: a lineup, roster or pickup send")
+
+
+class SampleTerminalPlanResp(BaseResponse):
+    data: Optional[SampleTerminalPlanData] = None
