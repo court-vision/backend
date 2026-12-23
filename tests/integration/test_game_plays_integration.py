@@ -66,7 +66,8 @@ def test_a_play_says_when_it_happened():
     data = get().data
 
     assert [p.happened_at for p in data.plays] == [at, None]
-    assert data.model_dump(mode="json")["plays"][0]["happened_at"] == "2026-12-21T01:12:33Z"
+    # Sent with its zone, whichever one the database speaks in.
+    assert datetime.fromisoformat(data.model_dump(mode="json")["plays"][0]["happened_at"]) == at
 
 
 def test_only_the_games_own_plays_come_back():
