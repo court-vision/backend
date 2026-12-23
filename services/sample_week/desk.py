@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 
 from core.errors import NotFoundError
 from schemas.common import ApiStatus
@@ -41,25 +41,22 @@ from schemas.stream_lane import (
 )
 from schemas.week_desk import WeekDeskBase, WeekDeskMarketResp
 from services import day_plan, fantasy_client, week_desk
+from services.acquisitions import budget_block
 from services.daily_actions_service import (
     STREAMABLE_RATIO,
     DropValue,
     TransactionSuggestion,
     build_actions,
     drop_candidates,
+    has_open_seat,
 )
 from services.lineup_editor_service import planner_players, slot_counts_of, unfilled_results
-from services.lineup_planner import IR_SLOT_ID
 from services.sample_week import week as sample
 from services.scheduled_pickup_service import et_at
 from services.stream_lane_service import (
-    MAX_LANES,
     LaneDay,
     PendingPickup,
     PoolPlayer,
-    StreamLaneExists,
-    StreamLaneInvalid,
-    StreamLaneLimit,
     active_slots,
     first_open_period,
     lane_budget,
@@ -90,9 +87,10 @@ def _finished(period: int) -> week_desk.Week:
     return week_desk.Week(body=body, read_at=READ_AT, history=[], boards_id=week_desk.boards_id(None))
 
 
-def _facts(state: sample.State, week: week_desk.Week, ask: WeekDeskBase) -> dict[str, Any]:
+def _facts(state: sample.State, week: week_desk.Week, ask: WeekDeskBase,
+           pool: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
     schedules = sample.about().schedules
-    named = {f.team for f in ask.free_agents}
+    named = {f.team for f in ask.free_agents} | {f["team"] for f in pool}
     return {**week_desk.desk_facts(
         week, ask, now=sample.NOW, lanes=state.lanes, pickups=state.pickups, protected=state.protected,
         schedules={t: [g.model_dump(mode="json") for g in schedules.get(t, [])] for t in named}), "sample": True}
@@ -144,18 +142,27 @@ async def market(ask: SampleMarketReq) -> WeekDeskMarketResp:
     state = sample.after(ask.sent)
     week, pool = _week(state), week_desk.pool_of(_pool(state, ask.day))
     return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(pool['rows'])} free agents",
-                              data=await week_desk.weigh(week, _facts(state, week, ask), pool, ask, CONTEXT))
+                              data=await week_desk.weigh(week, _facts(state, week, ask, pool["rows"]), pool,
+                                                         ask, CONTEXT))
 
 
 def _swap(state: sample.State, board: LineupState) -> Optional[TransactionSuggestion]:
-    """The day's pickup: the best free agent who plays tonight, for the weakest player who doesn't, when
-    he is worth it."""
-    idle = drop_candidates(board, {p.player_id: p.ir_eligible for p in planner_players(board)}, state.protected)
+    """The day's pickup: the best free agent who plays tonight, into an open spot, or for the weakest
+    player who doesn't play when he is worth it. A player already dropped plays tonight out, and can't
+    be dropped again."""
+    stays = {p["id"] for p in state.roster}
+    idle = [p for p in drop_candidates(board, {p.player_id: p.ir_eligible for p in planner_players(board)},
+                                       state.protected) if p.player_id in stays]
     tonight = [f for f in state.free_agents()
                if f.live_day is not None and not f.injured and f.acquisition_status == "free_agent"]
-    if not idle or not tonight:
+    if not tonight:
         return None
-    pick, drop = max(tonight, key=lambda f: f.live_day), min(idle, key=lambda p: p.live_season)
+    pick = max(tonight, key=lambda f: f.live_day)
+    if has_open_seat(sample.board(state, sample.TODAY + 1)):
+        return TransactionSuggestion(pick, None)
+    if not idle:
+        return None
+    drop = min(idle, key=lambda p: p.live_season)
     if pick.live_day < STREAMABLE_RATIO * drop.live_season:
         return None
     return TransactionSuggestion(pick, drop, DropValue(drop.live_season, True))
@@ -166,12 +173,15 @@ async def actions(ask: SampleBase) -> DailyActionsResp:
     state = sample.after(ask.sent)
     board = sample.board(state, sample.TODAY)
     planned = await _plan_day(board, ir=True)
-    swap = _swap(state, board)
+    adds_blocked = budget_block(board.acquisitions, sample.DATES[sample.TODAY],
+                                pending=[p.nba_date for p in state.pickups])
+    swap = _swap(state, board) if adds_blocked is None else None
     found = build_actions(board, planned.fill, planned.ir, swap,
                           pickup_game=sample.game_on(swap.pickup.team, sample.TODAY) if swap else None)
     return DailyActionsResp(status=ApiStatus.SUCCESS, message=f"{len(found)} action(s) today", data=DailyActionsData(
         lineup=board, roster_version=board.roster_version, scoring_period_id=board.scoring_period_id,
-        nba_date=board.nba_date, can_write=True, unfilled=unfilled_results(planned.fill), actions=found))
+        nba_date=board.nba_date, can_write=True, unfilled=unfilled_results(planned.fill), actions=found,
+        adds_blocked=adds_blocked))
 
 
 def _lane_days(first: int) -> list[LaneDay]:
@@ -191,24 +201,11 @@ def _lane_pool(state: sample.State) -> list[PoolPlayer]:
             for f in state.free_agents() if f.player_id not in reserved]
 
 
-def _holder(state: sample.State, board: LineupState, player_id: int) -> int:
-    """The player whose spot a new lane would stream; raises where a real one couldn't."""
-    if any(o.holder.player_id == player_id for o in state.lanes):
-        raise StreamLaneExists()
-    if len(state.lanes) >= MAX_LANES:
-        raise StreamLaneLimit()
-    held = next((p for p in board.players if p.player_id == player_id), None)
-    if held is None or held.lineup_slot_id == IR_SLOT_ID or player_id in state.protected \
-            or any(p.drop and p.drop.player_id == player_id for p in state.pickups):
-        raise StreamLaneInvalid()
-    return player_id
-
-
 async def lane_plan(ask: SampleLaneReq) -> StreamLanePlanResp:
     """What a stream lane on a player's spot would do, planned with the lanes already running."""
     state = sample.after(ask.sent)
-    board = sample.board(state, sample.TODAY)
-    holder = _holder(state, board, ask.player_id)
+    board = sample.board(state, sample.TODAY + 1)       # a lane starts tomorrow, on tomorrow's roster
+    holder = sample.lane_spot(state, ask.player_id)
     now = sample.NOW.astimezone(timezone.utc)
     first = first_open_period(_lane_days(sample.TODAY)[0], now) - sample.period_of(0)
     days = _lane_days(first)

@@ -209,6 +209,24 @@ def test_another_matchup_under_the_desk_reads_the_whole_week(desk):
     assert reads(desk) == (2, 1, 0)
 
 
+def test_a_desk_left_open_reads_the_whole_week_again_every_so_often(desk, monkeypatch):
+    clock = [1_800_000_000_000]
+    monkeypatch.setattr(svc, "_now_ms", lambda: clock[0])
+    desk.ask(read="all")
+    for _ in range(5):                                   # a timer's reads don't make the rest of it new
+        clock[0] += 150_000
+        desk.ask(read="live")
+    assert reads(desk) == (1, 5, 0)
+    clock[0] += 150_000
+    desk.ask()                                           # nor does a press wait for it
+    assert reads(desk) == (1, 5, 0)
+    desk.ask(read="live")
+    assert reads(desk) == (2, 5, 0)
+    clock[0] += 150_000
+    desk.ask(read="live")
+    assert reads(desk) == (2, 6, 0)
+
+
 def test_a_timer_s_read_that_fails_leaves_the_week_and_its_age(desk):
     first = desk.ask(read="all")
 
@@ -218,6 +236,20 @@ def test_a_timer_s_read_that_fails_leaves_the_week_and_its_age(desk):
     desk.state.live = down
     again = desk.ask(read="live")
     assert again.data.read_at == first.data.read_at and reads(desk) == (1, 1, 0)
+
+
+def test_a_timer_that_can_t_read_the_whole_week_leaves_the_one_kept(desk, monkeypatch):
+    first = desk.ask(read="all")
+
+    async def down(team):
+        raise AppError("PROVIDER_UNAVAILABLE", "ESPN is down", status_code=502)
+
+    monkeypatch.setattr(svc.team_week, "read_facts", down)
+    desk.state.today = lambda b: None                    # today's lineup changed under the desk
+    again = desk.ask(read="lineup")
+    assert again.data.read_at == first.data.read_at and again.data.period == 10
+    with pytest.raises(AppError):                        # asked for the whole week, it says it can't
+        desk.ask(read="all")
 
 
 def test_a_press_after_a_write_reads_the_week_again(desk):
@@ -311,6 +343,13 @@ def test_today_s_fill_made_on_a_newer_lineup_reads_the_week_first(desk):
     assert desk.sent[1][1]["week"]["boards"][1]["roster_version"] == "v2"
 
 
+def test_a_fill_made_on_a_lineup_that_changed_again_is_not_used(desk):
+    desk.ask(read="all")
+    desk.state.plan, desk.state.body = plan(version="v2"), body(version="v3")
+    r = desk.ask(act={"do": "autoslot", "days": [1]})
+    assert desk.sent[-1][1]["act"]["today"] is None and "changed" in r.data.plan_error
+
+
 def test_a_today_that_can_t_be_planned_is_left_alone_and_says_why(desk):
     desk.state.plan = AppError("PROVIDER_UNAVAILABLE", "ESPN is down", status_code=502)
     r = desk.ask(read="all", act={"do": "autoslot", "days": [1, 2]})
@@ -354,6 +393,7 @@ def test_the_market_searches_once_and_weighs_on_every_ask(desk):
 def test_a_day_s_market_is_a_search_of_its_own(desk):
     desk.search(ask="day", day=2)
     assert desk.asked["streamers"] == [(StreamerMode.DAILY, 2, 150)]
+    assert desk.asked["games"][-1][0] == ["MEM"]                    # the list's own teams
     assert desk.sent[-1][1]["ask"] == {"ask": "day", "day": 2}
 
 

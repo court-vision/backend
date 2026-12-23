@@ -31,7 +31,7 @@ import asyncio
 import hashlib
 import json
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from typing import Any, Callable, Collection, Mapping, Optional, Sequence, Union
 
@@ -74,6 +74,9 @@ WEEK = "week"
 # The market's free agents: the service weighs the best 120 of a list.
 POOL_SIZE = 150
 POOL_TTL_S = 5 * 60.0
+# The desk's timers read tonight's scores and today's lineup again. The later days and the stored
+# scores come only with the whole week, so a timer reads it all once it was last read this long ago.
+WHOLE_FOR_S = 15 * 60.0
 # All the desk reads beside a finished week: nothing on it moves.
 FINISHED: Mapping[str, Any] = {"finished": True}
 
@@ -85,6 +88,7 @@ class Week:
     read_at: int                                 # epoch ms
     history: list[dict[str, Any]]                # the matchup's stored scores, one a morning
     boards_id: str
+    whole_at: int = 0                            # epoch ms: when all of it was read, not only a part
 
 
 @dataclass(frozen=True)
@@ -147,24 +151,32 @@ async def _again(team: OwnedTeamContext, body: dict[str, Any], read: Read) -> tu
 
 async def _week(team: OwnedTeamContext, read: Read) -> Union[Week, NoWeek]:
     """The team's week, read again as far as `read` says. Raises the provider's errors when the
-    whole week has to be read and can't be."""
+    whole week has to be read and can't be, unless a timer asked: it gets the week that was kept, as
+    old as it is."""
     stamp = write_stamp()
     kept = None if read == "all" else await week_hold.take(team.user_id, team.team_id, WEEK)
     week = Week(**kept) if kept is not None else None
     if week is not None and read == "kept":
         return week
-    if week is not None:
+    if week is not None and _now_ms() - week.whole_at < WHOLE_FOR_S * 1000:
         body, fresh = await _again(team, week.body, read)
         if body is not None:
-            week = Week(body=body, read_at=_now_ms() if fresh else week.read_at, history=week.history,
-                        boards_id=boards_id(body["boards"]))
+            week = replace(week, body=body, read_at=_now_ms() if fresh else week.read_at,
+                           boards_id=boards_id(body["boards"]))
             await week_hold.keep(team.user_id, team.team_id, WEEK, asdict(week), stamp)
             return week
-    facts = await team_week.read_facts(team)
+    try:
+        facts = await team_week.read_facts(team)
+    except Exception as exc:
+        if week is None:
+            raise
+        log.warning("week_desk_whole_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
+        return week
     if facts.body is None:
         return NoWeek(facts.status, facts.message)
-    week = Week(body=facts.body, read_at=_now_ms(), history=await _history(team, facts.body["week"]),
-                boards_id=boards_id(facts.body["boards"]))
+    now = _now_ms()
+    week = Week(body=facts.body, read_at=now, history=await _history(team, facts.body["week"]),
+                boards_id=boards_id(facts.body["boards"]), whole_at=now)
     await week_hold.keep(team.user_id, team.team_id, WEEK, asdict(week), stamp)
     return week
 
@@ -247,9 +259,11 @@ def desk_facts(week: Week, ask: WeekDeskBase, *, now: datetime, lanes: Sequence[
     }
 
 
-async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase) -> dict[str, Any]:
+async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase,
+                 pool: Sequence[Mapping[str, Any]] = ()) -> dict[str, Any]:
+    """`pool`: the market's free agents, whose schedules are read with those of the ones named."""
     dates = _dates(week)
-    teams = sorted({f.team for f in ask.free_agents if f.team})
+    teams = sorted({t for t in [*(f.team for f in ask.free_agents), *(f["team"] for f in pool)] if t})
 
     async def games() -> dict[str, list[dict[str, Any]]]:
         return await run_db("week_desk.games", _games, teams, dates[0], dates[-1]) if teams else {}
@@ -328,6 +342,9 @@ async def _today_plan(team: OwnedTeamContext, week: Week) -> tuple[Union[Week, N
         return week, None, found.message
     if plan.roster_version != _board_today(week)["roster_version"]:
         week = await _week(team, "all")
+        board = _board_today(week) if isinstance(week, Week) else None
+        if board is None or board["roster_version"] != plan.roster_version:
+            return week, None, "Your lineup changed on ESPN while it was being planned: try again."
     return week, [[m.player_id, m.to_slot_id] for m in plan.moves], None
 
 
@@ -402,5 +419,5 @@ async def market(team: OwnedTeamContext, ask: WeekDeskMarketReq) -> WeekDeskMark
     if isinstance(week, NoWeek):
         return WeekDeskMarketResp(status=week.status, message=week.message, data=None)
     return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(pool['rows'])} free agents",
-                              data=await weigh(week, await _facts(team, week, ask), pool, ask,
+                              data=await weigh(week, await _facts(team, week, ask, pool["rows"]), pool, ask,
                                                {"team_id": team.team_id}))

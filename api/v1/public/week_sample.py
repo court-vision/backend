@@ -21,6 +21,8 @@ router = APIRouter(prefix="/week/sample", tags=["week"])
 
 # A press is one ask, and someone trying the desk presses often.
 SAMPLE_RATE_LIMIT = "300/minute"
+# A lane plan is a search, the one costly ask here, and real teams' plans run on the same server.
+LANE_PLAN_RATE_LIMIT = "30/minute"
 
 
 @router.get("", response_model=SampleWeekResp)
@@ -58,7 +60,7 @@ async def post_sample_actions(request: Request, ask: SampleBase = Body(default_f
 
 
 @router.post("/lane-plan", response_model=StreamLanePlanResp)
-@limiter.limit(SAMPLE_RATE_LIMIT)
+@limiter.limit(LANE_PLAN_RATE_LIMIT)
 async def post_sample_lane_plan(request: Request, ask: SampleLaneReq) -> StreamLanePlanResp:
     """What a stream lane on a player's spot would do."""
     return respond(await sample_desk.lane_plan(ask))

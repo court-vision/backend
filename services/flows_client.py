@@ -1,6 +1,6 @@
 """
 Commands to the durable flows on Restate (Backboard row `restate-flows`, step 1: the pickup pilot).
-Each command, what it takes and what it answers are in cv-core's catalog (cv_core.catalog).
+Each command, what it takes and what it answers are in schemas/flows.py.
 
 A command goes to Restate's ingress first and waits: Restate saves it, runs the flow's handler in
 the flows service, and the handler's first step calls back into the backend's step routes
@@ -35,12 +35,12 @@ import hmac
 from typing import Optional
 
 import httpx
-from cv_core.catalog.base import Command, Message
 from pydantic import ValidationError
 
 from core.errors import ServiceUnavailableError
 from core.logging import get_logger
 from core.settings import settings
+from schemas.flows import Command, Message
 
 log = get_logger("flows_client")
 

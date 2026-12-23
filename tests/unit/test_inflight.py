@@ -395,6 +395,34 @@ def test_a_counter_made_again_after_as_many_writes_still_fences(shared_redis, mo
 
 
 @pytest.mark.unit
+def test_a_write_redis_couldnt_be_told_of_is_told_of_once_it_is_back(shared_redis, monkeypatch):
+    from core import shared_state
+
+    async def down(name):
+        raise shared_state.SharedStateUnavailable("bump")
+
+    async def write():
+        async with provider_write():
+            pass
+
+    asyncio.run(inflight.observe_shared_writes())
+    kept_at = inflight.write_stamp()
+    with monkeypatch.context() as outage:
+        outage.setattr(shared_state, "bump_counter", down)
+        asyncio.run(write())
+        assert inflight.write_stamp() != kept_at         # what was kept before it isn't taken here
+        asyncio.run(inflight.observe_shared_writes())    # Redis can be read, and still not told
+        assert inflight.write_stamp() != kept_at
+
+    before = asyncio.run(shared_state.read_counter(inflight.SHARED_WRITES))
+    asyncio.run(inflight.observe_shared_writes())        # the next request here tells the others
+    told = asyncio.run(shared_state.read_counter(inflight.SHARED_WRITES))
+    assert told == before + 1 and inflight.write_stamp() == f"shared:{told}" != kept_at
+    asyncio.run(inflight.observe_shared_writes())        # once
+    assert asyncio.run(shared_state.read_counter(inflight.SHARED_WRITES)) == told
+
+
+@pytest.mark.unit
 def test_a_write_here_moves_the_counter_every_process_reads(shared_redis):
     from core import shared_state
 

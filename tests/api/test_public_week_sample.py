@@ -14,6 +14,7 @@ from tests.features_standin import no_service, serve
 PG, UT, BE, IR = 0, 11, 12, 13
 MAXEY, HART, WHITE, KESSLER = 4431678, 4278073, 3078576, 4433136
 CAMARA, THOMPSON, DANIELS = 4683749, 4683678, 4869342
+MARSHALL, HUFF, LOPEZ = 4066372, 4278052, 3448
 
 pytestmark = pytest.mark.api
 
@@ -62,8 +63,9 @@ def test_a_press_is_worked_out_after_what_was_sent(client, asked):
                    {"do": "pickup", "add": DANIELS, "day": 3}])
     assert r.status_code == 200, r.text
     facts = asked[-1][1]
-    on = [p["player_id"] for p in facts["week"]["boards"][1]["players"]]
-    assert CAMARA in on and HART not in on
+    tonight, tomorrow = ([p["player_id"] for p in b["players"]] for b in facts["week"]["boards"][1:3])
+    assert HART in tonight and CAMARA not in tonight            # tonight's games are on: it counts from tomorrow
+    assert CAMARA in tomorrow and HART not in tomorrow
     assert facts["desk"]["protected"] == [KESSLER] and len(facts["desk"]["pickups"]) == 1
     assert list(facts["desk"]["schedules"]) == ["ATL"]
     data = r.json()["data"]
@@ -87,7 +89,7 @@ def test_a_finished_week_opens_from_its_record(client, asked):
 
 
 def test_the_market_weighs_who_is_left_and_a_day_s_own_players(client, asked):
-    week = post(client, "/desk/market", sent=[{"do": "roster", "add": CAMARA}]).json()["data"]
+    week = post(client, "/desk/market", sent=[{"do": "roster", "add": CAMARA, "drop": HART}]).json()["data"]
     assert len(week["pool"]) == 23 and CAMARA not in [f["player_id"] for f in week["pool"]]
     day = post(client, "/desk/market", ask="day", day=1).json()["data"]
     assert 0 < len(day["pool"]) < 24 and all(1 in f["game_days"] and f["live_day"] for f in day["pool"])
@@ -100,6 +102,18 @@ def test_today_s_moves_offer_the_night_s_pickup(client, asked):
     # one that is protected is never offered up
     kept = post(client, "/actions", sent=[{"do": "protect", "player": KESSLER}]).json()["data"]["actions"]
     assert all(str(KESSLER) not in a["id"] for a in kept)
+    # a spot opened on IR takes him with nobody dropped
+    opened = post(client, "/actions", sent=[{"do": "lineup", "day": 1, "moves": [[MAXEY, IR]]}]).json()["data"]
+    (offer,) = [a["transaction"] for a in opened["actions"] if a["transaction"]]
+    assert (offer["pickup"]["player_id"], offer["drop_player_id"]) == (THOMPSON, None)
+
+
+def test_no_pickup_is_offered_once_the_matchup_s_adds_are_used(client, asked):
+    five = [CAMARA, DANIELS, MARSHALL, HUFF, LOPEZ]
+    spent = [{"do": "roster", "add": add, "drop": drop} for add, drop in zip(five, [HART, *five])]
+    data = post(client, "/actions", sent=spent).json()["data"]
+    assert data["adds_blocked"] == "Every add this matchup allows is used (7 of 7)"
+    assert all(a["transaction"] is None for a in data["actions"])
 
 
 @pytest.fixture
@@ -150,7 +164,8 @@ def test_a_send_that_can_t_be_made_is_refused_as_a_real_one(client, asked, sent,
 
 
 @pytest.mark.parametrize("body", [
-    {"sent": [{"do": "teleport"}]}, {"sent": [{"do": "roster", "add": "x"}]}, {"read": "sometimes"},
+    {"sent": [{"do": "teleport"}]}, {"sent": [{"do": "lineup", "day": 7, "moves": [[WHITE, BE]]}]},
+    {"sent": [{"do": "pickup", "add": CAMARA, "day": 7}]}, {"sent": [{"do": "roster", "add": "x"}]}, {"read": "sometimes"},
     {"sent": [{"do": "protect", "player": KESSLER}] * 201}])
 def test_an_ask_out_of_shape_is_refused(client, asked, body):
     assert post(client, "/desk", **body).status_code == 422 and asked == []

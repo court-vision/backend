@@ -1,0 +1,44 @@
+name: Contract
+
+# What the backend serves other services and what it sends them (api/contract.py), checked against
+# the type registry and published there. The registry generates the other side's types from it. A
+# change that a build without it can't take fails here.
+
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+concurrency:
+  group: contract-${{ github.head_ref || github.ref }}
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Write the contract
+        run: python scripts/export_contract.py > "$RUNNER_TEMP/backend.json"
+
+      - name: Publish it
+        uses: court-vision/typestry@dfe90151a5a36414fa77fc1b3a16958af1194e3c
+        with:
+          service: backend
+          document: ${{ runner.temp }}/backend.json
+          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}

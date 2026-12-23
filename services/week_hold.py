@@ -16,7 +16,8 @@ What keeps an old week off the screen:
   (core/inflight.py, `write_stamp`), counted over every process. A move Dime, the auto-lineup or
   another tab sent since makes it unusable, and the next press reads the week again.
 - **Never for long.** It expires after TTL_S, longer than the slowest timer: a tab nobody has
-  read from for that long starts over.
+  read from for that long starts over. One that stays open reads the whole week as often
+  (services/week_desk.py, WHOLE_FOR_S), since its timers read only a part of it.
 
 It is kept in Redis (core/shared_state.py), so whichever API process answers a press has it. With
 no Redis there is one process, and it keeps its own. A Redis that can't be asked is a week not

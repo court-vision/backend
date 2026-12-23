@@ -14,13 +14,13 @@ from services.lineup_editor_service import RosterMoveInvalid
 from services.roster_transaction_service import RosterTransactionInvalid
 from services.sample_week import week as sample
 from services.scheduled_pickup_service import ScheduledPickupDuplicate
-from services.stream_lane_service import StreamLaneEnded
+from services.stream_lane_service import StreamLaneEnded, StreamLaneExists, StreamLaneInvalid
 
 pytestmark = pytest.mark.unit
 
 MAXEY, GARLAND, MURPHY, HART, WHITE, KESSLER, MURRAY = 4431678, 3908809, 4397002, 4278073, 3078576, 4433136, 4594327
 JALEN_WILLIAMS = 4593803                    # his game is on
-CAMARA, DANIELS, LOPEZ = 4683749, 4869342, 3448      # free agents
+CAMARA, DANIELS, LOPEZ, CARRINGTON = 4683749, 4869342, 3448, 4873138      # free agents
 PG, UT, BE, IR = 0, 11, 12, 13
 NOW = datetime(2026, 11, 11, 2, 55, tzinfo=timezone.utc)
 
@@ -109,11 +109,31 @@ def test_a_day_already_played_can_t_be_set():
 
 def test_an_add_and_drop_changes_the_roster_the_pool_and_the_adds_used():
     state = after({"do": "roster", "add": CAMARA, "drop": HART})
-    assert slots(state, 1)[CAMARA] == BE and HART not in slots(state, 6)
+    assert slots(state, 2)[CAMARA] == BE and HART not in slots(state, 2) and HART not in slots(state, 6)
     assert CAMARA not in [f.player_id for f in state.free_agents()]
     used = [sample.board(s, 1).acquisitions.matchup_used for s in (after(), state)]
     assert used[1] == used[0] + 1
-    assert HART not in [r["player_id"] for r in sample.facts(state)["live"]["your_team"]["roster"]]
+
+
+def test_a_move_after_tonight_s_first_tip_counts_from_tomorrow():
+    before = sample.facts(after())
+    # Everyone who has scored tonight dropped, one after another: his points stay on the board.
+    scored = [p["id"] for p in sample.DATA["roster"] if "tonight" in p]
+    sent = [{"do": "roster", "drop": pid} for pid in scored]
+    state = after(*sent, {"do": "roster", "add": CAMARA})
+    facts = sample.facts(state)
+    assert facts["live"] == before["live"] and facts["week"]["days"][1] == before["week"]["days"][1]
+    assert slots(state, 1) == slots(after(), 1) and not set(scored) & set(slots(state, 2))
+    tomorrow = [r["player_id"] for r in facts["week"]["days"][2]["your_team"]["roster"]]
+    assert CAMARA in tomorrow and not set(scored) & set(tomorrow)
+    # He is off the team all the same: he can't be dropped twice.
+    with pytest.raises(RosterTransactionInvalid):
+        after(*sent, sent[0])
+
+
+def test_an_open_spot_takes_an_add_with_nobody_dropped():
+    for opened in ({"do": "roster", "drop": HART}, {"do": "lineup", "day": 1, "moves": [[MAXEY, IR]]}):
+        assert CAMARA in slots(after(opened, {"do": "roster", "add": CAMARA}), 2)
 
 
 def test_a_drop_alone_uses_no_add():
@@ -124,11 +144,25 @@ def test_a_drop_alone_uses_no_add():
 @pytest.mark.parametrize("sent,reason", [
     ({"do": "roster", "add": HART}, "add_already_on_roster"), ({"do": "roster", "add": 1}, "add_not_found"),
     ({"do": "roster", "add": CAMARA, "drop": LOPEZ}, "drop_not_on_roster"),
+    ({"do": "roster", "add": CAMARA}, "roster_full"),
+    ({"do": "roster", "add": CARRINGTON, "drop": HART}, "add_on_waivers"),
     ({"do": "pickup", "add": CAMARA, "day": 1}, "not_future")])
 def test_a_transaction_that_can_t_be_made_says_why(sent, reason):
     with pytest.raises(RosterTransactionInvalid) as refused:
         after(sent)
     assert refused.value.data["reason"] == reason
+
+
+def test_a_protected_player_is_neither_dropped_nor_scheduled_to_go():
+    kept = {"do": "protect", "player": KESSLER}
+    for sent in ({"do": "roster", "drop": KESSLER}, {"do": "pickup", "add": CAMARA, "drop": KESSLER, "day": 4}):
+        with pytest.raises(RosterTransactionInvalid) as refused:
+            after(kept, sent)
+        assert refused.value.data["reason"] == "drop_protected"
+
+
+def test_the_sample_night_is_eastern_standard_time():
+    assert sample.NOW.utcoffset().total_seconds() == -5 * 3600
 
 
 # ------------------------------- the pickups ------------------------------- #
@@ -158,6 +192,15 @@ def test_a_lane_starts_on_its_plan_and_the_lanes_planned_with_it_follow_theirs()
     state = after(lane(KESSLER), lane(MURRAY, (1, 7.0)))
     assert [(o.id, o.holder.player_id, o.status, o.projection.gain) for o in state.lanes] == [
         (1, KESSLER, "active", 7.0), (2, MURRAY, "active", 12.5)]
+
+
+def test_a_lane_can_t_start_where_the_plan_no_longer_holds():
+    with pytest.raises(StreamLaneExists):
+        after(lane(KESSLER), lane(KESSLER))
+    for first in ({"do": "protect", "player": KESSLER}, {"do": "roster", "drop": KESSLER},
+                  {"do": "pickup", "add": CAMARA, "drop": KESSLER, "day": 4}):
+        with pytest.raises(StreamLaneInvalid):
+            after(first, lane(KESSLER))
 
 
 def test_a_lane_pauses_resumes_and_stops():

@@ -36,7 +36,7 @@ def week(monkeypatch):
         seen.reads.append(how)
         return svc.Week(body=BODY, read_at=1, history=[], boards_id="b1")
 
-    async def facts(team, week, ask, *, finished=False):
+    async def facts(team, week, ask, pool=()):
         return {"free_agents": [f.player_id for f in ask.free_agents]}
 
     async def pool(team, day):

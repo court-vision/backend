@@ -16,10 +16,12 @@ from schemas.matchup import PastWeek
 from schemas.scheduled_pickup import ScheduledPickupListData
 from schemas.stream_lane import LaneNotify, StreamLaneListData, StreamLanePlan
 from schemas.teams import ScheduleGame
-from schemas.week_desk import Day, Moves, WeekDeskData, WeekDeskMarketReq, WeekDeskReq
+from schemas.week_desk import Moves, WeekDeskData, WeekDeskMarketReq, WeekDeskReq
 
 # More than anyone sends in a demo that starts over with each load of the page.
 MAX_SENT = 200
+# A day of the sample's one week, Monday to Sunday.
+Day = Annotated[int, Field(ge=0, lt=7)]
 
 
 class SentLineup(ApiModel):

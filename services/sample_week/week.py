@@ -37,19 +37,27 @@ from schemas.scheduled_pickup import ScheduledPickup, ScheduledPickupPlayer
 from schemas.stream_lane import StreamLane, StreamLaneEvent, StreamLanePlan
 from schemas.streamer import StreamerPlayerResp
 from schemas.teams import ScheduleGame
+from services import roster_protection
+from services.daily_actions_service import has_open_seat
 from services.lineup_editor_service import RosterMoveInvalid, planner_players, slot_counts_of
 from services.lineup_planner import BENCH_SLOT_ID, IR_SLOT_ID, OUT_STATUSES, Move, validate_moves
 from services.lineup_read_service import slot_rows
 from services.providers.vocab import SLOT_IDS, slot_name
 from services.roster_transaction_service import RosterTransactionInvalid
 from services.scheduled_pickup_service import AttemptWindow, ScheduledPickupDuplicate, attempt_window
-from services.stream_lane_service import StreamLaneEnded
+from services.stream_lane_service import (
+    MAX_LANES,
+    StreamLaneEnded,
+    StreamLaneExists,
+    StreamLaneInvalid,
+    StreamLaneLimit,
+)
 
 DATA: dict[str, Any] = json.loads(Path(__file__).with_name("data.json").read_text(encoding="utf-8"))
 
 DATES = [date.fromisoformat(DATA["start"]) + timedelta(days=i) for i in range(len(DATA["slate"]))]
 TODAY = 1
-NOW = datetime.fromisoformat(DATA["now"]).replace(tzinfo=EASTERN)
+NOW = EASTERN.localize(datetime.fromisoformat(DATA["now"]))
 SLOT_COUNTS = {"0": 1, "1": 1, "2": 1, "3": 1, "4": 1, "5": 1, "6": 1, "11": 3, "12": 3, "13": 1}
 # A matchup's adds as most ESPN leagues set them: one for each of its days with games, usable on any day.
 ADDS_USED = 2
@@ -135,7 +143,8 @@ def _signed(f: Mapping[str, Any]) -> dict[str, Any]:
 
 @dataclass(frozen=True)
 class State:
-    """The sample after what was sent."""
+    """The sample after what was sent. The night's first game has tipped, so an add or a drop counts from
+    tomorrow (services/roster_transaction_service.py): `roster` is tomorrow's, and tonight's plays on."""
     roster: tuple[Player, ...] = tuple(DATA["roster"])
     # each day's own lineup, where one was sent: player id -> slot id
     lineups: Mapping[int, Mapping[int, int]] = field(default_factory=dict)
@@ -146,9 +155,13 @@ class State:
     ended: tuple[StreamLane, ...] = ()          # newest first
     protected: frozenset[int] = frozenset()
 
+    def on(self, day: int) -> tuple[Player, ...]:
+        """The roster that day."""
+        return tuple(DATA["roster"]) if day <= TODAY else self.roster
+
     def seats(self, day: int) -> dict[int, int]:
         """Who sits where that day, ESPN's way: the last lineup sent for that day or one before it."""
-        out = {p["id"]: p["slot"] for p in self.roster}
+        out = {p["id"]: p["slot"] for p in self.on(day)}
         for d in sorted(d for d in self.lineups if d <= day):
             out.update({pid: slot for pid, slot in self.lineups[d].items() if pid in out})
         return out
@@ -162,7 +175,7 @@ def board(state: State, day: int) -> LineupState:
     """ESPN's board for today or a later day."""
     seats = state.seats(day)
     players = []
-    for p in state.roster:
+    for p in state.on(day):
         game, out = game_on(p["team"], day), _is_out(p)
         started = day == TODAY and "tonight" in p
         eligible = [*p["eligible"], BENCH_SLOT_ID, *([IR_SLOT_ID] if out else [])]
@@ -215,6 +228,14 @@ def _rostered(state: State, player_id: int) -> Player:
     return found
 
 
+def _dropped(state: State, player_id: int) -> Player:
+    """A roster player on his way out; a protected one stays."""
+    found = _rostered(state, player_id)
+    if player_id in state.protected:
+        raise _refused(roster_protection.DROP_PROTECTED, roster_protection.refusal_words(found["name"]))
+    return found
+
+
 def _lineup(state: State, sent: SentLineup) -> State:
     if sent.day < TODAY:
         raise _refused("past_day", "That day has been played")
@@ -230,12 +251,17 @@ def _lineup(state: State, sent: SentLineup) -> State:
 
 
 def _transact(state: State, sent: SentRoster) -> State:
-    add = _signed(_free_agent(state, sent.add)) if sent.add is not None else None
     if sent.drop is not None:
-        _rostered(state, sent.drop)
-    roster = tuple(p for p in state.roster if p["id"] != sent.drop)
-    return replace(state, roster=(*roster, add) if add else roster, adds=state.adds + (add is not None),
-                   version=state.version + 1)
+        _dropped(state, sent.drop)
+    left = replace(state, roster=tuple(p for p in state.roster if p["id"] != sent.drop), version=state.version + 1)
+    if sent.add is None:
+        return left
+    add = _free_agent(state, sent.add)
+    if until := add.get("waivers_until"):
+        raise _refused("add_on_waivers", f"{add['name']} is on waivers until {until} — place the claim on ESPN")
+    if not has_open_seat(board(left, TODAY + 1)):
+        raise _refused("roster_full", "Your roster is full: pick someone to drop")
+    return replace(left, roster=(*left.roster, _signed(add)), adds=state.adds + 1)
 
 
 def _pickup_player(p: Mapping[str, Any]) -> ScheduledPickupPlayer:
@@ -248,7 +274,7 @@ def _pickup(state: State, sent: SentPickup, number: int) -> State:
         raise ScheduledPickupDuplicate(message=f"A pickup of {add['name']} is already scheduled")
     if sent.day <= TODAY:
         raise _refused("not_future", "A pickup is scheduled for a later day")
-    drop = _rostered(state, sent.drop) if sent.drop is not None else None
+    drop = _dropped(state, sent.drop) if sent.drop is not None else None
     window = window_for(sent.day)
     made = ScheduledPickup(
         id=number, team_id=0, scoring_period_id=period_of(sent.day), nba_date=DATES[sent.day], status="pending",
@@ -263,8 +289,22 @@ def _cancel(state: State, sent: SentCancel) -> State:
     return replace(state, pickups=tuple(p for p in state.pickups if p.id != sent.id))
 
 
+def lane_spot(state: State, player_id: int) -> int:
+    """The player whose spot a new lane would stream; raises where a real one couldn't. A lane starts
+    tomorrow, on tomorrow's roster."""
+    if any(o.holder.player_id == player_id for o in state.lanes):
+        raise StreamLaneExists()
+    if len(state.lanes) >= MAX_LANES:
+        raise StreamLaneLimit()
+    if state.seats(TODAY + 1).get(player_id, IR_SLOT_ID) == IR_SLOT_ID or player_id in state.protected \
+            or any(p.drop and p.drop.player_id == player_id for p in state.pickups):
+        raise StreamLaneInvalid()
+    return player_id
+
+
 def _start_lane(state: State, sent: SentLane, number: int) -> State:
     plan = StreamLanePlan.model_validate(sent.plan)
+    lane_spot(state, plan.holder.player_id)
     others = {o.lane_id: o.projection for o in plan.others}
     lane = StreamLane(
         id=number, team_id=0, status="active", notify=sent.notify, holder=plan.holder, original=plan.holder,
@@ -423,18 +463,18 @@ def facts(state: State) -> dict[str, Any]:
     """The week as `services.team_week.read_facts` reads a real team's (`Facts.body`)."""
     monday = _monday()
     you, opp = DATA["you"], DATA["opponent"]
-    ahead = [_day(on, i, "today" if i == TODAY else "future", _coming_side(you, state.roster, i),
+    ahead = [_day(on, i, "today" if i == TODAY else "future", _coming_side(you, state.on(i), i),
                   _coming_side(opp, DATA["opponents"], i))
              for i, on in enumerate(DATES) if i >= TODAY]
     live = {
-        "your_team": _live_side(you, state.roster, state.seats(TODAY), monday["your_team"]["total_fpts"]),
+        "your_team": _live_side(you, state.on(TODAY), state.seats(TODAY), monday["your_team"]["total_fpts"]),
         "opponent_team": _live_side(opp, DATA["opponents"], {p["id"]: p["slot"] for p in DATA["opponents"]},
                                     monday["opponent_team"]["total_fpts"]),
         "game_date": DATES[TODAY].isoformat(), "scoring_format": "points", "category_comparison": None,
         "live_age_ms": None,
     }
     verdicts = [{**OUT_VERDICT, "nba_player_id": p["nba_id"], "game_date": DATES[d].isoformat()}
-                for p in state.roster if _is_out(p) for d in range(TODAY, len(DATES)) if game_on(p["team"], d)]
+                for d in range(TODAY, len(DATES)) for p in state.on(d) if _is_out(p) and game_on(p["team"], d)]
     return {
         "week": {"matchup_period": DATA["matchup_period"], "days": [monday, *ahead]}, "live": live, "matchup": None,
         "boards": [board(state, d).model_dump(mode="json") if d >= TODAY else None for d in range(len(DATES))],
@@ -468,7 +508,7 @@ def _points_on(p: Player, on: str) -> Optional[float]:
     return _half_up(p["avg"] * (0.55 + 0.9 * _unit(f"{p['id']}:{on}")) * 2) / 2
 
 
-@lru_cache(maxsize=None)
+@lru_cache(maxsize=8)
 def finished(period: int) -> Optional[dict[str, Any]]:
     """One of the season's finished weeks (`WeeklyMatchupData`), or None."""
     spec = next((w for w in DATA["past_weeks"] if w["matchup_period"] == period), None)
