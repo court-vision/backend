@@ -2,6 +2,7 @@
 Schemas for game-related API responses.
 """
 
+from datetime import datetime
 from typing import Literal, Optional
 from pydantic import BaseModel, Field
 from schemas.common import ApiModel, BaseResponse
@@ -115,6 +116,9 @@ class GamePlay(ApiModel):
     players: list[int] = Field(
         default_factory=list,
         description="NBA ids of everyone in it: whose play it is, the assister, the fouled. For a feed of some players' plays",
+    )
+    happened_at: Optional[datetime] = Field(
+        None, description="When it happened, by the league's clock: puts several games' plays in one order"
     )
 
 
