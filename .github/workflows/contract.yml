@@ -40,26 +40,54 @@ jobs:
       - name: Write the contract
         run: python scripts/export_contract.py > "$RUNNER_TEMP/backend.json"
 
-      - name: Publish it
-        uses: court-vision/typestry@6c388b96679b12578e0b1ec7bc55d861b261f20a
-        with:
-          service: backend
-          document: ${{ runner.temp }}/backend.json
-          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
-
       - name: Write the whole API
         run: python scripts/export_openapi.py > "$RUNNER_TEMP/backend-api.json"
 
-      - name: Check the API against open tabs, and publish it from main
-        uses: court-vision/typestry@6c388b96679b12578e0b1ec7bc55d861b261f20a
-        with:
-          service: backend-api
-          document: ${{ runner.temp }}/backend-api.json
-          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
-
       # Who reads which message is found in the readers' code, for the ops dashboard's Messages page
       - name: Say which of the features service's messages are used here
-        uses: court-vision/typestry/uses@6c388b96679b12578e0b1ec7bc55d861b261f20a
+        uses: court-vision/typestry/uses@3c8577fb8677cdf47c2d91f06f528e8372203232
+        with:
+          reader: backend
+
+      - name: Leave the contracts for the registry job
+        uses: actions/upload-artifact@v7
+        with:
+          name: contracts
+          path: |
+            ${{ runner.temp }}/backend.json
+            ${{ runner.temp }}/backend-api.json
+          if-no-files-found: error
+          overwrite: true
+
+  # The registry's key is in a job of its own: whatever the other one installed could take it from there.
+  # So this one checks nothing out and installs nothing, and is handed what it sends (typestry refuses
+  # the key beside a checkout).
+  registry:
+    needs: contract
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Get the contracts
+        uses: actions/download-artifact@v8
+        with:
+          name: contracts
+
+      - name: Publish the contract
+        uses: court-vision/typestry@3c8577fb8677cdf47c2d91f06f528e8372203232
+        with:
+          service: backend
+          document: backend.json
+          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
+
+      - name: Check the API against open tabs, and publish it from main
+        uses: court-vision/typestry@3c8577fb8677cdf47c2d91f06f528e8372203232
+        with:
+          service: backend-api
+          document: backend-api.json
+          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
+
+      - name: Tell it which messages are used here
+        uses: court-vision/typestry/tell@3c8577fb8677cdf47c2d91f06f528e8372203232
         with:
           reader: backend
           key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
