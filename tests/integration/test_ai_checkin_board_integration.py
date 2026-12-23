@@ -11,15 +11,16 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from core.nba_calendar import fantasy_day
+from cv_core.nba_calendar import fantasy_day
 from db.models.ai_conversations import AiMemory
 from db.models.autopilot import AiCheckin, AiDecision
-from db.models.move_outcomes import MoveOutcome
-from db.models.nba.players import Player
-from db.models.nba.news import NewsItem, NewsItemPlayer
-from db.models.teams import Team
-from db.models.users import User
 from services.ai import agent, checkin_board, proposals, tools
+# The tables both services use are on their way to cv-core (backend#285), so they come from the modules that
+# read them: these imports hold before and after the move
+from services.ai.checkins import Team
+from services.ai.spend_report import User
+from services.ai.timeline import MoveOutcome
+from services.news_service import NewsItem, NewsItemPlayer, Player
 
 pytestmark = pytest.mark.integration
 

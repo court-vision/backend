@@ -22,7 +22,7 @@ from typing import Any, Mapping, Optional, Sequence, cast
 from pydantic import BaseModel, ConfigDict, Field
 from typestry import features
 
-from core.errors import AppError
+from cv_core.errors import AppError
 from schemas.week_desk import WeekChoices, WeekDeskMarketReq
 from services import week_desk
 

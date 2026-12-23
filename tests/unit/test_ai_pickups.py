@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 from typestry import features
 
-from core.errors import AppError
+from cv_core.errors import AppError
 from schemas.common import ApiStatus
 from services import week_desk
 from services.ai import pickups
