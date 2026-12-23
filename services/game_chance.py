@@ -15,9 +15,10 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date
-from typing import Any, Mapping, Optional
+from typing import Optional
 
 import httpx
+from typestry import features
 
 from core.logging import get_logger
 from core.season import previous_season
@@ -26,7 +27,6 @@ from db.models.nba.games import season_for
 from schemas.teams import GameScoreSnapshot
 from services import optimizer_client
 
-PATH = "/v1/games/chance"
 # a formula per snapshot: an answer that takes longer than this is a service in trouble
 TIMEOUT = httpx.Timeout(3.0, connect=0.5)
 # Asks in flight at once in a process. Each holds a thread of the default pool, which the stream
@@ -58,13 +58,14 @@ RECORDS_SQL = """
 """
 
 
-def records(season: str, before: date, home: str, away: str) -> dict[str, dict[str, Any]]:
+def records(season: str, before: date, home: str, away: str) -> dict[str, features.GameSide]:
     """Each side's request part: `season` (games and summed margin before `before`) and
     `last_season` (null without a game)."""
     last = previous_season(season)
     rows = db.execute_sql(RECORDS_SQL, {"season": season, "last": last, "before": before,
                                         "home": home, "away": away}).fetchall()
-    found = {(s, team): {"games": int(games), "margin": float(margin)} for s, team, games, margin in rows}
+    found: dict[tuple[str, str], features.GameRecord] = {
+        (s, team): {"games": int(games), "margin": float(margin)} for s, team, games, margin in rows}
     return {
         team: {"season": found.get((season, team), {"games": 0, "margin": 0.0}),
                "last_season": found.get((last, team))}
@@ -72,25 +73,19 @@ def records(season: str, before: date, home: str, away: str) -> dict[str, dict[s
     }
 
 
-def moments(history: list[GameScoreSnapshot]) -> list[dict[str, Any]]:
+def moments(history: list[GameScoreSnapshot]) -> list[features.ScoreMoment]:
     return [{"period": s.period, "clock": s.game_clock, "home_score": s.home_score,
              "away_score": s.away_score, "status": s.game_status} for s in history]
 
 
-def _chances(answer: Any, count: int) -> list[Optional[float]]:
-    """The answer's chances, one per snapshot; ValueError on an answer that isn't that."""
-    chances = answer.get("chances") if isinstance(answer, Mapping) else None
-    if not isinstance(chances, list) or len(chances) != count:
+def _chances(answer: features.ChanceAnswer, count: int) -> list[Optional[float]]:
+    """The answer's chances; ValueError unless they are one per snapshot, each from 0 to 1."""
+    chances = answer["chances"]
+    if len(chances) != count:
         raise ValueError("an answer without a chance for every snapshot")
-    out: list[Optional[float]] = []
-    for c in chances:
-        if c is None:
-            out.append(None)
-        elif isinstance(c, (int, float)) and not isinstance(c, bool) and 0.0 <= c <= 1.0:
-            out.append(float(c))
-        else:
-            raise ValueError("a chance that isn't one")
-    return out
+    if not all(c is None or 0.0 <= c <= 1.0 for c in chances):
+        raise ValueError("a chance that isn't one")
+    return chances
 
 
 async def with_chances(history: list[GameScoreSnapshot], *, game_id: str, game_date: date,
@@ -109,8 +104,8 @@ async def with_chances(history: list[GameScoreSnapshot], *, game_id: str, game_d
     _in_flight += 1
     try:
         sides = await run_db("games.chance_records", records, season, game_date, home, away)
-        body = {"home": sides[home], "away": sides[away], "moments": moments(history)}
-        answer = await asyncio.to_thread(optimizer_client.post, PATH, body, TIMEOUT)
+        body: features.ChanceRequest = {"home": sides[home], "away": sides[away], "moments": moments(history)}
+        answer = await asyncio.to_thread(optimizer_client.post, features.GAMES_CHANCE, body, TIMEOUT)
         chances = _chances(answer, len(history))
     except DB_RUNTIME_ERRORS:
         raise

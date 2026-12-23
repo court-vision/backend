@@ -85,7 +85,7 @@ import math
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
 from peewee import IntegrityError, fn
 
@@ -328,8 +328,8 @@ def pool_night(f: PoolPlayer, i: int, days: Sequence[LaneDay], values: Optional[
 
 @dataclass(frozen=True)
 class LaneProblem:
-    """The stream planner's question for some lanes (`lane_problem`): its arguments, as
-    `optimizer_client.answer_plan` takes them."""
+    """The stream planner's question for some lanes (`lane_problem`), as `optimizer_client.answer_plan`
+    takes it."""
 
     holders: list[Streamer]
     candidates: list[Streamer]
@@ -340,12 +340,12 @@ class LaneProblem:
     rehold_after: int
     position_room: dict[int, list[int]]
 
-    def args(self) -> tuple:
-        return self.holders, self.candidates, self.rest_by_day, self.slots
-
-    def kwargs(self) -> dict[str, Any]:
-        return dict(adds=self.adds, day_limits=self.day_limits, rehold_after=self.rehold_after,
-                    position_room=self.position_room)
+    def answer(self, context: Mapping[str, Any]) -> MultiStreamPlan:
+        """The plan from the Rust service, in one call; raises `optimizer_client.unavailable()` when
+        it can't answer."""
+        return optimizer_client.answer_plan(
+            self.holders, self.candidates, self.rest_by_day, self.slots, adds=self.adds, day_limits=self.day_limits,
+            rehold_after=self.rehold_after, position_room=self.position_room, context=context)
 
 
 def plan_lanes(board: LineupState, holder_ids: Sequence[int], pool: Sequence[PoolPlayer], days: Sequence[LaneDay],
@@ -355,14 +355,13 @@ def plan_lanes(board: LineupState, holder_ids: Sequence[int], pool: Sequence[Poo
     """`lane_problem`'s plan from the Rust service, in one call (raises `optimizer_client.unavailable()`
     when it can't answer). Where a request waits, use `lane_problem` on the CPU pool and `solve_lanes`."""
     problem = lane_problem(board, holder_ids, pool, days, pending, budget, rehold_after, values, steer, day_values)
-    return optimizer_client.answer_plan(*problem.args(), **problem.kwargs(), context={"caller": "stream_lanes"})
+    return problem.answer({"caller": "stream_lanes"})
 
 
 async def solve_lanes(problem: LaneProblem, context: Mapping[str, Any]) -> MultiStreamPlan:
     """The plan for `problem` from the Rust service, waited for off the CPU pool (a slow service
     holds no CPU slot). Raises `optimizer_client.unavailable()` when it can't answer."""
-    return await asyncio.to_thread(optimizer_client.answer_plan, *problem.args(), **problem.kwargs(),
-                                   context=context)
+    return await asyncio.to_thread(problem.answer, context)
 
 
 def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[PoolPlayer], days: Sequence[LaneDay],
@@ -799,7 +798,7 @@ def lane_schema(lane, events: Sequence = (), statuses: Optional[Mapping[int, str
     )
 
 
-def _notice(lane, action: str, reason: str, *, team_name: str = "", detail: Optional[str] = None,
+def _notice(lane, action: Literal["paused", "blocked"], reason: str, *, team_name: str = "", detail: Optional[str] = None,
             period: Optional[int] = None, nba_date: Optional[date] = None) -> LaneNotice:
     return LaneNotice(
         lane_id=lane.id, team_id=lane.team_id, user_id=lane.user_id, team_name=team_name, notify=lane.notify,
@@ -985,9 +984,9 @@ class StreamLaneService:
             # A lane drops its spot's player at its first switch (Dime's lane chips come through here too)
             raise _invalid("holder_protected", f"{holder.name} is protected, and a lane would drop him: "
                                                "unprotect him in the Week desk to stream his spot")
-        period, _ = StreamLaneService._board_today(board)
+        period, today_date = StreamLaneService._board_today(board)
         end_period, end_date = StreamLaneService._end_period(board)
-        today = (await run_db("lane.days", _days, period, period, period, date.fromisoformat(board.nba_date)))[0]
+        today = (await run_db("lane.days", _days, period, period, period, today_date))[0]
         start_period = first_open_period(today, now)
         if start_period > end_period:
             raise _invalid("matchup_over", "The matchup has no day left a pickup could count for")
@@ -1089,7 +1088,7 @@ class StreamLaneService:
             raise NotFoundError("STREAM_LANE_NOT_FOUND", "Stream lane not found")
         if lane.status == ENDED:
             raise StreamLaneEnded()
-        op = {PAUSED: "pause", ACTIVE: "resume"}.get(req.status) if req.proposal_id is not None else None
+        op = {PAUSED: "pause", ACTIVE: "resume"}.get(req.status or "") if req.proposal_id is not None else None
         if req.proposal_id is not None and op is None:
             raise _chip_mismatch()
         chip = await _dime_chip(team, req.proposal_id, op, lane_id=lane.id)

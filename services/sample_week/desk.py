@@ -16,8 +16,10 @@ engine knows these players at today's.
 from __future__ import annotations
 
 import asyncio
-from datetime import date, timedelta, timezone
+from datetime import timedelta, timezone
 from typing import Any, Optional, Sequence
+
+from typestry import features
 
 from core.errors import NotFoundError
 from schemas.common import ApiStatus
@@ -52,7 +54,9 @@ from services.daily_actions_service import (
     drop_candidates,
     has_open_seat,
 )
+from services.fantasy_client import dumped
 from services.lineup_editor_service import planner_players, slot_counts_of, unfilled_results
+from services.lineup_planner import IrAction, Plan
 from services.sample_week import week as sample
 from services.scheduled_pickup_service import et_at
 from services.stream_lane_service import (
@@ -90,53 +94,57 @@ def _finished(period: int) -> week_desk.Week:
 
 
 def _facts(state: sample.State, week: week_desk.Week, ask: WeekDeskBase,
-           pool: Sequence[dict[str, Any]] = ()) -> dict[str, Any]:
+           pool: Sequence[dict[str, Any]] = ()) -> features.DeskFacts:
     schedules = sample.about().schedules
     named = {f.team for f in ask.free_agents} | {f["team"] for f in pool}
     return {**week_desk.desk_facts(
         week, ask, now=sample.NOW, lanes=state.lanes, pickups=state.pickups, protected=state.protected,
-        schedules={t: [g.model_dump(mode="json") for g in schedules.get(t, [])] for t in named}), "sample": True}
+        schedules={t: [dumped(g) for g in schedules.get(t, [])] for t in named}), "sample": True}
 
 
-async def _plan_day(board: LineupState, *, ir: bool) -> day_plan.DayPlan:
-    """Today's fill (after IR's moves, with `ir`), as the lineup editor and today's moves ask for it."""
-    players = planner_players(board)
-    asked = dict(ir_first_=ir, reaction=None)
-    body = day_plan.request(board, players, players, day=date.fromisoformat(board.nba_date), weights=None, pinned=(),
-                            sitting=(), fill="espn", ir="espn" if ir else None, reaction_on="espn", **asked)
+async def _plan_day(board: LineupState, *, ir: bool) -> tuple[Plan, Sequence[IrAction]]:
+    """Today's fill (after IR's moves, with `ir`) and IR's moves, as the lineup editor and today's moves
+    ask for them, for today's `board`."""
+    players, counts = planner_players(board), slot_counts_of(board)
+    body = day_plan.request(board, players, players, day=sample.DATES[sample.TODAY], weights=None, pinned=(),
+                            sitting=(), fill="espn", ir="espn" if ir else None, ir_first_=ir, reaction=None,
+                            reaction_on="espn")
     for row in body["players"]:
         row["nba_id"] = None        # priced as the board has him
-    parts = dict(espn=players, counts=slot_counts_of(board), fill=True, ir=ir, **asked)
-    answer = await asyncio.to_thread(fantasy_client.answer, day_plan.KIND, body, CONTEXT,
-                                     check=lambda a: day_plan.read_answer(a, **parts))
-    return day_plan.read_answer(answer, **parts)
+
+    def read(answer: features.DayAnswer) -> day_plan.DayPlan:
+        return day_plan.read_answer(answer, espn=players, counts=counts, fill=True, ir_first_=ir, ir=ir, reaction=None)
+
+    planned = read(await asyncio.to_thread(fantasy_client.answer, features.DAY_PLAN, body, CONTEXT, check=read))
+    assert planned.fill is not None         # asked for, so `read` has refused an answer without it
+    return planned.fill, planned.ir or ()
 
 
 async def desk(ask: SampleDeskReq) -> SampleDeskResp:
     """The sample desk after a press."""
     state = sample.after(ask.sent)
-    act = week_desk.act_of(ask)
+    today = None
     if ask.period is not None:
         week, facts = _finished(ask.period), week_desk.FINISHED
     else:
         week = _week(state)
         facts = _facts(state, week, ask)
         if week_desk.plans_today(ask, week):
-            plan = await _plan_day(sample.board(state, sample.TODAY), ir=False)
-            act["today"] = [[m.player_id, m.to_slot_id] for m in plan.fill.moves]
-    drawn = await week_desk.draw(week, facts, ask, act, CONTEXT)
+            fill, _ = await _plan_day(sample.board(state, sample.TODAY), ir=False)
+            today = [(m.player_id, m.to_slot_id) for m in fill.moves]
+    drawn = await week_desk.draw(week, facts, ask, week_desk.act_of(ask, today), CONTEXT)
     return SampleDeskResp(status=ApiStatus.SUCCESS, message="Sample week", data=SampleDeskData(
         **dict(drawn), pickups=ScheduledPickupListData(pending=list(state.pickups)),
         lanes=StreamLaneListData(open=list(state.lanes), recent=list(state.ended)), protected=sorted(state.protected)))
 
 
-def _pool(state: sample.State, day: Optional[int]) -> list[dict[str, Any]]:
-    """The week's free agents, or those who play on `day`, priced for it."""
+def _pool(state: sample.State, day: Optional[int]) -> list[Any]:
+    """The week's free agents, or those who play on `day`, priced for it (`dumped`)."""
     found = state.free_agents()
     if day is not None:
         found = [f.model_copy(update={"live_day": f.live_values[f.game_days.index(day)]})
-                 for f in found if day in f.game_days]
-    return [f.model_dump(mode="json") for f in found]
+                 for f in found if day in f.game_days and f.live_values]
+    return [dumped(f) for f in found]
 
 
 async def market(ask: SampleMarketReq) -> WeekDeskMarketResp:
@@ -153,36 +161,37 @@ def _swap(state: sample.State, board: LineupState) -> Optional[TransactionSugges
     player who doesn't play when he is worth it. A player already dropped plays tonight out, and can't
     be dropped again."""
     stays = {p["id"] for p in state.roster}
-    idle = [p for p in drop_candidates(board, {p.player_id: p.ir_eligible for p in planner_players(board)},
-                                       state.protected) if p.player_id in stays]
-    tonight = [f for f in state.free_agents()
+    idle = [(p, p.live_season) for p in drop_candidates(
+        board, {p.player_id: p.ir_eligible for p in planner_players(board)}, state.protected)
+        if p.player_id in stays and p.live_season is not None]
+    tonight = [(f, f.live_day) for f in state.free_agents()
                if f.live_day is not None and not f.injured and f.acquisition_status == "free_agent"]
     if not tonight:
         return None
-    pick = max(tonight, key=lambda f: f.live_day)
+    pick, tonight_s = max(tonight, key=lambda found: found[1])
     if has_open_seat(sample.board(state, sample.TODAY + 1)):
         return TransactionSuggestion(pick, None)
     if not idle:
         return None
-    drop = min(idle, key=lambda p: p.live_season)
-    if pick.live_day < STREAMABLE_RATIO * drop.live_season:
+    drop, season = min(idle, key=lambda found: found[1])
+    if tonight_s < STREAMABLE_RATIO * season:
         return None
-    return TransactionSuggestion(pick, drop, DropValue(drop.live_season, True))
+    return TransactionSuggestion(pick, drop, DropValue(season, True))
 
 
 async def actions(ask: SampleBase) -> DailyActionsResp:
     """What the sample team could do today."""
     state = sample.after(ask.sent)
     board = sample.board(state, sample.TODAY)
-    planned = await _plan_day(board, ir=True)
+    fill, ir = await _plan_day(board, ir=True)
     adds_blocked = budget_block(board.acquisitions, sample.DATES[sample.TODAY],
                                 pending=[p.nba_date for p in state.pickups])
     swap = _swap(state, board) if adds_blocked is None else None
-    found = build_actions(board, planned.fill, planned.ir, swap,
+    found = build_actions(board, fill, ir, swap,
                           pickup_game=sample.game_on(swap.pickup.team, sample.TODAY) if swap else None)
     return DailyActionsResp(status=ApiStatus.SUCCESS, message=f"{len(found)} action(s) today", data=DailyActionsData(
         lineup=board, roster_version=board.roster_version, scoring_period_id=board.scoring_period_id,
-        nba_date=board.nba_date, can_write=True, unfilled=unfilled_results(planned.fill), actions=found,
+        nba_date=board.nba_date, can_write=True, unfilled=unfilled_results(fill), actions=found,
         adds_blocked=adds_blocked))
 
 
@@ -191,7 +200,8 @@ def _lane_days(first: int) -> list[LaneDay]:
     for day in range(first, len(sample.DATES)):
         on = sample.DATES[day]
         teams = frozenset(normalize_nba_abbrev(t) for away, home, _ in sample.DATA["slate"][day] for t in (away, home))
-        out.append(LaneDay(sample.period_of(day), on, teams, et_at(on, sample.first_tip(on))))
+        tip = sample.first_tip(on)
+        out.append(LaneDay(sample.period_of(day), on, teams, et_at(on, tip) if tip else None))
     return out
 
 
@@ -215,8 +225,10 @@ async def lane_plan(ask: SampleLaneReq) -> StreamLanePlanResp:
     together = [o for o in state.lanes if o.status == "active" and o.holder.player_id in on_board]
     pending = [PendingPickup(p.id, p.scoring_period_id, p.nba_date, p.add.player_id, p.drop and p.drop.player_id)
                for p in state.pickups]
-    nights = {f.player_id: tuple(dict(zip(f.game_days, f.live_values)).get(first + i) for i in range(len(days)))
-              for f in state.free_agents()}
+    nights: dict[int, tuple[Optional[float], ...]] = {}
+    for f in state.free_agents():
+        priced = dict(zip(f.game_days, f.live_values or ()))
+        nights[f.player_id] = tuple(priced.get(first + i) for i in range(len(days)))
     budget, rehold = lane_budget(board.acquisitions, days, pending), rehold_after_for(board.acquisitions)
     problem = lane_problem(board, [*(o.holder.player_id for o in together), holder], _lane_pool(state), days,
                            pending, budget, rehold, day_values=nights)
@@ -237,25 +249,30 @@ async def terminal(what: SampleRead, ask: SampleReadReq) -> TerminalReadResp:
     """What the terminal reads of the sample team. No chance to win: the sample's prices are its own."""
     team_week.check_tz(ask.tz)
     if what == "today":
-        moves = terminal_reads.todays_moves((await actions(ask)).data, ask.tz)
+        found = (await actions(ask)).data
+        assert found is not None                # the sample always has a today
+        moves = terminal_reads.todays_moves(found, ask.tz)
         return TerminalReadResp(status=ApiStatus.SUCCESS, message="Sample team", data=moves.model_dump(mode="json"))
     state = sample.after(ask.sent)
     week = _week(state)
     pool = _pool(state, None) if what == "fa" else []
-    given: dict[str, Any] = {"tz": ask.tz, "pool": pool}
+    slate: list[features.NbaGame] = []
+    pickups: list[features.StoredPickup] = []
+    read: features.ReadAsk
     if what == "matchup":
-        read: dict[str, Any] = {"what": "matchup", "day": ask.day}
+        read = {"what": "matchup", "day": ask.day}
     elif what == "fa":
         read = {"what": "free_agents", "day": ask.day, "pos": ask.pos, "n": ask.n, "status": ask.status}
     elif what == "roster":
         read = {"what": "roster", "them": ask.them}
     elif what == "games":
         on = terminal_reads.night(ask.when, sample.DATES[sample.TODAY])
-        read, given["games"] = {"what": "games", "date": on.isoformat()}, sample.games(on)
+        read, slate = {"what": "games", "date": on.isoformat()}, sample.games(on)
     else:
         read = {"what": "pickups"}
-        given["pickups"] = terminal_reads.pickup_rows(ScheduledPickupListData(pending=list(state.pickups)))
-    answer = await week_desk.read_out(week, _facts(state, week, WeekDeskBase(), pool), read, CONTEXT, **given)
+        pickups = terminal_reads.pickup_rows(ScheduledPickupListData(pending=list(state.pickups)))
+    answer = await week_desk.read_out(week, _facts(state, week, WeekDeskBase(), pool), read, CONTEXT, tz=ask.tz,
+                                      pool=pool, games=slate, pickups=pickups)
     if what == "matchup":
         answer = {**answer, "chance": None, "age": 0}
     return TerminalReadResp(status=ApiStatus.SUCCESS, message="Sample team", data=answer)

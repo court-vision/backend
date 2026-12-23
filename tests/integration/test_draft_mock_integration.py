@@ -33,6 +33,7 @@ from pathlib import Path
 import pytest
 
 import httpx
+from typestry import features
 
 from api import deps
 from core.errors import BadRequestError, ConflictError, ServiceUnavailableError
@@ -136,8 +137,8 @@ def pool(integration_db):
 def asked(monkeypatch):
     """The features service, stood in for in every test here. What it was asked, in order."""
     return features_standin.serve(monkeypatch, {
-        features_standin.DRAFT_MOCK: features_standin.draft_mock,
-        features_standin.DRAFT_RECAP: features_standin.draft_recap,
+        features.DRAFT_MOCK: features_standin.draft_mock,
+        features.DRAFT_RECAP: features_standin.draft_recap,
     })
 
 
@@ -191,8 +192,8 @@ async def test_the_services_picks_are_the_draft_that_is_written(team, pool, repl
     assert detail.status == "completed" and detail.completed_at is not None
     assert detail.pick_count == 52 and detail.started_at is not None
 
-    [(path, payload)] = asked
-    assert path == "/v1/draft/mock" and payload["session_id"] == session.id
+    [(route, payload)] = asked
+    assert route is features.DRAFT_MOCK and payload["session_id"] == session.id
     assert [t["overall_pick"] for t in payload["turns"]] == list(range(1, 53))
     assert [t["seat"] for t in payload["turns"][:8]] == [1, 2, 3, 4, 4, 3, 2, 1]
     assert payload["position_limits"] == POSITION_LIMITS and payload["seats"] == {} and payload["drafted"] == []
@@ -211,7 +212,7 @@ async def test_the_service_is_sent_the_room_as_it_stands(team, pool, replay, ask
 
     # seat 4 plays twice on the turn before my pick 6
     assert (data.from_pick, data.picks_made, data.stopped_at) == (4, 2, 6)
-    _first, (path, payload) = asked
+    _first, (_route, payload) = asked
     assert [(t["overall_pick"], t["seat"]) for t in payload["turns"]] == [(4, 4), (5, 4)]
     assert payload["seats"] == {"1": [pool[0]], "2": [pool[1]], "3": [pool[10]]}
     assert payload["drafted"] == sorted([pool[0], pool[1], pool[10]])
@@ -237,7 +238,7 @@ async def test_a_run_a_cap_stops_is_recorded_as_far_as_it_got(team, pool, replay
     assert held == {1: 4, 2: 4, 3: 4, 4: 4}
     assert (await DraftService.get_session(session.id)).data.status == "active"
     # the cap is the league's, sent with each player's primary position for the service to count on
-    [(_path, payload)] = asked
+    [(_route, payload)] = asked
     assert payload["position_limits"] == {"C": 4} and len(payload["candidates"]) == 20
     assert {p["primary"] for p in payload["people"] if p["player_id"] in centres} == {"C"}
 
@@ -252,7 +253,7 @@ async def test_a_mock_the_seats_drafted_recaps_end_to_end(team, pool, replay, as
     ctx = deps._owned_session(session.id, team.user_id)
     recap = (await DraftRecapService.get_recap(resolve_scoring(ctx.league), ctx))
 
-    assert [path for path, _payload in asked] == ["/v1/draft/mock", "/v1/draft/recap"]
+    assert [route for route, _payload in asked] == [features.DRAFT_MOCK, features.DRAFT_RECAP]
     sent = asked[1][1]["picks"]
     assert [(p["overall_pick"], p["player_id"]) for p in sent] == _sequence(session.id)
     assert recap.meta.picks_made == 52 and recap.meta.complete is True and recap.meta.status == "completed"
@@ -437,7 +438,7 @@ async def test_a_pick_entered_while_the_seats_were_deciding_is_never_written_ove
     by_hand = DraftPick.get((DraftPick.session == session.id) & (DraftPick.overall_pick == 1))
     assert (by_hand.source, by_hand.player_name) == ("manual", "Entered By Hand")
     # asked twice: once for the room as first read, once for the room with the pick in it
-    first, second = (payload for _path, payload in asked)
+    first, second = (payload for _route, payload in asked)
     assert len(first["turns"]) == 52 and len(second["turns"]) == 51
     assert second["drafted"] == [pool[40]] and second["seats"] == {"1": [pool[40]]}
 
@@ -479,8 +480,8 @@ async def test_with_no_market_the_service_ranks_the_rooms_board(team, pool, repl
 
     assert data.fallback is True and data.market_as_of is None
     assert data.picks_made == 52 and data.completed is True
-    [(path, payload)] = asked
-    assert path == "/v1/draft/mock" and payload["candidates"] is None
+    [(route, payload)] = asked
+    assert route is features.DRAFT_MOCK and payload["candidates"] is None
     # the room's board facts: the whole pool to rank, each player's position for the caps
     board = payload["board"]
     assert {p["player_id"] for p in board["players"]} == set(pool)
@@ -516,7 +517,7 @@ async def test_an_advance_the_service_cant_decide_is_an_error_and_nothing_is_wri
     if not market:
         DraftMarket.delete().execute()
     session = await _room(team, replay)
-    asked = features_standin.serve(monkeypatch, {features_standin.DRAFT_MOCK: answers})
+    asked = features_standin.serve(monkeypatch, {features.DRAFT_MOCK: answers})
 
     with pytest.raises(ServiceUnavailableError) as raised:
         await _advance(session.id, until="end")

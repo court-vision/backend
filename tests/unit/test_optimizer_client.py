@@ -1,15 +1,16 @@
 """
 services.optimizer_client: the features service's client, and the stream planner answered by it.
 
-The service is asked only with its address and token set. Its answer is the answer, read back into
-the planner's shapes; a call that fails, or an answer that doesn't read back, is a log line and a
-row for the dashboard (ops.optimizer_shadows, queued by services.optimizer_shadows), and raises
+The service is asked only with its address and token set. Its answer is read against the contract
+(`typestry.features`) and is the answer, in the planner's shapes; a call that fails, or an answer that
+isn't the contract's or isn't about what was sent, is a log line and a row for the dashboard (ops.optimizer_shadows, queued by services.optimizer_shadows), and raises
 `unavailable()` (503, PRICING_UNAVAILABLE): nothing plans it in Python ("Facts in Python, processing
 in Rust", step 7c). The wire format keeps the order of the dicts the model's rows are built from.
 Every call is a `features` span, so the Latency page counts the service's time apart from our own
 code.
 """
 
+import json
 from collections import deque
 
 import httpx
@@ -19,15 +20,16 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import SecretStr
 from structlog.testing import capture_logs
+from typestry import features
 
 from core.errors import ServiceUnavailableError
 from core.request_timing import BUCKET_ATTR, SERVICE_MS_ATTR
 from core.settings import settings
 from services import optimizer_client as oc
 from services import optimizer_shadows
-from services import streaming_line as sl
 from services.multi_stream_planner import Streamer, Switch
 from services.stream_planner import DayPlayer, Stretch
+from tests.features_standin import answered, heard, whole
 
 PG, C, G, UT = 0, 4, 5, 11
 
@@ -64,6 +66,8 @@ PLAN = {
     "considered": [10, 11],
 }
 
+LINE = whole(features.LeagueLine)
+
 
 @pytest.fixture
 def shadow(monkeypatch):
@@ -82,8 +86,9 @@ def rows():
 @pytest.mark.unit
 def test_the_request_keeps_the_order_the_model_is_built_in():
     req = oc.plan_request(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
-    assert req["slot_counts"] == [[UT, 2], [PG, 1], [C, 1]]
-    assert req["position_room"] == [[5, [1, 1, 0]], [1, [2, 2, 2]]]
+    heard(features.STREAM_PLAN, req)
+    assert req["slot_counts"] == [(UT, 2), (PG, 1), (C, 1)]
+    assert req["position_room"] == [(5, [1, 1, 0]), (1, [2, 2, 2])]
     assert [h["player_id"] for h in req["holders"]] == [1, 2]
     assert req["holders"][1] == {"player_id": 2, "values": [0.0, 0.0, 0.0], "eligible": [UT], "available_from": 0,
                                  "position": 5, "no_add": [], "kept": [0]}
@@ -94,7 +99,7 @@ def test_the_request_keeps_the_order_the_model_is_built_in():
 
 @pytest.mark.unit
 def test_a_plan_reads_back_in_the_planner_s_shapes():
-    plan = oc.plan_from_json(PLAN)
+    plan = oc.plan_of(answered(features.STREAM_PLAN, PLAN))
     assert plan.spots == ((10, 11, 11), (2, 2, 2)) and plan.gain == 60.0
     assert plan.stretches[0] == (Stretch(10, 0, 1, 20.0), Stretch(11, 1, 3, 50.0))
     assert plan.first_moves == (Switch(0, 0, 1, 10),)
@@ -103,7 +108,7 @@ def test_a_plan_reads_back_in_the_planner_s_shapes():
 
 @pytest.mark.unit
 def test_without_the_service_set_up_a_plan_is_an_error(shadow):
-    shadow.setattr(oc, "request_plan", lambda payload, timeout: pytest.fail("the service was asked"))
+    shadow.setattr(oc, "post", lambda route, body, timeout: pytest.fail("the service was asked"))
     shadow.setattr(settings, "features_token", None)
     assert not oc.enabled()
     with pytest.raises(ServiceUnavailableError) as raised:
@@ -117,21 +122,21 @@ def test_without_the_service_set_up_a_plan_is_an_error(shadow):
 def test_rust_answers_the_plan(shadow):
     asked = []
 
-    def service(payload, timeout):
-        asked.append((payload, timeout))
-        return PLAN
+    def service(route, body, timeout):
+        assert route is features.STREAM_PLAN
+        asked.append((body, timeout))
+        return answered(route, PLAN)
 
-    shadow.setattr(oc, "request_plan", service)
+    shadow.setattr(oc, "post", service)
     with capture_logs() as logs:
         plan = oc.answer_plan(HOLDERS, CANDIDATES, REST, SLOTS, **KW, context={"caller": "test"})
-    assert plan == oc.plan_from_json(PLAN)
+    assert plan == oc.plan_of(answered(features.STREAM_PLAN, PLAN))
     [(payload, timeout)] = asked
     assert payload == oc.plan_request(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
     # a plan at the planner's time limit still comes back
     assert timeout.read == 10.0 + oc.PLAN_MARGIN_S and timeout.connect == 0.5
-    [answered] = [e for e in logs if e["event"] == "optimizer_answered"]
-    assert (answered["endpoint"], answered["spots"], answered["candidates"], answered["days"],
-            answered["caller"]) == ("stream_plan", 2, 2, 3, "test")
+    [line] = [e for e in logs if e["event"] == "optimizer_answered"]
+    assert (line["endpoint"], line["spots"], line["candidates"], line["days"], line["caller"]) == ("stream_plan", 2, 2, 3, "test")
     assert rows() == []
 
 
@@ -149,17 +154,17 @@ def _null_marginal(plan):
     (httpx.ReadTimeout("too slow"), "ReadTimeout"),
     (lambda plan: {**plan, "spots": plan["spots"][:1]}, "ValueError"),     # a spot short
     (lambda plan: {**plan, "spots": [row[:1] for row in plan["spots"]]}, "ValueError"),  # days short
-    (lambda plan: {k: v for k, v in plan.items() if k != "switches"}, "KeyError"),
-    (_null_value, "ValueError"),           # serde_json writes a NaN as null
-    (_null_marginal, "ValueError"),
+    (lambda plan: {k: v for k, v in plan.items() if k != "switches"}, "ValidationError"),
+    (_null_value, "ValidationError"),           # serde_json writes a NaN as null
+    (_null_marginal, "ValidationError"),
 ])
 def test_a_plan_the_service_cannot_give_is_an_error(shadow, answer, error):
-    def service(payload, timeout):
+    def service(route, body, timeout):
         if isinstance(answer, Exception):
             raise answer
-        return answer(PLAN)
+        return route.read(json.dumps(answer(PLAN)))
 
-    shadow.setattr(oc, "request_plan", service)
+    shadow.setattr(oc, "post", service)
     with capture_logs() as logs, pytest.raises(ServiceUnavailableError):
         oc.answer_plan(HOLDERS, CANDIDATES, REST, SLOTS, **KW, context={"caller": "test"})
     [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
@@ -185,40 +190,38 @@ def _mock(handler):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("call, path", [
-    (lambda: oc.request_plan({"holders": []}, oc.TIMEOUT), oc.PLAN_PATH),
-    (lambda: oc.post("/v1/league/line", {"league": {}}, oc.TIMEOUT), "/v1/league/line"),
+@pytest.mark.parametrize("route, answer", [
+    (features.STREAM_PLAN, PLAN),
+    (features.LEAGUE_LINE, LINE),
 ])
-def test_every_call_carries_the_token_and_is_a_features_span(spans, call, path):
+def test_every_call_carries_the_token_and_is_a_features_span(spans, route, answer):
     sent = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         sent.append(request)
-        return httpx.Response(200, json={"ok": True})
+        return httpx.Response(200, json={**answer, "said": "a field this copy of the contract doesn't know"})
 
     original, oc._client = oc._client, _mock(handler)
     try:
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(settings, "features_token", SecretStr("t0ken"))
-            assert call() == {"ok": True}
+            assert oc.post(route, whole(route.takes), oc.TIMEOUT) == answered(route, answer)
     finally:
         oc._client = original
-    assert sent[0].url.path == path and sent[0].headers["authorization"] == "Bearer t0ken"
+    assert sent[0].url.path == route.path and sent[0].headers["authorization"] == "Bearer t0ken"
     [span] = spans.get_finished_spans()
-    assert span.name == f"POST features {path}" and span.attributes[BUCKET_ATTR] == "features"
+    assert span.name == f"POST features {route.path}" and span.attributes[BUCKET_ATTR] == "features"
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("answer, own", [
-    ({"matchups": [], "ms": 12.34}, 12.3),
-    ({"trades": [], "ms": 20.0, "waited_ms": 5.5}, 25.5),  # a wait for a CPU is the service's own
-    ({"holders": []}, None),  # a plan says no time: the call is not split
-    ({"ms": "soon"}, None),
+@pytest.mark.parametrize("route, answer, own", [
+    (features.LEAGUE_LINE, {**LINE, "ms": 12.34}, 12.3),
+    (features.STREAM_PLAN, PLAN, None),     # a plan says no time: the call is not split
 ])
-def test_a_call_carries_the_time_the_service_reports_for_itself(spans, answer, own):
+def test_a_call_carries_the_time_the_service_reports_for_itself(spans, route, answer, own):
     original, oc._client = oc._client, _mock(lambda request: httpx.Response(200, json=answer))
     try:
-        assert oc.post("/v1/league/line", {}, oc.TIMEOUT) == answer
+        oc.post(route, whole(route.takes), oc.TIMEOUT)
     finally:
         oc._client = original
     [span] = spans.get_finished_spans()
@@ -226,38 +229,26 @@ def test_a_call_carries_the_time_the_service_reports_for_itself(spans, answer, o
 
 
 @pytest.mark.unit
+def test_an_answer_that_is_not_the_contract_s_is_a_failed_call(spans):
+    """A field gone, a null where there can be none, a word for a number: the read raises, whoever
+    asked, so no caller sees half an answer."""
+    for broken in ({k: v for k, v in LINE.items() if k != "matchups"}, {**LINE, "matchups": None},
+                   {**LINE, "ms": "soon"}):
+        original, oc._client = oc._client, _mock(lambda request: httpx.Response(200, json=broken))
+        try:
+            with pytest.raises(ValueError):
+                oc.post(features.LEAGUE_LINE, whole(features.LineAsk), oc.TIMEOUT)
+        finally:
+            oc._client = original
+
+
+@pytest.mark.unit
 def test_a_refused_call_is_still_a_features_span(spans):
     original, oc._client = oc._client, _mock(lambda request: httpx.Response(503, json={}))
     try:
         with pytest.raises(httpx.HTTPStatusError):
-            oc.post("/v1/league/line", {}, oc.TIMEOUT)
+            oc.post(features.LEAGUE_LINE, whole(features.LineAsk), oc.TIMEOUT)
     finally:
         oc._client = original
     [span] = spans.get_finished_spans()
     assert span.attributes[BUCKET_ATTR] == "features"
-
-
-# ------------------------------- the streaming line ------------------------------- #
-
-LINE = {
-    "days": 3, "adds": 1, "base": 120.0,
-    "lanes": [{"lane": 1, "holder": 2, "total": 140.0, "gain": 20.0, "adds": 1, "optimal": True}],
-    "worth_running": 1, "line": 21.5, "line_low": None, "games": 2.0, "low_games": 0.0,
-    "streamed": [2], "worth": [[1, 80.0], [2, 4.0]],
-}
-
-
-@pytest.mark.unit
-def test_a_line_comes_back_from_the_wire_as_a_matchup_line():
-    line = oc.line_from_json(LINE)
-    assert line == sl.MatchupLine(days=3, adds=1, base=120.0, lanes=(sl.Lane(1, 2, 140.0, 20.0, 1, True),),
-                                  worth_running=1, line=21.5, line_low=None, games=2.0, low_games=0.0,
-                                  streamed=(2,), worth={1: 80.0, 2: 4.0})
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("field", ["base", "games", "worth"])
-def test_a_line_with_a_null_number_does_not_read_back(field):
-    broken = {**LINE, field: [[1, None]] if field == "worth" else None}
-    with pytest.raises(ValueError):
-        oc.line_from_json(broken)

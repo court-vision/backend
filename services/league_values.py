@@ -33,12 +33,12 @@ preset or by its first and last matchup. One under way counts from today.
 
 The features service prices the league (the Rust port, `/v1/league/values`, asked by
 `services.league_values_service`); "Facts in Python, processing in Rust" step 7c deleted the Python
-`price_league` that answered before. What stays here is pure: the shapes of a price and the windows.
+`price_league` that answered before. What stays here is pure: the windows.
+A price's shape is the service's contract (`typestry.features.PlayerPrice`).
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Optional
 
 from services import league_projection as lp
@@ -80,34 +80,19 @@ def window_range(key: Optional[str], first: Optional[int], last: Optional[int], 
         key = key or DEFAULT_WINDOW
         if key == "playoffs" and final <= regular:
             raise WindowError("LEAGUE_VALUES_NO_PLAYOFFS", "This league has no playoff matchups")
-        lo, hi = {
+        span = {
             "this_week": (current, current),
             "next_4": (current, current + 3),
             "to_playoffs": (current, regular),
             "playoffs": (regular + 1, final),
             "rest_of_season": (current, final),
-        }.get(key, (None, None))
-        if lo is None:
+        }.get(key)
+        if span is None:
             raise WindowError("LEAGUE_VALUES_BAD_WINDOW", f"Unknown window {key!r}")
-        hi = min(hi, final)
+        lo, hi = span[0], min(span[1], final)
     if hi < current or current > final:
         raise WindowError("LEAGUE_VALUES_WINDOW_OVER", "That window is already over")
     return max(lo, current), hi
-
-
-@dataclass(frozen=True)
-class Price:
-    """One player priced over the window and the rest of the season."""
-
-    per_game: float
-    team_games: int
-    games: float
-    value: float
-    season_games: float
-    season_value: float
-    started: Optional[float]                # in his own roster's lineup; None for a free agent
-    window_rank: int
-    season_rank: int
 
 
 def positions(slots: frozenset[str]) -> list[str]:

@@ -8,7 +8,7 @@ list shows (`PlayerValueService`), and Dime's matchup-weighted stream plans (`se
 The backend only reads and lays out:
 
 - The reader loads its pool as before (a rolling window's lines, the season's, last season's).
-- `request_of` writes it as one request (`fantasy::stats::StatsRequest`): each player's line per
+- `request_of` writes it as one request (`features.StatsRequest`): each player's line per
   game on the stats the categories need, his fantasy points per game to order equal scores, the
   categories (a rate with its makes and attempts), and for Dime the matchup's projected totals
   and the games a streamed spot plays.
@@ -17,7 +17,7 @@ The backend only reads and lays out:
 - `scored_of`, `values_of` and `weighed_of` read the answer back in the shapes the readers lay out.
 
 `scores`, `pool_values` and `matchup_values` are the whole trips. No Python scores a pool since
-step 5d: when the service isn't set up, can't answer, or answers something that doesn't read back,
+step 5d: when the service isn't set up, can't answer, or answers something that isn't the pool's,
 each raises `fantasy_client.unavailable()` (503 `PRICING_UNAVAILABLE`), and the reader's caller
 sees that error instead of a figure. An empty pool asks nobody.
 """
@@ -25,16 +25,14 @@ sees that error instead of a figure. An empty pool asks nobody.
 from __future__ import annotations
 
 import asyncio
-import math
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Sequence
+
+from typestry import features
 
 from services import fantasy_client
 from services.scoring.category_rank import PoolRow, ScoredRow, check_rankable
 from services.scoring.models import CategoryDef
-from services.scoring.vocab import STATS
-
-KIND = "stats_categories"
 
 # A matchup's projected totals by category key: (yours, the opponent's).
 Totals = Mapping[str, tuple[float, float]]
@@ -44,25 +42,18 @@ Totals = Mapping[str, tuple[float, float]]
 class Weighed:
     """A pool valued for one matchup: each player's value, and each category's margin and weight."""
     values: dict[int, float]                 # player id -> matchup value
-    weights: list[dict[str, Any]]            # {"key", "margin", "weight"}, in the categories' order
-
-
-def _category(c: CategoryDef) -> dict[str, Any]:
-    """A category as the service takes it (`fantasy::valuation::Category`). Whether it is a rate,
-    and of which makes and attempts, is the vocabulary's word."""
-    d = STATS[c.key]
-    return {"key": c.key, "higher_is_better": bool(c.higher_is_better),
-            "numerator": d.numerator if d.is_rate else None, "denominator": d.denominator if d.is_rate else None}
+    weights: list[features.CategoryWeight]   # in the categories' order
 
 
 def request_of(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], *,
-               totals: Optional[Totals] = None, games: Optional[float] = None) -> dict[str, Any]:
-    """One pool as the service takes it (`fantasy::stats::StatsRequest`). With `totals` (and
-    `games`), the matchup to weigh the values toward."""
-    categories = [_category(c) for c in cat_defs]
-    stats = sorted({key for c in categories
-                    for key in ((c["numerator"], c["denominator"]) if c["numerator"] else (c["key"],))})
-    body: dict[str, Any] = {
+               totals: Optional[Totals] = None, games: Optional[float] = None) -> features.StatsRequest:
+    """One pool as the service takes it. With `totals` (and `games`), the matchup to weigh the values
+    toward."""
+    categories = [fantasy_client.category_of(c.key, bool(c.higher_is_better)) for c in cat_defs]
+    # what each is scored on: its own figure, or a rate's makes and attempts
+    scored_on = {stat for c in categories for stat in (c.get("numerator") or c["key"], c.get("denominator"))}
+    stats = sorted(stat for stat in scored_on if stat)
+    body: features.StatsRequest = {
         "categories": categories,
         "rows": [{"id": int(row.id), "line": {key: float(getattr(row.line, key, 0.0)) for key in stats},
                   "tiebreak": float(row.fpts_avg)} for row in pool],
@@ -76,83 +67,62 @@ def request_of(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], *,
     return body
 
 
-def _number(value: Any, what: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise ValueError(f"an answer whose {what} is not a number")
-    return float(value)
-
-
-def _check(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], weighed: bool) -> Callable[[Mapping[str, Any]], None]:
-    """Reads the answer before it is used: every player of the pool once, each with every
-    category's figures, and with a matchup every category's weight."""
-    ids = {int(row.id) for row in pool}
+def _check(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], weighed: bool
+           ) -> Callable[[features.StatsAnswer], None]:
+    """Checks what the contract can't say: the answer is this pool, each player once, scored on the
+    categories sent and, with a matchup, weighed on them."""
+    ids = sorted(int(row.id) for row in pool)
     keys = [c.key for c in cat_defs]
 
-    def check(answer: Mapping[str, Any]) -> None:
-        rows = answer["rows"]
-        if not isinstance(rows, list) or len(rows) != len(pool):
+    def check(answer: features.StatsAnswer) -> None:
+        rows, weights = answer["rows"], answer["weights"]
+        if sorted(row["id"] for row in rows) != ids:
             raise ValueError("an answer that is not the pool")
-        seen: set[int] = set()
         for row in rows:
-            pid = row["id"]
-            if isinstance(pid, bool) or not isinstance(pid, int) or pid not in ids or pid in seen:
-                raise ValueError("an answer with a player the pool doesn't hold once")
-            seen.add(pid)
-            values, z = row["values"], row["z"]
-            if set(values) != set(keys) or set(z) != set(keys):
+            if set(row["values"]) != set(keys) or set(row["z"]) != set(keys):
                 raise ValueError("an answer that doesn't score the categories asked")
-            for key in keys:
-                if values[key] is not None:
-                    _number(values[key], f"{key} value")
-                _number(z[key], f"{key} z-score")
-            _number(row["score"], "score")
-            if _number(row["value"], "value") < 0:
+            if row["value"] < 0:
                 raise ValueError("an answer with a value below zero")
-            if weighed and _number(row["matchup_value"], "matchup value") < 0:
-                raise ValueError("an answer with a matchup value below zero")
-        weights = answer.get("weights")
+            if weighed and (row["matchup_value"] is None or row["matchup_value"] < 0):
+                raise ValueError("an answer without a matchup value, or with one below zero")
         if not weighed:
             return
-        if not isinstance(weights, list) or [w["key"] for w in weights] != keys:
+        if weights is None or [w["key"] for w in weights] != keys:
             raise ValueError("an answer that doesn't weigh the categories asked")
-        for w in weights:
-            _number(w["margin"], "margin")
-            if not 0.0 <= _number(w["weight"], "weight") <= 1.0:
-                raise ValueError("an answer with a weight outside 0 to 1")
+        if not all(0.0 <= w["weight"] <= 1.0 for w in weights):
+            raise ValueError("an answer with a weight outside 0 to 1")
 
     return check
 
 
-def scored_of(answer: Mapping[str, Any], pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef]) -> list[ScoredRow]:
+def scored_of(answer: features.StatsAnswer, pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef]
+              ) -> list[ScoredRow]:
     """The answer as the rankings lay it out: the pool's rows best first, each with its display
     values, z-scores and score, the categories in the order asked."""
     by_id = {int(row.id): row for row in pool}
     keys = [c.key for c in cat_defs]
-    return [ScoredRow(row=by_id[r["id"]],
-                      values={key: (None if r["values"][key] is None else float(r["values"][key])) for key in keys},
-                      z={key: float(r["z"][key]) for key in keys},
-                      score=float(r["score"]))
+    return [ScoredRow(row=by_id[r["id"]], values={key: r["values"][key] for key in keys},
+                      z={key: r["z"][key] for key in keys}, score=r["score"])
             for r in answer["rows"]]
 
 
-def values_of(answer: Mapping[str, Any]) -> dict[int, tuple[float, float]]:
+def values_of(answer: features.StatsAnswer) -> dict[int, tuple[float, float]]:
     """The answer as a league's values read it: player id -> (category value, score)."""
-    return {r["id"]: (float(r["value"]), float(r["score"])) for r in answer["rows"]}
+    return {r["id"]: (r["value"], r["score"]) for r in answer["rows"]}
 
 
-def weighed_of(answer: Mapping[str, Any]) -> Weighed:
-    return Weighed(values={r["id"]: float(r["matchup_value"]) for r in answer["rows"]},
-                   weights=[{"key": w["key"], "margin": float(w["margin"]), "weight": float(w["weight"])}
-                            for w in answer["weights"]])
+def weighed_of(answer: features.StatsAnswer) -> Weighed:
+    return Weighed(values={r["id"]: r["matchup_value"] for r in answer["rows"] if r["matchup_value"] is not None},
+                   weights=answer["weights"] or [])
 
 
 def ask(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], context: Mapping[str, Any], *,
-        totals: Optional[Totals] = None, games: Optional[float] = None) -> dict[str, Any]:
+        totals: Optional[Totals] = None, games: Optional[float] = None) -> features.StatsAnswer:
     """The service's answer for one pool. Raises `fantasy_client.unavailable()` (503) when it can't
-    answer or the answer doesn't read back. Blocks on the network: call it off the event loop."""
+    answer or the answer isn't the pool's. Blocks on the network: call it off the event loop."""
     body = request_of(pool, cat_defs, totals=totals, games=games)
     ctx = {**context, "players": len(pool)}
-    return fantasy_client.answer(KIND, body, ctx, check=_check(pool, cat_defs, totals is not None))
+    return fantasy_client.answer(features.STATS_CATEGORIES, body, ctx, check=_check(pool, cat_defs, totals is not None))
 
 
 async def scores(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], *, caller: str) -> list[ScoredRow]:

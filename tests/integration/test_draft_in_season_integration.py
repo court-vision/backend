@@ -8,10 +8,10 @@ Today is pinned to Nov 15, 2026, inside the 2026-27 calendar, so the test reads
 the same whatever day it runs.
 """
 
-import json
 from datetime import date, datetime
 
 import pytest
+from typestry import features
 
 from core.nba_calendar import nba_date_et
 from core.settings import settings
@@ -26,6 +26,7 @@ from services import draft_board_engine, live_projection, schedule_service
 from services.draft_board_service import BoardSession, DraftBoardService
 from services.scoring.pool import baseline_season
 from services.scoring.resolver import resolve_scoring
+from tests import features_standin
 
 pytestmark = pytest.mark.integration
 
@@ -148,7 +149,7 @@ def test_the_services_board_is_asked_with_this_seasons_facts(players):
     # The whole season goes, dated: the service counts from `first_day` itself
     assert len(body["calendar"]) == len(DraftBoardService._dated_calendar())
     assert body["calendar"][0]["start"] < TODAY.isoformat() < body["calendar"][-1]["start"]
-    assert json.loads(json.dumps(body)) == body
+    features_standin.heard(features.DRAFT_BOARD, body)       # nothing in it the service doesn't take
 
 
 def test_a_preseason_room_is_asked_without_a_first_day(players):

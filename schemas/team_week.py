@@ -1,8 +1,8 @@
 """A team's matchup week as the features service works it out (services/team_week.py).
 
-The ask is the Week desk's what-ifs, as `fantasy::week::WeekAsk` reads them; the answers are the
-service's own shapes (`WeekAnswer`, `TeamWeek`), passed on as they come: the Rust crate is where
-they are defined and tested, so they are typed here only as objects. The terminal's writes (`swap`,
+The ask is the Week desk's what-ifs, as the service reads them (`typestry.features.WeekAsk`); the
+answers are the service's own shapes (`WeekAnswer`, `TeamWeek`), which its contract has already held
+them to when they get here, so they are typed here only as objects. The terminal's writes (`swap`,
 `add`, ...) are asked as the shell names them (`TerminalPlanReq`); the write a plan comes with is
 typed (`PlanWrite`), since the backend makes it.
 """
@@ -62,10 +62,6 @@ class WeekAsk(ApiModel):
         if any(len(moves) > MAX_STAGED for moves in staged.values()):
             raise ValueError(f"at most {MAX_STAGED} staged moves a day")
         return staged
-
-    def body(self) -> dict[str, Any]:
-        """The ask as the service reads it."""
-        return self.model_dump(mode="json", by_alias=True)
 
 
 class TeamWeekResp(BaseResponse):

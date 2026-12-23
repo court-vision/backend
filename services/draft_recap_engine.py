@@ -5,11 +5,11 @@ steps 5b and 5d).
 The backend only reads and lays out, the way the board does since step 5a:
 
 - `fetch` reads the room's board facts (`draft_board_engine.fetch_facts`) and its picks in full.
-- `request_of` writes them as one request (`fantasy::recap::RecapRequest`): the board's own request,
+- `request_of` writes them as one request (`typestry.features.RecapRequest`): the board's own request,
   each ranked player's auction value added, the picks, and whose pricing grades the seats (the
   board's own rule about whose board the room is, `draft_recap.grade_basis_for`).
 - The service values the pool on the board's ladder and answers every pick, seat and standing
-  (`fantasy::recap::recap`): each pick's value against the board and against ESPN's, the seats'
+  (`typestry.features.RecapAnswer`): each pick's value against the board and against ESPN's, the seats'
   grades and the projected standings.
 - `response_of` lays the answer out: the picks' own columns, names and ESPN ids, the meta.
 
@@ -22,9 +22,10 @@ that error.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
+from typestry import features
 
 from core.compute import run_cpu
 from db import base as db_base
@@ -51,7 +52,7 @@ if TYPE_CHECKING:  # pragma: no cover
     from api.deps import OwnedDraftSessionContext
     from services.scoring.resolver import ResolvedScoring
 
-KIND = "draft_recap"
+KIND = features.DRAFT_RECAP.name
 
 
 def read_picks(session_id: int) -> list[RecapPick]:
@@ -85,8 +86,8 @@ def ordered(picks: list[RecapPick]) -> list[RecapPick]:
 
 def request_of(
     scoring: "ResolvedScoring", session: "OwnedDraftSessionContext", facts: BoardFacts, picks: list[RecapPick],
-) -> dict[str, Any]:
-    """One finished room as the service takes it (`fantasy::recap::RecapRequest`)."""
+) -> features.RecapRequest:
+    """One finished room as the service takes it."""
     grade_basis, _reason = grade_basis_for(
         scoring.league, session.espn_league_id, facts.market, rank_type_for(scoring.is_categories),
         session.draft_type,
@@ -106,22 +107,16 @@ def request_of(
     }
 
 
-def _check(picks: int):
-    def check(answer: Mapping[str, Any]) -> None:
-        """A recap's parts, one answered pick per pick sent (`fantasy_client.answer`)."""
-        for key in ("picks", "seats", "standings"):
-            if not isinstance(answer.get(key), list):
-                raise ValueError(f"a draft recap without its {key}")
-        if len(answer["picks"]) != picks:
-            raise ValueError(f"a draft recap of {len(answer['picks'])} picks for {picks} sent")
-        if not isinstance(answer.get("graded_by"), str):
-            raise ValueError("a draft recap without what it graded by")
-    return check
+def _check(answer: features.RecapAnswer, sent: int) -> None:
+    """ValueError unless the recap has one answered pick per pick sent (`response_of` reads whose
+    each is)."""
+    if len(answer["picks"]) != sent:
+        raise ValueError(f"a draft recap of {len(answer['picks'])} picks for {sent} sent")
 
 
 def response_of(
     scoring: "ResolvedScoring", session: "OwnedDraftSessionContext", facts: BoardFacts, picks: list[RecapPick],
-    answer: Mapping[str, Any],
+    answer: features.RecapAnswer,
 ) -> DraftRecapResp:
     """The service's answer laid out as the recap's rows."""
     rank_type = rank_type_for(scoring.is_categories)
@@ -132,11 +127,11 @@ def response_of(
 
     rows = []
     for pick, found in zip(ordered(picks), answer["picks"]):
-        if found["overall_pick"] != pick.overall_pick or found.get("player_id") != pick.player_id:
+        if found["overall_pick"] != pick.overall_pick or found["player_id"] != pick.player_id:
             raise ValueError(f"the recap answered pick {found['overall_pick']} where pick {pick.overall_pick} was sent")
         # A player the pool values is named as the board names him; anyone else by the pick itself
-        valued = found.get("value") is not None
-        name, espn_id = facts.names.get(pick.player_id, (None, None)) if valued else (None, None)
+        named = facts.names.get(pick.player_id) if pick.player_id is not None and found["value"] is not None else None
+        name, espn_id = named or (None, None)
         rows.append(RecapPickResp(
             overall_pick=pick.overall_pick,
             round=pick.round,
@@ -146,22 +141,22 @@ def response_of(
             player_id=pick.player_id,
             espn_player_id=pick.espn_player_id or espn_id,
             player_name=name or pick.player_name,
-            team=found.get("team"),
-            value=found.get("value"),
-            cv_rank=found.get("cv_rank"),
-            market_rank=found.get("market_rank"),
-            adp=found.get("adp"),
-            surplus_cv=found.get("surplus_cv"),
-            surplus_market=found.get("surplus_market"),
-            value_over_slot=found.get("value_over_slot"),
-            market_value=found.get("market_value"),
-            surplus_espn=found.get("surplus_espn"),
-            market_value_over_slot=found.get("market_value_over_slot"),
-            market_value_over_bid=found.get("market_value_over_bid"),
+            team=found["team"],
+            value=found["value"],
+            cv_rank=found["cv_rank"],
+            market_rank=found["market_rank"],
+            adp=found["adp"],
+            surplus_cv=found["surplus_cv"],
+            surplus_market=found["surplus_market"],
+            value_over_slot=found["value_over_slot"],
+            market_value=found["market_value"],
+            surplus_espn=found["surplus_espn"],
+            market_value_over_slot=found["market_value_over_slot"],
+            market_value_over_bid=found["market_value_over_bid"],
             bid=pick.bid,
         ))
 
-    seats = [RecapSeatResp(**seat) for seat in answer["seats"]]
+    seats = [RecapSeatResp.model_validate(seat) for seat in answer["seats"]]
     # Who sat where is the room's own fact: the seats are the seats that picked, each once, and the
     # user's is the one the room says is theirs (their slot, or with none the seat whose picks are theirs)
     slots = sorted({pick.slot for pick in picks if pick.slot is not None})
@@ -175,13 +170,13 @@ def response_of(
     standings = [
         RecapStandingResp(
             slot=standing["slot"],
-            categories=[RecapCategoryLine(**line) for line in standing["categories"]],
-            roto_points=standing.get("roto_points"),
-            roto_rank=standing.get("roto_rank"),
-            season_value=standing.get("season_value"),
-            value_rank=standing.get("value_rank"),
-            expected_wins=standing.get("expected_wins"),
-            h2h=[RecapH2HCell(**cell) for cell in standing["h2h"]],
+            categories=[RecapCategoryLine.model_validate(line) for line in standing["categories"]],
+            roto_points=standing["roto_points"],
+            roto_rank=standing["roto_rank"],
+            season_value=standing["season_value"],
+            value_rank=standing["value_rank"],
+            expected_wins=standing["expected_wins"],
+            h2h=[RecapH2HCell.model_validate(cell) for cell in standing["h2h"]],
         )
         for standing in answer["standings"]
     ]
@@ -206,7 +201,7 @@ def response_of(
         meta=RecapMeta(
             format=scoring.format,
             value_kind=PlayerValueService.value_kind_for(scoring),
-            graded_by=answer["graded_by"],
+            graded_by=fantasy_client.word(answer["graded_by"]),
             grade_basis=grade_basis,
             grade_basis_reason=grade_basis_reason,
             market_rank_type=rank_type,
@@ -236,7 +231,8 @@ async def recap(scoring: "ResolvedScoring", session: "OwnedDraftSessionContext")
     context = {"session_id": session.session_id}
     facts, picks = await db_base.run_db("draft_recap.facts", fetch, session.session_id)
     body = await run_cpu("draft_recap.request", request_of, scoring, session, facts, picks)
-    answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, context, check=_check(len(picks)))
+    answer = await asyncio.to_thread(fantasy_client.answer, features.DRAFT_RECAP, body, context,
+                                     check=lambda found: _check(found, len(picks)))
     try:
         return await run_cpu("draft_recap.layout", response_of, scoring, session, facts, picks, answer)
     except (KeyError, TypeError, ValueError, OverflowError, ValidationError) as exc:

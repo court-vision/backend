@@ -25,6 +25,7 @@ from db.models.teams import Team
 from db.models.leagues import League
 from db.models.drafts import DraftSession
 from schemas.common import LeagueInfo
+from schemas.draft import DraftStatus, DraftType
 from schemas.league import LeagueDetail
 from services import cv_sign_in
 from services.league_service import LeagueService
@@ -60,8 +61,8 @@ class OwnedDraftSessionContext:
     league_id: Optional[int]
     league: Optional[LeagueDetail]
     kind: str
-    status: str
-    draft_type: str
+    status: DraftStatus
+    draft_type: DraftType
     pick_order: tuple[int, ...]
     my_slot: Optional[int]
     rounds: Optional[int]

@@ -80,7 +80,7 @@ from db.models.nba.draft_market import DraftMarket
 from db.models.nba.player_profiles import PlayerProfile
 from db.models.nba.player_projections import PlayerProjection
 from db.models.nba.players import Player
-from schemas.draft import DraftBoardResp, DraftBoardRow
+from schemas.draft import DraftBoardResp, DraftBoardRow, DraftType, RankBasis, RankSource
 from services import draft_in_season, draft_live, schedule_service
 from services.fantasy_weeks import NON_STARTING_SLOTS as _NON_STARTING_SLOTS
 from services.fantasy_weeks import week_from_calendar
@@ -133,11 +133,11 @@ class BoardSession:
     my_slot: Optional[int] = None
     rounds: Optional[int] = None
     league_size: Optional[int] = None
-    draft_type: str = "snake"
+    draft_type: DraftType = "snake"
     punts: tuple[str, ...] = ()
-    rank_source: str = "cv"                 # cv | espn — what orders recommendations
-    # espn | cv | my_team — whose rankings the caller asked to order the rows
-    board_source: str = "espn"
+    rank_source: RankSource = "cv"          # what orders recommendations
+    # whose rankings the caller asked to order the rows
+    board_source: RankBasis = "espn"
     # How much a game in the league's fantasy-playoff weeks counts against one in
     # the regular season: the drafter's λ, 1 (off) to 4. ESPN's order never moves with it.
     playoff_weight: float = DEFAULT_PLAYOFF_WEIGHT
@@ -148,7 +148,7 @@ class BoardSession:
 
     @classmethod
     def of(
-        cls, ctx: "OwnedDraftSessionContext", rank_source: str = "cv", board_source: str = "espn",
+        cls, ctx: "OwnedDraftSessionContext", rank_source: RankSource = "cv", board_source: RankBasis = "espn",
         playoff_weight: float = DEFAULT_PLAYOFF_WEIGHT,
     ) -> "BoardSession":
         return cls(
@@ -200,7 +200,7 @@ class _Priors:
     projected_gp: dict[int, Optional[int]]
     game_rates: dict[int, tuple[float, float]]
     projections_as_of: Optional[date]
-    projection_source: Optional[str]                    # cv | espn; None with no projection at all
+    projection_source: Optional[RankSource]             # None with no projection at all
 
 
 class DraftBoardService:
@@ -328,7 +328,7 @@ class DraftBoardService:
 
         # Court Vision's own projection when the cv-projection pipeline has
         # published one; ESPN's until then. Never a mix: one snapshot, one source.
-        projection_source = "cv"
+        projection_source: RankSource = "cv"
         projections_as_of, projections = DraftBoardService._latest_projections(season, "cv")
         if not projections:
             projection_source = "espn"

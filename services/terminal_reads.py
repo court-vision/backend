@@ -15,7 +15,7 @@ What the terminal reads to manage a team day to day, one command each:
 
 Today's moves are the Week desk's own list (`daily_actions_service`), and the news is read here. The
 rest is worked out by the features service on the team's week as ESPN holds it
-(`week_desk.terminal_read`, `fantasy::terminal::read`): the facts are read here. What an ask can't be
+(`week_desk.terminal_read`, `typestry.features.TerminalRead`): the facts are read here. What an ask can't be
 answered with is refused in the words the terminal prints. Times are in the reader's zone (`tz`).
 """
 from __future__ import annotations
@@ -24,8 +24,10 @@ import asyncio
 import re
 import time
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Literal, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo
+
+from typestry import features
 
 from api.deps import OwnedTeamContext, load_owned_league_info
 from core.errors import BadRequestError, NotFoundError, ServiceUnavailableError
@@ -53,6 +55,7 @@ from schemas.terminal_reads import (
 from services import matchup_whatif, news_service, team_week, week_desk
 from services.availability_service import SOURCE_WORDS
 from services.daily_actions_service import DailyActionsService
+from services.fantasy_client import dumped
 from services.games_service import GamesService
 from services.scheduled_pickup_service import ScheduledPickupService
 
@@ -71,11 +74,11 @@ def _done(data: Optional[Mapping[str, Any]], message: str) -> TerminalReadResp:
     return TerminalReadResp(status=ApiStatus.SUCCESS, message=message, data=None if data is None else dict(data))
 
 
-async def _read(team: OwnedTeamContext, ask: Mapping[str, Any], tz: Optional[str], *, strict: bool = True,
-                **given: Any) -> TerminalReadResp:
+async def _read(team: OwnedTeamContext, ask: features.ReadAsk, tz: Optional[str], *, strict: bool = True,
+                pool: bool = False, pickups: Sequence[features.StoredPickup] = ()) -> TerminalReadResp:
     """One read of the week, today's lineup as it is now; without `strict`, the one held will do."""
     team_week.check_tz(tz)
-    found = await week_desk.terminal_read(team, ask, strict=strict, tz=tz, **given)
+    found = await week_desk.terminal_read(team, ask, strict=strict, tz=tz, pool=pool, pickups=pickups)
     if isinstance(found, week_desk.NoWeek):
         return TerminalReadResp(status=found.status, message=found.message, data=None)
     return _done(found[1], "Read")
@@ -102,7 +105,7 @@ def _move_player(p: DailyActionPlayer) -> TerminalMovePlayer:
     return TerminalMovePlayer(name=p.name, nba_id=p.nba_player_id, espn_id=p.player_id)
 
 
-def _write_of(a: DailyAction) -> Optional[str]:
+def _write_of(a: DailyAction) -> Optional[Literal["start", "swap", "add"]]:
     """The one command that makes a move: `start` for an open spot, `swap` for two players trading
     theirs, `add` for a pickup. None for a longer chain of moves, or one to IR or off it."""
     if a.transaction is not None:
@@ -176,9 +179,9 @@ async def roster(team: OwnedTeamContext, them: bool, tz: Optional[str]) -> Termi
     return await _read(team, {"what": "roster", "them": them}, tz)
 
 
-def pickup_rows(found: ScheduledPickupListData) -> list[dict[str, Any]]:
+def pickup_rows(found: Optional[ScheduledPickupListData]) -> list[features.StoredPickup]:
     """The pickups as the service takes them: those still to be made, then the last week's."""
-    return [p.model_dump(mode="json") for p in (*found.pending, *found.recent)]
+    return [dumped(p) for p in (*found.pending, *found.recent)] if found is not None else []
 
 
 async def pickups(team: OwnedTeamContext, tz: Optional[str]) -> TerminalReadResp:
@@ -218,11 +221,11 @@ def _on(year: int, month: int, day: int) -> Optional[date]:
         return None
 
 
-async def _slate(on: date) -> list[dict[str, Any]]:
+async def _slate(on: date) -> list[features.NbaGame]:
     found = await GamesService.get_games_on_date(on)
     if found.data is None:
         raise ServiceUnavailableError("GAMES_UNAVAILABLE", "The games couldn't be read just now. Try again in a minute.")
-    return [g.model_dump(mode="json") for g in found.data.games]
+    return [dumped(g) for g in found.data.games]
 
 
 async def games(team: Optional[OwnedTeamContext], when: Optional[str], tz: Optional[str]) -> TerminalReadResp:
@@ -230,7 +233,8 @@ async def games(team: Optional[OwnedTeamContext], when: Optional[str], tz: Optio
     week's. A week that can't be read leaves the games alone."""
     team_week.check_tz(tz)
     on = night(when, nba_date_et())
-    slate, ask = await _slate(on), {"what": "games", "date": on.isoformat()}
+    slate = await _slate(on)
+    ask: features.ReadAskGames = {"what": "games", "date": on.isoformat()}
     if team is not None:
         try:
             found = await week_desk.terminal_read(team, ask, read="live", tz=tz, games=slate)

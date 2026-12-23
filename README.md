@@ -34,6 +34,8 @@ backend/
 ├── requirements-dev.txt     # Dev/test dependencies
 ├── Dockerfile               # Multi-stage build (builder + runtime)
 ├── pytest.ini               # Test configuration
+├── pyrightconfig.json       # The modules held to the features service's contract
+├── typings/                 # What the type checker is told about Peewee
 │
 ├── api/
 │   └── v1/
@@ -502,6 +504,7 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
 - The Team desk's league projection, values over a window, the move tester, the day's lineup, the streamer list, Dime's what-ifs, the win chance where the league projection has none, the stream lanes' nightly prices and the Breakouts list's next games run on the features service as well, priced by the pricing engine in process; `services/fantasy_client.py` asks it
 - The Draft lab's board (`services/draft_board_engine.py`), the mock seats' picks, the draft recap and the category scores of a pool of stat lines (the stats rankings, a category league's streamer values, Dime's matchup values) are worked out there too: the backend reads the facts and lays the answer out
 - There is no Python fallback: a question the features service can't answer is an error (503 `PRICING_UNAVAILABLE`)
+- What those requests and answers look like is the features service's contract, read here as types from the registry (`from typestry import features`): a route's constant (`features.LEAGUE_VALUES`) carries its path and the types of its body and its answer, and `optimizer_client.post` reads every answer against them, so one that isn't the contract's is the same 503. Nothing of the service's is typed again here. To use a field features added or renamed, move the `typestry` pin in `requirements.txt` past it: until then the answer's new fields are dropped as it is read. The modules that build a request or read an answer are held to the types by pyright (`pyrightconfig.json`), in CI
 - A scheduled pickup, a stream lane and something a user asks Dime to do at a time are durable flows: the backend checks what is asked and sends a command to Restate (`services/flows_client.py`), gofer's `flows` service holds the timer and calls the step back here (`api/v1/internal/flows.py`; `services/pickup_flow.py`, `lane_flow.py`, `ask_flow.py`). Nothing scans for due rows. Without `RESTATE_INGRESS_URL` a development backend runs the step itself, so the row is stored and nothing times it
 - What other services call here, and the commands sent to them, is the backend's contract: `api/contract.py` writes it from the routes and models (`schemas/flows.py`), and CI publishes it to the type registry ([court-vision/typestry](https://github.com/court-vision/typestry)), which generates the types gofer's flows use. A change to it is made here and nowhere else; the registry's README has the rules for one
 
@@ -520,3 +523,10 @@ pytest --cov=. --cov-report=term-missing
 ```
 
 Test configuration is in `pytest.ini`.
+
+```bash
+# Check the messages against the features service's contract (CI does before the tests)
+pyright
+```
+
+No Rust binary runs in the tests: one that needs an answer of the features service's stands in for it with `tests/features_standin.py`, which holds what the test's service is asked and what it answers to the contract.

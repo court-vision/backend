@@ -27,6 +27,8 @@ from __future__ import annotations
 
 from typing import Mapping, Optional
 
+from schemas.draft import GradeBasis, RankBasis, RankBasisReason, RankType, RoomBasisReason
+
 # Rank type -> the (rank, auction value) column pair it lives in.
 RANK_TYPE_FIELDS: dict[str, tuple[str, str]] = {
     "standard": ("overall_rank", "auction_value"),
@@ -39,11 +41,12 @@ __all__ = [
     "market_ladder",
     "market_rank_of",
     "rank_basis_for",
+    "room_basis_for",
     "rank_type_for",
 ]
 
 
-def rank_type_for(is_categories: bool) -> str:
+def rank_type_for(is_categories: bool) -> RankType:
     """Which of ESPN's two boards a league drafts off."""
     return "roto" if is_categories else "standard"
 
@@ -72,9 +75,29 @@ def market_auction_of(market: Mapping, rank_type: str) -> Optional[float]:
     return value if value is not None else market.get("auction_value")
 
 
+def room_basis_for(league, espn_league_id: Optional[int], has_market: bool) -> tuple[GradeBasis, RoomBasisReason]:
+    """Whose board a room can have, and why, whatever the drafter asked for: ESPN's wherever the
+    room can have it, Court Vision's elsewhere (`rank_basis_for` says more)."""
+    reason: RoomBasisReason
+    if league is None:
+        reason = "league_less_room"
+    else:
+        provider = getattr(league, "provider", None)
+        provider = getattr(provider, "value", provider)
+        if provider == "espn":
+            reason = "espn_league"
+        elif espn_league_id is not None:
+            reason = "linked_espn_draft"
+        else:
+            return "cv", "provider_not_espn"
+    if not has_market:
+        return "cv", "no_market_snapshot"
+    return "espn", reason
+
+
 def rank_basis_for(
-    league, espn_league_id: Optional[int], has_market: bool, requested: str = "espn"
-) -> tuple[str, str]:
+    league, espn_league_id: Optional[int], has_market: bool, requested: RankBasis = "espn"
+) -> tuple[RankBasis, RankBasisReason]:
     """Whose board a room drafts off, and why: `("espn" | "cv" | "my_team", reason)`.
 
     `league` is anything carrying `provider` (a `League` row or the
@@ -93,20 +116,7 @@ def rank_basis_for(
         return "cv", "caller_chose_cv"
     if requested == "my_team":
         return "my_team", "caller_chose_my_team"
-    if league is None:
-        basis, reason = "espn", "league_less_room"
-    else:
-        provider = getattr(league, "provider", None)
-        provider = getattr(provider, "value", provider)
-        if provider == "espn":
-            basis, reason = "espn", "espn_league"
-        elif espn_league_id is not None:
-            basis, reason = "espn", "linked_espn_draft"
-        else:
-            return "cv", "provider_not_espn"
-    if not has_market:
-        return "cv", "no_market_snapshot"
-    return basis, reason
+    return room_basis_for(league, espn_league_id, has_market)
 
 
 def market_ladder(market: Mapping[int, Mapping], rank_type: str) -> list[tuple[int, Optional[float]]]:

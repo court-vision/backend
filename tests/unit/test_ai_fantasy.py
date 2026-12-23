@@ -13,6 +13,7 @@ from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import pytest
+from typestry import features
 
 from core.errors import AppError, ServiceUnavailableError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
@@ -36,6 +37,7 @@ from services.scoring.models import StatLine
 from services.scoring.resolver import resolve_scoring
 from services.steering import LaneSteer
 from services.stream_lane_service import LaneDay, PendingPickup, PoolPlayer, StreamLaneService, active_slots, pool_night
+from tests import features_standin
 from tests.unit.test_stream_lane_service import fake_plan
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=555, team_name="T", year=2027, espn_s2="s2", swid="{swid}")
@@ -88,6 +90,12 @@ HURT = (103, 1003, "Hurt", "BOS", 40.0, "IR")
 X = (104, 1004, "X", "BOS", 10.0, "BE")
 
 
+def applied(*move) -> features.WhatifMove:
+    """A move as the service applied it: its day, then each player with his games and points."""
+    keys = ("day", "add", "add_games", "add_points", "drop", "drop_games", "drop_points")
+    return features_standin.whole(features.WhatifMove, dict(zip(keys, move, strict=True)))
+
+
 def on_averages(kw) -> matchup_whatif.WhatIf:
     """The service's what-if when the engine prices nobody: each game left at the player's stored
     average (its rule for a player it doesn't price), so the figures in these tests are worked by
@@ -107,9 +115,9 @@ def on_averages(kw) -> matchup_whatif.WhatIf:
         after=final(you, after.counted),
         opponent=final(opponent, matchup_projection.games_counted(kw["opponent"], last_day=last)),
         chance_before=0.6, chance_after=0.65,
-        moves=tuple(matchup_whatif.Applied(m.day, m.add.player_id if m.add else None, m.add_games,
-                                           points(m.add, m.add_games), m.drop.player_id if m.drop else None,
-                                           m.drop_games, points(m.drop, m.drop_games)) for m in after.moves),
+        moves=[applied(m.day, m.add.player_id if m.add else None, m.add_games, points(m.add, m.add_games),
+                       m.drop.player_id if m.drop else None, m.drop_games, points(m.drop, m.drop_games))
+               for m in after.moves],
         priced=0, players=len(kw["you"]) + len(kw["opponent"]), as_of=date(2026, 10, 21))
 
 
@@ -206,7 +214,7 @@ def test_the_service_prices_the_what_if_on_the_engine_both_sides_alike(what_if, 
     """Rust plan step 4c: in a points league the service's figures are the what-if, the moves Python
     applied; the moves' rows carry its points."""
     priced = matchup_whatif.WhatIf(before=231.5, after=238.25, opponent=262.0, chance_before=0.21, chance_after=0.27,
-                                   moves=(matchup_whatif.Applied(3, 2001, 2, 44.5, 1002, 2, 37.75),), priced=4,
+                                   moves=[applied(3, 2001, 2, 44.5, 1002, 2, 37.75)], priced=4,
                                    players=4, as_of=date(2026, 10, 21))
 
     what_if.service = lambda kw: priced
@@ -256,15 +264,16 @@ def test_the_service_prices_a_categories_what_if_both_sides_alike(what_if, monke
     opp = {"fg_pct": 0.46, "ft_pct": 0.82, "fg3m": 31.0, "pts": 305.0, "reb": 110.0, "ast": 60.0, "stl": 19.0,
            "blk": 15.0, "tov": 35.0}
     after = {**you, "pts": 320.0, "blk": 16.0}
-    rows = tuple(matchup_whatif.CategoryRow(k, you[k], after[k], opp[k]) for k in keys)
+    rows = [{"key": k, "you_before": you[k], "you_after": after[k], "opponent": opp[k]} for k in keys]
+    figures = features_standin.whole(features.CategoryFigures, {
+        "rows": rows, "before": {"wins": 3, "losses": 5, "ties": 1}, "after": {"wins": 5, "losses": 3, "ties": 1}})
 
     def priced(kw):
         assert kw["base"] is not None
         return matchup_whatif.WhatIf(
             before=7.5, after=9.0, opponent=8.0, chance_before=0.38, chance_after=0.66,
-            moves=(matchup_whatif.Applied(3, 2001, 2, 15.0, 1002, 2, 12.0),), priced=4, players=4,
-            as_of=date(2026, 10, 21),
-            categories=matchup_whatif.Categories(rows, matchup_whatif.Record(3, 5, 1), matchup_whatif.Record(5, 3, 1)))
+            moves=[applied(3, 2001, 2, 15.0, 1002, 2, 12.0)], priced=4, players=4,
+            as_of=date(2026, 10, 21), categories=figures)
 
     what_if.service = priced
     what_if.scoring = CATEGORY
