@@ -42,6 +42,7 @@ CUSTOM = ResolvedScoring("points", None, True, {"pts": 2.0, "reb": 1.0})
 CATS = ResolvedScoring("categories", None, True, dict(DEFAULT_POINT_WEIGHTS),
                        CategoryScoring([CategoryDef.for_key(k) for k in DEFAULT_CATEGORIES]))
 GAME = SimpleNamespace(home_team_id="BOS", away_team_id="LAL", start_time_et="19:30")
+GAMES = {"BOS": GAME, "LAL": GAME}
 
 
 @pytest.mark.unit
@@ -53,9 +54,9 @@ def test_score_stat_row_uses_stored_fpts_for_default_and_weights_otherwise():
 @pytest.mark.unit
 def test_past_roster_orders_players_with_stats_first():
     resolve = {1: 101, 2: 102, 3: 103}.get
-    teams_playing, _ = index_games([GAME])
+    _, games = index_games([GAME])
     roster = build_past_roster([_player(1, "A", "BOS"), _player(2, "B", "LAL")], lambda p: resolve(p.player_id),
-                               teams_playing, {102: _row(fpts=40, pts=30)}, POINTS)
+                               games, {102: _row(fpts=40, pts=30)}, POINTS)
     assert [p.player_id for p in roster] == [2, 1]
     assert roster[0].fpts == 40.0 and roster[0].pts == 30 and roster[1].fpts is None and roster[1].had_game
 
@@ -64,7 +65,7 @@ def test_past_roster_orders_players_with_stats_first():
 def test_team_day_totals_categories_use_summed_makes_attempts():
     resolve = {1: 101, 2: 102}.get
     roster = build_past_roster([_player(1, "A", "BOS"), _player(2, "B", "LAL")], lambda p: resolve(p.player_id),
-                               {"BOS", "LAL"}, {101: _row(fgm=5, fga=10), 102: _row(fgm=9, fga=10)}, CATS)
+                               GAMES, {101: _row(fgm=5, fga=10), 102: _row(fgm=9, fga=10)}, CATS)
     total, cats = team_day_totals(roster, CATS)
     assert total == 60.0
     assert cats["fg_pct"] == pytest.approx(14 / 20, abs=1e-4) and cats["pts"] == 40
@@ -96,6 +97,20 @@ def test_build_day_past_and_future_shapes():
     assert set(points_day.model_dump().keys()) == set(day.model_dump().keys())   # daily/weekly share one shape
 
 
+@pytest.mark.unit
+def test_todays_entries_say_whom_each_player_plays_and_when_on_both_sides():
+    today = date(2027, 1, 14)
+    md = _matchup()
+    md.opponent_team.roster.append(_player(4, "D Four", "MIA"))
+    day = build_day(md, today, today, date(2027, 1, 11), {}, [GAME], lambda p: None, POINTS)
+    assert day.day_type == "today"
+    games = {p.name: (p.had_game, p.opponent, p.game_time_et) for t in (day.your_team, day.opponent_team) for p in t.roster}
+    assert games == {
+        "A One": (True, "vs LAL", "19:30"), "B Two": (True, "@ BOS", "19:30"),
+        "C Three": (True, "vs LAL", "19:30"), "D Four": (False, None, None),
+    }
+
+
 def _dated(pid, name, team, slot_id, slot, status="ACTIVE"):
     return LineupSnapshotPlayer(player_id=pid, name=name, team=team, position="PG", lineup_slot_id=slot_id,
                                 lineup_slot=slot, injury_status=status)
@@ -107,7 +122,7 @@ def test_dated_roster_carries_slots_sits_in_lineup_order_and_counts_starters_onl
     players = [_dated(2, "Bench Guy", "LAL", 12, "BE"), _dated(3, "Hurt Guy", "BOS", 13, "IR", "OUT"),
                _dated(1, "Starter", "BOS", 11, "UT")]
     stats = {101: _row(fpts=30), 102: _row(fpts=40), 103: _row(fpts=50)}
-    roster = build_past_roster(players, lambda p: resolve(p.player_id), {"BOS", "LAL"}, stats, POINTS, with_slots=True)
+    roster = build_past_roster(players, lambda p: resolve(p.player_id), GAMES, stats, POINTS, with_slots=True)
     assert [(p.player_id, p.lineup_slot, p.lineup_slot_id, p.injury_status) for p in roster] == [
         (1, "UT", 11, "ACTIVE"), (2, "BE", 12, "ACTIVE"), (3, "IR", 13, "OUT"),
     ]
@@ -120,7 +135,7 @@ def test_dated_roster_carries_slots_sits_in_lineup_order_and_counts_starters_onl
 @pytest.mark.unit
 def test_todays_roster_standing_in_never_carries_slots():
     resolve = {1: 101}.get
-    roster = build_past_roster([_player(1, "A", "BOS", slot="UT")], lambda p: resolve(p.player_id), {"BOS"},
+    roster = build_past_roster([_player(1, "A", "BOS", slot="UT")], lambda p: resolve(p.player_id), GAMES,
                                {101: _row()}, POINTS)
     assert roster[0].lineup_slot is None and roster[0].lineup_slot_id is None and roster[0].injury_status is None
 
