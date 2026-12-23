@@ -9,8 +9,9 @@ from typing import Any
 import pytest
 from typestry import features
 
-from schemas.common import ApiStatus
+from schemas.common import ApiStatus, FantasyProvider
 from services import week_desk
+from services.ai import agent
 from services.ai import checkin_board as board
 from services.lineup_planner import BENCH_SLOT_ID
 from tests.features_standin import whole
@@ -216,8 +217,9 @@ def reads(monkeypatch, week):
     monkeypatch.setattr(board.week_desk, "finished_before", stand_in("before", lambda team, w: state.before))
     monkeypatch.setattr(board, "PART_TIMEOUT_S", 0.05)
 
-    def read(**kw):
-        return asyncio.run(board.read(TEAM, None, 42, board.CheckinBoardInput(team_id=23, **kw), now=NOW))
+    def read(*, provider=FantasyProvider.ESPN, **kw):
+        league: Any = SimpleNamespace(provider=provider)
+        return asyncio.run(board.read(TEAM, league, 42, board.CheckinBoardInput(team_id=23, **kw), now=NOW))
     state.read = read
     return state
 
@@ -250,11 +252,34 @@ class TestRead:
     def test_a_part_that_fails_or_hangs_is_named_and_costs_no_other(self, reads):
         reads.fail, reads.slow = {"week"}, {"news"}
         out = reads.read()
-        assert out["unread"] == ["week: call get_matchup, get_lineup by day and weigh_pickups", "news: call get_news"]
+        assert out["unread"] == ["week: call get_matchup, get_lineup by day, get_add_limits and weigh_pickups",
+                                 "news: call get_news"]
         assert out["matchup"] == {"win_chance": 0.8} and not {"days", "pickups", "drops", "news"} & out.keys()
         # The lineup still has the roster and the fill, and its doubtful still get their cards
         assert rows(out["roster"])["Out Guy"]["slot"] == "BE" and "swaps" not in out["tonight"]
         assert reads.carded == [[104]]
+
+    def test_free_agents_that_can_t_be_read_are_not_none_worth_adding(self, reads, week):
+        none = whole(features.PoolAnswer, {"room": 0, "open": [0, 1, 2], "rows": []})
+        reads.week = board.WeekRead(week.week, week.desk, none, [], RuntimeError("the search is down"))
+        out = reads.read()
+        assert out["unread"] == ["pickups: call weigh_pickups"] and "pickups" not in out
+        assert out["matchup"]["period"] == 9 and out["drops"] and out["days"]           # the week is all there
+        reads.week = board.WeekRead(week.week, week.desk, none, [])                     # read, and nobody helps
+        out = reads.read()
+        assert "unread" not in out and out["pickups"]["rows"] == []
+
+    def test_add_limits_that_can_t_be_read_are_named_where_a_league_has_them(self, reads, week):
+        reads.week = board.WeekRead(week.week, a_desk(adds=None), MARKET, POOL)
+        out = reads.read()
+        assert out["unread"] == ["adds: call get_add_limits"] and "adds" not in out
+        assert "unread" not in reads.read(provider=FantasyProvider.YAHOO)
+
+    def test_a_check_in_has_the_tool_each_missing_part_sends_it_to(self):
+        names = {t["name"] for t in agent.CHECKIN_TOOLS}
+        for part, words in board.INSTEAD.items():
+            sent_to = names & set(words.replace(",", " ").split())
+            assert sent_to and sent_to <= agent.CHECKIN_RUN_ALLOWED, part
 
     def test_a_bye_says_so_and_misses_nothing(self, reads):
         reads.week, reads.fail = week_desk.NoWeek(ApiStatus.SUCCESS, "No current matchup found"), {"win_chance"}

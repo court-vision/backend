@@ -118,7 +118,7 @@ CHECKIN_ALLOWED = (CHECKIN_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES | PLAYE
 _NOT_IN_A_RUN = (DISPLAY_TOOL_NAMES | ASK_TOOL_NAMES | {
     "find_in_app", "get_draft_board", "get_draft_rooms", "get_draft_room", "get_draft_recap", "get_draft_market",
     "get_market_movement", "get_projections", "get_my_teams", "get_player_stats", "get_player_status",
-    "get_scheduled_pickups", "get_free_agents", "get_add_limits", "get_league_activity", "query_stats",
+    "get_scheduled_pickups", "get_free_agents", "get_league_activity", "query_stats",
 })
 CHECKIN_RUN_TOOLS: list[dict[str, Any]] = [t for t in CHECKIN_TOOLS if t["name"] not in _NOT_IN_A_RUN]
 CHECKIN_RUN_ALLOWED = CHECKIN_ALLOWED - _NOT_IN_A_RUN
@@ -261,6 +261,8 @@ class Turn:
     # The lookups the server makes for it before its first step (tool, input), as if it had asked: a check-in
     # always starts from its board
     opening: tuple[tuple[str, dict[str, Any]], ...] = ()
+    # Whether the model has been called: until then nothing in the turn can have decided or done anything
+    asked: bool = False
     limits: Limits = field(default_factory=Limits.chat)
     run: _Run = field(default_factory=_Run)
     messages: list[dict[str, Any]] = field(default_factory=list)
@@ -794,6 +796,7 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
                     # A new step: whatever the last status said (a table, a lookup) is done
                     emit("status", {"text": "Thinking", "kind": "step"})
                 final = call == limits.model_calls or turn.cost >= max_cost
+                turn.asked = True
                 tool_uses = await _step(turn, emit, final=final)
                 if final or not tool_uses:
                     break

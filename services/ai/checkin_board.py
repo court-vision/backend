@@ -50,6 +50,7 @@ from cv_core.errors import NotFoundError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN, fantasy_day
 from db.base import run_db
+from schemas.common import FantasyProvider
 from schemas.week_desk import WeekDeskMarketReq, WeekDeskReq
 from services import move_ledger, news_service, week_desk
 from services.ai import automations, decisions, memory, pickups, player_cards, proposals
@@ -101,7 +102,8 @@ GET_CHECKIN_BOARD: dict[str, Any] = {
         "to outscore a starter, which the fill leaves. pickups: free agents by what they add to the week, as "
         "weigh_pickups ranks them. drops: who costs least to lose for the rest of the season, and what this week "
         "loses without him. automations, news, decisions (your earlier calls and the user's answers) and notes (your "
-        "own): as get_automations, get_news, get_decisions and recall give them, shorter. players: get_players cards "
+        "own): as get_automations, get_news, get_decisions and recall give them, shorter; a news row is its time, "
+        "source, players and headline. players: get_players cards "
         "for the ones a call is likely to turn on. With night (a date): what each player scored that day and whether "
         "it counted, and moves, what the latest adds and drops have netted. unread names a part that couldn't be "
         "read, and what to call for it."
@@ -148,22 +150,25 @@ class WeekRead:
     desk: features.DeskView
     market: features.PoolAnswer
     pool: Sequence[Mapping[str, Any]]
+    pool_error: Optional[Exception] = None       # why there are no free agents, when they couldn't be read
 
 
-async def lay_out(week: week_desk.Week, facts: Any, pool: Mapping[str, Any], context: Mapping[str, Any]) -> WeekRead:
+async def lay_out(found: week_desk.WithPool, context: Mapping[str, Any]) -> WeekRead:
     """The desk's answer and the market's on one read of the week."""
+    week, facts, pool = found.week, found.facts, found.pool
     desk, market = await asyncio.gather(
         week_desk.draw(week, facts, WeekDeskReq(choices=pickups.BEST), None, context),
         week_desk.weigh(week, facts, pool, WeekDeskMarketReq(choices=pickups.BEST), context))
-    return WeekRead(week, cast(features.DeskView, desk.desk), cast(features.PoolAnswer, market.market), pool["rows"])
+    return WeekRead(week, cast(features.DeskView, desk.desk), cast(features.PoolAnswer, market.market), pool["rows"],
+                    found.pool_error)
 
 
 async def _week(team: OwnedTeamContext) -> WeekRead | week_desk.NoWeek:
-    """The no-week on a bye or between matchups."""
-    found = await week_desk.with_pool(team, "all")
+    """The no-week on a bye or between matchups. Free agents that can't be read cost the week nothing."""
+    found = await week_desk.with_pool(team, "all", need_pool=False)
     if isinstance(found, week_desk.NoWeek):
         return found
-    return await lay_out(found.week, found.facts, found.pool, {"team_id": team.team_id, "caller": NAME})
+    return await lay_out(found, {"team_id": team.team_id, "caller": NAME})
 
 
 def _names(source: features.WeekSource) -> dict[int, tuple[Optional[int], str]]:
@@ -424,10 +429,10 @@ async def _moves(team: OwnedTeamContext, today: date) -> Optional[list[dict[str,
 
 
 async def _news(ids: Sequence[int], now: datetime) -> list[list[Any]]:
-    """The roster's headlines, newest first; a carded player's story is on his card."""
+    """The roster's headlines, newest first: when, whose feed, about whom. A carded player's story is on his card."""
     items = await news_service.news_feed(hours=NEWS_HOURS, player_ids=frozenset(ids), limit=NEWS_ITEMS, now=now)
     mine = set(ids)
-    return [[f"{i.published_at.astimezone(EASTERN):%a %H:%M} ET" if i.published_at else None,
+    return [[f"{i.published_at.astimezone(EASTERN):%a %H:%M} ET" if i.published_at else None, i.source,
              ", ".join(name for pid, name in i.players if pid in mine), i.headline] for i in items]
 
 
@@ -465,7 +470,8 @@ def in_question(named: Iterable[int], read: Optional[WeekRead], lineup: Optional
 
 # What to call when a part is missing, for the model
 INSTEAD = {
-    "week": "get_matchup, get_lineup by day and weigh_pickups", "lineup": "get_lineup", "automations": "get_automations",
+    "week": "get_matchup, get_lineup by day, get_add_limits and weigh_pickups", "pickups": "weigh_pickups",
+    "adds": "get_add_limits", "lineup": "get_lineup", "automations": "get_automations",
     "notes": "recall", "decisions": "get_decisions", "news": "get_news", "win_chance": "get_matchup",
     "players": "get_players", "night": "get_players", "moves": "get_move_outcomes",
 }
@@ -507,7 +513,16 @@ async def read(team: OwnedTeamContext, league_info: Any, user_id: int, args: Che
         unread = [name for name in unread if name != "win_chance"]
     plan = automations_part(planned) if planned is not None else None
     picks = pickups.table(week.market, week.pool, week.week, limit=TOP_PICKUPS, only_gains=True) if week else None
+    if week is not None and week.pool_error is not None:
+        # No free agents read is not none worth adding
+        exc, picks = week.pool_error, None
+        log.warning("ai_checkin_board_part_failed", part="pickups", team_id=team.team_id,
+                    error=f"{type(exc).__name__}: {exc}")
+        unread.append("pickups")
     drops = drops_part(week) if week else None
+    limits = adds_part(week) if week else None
+    if week is not None and limits is None and league_info.provider == FantasyProvider.ESPN:
+        unread.append("adds")      # a Yahoo team has none to read
 
     async def night_of(looked: date) -> Optional[dict[str, Any]]:
         night = night_part(week.desk, looked) if week is not None else None
@@ -530,7 +545,7 @@ async def read(team: OwnedTeamContext, league_info: Any, user_id: int, args: Che
     board: dict[str, Any] = {
         "team_id": team.team_id,
         "matchup": matchup,
-        "adds": adds_part(week) if week else None,
+        "adds": limits,
         "days": days_part(week) if week else None,
         "roster": roster_part(week, lineup),
         "tonight": tonight_part(week, lineup),

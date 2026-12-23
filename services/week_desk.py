@@ -472,16 +472,24 @@ class WithPool:
     week: Week
     facts: features.DeskFacts
     pool: dict[str, Any]
+    pool_error: Optional[Exception] = None       # why `pool` is empty, when they couldn't be read
 
 
 async def with_pool(team: OwnedTeamContext, read: Read, ask: Optional[WeekDeskBase] = None,
-                    day: Optional[int] = None) -> Union[WithPool, NoWeek]:
+                    day: Optional[int] = None, *, need_pool: bool = True) -> Union[WithPool, NoWeek]:
     """The week, read again as far as `read` says, and the free agents a market lists for it (or for
-    `day`)."""
-    week, pool = await asyncio.gather(_week(team, read), _pool(team, day))
+    `day`). Free agents that can't be read raise, unless they aren't needed: `pool_error` has why."""
+    async def listed() -> tuple[dict[str, Any], Optional[Exception]]:
+        try:
+            return await _pool(team, day), None
+        except Exception as exc:
+            if need_pool:
+                raise
+            return pool_of([]), exc
+    week, (pool, pool_error) = await asyncio.gather(_week(team, read), listed())
     if isinstance(week, NoWeek):
         return week
-    return WithPool(week, await _facts(team, week, ask or WeekDeskBase(), pool["rows"]), pool)
+    return WithPool(week, await _facts(team, week, ask or WeekDeskBase(), pool["rows"]), pool, pool_error)
 
 
 async def finished_before(team: OwnedTeamContext, week: Week) -> Union[Week, NoWeek]:

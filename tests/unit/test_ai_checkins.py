@@ -739,6 +739,7 @@ class TestStagger:
 
         async def run_turn(turn, emit, *, header_line):
             turns.append(header_line)
+            turn.asked = True
 
         async def cancel(reservation_id):
             handed.append(("reservation", reservation_id))
@@ -763,8 +764,8 @@ class TestStagger:
         monkeypatch.setattr(conversations, "release", release)
         monkeypatch.setattr(checkins, "_settle", settle)
         monkeypatch.setattr(checkins, "_after", after)
-        leader = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=55, conversation_id=31)
-        follower = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32)
+        leader, follower = (SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=r,
+                                            conversation_id=c, asked=False) for r, c in ((55, 31), (56, 32)))
         run(checkins._run(leader, "[a]", 7, 23, "morning"))
         with pytest.raises(asyncio.CancelledError):
             run(checkins._run(follower, "[b]", 8, 24, "morning"))
@@ -772,6 +773,40 @@ class TestStagger:
         assert turns == ["[a]"]
         assert handed == [("reservation", 56), ("events", 8), ("conversation", 32)]
         assert settled[-1] == (8, "failed", "start_failed", None, 0)
+
+    @pytest.mark.parametrize("asked, handed, reason", [(False, [("events", 7)], "start_failed"), (True, [], "crashed")])
+    def test_one_cancelled_in_its_opening_reads_hands_its_events_back(self, monkeypatch, asked, handed, reason):
+        """The turn settles its own spend and conversation. Once the model has been called it may have acted
+        on the events, so they stay its own."""
+        from services.ai import events
+        given, settled = [], []
+
+        async def run_turn(turn, emit, *, header_line):
+            turn.asked = asked
+            raise asyncio.CancelledError  # a shutdown, mid-turn
+
+        async def release_events(checkin_id):
+            given.append(("events", checkin_id))
+
+        async def never(*args):
+            raise AssertionError("the turn's own to settle")
+
+        async def settle(checkin_id, st, reason, turn_id, cost, now):
+            settled.append((checkin_id, st, reason))
+
+        async def after(team_id, user_id):
+            pass
+        monkeypatch.setattr(agent, "run_turn", run_turn)
+        monkeypatch.setattr(spend, "cancel", never)
+        monkeypatch.setattr(conversations, "release", never)
+        monkeypatch.setattr(events, "release", release_events)
+        monkeypatch.setattr(checkins, "_settle", settle)
+        monkeypatch.setattr(checkins, "_after", after)
+        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32,
+                               asked=False)
+        with pytest.raises(asyncio.CancelledError):
+            run(checkins._run(turn, "[b]", 7, 23, "event"))
+        assert given == handed and settled == [(7, "failed", reason)]
 
     def test_one_cancelled_while_asking_who_leads_still_raises_its_cancel(self, monkeypatch):
         """A cancel during the shared leader's lookup (before any wait is known) is the cancel the
@@ -793,7 +828,8 @@ class TestStagger:
         monkeypatch.setattr(events, "release", handed_back)
         monkeypatch.setattr(conversations, "release", handed_back)
         monkeypatch.setattr(checkins, "_settle", settle)
-        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32)
+        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32,
+                               asked=False)
         with pytest.raises(asyncio.CancelledError):
             run(checkins._run(turn, "[b]", 8, 24, "morning"))
         assert settled == [(8, "failed", "start_failed")]

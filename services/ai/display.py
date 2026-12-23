@@ -231,7 +231,7 @@ def _follow(node: Any, keys: list[str], beside: dict[str, Any], names: dict[str,
     below, rest = node[keys[0]], keys[1:]
     columns = names.get("columns" if keys[0] == "rows" else f"{keys[0].removesuffix('s')}_columns")
     if columns and isinstance(below, list) and all(isinstance(i, list) for i in below):
-        picked = [i for i in below if not rest or i[0] == rest[0]]
+        picked = [i for i in below if not rest or str(i[0]) == rest[0]]      # a player_id is a number there
         below, rest = [dict(zip(columns, i)) for i in picked], rest[1:]
     return _follow(below, rest, beside, names)
 

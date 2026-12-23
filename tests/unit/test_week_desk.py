@@ -412,6 +412,17 @@ def test_the_week_can_be_read_with_its_free_agents_for_a_reader_that_weighs_them
     assert isinstance(asyncio.run(svc.with_pool(TEAM, "all")), svc.NoWeek)
 
 
+def test_free_agents_that_can_t_be_read_cost_the_week_nothing_where_they_aren_t_needed(desk, monkeypatch):
+    async def down(**kw):
+        raise ServiceUnavailableError("PRICING_UNAVAILABLE", "no prices")
+    monkeypatch.setattr(svc.StreamerService, "find_streamers", down)
+    found = asyncio.run(svc.with_pool(TEAM, "all", need_pool=False))
+    assert found.week.body["week"] is not None and found.pool["rows"] == []
+    assert isinstance(found.pool_error, ServiceUnavailableError)
+    with pytest.raises(ServiceUnavailableError):
+        asyncio.run(svc.with_pool(TEAM, "all"))
+
+
 def test_the_matchup_before_this_one_is_its_stored_lineups(desk):
     from schemas.matchup import WeeklyMatchupResp
 

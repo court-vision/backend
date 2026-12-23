@@ -258,7 +258,7 @@ class TestTurn:
 
         _run(turn)
 
-        assert calls == [("get_checkin_board", {"team_id": 22}, 42)]
+        assert calls == [("get_checkin_board", {"team_id": 22}, 42)] and turn.asked
         # The model finds it made the call itself: the result is a tool's (data), never the user's words
         asked, made, given = fake.calls[0]["messages"]
         assert asked["content"].endswith("[Morning check-in]") and made["role"] == "assistant"
@@ -271,6 +271,17 @@ class TestTurn:
         assert row["messages"][:3] == [asked, made, given] and row["results"]["r1"]["tool"] == "get_checkin_board"
         # The board's figures are sources; the notes and calls on it are the agent's own words
         assert row["ungrounded_numbers"] == 2
+
+    def test_a_turn_stopped_in_its_opening_lookups_never_asked_the_model(self, agent_on, recorded, monkeypatch):
+        async def stopped(turn, emit):
+            raise asyncio.CancelledError
+        monkeypatch.setattr(agent, "_open", stopped)
+        fake = _client(monkeypatch, [])
+        turn = _turn(message="[Event check-in]")
+        turn.opening = (("get_checkin_board", {"team_id": 22}),)
+        with pytest.raises(asyncio.CancelledError):
+            _run(turn)
+        assert not turn.asked and fake.calls == [] and recorded.rows[0]["cost_micros"] == 0
 
     def test_lookups_get_result_ids_and_a_table_is_built_from_them(self, agent_on, recorded, monkeypatch):
         calls = _tools(monkeypatch, {"get_matchup": MATCHUP})
@@ -1094,6 +1105,10 @@ class TestShowTable:
         for rid, path in (("r1", None), ("r1", "rows"), ("r2", "pickups"), ("r2", "pickups.rows")):
             assert rows(rid, path, "name", "gain") == [["Wemby", 12.5], ["B", 3.0]]
         assert rows("r2", "players.players.lines.season", "name", "pts") == [["Wemby", 25.0]]
+        # A row is named by its first value, a player_id as a number or not
+        data["r3"] = {"tool": "weigh_pickups", "input": {}, "data": {"pickups": {
+            "columns": ["player_id", "name"], "rows": [[1641705, "Wemby"], [201, "B"]]}}}
+        assert rows("r3", "pickups.1641705", "name") == [["Wemby"]]
 
     def test_an_unknown_result_or_column_is_refused_with_what_exists(self):
         with pytest.raises(display.DisplayError, match="No result r9"):

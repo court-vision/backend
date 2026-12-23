@@ -92,7 +92,7 @@ def test_the_stored_half_of_the_board(team):
     assert out["moves"] == [{"date": YESTERDAY.isoformat(), "by": "you", "add": {"player_id": SCRUB, "name": "Some Scrub"},
                              "drop": {"player_id": None, "name": "Gone Guy"}, "day": [6.5, "final"],
                              "matchup": [6.5, "so far"]}]
-    assert [row[1:] for row in out["news"]] == [["Victor Wembanyama", "Wemby: Available Tuesday"]]
+    assert [row[1:] for row in out["news"]] == [["espn_player_news", "Victor Wembanyama", "Wemby: Available Tuesday"]]
     assert [p["player_id"] for p in out["players"]["players"]] == [SCRUB]
     assert "auto_lineup" in out["automations"] and out["roster"]["rows"][0][1] == "Victor Wembanyama"
 
@@ -113,4 +113,5 @@ def test_a_yahoo_team_keeps_no_ledger_and_that_is_nothing_missing(team):
 def test_someone_else_s_team_has_no_board(team):
     outcome = asyncio.run(tools.run_tool("get_checkin_board", {"team_id": team.team_id},
                                          ctx=tools.ToolContext(user_id=team.user_id_id + 1)))
-    assert outcome.is_error and "isn't" in outcome.content or "not one of the user's" in outcome.content
+    assert outcome.is_error
+    assert "isn't" in outcome.content or "not one of the user's" in outcome.content

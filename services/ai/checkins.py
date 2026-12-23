@@ -855,9 +855,12 @@ async def _run(turn: agent.Turn, header_line: str, checkin_id: int, team_id: int
             # Cancelled in its wait (a shutdown): no call went out, and the turn that would settle the
             # reservation and free the conversation never ran
             await _hand_back(turn, checkin_id)
+        elif result is None and not turn.asked:
+            # Cancelled in its opening lookups: the turn settled its own, but its events reached no one
+            await _release_events(checkin_id)
         ok = result is not None and result.outcome == "ok"
         state, reason = ((DONE, None) if ok else
-                         (FAILED, result.outcome if result is not None else "crashed" if began else "start_failed"))
+                         (FAILED, result.outcome if result is not None else "crashed" if turn.asked else "start_failed"))
         cost = result.cost if result is not None else turn.cost
         try:
             await _settle(checkin_id, state, reason, result.turn_id if result is not None else None, cost, _now())
@@ -875,20 +878,25 @@ async def _hand_back(turn: agent.Turn, checkin_id: int) -> None:
     """What a check-in that never made its first call took at its start, as a failed start gives it
     back: its spend reservation (nothing was spent), its events (for the next check-in) and its
     conversation."""
-    from services.ai import events
     try:
         if turn.reservation_id is not None:
             await spend.cancel(turn.reservation_id)
     except Exception:
         get_logger().exception("ai_checkin_reservation_cancel_failed", checkin_id=checkin_id)
-    try:
-        await events.release(checkin_id)
-    except Exception:
-        get_logger().exception("ai_checkin_events_release_failed", checkin_id=checkin_id)
+    await _release_events(checkin_id)
     try:
         await conversations.release(turn.conversation_id)
     except Exception:
         get_logger().exception("ai_checkin_conversation_release_failed", checkin_id=checkin_id)
+
+
+async def _release_events(checkin_id: int) -> None:
+    """The events a check-in took, given to the next one."""
+    from services.ai import events
+    try:
+        await events.release(checkin_id)
+    except Exception:
+        get_logger().exception("ai_checkin_events_release_failed", checkin_id=checkin_id)
 
 
 async def _freed(team_id: int, checkin_id: int) -> None:
