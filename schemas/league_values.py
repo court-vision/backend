@@ -1,6 +1,7 @@
 """Value over a window for one owned team's league (services/league_values.py): every
 rostered player and the league's best free agents priced for a run of matchups under
-the league's scoring, ranked, with each roster's tiers against the league's."""
+the league's scoring, ranked, with each roster's tiers against the league's and where
+its points come from."""
 
 from typing import Literal, Optional
 
@@ -54,10 +55,33 @@ class TierBenchmark(ApiModel):
     you: Optional[float] = None
     rank: Optional[int] = None
     average: Optional[float] = None
+    vs_average: Optional[float] = None          # you less the average
     median: Optional[float] = None
     best: Optional[float] = None
     worst: Optional[float] = None
     teams: int = 0
+
+
+class TierEdge(ApiModel):
+    """Your starters' tiers against the league's average, added up."""
+    total: float
+    ahead: int                                  # tiers where you beat the average, of `tiers`
+    tiers: int
+    best: Optional[int] = None                  # the tier you lead by most, when you lead at any
+    worst: Optional[int] = None                 # the tier you trail by most, when you trail at any
+
+
+class LeagueTrack(ApiModel):
+    """Where points come from over the window: your roster's number among every roster's."""
+    id: Literal["lineup", "guards", "forwards", "centers", "bench", "depth", "missed"]
+    higher: bool                                # more is better; False: fewer is
+    you: float
+    median: float
+    line: float                                 # the playoff line: the Nth best, N the playoff spots
+    best: float
+    worst: float
+    rank: int                                   # 1 = best
+    teams: int
 
 
 class LeagueValuesData(ApiModel):
@@ -73,7 +97,10 @@ class LeagueValuesData(ApiModel):
     players: list[PlayerWindowValue]            # rostered, then the best free agents, by window rank
     free_agents_read: Optional[int] = None      # None: ESPN's list didn't load
     ranked_players: int                         # how many players the ranks are among
+    starters: int                               # how many players the league starts
     tiers: list[TierBenchmark]
+    edge: Optional[TierEdge] = None             # None: none of your players on them
+    tracks: list[LeagueTrack] = []              # empty when your team isn't known
     notes: list[str] = []
 
 

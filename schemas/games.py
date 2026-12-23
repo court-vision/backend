@@ -87,3 +87,53 @@ class GameDetailResp(BaseResponse):
     """Response for GET /v1/games/{date}/{game_id}."""
 
     data: Optional[GameDetailData] = None
+
+
+class GamePlay(ApiModel):
+    """One play of a game, in the words Court Vision shows it with."""
+
+    play_id: int = Field(..., description="Names the play within its game; not its place in it")
+    position: int = Field(..., description="Its place in the game: plays sorted by this are in order")
+    period: int = Field(..., description="1-4, then 5 and up for overtimes")
+    clock: str = Field(..., description="Time left in the period (ISO 8601 duration)")
+    kind: str = Field(
+        ...,
+        description=(
+            "The league's word for it: 2pt, 3pt, heave, freethrow, rebound, steal, block, turnover, foul, "
+            "violation, substitution, timeout, jumpball, period, game; others can appear"
+        ),
+    )
+    team: Optional[str] = Field(None, description="Whose play it is; null for the game's own, such as a period's end")
+    player_id: Optional[int] = Field(None, description="NBA id of the player whose play it is; null for a team's play")
+    player: Optional[str] = Field(None, description="His name, shortened (V. Wembanyama)")
+    words: str = Field(..., description="What happened, without the player's name")
+    note: Optional[str] = Field(None, description="What goes beside it: the assist, his points so far")
+    made: Optional[bool] = Field(None, description="Whether a shot or a free throw went in; null for any other play")
+    points: int = Field(..., description="Points it scored")
+    home_score: int = Field(..., description="Home score after it")
+    away_score: int = Field(..., description="Away score after it")
+    players: list[int] = Field(
+        default_factory=list,
+        description="NBA ids of everyone in it: whose play it is, the assister, the fouled. For a feed of some players' plays",
+    )
+
+
+class GamePlaysData(ApiModel):
+    """Every play of one game so far, in order."""
+
+    game_id: str
+    rev: int = Field(
+        ...,
+        description=(
+            "Goes up by one each time the game's plays change, corrections included; 0 before the first "
+            "play. The live wire's changes carry the rev they lead to"
+        ),
+    )
+    final: bool = Field(..., description="The game is over. The league can still correct a play that night")
+    plays: list[GamePlay] = Field(default_factory=list, description="Oldest first; empty when none are on record")
+
+
+class GamePlaysResp(BaseResponse):
+    """Response for GET /v1/games/{date}/{game_id}/plays."""
+
+    data: Optional[GamePlaysData] = None

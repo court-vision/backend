@@ -258,7 +258,7 @@ def _price_rows(body):
     window = body["window"]
     return {"rostered": [[row(40.0) for _ in r["players"]] for r in body["league"]["rosters"]],
             "free_agents": [row(None) for _ in body["league"]["free_agents"]], "final_matchup": 8,
-            "season_end": "2027-04-11", "tiers": [],
+            "season_end": "2027-04-11", "starters": 10, "tiers": [], "edge": None, "tracks": [],
             "window": {"key": window["key"], "first_matchup": window["first"], "last_matchup": window["last"],
                        "weeks": [6, 7, 8], "days": 18, "incomplete_weeks": []},
             "engine": ENGINE, "ms": 12.0}
