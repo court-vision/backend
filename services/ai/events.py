@@ -363,9 +363,10 @@ _ROSTERS: dict[int, tuple[float, frozenset[int]]] = {}
 
 async def roster_ids(team_id: int, user_id: int) -> Optional[frozenset[int]]:
     """The team's players (NBA ids) on ESPN's board, read at most once per
-    AUTOPILOT_EVENT_ROSTER_TTL_SECONDS; the last read when ESPN can't be reached, else None.
-    Each fresh read is also stored (usr.autopilot_rosters, services/ai/rosters.py): it is what says
-    which players' news and verdicts start Dime's events job."""
+    AUTOPILOT_EVENT_ROSTER_TTL_SECONDS; the last read when ESPN can't be reached, this process's own or
+    the stored one, so what came in for a player on it isn't lost with ESPN. None: the team isn't the
+    user's, or was never read. Each fresh read is also stored (usr.autopilot_rosters,
+    services/ai/rosters.py): it is what says which players' news and verdicts start Dime's events job."""
     cached = _ROSTERS.get(team_id)
     if cached is not None and cached[0] > _time.monotonic():
         return cached[1]
@@ -379,7 +380,7 @@ async def roster_ids(team_id: int, user_id: int) -> Optional[frozenset[int]]:
         ids = frozenset(p.nba_player_id for p in board.players if p.nba_player_id)
     except Exception as exc:
         get_logger().warning("ai_event_roster_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
-        return cached[1] if cached is not None else None
+        return cached[1] if cached is not None else await rosters.last_read(team_id)
     _ROSTERS[team_id] = (_time.monotonic() + settings.autopilot_event_roster_ttl_seconds, ids)
     await rosters.remember(team_id, ids, read_since=began)
     return ids

@@ -406,10 +406,16 @@ class TestRoster:
         down.clear()
         events.forget_roster(23)
         assert run(events.roster_ids(23, 42)) == frozenset({1628973}) and calls[-2:] == [23, 23]
-        # Never read, and ESPN fails: no roster
+        # Never read by this process, and ESPN fails: the stored roster, whoever read it. None stored: no roster
         monkeypatch.setattr(events, "_ROSTERS", {})
         down.append(True)
-        assert run(events.roster_ids(23, 42)) is None
+        stored = {23: frozenset({1628973, 1641705})}
+
+        async def last_read(team_id):
+            return stored.get(team_id)
+        monkeypatch.setattr(events.rosters, "last_read", last_read)
+        assert run(events.roster_ids(23, 42)) == stored[23] and run(events.roster_ids(24, 42)) is None
+        assert events._ROSTERS == {}        # the next ask reads ESPN again
 
     def test_each_fresh_read_is_stored_for_the_bus_and_a_cached_or_failed_one_is_not(self, monkeypatch):
         from services.ai import acting, proposals

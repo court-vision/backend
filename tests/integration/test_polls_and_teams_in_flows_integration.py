@@ -249,7 +249,7 @@ def test_a_change_the_table_has_moved_past_or_whose_game_tipped_calls_for_nothin
 
 def test_what_0067_s_ledger_holds_is_taken_over(user):
     """A deploy in the middle of a night: a change answered before it, a team answered on one still open, and a
-    change nobody can read any more."""
+change nobody can read any more."""
     team = _team(user).team_id
     at = "2026-12-10T22:40:00+00:00"
 
@@ -272,20 +272,39 @@ def test_what_0067_s_ledger_holds_is_taken_over(user):
     assert flow.answered_teams(_scratch(player_id=CASTLE)) == {team}
 
 
+def test_a_change_without_a_time_of_its_own_is_taken_over_by_its_event_s(user, tonight):
+    """As the event job reads one: brought again after the deploy, it was answered."""
+    team, req = _team(user).team_id, tonight["req"]
+    day = req.game_date.isoformat()
+    keys = {"changes": [{"player_id": WEMBY, "game_date": day, "verdict": "out"},
+                        {"player_id": CASTLE, "game_date": day, "verdict": "out", "changed_at": None}]}
+    event = one("SELECT ops.emit_event('verdict.reaction', %s::jsonb)", (json.dumps(keys),))
+    for item in (f"{WEMBY}:{day}", f"{CASTLE}:{day}", f"{CASTLE}:{day}:team:{team}"):
+        db.execute_sql("INSERT INTO ops.event_answers (event_id, job, item, claimed_at, answered_at)"
+                       " VALUES (%s, 'late-scratch', %s, now(), now())", (event, item))
+    db.execute_sql(FORWARD)
+    at = one("SELECT at FROM ops.events WHERE id = %s", (event,))
+    assert rows("SELECT player_id, changed_at FROM usr.late_scratches ORDER BY player_id") == [(WEMBY, at), (CASTLE, at)]
+    assert rows("SELECT player_id, changed_at, team_id FROM usr.late_scratch_teams") == [(CASTLE, at, team)]
+    again = run(event_jobs.late_scratch(EventsReq(events=[EventIn(id=event, kind="verdict.reaction", keys=keys, at=at)])))
+    assert again.data.already_answered == 2 and tonight["mailed"] == [] and tonight["skips"] == []
+
+
 def test_0083_rollback_and_forward(teams):
     def there():
         return (one("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'nba' AND"
                     " table_name = 'player_availability' AND column_name IN ('moved_at', 'news_at')"),
                 one("SELECT count(*) FROM pg_indexes WHERE indexname IN"
                     " ('player_availability_moved_at', 'player_availability_news_at')"),
-                one("SELECT count(*) FROM pg_class WHERE relname IN ('late_scratches', 'late_scratch_teams')"),
+                one("SELECT count(*) FROM pg_class WHERE relname IN"
+                    " ('late_scratches', 'late_scratch_teams', 'settings_saves')"),
                 one("SELECT count(*) FROM pg_proc WHERE proname IN ('dime_teams_of_players', 'dime_teams_of_news')"))
-    assert there() == (2, 2, 2, 2)
+    assert there() == (2, 2, 3, 2)
     try:
         db.execute_sql(ROLLBACK)
         assert there() == (0, 0, 0, 0)
         assert one("SELECT ops.dime_hears(%s)", (WEMBY,)) is True       # the bus's own rule stands
     finally:
         db.execute_sql(FORWARD)
-    assert there() == (2, 2, 2, 2)
+    assert there() == (2, 2, 3, 2)
     assert len(rows("SELECT * FROM usr.dime_teams_of_players(%s)", ([WEMBY],))) == 2

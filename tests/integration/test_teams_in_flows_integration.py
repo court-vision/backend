@@ -20,7 +20,7 @@ from db.models.teams import Team
 from db.models.users import User
 from schemas.flows import LookAtTeam
 from services import flow_timers, flows_client, team_flow
-from services.ai import asks, checkins
+from services.ai import asks, checkins, events
 
 pytestmark = [pytest.mark.integration]
 
@@ -115,6 +115,36 @@ def test_a_check_in_whose_process_died_is_given_up_on_by_the_look_and_its_asks_t
     assert got.did == f"gave up on check-in {dead.id}" and got.due_at is None and _timers() == {}
     assert AiCheckin.get_by_id(dead.id).reason == "stale" and row is not None
     assert told == [("Ask", team.team_id, f"ask-look-checkin-{dead.id}")]
+
+
+def test_what_waited_for_a_check_in_whose_process_died_gets_its_turn_at_the_same_look(me, monkeypatch):
+    """Nothing is due on the schedule, and nothing new comes in with the look: what came in while the check-in
+    ran is answered all the same."""
+    team, now, started = _team(me), _now(), []
+    _dime(me, team, due=now + timedelta(hours=1))
+    Autopilot.update(ai_rows=["late_scratch"]).where(Autopilot.team_id == team.team_id).execute()
+    dead = _running(me, team, -timedelta(minutes=1))
+    db.execute_sql("INSERT INTO nba.players (id, name, name_normalized, created_at, updated_at)"
+                   " VALUES (1641705, 'Victor Wembanyama', 'victor wembanyama', now(), now()) ON CONFLICT DO NOTHING")
+    out = events.Fact(source=events.AVAILABILITY, player_id=1641705, summary="Wemby (ankle) is out", verdict="out",
+                      game_date=nba_date_et(), tip_at=now + timedelta(hours=5), changed_at=now)
+    assert run(events.record(team.team_id, me.user_id, nba_date_et(), [out], now)) == 1
+
+    async def start_event(row, today, now):
+        started.append((row.team_id_id, [e.summary for e in await events.pending(row.team_id_id)]))
+        return checkins.Started(99, row.team_id_id, checkins.EVENT, today)
+
+    async def quiet(*args, **kwargs):
+        return None
+    monkeypatch.setattr(settings, "ai_enabled", True)
+    monkeypatch.setattr(settings, "autopilot_enabled", True)
+    monkeypatch.setattr(checkins.Calendar, "slots", lambda self, day=None: [])
+    monkeypatch.setattr(checkins, "start_event", start_event)
+    monkeypatch.setattr(events, "refresh_roster", quiet)
+    monkeypatch.setattr(flows_client, "send", quiet)
+    got = _look(team)
+    assert got.did == f"gave up on check-in {dead.id}; started a {checkins.EVENT} check-in"
+    assert started == [(team.team_id, ["Wemby (ankle) is out"])]
 
 
 def test_a_team_paused_or_no_longer_its_owner_s_has_no_next_look(me):

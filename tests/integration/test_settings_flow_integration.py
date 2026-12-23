@@ -2,11 +2,12 @@
 Integration: a save of settings as a step (services/settings_flow.py) against the real schema: the account's,
 one team's, back to the account's, and Dime's levels. What each stores is what its route stored before; the
 times that follow are named exactly when migration 0073's triggers put them on the bus, a step that runs again
-names them again, and one that comes too late writes nothing.
+gives the answer it gave and stores nothing over what was saved since, and one that comes too late writes nothing.
 """
 
 import asyncio
 import json
+import time
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -15,7 +16,7 @@ import pytest
 from api.v1.internal import notifications as route
 from core.errors import AppError
 from core.settings import settings
-from db.base import db
+from db.base import db, run_db
 from db.models.autopilot import Autopilot
 from db.models.notifications import NotificationPreference, NotificationTeamPreference
 from db.models.teams import Team
@@ -73,12 +74,6 @@ def step(user, sent):
     return got, {(t.object, t.key) for t in got.timed}, on_bus
 
 
-def _age():
-    """The rows were written a while ago, not by the save under test."""
-    for table in ("notification_preferences", "notification_team_preferences"):
-        db.execute_sql(f"UPDATE usr.{table} SET updated_at = now() at time zone 'utc' - interval '1 hour'")
-
-
 PRE_GAME = {("Calendar", "pre-game")}
 
 
@@ -93,15 +88,14 @@ def test_the_account_s_settings_and_when_pre_game_has_to_look(me):
     assert abs(got.timed[0].due_at - _now()) < timedelta(seconds=30)
 
     # Its answer was lost and the step runs again: nothing differs any more, and it still says pre-game has to look
-    assert step(me, first)[1] == PRE_GAME
+    assert step(me, first)[0] == got
 
-    _age()
+    # Saved again seconds later, one that changes nothing pre-game reads has it look for nothing
     for values, looks in (({"alert_minutes_before": 45, "email": None}, False), ({"late_scratch_level": "act"}, False),
                           ({"channels": {"lineup_alert": "off"}}, False), ({"alert_minutes_before": 30}, True),
                           ({"daily_actions_level": "act"}, True), ({"daily_actions_level": None}, False), ({}, False)):
         got, timed, bus = step(me, req("account", values))
         assert got.outcome == "saved" and (timed == PRE_GAME) is looks is (bus == {"pre_game.due"}), values
-        _age()
     row = NotificationPreference.get(NotificationPreference.user == me.user_id)
     assert (row.alert_minutes_before, row.email, row.late_scratch_level, row.daily_actions_level) == (30, None, "act", "act")
     assert row.channels == {"lineup_alert": "off"}
@@ -118,9 +112,7 @@ def test_a_team_s_own_values_and_back_to_the_account_s(me):
     team = _team(me)
     got, timed, bus = step(me, req("team", {"lineup_alerts_enabled": True, "alert_minutes_before": 20}, team))
     assert got.outcome == "saved" and timed == PRE_GAME and bus == {"pre_game.due"}
-    _age()
     assert step(me, req("team", {"late_scratch_level": "notify", "email": "own@courtvision.dev"}, team))[1:] == (set(), set())
-    _age()
     assert step(me, req("team", {"alert_minutes_before": None}, team))[1:] == (PRE_GAME, {"pre_game.due"})
     row = NotificationTeamPreference.get(NotificationTeamPreference.team_id == team.team_id)
     assert (row.lineup_alerts_enabled, row.alert_minutes_before, row.late_scratch_level, row.email) == (
@@ -129,8 +121,10 @@ def test_a_team_s_own_values_and_back_to_the_account_s(me):
     back = req("team_default", {}, team)
     assert step(me, back)[1:] == (PRE_GAME, {"pre_game.due"}) and NotificationTeamPreference.select().count() == 0
     assert step(me, back)[1] == PRE_GAME                       # run again: it had taken the row, and says the same
+    assert step(me, req("team_default", {}, team))[1] == set()     # another, with nothing left to take
     NotificationTeamPreference.create(user=me.user_id, team_id=team.team_id, late_scratch_level="act")
-    assert step(me, back)[1] == set()                          # a row that held nothing pre-game reads
+    assert step(me, req("team_default", {}, team))[1] == set()     # a row that held nothing pre-game reads
+    assert NotificationTeamPreference.select().count() == 0
 
 
 def test_a_team_that_is_not_the_user_s_is_refused(me):
@@ -176,6 +170,76 @@ def test_a_step_that_comes_too_late_writes_nothing(me):
         assert step(me, sent)[0].outcome == "late"
     assert (NotificationPreference.select().count(), NotificationTeamPreference.select().count(),
             Autopilot.select().count()) == (0, 0, 0)
+
+
+def _team_row(team):
+    return NotificationTeamPreference.get_or_none(NotificationTeamPreference.team_id == team.team_id)
+
+
+def _paused(team):
+    return Autopilot.get(Autopilot.team_id == team.team_id).paused_at is not None
+
+
+@pytest.mark.parametrize("kind, first, second, holds", [
+    ("account", {"alert_minutes_before": 45}, {"alert_minutes_before": 60},
+     lambda me, team: NotificationPreference.get(NotificationPreference.user == me.user_id).alert_minutes_before == 60),
+    ("team", {"channels": {"late_scratch": "push"}}, {"channels": {"late_scratch": "off"}},
+     lambda me, team: _team_row(team).channels == {"late_scratch": "off"}),
+    ("team_default", {}, None, lambda me, team: _team_row(team).alert_minutes_before == 25),
+    ("dime", {"autopilot": True, "levels": {}}, {"checkins": False, "levels": {}}, lambda me, team: _paused(team)),
+])
+def test_a_save_whose_answer_was_lost_never_undoes_a_later_one(me, monkeypatch, kind, first, second, holds):
+    """It was stored, its answer never came, and the user saved again meanwhile: the write its caller falls
+    back on finds that it was done."""
+    team, told = _team(me), []
+    own = team if kind != "account" else None
+    if kind == "team_default":
+        NotificationTeamPreference.create(user=me.user_id, team_id=team.team_id, lineup_alerts_enabled=True)
+
+    async def call(command, key, sent, *, idempotency_key):
+        told.append(("stored", await run_db("test.step", settings_flow.write, me.user_id, _passed_on(sent), sent.good_until)))
+        # The later save: another of its kind, or for a reset, values of the team's own again
+        later = req(kind, second, own) if second is not None else req("team", {"alert_minutes_before": 25}, team)
+        await run_db("test.later", settings_flow.write, me.user_id, later)
+        raise flows_client.FlowsUnavailable()
+
+    async def send(command, key, message, *, idempotency_key):
+        told.append((command.object, key))
+        return True
+
+    async def waited(until):
+        pass
+    monkeypatch.setattr(settings, "restate_ingress_url", "http://restate:8080")
+    monkeypatch.setattr(flows_client, "call", call)
+    monkeypatch.setattr(flows_client, "send", send)
+    monkeypatch.setattr(flows_client, "wait_out", waited)
+    run(settings_flow.put(me.user_id, kind, first, own.team_id if own is not None else None))
+    assert holds(me, team)
+    # What it had named is told again, since the flow that would have told them may not have
+    (_, stored), *looks = told
+    assert looks == [(t.object, t.key) for t in stored.timed if t.due_at <= _now()]
+
+
+def _passed_on(sent):
+    """The command as the step brings it: through JSON, and Go's times, which drop the zeros at the end."""
+    body = json.loads(sent.model_dump_json())
+    at = datetime.fromisoformat(body["good_until"])
+    body["good_until"] = at.strftime("%Y-%m-%dT%H:%M:%S.%f").rstrip("0").rstrip(".") + "Z"
+    return SaveSettings.model_validate_json(json.dumps(body))
+
+
+def test_a_done_save_asked_for_again_past_its_time_says_what_it_did(me):
+    sent = req("account", {"lineup_alerts_enabled": True}, wait=0.3)
+    got = step(me, sent)[0]
+    time.sleep(0.4)
+    assert got.outcome == "saved" and step(me, sent)[0] == got and run(settings_flow.save_step(me.user_id, sent)) == got
+    # A user's next save drops the answers nobody can ask for any more, and only theirs
+    other = _user(2)
+    step(other, req("account", {}))
+    db.execute_sql("UPDATE usr.settings_saves SET saved_at = now() - interval '61 minutes'")
+    step(me, req("account", {"alert_minutes_before": 30}))
+    kept = db.execute_sql("SELECT user_id, count(*) FROM usr.settings_saves GROUP BY 1 ORDER BY 1").fetchall()
+    assert [tuple(k) for k in kept] == [(me.user_id, 1), (other.user_id, 1)]
 
 
 # ---- the routes --------------------------------------------------------------------------------

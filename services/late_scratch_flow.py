@@ -10,7 +10,9 @@ LateScratch object, keyed by the player and the night.
 What a swap is and which teams want one: services/late_scratch_service.py. This is the once: a change (the
 player, the night and when the verdict changed) is claimed in usr.late_scratches before it is answered and
 marked answered after its emails, and each team's answer has a row of its own in usr.late_scratch_teams,
-recorded before its email, so a change brought twice neither swaps nor emails twice. gofer's old event job
+recorded before its email, so a change brought twice neither swaps nor emails twice. An email gets one try for
+that: one that couldn't be sent, or whose process died first, is not sent later, and `answered` says that every
+team had its turn, not that every email went (`emailed` counts those that did). gofer's old event job
 (services/event_jobs.py) goes through `run` too, so it doesn't matter which of the two brings it.
 
 - A team that may do better on a later pass (RETRIED: its board could not be read, say) is left for that

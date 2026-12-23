@@ -4,6 +4,7 @@
 
 DROP FUNCTION IF EXISTS usr.dime_teams_of_news(bigint[]);
 DROP FUNCTION IF EXISTS usr.dime_teams_of_players(integer[]);
+DROP TABLE IF EXISTS usr.settings_saves;
 DROP TABLE IF EXISTS usr.late_scratch_teams;
 DROP TABLE IF EXISTS usr.late_scratches;
 DROP INDEX IF EXISTS nba.player_availability_news_at;

@@ -7,9 +7,10 @@
 -- tables, so the tables have to say when:
 --
 -- nba.player_availability
---   moved_at  when the verdict or the expected return last moved, by the rule the trigger of 0066 records
---             verdict.changed with: a row's insert counts when its verdict differs from the one at the
---             player's previous game (none: available). The pricing engine reads both.
+--   moved_at  when the verdict or the expected return last moved: the pricing engine reads both. A date's
+--             first row counts when it differs from the player's previous game's (none: available), by its
+--             verdict or, for a player still out, by a return that is still ahead. (The trigger of 0066 goes
+--             by the verdict alone there.)
 --   news_at   when a verdict change was last news on the date of its own game: what a late scratch and
 --             Dime's teams answer. Not the same as changed_at, which on a row the league's report wrote the
 --             evening before keeps the time of the report; the first look on the date is when it is news.
@@ -22,6 +23,10 @@
 -- usr.late_scratches       a verdict change being answered (claimed_at), or answered (answered_at).
 -- usr.late_scratch_teams   each team's own answer to it: a later pass over the change skips the team.
 -- What ops.event_answers holds is copied, so a change answered before this deploy isn't answered again.
+--
+-- usr.settings_saves  what each save of settings answered, stored with the save itself: a save is a step of a
+-- flow now, which runs again when its answer is lost, and one run again must not undo a later one. A row is
+-- a user's save by the time it was good until, and the user's next save removes those over an hour old.
 --
 -- usr.dime_teams_of_players(players)  the teams of Dime's that listen and roster one of them, with whom.
 -- usr.dime_teams_of_news(items)       the same for news items, of the kinds and freshness Dime reacts to.
@@ -76,13 +81,14 @@ COMMENT ON TABLE usr.late_scratch_teams IS
     'The teams that have had their answer to a verdict change: swapped, emailed, or nothing to do (migration 0083).';
 
 -- The answers so far: 0067's items are "player:date", and "player:date:team:id" for a team's own. The change's
--- time is in its event. One that can't be read is left out (a warning), never a failed deploy.
+-- time is in its event, or is the event's own for a change without one, as services/event_jobs.py reads it. One
+-- that can't be read is left out (a warning), never a failed deploy.
 DO $$
 DECLARE
     r record;
 BEGIN
     FOR r IN
-        SELECT e.id AS event_id, c.change
+        SELECT e.id AS event_id, c.change, COALESCE(NULLIF(c.change ->> 'changed_at', ''), e.at::text) AS changed_at
           FROM ops.events e
          CROSS JOIN LATERAL jsonb_array_elements(
                    CASE WHEN jsonb_typeof(e.keys -> 'changes') = 'array' THEN e.keys -> 'changes' ELSE '[]'::jsonb END
@@ -95,7 +101,7 @@ BEGIN
             INSERT INTO usr.late_scratches AS s
                    (player_id, game_date, changed_at, verdict, claimed_at, answered_at, tries)
             SELECT (r.change ->> 'player_id')::integer, (r.change ->> 'game_date')::date,
-                   (r.change ->> 'changed_at')::timestamptz, r.change ->> 'verdict',
+                   r.changed_at::timestamptz, r.change ->> 'verdict',
                    max(a.claimed_at) FILTER (WHERE a.item = x.item), max(a.answered_at) FILTER (WHERE a.item = x.item), 1
               FROM ops.event_answers a
              CROSS JOIN (SELECT (r.change ->> 'player_id') || ':' || (r.change ->> 'game_date') AS item) x
@@ -106,7 +112,7 @@ BEGIN
 
             INSERT INTO usr.late_scratch_teams (player_id, game_date, changed_at, team_id, answered_at)
             SELECT (r.change ->> 'player_id')::integer, (r.change ->> 'game_date')::date,
-                   (r.change ->> 'changed_at')::timestamptz, t.team_id, a.answered_at
+                   r.changed_at::timestamptz, t.team_id, a.answered_at
               FROM ops.event_answers a
               JOIN usr.teams t
                 ON a.item = (r.change ->> 'player_id') || ':' || (r.change ->> 'game_date') || ':team:' || t.team_id
@@ -118,6 +124,20 @@ BEGIN
     END LOOP;
 END;
 $$;
+
+-- ---- a save of settings, once ---------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS usr.settings_saves (
+    user_id     integer                  NOT NULL REFERENCES usr.users (user_id) ON DELETE CASCADE,
+    good_until  timestamp with time zone NOT NULL,      -- which save: a time of its own, to the microsecond
+    kind        text                     NOT NULL,
+    answer      jsonb                    NOT NULL,
+    saved_at    timestamp with time zone NOT NULL DEFAULT now(),
+    PRIMARY KEY (user_id, good_until)
+);
+
+COMMENT ON TABLE usr.settings_saves IS
+    'What each save of settings answered, kept an hour: one run again gives it (services/settings_flow.py; migration 0083).';
 
 -- ---- whom Dime's teams hear about -----------------------------------------------------------------
 
