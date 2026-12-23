@@ -12,8 +12,8 @@ import pytest
 import pytest_asyncio
 from fastapi import FastAPI
 
-from core.errors import DatabaseUnavailableError
-from core.logging import get_correlation_id, set_correlation_id
+from cv_core.errors import DatabaseUnavailableError
+from cv_core.logging import get_correlation_id, set_correlation_id
 from core.settings import settings
 from db import base as db_base
 

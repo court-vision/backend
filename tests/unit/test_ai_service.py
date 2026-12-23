@@ -17,7 +17,7 @@ import httpx2
 import pytest
 from pydantic import ValidationError
 
-from core.errors import AppError, ProviderError, ProviderTimeout, ServiceUnavailableError
+from cv_core.errors import AppError, ProviderError, ProviderTimeout, ServiceUnavailableError
 from core.settings import Settings, settings
 from services.ai import guards, service
 

@@ -11,9 +11,9 @@ from datetime import date
 import pytest
 
 from core.settings import settings
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 from services.providers.identity import nba_ids_by_name, nba_ids_by_name_and_team
 
 pytestmark = pytest.mark.integration

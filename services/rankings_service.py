@@ -30,11 +30,11 @@ from datetime import date
 from typing import TYPE_CHECKING, Optional
 
 from db import base as db_base
-from db.models.nba.player_rolling_stats import PlayerRollingStats
-from db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from db.models.nba.rankings import Rankings, RankingsSource
 from core.compute import run_cpu
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from schemas.common import ApiStatus, CategoryDefResp
 from schemas.rankings import RankingsMeta, RankingsPlayer, RankingsResp, RankingsScoring
 from services import category_scores_engine
@@ -43,8 +43,8 @@ from services.scoring.category_value import rankable_categories
 from services.scoring.models import CategoryDef
 from services.scoring.points import PointsScoring
 from services.scoring.pool import load_pool
-from services.scoring.vocab import DEFAULT_CATEGORIES, DEFAULT_POINT_WEIGHTS
-from services import schedule_service
+from cv_core.scoring_vocab import DEFAULT_CATEGORIES, DEFAULT_POINT_WEIGHTS
+from cv_core import schedule_service
 
 if TYPE_CHECKING:  # pragma: no cover
     from services.scoring.resolver import ResolvedScoring

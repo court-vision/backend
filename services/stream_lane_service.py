@@ -90,8 +90,8 @@ from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 from peewee import IntegrityError, fn
 
 from core.compute import run_cpu
-from core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError
-from core.logging import get_logger
+from cv_core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db, run_db
 from schemas.common import ApiStatus, LeagueInfo
@@ -140,7 +140,7 @@ from services import optimizer_client
 from services.multi_stream_planner import MultiStreamPlan, Streamer
 from services.steering import NO_STEER, LaneSteer, holds_for, lane_steer
 from services.stream_planner import DayPlayer
-from utils.espn_helpers import POSITION_MAP, UTIL_SLOT_ID, normalize_nba_abbrev
+from cv_core.espn_vocab import POSITION_MAP, UTIL_SLOT_ID, normalize_nba_abbrev
 
 log = get_logger("stream_lane")
 
@@ -509,7 +509,7 @@ def _pickup_model():
 def _days(start_period: int, end_period: int, base_period: int, base_date: date) -> list[LaneDay]:
     """ESPN days start..end with who plays and the first tip-off, dated from the board's day: one
     read of the schedule for the whole range."""
-    from db.models.nba.games import Game
+    from cv_core.db.models.nba.games import Game
     first = base_date + timedelta(days=start_period - base_period)
     last = base_date + timedelta(days=end_period - base_period)
     teams: dict[date, set[str]] = {}
@@ -548,7 +548,7 @@ def _insert_lane(lane_fields: dict, event_fields: dict, others: Sequence[tuple[i
     team has `MAX_LANES`. `others`: the lanes planned again with it, whose projections change too, each
     only while it is active and no decision has claimed it since it was read (a decision writes its
     own). An id already stored (the step run again) is returned as it is. TooLate past `good_until`."""
-    from db.models.teams import Team
+    from cv_core.db.models.teams import Team
     Lane, Event = _models()
     try:
         with db.atomic():

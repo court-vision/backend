@@ -8,10 +8,9 @@ writes themselves are audited in usr.roster_moves under source 'scheduled'
 the schema, migrations 0028 and 0030). A stream lane's pickups carry its
 `lane_id`.
 
-Mirrored byte-for-byte between backend and data-platform
-(scripts/check_backend_mirror.py): the backend writes it, data-platform only
-reads it — its trigger route runs one EXISTS over the table, and its
-freshness check reads `updated_at`.
+The backend writes it. Data-platform only reads it, in SQL of its own: the
+ledger's own writes (services/ledger_rebuild.py there) and the stuck-pickups
+check (services/data_quality_service.py there).
 """
 
 from datetime import datetime, timezone
@@ -19,8 +18,8 @@ from datetime import datetime, timezone
 from peewee import AutoField, BooleanField, CharField, DateField, DateTimeField, ForeignKeyField, IntegerField, TextField
 
 from db.base import BaseModel
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 
 STATUSES = ("pending", "executed", "skipped", "failed", "cancelled", "expired")
 SETTLED_STATUSES = ("executed", "skipped", "failed", "cancelled", "expired")

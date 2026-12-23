@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import AppError
+from cv_core.errors import AppError
 from schemas.common import ApiStatus
 from schemas.flows import (
     ACCOUNT_SAVE, CALENDAR_LOOK, TEAM_LOOK, SaveSettings, SettingsAnswer, SettingsRefusal, Timer,

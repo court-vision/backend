@@ -10,7 +10,8 @@ from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from core.season import espn_year_for, season_key, validate_season
+from cv_core import crypto, season
+from cv_core.season import espn_year_for, season_key, validate_season
 
 
 # The limits that guard something every worker process shares: Postgres's
@@ -376,7 +377,7 @@ class Settings(BaseSettings):
     # Envelope-encryption keys for stored provider credentials, as
     # "1:<fernet-key>,2:<fernet-key>" (newest last). Empty disables the
     # encrypted store and falls back to the legacy plaintext column -- see
-    # core/crypto.py. Not a SecretStr: it is parsed once at import and the
+    # cv_core/crypto.py. Not a SecretStr: it is parsed once at import and the
     # wrapper only makes that awkward without hiding anything (Sentry scrubbing
     # already covers keys named like this).
     credential_keys: str = ""
@@ -614,10 +615,13 @@ def get_settings() -> Settings:
 # Import this for quick access: from core.settings import settings
 settings = Settings()
 
-# core/pipeline_auth.py is mirrored byte-for-byte from data-platform and reads
-# the pipeline token from the process environment. Railway sets it there; a
-# local `.env` only reaches pydantic, so hand the value on before any router
-# imports it (this module is imported first everywhere, main.py and tests alike).
+# What cv-core asks a service for: its keyring and its season. Read from the
+# settings each time, so a local `.env` and a test's own values count.
+crypto.set_keys_source(lambda: settings.credential_keys)
+season.set_season_source(lambda: settings.nba_season)
+
+# cv_core.pipeline_auth reads the pipeline token from the process environment.
+# Railway sets it there; a local `.env` only reaches pydantic, so hand the value on.
 import os as _os  # noqa: E402
 
 _os.environ.setdefault("PIPELINE_API_TOKEN", settings.pipeline_api_token.get_secret_value())

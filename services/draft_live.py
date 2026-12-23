@@ -37,7 +37,7 @@ from types import MappingProxyType
 from typing import Iterable, Mapping, Optional, Sequence
 
 from core.sync_cache import SyncTTLCache
-from db.models.nba.daily_rankings import BOARD_CATEGORIES, BOARD_POINTS, SOURCE_CV, SOURCE_ESPN, DailyRanking
+from cv_core.db.models.nba.daily_rankings import BOARD_CATEGORIES, BOARD_POINTS, SOURCE_CV, SOURCE_ESPN, DailyRanking
 from services.live_rankings_service import BOARDS, DAY_REACH, compared_days, espn_age, move, stored_days
 
 # The table is written once a morning by another service, so a few minutes is

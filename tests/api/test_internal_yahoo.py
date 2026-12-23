@@ -76,7 +76,7 @@ def test_callback_asks_yahoo_for_the_account_when_the_token_response_lacks_it(cl
 def test_callback_names_a_fantasy_refusal_after_a_good_login(client, stored, monkeypatch):
     """Tokens were issued, so OAuth is fine; the Fantasy API refusing them means
     the app is not enabled for it. Say that, not "oauth failed"."""
-    from core.errors import ProviderAuthError
+    from cv_core.errors import ProviderAuthError
 
     monkeypatch.setattr(YahooService, "exchange_code_for_tokens",
                         AsyncMock(return_value={**TOKENS, "guid": ""}))

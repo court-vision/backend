@@ -6,7 +6,7 @@ table for every pipeline on each 30 s poll, and before 0033 the busiest pipeline
 (live_game_stats, 77k of prod's 80k rows) answered each read with a seq scan and
 a sort. The reads below are built from this repo's PipelineRun model in the
 shapes data-platform builds them (api/v1/dashboard.py _build_pipeline_health and
-_build_runs, and its db/models/pipeline_run.py), so Peewee renders the same SQL;
+_build_runs, and its cv_core/db/models/pipeline_run.py), so Peewee renders the same SQL;
 their plans must read an index range with no sort. Also: only the duplicates
 production never scanned are dropped, the rollback goes through yoyo and back,
 and a migration that cannot get its lock fails in seconds with nothing applied
@@ -25,7 +25,7 @@ from yoyo import get_backend, read_migrations
 
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
-from db.models.pipeline_run import PipelineRun
+from cv_core.db.models.pipeline_run import PipelineRun
 
 pytestmark = [pytest.mark.integration]
 

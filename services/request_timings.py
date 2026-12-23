@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 
 from core import tracing
 from services import browser_timings
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.request_timing import RequestQueue, summarize
 from core.settings import settings
 from db.base import db_operation

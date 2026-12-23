@@ -33,9 +33,9 @@ from typing import Any, Awaitable, Callable, Collection, Optional
 
 import pytz
 
-from core.errors import AppError, ProviderAuthError
+from cv_core.errors import AppError, ProviderAuthError
 from utils.constants import PROVIDER_AUTH_MESSAGES
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo

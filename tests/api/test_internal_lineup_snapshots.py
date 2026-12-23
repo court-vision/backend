@@ -6,7 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.errors import BadRequestError, NotFoundError
+from cv_core.errors import BadRequestError, NotFoundError
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.lineup_snapshots import (
     LineupSnapshot, LineupSnapshotListData, LineupSnapshotListResp, LineupSnapshotPlayer, LineupSnapshotResp,

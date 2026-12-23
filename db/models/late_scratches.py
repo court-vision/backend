@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from peewee import CharField, CompositeKey, DateField, DateTimeField, ForeignKeyField, IntegerField
 
 from db.base import BaseModel
-from db.models.teams import Team
+from cv_core.db.models.teams import Team
 
 
 def _now() -> datetime:

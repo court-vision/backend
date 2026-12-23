@@ -19,11 +19,11 @@ from typing import Any, Iterable, Optional
 
 from fastapi.responses import JSONResponse
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db
 from db.base import run_db
-from services.schedule_service import get_max_week
+from cv_core.schedule_service import get_max_week
 
 DB_TIMEOUT_S = settings.db_queue_timeout_seconds
 

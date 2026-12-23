@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import AppError, ConflictError, NotFoundError, ServiceUnavailableError
+from cv_core.errors import AppError, ConflictError, NotFoundError, ServiceUnavailableError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
 from services import optimizer_client, roster_protection

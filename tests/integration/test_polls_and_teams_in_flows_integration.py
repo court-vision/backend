@@ -15,15 +15,15 @@ from pathlib import Path
 
 import pytest
 
-from core.nba_calendar import nba_date_et
+from cv_core.nba_calendar import nba_date_et
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.autopilot import Autopilot
-from db.models.nba.availability import PlayerAvailability
-from db.models.nba.games import Game
-from db.models.nba.teams import NBATeam
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.nba.availability import PlayerAvailability
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.teams import NBATeam
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.common import ApiStatus
 from schemas.events import EventIn, EventsReq
 from schemas.flows import ScratchedPlayer

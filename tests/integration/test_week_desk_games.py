@@ -5,8 +5,8 @@ from datetime import date
 
 import pytest
 
-from db.models.nba.games import Game
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.teams import NBATeam
 from services.week_desk import _games
 
 pytestmark = pytest.mark.integration

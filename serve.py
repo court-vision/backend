@@ -83,7 +83,7 @@ def open_sockets(port: int = PORT) -> list[socket.socket]:
 
 def migrate_once() -> None:
     """Apply the schema migrations before the workers start, and tell them it is done."""
-    from core.logging import setup_logging
+    from cv_core.logging import setup_logging
     from core.settings import settings
     from db.migrate import MIGRATED_ENV, apply_migrations
 

@@ -17,8 +17,8 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Optional
 
-from core.errors import AppError
-from core.nba_calendar import nba_date_et
+from cv_core.errors import AppError
+from cv_core.nba_calendar import nba_date_et
 from services.ai.stats.catalog import FPTS_NOTE, GAMES_VIEW
 from services.ai.stats.compiler import ROW_CAP, StatsSpec, compile_spec
 from services.ai.stats.reader import StatsReader, get_reader

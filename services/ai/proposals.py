@@ -62,14 +62,15 @@ from typing import Any, Collection, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from core.errors import AppError, ConflictError, NotFoundError
-from core.logging import get_logger
+from cv_core.errors import AppError, ConflictError, NotFoundError
+from cv_core.logging import get_logger
 from db.base import db_operation, run_db
 from db.models.ai_conversations import AiProposal
-from db.models.nba.games import Game
+from cv_core.db.models.nba.games import Game
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
-from services import day_plan, flagged_drops, roster_protection, schedule_service, steering
+from cv_core import schedule_service
+from services import day_plan, flagged_drops, roster_protection, steering
 from services.acquisitions import budget_block
 from services.ai import prices as ai_prices
 from services.ai.fantasy import MoveInput, ProjectMatchupInput, _first_open_day, _identities, project_matchup
@@ -91,7 +92,7 @@ from services.roster_transaction_service import (
     _scheduled_drop,
 )
 from services.scheduled_pickup_service import et_at, rollover_at
-from utils.espn_helpers import POSITION_MAP
+from cv_core.espn_vocab import POSITION_MAP
 
 log = get_logger("ai.proposals")
 

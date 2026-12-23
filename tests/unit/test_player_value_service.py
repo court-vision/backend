@@ -5,7 +5,7 @@ import pytest
 from services.player_value_service import PlayerValueService, ValueResult
 from services.scoring.models import StatLine
 from services.scoring.points import PointsScoring
-from services.scoring.vocab import DEFAULT_POINT_WEIGHTS
+from cv_core.scoring_vocab import DEFAULT_POINT_WEIGHTS
 
 BASE_LINE = StatLine.from_dict({"pts": 20, "reb": 5, "ast": 5, "stl": 1, "blk": 1, "tov": 2, "fg3m": 2,
                                 "fgm": 8, "fga": 16, "ftm": 2, "fta": 3})

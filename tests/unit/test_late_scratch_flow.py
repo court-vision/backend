@@ -14,7 +14,7 @@ from schemas.flows import ScratchedPlayer
 from schemas.lineup_editor import LineupMoveResult, LineupReactData, LineupReactResp, LineupReactTeam
 from services import late_scratch_flow as flow
 from services import late_scratch_service as late
-from services.notification_service import NotificationResult
+from cv_core.notifications import NotificationResult
 
 WEMBY = 1641705
 NIGHT = date(2026, 12, 10)

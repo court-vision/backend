@@ -15,8 +15,8 @@ A new route the terminal needs goes under /v1/internal/terminal/, and then needs
 
 import re
 
-from core.errors import AuthorizationError
-from core.logging import get_logger
+from cv_core.errors import AuthorizationError
+from cv_core.logging import get_logger
 
 log = get_logger("auth")
 

@@ -50,14 +50,14 @@ from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Optional, Sequence
 
-from core.logging import get_logger
-from core.nba_calendar import EASTERN
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from db.base import db_operation, run_db
 from db.models.autopilot import AiCheckin, AutopilotEvent
-from db.models.nba.availability import PlayerAvailability
-from db.models.nba.games import Game
-from db.models.nba.players import Player
+from cv_core.db.models.nba.availability import PlayerAvailability
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.players import Player
 from services import news_service
 from services.ai import autonomy, rosters
 from services.scheduled_pickup_service import et_at

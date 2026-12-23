@@ -10,7 +10,7 @@ from peewee import OperationalError
 
 from core.settings import Settings
 from services.ai.stats import reader as reader_module
-from core.errors import DatabaseUnavailableError
+from cv_core.errors import DatabaseUnavailableError
 from services.ai.stats.reader import StatsReader, StatsQueryTimeout, _sqlstate, reader_url
 
 

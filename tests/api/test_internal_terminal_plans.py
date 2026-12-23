@@ -14,7 +14,7 @@ import httpx
 import pytest
 from typestry import features
 
-from core.errors import AppError, ServiceUnavailableError
+from cv_core.errors import AppError, ServiceUnavailableError
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupPlayer
 from services import week_desk as svc
@@ -756,7 +756,7 @@ def chips(monkeypatch):
     good for an hour unless the test says otherwise. `.read` is which were read."""
     from datetime import date, datetime, timedelta, timezone
 
-    from core.errors import NotFoundError
+    from cv_core.errors import NotFoundError
     from services.ai import proposals
 
     soon = datetime.now(timezone.utc) + timedelta(hours=1)

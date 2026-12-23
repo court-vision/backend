@@ -211,7 +211,7 @@ class _Supervisor:
 @pytest.fixture
 def several(recorder, monkeypatch):
     """API_WORKERS=4, with the migrations, the loading of the app and the supervisor recorded instead of run."""
-    from core import logging as core_logging
+    from cv_core import logging as core_logging
     from core.settings import settings
     from db import migrate
 

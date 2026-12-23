@@ -17,12 +17,12 @@ import pytest
 from core.settings import settings
 from db.models.ai_conversations import AiTurn
 from db.models.drafts import DraftSession
-from db.models.nba.games import Game
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.player_projections import PlayerProjection
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
-from db.models.users import User
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_projections import PlayerProjection
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
+from cv_core.db.models.users import User
 from services.ai import conversations, tools
 
 pytestmark = [pytest.mark.integration]

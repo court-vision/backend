@@ -18,11 +18,11 @@ from peewee import JOIN
 
 from core import cv_tokens
 from core.clerk_auth import get_current_user, refuse_app_map_writes, security
-from core.errors import AuthenticationError, BadRequestError, NotFoundError
+from cv_core.errors import AuthenticationError, BadRequestError, NotFoundError
 from db.base import run_db
-from db.models.users import User
-from db.models.teams import Team
-from db.models.leagues import League
+from cv_core.db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.leagues import League
 from db.models.drafts import DraftSession
 from schemas.common import LeagueInfo
 from schemas.draft import DraftStatus, DraftType

@@ -9,7 +9,6 @@ from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
-from core import pipeline_auth
 from schemas.flows import (
     AskAnswer, LaneAnswer, PickupAnswer, ScratchAnswer, SettingsAnswer, TeamAnswer, Timer, Timers,
 )
@@ -24,7 +23,7 @@ DUE = datetime(2026, 12, 22, 22, 0, tzinfo=timezone.utc)
 
 @pytest.fixture
 def token(monkeypatch):
-    monkeypatch.setattr(pipeline_auth, "PIPELINE_API_TOKEN", "pipe-token")
+    monkeypatch.setenv("PIPELINE_API_TOKEN", "pipe-token")
 
 
 AUTH = {"Authorization": "Bearer pipe-token"}

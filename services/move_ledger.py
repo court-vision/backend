@@ -19,9 +19,9 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Any, Iterable, Optional
 
-from db.models.lineup_snapshots import LineupSnapshot
-from db.models.move_outcomes import MoveOutcome
-from db.models.teams import Team
+from cv_core.db.models.lineup_snapshots import LineupSnapshot
+from cv_core.db.models.move_outcomes import MoveOutcome
+from cv_core.db.models.teams import Team
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
 
 

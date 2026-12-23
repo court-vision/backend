@@ -18,13 +18,13 @@ from decimal import Decimal
 import pytest
 from peewee import IntegrityError
 
-from core.errors import AppError, BadRequestError, NotFoundError
+from cv_core.errors import AppError, BadRequestError, NotFoundError
 from db.base import db
 from db.models.ai_conversations import AiCap, AiSpend
 from db.models.autopilot import AiCheckin
-from db.models.nba.players import Player
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.ai_spend import AiCapReq
 from services.ai import conversations, spend, spend_report
 

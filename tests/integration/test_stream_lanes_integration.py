@@ -24,8 +24,8 @@ from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.scheduled_pickups import ScheduledPickup
 from db.models.stream_lanes import StreamLane, StreamLaneEvent, active_lane_holders
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.stream_lane import StreamLaneUpdateReq
 from services import lane_flow
 from services import scheduled_pickup_service as pickups
@@ -393,8 +393,8 @@ def test_the_listing(user, team):
 
 
 def test_the_days_read_the_schedule(integration_db):
-    from db.models.nba.games import Game
-    from db.models.nba.teams import NBATeam
+    from cv_core.db.models.nba.games import Game
+    from cv_core.db.models.nba.teams import NBATeam
     for abbrev in ("MIN", "LAL", "BOS", "GSW"):
         NBATeam.get_or_create(id=abbrev, defaults={"name": abbrev, "abbreviation": abbrev, "city": abbrev,
                                                    "conference": "West", "division": "NW"})

@@ -28,13 +28,13 @@ from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 from typing import Any, Optional
 
-from core.errors import BadRequestError, NotFoundError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError, NotFoundError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db, db_operation
 from db.models.ai_conversations import AiCap
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.ai_spend import (
     AiCapData, AiCapReq, AiSpendApp, AiSpendLine, AiSpendReport, AiSpendRow, AiSpendTeam, AiSpendUser, AiUsageRow,
     AiUserLine,

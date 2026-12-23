@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Optional
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import db, run_db
 from schemas.flows import TEAM_LOOK, Look, LookAtTeam, TeamAnswer
 from services import ask_flow, flows_client

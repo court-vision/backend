@@ -44,12 +44,12 @@ from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Seque
 import httpx
 from typestry import Route, features
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.lineup_editor import LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from services import fantasy_client
-from services.schedule_service import get_nba_today
+from cv_core.schedule_service import get_nba_today
 from services.daily_actions_service import (
     MIN_SAMPLE_GAMES,
     SEASON,

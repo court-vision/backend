@@ -9,11 +9,11 @@ from __future__ import annotations
 
 from datetime import date
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import DB_RUNTIME_ERRORS, run_db
-from db.models.nba.game_plays import GamePlay as StoredPlay
-from db.models.nba.game_plays import GamePlayFeed
-from db.models.nba.games import Game
+from cv_core.db.models.nba.game_plays import GamePlay as StoredPlay
+from cv_core.db.models.nba.game_plays import GamePlayFeed
+from cv_core.db.models.nba.games import Game
 from schemas.common import ApiStatus
 from schemas.games import GamePlay, GamePlaysData, GamePlaysResp
 

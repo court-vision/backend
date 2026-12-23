@@ -17,11 +17,11 @@ from __future__ import annotations
 import asyncio
 from typing import Any, Callable
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import run_db
-from db.models.notifications import NotificationPreference, NotificationTeamPreference
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.scheduled_pickup import LaneNotice, PickupResult
 from services.notification_service import NotificationService
 

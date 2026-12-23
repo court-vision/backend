@@ -29,8 +29,8 @@ from typing import Any, Optional, Sequence
 
 from pydantic import ValidationError
 
-from core.errors import NotFoundError
-from core.logging import get_logger
+from cv_core.errors import NotFoundError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.flows import LANE_CHANGE, LANE_START, ChangeLane, LaneAnswer, LaneOutcome, PickupTimer, StartLane

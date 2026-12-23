@@ -22,7 +22,7 @@ from services.player_value_service import PlayerValueService, ValueResult
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import CategoryDef, StatLine
 from services.scoring.resolver import resolve_scoring
-from services.scoring.vocab import DEFAULT_CATEGORIES, STATS
+from cv_core.scoring_vocab import DEFAULT_CATEGORIES, STATS
 
 NINE_CAT = [CategoryDef.for_key(k) for k in DEFAULT_CATEGORIES]
 EIGHT_CAT = [c for c in NINE_CAT if c.key != "tov"]

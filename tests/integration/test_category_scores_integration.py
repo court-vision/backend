@@ -14,7 +14,7 @@ import httpx
 import pytest
 from typestry import features
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from services import optimizer_shadows
 from services.ai import fantasy
 from services.player_value_service import PlayerValueService, ValueResult

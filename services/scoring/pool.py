@@ -20,9 +20,9 @@ from __future__ import annotations
 from datetime import date
 from typing import Optional
 
-from db.models.nba.player_rolling_stats import PlayerRollingStats
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
+from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
 
@@ -32,7 +32,7 @@ BASELINE_MIN_GP = 10
 
 def baseline_season(season: Optional[str] = None) -> str:
     """The season a baseline is drawn from: `season`, or the one before the configured season."""
-    from core.season import previous_season
+    from cv_core.season import previous_season
     from core.settings import settings
 
     return season or previous_season(settings.nba_season)

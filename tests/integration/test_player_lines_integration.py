@@ -9,12 +9,12 @@ from datetime import date, datetime, timedelta
 import pytest
 
 from core.settings import settings
-from db.models.leagues import League
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services.player_lines_service import _team_lines, lines
 from services.player_service import PlayerService
 from services.scoring.models import StatLine

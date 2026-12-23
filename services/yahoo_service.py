@@ -12,7 +12,7 @@ from typing import Optional
 
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.espn import ValidateLeagueResp
-from core.errors import BadRequestError, ProviderAuthError
+from cv_core.errors import BadRequestError, ProviderAuthError
 from services.providers.http import provider_get
 from services.yahoo.oauth import YAHOO_AUTH_URL, YAHOO_TOKEN_URL
 from services.yahoo.matchups import YahooMatchupService

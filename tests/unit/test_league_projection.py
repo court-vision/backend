@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from typestry import features
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
 from services import fantasy_client
 from services import league_projection as lp
@@ -106,8 +106,8 @@ def test_a_category_league_is_told_projections_are_points_only(monkeypatch):
 
 
 def test_without_a_calendar_the_league_is_not_projected(monkeypatch):
-    from core.errors import ServiceUnavailableError
-    from services import schedule_service
+    from cv_core.errors import ServiceUnavailableError
+    from cv_core import schedule_service
     from services.espn_service import EspnService
 
     def no_calendar():
@@ -158,7 +158,7 @@ def test_without_a_settled_score_the_current_matchup_never_takes_the_live_one(mo
     assert (pairings[0].home_score, pairings[0].away_score) == (400.0, None)
 
     # and a side without its score so far stops the projection rather than skew the matchup and the odds
-    from core.errors import ProviderError
+    from cv_core.errors import ProviderError
     from services.espn_service import EspnService
 
     async def fetch(league_info, views):
@@ -312,7 +312,7 @@ def test_the_projection_starts_from_the_live_score_beside_tonight_s_games(monkey
 
 
 def test_tonight_counts_the_starters_whose_game_has_started_off_our_box_scores(monkeypatch):
-    from db.models.nba.live_player_stats import LivePlayerStats
+    from cv_core.db.models.nba.live_player_stats import LivePlayerStats
     from services import matchup_days
     from services.player_value_service import PlayerValueService
 

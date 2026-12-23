@@ -75,9 +75,9 @@ import httpx
 import pytz
 from peewee import fn
 
-from core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError
-from core.logging import get_logger
-from core.nba_calendar import FANTASY_DAY_ROLLOVER_ET, fantasy_day_start
+from cv_core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import FANTASY_DAY_ROLLOVER_ET, fantasy_day_start
 from core.settings import settings
 from db.base import db, run_db
 from schemas.common import ApiStatus, LeagueInfo
@@ -113,7 +113,7 @@ from services.lineup_read_service import LineupReadService
 from services.providers import get_provider_adapter, unavailable_message
 from services.providers.identity import nba_ids_by_espn_id
 from services.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService, _moves_json
-from utils.espn_helpers import POSITION_MAP
+from cv_core.espn_vocab import POSITION_MAP
 
 log = get_logger("scheduled_pickup")
 
@@ -334,7 +334,7 @@ def _claim_due(now: datetime, pickup_id: int):
     as failed max_attempts, keeping its last reason in `detail`, and comes back settled for the
     attempt to report. A row whose write is out is still claimed once past the budget: that attempt
     only reads the board, and learns whether the write landed."""
-    from db.models.teams import Team
+    from cv_core.db.models.teams import Team
 
     Row = _model()
     due = _due_clause(Row, now) & (Row.id == pickup_id)
@@ -424,7 +424,7 @@ def _cancel_pickup(team_id: int, pickup_id: int, now: datetime):
 
 
 def _window_for(nba_date: date) -> AttemptWindow:
-    from db.models.nba.games import Game
+    from cv_core.db.models.nba.games import Game
     return attempt_window(nba_date, first_tip=Game.get_earliest_game_time_on_date)
 
 

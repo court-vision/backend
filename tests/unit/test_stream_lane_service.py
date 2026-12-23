@@ -19,8 +19,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import NotFoundError, ProviderAuthError
-from db.models.nba.games import Game
+from cv_core.errors import NotFoundError, ProviderAuthError
+from cv_core.db.models.nba.games import Game
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp, TeamDataResp
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
@@ -388,7 +388,7 @@ def test_a_day_the_planner_can_t_answer_is_decided_on_the_next_run(h, monkeypatc
 
 @pytest.mark.unit
 def test_a_dry_run_the_planner_can_t_answer_is_an_error(h, monkeypatch):
-    from core.errors import ServiceUnavailableError
+    from cv_core.errors import ServiceUnavailableError
     monkeypatch.setattr(svc, "datetime", _clock(NOON))
     monkeypatch.setattr(svc.optimizer_client, "answer_plan", unanswered)
     with pytest.raises(ServiceUnavailableError) as err:
@@ -815,7 +815,7 @@ def test_dimes_pause_resume_and_stop_say_dime_did_it(h, monkeypatch, chip):
 
 @pytest.mark.unit
 def test_a_chip_that_isnt_this_step_changes_nothing(h, monkeypatch, chip):
-    from core.errors import AppError, ConflictError
+    from cv_core.errors import AppError, ConflictError
     _team_lane(h, monkeypatch, lane(reason=None))
     # A notify-only change is no chip's
     with pytest.raises(AppError, match="not what this chip proposes"):
@@ -934,7 +934,7 @@ def test_rusts_plan_is_waited_for_off_the_cpu_pool(monkeypatch):
     and a plan the service can't answer is an error."""
     import threading
 
-    from core.errors import ServiceUnavailableError
+    from cv_core.errors import ServiceUnavailableError
     problem, rust = _problem(), object()
     asked, cpu = [], []
     loop_thread = threading.get_ident()     # asyncio.run drives the loop on this thread

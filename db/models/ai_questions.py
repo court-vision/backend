@@ -16,7 +16,7 @@ from peewee import BigAutoField, DateTimeField, ForeignKeyField, IntegerField, T
 from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel
-from db.models.users import User
+from cv_core.db.models.users import User
 
 KINDS = ("show", "statmuse", "cannot")
 FEEDBACK = ("up", "down")

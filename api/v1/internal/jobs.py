@@ -8,7 +8,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Query, Security
 
-from core.pipeline_auth import verify_pipeline_token
+from cv_core.pipeline_auth import verify_pipeline_token
 from core.responses import respond
 from schemas.ai_spend import AiBillResp, AiCapReq, AiCapResp, AiSpendResp
 from schemas.analyst import AnalystReadReq, AnalystReadResp, AnalystSpendResp

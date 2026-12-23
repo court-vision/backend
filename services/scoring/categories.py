@@ -108,7 +108,7 @@ class CategoryScoring:
 
 
 def _rate_parts(key: str) -> tuple[str, str] | None:
-    from services.scoring.vocab import STATS
+    from cv_core.scoring_vocab import STATS
     d = STATS.get(key)
     if d is None or not d.is_rate:
         return None

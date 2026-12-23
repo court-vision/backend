@@ -18,7 +18,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from schemas.common import FantasyProvider
 from schemas.lineup_editor import LineupState
 

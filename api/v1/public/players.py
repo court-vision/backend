@@ -21,7 +21,7 @@ from core import public_read_cache as caches
 from core.http_cache import serve_cached_envelope
 from core.rate_limit import limiter, PUBLIC_RATE_LIMIT
 from core.settings import settings
-from db.models.nba.player_injuries import CURRENT_REPORT_MAX_AGE_DAYS
+from cv_core.db.models.nba.player_injuries import CURRENT_REPORT_MAX_AGE_DAYS
 from core.responses import respond
 
 router = APIRouter(prefix="/players", tags=["Players"])

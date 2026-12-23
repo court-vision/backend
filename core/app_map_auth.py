@@ -19,7 +19,7 @@ from typing import Optional
 from fastapi import Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from core.errors import AuthenticationError, ServiceUnavailableError
+from cv_core.errors import AuthenticationError, ServiceUnavailableError
 from core.settings import settings
 
 # auto_error=False: a missing header is our 401 AUTH_REQUIRED, not FastAPI's 403

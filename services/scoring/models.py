@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, fields
 from typing import Any, ClassVar, Iterable, Mapping
 
-from services.scoring.vocab import STATS, label_for
+from cv_core.scoring_vocab import STATS, label_for
 
 
 @dataclass

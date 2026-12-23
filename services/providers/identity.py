@@ -16,7 +16,7 @@ import threading
 import time
 from typing import Optional
 
-from db.models.nba.players import Player as PlayerModel
+from cv_core.db.models.nba.players import Player as PlayerModel
 
 # ESPN id -> NBA id answers kept for ESPN_ID_MEMO_SECONDS. One page load asks for the
 # same roster's ids several times (a Week desk /week read three), and the map changes
@@ -98,8 +98,8 @@ def nba_ids_by_name_and_team(players: list[tuple[str, Optional[str]]]) -> dict[s
     one whose latest season row is on that team, as the stored-value lookups did before Rust plan
     step 7e. A shared name the team doesn't settle (no team given, or not exactly one on it) stays
     unresolved, for the reason `nba_ids_by_name` gives."""
-    from db.models.nba.player_season_stats import PlayerSeasonStats
-    from utils.espn_helpers import normalize_nba_abbrev
+    from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+    from cv_core.espn_vocab import normalize_nba_abbrev
 
     names = sorted({n for n, _ in players if n})
     if not names:

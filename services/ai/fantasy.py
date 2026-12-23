@@ -32,15 +32,16 @@ from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from core.compute import run_cpu
-from core.errors import AppError
-from core.logging import get_logger
+from cv_core.errors import AppError
+from cv_core.logging import get_logger
 from db.base import run_db
-from db.models.nba.games import Game
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp
-from services import category_scores_engine, fantasy_client, matchup_whatif, roster_protection, schedule_service
+from cv_core import schedule_service
+from services import category_scores_engine, fantasy_client, matchup_whatif, roster_protection
 from services.daily_actions_service import (
     DropEvidence, DropValue, season_prices, weigh_drop,
 )
@@ -85,7 +86,7 @@ from services.stream_value import (
     VALUE_LABELS,
     category_rate,
 )
-from utils.espn_helpers import normalize_nba_abbrev
+from cv_core.espn_vocab import normalize_nba_abbrev
 
 log = get_logger("ai.fantasy")
 

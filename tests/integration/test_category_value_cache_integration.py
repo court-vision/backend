@@ -18,10 +18,10 @@ import pytest
 from typestry import features
 
 from core.settings import settings
-from core.season import previous_season
-from db.models.nba.player_rolling_stats import PlayerRollingStats
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
+from cv_core.season import previous_season
+from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
 from services import player_value_service as pvs
 from services.player_value_service import PlayerValueService, ValueResult
 from services.scoring.resolver import resolve_scoring

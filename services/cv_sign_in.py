@@ -26,11 +26,11 @@ from typing import Optional
 from peewee import IntegrityError
 
 from core.cv_tokens import DEVICE_PREFIX, TOKEN_PREFIX
-from core.errors import NotFoundError, ServiceUnavailableError
-from core.logging import get_logger
+from cv_core.errors import NotFoundError, ServiceUnavailableError
+from cv_core.logging import get_logger
 from db.base import db
 from db.models.cv_sign_in import CvLogin, CvToken
-from db.models.users import User
+from cv_core.db.models.users import User
 
 log = get_logger("cv_sign_in")
 

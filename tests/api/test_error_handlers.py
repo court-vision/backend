@@ -11,7 +11,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.testclient import TestClient
 from peewee import OperationalError
 
-from core.errors import (
+from cv_core.errors import (
     AuthenticationError,
     AuthorizationError,
     BadRequestError,

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import db_operation
 from db.models.ai_questions import AiQuestion
 

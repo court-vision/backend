@@ -11,11 +11,11 @@ from types import SimpleNamespace
 import pytest
 from peewee import Case, fn
 
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from core.settings import settings
 from db.base import db
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.players import Player
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.player import PercentileData, PlayerPercentilesResp
 from services import player_service

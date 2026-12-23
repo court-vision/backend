@@ -6,7 +6,7 @@ from typing import Optional
 
 from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from core.http_phases import phase_hooks
 from core.settings import settings
 

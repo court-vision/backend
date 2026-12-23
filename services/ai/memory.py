@@ -39,7 +39,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from core.errors import AppError, NotFoundError
+from cv_core.errors import AppError, NotFoundError
 from db.base import db, run_db
 from db.models.ai_conversations import AiMemory
 

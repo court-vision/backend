@@ -13,10 +13,10 @@ from peewee import (
 from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel
-from db.models.leagues import League
-from db.models.nba.players import Player
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 
 
 class DraftSession(BaseModel):

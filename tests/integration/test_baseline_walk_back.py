@@ -16,8 +16,8 @@ from datetime import date, datetime
 
 import pytest
 
-from db.models.nba.players import Player
-from db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from services.scoring.pool import BASELINE_MIN_GP, baseline_records, load_baseline_pool
 
 LAST = "2025-26"

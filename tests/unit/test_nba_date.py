@@ -14,7 +14,7 @@ import pytest
 from datetime import date, datetime
 from freezegun import freeze_time
 
-from core.nba_calendar import EASTERN, nba_date_et
+from cv_core.nba_calendar import EASTERN, nba_date_et
 from services.games_service import _get_nba_today
 
 
@@ -73,7 +73,7 @@ class TestOneDefinition:
 
     def test_the_fantasy_day_rule_is_deliberately_different(self):
         """schedule_service's 3 AM ET rule must NOT collapse onto this one."""
-        from services.schedule_service import _get_nba_today as fantasy_day
+        from cv_core.schedule_service import _get_nba_today as fantasy_day
         assert fantasy_day is not nba_date_et
         with freeze_time("2026-03-05T09:00:00Z"):  # 4:00 AM ET
             assert fantasy_day() == date(2026, 3, 5)   # past 3 AM: today
@@ -81,7 +81,7 @@ class TestOneDefinition:
 
     def test_the_fantasy_day_turns_at_3am_eastern(self):
         """ESPN rolls its day at 3 AM ET (midnight Pacific), not 2."""
-        from services.schedule_service import _get_nba_today as fantasy_day
+        from cv_core.schedule_service import _get_nba_today as fantasy_day
         with freeze_time("2026-10-22T06:30:00Z"):  # 2:30 AM EDT
             assert fantasy_day() == date(2026, 10, 21)
         with freeze_time("2026-10-22T07:00:00Z"):  # 3:00 AM EDT

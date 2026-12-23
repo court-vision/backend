@@ -15,14 +15,14 @@ from datetime import date, datetime, time, timedelta, timezone
 
 import pytest
 
-from core.errors import AppError, ConflictError
+from cv_core.errors import AppError, ConflictError
 from core.settings import settings
 from db.models.ai_conversations import AiConversation, AiProposal, AiSpend
 from db.models.autopilot import AiCheckin, AiDecision, Autopilot
-from db.models.nba.games import Game
-from db.models.nba.teams import NBATeam
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.teams import NBATeam
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services.ai import checkins, conversations, decisions, proposals, spend
 
 pytestmark = [pytest.mark.integration]

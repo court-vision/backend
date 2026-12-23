@@ -20,8 +20,8 @@ from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services import scheduled_pickup_service as svc
 
 pytestmark = [pytest.mark.integration]
@@ -264,8 +264,8 @@ def test_list_keeps_pending_and_the_recent_week(user, team):
 
 
 def test_window_reads_the_schedule(user, team):
-    from db.models.nba.games import Game
-    from db.models.nba.teams import NBATeam
+    from cv_core.db.models.nba.games import Game
+    from cv_core.db.models.nba.teams import NBATeam
     from datetime import time
     for abbrev in ("MIN", "LAL", "BOS", "DEN"):
         NBATeam.get_or_create(id=abbrev, defaults={"name": abbrev, "abbreviation": abbrev, "city": abbrev,

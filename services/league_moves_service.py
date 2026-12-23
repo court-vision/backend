@@ -23,8 +23,8 @@ from typing import Any, Optional, Sequence
 
 from typestry import features
 
-from core.errors import BadRequestError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import LeagueInfo
 from services import league_moves as lm

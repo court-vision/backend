@@ -6,9 +6,9 @@ from datetime import date, datetime, timezone
 import pytest
 
 from db.base import db
-from db.models.nba.game_plays import GamePlay, GamePlayFeed
-from db.models.nba.games import Game
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.game_plays import GamePlay, GamePlayFeed
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.teams import NBATeam
 from schemas.common import ApiStatus
 from services.game_plays_service import GamePlaysService
 

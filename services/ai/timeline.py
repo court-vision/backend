@@ -26,8 +26,9 @@ from typing import Any, Optional
 from db.base import db_operation
 from db.models.ai_conversations import AiMemory
 from db.models.autopilot import AiCheckin, AiDecision, Autopilot, AutopilotAction
-from db.models.move_outcomes import MoveOutcome
-from services import move_ledger, schedule_service
+from cv_core.db.models.move_outcomes import MoveOutcome
+from cv_core import schedule_service
+from services import move_ledger
 from services.ai import acting, asks, checkins, decisions, memory
 from services.scheduled_pickup_service import et_at, rollover_at
 

@@ -17,15 +17,15 @@ from pathlib import Path
 
 import pytest
 
-from core.errors import ConflictError, NotFoundError
-from core.nba_calendar import EASTERN
+from cv_core.errors import ConflictError, NotFoundError
+from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.ai_conversations import AiConversation, AiSpend
 from db.models.autopilot import AiAsk, AiCheckin
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.flows import CancelAsk, ScheduleAsk
 from services import ask_flow, flows_client
 from services.ai import agent, asks, checkins, conversations, spend, timeline, tools

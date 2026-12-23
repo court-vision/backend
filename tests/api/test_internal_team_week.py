@@ -175,7 +175,7 @@ def test_the_terminal_s_week_without_the_market_reads_no_free_agents(authed_clie
 
 @pytest.mark.api
 def test_a_bye_with_the_market_has_no_week_even_when_the_search_fails(authed_client, owned, facts, monkeypatch):
-    from core.errors import ServiceUnavailableError
+    from cv_core.errors import ServiceUnavailableError
     from services import week_desk
     asked = serve(monkeypatch, {features.TEAM_WEEK: week_answer})
 

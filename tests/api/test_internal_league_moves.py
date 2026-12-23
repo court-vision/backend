@@ -100,7 +100,7 @@ def test_a_move_too_big_is_refused_before_any_read(authed_client, as_user_42, mo
 @pytest.mark.api
 def test_a_move_that_can_t_be_made_answers_400_with_its_code(authed_client, as_user_42, monkeypatch):
     from api.v1.internal import teams as teams_routes
-    from core.errors import BadRequestError
+    from cv_core.errors import BadRequestError
     _own_team(monkeypatch)
 
     async def refuse(league_info, move):

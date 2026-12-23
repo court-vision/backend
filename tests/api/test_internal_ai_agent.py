@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from core.errors import ConflictError, NotFoundError
+from cv_core.errors import ConflictError, NotFoundError
 from core.settings import settings
 from schemas.ai import AiConversationDetail
 from services.ai import agent

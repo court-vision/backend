@@ -4,12 +4,12 @@ from datetime import date
 
 from peewee import fn
 
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from core.settings import settings
 from db.base import db_operation
-from db.models.nba.draft_market import DraftMarket
-from db.models.nba.player_projections import PlayerProjection
-from db.models.nba.players import Player
+from cv_core.db.models.nba.draft_market import DraftMarket
+from cv_core.db.models.nba.player_projections import PlayerProjection
+from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.market import (
     ESPNMarketData, ESPNMarketMovementData, ESPNMarketMovementPlayer,

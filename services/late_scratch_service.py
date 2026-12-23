@@ -43,8 +43,8 @@ from datetime import date
 from typing import Optional
 
 from core import shared_state
-from core.errors import ProviderAuthError
-from core.logging import get_logger
+from cv_core.errors import ProviderAuthError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.common import ApiStatus
@@ -111,8 +111,8 @@ def _teams() -> list[tuple[int, int, str]]:
     """(team_id, user_id, level) of every team whose Late scratches level is notify or act and
     not at AI: the team's override, else its account's level."""
     from db.models.autopilot import Autopilot
-    from db.models.notifications import NotificationPreference, NotificationTeamPreference
-    from db.models.teams import Team
+    from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
+    from cv_core.db.models.teams import Team
 
     account = {int(r.user_id): r.late_scratch_level for r in
                NotificationPreference.select(NotificationPreference.user, NotificationPreference.late_scratch_level)
@@ -139,7 +139,7 @@ def _teams() -> list[tuple[int, int, str]]:
 
 def _verdicts(nba_ids: list[int], game_date: date) -> dict[int, tuple[str, Optional[str]]]:
     """Our verdict and the one before it for each of these players on that day."""
-    from db.models.nba.availability import PlayerAvailability
+    from cv_core.db.models.nba.availability import PlayerAvailability
     if not nba_ids:
         return {}
     rows = (PlayerAvailability

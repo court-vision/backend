@@ -33,9 +33,9 @@ from typing import Any, Mapping, Optional, Sequence
 import httpx
 from typestry import Route, features
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from core.http_phases import sync_phase_hooks
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.request_timing import SERVICE_MS_ATTR
 from core.settings import settings
 from core.tracing import timed

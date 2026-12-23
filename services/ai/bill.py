@@ -26,7 +26,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db, db_operation
 from schemas.ai_spend import AiBill, AiBillDay, AiBillKey, AiBillMonth, BillState

@@ -11,9 +11,9 @@ import pytest
 from freezegun import freeze_time
 
 from db.base import start_db_runtime, stop_db_runtime
-from db.models.nba.games import Game
-from db.models.nba.live_game_score_snapshots import LatestSnapshot, LiveGameScoreSnapshot
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.live_game_score_snapshots import LatestSnapshot, LiveGameScoreSnapshot
+from cv_core.db.models.nba.teams import NBATeam
 from schemas.common import ApiStatus
 from services import game_detail_service, games_service
 from services.game_detail_service import score_history

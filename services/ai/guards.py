@@ -4,7 +4,7 @@ The check that runs before any model call: the kill switch.
 
 from __future__ import annotations
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 
 

@@ -41,8 +41,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typestry import features
 
 from api.deps import OwnedTeamContext, load_owned_league_info
-from core.errors import BadRequestError, ServiceUnavailableError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError, ServiceUnavailableError
+from cv_core.logging import get_logger
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from schemas.matchup import LiveMatchupData, MatchupData

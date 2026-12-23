@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from typing import Optional
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider
 
 PROVIDER_NOT_SUPPORTED = "PROVIDER_NOT_SUPPORTED"

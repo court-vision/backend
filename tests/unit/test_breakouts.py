@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 from typestry import features
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from services import breakout_service as service
 from services import breakouts, optimizer_shadows
 from services import live_projection as live

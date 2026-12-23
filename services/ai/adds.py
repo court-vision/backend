@@ -19,7 +19,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.errors import AppError
+from cv_core.errors import AppError
 from schemas.common import FantasyProvider, LeagueInfo
 from services.acquisitions import in_current_matchup
 

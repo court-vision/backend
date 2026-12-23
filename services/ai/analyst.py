@@ -46,8 +46,8 @@ import anthropic
 import httpx2
 from pydantic import ValidationError
 
-from core.errors import AppError, ProviderTimeout
-from core.logging import get_logger
+from cv_core.errors import AppError, ProviderTimeout
+from cv_core.logging import get_logger
 from core.settings import settings
 from schemas.analyst import AnalystProposal, AnalystReadData, AnalystReadReq, AnalystSpendData, AnalystUsage
 from services.ai import spend

@@ -101,7 +101,7 @@ class TestAbsentMeansKeep:
 
     @pytest.fixture
     def stored(self, monkeypatch):
-        from db.models import teams as teams_module
+        from cv_core.db.models import teams as teams_module
         team = _team(ESPN)
         monkeypatch.setattr(teams_module.Team, "get_or_none",
                             classmethod(lambda cls, *a: team))
@@ -123,7 +123,7 @@ class TestAbsentMeansKeep:
 
     @pytest.mark.parametrize("league_id, year, kept", [(5, 2026, 4), (6, 2026, None), (5, 2027, None)])
     def test_learned_espn_team_id_only_carries_within_its_league(self, monkeypatch, league_id, year, kept):
-        from db.models import teams as teams_module
+        from cv_core.db.models import teams as teams_module
         team = _team({**ESPN, "espn_team_id": 4})
         monkeypatch.setattr(teams_module.Team, "get_or_none", classmethod(lambda cls, *a: team))
         monkeypatch.setattr(credential_service, "hydrate", lambda t, payload: {**payload})
@@ -131,8 +131,8 @@ class TestAbsentMeansKeep:
         assert TeamService._merge_stored_credentials(10, 1, incoming).espn_team_id == kept
 
     def test_unknown_team_is_not_found(self, monkeypatch):
-        from core.errors import NotFoundError
-        from db.models import teams as teams_module
+        from cv_core.errors import NotFoundError
+        from cv_core.db.models import teams as teams_module
         monkeypatch.setattr(teams_module.Team, "get_or_none", classmethod(lambda cls, *a: None))
         with pytest.raises(NotFoundError):
             TeamService._merge_stored_credentials(10, 999, LeagueInfo(**ESPN))
@@ -156,7 +156,7 @@ class TestOpaqueConnectionHandle:
 
     def test_another_users_handle_resolves_to_nothing(self, monkeypatch):
         """The id is a small integer, so ownership is the access control."""
-        from core.errors import BadRequestError
+        from cv_core.errors import BadRequestError
         monkeypatch.setattr(credential_service, "load_provider_tokens",
                             lambda uid, cid: None)
         incoming = LeagueInfo(provider=FantasyProvider.YAHOO, league_id=7,

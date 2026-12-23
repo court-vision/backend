@@ -36,16 +36,16 @@ import httpx
 import pytest
 from typestry import features
 
-from core.errors import BadRequestError, ConflictError, ServiceUnavailableError
+from cv_core.errors import BadRequestError, ConflictError, ServiceUnavailableError
 from db.models.drafts import DraftPick
-from db.models.leagues import League
-from db.models.nba.draft_market import DraftMarket
-from db.models.nba.player_profiles import PlayerProfile
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.draft_market import DraftMarket
+from cv_core.db.models.nba.player_profiles import PlayerProfile
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from core.settings import settings
 from schemas.draft import DraftPickCreate, DraftSessionCreate, DraftSessionUpdate
 from services import draft_board_engine

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from freezegun import freeze_time
 
-from core.errors import BadRequestError, NotFoundError
+from cv_core.errors import BadRequestError, NotFoundError
 from services import lineup_snapshot_service as svc
 from services import matchup_days
 from tests.conftest import espn_roster_filter
