@@ -987,6 +987,13 @@ def team_of(row: Any) -> int:
     return row.team_id_id if hasattr(row, "team_id_id") else row.team_id
 
 
+def not_sendable(row: Any, now: Optional[datetime] = None) -> Optional[str]:
+    """Why a chip can't be sent now (sent, dismissed, expired, a check-in's shadow), in the words the
+    AI desk uses; None while it is proposed."""
+    state = state_of(row, now or datetime.now(timezone.utc))
+    return None if state == PROPOSED else _NOT_PENDING[state] + "."
+
+
 async def get(proposal_id: int, user_id: int) -> AiProposal:
     return await _owned(proposal_id, user_id)
 

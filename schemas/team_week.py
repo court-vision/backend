@@ -131,11 +131,22 @@ class OpCancel(ApiModel):
 PlanOp = Annotated[Union[OpSwap, OpOne, OpAdd, OpAuto, OpCancel], Field(discriminator="kind")]
 
 
+class OpChip(ApiModel):
+    """Send a move Dime proposed: an AI desk chip that moves players on ESPN (an add / drop, a pickup
+    for a later day, a day's lineup), planned on the chip's own day as the terminal's other writes are."""
+    kind: Literal["chip"]
+    proposal: int = Field(gt=0, description="The chip's proposal_id")
+
+
+TerminalOp = Annotated[Union[OpSwap, OpOne, OpAdd, OpAuto, OpCancel, OpChip], Field(discriminator="kind")]
+
+
 class TerminalPlanReq(ApiModel):
     """A write the shell asks to plan."""
     day: Optional[int] = Field(default=None, ge=0, lt=MAX_DAYS,
-                               description="The day the prompt is in, by index in the week; default today")
-    op: PlanOp
+                               description="The day the prompt is in, by index in the week; default today. "
+                                           "A chip is planned on its own day")
+    op: TerminalOp
     tz: Optional[str] = Field(default=None, max_length=TZ_MAX,
                               description="IANA time zone for tip times (America/Chicago); default ET")
 

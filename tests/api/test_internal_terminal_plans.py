@@ -111,9 +111,11 @@ class Planner:
         plan = {"id": 0, "team": ask["team"], "day": None, "moves": [], "carries": None, "add": None, "games": None,
                 "lands": None, "drop": None, "timing": None, "leaves": None, "scheduled": False, "gain": 1.5,
                 "addsLeft": None}
-        if op["kind"] in ("swap", "start", "bench"):
-            players = [op["a"], op["b"]] if op["kind"] == "swap" else [op["p"]]
-            moves = [{"player_id": p, "from_slot_id": 0, "to_slot_id": self.to_slot} for p in players]
+        if op["kind"] in ("swap", "start", "bench", "set"):
+            players = ([op["a"], op["b"]] if op["kind"] == "swap" else [m[0] for m in op["moves"]] if op["kind"] == "set"
+                       else [op["p"]])
+            slots = [m[1] for m in op["moves"]] if op["kind"] == "set" else [self.to_slot] * len(players)
+            moves = [{"player_id": p, "from_slot_id": 0, "to_slot_id": to} for p, to in zip(players, slots)]
             plan.update(kind="lineup", day=DAYS[day], moves=[
                 whole(features.WritePlanMove, {"who": {"espnId": p}}) for p in players])
             write = {"kind": "lineup", "day": day, "scoring_period_id": 60 + day, "roster_version": version,
@@ -651,3 +653,114 @@ def test_a_pickup_is_called_off(authed_client, owned, week, auto):
     auto.refuse = {32: ServiceUnavailableError("PICKUP_BUSY", "it is being made right now")}
     p = plan(authed_client, {"kind": "cancel", "pickup": 32})
     assert sent(authed_client, p["id"]) == (False, "it is being made right now")
+
+
+# ---- Dime's moves (chips), sent from the terminal ----
+
+WEMBY, MAXEY, NEW_GUY = 5104157, 4066261, 4432
+
+
+@pytest.fixture
+def chips(monkeypatch):
+    """The AI desk's chips, by id: each a stored proposal of the caller's on team 7, proposed and
+    good for an hour unless the test says otherwise. `.read` is which were read."""
+    from datetime import date, datetime, timedelta, timezone
+
+    from core.errors import NotFoundError
+    from services.ai import proposals
+
+    soon = datetime.now(timezone.utc) + timedelta(hours=1)
+
+    def row(id, kind, **kw):
+        fields = dict(id=id, kind=kind, team_id=7, user_id=42, state="proposed", expires_at=soon,
+                      nba_date=date(2026, 12, 22), add_player_id=None, drop_player_id=None, moves=None)
+        return SimpleNamespace(**{**fields, **kw})
+
+    seen = SimpleNamespace(read=[], rows={
+        1: row(1, "lineup", moves=[{"espn_id": WEMBY, "from_slot_id": 12, "to_slot_id": 4},
+                                   {"espn_id": MAXEY, "from_slot_id": 4, "to_slot_id": 12}]),
+        2: row(2, "transaction", add_player_id=NEW_GUY, drop_player_id=MAXEY),
+        3: row(3, "transaction", drop_player_id=MAXEY),
+        4: row(4, "scheduled", add_player_id=NEW_GUY, drop_player_id=MAXEY),
+        5: row(5, "scheduled", add_player_id=NEW_GUY, nba_date=date(2026, 12, 30)),
+        6: row(6, "lineup", state="dismissed", moves=[]),
+        7: row(7, "lineup", expires_at=soon - timedelta(hours=2), moves=[]),
+        8: row(8, "steer"),
+        9: row(9, "transaction", team_id=8, add_player_id=NEW_GUY),
+    })
+
+    async def get(proposal_id, user_id):
+        seen.read.append(proposal_id)
+        found = seen.rows.get(proposal_id)
+        if found is None or found.user_id != user_id:
+            raise NotFoundError("AI_PROPOSAL_NOT_FOUND", "Proposal not found")
+        return found
+
+    monkeypatch.setattr(proposals, "get", get)
+    return seen
+
+
+@pytest.mark.api
+def test_a_lineup_chip_is_planned_as_its_moves_on_its_day_and_sent_as_the_chip(authed_client, owned, week, planner,
+                                                                               writes, chips):
+    p = plan(authed_client, {"kind": "chip", "proposal": 1}, day=2)
+    assert p["kind"] == "lineup" and p["day"] == "Tue 12/22"
+    asked = planner.asked[0][1]["ask"]
+    # The chip's own date's day of the week, whatever day the prompt was in.
+    assert asked["day"] == 0 and asked["op"] == {"kind": "set", "moves": [[WEMBY, 4], [MAXEY, 12]]}
+    assert sent(authed_client, p["id"]) == (True, svc.SEEN_LINEUP)
+    [(kind, req)] = writes.made
+    assert kind == "lineup" and req["proposal_id"] == 1
+    assert [(m["player_id"], m["to_slot_id"]) for m in req["moves"]] == [(WEMBY, 4), (MAXEY, 12)]
+    assert chips.read == [1, 1], "the send reads the chip again"
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("chip,op,day,write", [
+    (2, {"kind": "add", "fa": NEW_GUY, "drop": MAXEY}, None, "transact"),
+    (3, {"kind": "drop", "p": MAXEY}, None, "transact"),
+    (4, {"kind": "add", "fa": NEW_GUY, "drop": MAXEY}, 0, "schedule")])
+def test_an_add_or_drop_chip_is_the_terminal_s_own_add_or_drop(authed_client, owned, week, planner, writes, chips,
+                                                              chip, op, day, write):
+    planner.later = 0 if write == "schedule" else 1
+    p = plan(authed_client, {"kind": "chip", "proposal": chip})
+    asked = planner.asked[0][1]["ask"]
+    assert (asked["op"], asked["day"]) == (op, day)
+    assert sent(authed_client, p["id"])[0] is True
+    [(kind, req)] = writes.made
+    assert kind == write and req["proposal_id"] == chip
+
+
+@pytest.mark.api
+@pytest.mark.parametrize("chip,why", [
+    (6, "This chip was dismissed."),
+    (7, "This chip expired: the day it was for has started."),
+    (8, svc.CHIP_ELSEWHERE),
+    (9, svc.CHIP_GONE),
+    (99, svc.CHIP_GONE),
+    (5, "that move is for Wed 12/30, a day this week doesn't have")])
+def test_a_chip_that_can_t_be_sent_from_here_is_refused_with_why(authed_client, owned, week, planner, chips, chip, why):
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": {"kind": "chip", "proposal": chip}})
+    assert r.status_code == 400 and r.json()["error_code"] == "TERMINAL_PLAN_REFUSED"
+    assert r.json()["message"] == why and planner.asked == []
+
+
+@pytest.mark.api
+def test_a_pickup_chip_whose_day_has_come_is_refused_not_made_now(authed_client, owned, week, planner, writes, chips):
+    planner.later = 1                               # the chip's day is today: an add on it is made now
+    r = authed_client.post("/v1/internal/terminal/7/plans", json={"op": {"kind": "chip", "proposal": 4}})
+    assert r.status_code == 400 and r.json()["message"] == svc.CHIP_CHANGED and writes.made == []
+
+
+@pytest.mark.api
+def test_a_chip_dismissed_while_its_question_waited_is_never_sent(authed_client, owned, week, planner, writes, chips):
+    p = plan(authed_client, {"kind": "chip", "proposal": 2})
+    chips.rows[2].state = "dismissed"
+    assert sent(authed_client, p["id"]) == (False, "This chip was dismissed.")
+    assert writes.made == []
+
+
+@pytest.mark.api
+def test_the_sample_takes_no_chips(client):
+    r = client.post("/v1/week/sample/terminal/plans", json={"op": {"kind": "chip", "proposal": 1}})
+    assert r.status_code == 422

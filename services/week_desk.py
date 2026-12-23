@@ -54,7 +54,7 @@ import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
-from typing import Any, Callable, Collection, Mapping, Optional, Sequence, Union
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence, Union, cast
 
 from typestry import Route, features
 
@@ -102,6 +102,7 @@ from schemas.week_desk import (
     WeekDeskResp,
 )
 from services import fantasy_client, roster_protection, team_week, week_hold
+from services.ai import proposals
 from services.fantasy_client import dumped
 from services.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
 from services.matchup_service import MatchupService
@@ -601,11 +602,12 @@ def _check_plan(answer: features.WritePlanAnswer) -> None:
 
 
 async def _planned(team: OwnedTeamContext, team_name: str, op: features.WriteOp, day: Optional[int],
-                   tz: Optional[str]) -> Union[Planned, str, NoWeek]:
+                   tz: Optional[str], on: Optional[date] = None) -> Union[Planned, str, NoWeek]:
     """`op` planned on the team's week with today's lineup read again, and for an add the market's
     free agents (kept five minutes); a sentence is why it can't be made. A lineup that can't be read
-    again is never planned on from the one held from before: that is such a sentence. Raises the
-    service's refusal of a day the week doesn't have (400 WEEK_BAD_ASK) and its 503."""
+    again is never planned on from the one held from before: that is such a sentence. `on` plans it
+    on that date's day of the week (a chip's), in place of `day`. Raises the service's refusal of a
+    day the week doesn't have (400 WEEK_BAD_ASK) and its 503."""
     reads = [_week(team, "lineup", strict=True), *([_pool(team, None)] if op["kind"] == "add" else [])]
     week, *pool = await asyncio.gather(*reads, return_exceptions=True)
     if isinstance(week, team_week.LineupUnread):
@@ -614,6 +616,10 @@ async def _planned(team: OwnedTeamContext, team_name: str, op: features.WriteOp,
         raise week
     if isinstance(week, NoWeek):                    # a bye: no matchup, whatever the search said
         return week
+    if on is not None:
+        day = next((d["day_index"] for d in week.body["week"]["days"] if d["date"] == on.isoformat()), None)
+        if day is None:
+            return f"that move is for {on.strftime('%a')} {on.month}/{on.day}, a day this week doesn't have"
     searched = pool[0] if pool else {"rows": []}
     if isinstance(searched, BaseException):
         raise searched
@@ -642,6 +648,70 @@ def _fills_today(op: features.WriteOp, day: Optional[int], week: Week) -> bool:
         and _board_today(week) is not None
 
 
+# ------------------------------- Dime's moves, sent from the terminal ------------------------------- #
+
+# A chip's kind and the write that sends it, as the write path checks it (`proposals.for_send`)
+CHIP_WRITES: dict[str, type] = {proposals.TRANSACTION: WriteTransact, proposals.SCHEDULED: WriteSchedule,
+                                proposals.LINEUP: WriteLineup}
+CHIP_GONE = "that move isn't on the AI desk any more"
+CHIP_ELSEWHERE = "that change is applied on the AI desk"
+CHIP_CHANGED = "that move can't be made as Dime proposed it any more: ask Dime again"
+
+
+@dataclass(frozen=True)
+class Asked:
+    """What the service plans for one of the terminal's ops: the op itself, or a chip's move as the op
+    that makes it, on the chip's own date, with the write that must come of it."""
+    op: features.WriteOp
+    day: Optional[int]
+    proposal: Optional[int] = None
+    write: Optional[type] = None
+    on: Optional[date] = None
+
+
+async def _asked(team: OwnedTeamContext, op: Mapping[str, Any], day: Optional[int]) -> Union[Asked, str]:
+    """The op as the service plans it; a sentence when it is a chip that can't be sent from here: not
+    this user's or this team's, no longer proposed, or one of Dime's steering chips. A chip's add or
+    drop is the terminal's own `add` or `drop`, a pickup for a later day an `add` on that day, and a
+    lineup a `set` of its moves on its day."""
+    if op["kind"] != "chip":
+        return Asked(op=cast(features.WriteOp, dict(op)), day=day)
+    try:
+        row = await proposals.get(op["proposal"], team.user_id)
+    except NotFoundError:
+        return CHIP_GONE
+    if proposals.team_of(row) != team.team_id:
+        return CHIP_GONE
+    if (why := proposals.not_sendable(row)) is not None:
+        return why
+    moved: features.WriteOp
+    if row.kind == proposals.LINEUP:
+        moved = {"kind": "set", "moves": [[m.player_id, m.to_slot_id] for m in proposals.row_moves(row)]}
+    elif row.kind in (proposals.TRANSACTION, proposals.SCHEDULED) and row.add_player_id is not None:
+        moved = {"kind": "add", "fa": row.add_player_id, "drop": row.drop_player_id}
+    elif row.kind == proposals.TRANSACTION and row.drop_player_id is not None:
+        moved = {"kind": "drop", "p": row.drop_player_id}
+    else:
+        return CHIP_ELSEWHERE
+    on = None if row.kind == proposals.TRANSACTION else row.nba_date
+    return Asked(op=moved, day=None, proposal=row.id, write=CHIP_WRITES[row.kind], on=on)
+
+
+async def _plan_op(team: OwnedTeamContext, team_name: str, op: Mapping[str, Any], day: Optional[int],
+                   tz: Optional[str]) -> Union[tuple[Planned, Optional[int]], str, NoWeek]:
+    """One of the terminal's ops planned (`_planned`), with the chip it sends if it is one. A chip
+    whose move now comes out as another kind of write (a pickup whose day has come) is refused."""
+    asked = await _asked(team, op, day)
+    if isinstance(asked, str):
+        return asked
+    planned = await _planned(team, team_name, asked.op, asked.day, tz, on=asked.on)
+    if isinstance(planned, (str, NoWeek)):
+        return planned
+    if asked.write is not None and not isinstance(planned.write, asked.write):
+        return CHIP_CHANGED
+    return planned, asked.proposal
+
+
 async def terminal_plan(team: OwnedTeamContext, ask: TerminalPlanReq) -> TerminalPlanResp:
     """What one of the terminal's writes would do on the team's week as ESPN holds it, kept for
     PLAN_TTL_S for its send under a new id. A write the week can't take (a player locked, a drop
@@ -651,11 +721,12 @@ async def terminal_plan(team: OwnedTeamContext, ask: TerminalPlanReq) -> Termina
     team_week.check_tz(ask.tz)
     league_info = await load_owned_league_info(team)
     op = dumped(ask.op)
-    planned = await _planned(team, league_info.team_name, op, ask.day, ask.tz)
-    if isinstance(planned, NoWeek):
-        return TerminalPlanResp(status=planned.status, message=planned.message, data=None)
-    if isinstance(planned, str):
-        raise BadRequestError(PLAN_REFUSED, planned)
+    made = await _plan_op(team, league_info.team_name, op, ask.day, ask.tz)
+    if isinstance(made, NoWeek):
+        return TerminalPlanResp(status=made.status, message=made.message, data=None)
+    if isinstance(made, str):
+        raise BadRequestError(PLAN_REFUSED, made)
+    planned, _ = made
     plan_id = secrets.randbelow(PLAN_IDS - 1) + 1
     plan = {**planned.plan, "id": plan_id}
     await _keep_plan(_plan_name(team.team_id, plan_id), {
@@ -712,17 +783,18 @@ async def _make_lineups(team: OwnedTeamContext, league_info: LeagueInfo, write: 
 
 
 async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: Union[PlanWrite, DayLineup],
-                plan: Mapping[str, Any]) -> tuple[bool, str]:
+                plan: Mapping[str, Any], proposal: Optional[int] = None) -> tuple[bool, str]:
     """The write made through the desk's own write paths, with every check they make: whether it
     was made, and the sentence the shell prints. A refusal, ESPN's or ours, is (False, why): each
-    path raises its refusals, and one that answers anything but success is taken at its word."""
+    path raises its refusals, and one that answers anything but success is taken at its word. With
+    `proposal` (a chip's), the path checks the write is the chip's move and marks the chip sent."""
     if isinstance(write, WriteLineups):
         return await _make_lineups(team, league_info, write, plan)
     try:
         if isinstance(write, WriteLineup):
             resp = await LineupEditorService.apply_manual(team, league_info, ApplyLineupMovesReq(
                 moves=write.moves, expected_scoring_period_id=write.scoring_period_id,
-                roster_version=write.roster_version))
+                roster_version=write.roster_version, proposal_id=proposal))
         elif isinstance(write, DayLineup):
             resp = await LineupEditorService.apply_lineup(team, league_info, write.scoring_period_id,
                                                           dict(write.lineup))
@@ -731,10 +803,12 @@ async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: Union[Pl
         elif isinstance(write, WriteTransact):
             resp = await RosterTransactionService.apply(team, league_info, RosterTransactionReq(
                 add_player_id=write.add, drop_player_id=write.drop,
-                expected_scoring_period_id=write.scoring_period_id, roster_version=write.roster_version))
+                expected_scoring_period_id=write.scoring_period_id, roster_version=write.roster_version,
+                proposal_id=proposal))
         else:
             resp = await ScheduledPickupService.schedule(team, league_info, SchedulePickupReq(
-                add_player_id=write.add, drop_player_id=write.drop, scoring_period_id=write.scoring_period_id))
+                add_player_id=write.add, drop_player_id=write.drop, scoring_period_id=write.scoring_period_id,
+                proposal_id=proposal))
     except RosterStale:
         return False, STALE_LINEUP if isinstance(write, LINEUP_WRITES) else STALE_ROSTER
     except RosterMoveInvalid as exc:
@@ -761,16 +835,17 @@ async def _send(team: OwnedTeamContext, kept: Mapping[str, Any]) -> tuple[bool, 
     that fresh write made."""
     league_info = await load_owned_league_info(team)
     try:
-        planned = await _planned(team, league_info.team_name, kept["op"], kept["day"], kept["tz"])
+        made = await _plan_op(team, league_info.team_name, kept["op"], kept["day"], kept["tz"])
     except AppError as exc:                          # the week or the service couldn't be read: nothing sent
         return False, exc.message
-    if isinstance(planned, NoWeek):
-        return False, planned.message
-    if isinstance(planned, str):
-        return False, planned
+    if isinstance(made, NoWeek):
+        return False, made.message
+    if isinstance(made, str):
+        return False, made
+    planned, proposal = made
     if _compared(planned.write.model_dump(mode="json")) != _compared(kept["write"]):
         return False, _changed(kept["plan"])
-    return await _make(team, league_info, planned.write, kept["plan"])
+    return await _make(team, league_info, planned.write, kept["plan"], proposal)
 
 
 async def terminal_send(team: OwnedTeamContext, plan_id: int) -> TerminalSentResp:

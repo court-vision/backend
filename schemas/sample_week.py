@@ -15,7 +15,7 @@ from schemas.common import ApiModel, BaseResponse
 from schemas.matchup import PastWeek
 from schemas.scheduled_pickup import ScheduledPickupListData
 from schemas.stream_lane import LaneNotify, StreamLaneListData, StreamLanePlan
-from schemas.team_week import MAX_DAYS, MAX_FA, TZ_MAX, TerminalPlanReq
+from schemas.team_week import MAX_DAYS, MAX_FA, TZ_MAX, PlanOp, TerminalPlanReq
 from schemas.teams import ScheduleGame
 from schemas.week_desk import Moves, WeekDeskData, WeekDeskMarketReq, WeekDeskReq
 
@@ -168,7 +168,8 @@ class SampleTerminalMacroReq(SampleBase):
 
 
 class SampleTerminalPlanReq(SampleBase, TerminalPlanReq):
-    """A write the terminal asks to plan on the sample."""
+    """A write the terminal asks to plan on the sample. The sample has no chips: Dime doesn't answer there."""
+    op: PlanOp
 
 
 class SampleTerminalPlanData(ApiModel):
