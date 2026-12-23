@@ -41,6 +41,7 @@ SENSITIVE_KEY_PARTS = (
     "swid",
     "email",
     "credential",
+    "device_code",   # cv login's long code, which trades for a token
 )
 
 # Extra exact-match keys for the SDK's scrubber (it lower-cases and compares whole keys).
@@ -56,6 +57,7 @@ EXTRA_DENYLIST = [
     "yahoo_token",
     "refresh_token",
     "access_token",
+    "device_code",
 ]
 
 # `espn_s2=...`, `access_token=...` etc. inside URLs / messages.
