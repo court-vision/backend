@@ -188,6 +188,19 @@ class Game(BaseModel):
         return list(query.order_by(cls.game_date))
 
     @classmethod
+    def get_teams_games(cls, team_ids: list[str], start_date: date, end_date: date,
+                        season_types: tuple[str, ...]) -> list["Game"]:
+        """Every game any of these teams plays from start_date to end_date, in order."""
+        return list(
+            cls.select()
+            .where(cls.game_date.between(start_date, end_date))
+            .where(cls.home_team_id.in_(team_ids) | cls.away_team_id.in_(team_ids))
+            # A game not yet labelled is kept, as get_team_games does
+            .where(cls.season_type.in_(list(season_types)) | cls.season_type.is_null())
+            .order_by(cls.game_date, cls.game_id)
+        )
+
+    @classmethod
     def get_games_on_date(cls, game_date: date) -> list["Game"]:
         """Get all games on a specific date."""
         return list(

@@ -191,19 +191,57 @@ async def read_facts(team: OwnedTeamContext) -> Facts:
     boards_json = [_json(b) for b in boards]
 
     current = None if live is not None else matchup.data
-    live_json, current_json = _json(live), _json(current)
-    verdicts: list[Any] = []
-    ask = verdict_ask(days, boards_json, [live_json, current_json])
-    if ask is not None:
-        try:
-            found = await AvailabilityService.for_team(*ask)
-            verdicts = [_json(v) for v in (found.data.verdicts if found.data else [])]
-        except Exception as exc:
-            log.warning("team_week_verdicts_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
+    body = {"week": week, "live": _json(live), "matchup": _json(current),
+            "boards": [_json(b) for b in boards], "today_day": today_day, "verdicts": []}
+    return Facts(await _with_verdicts(team, body), ApiStatus.SUCCESS, "Week fetched", league_info.team_name)
 
-    body = {"week": week, "live": live_json, "matchup": current_json, "boards": boards_json,
-            "today_day": today_day, "verdicts": verdicts}
-    return Facts(body, ApiStatus.SUCCESS, "Week fetched", league_info.team_name)
+
+async def _with_verdicts(team: OwnedTeamContext, body: dict[str, Any]) -> dict[str, Any]:
+    """The facts with our verdicts on both rosters as they are now; the ones they had when they
+    can't be read (none, on a first read)."""
+    days = sorted(body["week"]["days"], key=lambda d: d["day_index"])
+    ask = verdict_ask(days, body["boards"], [body["live"], body["matchup"]])
+    if ask is None:
+        return {**body, "verdicts": []}
+    try:
+        found = await AvailabilityService.for_team(*ask)
+    except Exception as exc:
+        log.warning("team_week_verdicts_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
+        return body
+    return {**body, "verdicts": [_json(v) for v in (found.data.verdicts if found.data else [])]}
+
+
+async def with_live(team: OwnedTeamContext, body: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Facts read before with tonight's box scores and our verdicts as they are now. The provider's
+    matchup under them is read again unless it was in the last seconds (services/matchup_hold.py).
+    None when the matchup is another one now, so the whole week has to be read. Raises when the
+    matchup can't be read."""
+    live = await MatchupService.get_live_matchup_by_team_id(team.user_id, team.team_id, reuse_from=0)
+    if live.status != ApiStatus.SUCCESS or live.data is None \
+            or live.data.matchup_period != body["week"]["matchup_period"]:
+        return None
+    return await _with_verdicts(team, {**body, "live": _json(live.data), "matchup": None})
+
+
+async def with_today(team: OwnedTeamContext, body: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Facts read before with ESPN's board for today as it is now: who has locked, who is hurt. None
+    when its day has turned (or had when the week was read, and the week still calls the day before
+    today) or its lineup has changed, which can change every later day's, so the whole week has to
+    be read; and when there was none for today. A board that can't be read now leaves the one held."""
+    today = body["today_day"]
+    if today is None:
+        return None
+    board = await _board(team, await load_owned_league_info(team), None)
+    if board is None:
+        return body
+    held = body["boards"][today]
+    if any(held[k] != getattr(board, k) for k in ("nba_date", "scoring_period_id", "roster_version")):
+        return None
+    if any(d["day_type"] == "today" and d["date"] < held["nba_date"] for d in body["week"]["days"]):
+        return None
+    boards = [*body["boards"]]
+    boards[today] = _json(board)
+    return await _with_verdicts(team, {**body, "boards": boards})
 
 
 def _check(terminal: bool):

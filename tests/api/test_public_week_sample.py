@@ -1,0 +1,178 @@
+"""
+/v1/week/sample over the test app: the made-up week is the real one (tests/unit/test_sample_week.py
+checks it) and the features service is stood in for. What is checked: the service is asked with the
+sample's facts after what was sent, the answers are laid out as a real team's, nobody signs in, and
+a send that can't be made comes back with the code a real one has.
+"""
+
+import pytest
+
+from services.multi_stream_planner import MultiStreamPlan
+from services.sample_week import desk as sample_desk
+from tests.features_standin import no_service, serve
+
+PG, UT, BE, IR = 0, 11, 12, 13
+MAXEY, HART, WHITE, KESSLER = 4431678, 4278073, 3078576, 4433136
+CAMARA, THOMPSON, DANIELS = 4683749, 4683678, 4869342
+MARSHALL, HUFF, LOPEZ = 4066372, 4278052, 3448
+
+pytestmark = pytest.mark.api
+
+
+def desk_answer(payload):
+    return {"choices": payload["choices"], "source": {}, "grid": {"act": payload["act"]}, "ms": 4.0}
+
+
+@pytest.fixture
+def asked(monkeypatch):
+    """The service, answering for the desk, its market and today's plan: what it was asked."""
+    start = {"player_id": WHITE, "from_slot_id": BE, "to_slot_id": UT, "role": "start", "note": None}
+    bench = {"player_id": HART, "from_slot_id": UT, "to_slot_id": BE, "role": "bench", "note": None}
+    return serve(monkeypatch, {
+        "/v1/desk": desk_answer,
+        "/v1/desk/pool": lambda p: {"rows": [], "drops": [], "asked": p["ask"]},
+        "/v1/day/plan": lambda p: {"fill": {"moves": [start, bench], "unfilled": [], "summary": "1 start, 1 bench"},
+                                   "ir": [], "engine": None},
+    })
+
+
+def post(client, path, **body):
+    return client.post(f"/v1/week/sample{path}", json=body)
+
+
+def test_what_never_changes_is_one_read(client):
+    data = client.get("/v1/week/sample").json()["data"]
+    assert data["team_name"] == "Paint Beasts" and len(data["schedules"]) > 20
+    assert [w["matchup_period"] for w in data["past_weeks"]] == [1, 2, 3] and data["breakouts"]
+
+
+def test_the_desk_opens_with_nothing_asked_or_sent(client, asked):
+    r = client.post("/v1/week/sample/desk")
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert (data["period"], data["protected"]) == (4, []) and data["pickups"]["pending"] == data["lanes"]["open"] == []
+    [(path, sent)] = asked
+    assert path == "/v1/desk" and sent["desk"]["sample"] is True and sent["desk"]["now"].startswith("2026-11-10T21:55")
+    assert "ms" not in data["desk"]
+
+
+def test_a_press_is_worked_out_after_what_was_sent(client, asked):
+    r = post(client, "/desk", act={"do": "autoslot", "days": [2]}, choices={"add": {"player": DANIELS, "drop": None}},
+             free_agents=[{"player_id": DANIELS, "name": "Dyson Daniels", "team": "ATL"}],
+             sent=[{"do": "roster", "add": CAMARA, "drop": HART}, {"do": "protect", "player": KESSLER},
+                   {"do": "pickup", "add": DANIELS, "day": 3}])
+    assert r.status_code == 200, r.text
+    facts = asked[-1][1]
+    tonight, tomorrow = ([p["player_id"] for p in b["players"]] for b in facts["week"]["boards"][1:3])
+    assert HART in tonight and CAMARA not in tonight            # tonight's games are on: it counts from tomorrow
+    assert CAMARA in tomorrow and HART not in tomorrow
+    assert facts["desk"]["protected"] == [KESSLER] and len(facts["desk"]["pickups"]) == 1
+    assert list(facts["desk"]["schedules"]) == ["ATL"]
+    data = r.json()["data"]
+    assert data["protected"] == [KESSLER] and data["pickups"]["pending"][0]["add"]["name"] == "Dyson Daniels"
+
+
+def test_autoslot_today_stages_the_lineup_editor_s_own_plan(client, asked):
+    """Priced as the board has the players: the engine knows them at today's prices."""
+    assert post(client, "/desk", act={"do": "autoslot", "days": [1, 2]}).status_code == 200
+    (plan_path, plan), (_, desk) = asked
+    assert plan_path == "/v1/day/plan" and all(p["nba_id"] is None for p in plan["players"])
+    assert desk["act"]["today"] == [[WHITE, UT], [HART, BE]]
+
+
+def test_a_finished_week_opens_from_its_record(client, asked):
+    r = post(client, "/desk", period=2)
+    assert r.status_code == 200, r.text
+    assert asked[0][1]["desk"]["finished"] is True and asked[0][1]["week"]["week"]["matchup_period"] == 2
+    missing = post(client, "/desk", period=9)
+    assert missing.status_code == 404 and missing.json()["error_code"] == "WEEK_NOT_FOUND"
+
+
+def test_the_market_weighs_who_is_left_and_a_day_s_own_players(client, asked):
+    week = post(client, "/desk/market", sent=[{"do": "roster", "add": CAMARA, "drop": HART}]).json()["data"]
+    assert len(week["pool"]) == 23 and CAMARA not in [f["player_id"] for f in week["pool"]]
+    day = post(client, "/desk/market", ask="day", day=1).json()["data"]
+    assert 0 < len(day["pool"]) < 24 and all(1 in f["game_days"] and f["live_day"] for f in day["pool"])
+
+
+def test_today_s_moves_offer_the_night_s_pickup(client, asked):
+    actions = post(client, "/actions").json()["data"]["actions"]
+    kinds = {a["kind"]: a for a in actions}
+    assert kinds["add_drop"]["id"] == f"add_drop:{THOMPSON}:{KESSLER}"
+    # one that is protected is never offered up
+    kept = post(client, "/actions", sent=[{"do": "protect", "player": KESSLER}]).json()["data"]["actions"]
+    assert all(str(KESSLER) not in a["id"] for a in kept)
+    # a spot opened on IR takes him with nobody dropped
+    opened = post(client, "/actions", sent=[{"do": "lineup", "day": 1, "moves": [[MAXEY, IR]]}]).json()["data"]
+    (offer,) = [a["transaction"] for a in opened["actions"] if a["transaction"]]
+    assert (offer["pickup"]["player_id"], offer["drop_player_id"]) == (THOMPSON, None)
+
+
+def test_no_pickup_is_offered_once_the_matchup_s_adds_are_used(client, asked):
+    five = [CAMARA, DANIELS, MARSHALL, HUFF, LOPEZ]
+    spent = [{"do": "roster", "add": add, "drop": drop} for add, drop in zip(five, [HART, *five])]
+    data = post(client, "/actions", sent=spent).json()["data"]
+    assert data["adds_blocked"] == "Every add this matchup allows is used (7 of 7)"
+    assert all(a["transaction"] is None for a in data["actions"])
+
+
+@pytest.fixture
+def planner(monkeypatch):
+    """The lane planner, keeping everyone where he is."""
+    seen = []
+
+    async def keep(problem, context):
+        seen.append(problem)
+        ids, days = tuple(h.player_id for h in problem.holders), len(problem.rest_by_day)
+        nights = tuple((10.0,) * days for _ in ids)
+        return MultiStreamPlan(
+            holder_ids=ids, spots=tuple((i,) * days for i in ids), stretches=tuple(() for _ in ids),
+            day_values=(10.0 * len(ids),) * days, value=10.0 * days * len(ids), hold_value=10.0 * days * len(ids),
+            adds=0, switches=(), optimal=True, marginals=nights, hold_values=(10.0 * days,) * len(ids))
+
+    monkeypatch.setattr(sample_desk, "solve_lanes", keep)
+    return seen
+
+
+def test_a_lane_is_planned_with_the_ones_running(client, planner):
+    first = post(client, "/lane-plan", player_id=KESSLER)
+    assert first.status_code == 200, first.text
+    plan = first.json()["data"]
+    assert (plan["holder"]["name"], plan["end_date"], plan["others"]) == ("Walker Kessler", "2026-11-15", [])
+    second = post(client, "/lane-plan", player_id=HART, sent=[{"do": "lane", "player": KESSLER, "plan": plan}])
+    assert [o["lane_id"] for o in second.json()["data"]["others"]] == [1]
+    assert [h.player_id for h in planner[1].holders] == [KESSLER, HART]
+    assert KESSLER not in [c.player_id for c in planner[1].candidates]
+
+
+@pytest.mark.parametrize("sent,player,code", [
+    ([], CAMARA, "STREAM_LANE_INVALID"), ([{"do": "protect", "player": KESSLER}], KESSLER, "STREAM_LANE_INVALID"),
+    ([{"do": "lineup", "day": 1, "moves": [[MAXEY, IR]]}], MAXEY, "STREAM_LANE_INVALID")])
+def test_a_spot_that_can_t_be_streamed_is_refused(client, planner, sent, player, code):
+    r = post(client, "/lane-plan", player_id=player, sent=sent)
+    assert r.status_code == 422 and r.json()["error_code"] == code and planner == []
+
+
+@pytest.mark.parametrize("sent,status,code", [
+    ({"do": "roster", "add": HART}, 422, "ROSTER_TRANSACTION_INVALID"),
+    ({"do": "lineup", "day": 1, "moves": [[WHITE, IR]]}, 422, "ROSTER_MOVE_INVALID"),
+    ({"do": "stop_lane", "id": 4}, 409, "STREAM_LANE_ENDED"),
+    ({"do": "cancel_pickup", "id": 4}, 404, "SCHEDULED_PICKUP_NOT_FOUND")])
+def test_a_send_that_can_t_be_made_is_refused_as_a_real_one(client, asked, sent, status, code):
+    r = post(client, "/desk", sent=[sent])
+    assert r.status_code == status and r.json()["error_code"] == code and asked == []
+
+
+@pytest.mark.parametrize("body", [
+    {"sent": [{"do": "teleport"}]}, {"sent": [{"do": "lineup", "day": 7, "moves": [[WHITE, BE]]}]},
+    {"sent": [{"do": "pickup", "add": CAMARA, "day": 7}]}, {"sent": [{"do": "roster", "add": "x"}]}, {"read": "sometimes"},
+    {"sent": [{"do": "protect", "player": KESSLER}] * 201}])
+def test_an_ask_out_of_shape_is_refused(client, asked, body):
+    assert post(client, "/desk", **body).status_code == 422 and asked == []
+
+
+@pytest.mark.parametrize("path", ["/desk", "/desk/market"])
+def test_without_the_service_the_sample_is_a_503(client, monkeypatch, path):
+    no_service(monkeypatch)
+    r = post(client, path)
+    assert r.status_code == 503 and r.json()["error_code"] == "WEEK_UNAVAILABLE"
