@@ -86,7 +86,7 @@ async def plan(ask: SampleTerminalPlanReq) -> SampleTerminalPlanResp:
     team_week.check_tz(ask.tz)
     state = sample.after(ask.sent)
     held = sample_desk._week(state)
-    op: features.WriteOp = dumped(ask.op)
+    op = week_desk.write_op(dumped(ask.op))
     rows = sample_desk._pool(state, None) if op["kind"] == "add" else []
     asked: features.WriteAsk = {"team": sample.DATA["you"], "day": ask.day, "tz": ask.tz, "op": op}
     if week_desk._fills_today(op, ask.day, held):
@@ -100,5 +100,5 @@ async def plan(ask: SampleTerminalPlanReq) -> SampleTerminalPlanResp:
         raise BadRequestError(week_desk.PLAN_REFUSED, error)
     plan = answer.get("plan")
     assert plan is not None                         # _check_plan
-    return SampleTerminalPlanResp(status=ApiStatus.SUCCESS, message=f"{op['kind']} planned", data=SampleTerminalPlanData(
+    return SampleTerminalPlanResp(status=ApiStatus.SUCCESS, message=f"{ask.op.kind} planned", data=SampleTerminalPlanData(
         plan=dict(plan), sent=_sent(WRITE.validate_python(answer.get("write")))))

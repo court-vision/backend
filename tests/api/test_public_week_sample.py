@@ -193,6 +193,8 @@ def terminal(monkeypatch):
             "swap": {"kind": "lineup", "day": 2, "scoring_period_id": 30, "roster_version": "v",
                      "moves": [{"player_id": MAXEY, "from_slot_id": PG, "to_slot_id": UT},
                                {"player_id": HART, "from_slot_id": UT, "to_slot_id": PG}]},
+            "set": {"kind": "lineup", "day": 2, "scoring_period_id": 30, "roster_version": "v", "moves": [
+                {"player_id": player, "from_slot_id": PG, "to_slot_id": slot} for player, slot in op.get("moves", [])]},
             "drop": {"kind": "transact", "add": None, "drop": op.get("p"), "scoring_period_id": 29,
                      "roster_version": "v"},
             "add": {"kind": "schedule", "add": op.get("fa"), "drop": op.get("drop"), "day": 3,
@@ -259,6 +261,14 @@ def test_a_write_on_the_sample_is_planned_with_the_send_that_makes_it(client, te
     [(route, asked)] = terminal
     assert route is features.TERMINAL_PLAN and asked["ask"]["day"] == 2 and asked["desk"]["protected"] == [KESSLER]
     assert bool(asked["pool"]) == (op["kind"] == "add")
+
+
+def test_a_move_to_a_spot_on_the_sample_is_asked_as_that_one_move(client, terminal):
+    r = post(client, "/terminal/plans", day=2, op={"kind": "move", "p": MAXEY, "slot": "UT"})
+    assert r.status_code == 200, r.text
+    assert terminal[0][1]["ask"]["op"] == {"kind": "set", "moves": [[MAXEY, UT]]}
+    assert r.json()["data"]["sent"] == {"do": "lineup", "day": 2, "moves": [[MAXEY, UT]]}
+    assert post(client, "/terminal/plans", day=2, op={"kind": "move", "p": MAXEY, "slot": "bench"}).status_code == 422
 
 
 def test_a_whole_week_s_lineups_on_the_sample_start_from_the_lineup_editor_s_today(client, terminal):

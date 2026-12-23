@@ -510,6 +510,19 @@ def test_a_redis_that_can_t_keep_a_plan_is_a_503_and_one_that_can_t_read_it_send
     assert authed_client.delete(f"/v1/internal/terminal/7/plans/{p['id']}").status_code == 200
 
 
+# ---- into a named spot ----
+
+@pytest.mark.api
+@pytest.mark.parametrize("slot, slot_id", [("G", 5), ("UT", 11), ("BE", 12)])
+def test_a_move_to_a_spot_is_that_one_move_planned_and_sent(authed_client, owned, week, planner, writes, slot, slot_id):
+    p = plan(authed_client, {"kind": "move", "p": 5104157, "slot": slot}, day=0)
+    ask = planner.asked[0][1]["ask"]
+    assert ask["op"] == {"kind": "set", "moves": [[5104157, slot_id]]} and ask["day"] == 0
+    assert sent(authed_client, p["id"]) == (True, svc.SEEN_LINEUP)
+    [(kind, req)] = writes.made
+    assert kind == "lineup" and [(m["player_id"], m["to_slot_id"]) for m in req["moves"]] == [(5104157, slot_id)]
+
+
 # ---- ir, auto and cancel ----
 
 AUTO = {"kind": "auto", "week": False}

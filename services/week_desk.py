@@ -111,6 +111,7 @@ from services.roster_transaction_service import RosterTransactionService
 from services.scheduled_pickup_service import ScheduledPickupService
 from services.stream_lane_service import StreamLaneService
 from services.streamer_service import StreamerService
+from utils.espn_helpers import POSITION_MAP
 
 log = get_logger("week_desk")
 
@@ -669,13 +670,22 @@ class Asked:
     on: Optional[date] = None
 
 
+def write_op(op: Mapping[str, Any]) -> features.WriteOp:
+    """One of the terminal's own ops as the service plans it: a `move` to a named spot is a `set` of
+    that one move, and the rest go as they are."""
+    if op["kind"] == "move":
+        moved: features.WriteOp = {"kind": "set", "moves": [[op["p"], POSITION_MAP[op["slot"]]]]}
+        return moved
+    return cast(features.WriteOp, dict(op))
+
+
 async def _asked(team: OwnedTeamContext, op: Mapping[str, Any], day: Optional[int]) -> Union[Asked, str]:
     """The op as the service plans it; a sentence when it is a chip that can't be sent from here: not
     this user's or this team's, no longer proposed, or one of Dime's steering chips. A chip's add or
     drop is the terminal's own `add` or `drop`, a pickup for a later day an `add` on that day, and a
     lineup a `set` of its moves on its day."""
     if op["kind"] != "chip":
-        return Asked(op=cast(features.WriteOp, dict(op)), day=day)
+        return Asked(op=write_op(op), day=day)
     try:
         row = await proposals.get(op["proposal"], team.user_id)
     except NotFoundError:
