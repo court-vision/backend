@@ -39,14 +39,16 @@ player (`roster_protection`) is never moved into a lane; one on IR is not in the
 
 The features service works the line out (the Rust port of the planner, `/v1/league/line`, asked by
 `services.streaming_line_service`); "Facts in Python, processing in Rust" step 7c deleted the Python
-`matchup_line` that answered before. These are the line's shapes as the desk and Dime read them.
+`matchup_line` that answered before. What is here is what the backend knows of your players and the free
+agents beside the league request; a line's own shape is the service's contract
+(`typestry.features.MatchupLine`).
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date
-from typing import Mapping, Optional
+from typing import Optional
 
 from services import league_projection as lp
 
@@ -73,31 +75,3 @@ class LineFreeAgent:
     proj: lp.ProjPlayer
     slots: frozenset[int]
     available_on: Optional[date] = None     # waivers clear: the first day he can hold a spot
-
-
-@dataclass(frozen=True)
-class Lane:
-    """The kth lane: the player who holds it now, what the plan with k lanes totals, and
-    what the kth lane gains over k - 1."""
-
-    lane: int
-    holder: int                     # ESPN id
-    total: float
-    gain: float
-    adds: int                       # adds the plan with k lanes makes
-    optimal: bool
-
-
-@dataclass(frozen=True)
-class MatchupLine:
-    days: int                       # days planned
-    adds: Optional[int]             # adds the lanes could use (None: no limit)
-    base: float                     # the team's total with no lanes
-    lanes: tuple[Lane, ...]         # one per lane count tried, from 1
-    worth_running: int              # lanes worth running
-    line: Optional[float]           # the pickups' points per game; None: no adds, or no one picked up
-    line_low: Optional[float]       # the bottom of the band (None: no pickup left there)
-    games: float                    # the pickups' expected games behind the line
-    low_games: float                # the same for line_low
-    streamed: tuple[int, ...]       # ESPN ids of your players whose spots the plan streams
-    worth: Mapping[int, float]      # ESPN id -> what he adds to your lineup over the rest of the roster

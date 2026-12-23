@@ -6,7 +6,9 @@ search are the service's own since Rust plan step 7c)."""
 import asyncio
 from datetime import date, timedelta
 
+import httpx
 import pytest
+from typestry import features
 
 from core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
@@ -15,6 +17,7 @@ from services import league_moves as lm
 from services import league_moves_service as lms
 from services import league_projection as lp
 from services import league_projection_service as lps
+from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
 
@@ -83,8 +86,9 @@ def _read(lg, snapshot=None):
 
 def _patch(monkeypatch, lg, fas, loaded=True, protected=frozenset(), answer=None):
     """`protected` an exception: the protections read fails with it. `answer`: the features
-    service's (a function of the ask, or an exception it raises); every ask lands in the list returned."""
-    from services import roster_protection
+    service's (a function of the body, or an exception the call raises); every ask lands in the list
+    returned."""
+    from services import fantasy_client, roster_protection
 
     async def read(info, today):
         return _read(lg), list(fas), loaded
@@ -94,21 +98,29 @@ def _patch(monkeypatch, lg, fas, loaded=True, protected=frozenset(), answer=None
             raise protected
         return protected
 
-    asked = []
+    async def direct(name, fn, *args, **kwargs):
+        return fn(*args, **kwargs)
 
-    async def rust(kind, league, weeks, today, league_info, *, check=None, **kwargs):
-        asked.append({"kind": kind, "league": league, **kwargs})
+    def service(body):
         if isinstance(answer, Exception):
             raise answer
-        found = answer(kind, kwargs)
-        if check is not None:
-            check(found)
-        return found
+        return answer(body)
 
     monkeypatch.setattr(lms, "_read", read)
-    monkeypatch.setattr(lps, "rust_answer", rust)
+    monkeypatch.setattr(lps, "run_db", direct)
+    monkeypatch.setattr(fantasy_client, "league_weights", lambda info: {"pts": 1.0, "reb": 1.2})
     monkeypatch.setattr(roster_protection, "ids", ids)
-    return asked
+    return serve(monkeypatch, {features.LEAGUE_MOVE: service, features.LEAGUE_TRADES: service})
+
+
+def refused(code, message):
+    """The service's 422: a move the league can't take, with the league's own code."""
+    response = httpx.Response(422, json={"code": code, "error": message},
+                              request=httpx.Request("POST", "http://features.test:8080/v1/league/move"))
+    return httpx.HTTPStatusError("422", request=response.request, response=response)
+
+
+ENGINE = {"version": 1765267200000, "as_of": "2026-11-23", "built_at": "2026-11-23T10:00:21"}
 
 
 def _player(p):
@@ -122,25 +134,25 @@ def _side(tid, name):
             "change": {"regular_season_week": 0.0}}
 
 
-def tested(kind, ask):
+def tested(body):
     """The service's tested trade: Atlas gives Centre Two and Guard One for Guard Two; Bricks, a
     player over, drops Centre Three; Atlas is left a spot open."""
-    return {"from_day": "2026-11-24", "incomplete_weeks": [], "in_playoffs": False, "simulations": 500,
-            "move": {"partner_league_team_id": 2, "partner_name": "Bricks", "give": [_player(C2), _player(PG1)],
-                     "get": [_player(PG2)], "add": [], "drop": [], "partner_drops": [_player(C3)], "partner_adds": [],
-                     "open_spots": 1},
-            "you": _side(1, "Atlas"), "partner": _side(2, "Bricks"), "matchups": [],
-            "engine": {"as_of": "2026-11-23"}, "ms": 2.0}
+    return whole(features.MoveTest, {
+        "from_day": "2026-11-24", "simulations": 500,
+        "move": {"partner_league_team_id": 2, "partner_name": "Bricks", "give": [_player(C2), _player(PG1)],
+                 "get": [_player(PG2)], "partner_drops": [_player(C3)], "open_spots": 1},
+        "you": _side(1, "Atlas"), "partner": _side(2, "Bricks"), "engine": ENGINE, "ms": 2.0})
 
 
-def searched(kind, ask, *, trades=None, moves=()):
-    return {"from_day": "2026-11-24", "start": "2026-11-24", "end": "2026-12-13", "days": 20,
-            "trades": trades if trades is not None else [
-                {"kind": "1-for-1", "partner_league_team_id": 2, "partner_name": "Bricks", "give": [_player(C2)],
-                 "get": [_player(PG3)], "you_gain": 30.0, "them_gain": 12.0, "you_gain_week": 10.0,
-                 "them_gain_week": 4.0}],
-            "free_agent_moves": list(moves), "partner_free_agent_moves": [], "tried": 9, "valued": 9,
-            "both_gain": 1, "complete": True, "lineups_valued": 40, "engine": {"as_of": "2026-11-23"}, "ms": 3.0}
+def searched(body, *, trades=None, moves=()):
+    return whole(features.FoundTrades, {
+        "from_day": "2026-11-24", "start": "2026-11-24", "end": "2026-12-13", "days": 20,
+        "trades": trades if trades is not None else [
+            {"kind": "1-for-1", "partner_league_team_id": 2, "partner_name": "Bricks", "give": [_player(C2)],
+             "get": [_player(PG3)], "you_gain": 30.0, "them_gain": 12.0, "you_gain_week": 10.0,
+             "them_gain_week": 4.0}],
+        "free_agent_moves": list(moves), "tried": 9, "valued": 9, "both_gain": 1, "complete": True,
+        "lineups_valued": 40, "engine": ENGINE, "ms": 3.0})
 
 
 def test_the_service_tests_a_move_and_says_what_the_partner_was_made_to_do(monkeypatch):
@@ -153,16 +165,16 @@ def test_the_service_tests_a_move_and_says_what_the_partner_was_made_to_do(monke
     assert data.move.partner_drops[0].name == "Centre Three" and data.move.open_spots == 1
     joined = " ".join(data.notes)
     assert "counts from Tue Nov 24" in joined and "drops Centre Three" in joined and "1 open roster spot" in joined
-    [ask] = asked
-    assert (ask["kind"], ask["seed"], ask["runs"]) == ("league_move", 7, 500)
-    assert ask["move"] == {"give": [12, 13], "get": [21], "add": [], "drop": [], "partner": 2}
-    assert [p.name for p in ask["free_agents"]] == ["Free Big", "Free Small"]
+    [(route, body)] = asked
+    assert (route, body["league"]["seed"], body["league"]["runs"]) == (features.LEAGUE_MOVE, 7, 500)
+    assert body["move"] == {"give": [12, 13], "get": [21], "add": [], "drop": [], "partner": 2}
+    assert [p["name"] for p in body["league"]["free_agents"]] == ["Free Big", "Free Small"]
 
 
 def test_the_service_refuses_a_bad_move_with_the_league_s_code(monkeypatch):
     # The service refuses a move the league can't take with its own code (fantasy_client: a 422)
     _patch(monkeypatch, fit_league(), FAS,
-           answer=BadRequestError("LEAGUE_MOVE_ROSTER_FULL", "Atlas has no open roster spot"))
+           answer=refused("LEAGUE_MOVE_ROSTER_FULL", "Atlas has no open roster spot"))
     with pytest.raises(BadRequestError) as e:
         asyncio.run(lms.move_test(_league_info(), lm.Move(add=(91,)), today=MON, runs=100))
     assert e.value.error_code == "LEAGUE_MOVE_ROSTER_FULL"
@@ -170,9 +182,8 @@ def test_the_service_refuses_a_bad_move_with_the_league_s_code(monkeypatch):
 
 def test_a_move_the_engine_can_t_price_is_an_error(monkeypatch):
     from cv_core.errors import ServiceUnavailableError
-    from services import fantasy_client
 
-    _patch(monkeypatch, fit_league(), FAS, answer=fantasy_client.unavailable())
+    _patch(monkeypatch, fit_league(), FAS, answer=httpx.ConnectError("refused"))
     with pytest.raises(ServiceUnavailableError):
         asyncio.run(lms.move_test(_league_info(), lm.Move(drop=(13,)), today=MON, runs=100))
     with pytest.raises(ServiceUnavailableError):
@@ -187,16 +198,9 @@ def test_the_service_finds_trades_over_the_rest_of_the_season_by_default(monkeyp
     assert data.window.playoffs and data.protected == ["Centre One"]
     assert [t.get[0].name for t in data.trades] == ["Guard Three"]
     assert any("protected players aren't offered: Centre One" in n for n in data.notes)
-    [ask] = asked
-    assert ask["kind"] == "league_trades" and ask["window"] == {"first": 2, "last": 4}
-    assert ask["search"] == {"protected": [11], "partner": None, "valued": lms.TRADES_VALUED}
-    assert ask["context"] == {"team_id": 7}
-
-
-def test_a_trade_search_that_doesn_t_read_back_is_refused(monkeypatch):
-    _patch(monkeypatch, fit_league(), FAS, answer=lambda kind, ask: {**searched(kind, ask), "tried": "nine"})
-    with pytest.raises(ValueError):
-        asyncio.run(lms.find_trades(7, _league_info(), today=MON))
+    [(route, body)] = asked
+    assert route is features.LEAGUE_TRADES and body["window"] == {"first": 2, "last": 4}
+    assert body["search"] == {"protected": [11], "partner": None, "valued": lms.TRADES_VALUED}
 
 
 def test_protections_that_can_t_be_read_are_said_not_passed_off_as_none(monkeypatch):
@@ -204,7 +208,7 @@ def test_protections_that_can_t_be_read_are_said_not_passed_off_as_none(monkeypa
     data = LeagueTradesData.model_validate(asyncio.run(lms.find_trades(7, _league_info(), today=MON)))
     assert data.protections_read is False and data.protected == []
     assert any("protected players couldn't be read" in n for n in data.notes)
-    assert asked[0]["search"]["protected"] == []
+    assert asked[0][1]["search"]["protected"] == []
     _patch(monkeypatch, fit_league(), FAS, answer=searched)
     data = LeagueTradesData.model_validate(asyncio.run(lms.find_trades(7, _league_info(), today=MON)))
     assert data.protections_read is True and not any("couldn't be read" in n for n in data.notes)
@@ -214,7 +218,7 @@ def test_the_service_says_your_free_agent_move_comes_before_any_trade(monkeypatc
     fill = {"add": _player(player(95, "Fill", "CHI", 12)), "drop": _player(player(55, "Spare", "CHI", 2)),
             "gain": 189.0, "gain_week": 63.0}
     _patch(monkeypatch, fit_league(), FAS,
-           answer=lambda kind, ask: searched(kind, ask, trades=[], moves=[fill]))
+           answer=lambda body: searched(body, trades=[], moves=[fill]))
     data = LeagueTradesData.model_validate(asyncio.run(lms.find_trades(7, _league_info(), today=MON)))
     assert data.free_agent_moves[0].add.name == "Fill" and data.free_agent_moves[0].drop.name == "Spare"
     assert any(n.startswith("Before any trade, your best free-agent move: add Fill for Spare, worth +63.0 a week")

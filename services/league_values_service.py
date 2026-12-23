@@ -25,6 +25,8 @@ import dataclasses
 from datetime import date
 from typing import Any, Optional, Sequence
 
+from typestry import features
+
 from core.errors import BadRequestError, ProviderError, ServiceUnavailableError
 from core.logging import get_logger
 from db.base import run_db
@@ -32,7 +34,6 @@ from schemas.common import LeagueInfo
 from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
-from services import fantasy_client
 
 log = get_logger("league_values")
 
@@ -85,12 +86,13 @@ def value_free_agents(free_agents: list, league_info: LeagueInfo, snapshot, rost
     return out
 
 
-def _row(p: lp.ProjPlayer, price: lv.Price, **meta: Any) -> dict[str, Any]:
+def _row(p: lp.ProjPlayer, price: features.PlayerPrice, **meta: Any) -> dict[str, Any]:
     return {
         "name": p.name, "player_id": p.player_id, "nba_team": p.team, "positions": lv.positions(p.slots),
-        "per_game": price.per_game, "team_games": price.team_games, "games": price.games, "value": price.value,
-        "started": price.started, "window_rank": price.window_rank,
-        "season_games": price.season_games, "season_value": price.season_value, "season_rank": price.season_rank,
+        "per_game": price["per_game"], "team_games": price["team_games"], "games": price["games"],
+        "value": price["value"], "started": price["started"], "window_rank": price["window_rank"],
+        "season_games": price["season_games"], "season_value": price["season_value"],
+        "season_rank": price["season_rank"],
         "projected": p.projected, **meta,
     }
 
@@ -101,12 +103,12 @@ def _named(names: Sequence[str], shown: int = 3) -> str:
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
 
 
-def notes_for(result: dict[str, Any], snapshot_as_of: Optional[date], unprojected: int,
+def notes_for(window: features.PricedWindow, snapshot_as_of: Optional[date], unprojected: int,
               free_agents_read: Optional[int], mine: Optional[int], unplayed: Sequence[str] = ()) -> list[str]:
     """`unprojected` counts the players the engine doesn't price; `unplayed` names those
     who haven't played this season, counted for no games."""
     notes = []
-    gaps = result["window"]["incomplete_weeks"]
+    gaps = window["incomplete_weeks"]
     if gaps:
         weeks = " and ".join(str(w) for w in gaps)
         notes.append(f"The calendar is missing games in week{'s' if len(gaps) > 1 else ''} {weeks} that the NBA "
@@ -169,18 +171,16 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         roster_slots=lps.roster_slots(payload), mine=mine, today_left=await lps.games_left_today(today),
     )
     # Rust prices the league from the engine
-    answer = await lps.rust_answer("league_values", league, weeks, today, league_info,
-                                   free_agents=tuple(p for _, p in pool),
-                                   window={"key": key, "first": first, "last": last})
-    try:
-        as_of = answer["engine"]["as_of"]           # before the rosters and pool are replaced
-        result, rosters, pool = from_rust(answer, rosters, pool)
-    except (KeyError, TypeError, ValueError) as exc:
-        raise fantasy_client.failed("league_values", exc, {"league_id": league_info.league_id}) from None
+    request = await lps.league_request(league, weeks, today, league_info, free_agents=[p for _, p in pool])
+    result = await lps.rust_answer(
+        features.LEAGUE_VALUES, {"league": request, "window": {"key": key, "first": first, "last": last}}, league_info,
+        check=lambda answer: check_values(answer, rosters, len(pool)))
+    as_of = result["engine"]["as_of"]
+    rosters, pool = as_priced(result, rosters, pool)
 
     players = []
-    for (tid, team_name, es), roster in zip(entries, rosters):
-        for e, p, price in zip(es, roster.players, result["rostered"][tid]):
+    for (tid, team_name, es), roster, prices in zip(entries, rosters, result["rostered"]):
+        for e, p, price in zip(es, roster.players, prices):
             players.append(_row(p, price, espn_id=e.player_id, league_team_id=tid, team_name=team_name,
                                 mine=tid == mine, slot=p.slot, availability=None,
                                 injury_status=e.injury_status if e.injury_status != "ACTIVE" else None))
@@ -214,48 +214,30 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         "tiers": result["tiers"],
         "edge": result["edge"],
         "tracks": result["tracks"],
-        "notes": notes_for(result, date.fromisoformat(as_of) if as_of else None, unprojected,
+        "notes": notes_for(result["window"], date.fromisoformat(as_of), unprojected,
                            len(pool) if listed is not None else None, mine, unplayed),
     }
 
 
-PRICE_FIELDS = tuple(f.name for f in dataclasses.fields(lv.Price))
-COUNT_FIELDS = frozenset({"team_games", "window_rank", "season_rank"})
-
-
-def _price_field(row: dict[str, Any], key: str) -> Any:
-    """One field of a service price, checked as `lv.Price` types it (a dataclass checks nothing): a
-    number, an integer for counts and ranks, None only for a free agent's `started`."""
-    value = row[key]
-    if key == "started" and value is None:
-        return None
-    if isinstance(value, bool) or not isinstance(value, int if key in COUNT_FIELDS else (int, float)):
-        raise ValueError(f"the service's {key} is {value!r}")
-    return value
-
-
-def from_rust(answer: dict[str, Any], rosters: Sequence[lp.Roster], pool: Sequence[tuple]
-              ) -> tuple[dict[str, Any], tuple, list]:
-    """The service's answer as the desk reads it (rostered prices by league team id), and the
-    rosters and free agents as it priced them: projected, unplayed and NBA team as the engine has
-    them."""
-    def priced(p: lp.ProjPlayer, row: dict[str, Any]) -> lp.ProjPlayer:
-        return dataclasses.replace(p, projected=bool(row["projected"]), unplayed=bool(row["unplayed"]),
-                                   team=row.get("team") or p.team)
-
-    def price(row: dict[str, Any]) -> lv.Price:
-        return lv.Price(**{k: _price_field(row, k) for k in PRICE_FIELDS})
-
-    rostered = answer["rostered"]
-    if len(rostered) != len(rosters) or len(answer["free_agents"]) != len(pool):
+def check_values(answer: features.LeagueValues, rosters: Sequence[lp.Roster], free_agents: int) -> None:
+    """ValueError unless the answer prices the league that was sent: a list of prices per roster and
+    one per free agent, a price for each player. The prices name nobody, so the counts are all there
+    is to tell another league's by."""
+    if len(answer["rostered"]) != len(rosters) or len(answer["free_agents"]) != free_agents:
         raise ValueError("the service priced another league")
-    result = dict(answer, rostered={}, free_agents=[price(row) for row in answer["free_agents"]])
-    out_rosters = []
-    for roster, rows in zip(rosters, rostered):
-        if len(rows) != len(roster.players):
-            raise ValueError(f"{len(rows)} prices for {len(roster.players)} players")
-        result["rostered"][roster.league_team_id] = [price(row) for row in rows]
-        out_rosters.append(dataclasses.replace(
-            roster, players=tuple(priced(p, row) for p, row in zip(roster.players, rows))))
-    out_pool = [(f, priced(p, row)) for (f, p), row in zip(pool, answer["free_agents"])]
-    return result, tuple(out_rosters), out_pool
+    for roster, prices in zip(rosters, answer["rostered"]):
+        if len(prices) != len(roster.players):
+            raise ValueError(f"{len(prices)} prices for {len(roster.players)} players")
+
+
+def as_priced(answer: features.LeagueValues, rosters: Sequence[lp.Roster], pool: Sequence[tuple]
+              ) -> tuple[tuple[lp.Roster, ...], list[tuple]]:
+    """The rosters and the free agents as the service priced them: projected, unplayed and NBA team
+    as the engine has them."""
+    def priced(p: lp.ProjPlayer, price: features.PlayerPrice) -> lp.ProjPlayer:
+        return dataclasses.replace(p, projected=price["projected"], unplayed=price["unplayed"],
+                                   team=price["team"] or p.team)
+
+    return (tuple(dataclasses.replace(r, players=tuple(priced(p, price) for p, price in zip(r.players, prices)))
+                  for r, prices in zip(rosters, answer["rostered"])),
+            [(f, priced(p, price)) for (f, p), price in zip(pool, answer["free_agents"])])
