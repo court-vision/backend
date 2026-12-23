@@ -3,8 +3,9 @@ The features service, stood in for.
 
 No Rust binary runs in the backend's tests, and since Rust plan step 5d no Python works out what the
 service works out. A test that needs an answer of the service's sets one of these up in its place
-(`serve`): each stand-in answers from nothing but what the request carries, in the service's own
-shape, by a rule small enough to work by hand. None of them is the service's arithmetic. That is
+(`serve`): each stand-in answers from nothing but what the request carries, by a rule small enough to
+work by hand. What it is asked and what it answers are both read against the service's contract
+(`heard`, `answered`), so a fake can't drift from it. None of them is the service's arithmetic. That is
 checked in the features repo, against fixtures the backend's own Python made before it was deleted
 (`fantasy/tests/`). What the backend's tests check is the other half: that the request carries
 what the stored rows hold, and that the answer is laid out as the readers show it.
@@ -14,39 +15,135 @@ from __future__ import annotations
 
 import json
 from collections import deque
-from typing import Any, Callable, Mapping
+from typing import (
+    Any, Callable, Literal, Mapping, NotRequired, TypeAliasType, Union, get_args, get_origin, get_type_hints,
+    is_typeddict,
+)
+from types import NoneType, UnionType
 
-from pydantic import SecretStr
+import pytest
+from pydantic import SecretStr, TypeAdapter
+from typestry import Route
 
 from core.settings import settings
 from services import optimizer_client, optimizer_shadows
 
-STATS_CATEGORIES = "/v1/stats/categories"
-DRAFT_BOARD = "/v1/draft/board"
-DRAFT_RECAP = "/v1/draft/recap"
-DRAFT_MOCK = "/v1/draft/mock"
-
-Answer = Callable[[dict], dict]
+# What a stand-in answers: from the body it was sent, the same whatever it was sent, or the way the
+# call fails
+Answer = Callable[[Any], Any] | Mapping[str, Any] | Exception
 
 
-def serve(monkeypatch, routes: Mapping[str, Answer]) -> list[tuple[str, dict]]:
-    """Set the features service up, with `routes` (path -> stand-in) answering for it. Returns
-    what it was asked, in order: (path, payload). A path with no stand-in fails the test, and so
-    does a payload the wire couldn't carry."""
-    asked: list[tuple[str, dict]] = []
+def heard(route: Route, body: Any) -> Any:
+    """A body as the service takes it: fails the test when it isn't one the contract has (a field
+    missing, a null or a word it doesn't take), or one JSON can't carry. This is what holds the parts
+    of a body a checker can't see (our own models dumped to JSON, `fantasy_client.dumped`)."""
+    try:
+        TypeAdapter(route.takes).validate_json(json.dumps(body, allow_nan=False), strict=True)
+    except ValueError as exc:
+        pytest.fail(f"{route.name} was sent what its contract doesn't take: {exc}")
+    return body
 
-    def post(path: str, payload: dict, timeout: Any) -> dict:
-        json.dumps(payload, allow_nan=False)
-        asked.append((path, payload))
-        if path not in routes:
-            raise AssertionError(f"the features service was asked {path}, which this test doesn't stand in for")
-        return routes[path](payload)
 
+def answered(route: Route, answer: Any) -> Any:
+    """What the backend reads when the service answers `answer`: through the contract, as
+    `optimizer_client.post` reads it. A stand-in whose answer isn't the contract's fails here."""
+    try:
+        return route.read(json.dumps(answer, allow_nan=False))
+    except ValueError as exc:
+        pytest.fail(f"a stand-in for {route.name} answered what its contract doesn't have: {exc}")
+
+
+def whole(kind: Any, given: Any = None) -> Any:
+    """A message of the contract with every field it must have: what is `given`, and nothing in the
+    rest (null where it may be, else no rows, 0, "", False or the first word it can be). For a test
+    that reads a few fields of a long answer. Messages inside what is given are made whole too."""
+    if isinstance(kind, TypeAliasType):
+        return whole(kind.__value__, given)
+    origin, args = get_origin(kind), get_args(kind)
+    if origin in (Union, UnionType):
+        return _one_of(args, given)
+    if is_typeddict(kind):
+        given = dict(given or {})
+        hints = get_type_hints(kind, include_extras=True)
+        strange = given.keys() - hints.keys()
+        if strange:
+            raise AssertionError(f"{kind.__name__} has no {', '.join(sorted(strange))}")
+        message = {}
+        for key, hint in hints.items():
+            optional = get_origin(hint) is NotRequired
+            if key in given or not optional:
+                message[key] = whole(get_args(hint)[0] if optional else hint, given.get(key))
+        return message
+    if origin is Literal:
+        return args[0] if given is None else given
+    if origin is list:
+        return [whole(args[0], item) for item in given or ()]
+    if origin is dict:
+        return {key: whole(args[1], value) for key, value in (given or {}).items()}
+    if origin is tuple:
+        return [whole(kind, item) for kind, item in zip(args, given or [None] * len(args))]
+    return kind() if given is None and kind in (str, int, float, bool) else given
+
+
+def _one_of(kinds: tuple, given: Any) -> Any:
+    """`whole` for a field that is one of several: null when it may be and nothing is given, else
+    the message whose words the given ones are."""
+    if given is None and NoneType in kinds:
+        return None
+    others = [kind for kind in kinds if kind is not NoneType]
+    if len(others) == 1 or not isinstance(given, Mapping):
+        return whole(others[0], given) if len(others) == 1 else given
+    for kind in others:
+        hints = get_type_hints(kind)
+        if given.keys() <= hints.keys() and all(
+                given[key] in get_args(hint) for key, hint in hints.items() if key in given and get_origin(hint) is Literal):
+            return whole(kind, given)
+    raise AssertionError(f"none of {', '.join(kind.__name__ for kind in others)} is {dict(given)}")
+
+
+def stand_in(monkeypatch, routes: Mapping[Route, Answer]) -> list[tuple[Route, Any]]:
+    """`optimizer_client.post` answered by `routes`' stand-ins. Returns what was asked, in order:
+    (route, body). A route with no stand-in fails the test, and so does a body or an answer that
+    isn't the contract's (`pytest.fail`, which the client doesn't take for a service that is down)."""
+    asked: list[tuple[Route, Any]] = []
+
+    def post(route: Route, body: Any, timeout: Any) -> Any:
+        asked.append((route, heard(route, body)))
+        if route not in routes:
+            pytest.fail(f"the features service was asked {route.name}, which this test doesn't stand in for")
+        return answered(route, _said(routes[route], body))
+
+    monkeypatch.setattr(optimizer_client, "post", post)
+    return asked
+
+
+def says(monkeypatch, answer: Answer) -> list[tuple[Route, Any]]:
+    """The service answering exactly `answer`, the contract's or not, to whatever it is asked: read
+    as `optimizer_client.post` reads it, so one that isn't the contract's is the failed call it would
+    be. For what the backend does with an answer it can't use; anything else is `stand_in`'s.
+    Returns what was asked, as `stand_in` does."""
+    asked: list[tuple[Route, Any]] = []
+
+    def post(route: Route, body: Any, timeout: Any) -> Any:
+        asked.append((route, heard(route, body)))
+        return route.read(json.dumps(_said(answer, body)))
+
+    monkeypatch.setattr(optimizer_client, "post", post)
+    return asked
+
+
+def _said(answer: Answer, body: Any) -> Any:
+    if isinstance(answer, Exception):
+        raise answer
+    return answer(body) if callable(answer) else answer
+
+
+def serve(monkeypatch, routes: Mapping[Route, Answer]) -> list[tuple[Route, Any]]:
+    """Set the features service up, with `routes` answering for it (`stand_in`)."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(optimizer_client, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(optimizer_shadows, "_rows", deque())
-    monkeypatch.setattr(optimizer_client, "post", post)
-    return asked
+    return stand_in(monkeypatch, routes)
 
 
 def no_service(monkeypatch) -> None:

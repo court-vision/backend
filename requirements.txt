@@ -42,6 +42,10 @@ curl_cffi==0.7.4
 
 # Auth / Security
 cv-core @ https://github.com/court-vision/cv-core/archive/19e38783d29d370b3f636d334ef05a42fd2cdc3d.tar.gz
+# The shape of every message that crosses a service: the features service's, generated from the
+# contract its CI publishes (services/fantasy_client.py). A field changes in features, never here;
+# this pin moves to read it
+typestry @ https://github.com/court-vision/typestry/archive/3559d7740a31fec92d072006400aaa22046483a1.tar.gz
 cryptography==50.0.0
 # Web push for alerts (cv_core.web_push, migration 0074): pywebpush and what it signs and
 # encrypts with; aiohttp, requests and cryptography above are its other needs
