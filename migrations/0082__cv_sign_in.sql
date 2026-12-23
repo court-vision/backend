@@ -1,4 +1,4 @@
--- Migration 0080: signing in to cv, the terminal as a program of its own (the Backboard row
+-- Migration 0082: signing in to cv, the terminal as a program of its own (the Backboard row
 -- "Run cv in your own terminal").
 --
 -- `cv login` asks for a login, prints a short code and opens Court Vision's approve page. The

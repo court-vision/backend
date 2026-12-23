@@ -1,5 +1,5 @@
 """
-usr.cv_logins and usr.cv_tokens (migration 0080): signing in to cv, the terminal as a
+usr.cv_logins and usr.cv_tokens (migration 0082): signing in to cv, the terminal as a
 program of its own. services/cv_sign_in.py is the one place that reads and writes them.
 """
 
