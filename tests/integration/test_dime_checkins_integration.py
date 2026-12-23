@@ -128,7 +128,7 @@ class TestClaims:
         other = _team(them)
         old = _claim(team, me, started=_now() - timedelta(hours=1))
         fresh = _claim(other, them, kind="pre_lock")
-        assert run(checkins._sweep(_now() - timedelta(minutes=20), _now())) == 1
+        assert run(checkins._sweep(_now() - timedelta(minutes=20), _now())) == [(old, team.team_id)]
         assert AiCheckin.get_by_id(old).state == "failed" and AiCheckin.get_by_id(old).reason == "stale"
         assert AiCheckin.get_by_id(fresh).state == "running"
         run(checkins._settle(old, "done", None, None, 41_000, _now()))

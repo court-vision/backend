@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from core.nba_calendar import EASTERN
 from core.settings import settings
 from services.ai import agent, asks, checkins, conversations, spend, tools
 
@@ -179,108 +178,119 @@ class TestShadow:
         assert tools.ToolContext(user_id=1).shadow is False
 
 
-class TestLook:
-    def test_off_on_the_server_a_look_reads_nothing(self, monkeypatch):
-        monkeypatch.setattr(settings, "autopilot_enabled", False)
-
-        async def boom(now):
-            raise AssertionError("read")
-        monkeypatch.setattr(asks, "_due", boom)
-        assert run(asks.run_due()) == {"off": True, "started": [], "waiting": 0, "closed": 0, "stale": 0,
-                                       "requeued": 0}
-
-
 NOW = datetime(2026, 11, 22, 23, 30, 1, tzinfo=timezone.utc)
 
 
 @pytest.fixture
-def named(monkeypatch):
-    """run_due(ask_ids=...) over stubbed rows: the asks named by their due events (migration 0070)."""
+def team_asks(monkeypatch):
+    """One team's asks as rows in memory: `run_team` over them, with the check-ins stubbed."""
     monkeypatch.setattr(settings, "ai_enabled", True)
     monkeypatch.setattr(settings, "autopilot_enabled", True)
-    state = SimpleNamespace(rows=[], requeued=[], closed=[], ran=[], swept=0, busy=set(), broken=set())
+    state = SimpleNamespace(rows=[], closed=[], ran=[], swept=[], busy=False, broken=set(), running=None)
 
-    def ask(ask_id, team_id, due_at):
-        row = SimpleNamespace(id=ask_id, team_id_id=team_id, user_id_id=42, due_at=due_at, state=asks.PENDING)
+    def ask(ask_id, due_at):
+        row = SimpleNamespace(id=ask_id, team_id_id=21, user_id_id=42, due_at=due_at, state=asks.PENDING)
         state.rows.append(row)
         return row
 
-    async def named_rows(ids):
-        return [r for r in state.rows if r.id in ids and r.state == asks.PENDING]
-
-    async def requeue(ids, now):
-        state.requeued.append(list(ids))
-        return len(ids)
+    async def waiting_of(team_id):
+        return sorted((r for r in state.rows if r.team_id_id == team_id and r.state == asks.PENDING),
+                      key=lambda r: (r.due_at, r.id))
 
     async def close(ask_id, st, reason, now):
         state.closed.append((ask_id, st, reason))
+        next(r for r in state.rows if r.id == ask_id).state = st
         return True
 
     async def run_one(row, now):
         if row.id in state.broken:
             raise RuntimeError("the database hiccuped")
         state.ran.append(row.id)
-        if row.team_id_id in state.busy:
+        if row.due_at < now - asks.GRACE:
+            await close(row.id, asks.MISSED, None, now)
             return None
-        row.state = asks.STARTED
+        if state.busy:
+            return None
+        row.state, state.busy = asks.STARTED, True
         return 700 + row.id
 
     async def get(ask_id, user_id=None):
         return next(r for r in state.rows if r.id == ask_id)
 
-    async def sweep(now, ids=None):
-        raise AssertionError("a named run leaves the sweep to each check-in's own event")
+    async def sweep_team(team_id, now):
+        state.swept.append(team_id)
+        return 0
 
-    async def due(now):
-        raise AssertionError("a named run reads only the asks named")
+    async def running_on(team_id):
+        return state.running
 
-    monkeypatch.setattr(asks, "_named", named_rows)
-    monkeypatch.setattr(asks, "_requeue", requeue)
-    monkeypatch.setattr(asks, "_close", close)
+    monkeypatch.setattr(asks, "waiting_of", waiting_of)
+    monkeypatch.setattr(asks, "close", close)
     monkeypatch.setattr(asks, "run_one", run_one)
-    monkeypatch.setattr(asks, "_get", get)
-    monkeypatch.setattr(asks, "_due", due)
-    monkeypatch.setattr(checkins, "sweep_stale", sweep)
+    monkeypatch.setattr(asks, "get", get)
+    monkeypatch.setattr(checkins, "sweep_team", sweep_team)
+    monkeypatch.setattr(checkins, "running_on", running_on)
     state.ask = ask
     return state
 
 
-class TestNamed:
-    def test_the_asks_named_start_and_nothing_else_is_read(self, named):
-        named.ask(5, 21, NOW - timedelta(seconds=1))
-        named.ask(6, 22, NOW - timedelta(seconds=1))
-        out = run(asks.run_due(NOW, ask_ids=[5]))
-        assert named.ran == [5] and out["started"] == [{"ask_id": 5, "team_id": 21, "checkin_id": 705}]
+class TestRunTeam:
+    def test_the_oldest_due_ask_starts_and_the_rest_wait_for_its_check_in(self, team_asks):
+        team_asks.ask(6, NOW - timedelta(seconds=1))
+        team_asks.ask(5, NOW - timedelta(minutes=2))
+        team_asks.ask(7, NOW + timedelta(minutes=5))
+        out = run(asks.run_team(21, NOW))
+        assert team_asks.ran == [5] and out["started"] == [{"ask_id": 5, "team_id": 21, "checkin_id": 705}]
+        assert out["waiting"] == 1 and team_asks.swept == [21]     # a check-in that died is swept first
 
-    def test_one_not_due_yet_goes_back_on_the_bus(self, named):
-        named.ask(5, 21, NOW + timedelta(seconds=30))
-        out = run(asks.run_due(NOW, ask_ids=[5]))
-        assert named.requeued == [[5]] and out["requeued"] == 1 and named.ran == []
+    def test_one_past_its_grace_is_missed_even_while_another_just_started(self, team_asks):
+        team_asks.ask(4, NOW - asks.GRACE - timedelta(minutes=2))
+        team_asks.ask(5, NOW - timedelta(minutes=1))
+        out = run(asks.run_team(21, NOW))
+        assert team_asks.closed == [(4, asks.MISSED, None)] and out["closed"] == 1
+        assert [s["ask_id"] for s in out["started"]] == [5]
 
-    def test_a_busy_team_s_ask_waits_and_a_second_on_one_team_waits_for_the_first(self, named):
-        named.ask(5, 21, NOW - timedelta(seconds=1))
-        named.ask(6, 21, NOW - timedelta(seconds=1))
-        named.ask(7, 22, NOW - timedelta(seconds=1))
-        named.busy = {22}
-        out = run(asks.run_due(NOW, ask_ids=[5, 6, 7]))
-        # 6 waits for 5's check-in, 7 for the one running on team 22: their ends put them back on the bus
-        assert named.ran == [5, 7] and out["waiting"] == 2 and len(out["started"]) == 1
+    def test_a_busy_team_s_ask_waits(self, team_asks):
+        team_asks.ask(5, NOW - timedelta(seconds=1))
+        team_asks.busy = True
+        out = run(asks.run_team(21, NOW))
+        assert out["started"] == [] and out["waiting"] == 1 and team_asks.closed == []
 
-    def test_off_on_the_server_a_due_ask_is_skipped_rather_than_left_waiting(self, named, monkeypatch):
+    def test_nothing_due_reads_nothing_more(self, team_asks):
+        team_asks.ask(5, NOW + timedelta(seconds=30))
+        assert run(asks.run_team(21, NOW))["started"] == [] and team_asks.swept == [] and team_asks.ran == []
+
+    def test_off_on_the_server_a_due_ask_is_skipped_rather_than_left_waiting(self, team_asks, monkeypatch):
         monkeypatch.setattr(settings, "ai_enabled", False)
-        named.ask(5, 21, NOW - timedelta(seconds=1))
-        named.ask(6, 21, NOW + timedelta(minutes=5))
-        out = run(asks.run_due(NOW, ask_ids=[5, 6]))
-        assert out["off"] is True and named.closed == [(5, asks.SKIPPED, asks.OFF)] and out["closed"] == 1
-        assert named.requeued == [[6]] and named.ran == []
+        team_asks.ask(5, NOW - timedelta(seconds=1))
+        team_asks.ask(6, NOW + timedelta(minutes=5))
+        out = run(asks.run_team(21, NOW))
+        assert out["off"] is True and team_asks.closed == [(5, asks.SKIPPED, asks.OFF)] and team_asks.ran == []
 
-    def test_an_ask_that_couldn_t_run_fails_the_call_after_the_rest_ran(self, named):
-        named.ask(5, 21, NOW - timedelta(seconds=1))
-        named.ask(6, 22, NOW - timedelta(seconds=1))
-        named.broken = {5}
+    def test_an_ask_that_couldn_t_run_fails_the_step_after_the_rest_had_their_turn(self, team_asks):
+        team_asks.ask(5, NOW - timedelta(seconds=2))
+        team_asks.ask(6, NOW - timedelta(seconds=1))
+        team_asks.broken = {5}
         with pytest.raises(RuntimeError, match=r"\[5\]"):
-            run(asks.run_due(NOW, ask_ids=[5, 6]))
-        assert named.ran == [6]
+            run(asks.run_team(21, NOW))
+        assert team_asks.ran == [6]
 
-    def test_no_ask_named_reads_nothing(self, named):
-        assert run(asks.run_due(NOW, ask_ids=[]))["started"] == []
+
+class TestNextLook:
+    def test_it_is_the_soonest_ask_s_time_and_nothing_with_none_waiting(self, team_asks):
+        assert run(asks.next_look(21, NOW)) is None
+        team_asks.ask(6, NOW + timedelta(hours=2))
+        team_asks.ask(5, NOW + timedelta(hours=1))
+        assert run(asks.next_look(21, NOW)) == NOW + timedelta(hours=1)
+
+    def test_a_due_ask_waits_for_the_running_check_in_s_stale_time(self, team_asks):
+        team_asks.ask(5, NOW - timedelta(minutes=1))
+        team_asks.running = SimpleNamespace(stale_at=NOW + timedelta(minutes=16))
+        assert run(asks.next_look(21, NOW)) == NOW + timedelta(minutes=16)
+
+    @pytest.mark.parametrize("running", [None, SimpleNamespace(stale_at=None),
+                                         SimpleNamespace(stale_at=NOW - timedelta(minutes=1))])
+    def test_with_none_running_it_is_a_minute_on(self, team_asks, running):
+        team_asks.ask(5, NOW - timedelta(minutes=1))
+        team_asks.running = running
+        assert run(asks.next_look(21, NOW)) == NOW + timedelta(minutes=1)

@@ -18,14 +18,12 @@ is sent when log_decision commits it, as in any check-in (services/ai/acting.py)
 else waits in its conversation as a chip the user sends. It runs on a team whose check-ins are
 off too (then nothing is at AI, so every change is a chip).
 
-The ask's own time is its trigger (migration 0070; the trigger runner's step 4): a waiting ask
-holds a due event (ask.due) on the bus, and gofer's dime-asks job calls POST
-/v1/internal/jobs/asks/run with it at that time, a second after its minute, which calls `run_due`
-for the asks named. One that finds a check-in already running on its team waits for it (one at a
-time per team, as every check-in): that check-in leaving `running` puts the team's waiting asks
-back on the bus (ops.ai_team_freed), and one still waiting an hour past its time is missed. Nothing
-is held in memory: the events wait in the database through a restart. (Until step 4 the job asked
-every minute whether any ask was due, and until step 3 through data-platform's dime_asks pipeline.)
+A team's asks are a durable flow (Backboard row `restate-flows`; services/ask_flow.py): its Ask object
+on Restate, keyed by the team, stores and cancels them, holds a timer for the next one, and has
+`run_team` start the ones that are due when it comes. One that finds a check-in already running on its
+team waits for it (one at a time per team, as every check-in): that check-in's end tells the object to
+look again, and if the word is lost (its process died) the object looks at the check-in's stale time.
+One still waiting an hour past its time is missed.
 """
 
 from __future__ import annotations
@@ -43,6 +41,8 @@ from core.settings import settings
 from db.base import db, db_operation
 from db.models.autopilot import AiAsk, AiCheckin
 from db.models.teams import Team
+from schemas.flows import ScheduleAsk
+from services import flows_client
 
 log = get_logger("ai.asks")
 
@@ -176,21 +176,32 @@ def _checkin_of(row: AiAsk) -> Optional[AiCheckin]:
     return ci if ci is not None and getattr(ci, "id", None) is not None else None
 
 
+@db_operation("ai.ask_next_id")
+def _next_id() -> int:
+    """The id the ask will have, taken before anything is written, so that its write is an upsert."""
+    return int(db.execute_sql("SELECT nextval(pg_get_serial_sequence('usr.ai_asks', 'id'))").fetchone()[0])
+
+
 @db_operation("ai.ask_admit")
-def _admit(user_id: int, team_id: int, conversation_id: Optional[int], what: str, due_at: datetime,
-           now: datetime) -> Optional[AiAsk]:
-    """Save the ask, or None when the team already has `PER_TEAM` waiting. Two turns at once (two chats)
-    would each count the other's out: the team row's lock makes the count and the insert one step a team."""
+def admit(ask_id: int, user_id: int, team_id: int, conversation_id: int, what: str, due_at: datetime,
+          now: datetime, good_until: Optional[datetime] = None) -> Optional[AiAsk]:
+    """Save the ask under its id (already there: the step ran before), or None when the team has
+    `PER_TEAM` waiting. Two turns at once (two chats) would each count the other's out: the team row's
+    lock makes the count and the insert one step a team. TooLate past `good_until`."""
     with db.atomic():
         Team.select(Team.team_id).where(Team.team_id == team_id).for_update().first()
+        stored = AiAsk.get_or_none(AiAsk.id == ask_id)
+        if stored is not None:
+            return stored
+        flows_client.in_time(good_until)
         if AiAsk.select().where(AiAsk.team_id == team_id, AiAsk.state == PENDING).count() >= PER_TEAM:
             return None
-        return AiAsk.create(user_id=user_id, team_id=team_id, conversation_id=conversation_id, what=what,
+        return AiAsk.create(id=ask_id, user_id=user_id, team_id=team_id, conversation_id=conversation_id, what=what,
                             due_at=due_at, state=PENDING, created_at=now, updated_at=now)
 
 
 @db_operation("ai.ask_get")
-def _get(ask_id: int, user_id: Optional[int] = None) -> Optional[AiAsk]:
+def get(ask_id: int, user_id: Optional[int] = None) -> Optional[AiAsk]:
     query = _joined().where(AiAsk.id == ask_id)
     if user_id is not None:
         query = query.where(AiAsk.user_id == user_id)
@@ -198,7 +209,7 @@ def _get(ask_id: int, user_id: Optional[int] = None) -> Optional[AiAsk]:
 
 
 @db_operation("ai.ask_close")
-def _close(ask_id: int, state: str, reason: Optional[str], now: datetime) -> bool:
+def close(ask_id: int, state: str, reason: Optional[str], now: datetime) -> bool:
     """A waiting ask closed without running (cancelled, missed, skipped, failed): one conditional write, so
     only a waiting one moves."""
     return (AiAsk.update(state=state, reason=reason, updated_at=now)
@@ -213,28 +224,11 @@ def take(ask_id: int, checkin_id: int, now: datetime) -> bool:
             .where(AiAsk.id == ask_id, AiAsk.state == PENDING).execute()) > 0
 
 
-@db_operation("ai.asks_due")
-def _due(now: datetime) -> list[AiAsk]:
-    """Every waiting ask that fell due, oldest first. No batch: a few busy teams' asks would hold the rest
-    back, and the rows are few (at most `PER_TEAM` a team, each due within its hour of grace)."""
-    return list(AiAsk.select().where(AiAsk.state == PENDING, AiAsk.due_at <= now)
+@db_operation("ai.asks_waiting")
+def waiting_of(team_id: int) -> list[AiAsk]:
+    """The team's waiting asks, soonest first (at most `PER_TEAM`)."""
+    return list(AiAsk.select().where(AiAsk.team_id == team_id, AiAsk.state == PENDING)
                 .order_by(AiAsk.due_at, AiAsk.id))
-
-
-@db_operation("ai.asks_named")
-def _named(ask_ids: list[int]) -> list[AiAsk]:
-    """The waiting asks among `ask_ids`, oldest first."""
-    return list(AiAsk.select().where(AiAsk.id.in_(ask_ids), AiAsk.state == PENDING)
-                .order_by(AiAsk.due_at, AiAsk.id))
-
-
-@db_operation("ai.asks_requeue")
-def _requeue(ask_ids: list[int], now: datetime) -> int:
-    """Named asks not due yet (their event came early): back on the bus at their time (writing it to
-    itself re-records the event, migration 0070)."""
-    return (AiAsk.update(due_at=AiAsk.due_at)
-            .where(AiAsk.id.in_(ask_ids), AiAsk.state == PENDING, AiAsk.due_at > now)
-            .execute())
 
 
 @db_operation("ai.asks_of_team")
@@ -339,7 +333,10 @@ async def schedule(user_id: int, conversation_id: Optional[int], checkin_id: Opt
                                          "or pick a later time")
     if at > now + AHEAD:
         raise AppError("AI_ASK_INVALID", "An ask can be at most two weeks ahead")
-    row = await _admit(user_id, team_id, conversation_id, args.what, at, now)
+    from services import ask_flow
+    row = await ask_flow.schedule(ScheduleAsk(ask_id=await _next_id(), user_id=user_id, team_id=team_id,
+                                              conversation_id=conversation_id, what=args.what, due_at=at,
+                                              good_until=flows_client.good_until()))
     if row is None:
         raise AppError("AI_ASK_LIMIT", f"This team already has {PER_TEAM} asks waiting: the user can cancel one "
                                        "on the AI desk, or you can with cancel_ask")
@@ -348,26 +345,27 @@ async def schedule(user_id: int, conversation_id: Optional[int], checkin_id: Opt
     return {**_for_model(v), "saved": True, "now_et": et_words(now), ASK_KEY: block_of(v)}
 
 
-async def cancel_from_chat(user_id: int, checkin_id: Optional[int], team_id: int, args: CancelAskInput,
-                           now: Optional[datetime] = None) -> dict[str, Any]:
+async def cancel_from_chat(user_id: int, checkin_id: Optional[int], team_id: int,
+                           args: CancelAskInput) -> dict[str, Any]:
     _user_turn_only(checkin_id, "cancels")
-    row = await _get(args.ask_id, user_id)
+    row = await get(args.ask_id, user_id)
     if row is None or row.team_id_id != team_id:
         raise AppError("AI_ASK_NOT_FOUND", f"Ask {args.ask_id} isn't one of this team's")
-    v = await _cancel(row, now or _now())
+    v = await _cancel(row)
     return {**_for_model(v), "cancelled": v["state"] == CANCELLED, ASK_KEY: block_of(v)}
 
 
-async def _cancel(row: AiAsk, now: datetime) -> dict[str, Any]:
+async def _cancel(row: AiAsk) -> dict[str, Any]:
     if row.state != PENDING:
         raise ConflictError("AI_ASK_CLOSED", f"That ask is {state_of(row, _checkin_of(row))} already, so there is "
                                              "nothing to cancel")
-    if not await _close(row.id, CANCELLED, "user", now):
+    from services import ask_flow
+    if not await ask_flow.cancel(row.team_id_id, row.id):
         # It started (or closed) between the read and the write
-        fresh = await _get(row.id)
+        fresh = await get(row.id)
         raise ConflictError("AI_ASK_CLOSED", f"That ask is {state_of(fresh, _checkin_of(fresh)) if fresh else 'gone'} "
                                              "already, so there is nothing to cancel")
-    fresh = await _get(row.id)
+    fresh = await get(row.id)
     return view(fresh if fresh is not None else row)
 
 
@@ -382,12 +380,12 @@ async def team_asks(user_id: int, team_id: int, now: Optional[datetime] = None) 
     return {"team_id": team_id, "waiting": [view(a) for a in waiting], "recent": [view(a) for a in recent]}
 
 
-async def cancel(user_id: int, ask_id: int, now: Optional[datetime] = None) -> dict[str, Any]:
+async def cancel(user_id: int, ask_id: int) -> dict[str, Any]:
     """The user cancels a waiting ask from the desk."""
-    row = await _get(ask_id, user_id)
+    row = await get(ask_id, user_id)
     if row is None:
         raise NotFoundError("AI_ASK_NOT_FOUND", "Ask not found")
-    return await _cancel(row, now or _now())
+    return await _cancel(row)
 
 
 async def of_day(user_id: int, team_id: int, start: datetime, end: datetime) -> list[dict[str, Any]]:
@@ -432,64 +430,50 @@ async def run_one(row: AiAsk, now: datetime) -> Optional[int]:
     next look) or the ask closed instead (missed, skipped, failed)."""
     from services.ai import checkins
     if _aware(row.due_at) < now - GRACE:
-        await _close(row.id, MISSED, "late", now)
+        await close(row.id, MISSED, "late", now)
         return None
     team_id, user_id = row.team_id_id, row.user_id_id
     if not checkins.allowed(team_id, user_id) or not await checkins._owns(team_id, user_id):
-        await _close(row.id, SKIPPED, "not_allowed", now)
+        await close(row.id, SKIPPED, "not_allowed", now)
         return None
     try:
         return await checkins.start_ask(row, now)
     except AppError as exc:
         if exc.error_code == "AI_AUTOPILOT_BUDGET_REACHED":
-            await _close(row.id, SKIPPED, "budget", now)
+            await close(row.id, SKIPPED, "budget", now)
             return None
         log.exception("ai_ask_start_failed", ask_id=row.id, team_id=team_id)
-        await _close(row.id, FAILED, "start_failed", now)
+        await close(row.id, FAILED, "start_failed", now)
         return None
     except Exception:
         log.exception("ai_ask_start_failed", ask_id=row.id, team_id=team_id)
-        await _close(row.id, FAILED, "start_failed", now)
+        await close(row.id, FAILED, "start_failed", now)
         return None
 
 
-async def run_due(now: Optional[datetime] = None, ask_ids: Optional[list[int]] = None) -> dict[str, Any]:
-    """Start each due ask (one per team a call: a second would find the first running), and close the
-    ones past their grace as missed.
+async def run_team(team_id: int, now: Optional[datetime] = None) -> dict[str, Any]:
+    """Start the team's oldest ask that is due (one at a time: a second would find the first running), and
+    close the ones past their grace as missed. With the server's switch off (AI_ENABLED,
+    AUTOPILOT_ENABLED) a due one is closed skipped (`off`), since nothing would start it later.
 
-    `ask_ids` (their ask.due events, gofer's dime-asks job) takes those asks only: one not due yet
-    goes back on the bus at its time, and with the server's switch off (AI_ENABLED, AUTOPILOT_ENABLED) a
-    due one is closed skipped (`off`), since nothing would start it later. With no ids (a hand call),
-    every due ask: the check-ins that died with their process are failed first (each also has its own
-    event now, checkin.stale), and with the switch off nothing is read."""
+    A check-in that died with its process still counts as running until it is swept, so the team's is
+    swept first: this may be the look at its stale time."""
     from services.ai import checkins
-    out: dict[str, Any] = {"off": False, "started": [], "waiting": 0, "closed": 0, "stale": 0, "requeued": 0}
-    off = not (settings.ai_enabled and settings.autopilot_enabled)
     now = now or _now()
-    if ask_ids is not None:
-        rows = await _named(ask_ids) if ask_ids else []
-        early = [r.id for r in rows if _aware(r.due_at) > now]
-        if early:
-            out["requeued"] = await _requeue(early, now)
-        due = [r for r in rows if _aware(r.due_at) <= now]
-        if off:
-            out["off"] = True
-            for row in due:
-                if await _close(row.id, SKIPPED, OFF, now):
-                    out["closed"] += 1
-            return out
-    else:
-        if off:
-            out["off"] = True
-            return out
-        out["stale"] = await checkins.sweep_stale(now)
-        due = await _due(now)
-    started_teams: set[int] = set()
+    out: dict[str, Any] = {"off": not (settings.ai_enabled and settings.autopilot_enabled), "started": [],
+                           "waiting": 0, "closed": 0}
+    due = [row for row in await waiting_of(team_id) if _aware(row.due_at) <= now]
+    if not due:
+        return out
+    if out["off"]:
+        for row in due:
+            out["closed"] += bool(await close(row.id, SKIPPED, OFF, now))
+        return out
+    await checkins.sweep_team(team_id, now)
     failed: list[int] = []
     for row in due:
-        if row.team_id_id in started_teams and _aware(row.due_at) >= now - GRACE:
-            # Its team's check-in, once it ends, puts it back on the bus (ops.ai_team_freed)
-            out["waiting"] += 1
+        if out["started"] and _aware(row.due_at) >= now - GRACE:
+            out["waiting"] += 1    # its turn comes when the check-in just started ends
             continue
         try:
             checkin_id = await run_one(row, now)
@@ -498,17 +482,34 @@ async def run_due(now: Optional[datetime] = None, ask_ids: Optional[list[int]] =
             failed.append(row.id)
             continue
         if checkin_id is not None:
-            out["started"].append({"ask_id": row.id, "team_id": row.team_id_id, "checkin_id": checkin_id})
-            started_teams.add(row.team_id_id)
-            log.info("ai_ask_started", ask_id=row.id, team_id=row.team_id_id, checkin_id=checkin_id)
+            out["started"].append({"ask_id": row.id, "team_id": team_id, "checkin_id": checkin_id})
+            log.info("ai_ask_started", ask_id=row.id, team_id=team_id, checkin_id=checkin_id)
+            continue
+        fresh = await get(row.id)
+        if fresh is not None and fresh.state == PENDING:
+            out["waiting"] += 1
         else:
-            fresh = await _get(row.id)
-            if fresh is not None and fresh.state == PENDING:
-                out["waiting"] += 1
-            else:
-                out["closed"] += 1
-    if failed and ask_ids is not None:
-        # An ask left waiting on an event already answered would never run: the run fails, and
-        # gofer sends its events again (the asks that started are no longer waiting)
+            out["closed"] += 1
+    log.info("ai_asks_looked", team_id=team_id, due=len(due), started=len(out["started"]), waiting=out["waiting"],
+             closed=out["closed"], failed=failed)
+    if failed:
+        # The step fails, and the Ask object looks again shortly (the asks that started wait no longer)
         raise RuntimeError(f"Couldn't run ask(s) {failed}")
     return out
+
+
+async def next_look(team_id: int, now: datetime) -> Optional[datetime]:
+    """When the team's asks are looked at next: the soonest one's time. One that is due already waits for
+    the check-in running on the team, whose end says so sooner (`ask_flow.freed`), so its stale time;
+    with none running, a minute on."""
+    from services.ai import checkins
+    waiting = await waiting_of(team_id)
+    if not waiting:
+        return None
+    soonest = _aware(waiting[0].due_at)
+    if soonest > now:
+        return soonest
+    running = await checkins.running_on(team_id)
+    if running is not None and running.stale_at is not None and _aware(running.stale_at) > now:
+        return _aware(running.stale_at)
+    return now + timedelta(minutes=1)

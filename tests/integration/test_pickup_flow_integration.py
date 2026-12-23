@@ -1,11 +1,10 @@
 """
-Integration: migration 0077 (pickups timed by the flows service on Restate, step 1 of Backboard row
-`restate-flows`) and the Pickup object's step functions against the real schema.
+Integration: the Pickup object's step functions against the real schema, and migration 0077 (the
+column that said which pickups the flows timed, before all of them were).
 
-A row the Pickup object stores (timed_by restate) records no due event, and the executor's runs
-(claim, requeue, release, the hand call's check) leave it alone; the object's own attempt claims it.
 The write step is an upsert by the id the backend took from the sequence, so a rerun returns the row
-it stored. Flipping a pending row back to the events records its due event; so does the rollback.
+it stored. A command whose answer was lost is settled under that id, so the write and the settle can't
+both win. An attempt claims the row by its id.
 """
 
 import json
@@ -20,7 +19,7 @@ from db.models.scheduled_pickups import ScheduledPickup
 from db.models.teams import Team
 from db.models.users import User
 from schemas.flows import SchedulePickup
-from services import clock_jobs, pickup_flow
+from services import pickup_flow
 from services import scheduled_pickup_service as pickups
 
 pytestmark = [pytest.mark.integration]
@@ -30,6 +29,8 @@ DAY = date(2026, 12, 22)
 WEMBY, HOLDER = 5104157, 4594268
 FORWARD = (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.sql").read_text()
 ROLLBACK = (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.rollback.sql").read_text()
+IN_FLOWS = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()
+OFF_FLOWS = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.rollback.sql").read_text()
 
 
 @pytest.fixture(autouse=True)
@@ -72,32 +73,19 @@ def _pickup_due():
     return out
 
 
-def _any_due_by_the_hand_calls_check() -> bool:
-    return bool(db.execute_sql(clock_jobs.DUE_PICKUPS_SQL).fetchone()[0])
-
-
 def test_0077_is_applied_by_the_chain(integration_db):
     ids = {r[0] for r in db.execute_sql("SELECT migration_id FROM public._yoyo_migration").fetchall()}
     assert "0077__pickups_in_flows" in ids
 
 
-def test_a_row_the_object_stores_records_no_due_event_and_the_executor_leaves_it(user, team):
+def test_a_stored_row_records_no_due_event_and_its_attempt_claims_it(user, team):
     pickup_id = pickup_flow._next_id()
     row = pickup_flow._store(pickup_id, _req(user, team), NOW)
     assert (row.id, row.timed_by, row.status) == (pickup_id, "restate", "pending")
-    assert _pickup_due() == {}
-
-    assert pickups._claim_due(NOW, 10) == []                                  # a run with no names
-    assert pickups._claim_due(NOW, None, [pickup_id]) == []                   # a run naming it
-    assert pickups._requeue(NOW, [pickup_id], set()) == 0
-    assert pickups._release_due(NOW, NOW + pickups.RETRY) == 0
-    assert not _any_due_by_the_hand_calls_check()
-    assert _pickup_due() == {}
-
-    (claimed,) = pickups._claim_due(NOW, None, [pickup_id], (), pickups.RESTATE)   # the object's own attempt
+    claimed = pickups._claim_due(NOW, pickup_id)
     assert claimed.id == pickup_id and claimed.attempts == 1 and claimed.reason == pickups.IN_PROGRESS
     assert pickup_flow.due_at(claimed) == NOW + pickups.LEASE
-    assert _pickup_due() == {}                                                # its lease is no due event either
+    assert _pickup_due() == {}
 
 
 def test_the_write_step_is_an_upsert_by_id_and_refuses_a_second_pending_pickup(user, team):
@@ -113,8 +101,7 @@ def test_the_write_step_is_an_upsert_by_id_and_refuses_a_second_pending_pickup(u
     plain = ScheduledPickup.create(user=user.user_id, team=team.team_id, add_player_id=6450, add_name="Kawhi Leonard",
                                    scoring_period_id=62, nba_date=DAY, not_before_at=NOW, created_at=NOW,
                                    updated_at=NOW)
-    assert plain.id > nxt and plain.timed_by == "events"                     # the sequence is shared
-    assert _pickup_due() == {plain.id: NOW}
+    assert plain.id > nxt                                                     # the sequence is shared
 
 
 def test_a_lost_answer_keeps_a_write_that_got_in(user, team):
@@ -136,17 +123,13 @@ def test_a_lost_answer_before_the_write_leaves_a_cancelled_row_the_write_keeps(u
     assert again.status == "pending"
 
 
-def test_the_steps_only_touch_the_pilots_rows_and_ids(user, team):
-    """`write` takes only an id the sequence handed out; `attempt`'s read finds only object rows; a drop
-    of a player an active stream lane holds is refused at the write, as at the desk."""
+def test_the_write_takes_only_ids_handed_out_and_no_lane_holder(user, team):
+    """`write` takes only an id the sequence handed out; a drop of a player an active stream lane holds
+    is refused at the write, as at the desk."""
     from db.models.stream_lanes import StreamLane
 
     handed = pickup_flow._next_id()
     assert pickup_flow._handed_out(handed) and not pickup_flow._handed_out(handed + 1000)
-    plain = ScheduledPickup.create(user=user.user_id, team=team.team_id, add_player_id=6450, add_name="Kawhi Leonard",
-                                   scoring_period_id=62, nba_date=DAY, not_before_at=NOW, created_at=NOW,
-                                   updated_at=NOW)
-    assert pickup_flow._get(plain.id) is None                                 # an event-timed row: not the object's
     stored = pickup_flow._store(handed, _req(user, team), NOW)
     assert pickup_flow._get(handed).id == stored.id
 
@@ -158,16 +141,15 @@ def test_the_steps_only_touch_the_pilots_rows_and_ids(user, team):
     assert pickup_flow._store(handed, _req(user, team), NOW).id == handed      # a rerun of a stored write still answers
 
 
-def test_a_cancel_and_the_timed_by_lookup_on_an_object_row(user, team):
+def test_a_cancel(user, team):
     pickup_id = pickup_flow._next_id()
     pickup_flow._store(pickup_id, _req(user, team), NOW)
-    assert pickups._timed_by(team.team_id, pickup_id) == "restate"
-    assert pickups._timed_by(team.team_id + 1000, pickup_id) is None
+    assert pickups._cancel_pickup(team.team_id + 1000, pickup_id, NOW) is None
     prior, row = pickups._cancel_pickup(team.team_id, pickup_id, NOW)
-    assert (prior, row.status) == ("pending", "cancelled") and _pickup_due() == {}
+    assert (prior, row.status) == ("pending", "cancelled")
 
 
-def test_hold_back_pushes_only_the_due_object_row(user, team):
+def test_hold_back_pushes_only_a_due_row(user, team):
     pickup_id = pickup_flow._next_id()
     pickup_flow._store(pickup_id, _req(user, team), NOW)
     assert pickup_flow._hold_back(pickup_id, NOW, NOW + pickups.RETRY) == 1
@@ -176,18 +158,10 @@ def test_hold_back_pushes_only_the_due_object_row(user, team):
     assert pickup_flow._hold_back(pickup_id, NOW, NOW + pickups.RETRY) == 0   # not due any more
 
 
-def test_flipping_a_row_back_to_the_events_records_its_due_event(user, team):
-    pickup_id = pickup_flow._next_id()
-    pickup_flow._store(pickup_id, _req(user, team), NOW)
-    ScheduledPickup.update(timed_by="events").where(ScheduledPickup.id == pickup_id).execute()
-    assert _pickup_due() == {pickup_id: NOW - timedelta(minutes=1)}
-    ScheduledPickup.update(timed_by="restate").where(ScheduledPickup.id == pickup_id).execute()
-    assert _pickup_due() == {}                                                # and back: the event is dropped
-
-
 def test_0077_rollback_and_forward(user, team):
     pickup_id = pickup_flow._next_id()
     pickup_flow._store(pickup_id, _req(user, team), NOW)
+    db.execute_sql(OFF_FLOWS)                                                 # as yoyo would: the newest first
     db.execute_sql(ROLLBACK)
     cols = {r[0] for r in db.execute_sql(
         "SELECT column_name FROM information_schema.columns "
@@ -195,6 +169,6 @@ def test_0077_rollback_and_forward(user, team):
     assert "timed_by" not in cols
     assert _pickup_due() == {pickup_id: NOW - timedelta(minutes=1)}           # back on the bus, at its time
     db.execute_sql(FORWARD)
-    row = ScheduledPickup.get_by_id(pickup_id)
-    assert pickup_flow._get(pickup_id) is None                                # an event-timed row now
-    assert row.timed_by == "events" and _pickup_due() == {pickup_id: NOW - timedelta(minutes=1)}
+    assert ScheduledPickup.get_by_id(pickup_id).timed_by == "events"
+    db.execute_sql(IN_FLOWS)
+    assert ScheduledPickup.get_by_id(pickup_id).timed_by == "restate" and _pickup_due() == {}

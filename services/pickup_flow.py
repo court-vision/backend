@@ -1,26 +1,26 @@
 """
-A scheduled pickup as a durable flow on Restate (Backboard row `restate-flows`, step 1: the pilot).
+A scheduled pickup as a durable flow on Restate (Backboard row `restate-flows`).
 
-On a pilot team (services/flows_client.py) a pickup is a command, not a row with a due event:
+A pickup is a command: nothing scans for due rows, and nothing on a clock or an event bus tries one.
 
-    the desk     POST /teams/{id}/pickups        ScheduledPickupService.schedule checks it, as for any team
+    the desk     POST /teams/{id}/pickups        ScheduledPickupService.schedule checks it
     backend  ->  Restate  Pickup/{id}/schedule   `schedule` here: an id from the sequence, then the call
-    flows    ->  backend  /flows/pickups/{id}/write      `write`: the row, timed_by restate (an upsert by id)
+    flows    ->  backend  /flows/pickups/{id}/write      `write`: the row (an upsert by id)
     flows:   a timer for the row's first attempt, held by Restate
-    flows    ->  backend  /flows/pickups/{id}/attempt    `attempt`, at that time: the executor's own attempt
+    flows    ->  backend  /flows/pickups/{id}/attempt    `attempt`, at that time
     flows:   a timer for the next attempt while the row is pending, or done
 
 The commands, the steps' messages and what each means are in schemas/flows.py; the flows service's
-types are generated from there (api/contract.py).
+types are generated from there (api/contract.py). A pickup a stream lane schedules is stored by the
+lane's own step (services/lane_flow.py), and the lane's flow tells the Pickup object when it is due.
 
 A cancel is a command too (`cancel` -> Pickup/{id}/cancel -> `cancel_step`), so the object drops its
-timer and nothing fires for a cancelled pickup. The row records no due event (migration 0077) and
-the executor's runs leave it alone: the Pickup object is the only thing that says when it is tried.
+timer and nothing fires for a cancelled pickup.
 
 The step routes are safe to call twice, which is what lets Restate rerun a step after a crash:
 `write` returns the stored row for an id it already has, `cancel_step` says a cancelled row is no
-longer pending, and `attempt` claims the row as the executor does (bumping `attempts` fences it), so
-a rerun finds it settled, or held by the attempt that is still running, and says so.
+longer pending, and `attempt` claims the row (bumping `attempts` fences it), so a rerun finds it
+settled, or held by the attempt that is still running, and says so.
 
 A command whose answer never comes back (Restate unreachable, or still retrying the write when the
 wait runs out) is settled here, in one statement: the row stays if the write got in, and otherwise
@@ -30,29 +30,21 @@ its own, so a caller cancelled meanwhile can't skip it, and the desk gets the ro
 is this command's. A cancel Restate doesn't answer cancels the row here (`cancel_step`): the
 object's timer then finds it ended.
 
-The step routes take the pipeline token, and hold the pilot's bounds by themselves. `write` stores
-only while the pilot is on and only for its teams (so switching it off fences a command still in
-flight), only under an id the sequence has handed out (it never takes one a later insert needs),
-never for an id stored for anyone else, and never a drop of a player an active stream lane holds
-(the desk checked that first; the write checks again). `cancel_step` and `attempt` only touch rows
-the Pickup object times, and answer not_found for any other id.
-
-To switch the pilot off: remove RESTATE_INGRESS_URL from the api and wait for that deploy, so no
-write is taken any more; then the update in migration 0077's header puts pending rows back on the
-events, and the attempts their timers still make find no row of theirs.
+The step routes take the pipeline token. `write` stores only under an id the sequence has handed out
+(it never takes one a later insert needs), never for an id stored for anyone else, and never a drop
+of a player an active stream lane holds (the desk checked that first; the write checks again).
 """
 
 from __future__ import annotations
 
 import asyncio
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from peewee import IntegrityError
 from pydantic import ValidationError
 
-from core.errors import AuthorizationError
 from core.logging import get_logger
 from core.settings import settings
 from db.base import db, run_db
@@ -66,8 +58,8 @@ from schemas.flows import (
     PickupRefusal,
     SchedulePickup,
 )
-from schemas.scheduled_pickup import PickupResult, PickupRunData, ScheduledPickup
-from services import flows_client
+from schemas.scheduled_pickup import ScheduledPickup
+from services import flow_emails, flows_client
 from services.scheduled_pickup_service import (
     CANCELLED,
     IN_PROGRESS,
@@ -79,14 +71,16 @@ from services.scheduled_pickup_service import (
     ScheduledPickupService,
     _cancel_pickup,
     _claim_due,
+    _due_clause,
     _invalid,
     _lane_holders,
     _model,
-    _timed_by,
     to_schema,
 )
 
 log = get_logger("pickup_flow")
+
+TEAM_BUSY = timedelta(seconds=5)     # another of the team's pickups is being attempted: this one looks again then
 
 # What the cancel step answers (`cancel_step`), so what the cancel command can.
 CANCEL_OUTCOMES: tuple[PickupOutcome, ...] = ("cancelled", "not_pending", "in_progress", "not_found")
@@ -110,9 +104,8 @@ def _handed_out(pickup_id: int) -> bool:
 
 
 def _get(pickup_id: int):
-    """The row under `pickup_id`, if the Pickup object times it."""
     Row = _model()
-    return Row.get_or_none((Row.id == pickup_id) & (Row.timed_by == RESTATE))
+    return Row.get_or_none(Row.id == pickup_id)
 
 
 def _fields(pickup_id: int, req: SchedulePickup, now: datetime) -> dict[str, Any]:
@@ -132,7 +125,7 @@ def _same(row: Any, req: SchedulePickup) -> bool:
     another day, or one Dime made where the owner didn't)."""
     return (row.team_id == req.team_id and row.user_id == req.user_id and row.add_player_id == req.add_player_id
             and row.drop_player_id == req.drop_player_id and row.scoring_period_id == req.scoring_period_id
-            and bool(row.made_by_autopilot) == req.made_by_autopilot and row.timed_by == RESTATE)
+            and bool(row.made_by_autopilot) == req.made_by_autopilot)
 
 
 def _store(pickup_id: int, req: SchedulePickup, now: datetime):
@@ -204,12 +197,10 @@ def _settle_soon(pickup_id: int, req: SchedulePickup, why: str) -> asyncio.Task:
 
 
 def _hold_back(pickup_id: int, now: datetime, until: datetime) -> int:
-    """Roster writes are off: a due row waits RETRY without an attempt counted, as the executor's
-    runs push theirs back."""
+    """Roster writes are off: a due row waits without an attempt counted."""
     Row = _model()
-    due = ((Row.id == pickup_id) & (Row.status == PENDING) & (Row.timed_by == RESTATE) & (Row.not_before_at <= now)
-           & (Row.next_attempt_at.is_null(True) | (Row.next_attempt_at <= now)))
-    return Row.update(next_attempt_at=until, reason="writes_disabled", updated_at=now).where(due).execute()
+    return (Row.update(next_attempt_at=until, reason="writes_disabled", updated_at=now)
+            .where((Row.id == pickup_id) & _due_clause(Row, now)).execute())
 
 
 # ------------------------------- answers ------------------------------- #
@@ -223,10 +214,15 @@ def due_at(row: Any) -> Optional[datetime]:
     return max(row.not_before_at, row.next_attempt_at or row.not_before_at)
 
 
-def answer(outcome: PickupOutcome, row: Any = None, error: Optional[PickupRefusal] = None) -> PickupAnswer:
-    """The row goes as the desk shows it: the flow passes it on unread, and `_row` reads it back."""
+def answer(outcome: PickupOutcome, row: Any = None, error: Optional[PickupRefusal] = None,
+           not_before: Optional[datetime] = None) -> PickupAnswer:
+    """The row goes as the desk shows it: the flow passes it on unread, and `_row` reads it back.
+    `not_before`: a pending row isn't due sooner than this."""
+    due = due_at(row) if row is not None else None
+    if due is not None and not_before is not None:
+        due = max(due, not_before)
     return PickupAnswer(outcome=outcome, pickup=to_schema(row).model_dump(mode="json") if row is not None else None,
-                        due_at=due_at(row) if row is not None else None, error=error)
+                        due_at=due, error=error)
 
 
 def _row(got: PickupAnswer) -> Optional[ScheduledPickup]:
@@ -257,8 +253,8 @@ async def schedule(req: SchedulePickup) -> ScheduledPickup:
     no usable answer came and the pickup isn't stored (it never will be: `_settle`)."""
     pickup_id = await run_db("pickup_flow.next_id", _next_id)
     try:
-        got = await flows_client.call(PICKUP_SCHEDULE, pickup_id, req,
-                                      idempotency_key=f"pickup-{pickup_id}-schedule")
+        got = await flows_client.run(PICKUP_SCHEDULE, pickup_id, req, step=lambda: write(pickup_id, req),
+                                     idempotency_key=f"pickup-{pickup_id}-schedule")
         if got.outcome == "duplicate":
             raise ScheduledPickupDuplicate()
         if got.outcome == "refused" and got.error is not None:
@@ -283,8 +279,9 @@ async def cancel(team_id: int, pickup_id: int) -> tuple[PickupOutcome, Optional[
     own step would: the owner can always call a pickup off, and a timer the object still holds then
     finds it ended and stops."""
     try:
-        got = await flows_client.call(PICKUP_CANCEL, pickup_id, CancelPickup(team_id=team_id),
-                                      idempotency_key=f"pickup-{pickup_id}-cancel-{uuid.uuid4()}")
+        got = await flows_client.run(PICKUP_CANCEL, pickup_id, CancelPickup(team_id=team_id),
+                                     step=lambda: cancel_step(pickup_id, team_id),
+                                     idempotency_key=f"pickup-{pickup_id}-cancel-{uuid.uuid4()}")
         return got.outcome, _read(PICKUP_CANCEL, pickup_id, got, *CANCEL_OUTCOMES)
     except flows_client.FlowsUnavailable:
         log.warning("scheduled_pickup_cancel_unanswered", pickup_id=pickup_id, team_id=team_id)
@@ -296,8 +293,6 @@ async def cancel(team_id: int, pickup_id: int) -> tuple[PickupOutcome, Optional[
 
 
 async def write(pickup_id: int, req: SchedulePickup) -> PickupAnswer:
-    if not flows_client.pickups_in_flows(req.team_id):
-        raise AuthorizationError("NOT_IN_FLOWS", "This team's pickups aren't timed by the flows service")
     if not await run_db("pickup_flow.handed_out", _handed_out, pickup_id):
         log.error("scheduled_pickup_id_not_handed_out", pickup_id=pickup_id, team_id=req.team_id)
         return answer("conflict", error=PickupRefusal(error_code="SCHEDULED_PICKUP_ID_TAKEN",
@@ -315,46 +310,40 @@ async def write(pickup_id: int, req: SchedulePickup) -> PickupAnswer:
         return answer("conflict", error=PickupRefusal(error_code="SCHEDULED_PICKUP_ID_TAKEN",
                                                       message="That id is another pickup's"))
     log.info("scheduled_pickup_stored", pickup_id=pickup_id, team_id=row.team_id, add=row.add_player_id,
-             drop=row.drop_player_id, day=row.scoring_period_id, not_before_at=row.not_before_at.isoformat(),
-             timed_by=row.timed_by)
+             drop=row.drop_player_id, day=row.scoring_period_id, not_before_at=row.not_before_at.isoformat())
     return answer("stored", row)
 
 
 async def cancel_step(pickup_id: int, team_id: int) -> PickupAnswer:
-    if await run_db("pickup_flow.timed_by", _timed_by, team_id, pickup_id) != RESTATE:
-        return answer("not_found")   # not this team's, or not a row the Pickup object times
     found = await run_db("pickup_flow.cancel", _cancel_pickup, team_id, pickup_id, datetime.now(timezone.utc))
     if found is None:
         return answer("not_found")
     prior, row = found
     if prior == PENDING:
-        log.info("scheduled_pickup_cancelled", team_id=team_id, pickup_id=pickup_id, timed_by=RESTATE)
+        log.info("scheduled_pickup_cancelled", team_id=team_id, pickup_id=pickup_id)
         return answer("cancelled", row)
     return answer("in_progress" if prior == IN_PROGRESS else "not_pending", row)
 
 
 async def attempt(pickup_id: int) -> PickupAnswer:
-    """One attempt at the row, made as the executor makes one (ScheduledPickupService.attempt_claimed),
-    and the owner emailed when it settles. `waiting` when it isn't due yet or another attempt holds it,
-    `settled` when it had already ended (a rerun of this step finds it so)."""
-    from services.clock_jobs import email_settled
-
+    """One attempt at the row, if it is due, and the owner emailed when it settles. `waiting` when it
+    isn't due yet, another attempt holds it or another of the team's pickups is being made, `settled`
+    when it had already ended (a rerun of this step finds it so)."""
     now = datetime.now(timezone.utc)
     if not settings.roster_writes_enabled:
         await run_db("pickup_flow.hold_back", _hold_back, pickup_id, now, now + RETRY)
-        rows = []
+        claimed = None
     else:
-        rows = await run_db("pickup_flow.claim", _claim_due, now, None, [pickup_id], (), RESTATE)
-    results: list[PickupResult] = []
-    for row in rows:
-        result = await ScheduledPickupService.attempt_claimed(row, now)
-        if result is not None:
-            results.append(result)
-    if results:
-        await email_settled(PickupRunData(ran=True, due=len(rows), results=results), results)
+        claimed = await run_db("pickup_flow.claim", _claim_due, now, pickup_id)
+    if claimed is not None:
+        result = await ScheduledPickupService.attempt_claimed(claimed, now)
+        if result is not None:   # None: the row stopped being this attempt's, and its holder reports it
+            await flow_emails.pickup_result(result)
     row = await run_db("pickup_flow.get", _get, pickup_id)
     if row is None:
         return answer("not_found")
-    if rows:
+    if claimed is not None:
         return answer("attempted", row)
-    return answer("waiting" if row.status == PENDING else "settled", row)
+    # Still due, so held up by the team's other pickup: soon, but not at once
+    return answer("waiting" if row.status == PENDING else "settled", row,
+                  not_before=datetime.now(timezone.utc) + TEAM_BUSY)
