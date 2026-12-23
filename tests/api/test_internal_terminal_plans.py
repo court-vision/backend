@@ -593,7 +593,7 @@ def test_ir_is_a_lineup_write(authed_client, owned, week, auto, writes):
 def test_auto_takes_todays_fill_from_the_lineup_editor(authed_client, owned, week, planner, auto, op, day, filled):
     plan(authed_client, op, day=day)
     assert auto.fills == int(filled)
-    assert planner.asked[0][1]["ask"].get("today") == ([[5104157, 11]] if filled else None)
+    assert planner.asked[0][1]["ask"].get("today") == ([(5104157, 11)] if filled else None)
 
 
 @pytest.mark.api

@@ -638,7 +638,7 @@ async def _planned(team: OwnedTeamContext, team_name: str, op: features.WriteOp,
 
 def _fills_today(op: features.WriteOp, day: Optional[int], week: Week) -> bool:
     """Whether an op asks for today's best lineup, which the lineup editor plans (`_today_plan`)."""
-    return op["kind"] == "auto" and (op["week"] or day in (None, week.body["today_day"])) \
+    return op["kind"] == "auto" and (op.get("week") or day in (None, week.body["today_day"])) \
         and _board_today(week) is not None
 
 
