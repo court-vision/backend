@@ -8,6 +8,7 @@ of the reads:
     POST /week/sample/desk/market  -> market(ask)     POST /teams/{id}/desk/market
     POST /week/sample/actions      -> actions(ask)    GET  /teams/{id}/actions
     POST /week/sample/lane-plan    -> lane_plan(ask)  POST /teams/{id}/stream-lanes/plan
+    POST /week/sample/terminal/..  -> terminal(what, ask)   GET /terminal/{id}/{what}, all but the news
 
 The features service works them out as it does a real team's. It is given the sample's own prices: its
 engine knows these players at today's.
@@ -41,8 +42,9 @@ from schemas.stream_lane import (
     StreamLanePlanOther,
     StreamLanePlanResp,
 )
+from schemas.terminal_reads import SampleRead, SampleReadReq, TerminalReadResp
 from schemas.week_desk import WeekDeskBase, WeekDeskMarketResp
-from services import day_plan, fantasy_client, week_desk
+from services import day_plan, fantasy_client, team_week, terminal_reads, week_desk
 from services.acquisitions import budget_block
 from services.daily_actions_service import (
     STREAMABLE_RATIO,
@@ -136,8 +138,8 @@ async def desk(ask: SampleDeskReq) -> SampleDeskResp:
         lanes=StreamLaneListData(open=list(state.lanes), recent=list(state.ended)), protected=sorted(state.protected)))
 
 
-def _pool(state: sample.State, day: Optional[int]) -> list[dict[str, Any]]:
-    """The week's free agents, or those who play on `day`, priced for it."""
+def _pool(state: sample.State, day: Optional[int]) -> list[Any]:
+    """The week's free agents, or those who play on `day`, priced for it (`dumped`)."""
     found = state.free_agents()
     if day is not None:
         found = [f.model_copy(update={"live_day": f.live_values[f.game_days.index(day)]})
@@ -241,6 +243,39 @@ async def lane_plan(ask: SampleLaneReq) -> StreamLanePlanResp:
             end_date=days[-1].nba_date, first_decision_at=max(sample.window_for(first).not_before_at, now),
             projection=mine, others=[StreamLanePlanOther(lane_id=o.id, holder=o.holder, projection=p)
                                      for o, p in zip(together, shared)]))
+
+
+async def terminal(what: SampleRead, ask: SampleReadReq) -> TerminalReadResp:
+    """What the terminal reads of the sample team. No chance to win: the sample's prices are its own."""
+    team_week.check_tz(ask.tz)
+    if what == "today":
+        found = (await actions(ask)).data
+        assert found is not None                # the sample always has a today
+        moves = terminal_reads.todays_moves(found, ask.tz)
+        return TerminalReadResp(status=ApiStatus.SUCCESS, message="Sample team", data=moves.model_dump(mode="json"))
+    state = sample.after(ask.sent)
+    week = _week(state)
+    pool = _pool(state, None) if what == "fa" else []
+    slate: list[features.NbaGame] = []
+    pickups: list[features.StoredPickup] = []
+    read: features.ReadAsk
+    if what == "matchup":
+        read = {"what": "matchup", "day": ask.day}
+    elif what == "fa":
+        read = {"what": "free_agents", "day": ask.day, "pos": ask.pos, "n": ask.n, "status": ask.status}
+    elif what == "roster":
+        read = {"what": "roster", "them": ask.them}
+    elif what == "games":
+        on = terminal_reads.night(ask.when, sample.DATES[sample.TODAY])
+        read, slate = {"what": "games", "date": on.isoformat()}, sample.games(on)
+    else:
+        read = {"what": "pickups"}
+        pickups = terminal_reads.pickup_rows(ScheduledPickupListData(pending=list(state.pickups)))
+    answer = await week_desk.read_out(week, _facts(state, week, WeekDeskBase(), pool), read, CONTEXT, tz=ask.tz,
+                                      pool=pool, games=slate, pickups=pickups)
+    if what == "matchup":
+        answer = {**answer, "chance": None, "age": 0}
+    return TerminalReadResp(status=ApiStatus.SUCCESS, message="Sample team", data=answer)
 
 
 def about() -> SampleWeekResp:

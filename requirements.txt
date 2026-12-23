@@ -45,7 +45,7 @@ cv-core @ https://github.com/court-vision/cv-core/archive/19e38783d29d370b3f636d
 # The shape of every message that crosses a service: the features service's, generated from the
 # contract its CI publishes (services/fantasy_client.py). A field changes in features, never here;
 # this pin moves to read it
-typestry @ https://github.com/court-vision/typestry/archive/c935bacee15202d73c8bf309edec68dfbac260f0.tar.gz
+typestry @ https://github.com/court-vision/typestry/archive/56016102397f9397c5f669fb453bf06e7313edaa.tar.gz
 cryptography==50.0.0
 # Web push for alerts (cv_core.web_push, migration 0074): pywebpush and what it signs and
 # encrypts with; aiohttp, requests and cryptography above are its other needs

@@ -144,7 +144,7 @@ def test_a_time_zone_that_isn_t_one_is_refused(authed_client, owned, facts, monk
 @pytest.mark.api
 def test_the_terminal_s_week_with_the_market_names_its_free_agents(authed_client, owned, facts, monkeypatch):
     from services import week_desk
-    asked = serve(monkeypatch, {"/v1/week": week_answer})
+    asked = serve(monkeypatch, {features.TEAM_WEEK: week_answer})
     pools = []
 
     async def pool(team, day):
@@ -163,7 +163,7 @@ def test_the_terminal_s_week_with_the_market_names_its_free_agents(authed_client
 @pytest.mark.api
 def test_the_terminal_s_week_without_the_market_reads_no_free_agents(authed_client, owned, facts, monkeypatch):
     from services import week_desk
-    asked = serve(monkeypatch, {"/v1/week": week_answer})
+    asked = serve(monkeypatch, {features.TEAM_WEEK: week_answer})
 
     async def pool(team, day):
         raise AssertionError("the market was read")
@@ -177,7 +177,7 @@ def test_the_terminal_s_week_without_the_market_reads_no_free_agents(authed_clie
 def test_a_bye_with_the_market_has_no_week_even_when_the_search_fails(authed_client, owned, facts, monkeypatch):
     from core.errors import ServiceUnavailableError
     from services import week_desk
-    asked = serve(monkeypatch, {"/v1/week": week_answer})
+    asked = serve(monkeypatch, {features.TEAM_WEEK: week_answer})
 
     async def pool(team, day):
         raise ServiceUnavailableError("STREAMERS_UNAVAILABLE", "The free agents can't be read just now.")

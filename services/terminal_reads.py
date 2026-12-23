@@ -1,0 +1,331 @@
+"""
+What the terminal reads to manage a team day to day, one command each:
+
+    today     what to do today: who to start, who to move to IR and off it, who to pick up
+    matchup   the score, the chance to win, the categories and one day spot against spot
+    fa        the free agents by what each adds to the week, or to a day they play
+    roster    a side's players, their games this week, their health and what is up with them
+    games     a night's games, and who of the matchup plays in each
+    pickups   the pickups scheduled, what became of the last week's, and the adds left
+    news      one player's verdict and latest items, or the latest on your roster
+
+    GET /v1/internal/terminal/{team_id}/{command}      a team's
+    GET /v1/terminal/games, /v1/terminal/news          outside a team
+    POST /v1/week/sample/terminal/{command}            the demo's (services/sample_week/desk.py)
+
+Today's moves are the Week desk's own list (`daily_actions_service`), and the news is read here. The
+rest is worked out by the features service on the team's week as ESPN holds it
+(`week_desk.terminal_read`, `typestry.features.TerminalRead`): the facts are read here. What an ask can't be
+answered with is refused in the words the terminal prints. Times are in the reader's zone (`tz`).
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Literal, Mapping, Optional, Sequence
+from zoneinfo import ZoneInfo
+
+from typestry import features
+
+from api.deps import OwnedTeamContext, load_owned_league_info
+from core.errors import BadRequestError, NotFoundError, ServiceUnavailableError
+from core.logging import get_logger
+from core.nba_calendar import nba_date_et
+from db.base import run_db
+from db.models.nba.players import Player
+from schemas.common import ApiStatus
+from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData
+from schemas.matchup import LiveMatchupData
+from schemas.scheduled_pickup import ScheduledPickupListData
+from schemas.terminal_reads import (
+    FaStatus,
+    TerminalMove,
+    TerminalMovePlayer,
+    TerminalNews,
+    TerminalNewsItem,
+    TerminalNewsPlayer,
+    TerminalNewsResp,
+    TerminalReadResp,
+    TerminalToday,
+    TerminalTodayResp,
+    TerminalVerdict,
+)
+from services import matchup_whatif, news_service, team_week, week_desk
+from services.availability_service import SOURCE_WORDS
+from services.daily_actions_service import DailyActionsService
+from services.fantasy_client import dumped
+from services.games_service import GamesService
+from services.scheduled_pickup_service import ScheduledPickupService
+
+log = get_logger("terminal_reads")
+
+ET = "America/New_York"
+# How far back the news goes: a player's items, a roster's, and the league's.
+PLAYER_DAYS = 14
+ROSTER_HOURS = 72
+LEAGUE_HOURS = 24
+NEWS_DEFAULT = 10
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+
+
+def _done(data: Optional[Mapping[str, Any]], message: str) -> TerminalReadResp:
+    return TerminalReadResp(status=ApiStatus.SUCCESS, message=message, data=None if data is None else dict(data))
+
+
+async def _read(team: OwnedTeamContext, ask: features.ReadAsk, tz: Optional[str], *, strict: bool = True,
+                pool: bool = False, pickups: Sequence[features.StoredPickup] = ()) -> TerminalReadResp:
+    """One read of the week, today's lineup as it is now; without `strict`, the one held will do."""
+    team_week.check_tz(tz)
+    found = await week_desk.terminal_read(team, ask, strict=strict, tz=tz, pool=pool, pickups=pickups)
+    if isinstance(found, week_desk.NoWeek):
+        return TerminalReadResp(status=found.status, message=found.message, data=None)
+    return _done(found[1], "Read")
+
+
+# ------------------------------- today's moves ------------------------------- #
+
+_ET_CLOCK = re.compile(r"\b(\d{1,2}):(\d\d) ([AP])M\b")
+
+
+def _local_clocks(text: Optional[str], on: Optional[date], tz: Optional[str]) -> Optional[str]:
+    """A sentence's Eastern times ("7:30 PM") on the reader's clock, as the other commands write them ("6:30P")."""
+    if text is None or on is None:
+        return text
+
+    def local(found: re.Match[str]) -> str:
+        hour = int(found[1]) % 12 + (12 if found[3] == "P" else 0)
+        at = datetime(on.year, on.month, on.day, hour, int(found[2]), tzinfo=ZoneInfo(ET))
+        return _clock(at.astimezone(ZoneInfo(tz or ET)))
+    return _ET_CLOCK.sub(local, text)
+
+
+def _move_player(p: DailyActionPlayer) -> TerminalMovePlayer:
+    return TerminalMovePlayer(name=p.name, nba_id=p.nba_player_id, espn_id=p.player_id)
+
+
+def _write_of(a: DailyAction) -> Optional[Literal["start", "swap", "add"]]:
+    """The one command that makes a move: `start` for an open spot, `swap` for two players trading
+    theirs, `add` for a pickup. None for a longer chain of moves, or one to IR or off it."""
+    if a.transaction is not None:
+        return "add"
+    if a.kind not in ("start", "scratch"):
+        return None
+    if len(a.moves) == 1:
+        return "start"
+    if len(a.moves) == 2 and a.counterpart is not None:
+        one, two = a.moves
+        if (one.from_slot_id, one.to_slot_id) == (two.to_slot_id, two.from_slot_id):
+            return "swap"
+    return None
+
+
+def todays_moves(found: DailyActionsData, tz: Optional[str]) -> TerminalToday:
+    """The Week desk's moves for today, each with the command that makes it."""
+    on = date.fromisoformat(found.nba_date) if found.nba_date else None
+    moves = []
+    for a in found.actions:
+        write = _write_of(a)
+        moves.append(TerminalMove(
+            kind=a.kind, title=a.title, detail=_local_clocks(a.detail, on, tz), write=write,
+            player=_move_player(a.player),
+            other=_move_player(a.counterpart) if a.counterpart is not None and write in ("swap", "add") else None))
+    return TerminalToday(day=_short(found.nba_date, weekday=True), moves=moves,
+                         idle=[p.name for p in found.unfilled], adds_blocked=found.adds_blocked,
+                         no_pool=found.streamers_error is not None)
+
+
+async def today(team: OwnedTeamContext, tz: Optional[str]) -> TerminalTodayResp:
+    team_week.check_tz(tz)
+    found = await DailyActionsService.read(team, await load_owned_league_info(team))
+    if found.data is None or found.data.lineup is None:         # a provider whose lineups aren't read
+        return TerminalTodayResp(status=found.status, message=found.message, data=None)
+    data = todays_moves(found.data, tz)
+    return TerminalTodayResp(status=ApiStatus.SUCCESS, message=f"{len(data.moves)} moves", data=data)
+
+
+# ------------------------------- the week ------------------------------- #
+
+
+async def _chance(team: OwnedTeamContext, week: week_desk.Week) -> Optional[float]:
+    """The chance you win the week, both rosters' games left priced by the engine; none when it
+    can't be told."""
+    live = week.body["live"]
+    if live is None:
+        return None
+    found = await matchup_whatif.projection(LiveMatchupData(**live), await load_owned_league_info(team), team.team_id,
+                                            caller="terminal", live=True)
+    return None if found is None or found.chance_before is None else round(found.chance_before, 3)
+
+
+async def matchup(team: OwnedTeamContext, day: Optional[int], tz: Optional[str]) -> TerminalReadResp:
+    """The matchup, with `chance` and how many seconds ago its scores were read (`age`)."""
+    team_week.check_tz(tz)
+    found = await week_desk.terminal_read(team, {"what": "matchup", "day": day}, strict=True, tz=tz)
+    if isinstance(found, week_desk.NoWeek):
+        return TerminalReadResp(status=found.status, message=found.message, data=None)
+    week, answer = found
+    return _done({**answer, "chance": await _chance(team, week), "age": max(0, round(time.time() - week.read_at / 1000))},
+                 "Matchup")
+
+
+async def free_agents(team: OwnedTeamContext, *, day: Optional[int], pos: Optional[str], n: Optional[int],
+                      status: Optional[FaStatus], tz: Optional[str]) -> TerminalReadResp:
+    return await _read(team, {"what": "free_agents", "day": day, "pos": pos, "n": n, "status": status}, tz, pool=True)
+
+
+async def roster(team: OwnedTeamContext, them: bool, tz: Optional[str]) -> TerminalReadResp:
+    return await _read(team, {"what": "roster", "them": them}, tz)
+
+
+def pickup_rows(found: Optional[ScheduledPickupListData]) -> list[features.StoredPickup]:
+    """The pickups as the service takes them: those still to be made, then the last week's."""
+    return [dumped(p) for p in (*found.pending, *found.recent)] if found is not None else []
+
+
+async def pickups(team: OwnedTeamContext, tz: Optional[str]) -> TerminalReadResp:
+    listed = await ScheduledPickupService.list_for_team(team)
+    return await _read(team, {"what": "pickups"}, tz, strict=False, pickups=pickup_rows(listed.data))
+
+
+# ------------------------------- a night's games ------------------------------- #
+
+
+def night(when: Optional[str], today: date) -> date:
+    """The date a word names: today (or tonight), yesterday, tomorrow, a weekday (the next one, today
+    counted), 12/25 (the nearest one) or 2026-12-25. A 400 NIGHT_INVALID for anything else."""
+    word = (when or "today").strip().lower()
+    near = {"today": 0, "tonight": 0, "yesterday": -1, "tomorrow": 1, "tmrw": 1}
+    if word in near:
+        return today + timedelta(days=near[word])
+    if len(word) >= 3:
+        for i, name in enumerate(WEEKDAYS):
+            if name.startswith(word):
+                return today + timedelta(days=(i - today.weekday()) % 7)
+    try:
+        if found := re.fullmatch(r"(\d{1,2})[/-](\d{1,2})", word):
+            month, day = int(found[1]), int(found[2])
+            years = [_on(today.year + k, month, day) for k in (-1, 0, 1)]
+            return min((d for d in years if d is not None), key=lambda d: abs((d - today).days))
+        return date.fromisoformat(word)
+    except ValueError:
+        raise BadRequestError("NIGHT_INVALID", f"no night named {when}: today, tomorrow, yesterday, a weekday, "
+                                               "12/25 or 2026-12-25") from None
+
+
+def _on(year: int, month: int, day: int) -> Optional[date]:
+    try:
+        return date(year, month, day)
+    except ValueError:
+        return None
+
+
+async def _slate(on: date) -> list[features.NbaGame]:
+    found = await GamesService.get_games_on_date(on)
+    if found.data is None:
+        raise ServiceUnavailableError("GAMES_UNAVAILABLE", "The games couldn't be read just now. Try again in a minute.")
+    return [dumped(g) for g in found.data.games]
+
+
+async def games(team: Optional[OwnedTeamContext], when: Optional[str], tz: Optional[str]) -> TerminalReadResp:
+    """A night's games; in a team, with who of its matchup plays in each when the night is one of the
+    week's. A week that can't be read leaves the games alone."""
+    team_week.check_tz(tz)
+    on = night(when, nba_date_et())
+    slate = await _slate(on)
+    ask: features.ReadAskGames = {"what": "games", "date": on.isoformat()}
+    if team is not None:
+        try:
+            found = await week_desk.terminal_read(team, ask, read="live", tz=tz, games=slate)
+        except Exception as exc:
+            log.warning("terminal_games_team_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
+        else:
+            if not isinstance(found, week_desk.NoWeek):
+                return _done(found[1], f"{len(slate)} games")
+    return _done(await week_desk.read_out(None, {}, ask, {}, tz=tz, games=slate), f"{len(slate)} games")
+
+
+# ------------------------------- the news ------------------------------- #
+
+
+def _clock(wall: datetime) -> str:
+    return f"{wall.hour % 12 or 12}:{wall.minute:02}{'P' if wall.hour >= 12 else 'A'}"
+
+
+def moment(at: Optional[datetime], tz: Optional[str], now: datetime) -> Optional[str]:
+    """When something was, on the reader's clock: "3:12P" today, "Tue 3:12P" this week, "12/14" before."""
+    if at is None:
+        return None
+    zone = ZoneInfo(tz or ET)
+    wall, here = at.astimezone(zone), now.astimezone(zone)
+    clock = _clock(wall)
+    days = (here.date() - wall.date()).days
+    if days == 0:
+        return clock
+    return f"{wall:%a} {clock}" if 0 < days < 7 else f"{wall.month}/{wall.day}"
+
+
+def _short(day: Optional[str], weekday: bool = False) -> Optional[str]:
+    if not day:
+        return None
+    on = date.fromisoformat(day)
+    return f"{on:%a} {on.month}/{on.day}" if weekday else f"{on.month}/{on.day}"
+
+
+def _verdict(found: Optional[Mapping[str, Any]], tz: Optional[str], now: datetime) -> Optional[TerminalVerdict]:
+    if found is None:
+        return None
+    changed = found["changed_at"]
+    return TerminalVerdict(
+        word=found["verdict"].replace("_", " "), day=_short(found["game_date"], weekday=True) if found["has_game"] else None,
+        why=found["reason"], source=SOURCE_WORDS.get(found["decided_by"], found["decided_by"]),
+        back=_short(found["expected_return"]), since=moment(changed and datetime.fromisoformat(changed), tz, now))
+
+
+def _item(item: news_service.Item, tz: Optional[str], now: datetime, *, body: bool) -> TerminalNewsItem:
+    return TerminalNewsItem(
+        at=moment(item.published_at, tz, now), source=item.source, kind=item.kind, headline=item.headline, url=item.url,
+        body=item.view(body_chars=news_service.BODY_CHARS)["body"] if body else None,
+        players=[TerminalNewsPlayer(name=name, nba_id=pid) for pid, name in item.players])
+
+
+def _player(nba_id: Optional[int], espn_id: Optional[int]) -> Optional[Player]:
+    return Player.get_or_none(Player.id == nba_id if nba_id is not None else Player.espn_id == espn_id)
+
+
+def _rostered(week: week_desk.Week) -> list[int]:
+    """The NBA ids of the players on your roster now."""
+    now = week.body["live"] or week.body["matchup"]
+    rows: Sequence[Mapping[str, Any]] = now["your_team"]["roster"] if now else []
+    if not rows:
+        ahead = [d for d in week.body["week"]["days"] if d["day_type"] != "past"] or week.body["week"]["days"][-1:]
+        rows = ahead[0]["your_team"]["roster"] if ahead else []
+    return [r["nba_player_id"] for r in rows if r.get("nba_player_id")]
+
+
+async def news(team: Optional[OwnedTeamContext], *, player: Optional[int] = None, espn_id: Optional[int] = None,
+               n: Optional[int] = None, tz: Optional[str] = None) -> TerminalNewsResp:
+    """One player's verdict and latest items (`player` his NBA id, or `espn_id`); with neither, the
+    latest on the team's roster, or outside a team the league's."""
+    team_week.check_tz(tz)
+    now, limit = datetime.now(timezone.utc), n or NEWS_DEFAULT
+    if player is not None or espn_id is not None:
+        row = await run_db("terminal.player", _player, player, espn_id)
+        if row is None:
+            raise NotFoundError("PLAYER_NOT_FOUND", "No such player")
+        verdict, items = await asyncio.gather(
+            news_service.verdict_for(row.id, nba_date_et(now)),
+            news_service.player_news(row.id, days=PLAYER_DAYS, limit=limit, now=now))
+        data = TerminalNews(player=TerminalNewsPlayer(name=row.name, nba_id=row.id), verdict=_verdict(verdict, tz, now),
+                            items=[_item(i, tz, now, body=True) for i in items])
+        return TerminalNewsResp(status=ApiStatus.SUCCESS, message=f"{len(items)} items", data=data)
+    if team is not None:
+        week = await week_desk.current_week(team)
+        if isinstance(week, week_desk.NoWeek):
+            return TerminalNewsResp(status=week.status, message=week.message, data=None)
+        items = await news_service.news_feed(hours=ROSTER_HOURS, player_ids=_rostered(week), limit=limit, now=now)
+    else:
+        items = await news_service.news_feed(hours=LEAGUE_HOURS, limit=limit, now=now)
+    return TerminalNewsResp(status=ApiStatus.SUCCESS, message=f"{len(items)} items",
+                            data=TerminalNews(items=[_item(i, tz, now, body=False) for i in items]))

@@ -51,6 +51,9 @@ matchup's lanes, with your players' points per game beside them).
   `@fa:5`, `@worst`, `@out`, `@idle`, `@bench` and `@opp` name on the desk's week as ESPN holds it.
 - Step 2c adds its writes (`terminal_plan`, asked by `services.week_desk`): what `swap`, `start`,
   `bench`, `drop` and `add` would do on that week, and the write that makes it.
+- What the terminal reads to manage a team day to day (`terminal_read`, asked by
+  `services.terminal_reads`): the matchup spot against spot, the free agents by what each adds, the
+  roster, a night's games and the scheduled pickups, on the same week.
 """
 
 from __future__ import annotations
@@ -107,13 +110,16 @@ TIMEOUTS: Mapping[Route[Any, Any], httpx.Timeout] = {
     # A write's plan is a few milliseconds of work; the terminal waits on it, and a send plans
     # it again before ESPN is asked
     features.TERMINAL_PLAN: httpx.Timeout(2.0, connect=0.5),
+    # A read is a week laid out once, or 150 times for the free agents; the terminal waits on it
+    features.TERMINAL_READ: httpx.Timeout(2.0, connect=0.5),
 }
 # The contract says which answers always name the engine state they were priced from (the league's)
-# and which carry none (a team's week, its macros and its writes, the category scores: they read only the
-# facts sent). It lets the rest answer without one, and most of those are still an answer: the day's plan orders by the
-# board's own values (`services.day_plan`), the streamer list by the stored averages
-# (`services.stream_rank`), a draft board, its recap and the mock seats stand on the blend or the
-# market's order. These two are nothing but prices, so without the engine they are failed calls.
+# and which carry none (a team's week, its macros, writes and reads, the category scores: they
+# read only the facts sent). It lets the rest answer without one, and most of those are still an
+# answer: the day's plan orders by the board's own values (`services.day_plan`), the streamer list by
+# the stored averages (`services.stream_rank`), a draft board, its recap and the mock seats stand on
+# the blend or the market's order. These two are nothing but prices, so without the engine they are
+# failed calls.
 NEEDS_ENGINE: frozenset[Route[Any, Any]] = frozenset({features.PLAYERS_SEASON, features.MATCHUP_WHATIF})
 # The engine's stat keys and minutes, the stats its line carries, and the double-double and
 # triple-double, which the service prices as the line's chance of one (`fantasy::scoring::tens`).

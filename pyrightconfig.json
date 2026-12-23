@@ -36,6 +36,7 @@
     "services/streaming_line.py",
     "services/streaming_line_service.py",
     "services/team_week.py",
+    "services/terminal_reads.py",
     "services/week_desk.py",
   ],
 }

@@ -9,6 +9,7 @@ nothing about lineups, drops, adds or the score is worked out there or here.
     POST   /terminal/{team_id}/plans                -> terminal_plan(team, ask)        what a terminal write would do
     POST   /terminal/{team_id}/plans/{plan_id}/send -> terminal_send(team, plan_id)    that write, made
     DELETE /terminal/{team_id}/plans/{plan_id}      -> terminal_forget(team, plan_id)  a plan let go of unsent
+    GET  /terminal/{team_id}/{read}     -> terminal_read(team, ask, ...)    what the terminal reads of the week
 
 What goes with each ask (`typestry.features.DeskFacts`, beside the week's own facts):
 
@@ -29,7 +30,8 @@ The terminal's macros (`@fa:5`, `@worst`, `@out`, `@idle`, `@bench`, `@opp`; the
 are answered on the same week with nothing staged: the terminal sends what it changes straight to
 ESPN, never to the tray. Each reads today's lineup and tonight's box scores again (`Read` "lineup"),
 and never names anyone on a lineup held from before: a board ESPN won't give now is the macro's
-`error`. `@fa` weighs the market's own search.
+`error`. `@fa` weighs the market's own search. The terminal's other reads (`matchup`, `fa`, `roster`,
+`games`, `pickups`) are on that week too; services/terminal_reads.py is each command's own.
 
 So are its writes (`swap`, `start`, `bench`, `drop`, `add`; step 2c). The service plans one (what
 it moves, what it does to the week) with the write that makes it; the plan is kept for its send
@@ -334,7 +336,8 @@ async def _answer[Takes, Answers](route: Route[Takes, Answers], body: Takes, con
                                                              "Try again in a minute.") from None
 
 
-def _drawn(answer: features.DeskView | features.PoolAnswer | features.MacroAnswer) -> dict[str, Any]:
+def _drawn(answer: features.DeskView | features.PoolAnswer | features.MacroAnswer | features.TerminalRead,
+           ) -> dict[str, Any]:
     """The answer as the browser or the terminal gets it: all of it but how long the service took."""
     return {k: v for k, v in answer.items() if k != "ms"}
 
@@ -750,3 +753,46 @@ async def terminal_forget(team: OwnedTeamContext, plan_id: int) -> BaseResponse:
     except shared_state.SharedStateUnavailable:
         pass
     return BaseResponse(status=ApiStatus.SUCCESS, message="Forgotten")
+
+
+# ------------------------------- the terminal's reads ------------------------------- #
+
+
+async def current_week(team: OwnedTeamContext, read: Read = "kept") -> Union[Week, NoWeek]:
+    """The team's week now, read again first as far as `read` says."""
+    return await _week(team, read)
+
+
+async def read_out(week: Optional[Week], facts: features.DeskFacts, ask: features.ReadAsk,
+                   context: Mapping[str, Any], *, tz: Optional[str], pool: Sequence[features.MarketFreeAgent] = (),
+                   games: Sequence[features.NbaGame] = (),
+                   pickups: Sequence[features.StoredPickup] = ()) -> dict[str, Any]:
+    """The service's answer to one read of a week as it was read, or of none (a night's games outside
+    a team). `pool`, `games` and `pickups` are what the read needs beside them."""
+    return _drawn(await _answer(features.TERMINAL_READ, {
+        "week": team_week.facts_in(week.body if week is not None else {}), "desk": facts, "ask": ask, "tz": tz,
+        "pool": list(pool), "games": list(games), "pickups": list(pickups),
+    }, context))
+
+
+async def terminal_read(team: OwnedTeamContext, ask: features.ReadAsk, *, tz: Optional[str], read: Read = "lineup",
+                        strict: bool = False, pool: bool = False, games: Sequence[features.NbaGame] = (),
+                        pickups: Sequence[features.StoredPickup] = ()) -> Union[tuple[Week, dict[str, Any]], NoWeek]:
+    """A read of the team's week as ESPN holds it, read again first as far as `read` says, and that
+    week. `strict`: today's lineup as it is now, or a 503 LINEUP_UNREAD. `pool`: with the market's free
+    agents. An ask the week can't take is a 400 WEEK_BAD_ASK in the words the terminal prints."""
+    reads = [_week(team, read, strict=strict), *([_pool(team, None)] if pool else [])]
+    week, *found = await asyncio.gather(*reads, return_exceptions=True)
+    if isinstance(week, team_week.LineupUnread):
+        raise ServiceUnavailableError("LINEUP_UNREAD", LINEUP_UNREAD) from week
+    if isinstance(week, BaseException):
+        raise week
+    if isinstance(week, NoWeek):                    # a bye: no matchup, whatever the search said
+        return week
+    searched = found[0] if found else {"rows": []}
+    if isinstance(searched, BaseException):
+        raise searched
+    rows = searched["rows"]
+    facts = await _facts(team, week, WeekDeskBase(), rows)
+    return week, await read_out(week, facts, ask, {"team_id": team.team_id}, tz=tz, pool=rows, games=games,
+                                pickups=pickups)
