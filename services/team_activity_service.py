@@ -344,8 +344,16 @@ def _espn_move(item: Any, names: Mapping[int, tuple[Optional[int], str]]) -> Act
                         from_slot=_slot(item.from_slot_id), to_slot=_slot(item.to_slot_id))
 
 
-def entries_of(found: Found, *, now: datetime, limit: int = DEFAULT_LIMIT) -> tuple[list[ActivityEntry], bool]:
-    """The team's log from its rows, newest first, and whether `limit` cut it."""
+def is_change(entry: ActivityEntry) -> bool:
+    """Whether an entry is a move made or tried on the team: not a check-in, an email, a lane's own
+    history, or an automation that found nothing to do."""
+    return (entry.write is not None and entry.write.status != "noop") or entry.pickup is not None or entry.espn is not None
+
+
+def entries_of(found: Found, *, now: datetime, limit: int = DEFAULT_LIMIT,
+               changes: bool = False) -> tuple[list[ActivityEntry], bool]:
+    """The team's log from its rows, newest first, and whether `limit` cut it. With `changes`, its
+    changes alone, and `limit` counts those."""
     nba_ids = {espn_id: known[0] for espn_id, known in found.names.items() if known[0] is not None}
     # A pickup's own writes: the pickup is the entry
     of_pickups = {i for p in found.pickups for i in (p.audit_id, p.lineup_audit_id) if i}
@@ -417,7 +425,7 @@ def entries_of(found: Found, *, now: datetime, limit: int = DEFAULT_LIMIT) -> tu
             espn=ActivityEspn(transaction_id=t.id, how=ESPN_HOW[t.type],
                               moves=[_espn_move(i, found.names) for i in t.items]))))
 
-    entries = [entry for entry in out if entry is not None]
+    entries = [entry for entry in out if entry is not None and (not changes or is_change(entry))]
     entries.sort(key=lambda entry: (entry.at, entry.id), reverse=True)
     return entries[:limit], len(entries) > limit
 
@@ -479,7 +487,7 @@ class TeamActivityService:
 
     @staticmethod
     async def for_team(team: OwnedTeamContext, *, days: int = DEFAULT_DAYS, limit: int = DEFAULT_LIMIT,
-                       espn: bool = False, now: Optional[datetime] = None) -> TeamActivityResp:
+                       espn: bool = False, changes: bool = False, now: Optional[datetime] = None) -> TeamActivityResp:
         now = now or datetime.now(timezone.utc)
         since = now - timedelta(days=days)
         rows = run_db("team_activity.read", _read, team.team_id, since)
@@ -496,7 +504,7 @@ class TeamActivityService:
             shown, ours, left_out = espn_split(found)
             log.info("team_activity_espn", team_id=team.team_id, read=side.read, listed=len(side.transactions),
                      ours=ours, made_on_espn=len(shown), left_out=left_out)
-        entries, more = entries_of(found, now=now, limit=limit)
+        entries, more = entries_of(found, now=now, limit=limit, changes=changes)
         return TeamActivityResp(
             status=ApiStatus.SUCCESS,
             message="Team activity retrieved",

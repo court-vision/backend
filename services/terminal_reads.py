@@ -8,13 +8,16 @@ What the terminal reads to manage a team day to day, one command each:
     games     a night's games, and who of the matchup plays in each
     pickups   the pickups scheduled, what became of the last week's, and the adds left
     news      one player's verdict and latest items, or the latest on your roster
+    log       the changes made to the roster and the lineups lately, and by what (`git log`)
+    whereis   who in the league has a player
 
     GET /v1/internal/terminal/{team_id}/{command}      a team's
     GET /v1/terminal/games, /v1/terminal/news          outside a team
     POST /v1/week/sample/terminal/{command}            the demo's (services/sample_week/desk.py)
 
-Today's moves are the Week desk's own list (`daily_actions_service`), and the news is read here. The
-rest is worked out by the features service on the team's week as ESPN holds it
+Today's moves are the Week desk's own list (`daily_actions_service`), the changes made are the team's
+activity log (`team_activity_service`), and the news and who has a player are read here. The rest is worked
+out by the features service on the team's week as ESPN holds it
 (`week_desk.terminal_read`, `typestry.features.TerminalRead`): the facts are read here. What an ask can't be
 answered with is refused in the words the terminal prints. Times are in the reader's zone (`tz`).
 """
@@ -35,12 +38,17 @@ from core.logging import get_logger
 from core.nba_calendar import nba_date_et
 from db.base import run_db
 from db.models.nba.players import Player
-from schemas.common import ApiStatus
+from schemas.common import ApiStatus, FantasyProvider
 from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData
 from schemas.matchup import LiveMatchupData
-from schemas.scheduled_pickup import ScheduledPickupListData
+from schemas.scheduled_pickup import ScheduledPickup, ScheduledPickupListData, ScheduledPickupPlayer
+from schemas.team_activity import ActivityEntry, ActivityMove, TeamActivityData
 from schemas.terminal_reads import (
     FaStatus,
+    TerminalLog,
+    TerminalLogEntry,
+    TerminalLogMove,
+    TerminalLogResp,
     TerminalMove,
     TerminalMovePlayer,
     TerminalNews,
@@ -51,13 +59,19 @@ from schemas.terminal_reads import (
     TerminalToday,
     TerminalTodayResp,
     TerminalVerdict,
+    TerminalWhere,
+    TerminalWhereResp,
 )
 from services import matchup_whatif, news_service, team_week, week_desk
 from services.availability_service import SOURCE_WORDS
 from services.daily_actions_service import DailyActionsService
+from services.espn_service import EspnService
 from services.fantasy_client import dumped
 from services.games_service import GamesService
+from services.league_overview import team_name
 from services.scheduled_pickup_service import ScheduledPickupService
+from services.team_activity_service import MAX_DAYS as LOG_DAYS
+from services.team_activity_service import IN_FLIGHT, TeamActivityService, is_change
 
 log = get_logger("terminal_reads")
 
@@ -331,3 +345,148 @@ async def news(team: Optional[OwnedTeamContext], *, player: Optional[int] = None
         items = await news_service.news_feed(hours=LEAGUE_HOURS, limit=limit, now=now)
     return TerminalNewsResp(status=ApiStatus.SUCCESS, message=f"{len(items)} items",
                             data=TerminalNews(items=[_item(i, tz, now, body=False) for i in items]))
+
+
+# ------------------------------- the changes made ------------------------------- #
+
+LOG_DEFAULT = 12
+# Who made a change, as the terminal says it.
+LOG_BY = {"you": "you", "auto_lineup": "auto-lineup", "late_scratch": "late scratch", "daily_actions": "daily actions",
+          "scheduled_pickup": "scheduled pickup", "stream_lane": "stream lane", "dime": "Dime", "alerts": "alerts",
+          "espn": "ESPN"}
+UNVERIFIED = "sent; ESPN hadn't shown it yet"
+NEVER_FINISHED = "it never finished"
+# Why a scheduled pickup settled as it did, as the Week desk says it (`REASONS` in its pickups.ts).
+PICKUP_WORDS = {
+    "add_on_waivers": "he's on waivers", "add_locked": "his game has started",
+    "drop_locked": "the player to drop was locked", "drop_missing": "the player to drop had already left the roster",
+    "already_on_roster": "he was already on your roster",
+    "already_rostered": "ESPN's answer was lost; he's on your roster",
+    "unavailable": "he was no longer available", "roster_full": "your roster was full",
+    "acquisition_limit": "your league's add limit", "locked_on_day": "his game had started",
+    "deadline": "that day's games started first", "max_attempts": "too many tries",
+    "auth_expired": "your ESPN connection expired", "writer_unavailable": "ESPN couldn't be reached",
+    "provider_error": "ESPN couldn't be reached", "writes_disabled": "roster changes are paused",
+    "espn_rejected": "ESPN refused it", "team_not_found": "the team is no longer connected",
+    "drop_protected": "the player to drop is protected", "protections_unread": "your protected players couldn't be read",
+    "unverified": UNVERIFIED, "dime_off": "Dime is switched off", "dime_paused": "Dime is paused on this team",
+    "dime_not_allowed": "the account no longer has Dime", "dime_not_acting": "daily actions aren't at AI on this team any more",
+    "dime_reserve": "it would have used the add Dime keeps for you",
+}
+# A pickup made as an add alone, into an open spot: why the player to drop stayed.
+KEPT_DROP = ("drop_locked", "drop_missing", "drop_protected")
+SEAT_WORDS = {"no_open_slot": "no open spot", "not_on_board": "ESPN hadn't listed him yet"}
+
+
+def _log_move(m: ActivityMove) -> TerminalLogMove:
+    return TerminalLogMove(name=m.name, nba_id=m.nba_player_id, action=m.action, from_slot=m.from_slot,
+                           to_slot=m.to_slot, why=m.note)
+
+
+def _picked_up(p: ScheduledPickup) -> list[TerminalLogMove]:
+    def move(who: ScheduledPickupPlayer, action: Literal["add", "drop"]) -> TerminalLogMove:
+        return TerminalLogMove(name=who.name, nba_id=who.nba_player_id, action=action)
+
+    kept = p.status == "executed" and p.reason in KEPT_DROP
+    return [move(p.add, "add"), *([move(p.drop, "drop")] if p.drop is not None and not kept else [])]
+
+
+def _settled(p: ScheduledPickup) -> Optional[str]:
+    """Why a pickup wasn't made, or what fell short in one that was: nobody dropped, or left on the bench."""
+    said = PICKUP_WORDS.get(p.reason, p.reason.replace("_", " ")) if p.reason else None
+    if p.status == "failed":
+        return p.detail or said or "ESPN refused it"
+    if p.status != "executed":
+        return said or p.status
+    if p.reason in KEPT_DROP:
+        said = f"nobody dropped: {said}"
+    # His spot in that day's lineup, when he didn't get one: "seat:<code>[: ESPN's sentence]".
+    code, _, sentence = (p.detail or "").partition("seat:")[2].partition(": ")
+    seat = None
+    if code == "unverified":
+        seat = "ESPN hadn't shown him started yet"
+    elif code:
+        why = SEAT_WORDS.get(code) or (sentence if code != "error" else None) or "he couldn't be started"
+        seat = f"left on the bench: {why}"
+    return "; ".join(s for s in (said, seat) if s) or None
+
+
+def _change(e: ActivityEntry) -> Optional[tuple[list[TerminalLogMove], bool, Optional[str]]]:
+    """What a change of the activity log did, whether ESPN has it, and why not or what fell short;
+    None for an entry that is no change (`is_change`)."""
+    if not is_change(e):
+        return None
+    if e.write is not None:
+        moves = [_log_move(m) for m in e.write.moves]
+        if e.write.status in ("applied", "applied_unverified"):
+            return moves, True, None if e.write.status == "applied" else UNVERIFIED
+        return moves, False, NEVER_FINISHED if e.write.error == IN_FLIGHT else e.write.error or e.write.status
+    if e.pickup is not None:
+        return _picked_up(e.pickup), e.pickup.status == "executed", _settled(e.pickup)
+    if e.espn is not None:
+        return [_log_move(m) for m in e.espn.moves], True, None
+    return None
+
+
+def log_of(found: TeamActivityData, tz: Optional[str], now: datetime) -> TerminalLog:
+    """The team's changes as `git log` lists them, newest first."""
+    zone = ZoneInfo(tz or ET)
+    entries: list[TerminalLogEntry] = []
+    for e in found.entries:
+        change = _change(e)
+        if change is None:
+            continue
+        moves, ok, why = change
+        day = e.nba_date.isoformat() if e.nba_date is not None and e.nba_date != nba_date_et(e.at) else None
+        entries.append(TerminalLogEntry(id=e.id.replace(":", "", 1), at=moment(e.at, tz, now), by=LOG_BY[e.by],
+                                        day=_short(day, weekday=True), moves=moves, ok=ok, why=why))
+    return TerminalLog(since=_short(found.since.astimezone(zone).date().isoformat()) or "", entries=entries,
+                       more=found.more, espn_read=found.espn_read is not False)
+
+
+async def changes(team: OwnedTeamContext, n: Optional[int], tz: Optional[str]) -> TerminalLogResp:
+    """The changes made to the team lately, ours and those made on ESPN itself."""
+    team_week.check_tz(tz)
+    now = datetime.now(timezone.utc)
+    found = await TeamActivityService.for_team(team, days=LOG_DAYS, limit=n or LOG_DEFAULT, espn=True, changes=True, now=now)
+    data = None if found.data is None else log_of(found.data, tz, now)
+    return TerminalLogResp(status=found.status, message=found.message, data=data)
+
+
+# ------------------------------- who has a player ------------------------------- #
+
+
+async def whereis(team: OwnedTeamContext, *, player: Optional[int] = None, espn_id: Optional[int] = None) -> TerminalWhereResp:
+    """Who in the team's league has a player, as ESPN has it now: you, another team, or nobody (free
+    to add, or on waivers)."""
+    if player is None and espn_id is None:
+        raise BadRequestError("PLAYER_MISSING", "name a player")
+    league_info = await load_owned_league_info(team)
+    if league_info.provider != FantasyProvider.ESPN:
+        raise BadRequestError("LEAGUE_ESPN_ONLY", "who has a player is read for ESPN leagues only, and this is a Yahoo team")
+    row = await run_db("terminal.player", _player, player, espn_id)
+    # The player the row is of, whichever id named him; the ESPN id given stands in where he has none.
+    wanted = (row.espn_id if row is not None else None) or espn_id
+    if wanted is None:
+        raise NotFoundError("PLAYER_NOT_FOUND", "No such player on ESPN")
+    pool, league = await asyncio.gather(EspnService.get_player_pool_entries(league_info, [wanted]),
+                                        EspnService.fetch_league(league_info, ["mTeam"]))
+    entry = pool.get(int(wanted))
+    if entry is None:
+        raise NotFoundError("PLAYER_NOT_FOUND", "ESPN doesn't list him in this league")
+    teams = league.get("teams") or []
+    mine = EspnService.resolve_team(league_info, teams) or {}
+    holder = next((t for t in teams if entry.on_team_id and t.get("id") == entry.on_team_id), None)
+    if entry.on_team_id:
+        place = "yours" if entry.on_team_id == mine.get("id") else "taken"
+    elif entry.status == "WAIVERS":
+        place = "waivers"
+    elif entry.status == "FREEAGENT":
+        place = "free"
+    else:
+        raise ServiceUnavailableError("PLAYER_PLACE_UNKNOWN", "ESPN didn't say who has him: try again in a moment")
+    until = entry.waivers_until.isoformat() if place == "waivers" and entry.waivers_until else None
+    return TerminalWhereResp(status=ApiStatus.SUCCESS, message=entry.name, data=TerminalWhere(
+        player=TerminalMovePlayer(name=entry.name, nba_id=row.id if row is not None else None, espn_id=entry.player_id),
+        nba_team=entry.pro_team, place=place, holder=team_name(holder) if holder else None,
+        until=_short(until, weekday=True)))

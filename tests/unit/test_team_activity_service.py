@@ -591,3 +591,15 @@ def test_the_cap_keeps_the_newest_and_says_there_was_more():
     assert (ids(kept), more) == (["w:1", "w:2", "w:3"], True)
     kept, more = svc.entries_of(svc.Found(writes=rows), now=NOW, limit=5)
     assert (len(kept), more) == (5, False)
+
+
+def test_the_changes_alone_are_what_the_cap_counts():
+    found = svc.Found(writes=[write(1, "manual", at=ago(50)), write(2, "auto", status="noop", at=ago(4)),
+                              write(3, "manual", at=ago(60))],
+                      pickups=[pickup(4, at=ago(30))], lane_events=[lane_event(3, "keep", at=ago(20))],
+                      checkins=[checkin(31, started=ago(5))], emails=[email("b", "lineup_alert", at=ago(6))],
+                      espn=[espn("t-1", ADD_DROP, at=ago(40))])
+    kept, more = svc.entries_of(found, now=NOW, limit=3, changes=True)
+    assert (ids(kept), more) == (["p:4", "x:t-1", "w:1"], True)
+    kept, more = svc.entries_of(found, now=NOW, limit=4, changes=True)
+    assert (ids(kept), more) == (["p:4", "x:t-1", "w:1", "w:3"], False)
