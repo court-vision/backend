@@ -107,6 +107,7 @@ from services.fantasy_client import dumped
 from services.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
 from services.matchup_service import MatchupService
 from services.past_week_service import PastWeekService
+from services.roster_protection import RosterProtectionService
 from services.roster_transaction_service import RosterTransactionService
 from services.scheduled_pickup_service import ScheduledPickupService
 from services.stream_lane_service import StreamLaneService
@@ -722,6 +723,65 @@ async def _plan_op(team: OwnedTeamContext, team_name: str, op: Mapping[str, Any]
     return planned, asked.proposal
 
 
+# ------------------------------- the roster lock, set from the terminal ------------------------------- #
+
+PROTECTIONS = ("protect", "unprotect")
+
+
+def protection_plan(kind: str, team_name: str, player: Mapping[str, Any], cancels: Sequence[str] = ()) -> dict[str, Any]:
+    """The roster lock's plan as the shell prints it: whom it is about (`add`) and what protecting him
+    calls off. The engine has no part in it, so it is written here."""
+    who = {"name": player["name"], "nbaId": player.get("nba_player_id"), "espnId": player["player_id"]}
+    return {"kind": kind, "team": team_name, "add": {"who": who, "team": player.get("team")}, "cancels": list(cancels)}
+
+
+def protection_refusal(kind: str, name: str, protected: bool) -> Optional[str]:
+    """Why there is nothing to do."""
+    if protected == (kind == "protect"):
+        return f"{name} is protected already" if protected else f"{name} isn't protected"
+    return None
+
+
+async def _protection(team: OwnedTeamContext, league_info: LeagueInfo, op: Mapping[str, Any]) -> Union[dict[str, Any], str]:
+    """What setting or lifting the roster lock on one of the team's players would do; a sentence is
+    why there is nothing to do."""
+    listed = (await RosterProtectionService.list_for_team(team)).data
+    held = next((p for p in listed.players if p.espn_id == op["p"]), None) if listed else None
+    if held is not None:
+        # A protected player may have left the roster since: the lock can still be lifted.
+        found: Mapping[str, Any] = {"name": held.name, "nba_player_id": held.nba_player_id,
+                                    "player_id": held.espn_id, "team": held.team}
+    else:
+        try:
+            # The roster ESPN has now, as the lock itself reads it: the kept week may miss a player just added there.
+            found = (await RosterProtectionService.on_roster(team, league_info, op["p"])).model_dump()
+        except AppError as exc:
+            if exc.error_code != roster_protection.NOT_ON_ROSTER:
+                raise
+            return "he isn't on your roster"
+    if (why := protection_refusal(op["kind"], found["name"], held is not None)) is not None:
+        return why
+    cancels = (await roster_protection.would_cancel(team.team_id, op["p"], found["name"])
+               if op["kind"] == "protect" else [])
+    return protection_plan(op["kind"], league_info.team_name, found, cancels)
+
+
+async def _send_protection(team: OwnedTeamContext, league_info: LeagueInfo, kept: Mapping[str, Any]) -> tuple[bool, str]:
+    """The lock set or lifted, when it would still do what was printed."""
+    op = kept["op"]
+    try:
+        again = await _protection(team, league_info, op)
+        if isinstance(again, str):
+            return False, again
+        if {**again, "id": kept["plan"]["id"]} != kept["plan"]:
+            return False, _changed(kept["plan"])
+        made = (await RosterProtectionService.protect(team, league_info, op["p"]) if op["kind"] == "protect"
+                else await RosterProtectionService.unprotect(team, op["p"]))
+    except AppError as exc:
+        return False, exc.message
+    return True, made.message
+
+
 async def terminal_plan(team: OwnedTeamContext, ask: TerminalPlanReq) -> TerminalPlanResp:
     """What one of the terminal's writes would do on the team's week as ESPN holds it, kept for
     PLAN_TTL_S for its send under a new id. A write the week can't take (a player locked, a drop
@@ -731,17 +791,19 @@ async def terminal_plan(team: OwnedTeamContext, ask: TerminalPlanReq) -> Termina
     team_week.check_tz(ask.tz)
     league_info = await load_owned_league_info(team)
     op = dumped(ask.op)
-    made = await _plan_op(team, league_info.team_name, op, ask.day, ask.tz)
+    locks = op["kind"] in PROTECTIONS
+    made = (await _protection(team, league_info, op) if locks
+            else await _plan_op(team, league_info.team_name, op, ask.day, ask.tz))
     if isinstance(made, NoWeek):
         return TerminalPlanResp(status=made.status, message=made.message, data=None)
     if isinstance(made, str):
         raise BadRequestError(PLAN_REFUSED, made)
-    planned, _ = made
+    printed, write = (made, None) if isinstance(made, dict) else (made[0].plan, made[0].write.model_dump(mode="json"))
     plan_id = secrets.randbelow(PLAN_IDS - 1) + 1
-    plan = {**planned.plan, "id": plan_id}
+    plan = {**printed, "id": plan_id}
     await _keep_plan(_plan_name(team.team_id, plan_id), {
         "user_id": team.user_id, "team_id": team.team_id, "day": ask.day, "tz": ask.tz, "op": op,
-        "write": planned.write.model_dump(mode="json"), "plan": plan,
+        "write": write, "plan": plan,
     })
     return TerminalPlanResp(status=ApiStatus.SUCCESS, message=f"{op['kind']} planned", data=TerminalPlanData(plan=plan))
 
@@ -844,6 +906,8 @@ async def _send(team: OwnedTeamContext, kept: Mapping[str, Any]) -> tuple[bool, 
     """A kept plan planned again on a fresh read and, when it still comes out as the same write,
     that fresh write made."""
     league_info = await load_owned_league_info(team)
+    if kept["op"]["kind"] in PROTECTIONS:
+        return await _send_protection(team, league_info, kept)
     try:
         made = await _plan_op(team, league_info.team_name, kept["op"], kept["day"], kept["tz"])
     except AppError as exc:                          # the week or the service couldn't be read: nothing sent

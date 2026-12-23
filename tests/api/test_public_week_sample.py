@@ -271,6 +271,21 @@ def test_a_move_to_a_spot_on_the_sample_is_asked_as_that_one_move(client, termin
     assert post(client, "/terminal/plans", day=2, op={"kind": "move", "p": MAXEY, "slot": "bench"}).status_code == 422
 
 
+def test_the_roster_lock_on_the_sample_calls_off_what_would_drop_him(client, terminal):
+    pickup = {"do": "pickup", "add": CAMARA, "drop": HART, "day": 3}
+    r = post(client, "/terminal/plans", op={"kind": "protect", "p": HART}, sent=[pickup])
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["sent"] == {"do": "protect", "player": HART} and data["plan"]["add"]["who"]["name"] == "Josh Hart"
+    assert data["plan"]["cancels"] == ["Thu's pickup of Toumani Camara"]
+    after = [pickup, data["sent"]]
+    r = post(client, "/terminal/plans", op={"kind": "protect", "p": HART}, sent=after)
+    assert r.status_code == 400 and r.json()["message"] == "Josh Hart is protected already"
+    r = post(client, "/terminal/plans", op={"kind": "unprotect", "p": HART}, sent=after)
+    assert r.json()["data"]["sent"] == {"do": "unprotect", "player": HART} and r.json()["data"]["plan"]["cancels"] == []
+    assert terminal == []
+
+
 def test_a_whole_week_s_lineups_on_the_sample_start_from_the_lineup_editor_s_today(client, terminal):
     r = post(client, "/terminal/plans", op={"kind": "auto", "week": True})
     assert r.status_code == 200, r.text

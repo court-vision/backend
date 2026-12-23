@@ -41,6 +41,7 @@ from core.errors import AppError, NotFoundError
 from core.logging import get_logger
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
+from schemas.lineup_editor import LineupPlayer
 from schemas.roster_protection import (
     ProtectedPlayer,
     ProtectionCancelled,
@@ -52,6 +53,8 @@ log = get_logger("roster_protection")
 
 # The refusal reason every check gives (RosterTransactionInvalid.data.reason and the pickup's)
 DROP_PROTECTED = "drop_protected"
+# The error of a lock on a player the team doesn't have
+NOT_ON_ROSTER = "PROTECTION_NOT_ON_ROSTER"
 # Why a stream lane ended when its spot's player was protected (the lane's event reason)
 LANE_STOPPED = "stopped_for_protected"
 
@@ -221,6 +224,23 @@ def _day(d) -> str:
     return f"{d:%a}"
 
 
+def lane_words(name: str) -> str:
+    """A stream lane that would drop him, as protecting him says it is stopped."""
+    return f"the stream lane on {name}'s spot"
+
+
+def pickup_words(day, add: str) -> str:
+    """A scheduled pickup that would drop him, as protecting him says it is cancelled."""
+    return f"{_day(day)}'s pickup of {add}"
+
+
+async def would_cancel(team_id: int, player_id: int, name: str) -> list[str]:
+    """What protecting him now would cancel, in the words `protect` answers with."""
+    lanes = await run_db("protections.lanes", _lanes_holding, team_id, player_id)
+    pickups = await run_db("protections.pickups", _pickups_dropping, team_id, player_id)
+    return [*(lane_words(name) for _ in lanes), *(pickup_words(p.nba_date, p.add_name) for p in pickups)]
+
+
 class RosterProtectionService:
 
     @staticmethod
@@ -236,10 +256,10 @@ class RosterProtectionService:
         return await RosterProtectionService._resp(team.team_id, f"{len(rows)} protected player(s)")
 
     @staticmethod
-    async def protect(team, league_info: LeagueInfo, player_id: int) -> RosterProtectionsResp:
-        """Protect one of the team's players: he must be on the roster (today's, or tomorrow's after
-        today's first tip, where a player added tonight already is). Then what would drop him goes:
-        the lanes holding his spot are stopped and the pickups dropping him are cancelled."""
+    async def on_roster(team, league_info: LeagueInfo, player_id: int) -> LineupPlayer:
+        """The player on the team's roster as the provider has it now: today's, or tomorrow's after
+        today's first tip, where a player added tonight already is. One who isn't is a 422
+        `NOT_ON_ROSTER`."""
         from services.lineup_editor_service import _roster_slots
         from services.providers import get_provider_adapter
         from services.roster_transaction_service import next_day_period, _now
@@ -258,9 +278,15 @@ class RosterProtectionService:
                 except Exception as exc:
                     log.warning("roster_protection_tomorrow_read_failed", team_id=team.team_id, error=str(exc))
         if player is None:
-            raise AppError("PROTECTION_NOT_ON_ROSTER", "That player is not on your roster", status_code=422,
+            raise AppError(NOT_ON_ROSTER, "That player is not on your roster", status_code=422,
                            data={"player_id": player_id}, log_level="info")
+        return player
 
+    @staticmethod
+    async def protect(team, league_info: LeagueInfo, player_id: int) -> RosterProtectionsResp:
+        """Protect one of the team's players (`on_roster`). Then what would drop him goes: the lanes
+        holding his spot are stopped and the pickups dropping him are cancelled."""
+        player = await RosterProtectionService.on_roster(team, league_info, player_id)
         row, made = await run_db("protections.insert", _insert, team.team_id, team.user_id, player_id,
                                  player.nba_player_id, player.name, player.team or None)
         cancelled, not_cancelled = await RosterProtectionService._cancel_drops(team, player_id, player.name)
@@ -285,7 +311,7 @@ class RosterProtectionService:
             try:
                 await StreamLaneService.stop(team, lane.id, why=dict(reason=LANE_STOPPED))
                 cancelled.append(ProtectionCancelled(kind="lane", id=lane.id,
-                                                     summary=f"the stream lane on {name}'s spot"))
+                                                     summary=lane_words(name)))
             except StreamLaneBusy:
                 # Its pickup is being made: the check before ESPN refuses it unless it was out already,
                 # and the lane's next decision ends the lane (`StreamLaneService._decide_team`).
@@ -296,9 +322,9 @@ class RosterProtectionService:
             outcome, _row = await pickup_flow.cancel(team.team_id, pickup.id)
             if outcome == "cancelled":
                 cancelled.append(ProtectionCancelled(kind="pickup", id=pickup.id,
-                                                     summary=f"{_day(pickup.nba_date)}'s pickup of {pickup.add_name}"))
+                                                     summary=pickup_words(pickup.nba_date, pickup.add_name)))
             elif outcome == "in_progress":
-                busy.append(f"{_day(pickup.nba_date)}'s pickup of {pickup.add_name}")
+                busy.append(pickup_words(pickup.nba_date, pickup.add_name))
         return cancelled, busy
 
     @staticmethod

@@ -26,9 +26,9 @@ from schemas.sample_week import (
     SampleTerminalPlanResp,
     SampleTerminalWeekReq,
 )
-from schemas.team_week import MacroName, PlanWrite, TerminalMacroResp, TerminalWeekResp, WeekAsk
+from schemas.team_week import MacroName, OpProtect, PlanWrite, TerminalMacroResp, TerminalWeekResp, WeekAsk
 from schemas.week_desk import WeekDeskBase
-from services import team_week, week_desk
+from services import roster_protection, team_week, week_desk
 from services.fantasy_client import dumped
 from services.sample_week import desk as sample_desk
 from services.sample_week import week as sample
@@ -79,6 +79,23 @@ def _sent(write: PlanWrite) -> dict[str, Any]:
     return {"do": "pickup", "add": write.add, "drop": write.drop, "day": write.day}
 
 
+def _protection(state: sample.State, op: OpProtect) -> SampleTerminalPlanResp:
+    """The roster lock set or lifted on a sample player, as a real team's (`week_desk._protection`)."""
+    found = next((p for p in state.roster if p["id"] == op.p), None)
+    why = "he isn't on your roster" if found is None else week_desk.protection_refusal(
+        op.kind, found["name"], op.p in state.protected)
+    if found is None or why is not None:
+        raise BadRequestError(week_desk.PLAN_REFUSED, why or "")
+    cancels: list[str] = []
+    if op.kind == "protect":
+        cancels = [*(roster_protection.lane_words(found["name"]) for o in state.lanes if o.holder.player_id == op.p),
+                   *(roster_protection.pickup_words(p.nba_date, p.add.name) for p in state.pickups
+                     if p.drop is not None and p.drop.player_id == op.p)]
+    who = {"name": found["name"], "nba_player_id": found["nba_id"], "player_id": op.p, "team": found["team"]}
+    return SampleTerminalPlanResp(status=ApiStatus.SUCCESS, message=f"{op.kind} planned", data=SampleTerminalPlanData(
+        plan=week_desk.protection_plan(op.kind, sample.DATA["you"], who, cancels), sent={"do": op.kind, "player": op.p}))
+
+
 async def plan(ask: SampleTerminalPlanReq) -> SampleTerminalPlanResp:
     """What one of the terminal's writes would do on the sample week after what was sent, and the
     demo's send that makes it. A write the week can't take is a 400 TERMINAL_PLAN_REFUSED with the
@@ -86,6 +103,8 @@ async def plan(ask: SampleTerminalPlanReq) -> SampleTerminalPlanResp:
     team_week.check_tz(ask.tz)
     state = sample.after(ask.sent)
     held = sample_desk._week(state)
+    if isinstance(ask.op, OpProtect):
+        return _protection(state, ask.op)
     op = week_desk.write_op(dumped(ask.op))
     rows = sample_desk._pool(state, None) if op["kind"] == "add" else []
     asked: features.WriteAsk = {"team": sample.DATA["you"], "day": ask.day, "tz": ask.tz, "op": op}
