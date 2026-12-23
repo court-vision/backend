@@ -20,6 +20,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from structlog.testing import capture_logs
+from typestry import features
 
 from core.errors import BadRequestError, ServiceUnavailableError
 from core.settings import settings
@@ -29,6 +30,7 @@ from services import fantasy_client as fc
 from services import optimizer_client as oc
 from services import optimizer_shadows, steering
 from services.lineup_planner import BENCH_SLOT_ID, IR_SLOT_ID, IrAction, Move, Plan
+from tests.features_standin import says, stand_in, whole
 
 pytestmark = pytest.mark.unit
 
@@ -90,14 +92,14 @@ def unavailable():
 
 def test_without_the_service_the_day_is_an_error(service):
     service.setattr(settings, "features_token", None)
-    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     with unavailable():
         run(day_plan.plan(wemby_board(), None, fill="espn", ir="espn"))
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
 
 
 def test_a_board_without_a_day_is_refused(service):
-    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     with pytest.raises(BadRequestError):
         run(day_plan.plan(wemby_board().model_copy(update={"nba_date": None}), None, fill="espn"))
 
@@ -155,9 +157,8 @@ def test_dime_s_holds_are_the_fill_s_two_lists():
 
 
 def rust_answer(**parts):
-    base = {"values": [{"player_id": 1, "day": 51.3, "ahead": 49.0, "projected": True}], "fill": None, "ir": None,
-            "reaction": None, "engine": ENGINE, "ms": 0.2}
-    return {**base, **parts}
+    return {**whole(features.DayAnswer, {"values": [{"player_id": 1, "day": 51.3, "ahead": 49.0, "projected": True}],
+                                         "engine": ENGINE, "ms": 0.2}), **parts}
 
 
 BENCH_THE_STARTER = {"moves": [{"player_id": 1, "from_slot_id": BENCH_SLOT_ID, "to_slot_id": C, "role": "start",
@@ -167,23 +168,20 @@ BENCH_THE_STARTER = {"moves": [{"player_id": 1, "from_slot_id": BENCH_SLOT_ID, "
                      "unfilled": [], "summary": "1 start, 1 bench"}
 
 
+TO_IR = [{"kind": "ir_in", "player_id": 4, "move": {"player_id": 4, "from_slot_id": BENCH_SLOT_ID,
+                                                    "to_slot_id": IR_SLOT_ID, "role": "shift", "note": "OUT"},
+          "blocked_reason": None}]
+
+
 def test_the_service_s_plan_is_the_plan(service):
-    sent = {}
-
-    def answer(kind, body, context, check=None, on_failure=None):
-        sent.update(kind=kind, body=body, context=context)
-        found = rust_answer(fill=BENCH_THE_STARTER, ir=[{"kind": "ir_in", "player_id": 4, "move": {
-            "player_id": 4, "from_slot_id": BENCH_SLOT_ID, "to_slot_id": IR_SLOT_ID, "role": "shift", "note": "OUT"},
-            "blocked_reason": None}])
-        check(found)
-        return found
-
-    service.setattr(fc, "answer", answer)
+    asked = stand_in(service, {features.DAY_PLAN: rust_answer(fill=BENCH_THE_STARTER, ir=TO_IR)})
     with capture_logs() as logs:
         planned = run(day_plan.plan(wemby_board(), SimpleNamespace(), fill="espn", ir="espn",
                                     context={"team_id": 23, "caller": "test"}))
-    assert sent["kind"] == "day_plan" and sent["body"]["weights"] == {"pts": 1.0, "reb": 1.2}
-    assert sent["context"] == {"players": 4, "team_id": 23, "caller": "test"}
+    [(route, body)] = asked
+    assert route is features.DAY_PLAN and body["weights"] == {"pts": 1.0, "reb": 1.2}
+    [line] = [e for e in logs if e["event"] == "optimizer_answered"]
+    assert (line["endpoint"], line["players"], line["team_id"], line["caller"]) == ("day_plan", 4, 23, "test")
     assert planned.engine_as_of == "2026-12-14"
     assert planned.fill == Plan(moves=(Move(1, BENCH_SLOT_ID, C, role="start", note="vs LAL · 7:30 PM"),
                                        Move(2, C, BENCH_SLOT_ID, role="bench")),
@@ -195,12 +193,9 @@ def test_the_service_s_plan_is_the_plan(service):
 SET = {"moves": [], "unfilled": [], "summary": "Lineup is set"}
 
 
-def answered(sent):
-    """A stand-in for `fantasy_client.answer` that keeps the request and answers a set lineup."""
-    def answer(kind, body, context, check=None, on_failure=None):
-        sent.update(body=body)
-        return rust_answer(fill=SET)
-    return answer
+def set_lineup(service):
+    """The service finding every lineup set; returns what it is asked."""
+    return stand_in(service, {features.DAY_PLAN: rust_answer(fill=SET)})
 
 
 NINE = [{"key": "pts", "higher_is_better": True, "numerator": None, "denominator": None},
@@ -212,35 +207,32 @@ def test_a_pin_binds_by_the_statuses_the_fill_plans_with(service):
     fill plans on verdicts; on ESPN's statuses he stays pinned."""
     pin = [steering.Hold(1, steering.PIN, 2, DAY, DAY)]
     ruled_out = {202: ("out", None)}
-    sent = {}
-    service.setattr(fc, "answer", answered(sent))
+    asked = set_lineup(service)
     run(day_plan.plan(wemby_board(), None, day=DAY, holds=pin, verdicts=ruled_out, fill="verdicts"))
-    assert sent["body"]["pinned"] == []
+    assert asked[0][1]["pinned"] == []
     run(day_plan.plan(wemby_board(), None, day=DAY, holds=pin, verdicts=ruled_out, fill="espn"))
-    assert sent["body"]["pinned"] == [2]
+    assert asked[1][1]["pinned"] == [2]
 
 
 def test_a_category_board_sends_its_categories(service):
     service.setattr(fc, "board_scoring", lambda info: {"weights": {}, "categories": NINE})
     state = board(player(1, 1641705, BENCH_SLOT_ID, 1.4, kind="cat_value"), player(2, 202, C, 0.3, kind="cat_value"))
     assert day_plan._scoring(None, state) == {"weights": {}, "categories": NINE}
-    sent = {}
-    service.setattr(fc, "answer", answered(sent))
+    asked = set_lineup(service)
     run(day_plan.plan(state, None, fill="espn"))
-    assert sent["body"]["weights"] == {} and sent["body"]["categories"] == NINE
+    assert asked[0][1]["weights"] == {} and asked[0][1]["categories"] == NINE
 
 
 def test_a_board_off_its_league_s_scoring_keeps_its_values(service):
     """Category values under a points scoring (or points under categories) are on no scale the
     service can price beside: the players keep their values, and nothing is sent to price them."""
     state = board(player(1, 1641705, BENCH_SLOT_ID, 1.4, kind="cat_value"), player(2, 202, C, 0.3, kind="cat_value"))
-    assert day_plan._scoring(None, state) == {"weights": None}
+    assert day_plan._scoring(None, state) is None
     service.setattr(fc, "board_scoring", lambda info: {"weights": {}, "categories": NINE})
-    assert day_plan._scoring(None, wemby_board()) == {"weights": None}
-    sent = {}
-    service.setattr(fc, "answer", answered(sent))
+    assert day_plan._scoring(None, wemby_board()) is None
+    asked = set_lineup(service)
     run(day_plan.plan(wemby_board(), None, fill="espn"))
-    assert sent["body"]["weights"] is None and "categories" not in sent["body"]
+    assert asked[0][1]["weights"] is None and "categories" not in asked[0][1]
 
 
 def test_board_scoring_follows_the_board_s_scoring(monkeypatch):
@@ -270,8 +262,7 @@ def _status(code):
     rust_answer(),                                                        # no fill though one was asked
     rust_answer(fill={**BENCH_THE_STARTER, "moves": [{**BENCH_THE_STARTER["moves"][0], "player_id": 77}]}),
     rust_answer(fill={**BENCH_THE_STARTER, "moves": [{**BENCH_THE_STARTER["moves"][0], "role": "drop"}]}),
-    rust_answer(fill={**BENCH_THE_STARTER, "summary": None}),
-    rust_answer(fill={**BENCH_THE_STARTER, "moves": {}}),                # not a list
+    rust_answer(fill={**BENCH_THE_STARTER, "summary": None}),            # not the contract's
     # a center-only board with Wemby into a slot he can't fill: the Week desk's check refuses it
     rust_answer(fill={**BENCH_THE_STARTER, "moves": [{**BENCH_THE_STARTER["moves"][0], "to_slot_id": 0}]}),
     # a move from a slot he isn't in
@@ -280,21 +271,15 @@ def _status(code):
     rust_answer(fill={**BENCH_THE_STARTER, "moves": BENCH_THE_STARTER["moves"][:1]}),
 ])
 def test_an_answer_that_can_t_be_used_is_an_error(service, failure):
-    def post(path, payload, timeout):
-        assert path == "/v1/day/plan"
-        if isinstance(failure, Exception):
-            raise failure
-        return failure
-
-    service.setattr(oc, "post", post)
+    asked = says(service, failure)
     with capture_logs() as logs, unavailable():
         run(day_plan.plan(wemby_board(), None, fill="espn"))
+    assert [route for route, _ in asked] == [features.DAY_PLAN]
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["day_plan"]
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
 
 
 @pytest.mark.parametrize("ir", [
-    {},                                                                   # not a list
     [{"kind": "ir_out", "player_id": 77, "move": None, "blocked_reason": "roster_full"}],   # not on the board
     [{"kind": "ir_in", "player_id": 4, "move": {"player_id": 2, "from_slot_id": C, "to_slot_id": IR_SLOT_ID,
                                                  "role": "shift", "note": "OUT"}, "blocked_reason": None}],
@@ -303,14 +288,14 @@ def test_an_answer_that_can_t_be_used_is_an_error(service, failure):
       "blocked_reason": None}],
 ])
 def test_ir_actions_that_can_t_be_used_are_an_error(service, ir):
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(ir=ir))
+    stand_in(service, {features.DAY_PLAN: rust_answer(ir=ir)})
     with unavailable():
         run(day_plan.plan(wemby_board(), None, ir="espn"))
 
 
 def test_a_blocked_ir_action_reads_back(service):
     blocked = [{"kind": "ir_out", "player_id": 4, "move": None, "blocked_reason": "roster_full"}]
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(ir=blocked))
+    stand_in(service, {features.DAY_PLAN: rust_answer(ir=blocked)})
     planned = run(day_plan.plan(wemby_board(), None, ir="espn"))
     assert planned.ir == (IrAction("ir_out", 4, None, "roster_full"),)
 
@@ -319,11 +304,11 @@ def test_a_reaction_moves_the_player_it_answers(service):
     """Wemby's verdict changed: a reaction that only moves someone else is no answer."""
     other = {"moves": [{"player_id": 2, "from_slot_id": C, "to_slot_id": BENCH_SLOT_ID, "role": "bench",
                         "note": None}], "unfilled": [], "summary": "1 bench"}
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(reaction=other))
+    stand_in(service, {features.DAY_PLAN: rust_answer(reaction=other)})
     with unavailable():
         run(day_plan.plan(wemby_board(), None, reaction=1, reaction_on="espn"))
     empty = {"moves": [], "unfilled": [], "summary": "Lineup is set"}
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(reaction=empty))
+    stand_in(service, {features.DAY_PLAN: rust_answer(reaction=empty)})
     planned = run(day_plan.plan(wemby_board(), None, reaction=1, reaction_on="espn"))
     assert planned.reaction.moves == ()
 
@@ -344,7 +329,7 @@ def _moves(*moves):
 def test_a_reaction_is_one_chain(service, moves, usable):
     """The starter at C (player 2) is now out: Wemby takes his slot, and nothing else moves."""
     reaction = {"moves": moves, "unfilled": [], "summary": "1 start, 1 bench"}
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(reaction=reaction))
+    stand_in(service, {features.DAY_PLAN: rust_answer(reaction=reaction)})
     if usable:
         assert len(run(day_plan.plan(wemby_board(), None, reaction=2, reaction_on="espn")).reaction.moves) == 2
     else:
@@ -382,15 +367,12 @@ START_THE_OUT_PLAYER = {"moves": [{"player_id": 4, "from_slot_id": BENCH_SLOT_ID
                                   {"player_id": 3, "from_slot_id": UT, "to_slot_id": BENCH_SLOT_ID, "role": "bench",
                                    "note": None}],
                         "unfilled": [], "summary": "1 start, 1 bench"}
-TO_IR = [{"kind": "ir_in", "player_id": 4, "move": {"player_id": 4, "from_slot_id": BENCH_SLOT_ID,
-                                                    "to_slot_id": IR_SLOT_ID, "role": "shift", "note": "OUT"},
-          "blocked_reason": None}]
 
 
 def test_a_fill_on_ir_s_board_never_starts_a_player_headed_to_ir(service):
     """IR before a start: the bench player IR takes is on IR for the fill, so a fill that starts him
     is no answer."""
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(fill=START_THE_OUT_PLAYER, ir=TO_IR))
+    stand_in(service, {features.DAY_PLAN: rust_answer(fill=START_THE_OUT_PLAYER, ir=TO_IR)})
     state = wemby_board()
     with unavailable():
         run(day_plan.plan(state, None, fill="espn", ir_first_=True, ir="espn"))
@@ -400,7 +382,7 @@ def test_a_fill_on_ir_s_board_never_starts_a_player_headed_to_ir(service):
 
 def test_a_pinned_player_never_moves(service):
     hold = steering.Hold(1, steering.PIN, 2, DAY, DAY)
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(fill=BENCH_THE_STARTER))
+    stand_in(service, {features.DAY_PLAN: rust_answer(fill=BENCH_THE_STARTER)})
     with unavailable():
         run(day_plan.plan(wemby_board(), None, holds=[hold], fill="espn"))
 
@@ -408,11 +390,8 @@ def test_a_pinned_player_never_moves(service):
 def test_a_coded_refusal_is_the_league_s_own_error(service):
     request = httpx.Request("POST", "http://features.test:8080/v1/day/plan")
 
-    def post(path, payload, timeout):
-        raise httpx.HTTPStatusError("422", request=request, response=httpx.Response(
-            422, json={"error": "no", "code": "DAY_REFUSED"}, request=request))
-
-    service.setattr(oc, "post", post)
+    stand_in(service, {features.DAY_PLAN: httpx.HTTPStatusError("422", request=request, response=httpx.Response(
+        422, json={"error": "no", "code": "DAY_REFUSED"}, request=request))})
     with pytest.raises(BadRequestError) as raised:
         run(day_plan.plan(wemby_board(), None, fill="espn"))
     assert raised.value.error_code == "DAY_REFUSED"
@@ -420,61 +399,46 @@ def test_a_coded_refusal_is_the_league_s_own_error(service):
 
 def test_a_timeout_pauses_the_asks_for_a_while(service):
     service.setattr(day_plan, "_paused_until", 0.0)
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append(path)
-        raise httpx.ReadTimeout("slow")
-
-    service.setattr(oc, "post", post)
+    asked = stand_in(service, {features.DAY_PLAN: httpx.ReadTimeout("slow")})
     with capture_logs() as logs:
         for _ in range(3):
             with unavailable():
                 run(day_plan.plan(wemby_board(), None, fill="espn"))
-    assert asked == ["/v1/day/plan"]                                       # only the first waited
+    assert len(asked) == 1                                                 # only the first waited
     # the ones turned away unasked are recorded like the timeout
     assert [e["error"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["ReadTimeout", "Paused", "Paused"]
     failed = [(r["endpoint"], r["outcome"], r["error"]) for r in optimizer_shadows._take(10)]
     assert failed == [("day_plan", "failed", "ReadTimeout")] + [("day_plan", "failed", "Paused")] * 2
     service.setattr(day_plan, "_paused_until", 0.0)
-    service.setattr(oc, "post", lambda path, payload, timeout: (_ for _ in ()).throw(_status(400)))
+    stand_in(service, {features.DAY_PLAN: _status(400)})
     for _ in range(2):
         with unavailable():
             run(day_plan.plan(wemby_board(), None, fill="espn"))
     assert day_plan._paused_until == 0.0                                   # a refusal doesn't pause
 
 
-def test_bad_telemetry_never_costs_the_plan(service):
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(fill=BENCH_THE_STARTER, values=1))
-    planned = run(day_plan.plan(wemby_board(), None, fill="espn"))
-    assert len(planned.fill.moves) == 2
-
-
 def test_with_no_engine_state_the_service_still_plans(service):
-    """The day's plan is the one answer taken without engine state: the board's values order it,
-    which are the engine's own prices (step 7e)."""
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(engine=None, fill=BENCH_THE_STARTER))
+    """The day's plan is taken without engine state: the board's values order it, which are the
+    engine's own prices (step 7e)."""
+    stand_in(service, {features.DAY_PLAN: rust_answer(engine=None, fill=BENCH_THE_STARTER)})
     priced = wemby_board()
     priced = priced.model_copy(update={"players": [p.model_copy(update={"value_source": "engine"})
                                                    for p in priced.players]})
     planned = run(day_plan.plan(priced, None, fill="espn"))
     assert planned.engine_as_of is None and len(planned.fill.moves) == 2
-    service.setattr(oc, "post", lambda path, payload, timeout: {"teams": [], "engine": None})
-    with unavailable():                                                   # the league's answers still need one
-        fc.answer("league_projection", {"rosters": []})
 
 
 def test_a_plan_on_a_board_with_no_prices_and_no_engine_state_is_an_error(service):
     """A board whose prices couldn't be read carries none, and with no engine state either the plan
     would order its players by nothing and could bench a star: nothing is written from it, and a
     job leaves the team for its next run. With engine state the service prices the board itself."""
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(engine=None, fill=BENCH_THE_STARTER))
+    stand_in(service, {features.DAY_PLAN: rust_answer(engine=None, fill=BENCH_THE_STARTER)})
     with unavailable():
         run(day_plan.plan(wemby_board(), None, fill="espn"))
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
     assert day_plan._paused_until == 0.0                                   # not a timeout: no pause
 
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(fill=BENCH_THE_STARTER))
+    stand_in(service, {features.DAY_PLAN: rust_answer(fill=BENCH_THE_STARTER)})
     assert len(run(day_plan.plan(wemby_board(), None, fill="espn")).fill.moves) == 2
 
 
@@ -483,7 +447,7 @@ def test_a_scoring_read_that_fails_is_an_error(service):
         raise RuntimeError("no database")
 
     service.setattr(fc, "board_scoring", broken)
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     with unavailable():
         run(day_plan.plan(wemby_board(), None, fill="espn"))
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]

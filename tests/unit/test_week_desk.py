@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 from freezegun import freeze_time
+from typestry import features
 
 from api.deps import OwnedTeamContext
 from core.errors import AppError, NotFoundError
@@ -28,7 +29,7 @@ from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, Str
 from schemas.week_desk import WeekDeskMarketReq, WeekDeskReq
 from services import team_week, week_hold
 from services import week_desk as svc
-from tests.features_standin import serve
+from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
 
@@ -146,8 +147,9 @@ def desk(monkeypatch):
     monkeypatch.setattr(svc, "load_owned_league_info", league_info)
     monkeypatch.setattr(svc, "run_db", run_db)
     sent = serve(monkeypatch, {
-        "/v1/desk": lambda p: {"choices": p["choices"], "source": {}, "grid": {}, "ms": 4.6, "waited_ms": 0.1},
-        "/v1/desk/pool": lambda p: {"rows": [{"player": f["player_id"]} for f in p["pool"]], "drops": [], "ms": 16.0}})
+        features.WEEK_DESK: lambda p: whole(features.DeskView, {"choices": p["choices"], "ms": 4.6}),
+        features.WEEK_DESK_MARKET: lambda p: whole(features.PoolAnswer, {
+            "rows": [{"player": f["player_id"]} for f in p["pool"]], "ms": 16.0})})
 
     def ask(**kw):
         return asyncio.run(svc.desk(TEAM, WeekDeskReq.model_validate(kw)))
@@ -302,7 +304,7 @@ def test_the_facts_beside_the_week(desk):
 
 def test_the_answer_leaves_out_the_service_s_own_timings(desk):
     r = desk.ask(read="all")
-    assert set(r.data.desk) == {"choices", "source", "grid"}
+    assert set(r.data.desk) == features.DeskView.__annotations__.keys() - {"ms"}
     assert r.data.today_day == 1 and r.data.periods == [63, 64, 65]
 
 
@@ -330,9 +332,9 @@ def plan(version="v1"):
 def test_autoslot_brings_the_editor_s_own_fill_for_today(desk):
     desk.state.plan = plan()
     desk.ask(read="all", act={"do": "autoslot", "days": [1, 2]})
-    assert desk.sent[0][1]["act"] == {"do": "autoslot", "days": [1, 2], "today": [[BENCH, 11]]}
+    assert desk.sent[0][1]["act"] == {"do": "autoslot", "days": [1, 2], "today": [(BENCH, 11)]}
     desk.ask(act={"do": "autoslot", "days": [2]})
-    assert "today" not in desk.sent[1][1]["act"] and desk.asked["plan"] == 1
+    assert desk.sent[1][1]["act"]["today"] is None and desk.asked["plan"] == 1
 
 
 def test_today_s_fill_made_on_a_newer_lineup_reads_the_week_first(desk):
@@ -382,7 +384,7 @@ def test_a_finished_week_is_its_stored_lineups_alone(desk):
 def test_the_market_searches_once_and_weighs_on_every_ask(desk):
     desk.ask(read="all")
     first = desk.search()
-    assert first.data.market == {"rows": [{"player": NEW}, {"player": 99}], "drops": []}
+    assert [row["player"] for row in first.data.market["rows"]] == [NEW, 99] and "ms" not in first.data.market
     assert [f.player_id for f in first.data.pool] == [NEW, 99]
     again = desk.search(pool=first.data.pool_id, choices={"drops": [BENCH]})
     assert again.data.pool is None and again.data.pool_id == first.data.pool_id

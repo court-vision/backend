@@ -20,6 +20,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from structlog.testing import capture_logs
+from typestry import features
 
 from core.errors import BadRequestError, ServiceUnavailableError
 from core.settings import settings
@@ -29,6 +30,7 @@ from services import daily_actions_service as das
 from services import fantasy_client as fc
 from services import optimizer_client as oc
 from services import optimizer_shadows, stream_rank
+from tests.features_standin import says, stand_in
 
 pytestmark = pytest.mark.unit
 
@@ -94,12 +96,10 @@ def unavailable():
     return pytest.raises(ServiceUnavailableError, match="pricing engine couldn't answer")
 
 
-def keeping(sent, found=None):
-    """A stand-in for `fantasy_client.answer` that keeps the request and answers `found` (the list)."""
-    def answer(kind, body, context, check=None, on_failure=None):
-        sent.update(kind=kind, body=body, context=context)
-        return found if found is not None else rust_answer()
-    return answer
+def answered(logs, *names):
+    """What the log says of the one question the service answered: its `names`."""
+    [line] = [e for e in logs if e["event"] == "optimizer_answered"]
+    return tuple(line[name] for name in names)
 
 
 def rank(streamers, mode=StreamerMode.DAILY, value_kind="fpts", **kw):
@@ -120,18 +120,18 @@ def _status(code, error_code="STREAM_BAD_REQUEST"):
 
 def test_without_the_service_the_list_is_an_error(service):
     service.setattr(settings, "features_token", None)
-    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     with unavailable():
         rank(pool())
 
 
 def test_the_list_goes_as_the_service_takes_it(service):
-    sent = {}
-    service.setattr(fc, "answer", keeping(sent))
-    rank(pool(), context={"caller": "test"})
-    assert sent["kind"] == "streamers_rank"
-    assert sent["context"] == {"players": 3, "mode": "daily", "team_id": 23, "caller": "test"}
-    body = sent["body"]
+    asked = stand_in(service, {features.STREAMERS_RANK: rust_answer()})
+    with capture_logs() as logs:
+        rank(pool(), context={"caller": "test"})
+    assert answered(logs, "endpoint", "players", "mode", "team_id", "caller") == (
+        "streamers_rank", 3, "daily", 23, "test")
+    [(_route, body)] = asked
     assert (body["mode"], body["start"], body["today"], body["on_day"], body["target_day"]) == (
         "daily", "2026-12-14", "2026-12-15", "2026-12-15", 1)
     assert body["weights"] == {"pts": 1.0, "reb": 1.2} and body["swap"] is None
@@ -143,15 +143,15 @@ def test_the_list_goes_as_the_service_takes_it(service):
 
 
 def test_a_week_s_list_names_no_day(service):
-    sent = {}
-    service.setattr(fc, "answer", keeping(sent))
+    asked = stand_in(service, {features.STREAMERS_RANK: rust_answer()})
     rank(pool(), mode=StreamerMode.WEEK)
-    assert (sent["body"]["mode"], sent["body"]["target_day"]) == ("week", None)
+    [(_route, body)] = asked
+    assert (body["mode"], body["target_day"]) == ("week", None)
 
 
 def test_the_service_s_order_and_prices_are_the_list(service):
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(
-        players=[RUST_LIST[1], RUST_LIST[0], RUST_LIST[2]]))
+    stand_in(service, {features.STREAMERS_RANK: rust_answer(
+        players=[RUST_LIST[1], RUST_LIST[0], RUST_LIST[2]])})
     streamers = pool()
     ranked = rank(streamers)
     assert [s.player_id for s in ranked.streamers] == [902, 901, 903]
@@ -166,15 +166,15 @@ def test_the_service_s_order_and_prices_are_the_list(service):
 
 
 def test_a_list_nobody_is_priced_in_has_no_engine_day(service):
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(
-        players=[rust_row(901, score=60.0), rust_row(902, score=25.0), rust_row(903, score=12.0)]))
+    stand_in(service, {features.STREAMERS_RANK: rust_answer(
+        players=[rust_row(901, score=60.0), rust_row(902, score=25.0), rust_row(903, score=12.0)])})
     ranked = rank(pool())
     assert ranked.as_of is None and [s.streamer_score for s in ranked.streamers] == [60.0, 25.0, 12.0]
 
 
 def test_without_engine_state_the_service_still_orders_the_list(service):
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(
-        players=[rust_row(901, score=60.0), rust_row(902, score=25.0), rust_row(903, score=12.0)], engine=None))
+    stand_in(service, {features.STREAMERS_RANK: rust_answer(
+        players=[rust_row(901, score=60.0), rust_row(902, score=25.0), rust_row(903, score=12.0)], engine=None)})
     ranked = rank(pool())
     assert ranked is not None and ranked.as_of is None
 
@@ -187,22 +187,22 @@ CATS = {"weights": {}, "categories": [
 
 def test_a_category_league_sends_its_categories(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
-    sent = {}
-    service.setattr(fc, "answer", keeping(sent))
+    asked = stand_in(service, {features.STREAMERS_RANK: rust_answer()})
     rank(pool(), value_kind="cat_value")
-    assert sent["body"]["weights"] == {} and sent["body"]["categories"] == CATS["categories"]
+    [(_route, body)] = asked
+    assert body["weights"] == {} and body["categories"] == CATS["categories"]
 
 
 def test_a_category_league_s_list_is_the_service_s_order(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(
-        players=[RUST_LIST[1], RUST_LIST[0], RUST_LIST[2]]))
+    stand_in(service, {features.STREAMERS_RANK: rust_answer(
+        players=[RUST_LIST[1], RUST_LIST[0], RUST_LIST[2]])})
     assert [s.player_id for s in rank(pool(), value_kind="cat_value").streamers] == [902, 901, 903]
 
 
 def test_a_list_valued_under_another_scoring_is_an_error(service):
     # The team's scoring changed between the list's stored values and this read: one list, one scale
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     with unavailable():
         rank(pool())
@@ -212,7 +212,7 @@ def test_a_list_valued_under_another_scoring_is_an_error(service):
 
 
 def test_an_empty_list_asks_nothing(service):
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     assert rank([]) == stream_rank.Ranked([], None)
 
 
@@ -224,29 +224,22 @@ def test_an_empty_list_asks_nothing(service):
     rust_answer(players=[*RUST_LIST[:2], rust_row(999, score=1.0)]),                    # one never sent
     rust_answer(players=[rust_row(901, [28.5, 27.1], score=55.6, day=28.5), *RUST_LIST[1:]]),   # a night short
     rust_answer(players=[rust_row(901, None, score=55.6, projected=True), *RUST_LIST[1:]]),     # priced, no nights
-    rust_answer(players=[rust_row(901, [28.5, 27.1, 30.0], score=float("nan"), day=28.5), *RUST_LIST[1:]]),
-    rust_answer(players=[{**RUST_LIST[0], "score": "55.6"}, *RUST_LIST[1:]]),           # not a number
-    rust_answer(players={}),                                                              # not a list
+    rust_answer(players=[{**RUST_LIST[0], "score": None}, *RUST_LIST[1:]]),             # not a number
     rust_answer(engine=None),                                             # prices without the engine's state
 ])
 def test_a_list_that_can_t_be_used_is_an_error(service, failure):
-    def post(path, payload, timeout):
-        assert path == "/v1/streamers/rank"
-        if isinstance(failure, Exception):
-            raise failure
-        return failure
-
-    service.setattr(oc, "post", post)
+    asked = says(service, failure)
     streamers = pool()
     with capture_logs() as logs, unavailable():
         rank(streamers)
+    assert [route for route, _ in asked] == [features.STREAMERS_RANK]
     assert all(s.live_values is None and s.streamer_score == 0.0 for s in streamers)   # left as they were
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["streamers_rank"]
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("streamers_rank", "failed")]
 
 
 def test_a_coded_refusal_is_the_league_s_own_error(service):
-    service.setattr(oc, "post", lambda path, payload, timeout: (_ for _ in ()).throw(_status(422, "STREAM_REFUSED")))
+    stand_in(service, {features.STREAMERS_RANK: _status(422, "STREAM_REFUSED")})
     with pytest.raises(BadRequestError) as raised:
         rank(pool())
     assert raised.value.error_code == "STREAM_REFUSED"
@@ -257,31 +250,25 @@ def test_a_scoring_read_that_fails_is_an_error(service):
         raise RuntimeError("no database")
 
     service.setattr(fc, "board_scoring", broken)
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     with unavailable():
         rank(pool())
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("streamers_rank", "failed")]
 
 
 def test_a_timeout_pauses_the_asks_for_a_while(service):
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append(path)
-        raise httpx.ReadTimeout("slow")
-
-    service.setattr(oc, "post", post)
+    asked = stand_in(service, {features.STREAMERS_RANK: httpx.ReadTimeout("slow")})
     with capture_logs() as logs:
         for _ in range(3):
             with unavailable():
                 rank(pool())
-    assert asked == ["/v1/streamers/rank"]                                 # only the first waited
+    assert len(asked) == 1                                                 # only the first waited
     # the ones turned away unasked are recorded like the timeout
     assert [e["error"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["ReadTimeout", "Paused", "Paused"]
     failed = [(r["endpoint"], r["outcome"], r["error"]) for r in optimizer_shadows._take(10)]
     assert failed == [("streamers_rank", "failed", "ReadTimeout")] + [("streamers_rank", "failed", "Paused")] * 2
     service.setattr(stream_rank, "_paused_until", 0.0)
-    service.setattr(oc, "post", lambda path, payload, timeout: (_ for _ in ()).throw(_status(400)))
+    stand_in(service, {features.STREAMERS_RANK: _status(400)})
     for _ in range(2):
         with unavailable():
             rank(pool())
@@ -341,10 +328,10 @@ def swap(state=None, streamers=None, evidence=EVIDENCE, protected=frozenset(), v
 
 
 def test_the_swap_goes_as_the_service_takes_it(service):
-    sent = {}
-    service.setattr(fc, "answer", keeping(sent, rust_answer(swap=None)))
-    swap(protected=frozenset({13}), context={"caller": "test"})
-    body = sent["body"]
+    asked = stand_in(service, {features.STREAMERS_RANK: rust_answer(swap=None)})
+    with capture_logs() as logs:
+        swap(protected=frozenset({13}), context={"caller": "test"})
+    [(_route, body)] = asked
     assert (body["mode"], body["start"], body["today"], body["on_day"], body["target_day"]) == (
         "daily", "2026-12-14", "2026-12-15", "2026-12-15", 1)
     ask = body["swap"]
@@ -356,7 +343,7 @@ def test_the_swap_goes_as_the_service_takes_it(service):
     assert ask["limits"] == {"1": 3, "5": 3}                               # a 0 limit is no limit
     assert ask["held"] == {"5": 3, "1": 2, "2": 1}
     assert (ask["ratio"], ask["evidence"], ask["min_games"]) == (das.STREAMABLE_RATIO, True, das.MIN_SAMPLE_GAMES)
-    assert sent["context"] == {"players": 3, "mode": "daily", "team_id": 23, "caller": "test"}
+    assert answered(logs, "players", "mode", "team_id", "caller") == (3, "daily", 23, "test")
 
 
 def test_an_open_seat_sends_no_drops():
@@ -367,7 +354,7 @@ def test_an_open_seat_sends_no_drops():
 
 def test_the_service_s_swap_is_the_swap(service):
     found = {"pickup": 902, "drop": 13, "drop_value": 21.0, "drop_basis": "season"}
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(swap=found))
+    stand_in(service, {features.STREAMERS_RANK: rust_answer(swap=found)})
     got = swap()
     assert got.pickup.player_id == 902 and got.drop.player_id == 13
     # the pickup carries the prices the swap was picked on
@@ -379,7 +366,7 @@ def test_without_evidence_a_drop_weighed_at_his_board_price_reads_back(service):
     """The evidence lookup failed: the service weighs a drop at his board price (the engine's per-game
     figure since step 7e)."""
     found = {"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "average"}
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(swap=found))
+    stand_in(service, {features.STREAMERS_RANK: rust_answer(swap=found)})
     got = swap(evidence=None).drop_value
     assert got == das.DropValue(18.0) and (got.basis, got.words) == ("average", "18.0")
 
@@ -395,21 +382,21 @@ def test_without_evidence_a_drop_weighed_at_his_board_price_reads_back(service):
                 swap={"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "average"}, engine=None),
 ])
 def test_a_swap_off_the_prices_the_backend_holds_is_an_error(service, answer):
-    service.setattr(oc, "post", lambda path, payload, timeout: answer)
+    stand_in(service, {features.STREAMERS_RANK: answer})
     with capture_logs() as logs, unavailable():
         swap()
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["streamers_rank"]
 
 
 def test_no_swap_from_the_service_is_no_swap(service):
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(swap=None))
+    stand_in(service, {features.STREAMERS_RANK: rust_answer(swap=None)})
     assert swap() is None
 
 
 def test_an_open_seat_takes_a_pickup_alone(service):
     state = board([p for p in full_board().players if p.player_id != 13])
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(
-        swap={"pickup": 901, "drop": None, "drop_value": None, "drop_basis": None}))
+    stand_in(service, {features.STREAMERS_RANK: rust_answer(
+        swap={"pickup": 901, "drop": None, "drop_value": None, "drop_basis": None})})
     got = swap(state)
     assert got == das.TransactionSuggestion(got.pickup, None) and got.pickup.player_id == 901
 
@@ -419,12 +406,11 @@ def test_an_open_seat_takes_a_pickup_alone(service):
     {"pickup": 999, "drop": 12, "drop_value": 18.0, "drop_basis": "season"},       # not in the pool
     {"pickup": 901, "drop": 2, "drop_value": 30.0, "drop_basis": "season"},        # plays tonight: no candidate
     {"pickup": 901, "drop": None, "drop_value": None, "drop_basis": None},         # no drop on a full roster
-    {"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "vibes"},
     {"pickup": 901, "drop": 12, "drop_value": 18.0, "drop_basis": "projection"},   # retired in step 7e
     {"pickup": 901, "drop": 12, "drop_value": None, "drop_basis": "season"},
 ])
 def test_a_swap_that_can_t_be_used_is_an_error(service, found):
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(swap=found))
+    says(service, rust_answer(swap=found))
     with capture_logs() as logs, unavailable():
         swap()
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["streamers_rank"]
@@ -433,8 +419,8 @@ def test_a_swap_that_can_t_be_used_is_an_error(service, found):
 def test_a_pickup_already_on_the_roster_is_an_error(service):
     streamers = [*pool(), fa(12, 120, [1], 50.0)]       # ESPN still lists a rostered player as available
     found = {"pickup": 12, "drop": 13, "drop_value": 21.0, "drop_basis": "season"}
-    service.setattr(oc, "post", lambda path, payload, timeout: rust_answer(
-        players=[*RUST_LIST, rust_row(12, score=50.0)], swap=found))
+    stand_in(service, {features.STREAMERS_RANK: rust_answer(
+        players=[*RUST_LIST, rust_row(12, score=50.0)], swap=found)})
     with capture_logs() as logs, unavailable():
         swap(streamers=streamers)
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["streamers_rank"]
@@ -442,34 +428,34 @@ def test_a_pickup_already_on_the_roster_is_an_error(service):
 
 def test_without_the_service_the_swap_is_an_error(service):
     service.setattr(settings, "features_token", None)
-    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     with unavailable():
         swap()
 
 
 def test_an_empty_pool_has_no_swap_and_asks_nothing(service):
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     assert swap(streamers=[]) is None
 
 
 def test_a_category_league_s_swap_is_asked_with_its_categories(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
-    sent = {}
-    service.setattr(fc, "answer", keeping(sent, rust_answer(swap=None)))
+    asked = stand_in(service, {features.STREAMERS_RANK: rust_answer(swap=None)})
     swap(value_kind="cat_value")
-    assert sent["body"]["categories"] == CATS["categories"] and sent["body"]["swap"] is not None
+    [(_route, body)] = asked
+    assert body["categories"] == CATS["categories"] and body["swap"] is not None
 
 
 def test_a_pool_valued_under_another_scoring_is_an_error(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     with unavailable():
         swap()
 
 
 def test_a_scoring_read_that_fails_is_an_error_for_the_swap(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: 1 / 0)
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     with unavailable():
         swap()
 
@@ -481,60 +467,51 @@ def season(nba_ids, **kw):
     return run(stream_rank.season_prices(SimpleNamespace(), nba_ids, **kw))
 
 
+def season_answer(*rows, engine=ENGINE):
+    """(his NBA id, his price a game, his nights when days were asked) as the service answers them."""
+    players = [{"nba_id": nba, "per_game": price, **({"nights": nights[0]} if nights else {})}
+               for nba, price, *nights in rows]
+    return {"players": players, "priced": sum(1 for p in players if p["per_game"] is not None), "engine": engine,
+            "ms": 0.1}
+
+
 def test_a_board_s_season_goes_as_the_service_takes_it(service):
-    sent = {}
-
-    def answer(kind, body, context, check=None, on_failure=None):
-        sent.update(kind=kind, body=body, context=context)
-        found = {"players": [{"nba_id": 202, "per_game": None}, {"nba_id": 1641705, "per_game": 31.25}],
-                 "priced": 1, "engine": ENGINE, "ms": 0.1}
-        check(found)
-        return found
-
-    service.setattr(fc, "answer", answer)
+    asked = stand_in(service, {features.PLAYERS_SEASON: season_answer((202, None), (1641705, 31.25))})
     # two ESPN ids on one NBA player (a stale id ESPN still lists) both read his price
-    got = season({1: 1641705, 2: 202, 7: 1641705}, context={"team_id": 23})
+    with capture_logs() as logs:
+        got = season({1: 1641705, 2: 202, 7: 1641705}, context={"team_id": 23})
     assert got == {1: 31.25, 7: 31.25}
-    assert sent["kind"] == "players_season" and sent["context"] == {"players": 2, "team_id": 23}
-    assert sent["body"] == {"today": "2026-12-15", "weights": {"pts": 1.0, "reb": 1.2}, "players": [202, 1641705]}
+    assert answered(logs, "endpoint", "players", "team_id") == ("players_season", 2, 23)
+    [(_route, body)] = asked
+    assert body == {"today": "2026-12-15", "weights": {"pts": 1.0, "reb": 1.2}, "players": [202, 1641705]}
 
 
 @pytest.mark.parametrize("failure", [
     _status(400),
     httpx.ReadTimeout("slow"),
-    {"players": [{"nba_id": 1641705, "per_game": 31.25}], "priced": 1, "engine": ENGINE},   # one missing
-    {"players": [{"nba_id": 1641705, "per_game": 31.25}, {"nba_id": 202, "per_game": None}],     # out of order
-     "priced": 1, "engine": ENGINE},
-    {"players": [{"nba_id": 202, "per_game": "31"}, {"nba_id": 1641705, "per_game": 1.0}], "priced": 2,
-     "engine": ENGINE},
-    {"players": [{"nba_id": 202, "per_game": None}, {"nba_id": 1641705, "per_game": None}], "priced": 0,
-     "engine": None},                                                     # no engine state
+    season_answer((1641705, 31.25)),                                      # one missing
+    season_answer((1641705, 31.25), (202, None)),                         # out of order
+    season_answer((202, "31"), (1641705, 1.0)),                           # not a number
+    season_answer((202, None), (1641705, None), engine=None),             # no engine state
 ])
 def test_a_season_that_can_t_be_used_is_an_error(service, failure):
-    def post(path, payload, timeout):
-        assert path == "/v1/players/season"
-        if isinstance(failure, Exception):
-            raise failure
-        return failure
-
-    service.setattr(oc, "post", post)
+    asked = says(service, failure)
     with capture_logs() as logs, unavailable():
         season({1: 1641705, 2: 202})
+    assert [route for route, _ in asked] == [features.PLAYERS_SEASON]
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["players_season"]
 
 
 def test_a_board_with_no_nba_ids_asks_nothing(service):
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     assert season({}) == {}
 
 
 def test_a_category_board_s_season_is_its_category_value(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
-    sent = {}
-    service.setattr(fc, "answer", keeping(sent, {"players": [{"nba_id": 1641705, "per_game": 1.2}], "priced": 1,
-                                                 "engine": ENGINE}))
+    asked = stand_in(service, {features.PLAYERS_SEASON: season_answer((1641705, 1.2))})
     season({1: 1641705})
-    assert sent["body"] == {"today": "2026-12-15", **CATS, "players": [1641705]}
+    assert asked[0][1] == {"today": "2026-12-15", **CATS, "players": [1641705]}
 
 
 # ---- players' prices on days (the lanes' nights, Dime's roster; step 7d) ------------------------
@@ -545,34 +522,22 @@ def prices(nba_ids, **kw):
 
 
 def test_players_are_priced_on_the_days_asked_within_the_reach(service):
-    sent = {}
-
-    def answer(kind, body, context, check=None, on_failure=None):
-        sent.update(kind=kind, body=body, context=context)
-        found = {"players": [{"nba_id": 202, "per_game": None},
-                             {"nba_id": 1641705, "per_game": 31.25, "nights": [None, 33.1]}],
-                 "priced": 1, "engine": ENGINE}
-        check(found)
-        return found
-
-    service.setattr(fc, "answer", answer)
+    asked = stand_in(service, {features.PLAYERS_SEASON: season_answer((202, None), (1641705, 31.25, [None, 33.1]))})
     yesterday, today, tomorrow = TODAY - timedelta(days=1), TODAY, TODAY + timedelta(days=1)
     past_reach = TODAY + timedelta(days=stream_rank.REACH_DAYS + 1)
-    got = prices([1641705, 202, None, 1641705], days=[tomorrow, yesterday, past_reach, today],
-                 context={"caller": "stream_lanes"})
+    with capture_logs() as logs:
+        got = prices([1641705, 202, None, 1641705], days=[tomorrow, yesterday, past_reach, today],
+                     context={"caller": "stream_lanes"})
     # only the days the service can price are asked, in order; the answer comes back on the days given
-    assert sent["body"] == {"today": "2026-12-15", "weights": {"pts": 1.0, "reb": 1.2}, "players": [202, 1641705],
-                            "days": [today.isoformat(), tomorrow.isoformat()]}
-    assert sent["context"] == {"players": 2, "days": 2, "caller": "stream_lanes"}
+    assert asked[0][1] == {"today": "2026-12-15", "weights": {"pts": 1.0, "reb": 1.2}, "players": [202, 1641705],
+                           "days": [today.isoformat(), tomorrow.isoformat()]}
+    assert answered(logs, "players", "days", "caller") == (2, 2, "stream_lanes")
     assert got == {1641705: stream_rank.PlayerPrices(31.25, (33.1, None, None, None))}
     assert got[1641705].on(0) == 33.1 and got[1641705].on(3) is None and got[1641705].on(9) is None
 
 
 def test_nights_on_other_days_than_the_ones_asked_are_an_error(service):
-    def post(path, payload, timeout):
-        return {"players": [{"nba_id": 1641705, "per_game": 31.25, "nights": [1.0]}], "priced": 1, "engine": ENGINE}
-
-    service.setattr(oc, "post", post)
+    stand_in(service, {features.PLAYERS_SEASON: season_answer((1641705, 31.25, [1.0]))})
     with capture_logs() as logs, unavailable():
         prices([1641705], days=[TODAY, TODAY + timedelta(days=1)])
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["players_season"]
@@ -581,19 +546,17 @@ def test_nights_on_other_days_than_the_ones_asked_are_an_error(service):
 def test_a_player_priced_without_nights_when_days_were_asked_is_an_error(service):
     """A service from before step 7d ignores `days`: its season prices alone would leave the lanes
     with no nights at all. Every player the service prices has nights when days are asked."""
-    rows = {"players": [{"nba_id": 1641705, "per_game": 31.25, "nights": [44.5]},
-                        {"nba_id": 1642000, "per_game": 12.0}], "priced": 2, "engine": ENGINE}
-    service.setattr(oc, "post", lambda path, payload, timeout: rows)
+    stand_in(service, {features.PLAYERS_SEASON: season_answer((1641705, 31.25, [44.5]), (1642000, 12.0))})
     with capture_logs() as logs, unavailable():
         prices([1641705, 1642000], days=[TODAY])
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["players_season"]
     # one the service doesn't price has no nights: fine
-    rows["players"][1]["per_game"] = None
+    stand_in(service, {features.PLAYERS_SEASON: season_answer((1641705, 31.25, [44.5]), (1642000, None))})
     found = prices([1641705, 1642000], days=[TODAY])
     assert found[1641705].on(0) == 44.5 and 1642000 not in found
 
 
 def test_a_points_only_read_asks_nothing_in_a_category_league(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
-    service.setattr(fc, "answer", lambda *a, **k: pytest.fail("asked"))
+    stand_in(service, {})
     assert prices([1641705], days=[TODAY], points_only=True) == {}

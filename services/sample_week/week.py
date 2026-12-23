@@ -16,9 +16,12 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional, Sequence
 
+from typestry import features
+
 from core.errors import NotFoundError
 from core.nba_calendar import EASTERN
 from schemas.breakout import BreakoutCandidateResp
+from schemas.common import FantasyProvider
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.matchup import PastWeek
 from schemas.sample_week import (
@@ -188,11 +191,12 @@ def board(state: State, day: int) -> LineupState:
             playable=game is not None and not out, avg_points=p["avg"], value_source="engine",
             live_season=p.get("season", p["avg"]), live_night=p["avg"] if game and not out else None,
         ))
+    tip = first_tip(DATES[day])
     return LineupState(
-        provider="espn", team_name=DATA["you"], espn_team_id=1, nba_date=DATES[day].isoformat(),
+        provider=FantasyProvider.ESPN, team_name=DATA["you"], espn_team_id=1, nba_date=DATES[day].isoformat(),
         scoring_period_id=period_of(day), scoring_period_source="provider",
         current_scoring_period_id=period_of(TODAY), final_scoring_period_id=167,
-        first_game_time_et=first_tip(DATES[day]).strftime("%H:%M"), slot_counts=SLOT_COUNTS,
+        first_game_time_et=tip.strftime("%H:%M") if tip else None, slot_counts=SLOT_COUNTS,
         slots=slot_rows({int(k): n for k, n in SLOT_COUNTS.items()}), lock_type="INDIVIDUAL_GAME", players=players,
         can_write=True, roster_version=f"sample-{state.version}-{day}",
         fetched_at=NOW.astimezone(timezone.utc).isoformat(),
@@ -278,7 +282,7 @@ def _pickup(state: State, sent: SentPickup, number: int) -> State:
     window = window_for(sent.day)
     made = ScheduledPickup(
         id=number, team_id=0, scoring_period_id=period_of(sent.day), nba_date=DATES[sent.day], status="pending",
-        add=_pickup_player(add), drop=drop and _pickup_player(drop), not_before_at=window.not_before_at,
+        add=_pickup_player(add), drop=_pickup_player(drop) if drop else None, not_before_at=window.not_before_at,
         deadline_at=window.deadline_at, created_at=NOW)
     return replace(state, pickups=tuple(sorted((*state.pickups, made), key=lambda p: (p.nba_date, p.id))))
 
@@ -331,7 +335,7 @@ def _update_lane(state: State, sent: SentLaneUpdate) -> State:
         changes["notify"] = sent.notify
     if sent.status is not None and sent.status != lane.status:
         paused = sent.status == "paused"
-        at = None if paused else window_for(lane.next_period - period_of(0)).not_before_at
+        at = None if paused or lane.next_period is None else window_for(lane.next_period - period_of(0)).not_before_at
         changes.update(status=sent.status, next_decision_at=at, reason="paused_by_user" if paused else None)
     return replace(state, lanes=tuple(o.model_copy(update=changes) if o.id == lane.id else o for o in state.lanes))
 
@@ -482,11 +486,11 @@ def facts(state: State) -> dict[str, Any]:
     }
 
 
-def history() -> list[dict[str, Any]]:
+def history() -> list[features.ScoreSnapshot]:
     """The matchup's score each morning so far."""
     monday = _monday()
     scores = [(0.0, 0.0), (monday["your_team"]["total_fpts"], monday["opponent_team"]["total_fpts"])]
-    return [{"date": DATES[i].isoformat(), "day_of_matchup": i, "your_score": you, "opponent_score": opp,
+    return [{"day_of_matchup": i, "your_score": you, "opponent_score": opp,
              "your_categories": None, "opponent_categories": None} for i, (you, opp) in enumerate(scores)]
 
 
@@ -550,10 +554,13 @@ def about() -> SampleWeekData:
     teams = Counter(t for day in DATA["slate"] for game in day for t in game[:2])
     past = []
     for spec in sorted(DATA["past_weeks"], key=lambda w: w["matchup_period"]):
-        days = finished(spec["matchup_period"])["days"]
+        week = finished(spec["matchup_period"])
+        if week is None:
+            continue
+        days = week["days"]
         past.append(PastWeek(
             matchup_period=spec["matchup_period"], start_date=days[0]["date"], end_date=days[-1]["date"],
             opponent_team_name=spec["opponent"], days=len(days), stored_days=len(days) - spec["missing_days"],
-            final=finished(spec["matchup_period"])["final"]))
+            final=week["final"]))
     return SampleWeekData(team_name=DATA["you"], past_weeks=past, schedules={t: _schedule(t) for t in sorted(teams)},
                           breakouts=[BreakoutCandidateResp(**b) for b in DATA["breakouts"]])

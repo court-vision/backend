@@ -952,7 +952,9 @@ def test_rusts_plan_is_waited_for_off_the_cpu_pool(monkeypatch):
     monkeypatch.setattr(svc.optimizer_client, "answer_plan", answer_plan)
     monkeypatch.setattr(svc, "run_cpu", run_cpu)
     assert asyncio.run(svc.solve_lanes(problem, {"caller": "test"})) is rust
-    assert cpu == [] and asked == [(problem.args(), problem.kwargs(), {"caller": "test"})]
+    assert cpu == [] and asked == [(
+        (problem.holders, problem.candidates, problem.rest_by_day, problem.slots),
+        {"adds": 1, "day_limits": (None, None), "rehold_after": 2, "position_room": {}}, {"caller": "test"})]
 
     monkeypatch.setattr(svc.optimizer_client, "answer_plan", unanswered)
     with pytest.raises(ServiceUnavailableError) as err:

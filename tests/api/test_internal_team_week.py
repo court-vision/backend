@@ -10,13 +10,15 @@ from unittest.mock import MagicMock
 
 import httpx
 import pytest
+from typestry import features
 
 from schemas.common import ApiStatus
 from services import team_week as svc
-from tests.features_standin import no_service, serve
+from tests.features_standin import no_service, serve, whole
 
 FACTS = {"week": {"matchup_period": 10, "days": []}, "live": None, "matchup": None, "boards": [],
          "today_day": None, "verdicts": []}
+NEW_GUY = {"id": 4432, "name": "New Guy", "team": "MEM", "avg": 22.5, "eligible": [0, 11], "games": [None] * 7}
 
 
 @pytest.fixture
@@ -44,12 +46,11 @@ def facts(monkeypatch):
 
 
 def week_answer(payload):
-    """`POST /v1/week`, by hand: echoes what it was asked where the answer would carry it."""
-    answer = {"source": {"period": 10, "asked": payload["ask"]}, "grid": {"viewDay": payload["ask"]["view_day"] or 1},
-              "ms": 0.4}
+    """`POST /v1/week`, by hand: the day asked for, and the terminal's layout when it is asked for."""
+    answer = {"source": {"period": 10}, "grid": {"viewDay": payload["ask"]["view_day"] or 1}, "ms": 0.4}
     if payload["terminal"] is not None:
-        answer["terminal"] = {"label": f"{payload['terminal']['team_name']} · week 10", "tz": payload["terminal"]["tz"]}
-    return answer
+        answer["terminal"] = {"label": f"{payload['terminal']['team_name']} · week 10"}
+    return whole(features.WeekAnswer, answer)
 
 
 def refuse(payload):
@@ -61,27 +62,27 @@ def refuse(payload):
 
 @pytest.mark.api
 def test_the_desk_s_what_ifs_go_with_the_facts_and_the_grid_comes_back(authed_client, owned, facts, monkeypatch):
-    asked = serve(monkeypatch, {"/v1/week": week_answer})
+    asked = serve(monkeypatch, {features.TEAM_WEEK: week_answer})
     ask = {"view_day": 3, "mode": "best", "staged": {"2": {"5104157": 11}},
            "dropping": [{"id": 4066261, "from": 2}],
-           "incoming": [{"player": {"id": 4432, "name": "New Guy"}, "replaces": 4066261, "from": 2, "until": 4}],
+           "incoming": [{"player": NEW_GUY, "replaces": 4066261, "from": 2, "until": 4}],
            "held": [4]}
     r = authed_client.post("/v1/internal/teams/7/week", json=ask)
     assert r.status_code == 200, r.text
-    assert [path for path, _ in asked] == ["/v1/week"]
+    assert [route for route, _ in asked] == [features.TEAM_WEEK]
     sent = asked[0][1]
     assert sent["facts"] == FACTS and sent["terminal"] is None
     assert sent["ask"] == {"view_day": 3, "mode": "best", "staged": {"2": {"5104157": 11}},
                            "dropping": [{"id": 4066261, "from": 2}],
-                           "incoming": [{"player": {"id": 4432, "name": "New Guy"}, "replaces": 4066261,
-                                         "from": 2, "until": 4}],
+                           "incoming": [{"player": NEW_GUY, "replaces": 4066261, "from": 2, "until": 4}],
                            "held": [4]}
-    assert r.json()["data"] == {"source": {"period": 10, "asked": sent["ask"]}, "grid": {"viewDay": 3}}
+    data = r.json()["data"]
+    assert set(data) == {"source", "grid"} and (data["source"]["period"], data["grid"]["viewDay"]) == (10, 3)
 
 
 @pytest.mark.api
 def test_no_what_ifs_is_the_week_as_espn_holds_it(authed_client, owned, facts, monkeypatch):
-    asked = serve(monkeypatch, {"/v1/week": week_answer})
+    asked = serve(monkeypatch, {features.TEAM_WEEK: week_answer})
     r = authed_client.post("/v1/internal/teams/7/week")
     assert r.status_code == 200, r.text
     assert asked[0][1]["ask"] == {"view_day": None, "mode": "espn", "staged": {}, "dropping": [], "incoming": [],
@@ -90,7 +91,7 @@ def test_no_what_ifs_is_the_week_as_espn_holds_it(authed_client, owned, facts, m
 
 @pytest.mark.api
 def test_an_ask_the_week_can_t_take_is_the_caller_s_400(authed_client, owned, facts, monkeypatch):
-    serve(monkeypatch, {"/v1/week": refuse})
+    serve(monkeypatch, {features.TEAM_WEEK: refuse})
     r = authed_client.post("/v1/internal/teams/7/week", json={"view_day": 6})
     assert r.status_code == 400 and r.json()["error_code"] == "WEEK_BAD_ASK"
 
@@ -99,7 +100,7 @@ def test_an_ask_the_week_can_t_take_is_the_caller_s_400(authed_client, owned, fa
 @pytest.mark.parametrize("ask", [{"mode": "worst"}, {"view_day": 14}, {"staged": {"20": {"1": 0}}},
                                  {"dropping": [{"id": 1}]}, {"held": list(range(15))}])
 def test_an_ask_out_of_shape_is_refused_before_anything_is_read(authed_client, owned, facts, monkeypatch, ask):
-    asked = serve(monkeypatch, {"/v1/week": week_answer})
+    asked = serve(monkeypatch, {features.TEAM_WEEK: week_answer})
     r = authed_client.post("/v1/internal/teams/7/week", json=ask)
     assert r.status_code == 422
     assert facts.calls == 0 and asked == []
@@ -107,7 +108,7 @@ def test_an_ask_out_of_shape_is_refused_before_anything_is_read(authed_client, o
 
 @pytest.mark.api
 def test_a_team_with_no_matchup_now_has_no_week(authed_client, owned, facts, monkeypatch):
-    asked = serve(monkeypatch, {"/v1/week": week_answer})
+    asked = serve(monkeypatch, {features.TEAM_WEEK: week_answer})
     facts.body = None
     r = authed_client.post("/v1/internal/teams/7/week")
     assert r.status_code == 200 and r.json()["data"] is None
@@ -123,18 +124,18 @@ def test_a_week_the_service_can_t_work_out_is_a_503(authed_client, owned, facts,
 
 @pytest.mark.api
 def test_the_terminal_reads_its_layout_of_the_week_in_its_time_zone(authed_client, owned, facts, monkeypatch):
-    asked = serve(monkeypatch, {"/v1/week": week_answer})
+    asked = serve(monkeypatch, {features.TEAM_WEEK: week_answer})
     r = authed_client.get("/v1/internal/terminal/7/week", params={"tz": "America/Chicago"})
     assert r.status_code == 200, r.text
     sent = asked[0][1]
     assert sent["terminal"] == {"team_id": 7, "team_name": "James's Finest Team", "tz": "America/Chicago"}
     assert sent["ask"]["mode"] == "espn" and sent["ask"]["staged"] == {}
-    assert r.json()["data"] == {"label": "James's Finest Team · week 10", "tz": "America/Chicago"}
+    assert r.json()["data"] == whole(features.TeamWeek, {"label": "James's Finest Team · week 10"})
 
 
 @pytest.mark.api
 def test_a_time_zone_that_isn_t_one_is_refused(authed_client, owned, facts, monkeypatch):
-    asked = serve(monkeypatch, {"/v1/week": week_answer})
+    asked = serve(monkeypatch, {features.TEAM_WEEK: week_answer})
     r = authed_client.get("/v1/internal/terminal/7/week", params={"tz": "Mars/Olympus"})
     assert r.status_code == 400 and r.json()["error_code"] == "TZ_INVALID"
     assert facts.calls == 0 and asked == []

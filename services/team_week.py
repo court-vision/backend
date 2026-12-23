@@ -9,7 +9,7 @@ the terminal's step 2a): the Week desk's week math, read once for the desk, the 
     GET  /terminal/{team_id}/week   -> terminal_week(team, tz)    the terminal's layout of it
 
 The backend reads the facts (`read_facts`) as the Week desk reads them and the service works out
-the rest (`fantasy::week`); nothing is worked out here:
+the rest (`typestry.features.TEAM_WEEK`); nothing is worked out here:
 
 - the matchup, from the provider once: the week's days (`MatchupService.weekly_of`) and tonight's
   box scores laid over it (`get_live_matchup_by_team_id`, handed that read through
@@ -24,7 +24,7 @@ the rest (`fantasy::week`); nothing is worked out here:
 - our verdicts on both rosters over the days left (the desk's `verdictAsk`: at most MAX_DAYS
   dates and MAX_PLAYERS players). Verdicts that can't be read leave ESPN's statuses standing.
 
-The facts go to the service apart from the ask (`fantasy::week::WeekRequest`), so a caller that
+The facts go to the service apart from the ask (`typestry.features.WeekRequest`), so a caller that
 holds them can ask again with new what-ifs. A team with no matchup now (a bye, the offseason)
 answers SUCCESS with no data, as /matchups/week does.
 """
@@ -33,8 +33,10 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Mapping, Optional, Sequence, Union
+from typing import Any, Mapping, Optional, Sequence, Union, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from typestry import features
 
 from api.deps import OwnedTeamContext, load_owned_league_info
 from core.errors import BadRequestError, ServiceUnavailableError
@@ -45,27 +47,32 @@ from schemas.matchup import LiveMatchupData, MatchupData
 from schemas.team_week import TeamWeekResp, TerminalWeekResp, WeekAsk
 from services import fantasy_client, matchup_hold
 from services.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
+from services.fantasy_client import dumped
 from services.lineup_editor_service import LineupEditorService
 from services.matchup_service import MatchupService
 
 log = get_logger("team_week")
 
-KIND = "team_week"
 UNAVAILABLE = "WEEK_UNAVAILABLE"
 
 
 @dataclass(frozen=True)
 class Facts:
-    """One read of a team's week. `body` is the service's `facts` (`fantasy::week::facts::Facts`);
-    None when the team has no week now, with `status` and `message` saying why."""
+    """One read of a team's week. `body` is what the service reads as `facts` (`facts_in`), as our own
+    models' JSON; None when the team has no week now, with `status` and `message` saying why."""
     body: Optional[dict[str, Any]]
     status: ApiStatus
     message: str
     team_name: str
 
 
-def _json(model: Any) -> Any:
-    return None if model is None else model.model_dump(mode="json")
+def facts_in(body: Mapping[str, Any]) -> features.WeekFacts:
+    """A week's facts (`Facts.body`) as the service's contract names them. They are our own matchup,
+    boards and verdicts as the desk's reads answer them, with fields the contract doesn't have and
+    the backend keeps for itself (`roster_version`, `acquisitions`, `live_age_ms`); the service
+    passes over those. So they are kept as plain JSON and only named the contract's where they are
+    sent (`fantasy_client.dumped` says what holds them to it)."""
+    return cast(features.WeekFacts, body)
 
 
 def _day_diff(a: str, b: str) -> int:
@@ -194,7 +201,7 @@ async def read_facts(team: OwnedTeamContext) -> Facts:
     if weekly.status != ApiStatus.SUCCESS or weekly.data is None or not weekly.data.days:
         return Facts(None, weekly.status, weekly.message, league_info.team_name)
 
-    week = _json(weekly.data)
+    week = dumped(weekly.data)
     days = sorted(week["days"], key=lambda d: d["day_index"])
     dates = [d["date"] for d in days]
     today_day = dates.index(anchor.nba_date) if anchor is not None and anchor.nba_date in dates else None
@@ -206,11 +213,10 @@ async def read_facts(team: OwnedTeamContext) -> Facts:
         read = await asyncio.gather(*(_board(team, league_info, period) for _, period in later))
         for (i, _), board in zip(later, read):
             boards[i] = board
-    boards_json = [_json(b) for b in boards]
 
     current = None if live is not None else matchup.data
-    body = {"week": week, "live": _json(live), "matchup": _json(current),
-            "boards": [_json(b) for b in boards], "today_day": today_day, "verdicts": []}
+    body = {"week": week, "live": dumped(live), "matchup": dumped(current),
+            "boards": [dumped(b) for b in boards], "today_day": today_day, "verdicts": []}
     return Facts(await _with_verdicts(team, body), ApiStatus.SUCCESS, "Week fetched", league_info.team_name)
 
 
@@ -226,7 +232,7 @@ async def _with_verdicts(team: OwnedTeamContext, body: dict[str, Any]) -> dict[s
     except Exception as exc:
         log.warning("team_week_verdicts_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
         return body
-    return {**body, "verdicts": [_json(v) for v in (found.data.verdicts if found.data else [])]}
+    return {**body, "verdicts": [dumped(v) for v in (found.data.verdicts if found.data else [])]}
 
 
 async def with_live(team: OwnedTeamContext, body: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -240,7 +246,7 @@ async def with_live(team: OwnedTeamContext, body: dict[str, Any]) -> Optional[di
         return None
     if not _priced(live.data):
         raise _no_prices()
-    return await _with_verdicts(team, {**body, "live": _json(live.data), "matchup": None})
+    return await _with_verdicts(team, {**body, "live": dumped(live.data), "matchup": None})
 
 
 async def with_today(team: OwnedTeamContext, body: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -260,26 +266,25 @@ async def with_today(team: OwnedTeamContext, body: dict[str, Any]) -> Optional[d
     if any(d["day_type"] == "today" and d["date"] < held["nba_date"] for d in body["week"]["days"]):
         return None
     boards = [*body["boards"]]
-    boards[today] = _json(board)
+    boards[today] = dumped(board)
     return await _with_verdicts(team, {**body, "boards": boards})
 
 
-def _check(terminal: bool):
-    def check(answer: Mapping[str, Any]) -> None:
-        for key in ("source", "grid") + (("terminal",) if terminal else ()):
-            if not isinstance(answer.get(key), dict):
-                raise ValueError(f"an answer without its {key}")
-    return check
+def _check_terminal(answer: features.WeekAnswer) -> None:
+    """ValueError on an answer without the layout asked for: the contract lets a week be answered
+    without one, as one that didn't ask is."""
+    if not answer.get("terminal"):
+        raise ValueError("an answer without its terminal")
 
 
-async def _answer(team: OwnedTeamContext, facts: Facts, ask: WeekAsk,
-                  terminal: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+async def _answer(team: OwnedTeamContext, facts: Mapping[str, Any], ask: WeekAsk,
+                  terminal: Optional[features.TerminalAsk] = None) -> features.WeekAnswer:
     """The service's answer. Its refusal of the ask (422 WEEK_BAD_ASK) is the caller's 400; a
     service that can't answer is 503 WEEK_UNAVAILABLE (logged by the client)."""
-    body = {"facts": facts.body, "ask": ask.body(), "terminal": terminal}
+    body: features.WeekRequest = {"facts": facts_in(facts), "ask": dumped(ask, by_alias=True), "terminal": terminal}
     try:
-        return await asyncio.to_thread(fantasy_client.answer, KIND, body, {"team_id": team.team_id},
-                                       check=_check(terminal is not None))
+        return await asyncio.to_thread(fantasy_client.answer, features.TEAM_WEEK, body, {"team_id": team.team_id},
+                                       check=_check_terminal if terminal is not None else None)
     except ServiceUnavailableError:
         raise ServiceUnavailableError(UNAVAILABLE, "The week couldn't be worked out just now. "
                                                    "Try again in a minute.") from None
@@ -291,7 +296,7 @@ async def week(team: OwnedTeamContext, ask: WeekAsk) -> TeamWeekResp:
     facts = await read_facts(team)
     if facts.body is None:
         return TeamWeekResp(status=facts.status, message=facts.message, data=None)
-    answer = await _answer(team, facts, ask)
+    answer = await _answer(team, facts.body, ask)
     return TeamWeekResp(status=ApiStatus.SUCCESS, message=facts.message,
                         data={"source": answer["source"], "grid": answer["grid"]})
 
@@ -313,6 +318,6 @@ async def terminal_week(team: OwnedTeamContext, tz: Optional[str]) -> TerminalWe
     facts = await read_facts(team)
     if facts.body is None:
         return TerminalWeekResp(status=facts.status, message=facts.message, data=None)
-    answer = await _answer(team, facts, WeekAsk(),
+    answer = await _answer(team, facts.body, WeekAsk(),
                            {"team_id": team.team_id, "team_name": facts.team_name, "tz": tz})
-    return TerminalWeekResp(status=ApiStatus.SUCCESS, message=facts.message, data=answer["terminal"])
+    return TerminalWeekResp(status=ApiStatus.SUCCESS, message=facts.message, data=dict(answer.get("terminal") or {}))
