@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import threading
 from typing import Any, Optional, Sequence
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from peewee import InterfaceError, OperationalError
 from playhouse.db_url import parse
@@ -190,14 +190,18 @@ def _sqlstate(exc: BaseException) -> str | None:
 
 def reader_url(role_url: Optional[str], main_url: str) -> Optional[str]:
     """The URL query_stats connects with: the role and password of `role_url`, at the
-    address (host, port, database, options) of `main_url`. None when no role is set."""
+    address (host, port, database, options) of `main_url`. None when no role is set.
+    A user or password among the main URL's options is left behind: Peewee reads the options
+    last, so it would connect as the main account."""
     if not role_url:
         return None
     role, main = urlsplit(role_url), urlsplit(main_url)
     credentials = role.netloc.rpartition("@")[0]
     address = main.netloc.rpartition("@")[2]
+    options = urlencode([(k, v) for k, v in parse_qsl(main.query, keep_blank_values=True)
+                         if k not in ("user", "password")])
     return urlunsplit((main.scheme, f"{credentials}@{address}" if credentials else address,
-                       main.path, main.query, ""))
+                       main.path, options, ""))
 
 
 _reader: StatsReader | None = None

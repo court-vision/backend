@@ -55,6 +55,17 @@ def test_the_reader_takes_only_the_role_and_password_from_its_url():
 
 
 @pytest.mark.unit
+def test_a_password_among_the_main_urls_options_never_reaches_the_reader():
+    # Peewee reads the options after the address, so it would sign in as the main account
+    url = reader_url("postgresql://ask_reader:secret@old-proxy.example:41234/old",
+                     "postgresql://postgres.internal:5432/cv?user=postgres&password=owner&sslmode=require")
+    pool = StatsReader(url).pool
+    assert pool is not None
+    assert (pool.connect_params["user"], pool.connect_params["password"]) == ("ask_reader", "secret")
+    assert pool.connect_params["sslmode"] == "require"
+
+
+@pytest.mark.unit
 def test_no_reader_url_leaves_the_reader_on_the_main_pool():
     assert reader_url(None, "postgresql://postgres:owner@postgres.internal:5432/cv") is None
     assert reader_url("", "postgresql://postgres:owner@postgres.internal:5432/cv") is None

@@ -1029,6 +1029,34 @@ class TestShowTable:
         assert shown.block["total_rows"] == 3
         assert shown.summary == "Shown to the user as table t1: 2 of 3 rows."
 
+    def test_a_get_players_answer_shows_its_lines_and_games_by_name(self):
+        data = {"r1": {"tool": "get_players", "input": {}, "data": {
+            "season": "2026-27", "line_columns": ["line", "games", "pts"], "game_columns": ["date", "pts"],
+            "players": [
+                {"player_id": 1, "name": "Wemby", "status": None, "lines": [["season", 12, 25.0], ["last_5", 5, 31.0]],
+                 "games": [["2026-11-12", 40], ["2026-11-11", 22]]},
+                {"player_id": 2, "name": "B", "status": {"verdict": "out"}, "lines": [["season", 3, 8.0]]},
+            ]}}}
+
+        def rows(path, *columns):
+            return display.show_table({"result_ids": ["r1"], "rows": path, "columns": list(columns), "title": "x"},
+                                      data, "t1").block["rows"]
+
+        assert rows("players.lines", "name", "line", "pts") == [
+            ["Wemby", "season", 25.0], ["Wemby", "last_5", 31.0], ["B", "season", 8.0]]
+        assert rows("players.lines.season", "name", "games", "pts") == [["Wemby", 12, 25.0], ["B", 3, 8.0]]
+        # A player with no box scores has no rows, rather than failing the others'
+        assert rows("players.games", "name", "date", "pts") == [["Wemby", "2026-11-12", 40], ["Wemby", "2026-11-11", 22]]
+        chart = display.show_chart({"result_ids": ["r1"], "rows": "players.games", "kind": "line", "x": "date",
+                                    "y": ["pts"], "series_by": "name", "title": "x"}, data, "t1")
+        assert [s["label"] for s in chart.block["series"]] == ["Wemby"]
+        with pytest.raises(display.DisplayError, match="r1 has no 'players.notes'"):
+            rows("players.notes", "name")
+        with pytest.raises(display.DisplayError, match="'players.name' in r1 is not a list of rows"):
+            rows("players.name", "name")
+        with pytest.raises(display.DisplayError, match="no rows to show"):
+            rows("players.lines.last_30", "name")
+
     def test_an_unknown_result_or_column_is_refused_with_what_exists(self):
         with pytest.raises(display.DisplayError, match="No result r9"):
             display.show_table({"result_ids": ["r9"], "columns": ["name"], "title": "x"}, RESULTS, "t1")

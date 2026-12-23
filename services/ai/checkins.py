@@ -532,7 +532,8 @@ _STEPS = {
     NIGHT: (
         "Follow up on that day's games:\n"
         "- get_decisions since that day for what your check-ins decided, then get_players for everyone "
-        "the calls were about and get_move_outcomes for the moves.\n"
+        "the calls were about and get_move_outcomes for the moves. A call whose player has no box score for "
+        "that day on his card is one to check in get_game_log, or to leave unjudged.\n"
         "- For each call, say whether it was right and why, against what happened. A disagree from the "
         "user is a call to learn from too: read why if they said.\n"
         "- remember a lesson only when several cases point the same way, naming them; revise a note the "

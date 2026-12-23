@@ -21,17 +21,18 @@ named in `notes`, so a missing status is never mistaken for a healthy player.
 from __future__ import annotations
 
 import asyncio
+import inspect
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Awaitable, Iterable, Mapping, Optional, Sequence
 
-from peewee import fn
+from peewee import Case, fn
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from core.errors import AppError
 from core.logging import get_logger
 from core.nba_calendar import nba_date_et
 from core.settings import settings
-from core.season import previous_season
+from core.season import previous_season, start_year
 from db.base import db_operation
 from db.models.nba.draft_market import DraftMarket
 from db.models.nba.player_game_stats import PlayerGameStats
@@ -112,27 +113,25 @@ PLAYER_CARD_TOOL_NAMES = frozenset(t["name"] for t in PLAYER_CARD_TOOLS)
 # ------------------------------- the lines ------------------------------- #
 
 
-def _rate(made: float, attempted: float) -> Optional[float]:
-    return round(made / attempted, 3) if attempted else None
+def _rate(made: Optional[float], attempted: Optional[float]) -> Optional[float]:
+    return round(float(made) / float(attempted), 3) if made is not None and attempted else None
 
 
 def line_of(label: str, games: int, totals: Mapping[str, Any]) -> list[Any]:
     """One row under LINE_COLUMNS, from a stretch's totals."""
     return [label, games, *(round(float(totals[k] or 0) / games, 1) for k in _TOTALS),
-            _rate(float(totals["fgm"] or 0), float(totals["fga"] or 0)),
-            _rate(float(totals["ftm"] or 0), float(totals["fta"] or 0))]
+            _rate(totals["fgm"], totals["fga"]), _rate(totals["ftm"], totals["fta"])]
 
 
 def _projected_line(row: Any) -> list[Any]:
     """ESPN's season projection as a line: already per game, its fantasy points worked out on the
-    formula every stored fpts uses."""
+    formula every stored fpts uses. A stat ESPN left out is null, and so is anything worked out from it."""
     value = {k: getattr(row, k, None) for k in (*_TOTALS, *_SHOTS)}
-    if value["pts"] is not None:
+    if all(getattr(row, k, None) is not None for k in DEFAULT_POINTS.weights):
         value["fpts"] = DEFAULT_POINTS.score(StatLine.from_row(row))
     return ["projected", row.projected_gp,
             *(round(float(value[k]), 1) if value[k] is not None else None for k in _TOTALS),
-            _rate(float(value["fgm"] or 0), float(value["fga"] or 0)),
-            _rate(float(value["ftm"] or 0), float(value["fta"] or 0))]
+            _rate(value["fgm"], value["fga"]), _rate(value["ftm"], value["fta"])]
 
 
 def recent_lines(rows: Sequence[Any], season_games: int) -> list[list[Any]]:
@@ -163,16 +162,24 @@ def _stats(ids: list[int], games: int, season: str) -> dict[int, dict[str, Any]]
         return out
     # Sub-minute appearances are left out, as get_game_log leaves them
     played = (PlayerGameStats.player.in_(list(out)) & (PlayerGameStats.min > 0) & PlayerGameStats.for_fantasy())
+    # A box score stored before its game was on our schedule has no season yet, so its date says which
+    # (August 1 on, `season_for_date`'s rule)
+    unplaced = PlayerGameStats.season.is_null()
+    turn, before_that = date(start_year(season), 8, 1), date(start_year(last), 8, 1)
+    this_season = (PlayerGameStats.season == season) | (unplaced & (PlayerGameStats.game_date >= turn))
+    last_season = (PlayerGameStats.season == last) | (unplaced & PlayerGameStats.game_date.between(
+        before_that, turn - timedelta(days=1)))
+    in_season = Case(None, [(this_season, season)], last)
     columns = [fn.SUM(getattr(PlayerGameStats, k)).alias(k) for k in (*_TOTALS, *_SHOTS)]
-    totals = {(r["player"], r["season"]): r for r in
-              PlayerGameStats.select(PlayerGameStats.player, PlayerGameStats.season,
+    totals = {(r["player"], r["in_season"]): r for r in
+              PlayerGameStats.select(PlayerGameStats.player, in_season.alias("in_season"),
                                      fn.COUNT(PlayerGameStats.id).alias("gp"), *columns)
-              .where(played & PlayerGameStats.season.in_([season, last]))
-              .group_by(PlayerGameStats.player, PlayerGameStats.season).dicts()}
+              .where(played & (this_season | last_season))
+              .group_by(PlayerGameStats.player, in_season).dicts()}
     ranked = (PlayerGameStats
               .select(PlayerGameStats.id, fn.ROW_NUMBER().over(
                   partition_by=[PlayerGameStats.player], order_by=[PlayerGameStats.game_date.desc()]).alias("n"))
-              .where(played & (PlayerGameStats.season == season))).alias("ranked")
+              .where(played & this_season)).alias("ranked")
     rows = list(PlayerGameStats.select().join(ranked, on=(PlayerGameStats.id == ranked.c.id))
                 .where(ranked.c.n <= max(games, 10))
                 .order_by(PlayerGameStats.game_date.desc()))
@@ -227,14 +234,23 @@ def news_view(item: Any) -> Optional[dict[str, Any]]:
 
 
 @db_operation("ai.player_cards_status")
-def _statuses(ids: list[int], today: date, since: datetime) -> dict[int, dict[str, Any]]:
+def _statuses(ids: list[int], today: date) -> dict[int, Optional[dict[str, Any]]]:
     from db.models.nba.player_injuries import PlayerInjury
 
-    out: dict[int, dict[str, Any]] = {}
+    out: dict[int, Optional[dict[str, Any]]] = {}
     for pid in ids:
         row = news_service._verdict(pid, today)
         verdict = news_service.verdict_view(row) if row is not None else None
-        out[pid] = {"status": status_view(verdict, PlayerInjury.get_current_status(pid, as_of=today))}
+        out[pid] = status_view(verdict, PlayerInjury.get_current_status(pid, as_of=today))
+    return out
+
+
+@db_operation("ai.player_cards_news")
+def _news(ids: list[int], today: date, since: datetime) -> dict[int, dict[str, Any]]:
+    """His newest item, and what the projection read about him: apart from the statuses, so a failure
+    here never takes away who is out."""
+    out: dict[int, dict[str, Any]] = {pid: {} for pid in ids}
+    for pid in ids:
         news = news_view(news_service._latest(pid, since))
         if news is not None:
             out[pid]["news"] = news
@@ -271,40 +287,55 @@ async def _soft(part: str, read: Awaitable[Any], notes: list[str], words: str) -
         return {}
 
 
+async def _nothing() -> None:
+    return None
+
+
+async def _prices(league_info: Any, team_id: int, ids: list[int]) -> Optional[ai_prices.RosterPrices]:
+    league = await league_info if inspect.isawaitable(league_info) else league_info
+    return await ai_prices.read_roster_prices(league, team_id, ids)
+
+
 async def cards(ids: Iterable[int], *, games: int = DEFAULT_GAMES, league_info: Any = None,
                 team_id: Optional[int] = None, now: Optional[datetime] = None) -> dict[str, Any]:
-    """The players' cards, in the order asked for."""
+    """The players' cards, in the order asked for, priced in `team_id`'s league. `league_info` is that
+    league's, or a read of it still to be awaited: only the prices need it, so it fails with them alone."""
     wanted = list(dict.fromkeys(ids))
     now = now or datetime.now(timezone.utc)
     season = settings.nba_season
     notes: list[str] = []
-    stats, statuses, market, pcts = await asyncio.gather(
+    today = nba_date_et()
+    stats, statuses, news, market, pcts, prices = await asyncio.gather(
         _stats(wanted, games, season),
-        _soft("status", _statuses(wanted, nba_date_et(), now - timedelta(days=NEWS_DAYS)), notes,
-              "Status and news couldn't be read just now: that says nothing about anyone's health."),
+        _soft("status", _statuses(wanted, today), notes,
+              "Status couldn't be read just now: that says nothing about anyone's health."),
+        _soft("news", _news(wanted, today, now - timedelta(days=NEWS_DAYS)), notes,
+              "News and projection notes couldn't be read just now."),
         _soft("market", _market(wanted, season), notes, "ADP and projections couldn't be read just now."),
-        signals.roster_pcts(wanted),
+        _soft("roster_pct", signals.read_roster_pcts(list(wanted)), notes, "Roster % couldn't be read just now."),
+        _soft("prices", _prices(league_info, team_id, wanted), notes,
+              "Rest-of-season prices couldn't be read just now.")
+        if league_info is not None and team_id is not None else _nothing(),
     )
     if not stats:
         raise AppError("PLAYER_NOT_FOUND", f"No NBA players with ids {', '.join(map(str, wanted))}")
-    prices = await ai_prices.roster_prices(league_info, team_id, list(stats)) if league_info is not None else None
     players = []
     for pid in wanted:
         card = stats.get(pid)
         if card is None:
             continue
-        beside = statuses.get(pid, {})
+        beside = news.get(pid, {})
         extra = market.get(pid, {})
         lines = [*card["lines"], *([extra["projected"]] if "projected" in extra else [])]
         players.append(ai_prices.priced({
             "player_id": pid, "name": card["name"], "team": card["team"], "position": card["position"],
-            **({"status": beside["status"]} if "status" in beside else {}),
+            **({"status": statuses[pid]} if pid in statuses else {}),
             **{k: beside[k] for k in ("news", "projection_note") if k in beside},
             **signals.roster_fields(pcts, pid),
             **({"adp": extra["adp"]} if "adp" in extra else {}),
             "lines": lines,
             **({"games": card["games"]} if card["games"] else {}),
-        }, ros_per_game=ai_prices.ros_per_game(prices, pid)))
+        }, ros_per_game=ai_prices.ros_per_game(prices or None, pid)))
     missing = [pid for pid in wanted if pid not in stats]
     if missing:
         notes.append(f"No NBA player with id {', '.join(map(str, missing))}.")

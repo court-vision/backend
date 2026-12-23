@@ -1534,8 +1534,12 @@ async def _get_bench_points(args: signals.BenchPointsInput, ctx: ToolContext | N
 # Several players in one read (player_cards.py), so a check-in or a chat that weighs a handful makes one lookup
 
 async def _get_players(args: player_cards.GetPlayersInput, ctx: ToolContext | None) -> dict[str, Any]:
-    league_info = (await _owned(ctx, args.team_id))[1] if args.team_id is not None else None
-    return await player_cards.cards(args.player_ids, games=args.games, league_info=league_info, team_id=args.team_id)
+    if args.team_id is None:
+        return await player_cards.cards(args.player_ids, games=args.games)
+    # The team must be the user's; its league is read only for the prices, which the cards can do without
+    team = await _owned_team(ctx, args.team_id)
+    return await player_cards.cards(args.player_ids, games=args.games, team_id=team.team_id,
+                                    league_info=load_owned_league_info(team))
 
 
 # Stats and status (step 0), name lookup, the user's teams, their leagues, the

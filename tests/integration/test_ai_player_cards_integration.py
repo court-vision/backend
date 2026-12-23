@@ -7,6 +7,7 @@ them (status, news, the draft market and ESPN's projection).
 import asyncio
 import json
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -107,15 +108,63 @@ def test_an_unknown_id_is_named_and_one_alone_is_an_error(players):
     assert outcome.is_error and "999" in outcome.content
 
 
-def test_a_status_that_cannot_be_read_is_said_rather_than_shown_as_healthy(players, monkeypatch):
-    def broken(*_a, **_k):
-        raise RuntimeError("down")
+def _broken(*_a, **_k):
+    raise RuntimeError("down")
 
-    monkeypatch.setattr(player_cards.news_service, "_verdict", broken)
+
+def test_a_status_that_cannot_be_read_is_said_rather_than_shown_as_healthy(players, monkeypatch):
+    monkeypatch.setattr(player_cards.news_service, "_verdict", _broken)
     out = run({"player_ids": [WEMBY]})
     assert "status" not in out["players"][0]
-    assert any("Status and news couldn't be read" in n for n in out["notes"])
+    assert any("Status couldn't be read" in n for n in out["notes"])
     assert _lines(out["players"][0])["season"]["games"] == 12
+
+
+def test_news_that_cannot_be_read_leaves_the_status_in_place(players, monkeypatch):
+    monkeypatch.setattr(player_cards.news_service, "_latest", _broken)
+    out = run({"player_ids": [WEMBY]})
+    assert out["players"][0]["status"]["injury"] == "Out: Ankle sprain"
+    assert out["notes"] == ["News and projection notes couldn't be read just now."]
+
+
+def test_roster_shares_and_prices_that_cannot_be_read_are_named(players, monkeypatch):
+    async def no_league(_team):
+        raise RuntimeError("league settings unreadable")
+
+    monkeypatch.setattr("services.ownership_service.roster_pcts", _broken)
+    monkeypatch.setattr(tools, "load_owned_league_info", no_league)
+    monkeypatch.setattr(tools, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(
+        team_id=team_id, user_id=user_id))
+    out = run({"player_ids": [WEMBY], "team_id": 22})
+    assert sorted(out["notes"]) == ["Rest-of-season prices couldn't be read just now.",
+                                    "Roster % couldn't be read just now."]
+    assert _lines(out["players"][0])["season"]["games"] == 12
+
+
+def test_a_team_that_is_not_the_users_is_still_refused(players, monkeypatch):
+    monkeypatch.setattr(tools, "ensure_team_owned", lambda team_id, user_id: None)
+    outcome = asyncio.run(tools.run_tool("get_players", {"player_ids": [WEMBY], "team_id": 22},
+                                         ctx=tools.ToolContext(user_id=1)))
+    assert outcome.is_error and "not one of the user's teams" in outcome.content
+
+
+def test_a_box_score_stored_before_its_game_was_scheduled_counts_in_the_season_of_its_date(players):
+    PlayerGameStats.create(player=WEMBY, team="SAS", game_date=date(2026, 11, 14), **{**LINE, "pts": 53})
+    PlayerGameStats.create(player=WEMBY, team="SAS", game_date=date(2026, 1, 7), **{**LINE, "pts": 10})
+    PlayerGameStats.create(player=WEMBY, team="SAS", game_date=date(2025, 7, 31), **LINE)  # two seasons back
+    [card] = (out := run({"player_ids": [WEMBY], "games": 1}))["players"]
+    lines = _lines(card)
+    assert (lines["season"]["games"], lines["season"]["pts"]) == (13, round((180 + 53) / 13, 1))
+    assert (lines["last_season"]["games"], lines["last_season"]["pts"]) == (2, 20.0)
+    newest = dict(zip(out["game_columns"], card["games"][0]))
+    assert (newest["date"], newest["opponent"], newest["pts"]) == ("2026-11-14", None, 53)
+
+
+def test_a_projection_with_a_stat_missing_works_nothing_out_from_it(players):
+    PlayerProjection.create(player=ROOKIE, season=SEASON, source="espn", as_of_date=date(2026, 10, 1), projected_gp=60,
+                            **{k: v for k, v in LINE.items() if k not in ("fpts", "ast", "fgm")})
+    line = _lines(run({"player_ids": [ROOKIE]})["players"][0])["projected"]
+    assert (line["pts"], line["ast"], line["fpts"], line["fg_pct"], line["ft_pct"]) == (10.0, None, None, None, 0.5)
 
 
 def test_a_five_player_read_is_far_smaller_than_one_read_each(players):
