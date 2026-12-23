@@ -7,12 +7,15 @@ from datetime import date, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from typestry import features
 
 from core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
+from services import fantasy_client
 from services import league_projection as lp
 from services import league_projection_service as lps
 from services.live_projection import Run
+from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
 
@@ -287,13 +290,6 @@ def test_the_projection_starts_from_the_live_score_beside_tonight_s_games(monkey
     async def games(today):
         return tonight
 
-    seen = {}
-
-    async def capture(kind, league, weeks, today, league_info, **kwargs):
-        seen["league"] = league
-        return {"simulations": 0, "incomplete_weeks": [], "matchups": [], "teams": [], "in_playoffs": False,
-                "engine": {"as_of": "2026-12-15"}}
-
     monkeypatch.setattr(league_overview, "standings", lambda payload, mine, categories: [
         {"league_team_id": t, "team_name": f"T{t}", "rank": t, "wins": 0, "losses": 0, "ties": 0} for t in (1, 2)])
     monkeypatch.setattr(lineup_read_service, "parse_espn_lineup",
@@ -301,15 +297,18 @@ def test_the_projection_starts_from_the_live_score_beside_tonight_s_games(monkey
     monkeypatch.setattr(EspnService, "fetch_league", staticmethod(fetch))
     monkeypatch.setattr(EspnService, "resolve_team", staticmethod(lambda info, teams: None))
     monkeypatch.setattr(lps, "run_db", direct)
-    monkeypatch.setattr(lps, "rust_answer", capture)
+    monkeypatch.setattr(fantasy_client, "league_weights", lambda info: {"pts": 1.0})
+    asked = serve(monkeypatch, {features.LEAGUE_PROJECTION: whole(
+        features.LeagueProjection, {"engine": {"as_of": "2026-12-15"}})})
     monkeypatch.setattr(lps, "value_players", lambda rosters, info, today: ((), None))
     monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(WEEKS))
     monkeypatch.setattr(lps, "games_left_today", games)
     monkeypatch.setattr(lps, "tonight_scored", lambda rosters, info, today, started: scored)
     asyncio.run(lps.league_projection(_league_info(), today=MON))
-    current = next(p for p in seen["league"].schedule if p.matchup == 6)
-    assert (current.home_score, current.away_score) == scores
-    assert seen["league"].today_left == left
+    [(_route, league)] = asked
+    current = next(p for p in league["schedule"] if p["matchup"] == 6)
+    assert (current["home_score"], current["away_score"]) == scores
+    assert league["today_left"] == left
 
 
 def test_tonight_counts_the_starters_whose_game_has_started_off_our_box_scores(monkeypatch):

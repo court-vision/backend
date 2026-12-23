@@ -33,9 +33,10 @@ import re
 import zlib
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 import pytz
+from typestry import Route, features
 
 from core.errors import BadRequestError, ProviderError, ServiceUnavailableError
 from core.logging import get_logger
@@ -336,7 +337,7 @@ def value_players(rosters: list, league_info: LeagueInfo, today: date):
     return tuple(out), snapshot
 
 
-def notes_for(result: Mapping[str, Any], snapshot_as_of: Optional[date], mine: Optional[int],
+def notes_for(result: features.LeagueProjection, snapshot_as_of: Optional[date], mine: Optional[int],
               divisions: int = 1, tiebreaker: Optional[str] = None) -> list[str]:
     notes = []
     gaps = [w for w in result["incomplete_weeks"]
@@ -394,7 +395,7 @@ class LeagueRead:
 
     payload: Mapping[str, Any]
     league: lp.League
-    weeks: list
+    weeks: Sequence[lp.DatedWeek]
     snapshot: Any
     entries: list
     seed: int
@@ -472,9 +473,10 @@ async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = 
     left, mine, tiebreaker = league.today_left, league.mine, read.tiebreaker
     playoff_teams = league.playoff_teams
     # Rust prices the league from the engine
-    result = await rust_answer("league_projection", league, read.weeks, today, league_info, seed=read.seed, runs=runs)
-    as_of = result.pop("engine")["as_of"]
-    result.pop("ms", None)
+    result = await rust_answer(features.LEAGUE_PROJECTION,
+                               await league_request(league, read.weeks, today, league_info, seed=read.seed, runs=runs),
+                               league_info)
+    as_of = result["engine"]["as_of"]
 
     log.info("league_projection_built", league_id=league_info.league_id, teams=len(rosters),
              runs=result["simulations"], live_as_of=as_of, live_score=left is not None)
@@ -487,23 +489,33 @@ async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = 
         "playoff_teams": playoff_teams,
         "seed_tiebreaker": tiebreaker,
         "lineup_slots": {k: v for k, v in league.roster_slots.items() if k not in ("BE", "IR")},
-        **result,
-        "notes": notes_for(result, date.fromisoformat(as_of) if as_of else None, mine,
+        **shown(result),
+        "notes": notes_for(result, date.fromisoformat(as_of), mine,
                            divisions=read.divisions, tiebreaker=tiebreaker),
     }
 
 
-async def rust_answer(kind: str, league: lp.League, weeks: Any, today: date, league_info: LeagueInfo, *,
-                      seed: int = 0, runs: int = lp.SIMULATIONS, free_agents: tuple = (),
-                      check: Optional[Any] = None, context: Optional[Mapping[str, Any]] = None,
-                      **extra: Any) -> dict[str, Any]:
-    """The league math from the features service (`services.fantasy_client`); raises
-    `fantasy_client.unavailable()` when it can't answer. `extra` goes in the body beside the league
-    (a values window, a move, a trade search, a line); `check` reads the answer before it is used
-    (`fantasy_client.answer`)."""
+async def league_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date, league_info: LeagueInfo, *,
+                         seed: int = 0, runs: int = lp.SIMULATIONS,
+                         free_agents: Sequence[lp.ProjPlayer] = ()) -> features.LeagueRequest:
+    """The league as the features service takes it, under its own weights (`fantasy_client.league_request`)."""
     weights = await run_db("league_projection.weights", fantasy_client.league_weights, league_info)
-    request = fantasy_client.league_request(league, weeks, today, weights, seed=seed, runs=runs,
-                                            free_agents=free_agents)
-    body = {"league": request, **extra} if extra else request
+    return fantasy_client.league_request(league, weeks, today, weights, seed=seed, runs=runs,
+                                         free_agents=free_agents)
+
+
+async def rust_answer[Takes, Answers](route: Route[Takes, Answers], body: Takes, league_info: LeagueInfo, *,
+                                      check: Optional[Callable[[Answers], object]] = None,
+                                      context: Optional[Mapping[str, Any]] = None) -> Answers:
+    """The league math from the features service (`services.fantasy_client`); raises
+    `fantasy_client.unavailable()` when it can't answer. `body` is the league (`league_request`), or
+    the league beside what is asked of it: a values window, a move, a trade search, a line. `check`
+    reads the answer before it is used (`fantasy_client.answer`)."""
     ctx = {"league_id": league_info.league_id, **(context or {})}
-    return await asyncio.to_thread(fantasy_client.answer, kind, body, ctx, check=check)
+    return await asyncio.to_thread(fantasy_client.answer, route, body, ctx, check=check)
+
+
+def shown(answer: Mapping[str, Any]) -> dict[str, Any]:
+    """The answer's own fields for the desk, which already has the engine's day (`projection_as_of`)
+    and no use for how long the service took."""
+    return {k: v for k, v in answer.items() if k not in ("engine", "ms")}

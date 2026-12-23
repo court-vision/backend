@@ -20,6 +20,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 from structlog.testing import capture_logs
+from typestry import features
 
 from core.errors import ServiceUnavailableError
 from core.settings import settings
@@ -207,17 +208,17 @@ def test_a_room_goes_as_the_service_takes_it():
     scoring = resolve_scoring(league())
     body = engine.request_of(scoring, frozenset({GUARD}), frozenset(), facts(), session(punts=("tov",)))
 
-    json.dumps(body, allow_nan=False)       # nothing in it the wire can't carry
+    features_standin.heard(features.DRAFT_BOARD, body)       # nothing in it the service doesn't take
     assert body["season"] == SEASON and body["first_day"] is None and body["live_injury"] is None
     assert body["calendar"] == [{"number": 8, "start": "2026-12-07", "days": [["SAS", "T01"], [], ["T02"]]}]
     assert body["league"] == {
         "format": "points",
         # the league's own weights in its order, less the one no stat line carries
-        "weights": [["pts", 1.0], ["reb", 1.2]],
-        "default_weights": [[k, float(w)] for k, w in scoring_defaults().items()],
+        "weights": [("pts", 1.0), ("reb", 1.2)],
+        "default_weights": [(k, float(w)) for k, w in scoring_defaults().items()],
         "categories": [],
         "league_size": 4, "rounds": 5,
-        "roster_slots": [["PG", 1], ["C", 1], ["UT", 1], ["BE", 2], ["IR", 1]],
+        "roster_slots": [("PG", 1), ("C", 1), ("UT", 1), ("BE", 2), ("IR", 1)],
         "position_limits": {"C": 2},
         "provider": "espn",
         "matchup_periods": {"period_count": 19, "playoff_team_count": 4},
@@ -448,17 +449,11 @@ def shadow_rows():
 
 
 def test_the_board_is_the_services_answer(service):
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append((path, payload, timeout))
-        return answer()
-
-    service.setattr(oc, "post", post)
+    asked = features_standin.stand_in(service, {features.DRAFT_BOARD: answer()})
     resp = board()
 
-    [(path, payload, timeout)] = asked
-    assert path == "/v1/draft/board" and timeout.read == 5.0
+    [(route, payload)] = asked
+    assert route is features.DRAFT_BOARD
     # where the draft has got to is worked out from the room's picks before the service is asked
     assert (payload["room"]["front"], payload["room"]["my_next_pick"]) == (3, 8)
     assert [r.player_id for r in resp.data] == [ROOKIE, WEMBY, GUARD]
@@ -468,13 +463,7 @@ def test_the_board_is_the_services_answer(service):
 def test_a_player_only_the_engine_carries_is_read_and_asked_about_again(service):
     found = answer()
     found["players"].append(valued(NEWCOMER, 4, 12.0, source="live", team="T09", room_rank=3, room_score=-40.0))
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append(payload)
-        return found
-
-    service.setattr(oc, "post", post)
+    asked = features_standin.stand_in(service, {features.DRAFT_BOARD: found})
     read = []
 
     def read_people(wanted):
@@ -487,7 +476,7 @@ def test_a_player_only_the_engine_carries_is_read_and_asked_about_again(service)
     assert read == [{NEWCOMER}]
     # the first ask didn't know him; the second carries his position and team, so the service
     # can hold him to a position cap and seat him
-    first, second = ({person["player_id"]: person for person in payload["people"]} for payload in asked)
+    first, second = ({person["player_id"]: person for person in payload["people"]} for _, payload in asked)
     assert NEWCOMER not in first
     assert (second[NEWCOMER]["coarse"], second[NEWCOMER]["current_team"]) == ("F", "T09")
     newcomer = {r.player_id: r for r in resp.data}[NEWCOMER]
@@ -497,13 +486,7 @@ def test_a_player_only_the_engine_carries_is_read_and_asked_about_again(service)
 def test_a_player_nobody_can_name_is_left_off_without_a_second_ask(service):
     found = answer()
     found["players"].append(valued(NEWCOMER, 4, 12.0, source="live", team="T09", room_rank=3, room_score=-40.0))
-    asked = []
-
-    def post(path, payload, timeout):
-        asked.append(payload)
-        return found
-
-    service.setattr(oc, "post", post)
+    asked = features_standin.stand_in(service, {features.DRAFT_BOARD: found})
     service.setattr(DraftBoardService, "_read_people", staticmethod(lambda wanted: ({}, {}, {})))
     resp = board()
 
@@ -522,8 +505,8 @@ def no_board(logs):
 
 @pytest.mark.parametrize("bad_id", ["9", None, True, 9.5])
 def test_a_second_answer_is_checked_like_the_first(service, bad_id):
-    """The second ask's answer passes the same check: a row whose id is no whole number fails the
-    board, where a name lookup would have dropped the row without a word."""
+    """The second ask's answer is held to the contract like the first: a row whose id is no whole
+    number fails the board, where a name lookup would have dropped the row without a word."""
     first = answer()
     first["players"].append(valued(NEWCOMER, 4, 12.0, source="live", team="T09", room_rank=3, room_score=-40.0))
     second = answer()
@@ -531,7 +514,7 @@ def test_a_second_answer_is_checked_like_the_first(service, bad_id):
     second["market_only"].append({"player_id": bad_id, "team": None, "playoff": None, "availability": None,
                                   "cap_blocked": False, "injury_status": None})
     answers = [first, second]
-    service.setattr(oc, "post", lambda *a, **k: answers.pop(0))
+    features_standin.says(service, lambda body: answers.pop(0))
     service.setattr(DraftBoardService, "_read_people", staticmethod(
         lambda wanted: ({NEWCOMER: "F"}, {NEWCOMER: ("Made-up Newcomer", 509)}, {NEWCOMER: "T09"})))
     with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
@@ -552,10 +535,7 @@ def test_a_second_answer_is_checked_like_the_first(service, bad_id):
                           response=httpx.Response(400, json={"error": "no", "code": "DRAFT_BAD_REQUEST"})),
 ])
 def test_a_board_the_service_cant_answer_is_an_error(service, failure):
-    def post(*args, **kwargs):
-        raise failure
-
-    service.setattr(oc, "post", post)
+    features_standin.stand_in(service, {features.DRAFT_BOARD: failure})
     with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
         board()
 
@@ -568,12 +548,12 @@ def test_a_board_the_service_cant_answer_is_an_error(service, failure):
     {"recommendations": [{"player_id": WEMBY}]},        # a card without its terms
     {"congestion": {"benched_per_week": 0.0}},          # a part without its fields
     {"lineup": None},                                   # a part missing
-    {"market_only": [{"player_id": float("inf")}]},     # an id that is no number
+    {"market_only": [{"player_id": "1"}]},              # an id that is no number
     {"players": [{"cv_rank": 1, "value": 55.2}]},       # a row that names nobody
     {"players": ["Victor Wembanyama"]},                 # a row that is no row
 ])
 def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken):
-    service.setattr(oc, "post", lambda *a, **k: answer(**broken))
+    features_standin.says(service, answer(**broken))
     with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
         board()
 
@@ -583,7 +563,7 @@ def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken):
 
 def test_without_the_service_the_board_is_an_error_and_nothing_is_asked(service):
     service.setattr(oc, "FEATURES_SERVER_ENDPOINT", "")
-    service.setattr(oc, "post", lambda *a, **k: pytest.fail("asked"))
+    features_standin.stand_in(service, {})
 
     with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
         board()
@@ -597,10 +577,9 @@ def test_without_the_service_the_board_is_an_error_and_nothing_is_asked(service)
 
 def standin_board(scoring=None, room=None, picked=frozenset(), mine=frozenset()):
     scoring = scoring or resolve_scoring(league())
-    body = engine.request_of(scoring, picked, mine, facts(), room or session())
-    found = features_standin.draft_board(body)
-    engine._check(found)
-    return body, found
+    body = features_standin.heard(features.DRAFT_BOARD,
+                                  engine.request_of(scoring, picked, mine, facts(), room or session()))
+    return body, features_standin.answered(features.DRAFT_BOARD, features_standin.draft_board(body))
 
 
 def test_the_stand_in_values_a_pool_by_the_points_its_rows_carry():
@@ -686,12 +665,12 @@ def test_the_stand_in_says_a_board_is_in_season_and_shows_this_seasons_games():
 
 
 def test_the_stand_ins_answer_is_laid_out_as_a_board(service):
-    asked = features_standin.serve(service, {features_standin.DRAFT_BOARD: features_standin.draft_board})
+    asked = features_standin.serve(service, {features.DRAFT_BOARD: features_standin.draft_board})
 
     resp = board()
 
-    [(path, payload)] = asked
-    assert path == "/v1/draft/board" and payload["room"]["my_next_pick"] == 8
+    [(route, payload)] = asked
+    assert route is features.DRAFT_BOARD and payload["room"]["my_next_pick"] == 8
     # an ESPN league: the rookie at his ESPN rank, Wemby at his, the guard ESPN doesn't rank last
     assert [(r.player_id, r.value, r.cv_rank) for r in resp.data] == [
         (ROOKIE, None, None), (WEMBY, 26.0, 2), (GUARD, 31.5, 1)]

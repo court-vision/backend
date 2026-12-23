@@ -15,6 +15,7 @@ import threading
 from datetime import date, datetime, timedelta, timezone
 
 import pytest
+from typestry import features
 
 from core.settings import settings
 from core.season import previous_season
@@ -70,7 +71,7 @@ def _seed(players: int = 12, rolling: bool = True, settled: bool = True) -> None
 @pytest.fixture
 def scored(monkeypatch):
     """The features service stood in for; what it was asked, in order."""
-    return features_standin.serve(monkeypatch, {features_standin.STATS_CATEGORIES: features_standin.stats_categories})
+    return features_standin.serve(monkeypatch, {features.STATS_CATEGORIES: features_standin.stats_categories})
 
 
 def _category(scoring, **kwargs):

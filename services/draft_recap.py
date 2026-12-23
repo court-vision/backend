@@ -34,7 +34,8 @@ sent with the request.
 from dataclasses import dataclass
 from typing import Mapping, Optional
 
-from services.draft_market import market_auction_of, market_ladder, market_rank_of, rank_basis_for
+from schemas.draft import GradeBasis, GradeBasisReason, PickSource
+from services.draft_market import market_auction_of, market_ladder, market_rank_of, room_basis_for
 
 
 @dataclass(frozen=True)
@@ -46,7 +47,7 @@ class RecapPick:
     round: Optional[int] = None
     slot: Optional[int] = None
     by_me: bool = False
-    source: str = "manual"
+    source: PickSource = "manual"
     player_id: Optional[int] = None
     espn_player_id: Optional[int] = None
     espn_team_id: Optional[int] = None
@@ -66,17 +67,17 @@ def grade_basis_for(
     market: Mapping[int, Mapping],
     rank_type: str,
     draft_type: str = "snake",
-) -> tuple[str, str]:
+) -> tuple[GradeBasis, GradeBasisReason]:
     """Whose board grades the seats, and why.
 
-    The board's own rule (`rank_basis_for`) first: an ESPN room grades on ESPN's
+    The board's own rule (`room_basis_for`) first: an ESPN room grades on ESPN's
     board. Then one more way to fall back — a snapshot can rank players without
     pricing them, and a ladder with nothing on its rungs prices every pick at
     nothing, so a room with no auction values at all grades on CV instead and
     says so rather than handing every seat the same letter.
     """
     has_market = any(market_rank_of(row, rank_type) is not None for row in market.values())
-    basis, reason = rank_basis_for(league, espn_league_id, has_market)
+    basis, reason = room_basis_for(league, espn_league_id, has_market)
     if basis != "espn":
         return basis, reason
     if draft_type == "auction":

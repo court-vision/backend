@@ -12,6 +12,7 @@ from datetime import date
 from types import SimpleNamespace
 
 import pytest
+from typestry import features
 
 from db import base as db_base
 from schemas.common import ApiStatus
@@ -67,7 +68,7 @@ def direct_db_boundary(monkeypatch):
 @pytest.fixture
 def stub_pool(monkeypatch):
     # a category league's board is scored by the features service, stood in for here
-    features_standin.serve(monkeypatch, {features_standin.STATS_CATEGORIES: features_standin.stats_categories})
+    features_standin.serve(monkeypatch, {features.STATS_CATEGORIES: features_standin.stats_categories})
     monkeypatch.setattr(RankingsService, "_load_pool",
                         staticmethod(lambda window: (date(2026, 3, 4), list(POOL))))
     monkeypatch.setattr(RankingsService, "_data_season", staticmethod(lambda: "2026-27"))

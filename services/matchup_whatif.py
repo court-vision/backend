@@ -38,13 +38,13 @@ prices the line's chance of one.
 from __future__ import annotations
 
 import asyncio
-import math
 import time
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 import httpx
+from typestry import features
 
 from core.logging import get_logger
 from db.base import run_db
@@ -55,7 +55,7 @@ from services.scoring.models import StatLine
 
 log = get_logger("matchup_whatif")
 
-KIND = "matchup_whatif"
+KIND = features.MATCHUP_WHATIF.name
 
 
 # ------------------------------- the inputs ------------------------------- #
@@ -121,9 +121,9 @@ def _line(line: Optional[StatLine]) -> Optional[dict[str, float]]:
     return {k: float(v) for k in StatLine.field_names() if k != "gp" and (v := getattr(line, k, 0.0))}
 
 
-def _side(p: SidePlayer, categories: bool = False) -> dict[str, Any]:
-    out = {"player_id": p.player_id, "name": p.name, "value": float(p.value),
-           "game_days": [int(d) for d in p.game_days], "counts": bool(p.counts)}
+def _side(p: SidePlayer, categories: bool = False) -> features.SidePlayer:
+    out: features.SidePlayer = {"player_id": p.player_id, "name": p.name, "value": float(p.value),
+                                "game_days": [int(d) for d in p.game_days], "counts": bool(p.counts)}
     if categories:
         out["line"] = _line(p.line)
     if p.tonight_left is not None:
@@ -131,10 +131,10 @@ def _side(p: SidePlayer, categories: bool = False) -> dict[str, Any]:
     return out
 
 
-def base_of(md: Any) -> Optional[list[dict[str, Any]]]:
+def base_of(md: Any) -> Optional[list[features.SideTotals]]:
     """Each side's category totals so far, as a matchup read holds them (yours, the opponent's);
     None when the read has none for a side."""
-    out = []
+    out: list[features.SideTotals] = []
     for side in (md.your_team, md.opponent_team):
         cat = getattr(side, "categories", None)
         if cat is None:
@@ -144,72 +144,33 @@ def base_of(md: Any) -> Optional[list[dict[str, Any]]]:
     return out
 
 
-def request(*, start: date, today: date, last_day: int, scoring: Mapping[str, Any], current: tuple[float, float],
+def request(*, start: date, today: date, last_day: int, scoring: fantasy_client.Scoring, current: tuple[float, float],
             you: Sequence[SidePlayer], opponent: Sequence[SidePlayer], moves: Sequence[Move] = (),
-            base: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
-    """A matchup as the service takes it (`fantasy::matchup::MatchupRequest`): the moves' adds once
-    each, by NBA id. `scoring` is `fantasy_client.scoring_body`'s; a category league also sends `base`,
-    each side's totals so far (`base_of`); no stored line since step 7e (the engine prices each
-    night's line itself)."""
+            base: Optional[Sequence[features.SideTotals]] = None) -> features.MatchupRequest:
+    """A matchup as the service takes it: the moves' adds once each, by NBA id. A category league also
+    sends `base`, each side's totals so far (`base_of`); no stored line since step 7e (the engine
+    prices each night's line itself)."""
     adds: dict[int, SidePlayer] = {}
     for m in moves:
         if m.add is not None and m.add.player_id is not None:
             adds.setdefault(m.add.player_id, m.add)
-    cats = scoring.get("categories") is not None
-    body = {
+    categories = scoring.get("categories")
+    cats = categories is not None
+    body: features.MatchupRequest = {
         "start": start.isoformat(), "today": today.isoformat(), "last_day": int(last_day),
-        "weights": dict(scoring.get("weights") or {}), "current": [float(current[0]), float(current[1])],
+        "weights": dict(scoring["weights"]), "current": [float(current[0]), float(current[1])],
         "you": [_side(p, cats) for p in you], "opponent": [_side(p, cats) for p in opponent],
         "adds": [_side(p, cats) for p in adds.values()],
         "moves": [{"day": int(m.day), "add": m.add.player_id if m.add is not None else None, "drop": m.drop_id}
                   for m in moves],
     }
-    if cats:
-        body["categories"] = [dict(c) for c in scoring["categories"]]
-        body["base"] = [dict(b) for b in base] if base is not None else None
+    if categories is not None:
+        body["categories"] = categories
+        body["base"] = list(base) if base is not None else None
     return body
 
 
 # ------------------------------- the answer ------------------------------- #
-
-
-@dataclass(frozen=True)
-class Applied:
-    """A move as the service applied it, with the points its games are expected to score."""
-
-    day: int
-    add: Optional[int]
-    add_games: int
-    add_points: float
-    drop: Optional[int]
-    drop_games: int
-    drop_points: float
-
-
-@dataclass(frozen=True)
-class CategoryRow:
-    """One category's projected totals: yours before and after the moves, the opponent's."""
-
-    key: str
-    you_before: float
-    you_after: float
-    opponent: float
-
-
-@dataclass(frozen=True)
-class Record:
-    wins: int
-    losses: int
-    ties: int
-
-
-@dataclass(frozen=True)
-class Categories:
-    """A category league's projected totals (in the league's order) and records."""
-
-    rows: tuple[CategoryRow, ...]
-    before: Record
-    after: Record
 
 
 @dataclass(frozen=True)
@@ -219,88 +180,50 @@ class WhatIf:
     opponent: float                    # the opponent's, as its roster stands
     chance_before: Optional[float]
     chance_after: Optional[float]
-    moves: tuple[Applied, ...]         # in day order, as applied
+    moves: Sequence[features.WhatifMove]    # in day order, as applied
     priced: int                        # players the engine priced (both sides and the adds)
     players: int
     as_of: date                        # the engine's day
-    categories: Optional[Categories] = None   # a category league's totals and records
+    categories: Optional[features.CategoryFigures] = None   # a category league's totals and records
 
 
-def _number(value: Any, what: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise TypeError(f"{what} is not a number")
-    return float(value)
-
-
-def _count(value: Any, what: str) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-        raise TypeError(f"{what} is not a count")
+def _chance(value: Optional[float], what: str) -> Optional[float]:
+    if value is not None and not 0.0 <= value <= 1.0:
+        raise ValueError(f"{what} is not a chance")
     return value
 
 
-def _chance(value: Any, what: str) -> Optional[float]:
-    if value is None:
-        return None
-    chance = _number(value, what)
-    if not 0.0 <= chance <= 1.0:
-        raise ValueError(f"{what} is not a chance")
-    return chance
-
-
-def read_answer(answer: Mapping[str, Any], body: Mapping[str, Any]) -> WhatIf:
-    """The service's what-if in the backend's types. Raises (ValueError, KeyError, TypeError) unless
-    it applied the moves sent, in day order, and every figure reads back."""
-    you = answer["you"]
-    chance = answer["win_chance"]
-    sent = sorted(body["moves"], key=lambda m: m["day"])          # stable, as both sides apply them
+def read_answer(answer: features.MatchupAnswer, body: features.MatchupRequest) -> WhatIf:
+    """The service's what-if. Raises ValueError unless it is the one asked: the moves sent, applied in
+    day order, the players sent counted, and in a category league the categories sent."""
+    sent = sorted(body.get("moves", []), key=lambda m: m["day"])          # stable, as both sides apply them
     moves = answer["moves"]
-    if not isinstance(moves, list) or len(moves) != len(sent):
-        raise ValueError("moves that aren't the ones sent")
-    applied = []
-    for m, s in zip(moves, sent):
-        if (m["day"], m["add"], m["drop"]) != (s["day"], s["add"], s["drop"]):
-            raise ValueError("a move applied out of order or changed")
-        applied.append(Applied(s["day"], s["add"], _count(m["add_games"], "an add's games"),
-                               _number(m["add_points"], "an add's points"), s["drop"],
-                               _count(m["drop_games"], "a drop's games"), _number(m["drop_points"], "a drop's points")))
-    players = _count(answer["players"], "the players")
-    priced = _count(answer["priced"], "the players priced")
-    if players != len(body["you"]) + len(body["opponent"]) + len(body["adds"]) or priced > players:
+    if [(m["day"], m["add"], m["drop"]) for m in moves] != [(s["day"], s.get("add"), s.get("drop")) for s in sent]:
+        raise ValueError("moves that aren't the ones sent, in day order")
+    if answer["players"] != len(body["you"]) + len(body["opponent"]) + len(body.get("adds", [])) \
+            or answer["priced"] > answer["players"]:
         raise ValueError("a count of players that isn't the ones sent")
-    engine = answer.get("engine")
-    if not isinstance(engine, dict) or not isinstance(engine.get("as_of"), str):
+    engine = answer["engine"]
+    if engine is None:
         raise ValueError("a what-if without the engine state it was priced from")
-    categories = None
-    if body.get("categories") is not None:
-        categories = _categories(answer["categories"], [c["key"] for c in body["categories"]])
+    asked = body.get("categories")
     return WhatIf(
-        before=_number(you["before"], "your projection"), after=_number(you["after"], "your projection after"),
-        opponent=_number(answer["opponent"], "the opponent's projection"),
-        chance_before=_chance(chance["before"], "the win chance"),
-        chance_after=_chance(chance["after"], "the win chance after"),
-        moves=tuple(applied), priced=priced, players=players, as_of=date.fromisoformat(engine["as_of"]),
-        categories=categories,
+        before=answer["you"]["before"], after=answer["you"]["after"], opponent=answer["opponent"],
+        chance_before=_chance(answer["win_chance"]["before"], "the win chance"),
+        chance_after=_chance(answer["win_chance"]["after"], "the win chance after"),
+        moves=moves, priced=answer["priced"], players=answer["players"], as_of=date.fromisoformat(engine["as_of"]),
+        categories=_categories(answer["categories"], [c["key"] for c in asked]) if asked is not None else None,
     )
 
 
-def _record(value: Any, what: str, n: int) -> Record:
-    r = Record(_count(value["wins"], what), _count(value["losses"], what), _count(value["ties"], what))
-    if r.wins + r.losses + r.ties != n:
-        raise ValueError(f"{what} that doesn't count every category")
-    return r
-
-
-def _categories(value: Any, keys: Sequence[str]) -> Categories:
-    """A category league's figures. Raises unless they are the categories sent, in order."""
-    rows = value["rows"]
-    if not isinstance(rows, list) or [r["key"] for r in rows] != list(keys):
+def _categories(found: Optional[features.CategoryFigures], keys: Sequence[str]) -> features.CategoryFigures:
+    """A category league's figures. Raises unless they are the categories sent, in order, and each
+    record counts them all."""
+    if found is None or [r["key"] for r in found["rows"]] != list(keys):
         raise ValueError("category totals that aren't the categories sent")
-    return Categories(
-        rows=tuple(CategoryRow(r["key"], _number(r["you_before"], "a category total"),
-                               _number(r["you_after"], "a category total"), _number(r["opponent"], "a category total"))
-                   for r in rows),
-        before=_record(value["before"], "a record", len(keys)), after=_record(value["after"], "a record", len(keys)),
-    )
+    if any(r["wins"] + r["losses"] + r["ties"] != len(keys) for r in (found["before"], found["after"])):
+        raise ValueError("a record that doesn't count every category")
+    return found
 
 
 # ------------------------------- asking ------------------------------- #
@@ -323,7 +246,7 @@ def _paused() -> bool:
     return time.monotonic() < _paused_until
 
 
-async def _scoring(league_info: Any, team_id: int, ctx: Mapping[str, Any]) -> dict[str, Any]:
+async def _scoring(league_info: Any, team_id: int, ctx: Mapping[str, Any]) -> fantasy_client.Scoring:
     """The league's scoring as the service takes it (the team's scoring preview honoured, as the
     matchup read values its players). Raises `unavailable()` on a failed read (a failed call)."""
     try:
@@ -332,16 +255,16 @@ async def _scoring(league_info: Any, team_id: int, ctx: Mapping[str, Any]) -> di
         raise fantasy_client.failed(KIND, exc, ctx) from None
 
 
-async def _ask(body: Mapping[str, Any], ctx: Mapping[str, Any]) -> WhatIf:
-    answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, ctx,
+async def _ask(body: features.MatchupRequest, ctx: Mapping[str, Any]) -> WhatIf:
+    answer = await asyncio.to_thread(fantasy_client.answer, features.MATCHUP_WHATIF, body, ctx,
                                      check=lambda a: read_answer(a, body), on_failure=_pause_on_timeout)
     return read_answer(answer, body)
 
 
 async def what_if(league_info: Any, team_id: int, *, start: date, today: date, last_day: int,
                   current: tuple[float, float], you: Sequence[SidePlayer], opponent: Sequence[SidePlayer],
-                  moves: Sequence[Move], caller: str, base: Optional[Sequence[Mapping[str, Any]]] = None,
-                  scoring: Optional[Mapping[str, Any]] = None) -> WhatIf:
+                  moves: Sequence[Move], caller: str, base: Optional[Sequence[features.SideTotals]] = None,
+                  scoring: Optional[fantasy_client.Scoring] = None) -> WhatIf:
     """Dime's what-if priced by the service (see the module docstring); raises `unavailable()` when
     it can't. A category league needs `base`, each side's totals so far (`base_of`). `scoring` is the
     scoring the caller's own figures are under (`fantasy_client.scoring_body`), so the service's

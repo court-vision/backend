@@ -11,21 +11,22 @@ protected players (`roster_protection`), and says when they couldn't be read; it
 free-agent moves worth making before any trade, which every trade counts from. ESPN points
 leagues only, as the projection, with the same 400 codes for anything else. The features
 service answers both on the pricing engine's prices (`league_projection_service.rust_answer`):
-the trade finder's search on the league request (`check_trades` reads its answer), and the move
-tester. When it can't, the desk shows the error.
+the trade finder's search on the league request, and the move tester. When it can't, the desk
+shows the error.
 """
 
 from __future__ import annotations
 
 import asyncio
 from datetime import date
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Optional, Sequence
+
+from typestry import features
 
 from core.errors import BadRequestError
 from core.logging import get_logger
 from db.base import run_db
 from schemas.common import LeagueInfo
-from schemas.league_moves import FoundTrade, FreeAgentMove, PartnerFreeAgentMove
 from services import league_moves as lm
 from services import league_projection as lp
 from services import league_projection_service as lps
@@ -70,7 +71,7 @@ def _join(words: Sequence[str]) -> str:
     return words[0] if len(words) == 1 else ", ".join(words[:-1]) + " and " + words[-1]
 
 
-def _names(rows: Sequence[dict]) -> str:
+def _names(rows: Sequence[features.MovePlayer]) -> str:
     return _join([r["name"] for r in rows])
 
 
@@ -79,8 +80,8 @@ def _sentence(text: str) -> str:
     return text if text.endswith(".") else text + "."
 
 
-def _pickups(moves: Sequence[dict]) -> str:
-    return _join([f"add {m['add']['name']} for {m['drop']['name']}" if m.get("drop")
+def _pickups(moves: Sequence[features.FreeAgentMove]) -> str:
+    return _join([f"add {m['add']['name']} for {m['drop']['name']}" if m["drop"]
                   else f"add {m['add']['name']} to your open spot" for m in moves])
 
 
@@ -98,7 +99,7 @@ def _common_notes(read: lps.LeagueRead, from_day: str, incomplete: Sequence[int]
     return notes
 
 
-def move_notes(result: dict[str, Any], read: lps.LeagueRead, free_agents_loaded: bool) -> list[str]:
+def move_notes(result: features.MoveTest, read: lps.LeagueRead, free_agents_loaded: bool) -> list[str]:
     notes = _common_notes(read, result["from_day"], result["incomplete_weeks"])
     move = result["move"]
     if move["partner_drops"]:
@@ -126,10 +127,10 @@ async def move_test(league_info: LeagueInfo, move: lm.Move, *, today: Optional[d
     today = today or fantasy_today()
     read, free_agents, loaded = await _read(league_info, today)
     # Rust prices the league from the engine (a move it can't take is refused with the league's own code)
-    result = await lps.rust_answer("league_move", read.league, read.weeks, today, league_info, seed=read.seed,
-                                   runs=runs, free_agents=tuple(free_agents), move=move_body(move))
-    as_of = result.pop("engine")["as_of"]
-    result.pop("ms", None)
+    request = await lps.league_request(read.league, read.weeks, today, league_info, seed=read.seed, runs=runs,
+                                       free_agents=free_agents)
+    result = await lps.rust_answer(features.LEAGUE_MOVE, {"league": request, "move": move_body(move)}, league_info)
+    as_of = result["engine"]["as_of"]
     log.info("league_move_tested", league_id=league_info.league_id, give=len(move.give), get=len(move.get),
              add=len(move.add), drop=len(move.drop), partner=move.partner, live_as_of=as_of)
     return {
@@ -137,44 +138,13 @@ async def move_test(league_info: LeagueInfo, move: lm.Move, *, today: Optional[d
         "format": "points",
         "today": today.isoformat(),
         "projection_as_of": as_of,
-        **result,
+        **lps.shown(result),
         "notes": move_notes(result, read, loaded),
     }
 
 
-_TRADE_FIELDS = {"from_day": str, "days": int, "trades": list, "free_agent_moves": list,
-                 "partner_free_agent_moves": list, "tried": int, "valued": int, "both_gain": int, "complete": bool,
-                 "lineups_valued": int}
-
-
-def check_trades(answer: Mapping[str, Any]) -> None:
-    """The service's trade search as `find_trades` answers one, or ValueError: the fields the service
-    reads are there, and each trade and free-agent move reads as the response's own model (the
-    service's rows pass through)."""
-    for key, kind in _TRADE_FIELDS.items():
-        value = answer.get(key)
-        if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
-            raise ValueError(f"the trade search's {key} is {value!r}")
-    date.fromisoformat(answer["from_day"])            # the notes name the day
-    for key in ("start", "end"):                      # None when the window has no days left
-        if key not in answer:
-            raise ValueError(f"the trade search has no {key}")
-        if answer[key] is not None and not isinstance(answer[key], str):
-            raise ValueError(f"the trade search's {key} is {answer[key]!r}")
-    for m in answer["free_agent_moves"]:
-        if not isinstance(m, dict) or "gain_week" not in m:
-            raise ValueError("a free-agent move without its gain a week")   # the notes add them up
-    # a ValidationError is a ValueError
-    for t in answer["trades"]:
-        FoundTrade.model_validate(t)
-    for m in answer["free_agent_moves"]:
-        FreeAgentMove.model_validate(m)
-    for m in answer["partner_free_agent_moves"]:
-        PartnerFreeAgentMove.model_validate(m)
-
-
-def move_body(move: lm.Move) -> dict[str, Any]:
-    """A move as the service takes it (`fantasy::moves::MoveIn`), by ESPN ids."""
+def move_body(move: lm.Move) -> features.MoveIn:
+    """A move as the service takes it, by ESPN ids."""
     return {"give": list(move.give), "get": list(move.get), "add": list(move.add), "drop": list(move.drop),
             "partner": move.partner}
 
@@ -202,13 +172,13 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
     except lm.MoveError as e:
         raise BadRequestError(e.code, e.message) from None
     # Rust prices the league from the engine and searches
-    result = await lps.rust_answer("league_trades", league, read.weeks, today, league_info,
-                                   free_agents=tuple(free_agents), check=check_trades,
-                                   context={"team_id": team_id}, window={"first": first, "last": last},
-                                   search={"protected": sorted(protected), "partner": partner,
-                                           "valued": TRADES_VALUED})
-    as_of = result.pop("engine")["as_of"]
-    result.pop("ms", None)
+    request = await lps.league_request(league, read.weeks, today, league_info, free_agents=free_agents)
+    result = await lps.rust_answer(
+        features.LEAGUE_TRADES,
+        {"league": request, "window": {"first": first, "last": last},
+         "search": {"protected": sorted(protected), "partner": partner, "valued": TRADES_VALUED}},
+        league_info, context={"team_id": team_id})
+    as_of = result["engine"]["as_of"]
 
     mine = next(r for r in league.rosters if r.league_team_id == league.mine)
     kept_out = [p.name for p in mine.players if p.espn_id in protected]
@@ -217,7 +187,7 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
                            if any(w in lp.matchup_weeks(league.periods, m) for m in range(first, last + 1))])
     moves = result["free_agent_moves"]
     if moves:
-        week = sum(m["gain_week"] or 0.0 for m in moves)
+        week = sum(m["gain_week"] for m in moves)
         notes.append(f"Before any trade, your best free-agent move{'s' if len(moves) > 1 else ''}: "
                      f"{_pickups(moves)}, worth {week:+.1f} a week over the window by "
                      f"{'themselves' if len(moves) > 1 else 'itself'}. The trades count from there, so none "

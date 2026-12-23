@@ -21,7 +21,7 @@ of a move (`validate_moves`) and every write.
   category value of his night's line, the scale of the board's stored category values.
 - An answer is used only if the Week desk's own check (`validate_moves`) would send it on the
   board as ESPN has it (`read_answer`); otherwise it is a failed call too.
-- A call the service can't answer (not set up, refused, failed, an answer that doesn't read back)
+- A call the service can't answer (not set up, refused, failed, an answer it can't use)
   raises `fantasy_client.unavailable()` (503, logged and a `failed` row on the Latency page): the
   desk shows the error, Dime says it couldn't plan, a job leaves the team for its next run. The
   Python planner that answered before is gone (step 7c). A timeout pauses the asks for a minute,
@@ -34,9 +34,10 @@ import asyncio
 import time
 from dataclasses import dataclass, replace
 from datetime import date
-from typing import Any, Literal, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 import httpx
+from typestry import features
 
 from core.errors import BadRequestError
 from core.logging import get_logger
@@ -62,8 +63,7 @@ from services.lineup_planner import (
 
 log = get_logger("day_plan")
 
-KIND = "day_plan"
-Statuses = Literal["espn", "verdicts"]
+KIND = features.DAY_PLAN.name
 STATUSES = ("espn", "verdicts")
 
 
@@ -77,7 +77,7 @@ class DayPlan:
     engine_as_of: Optional[str] = None    # the engine morning Rust priced from (None: stored values)
 
 
-def rules() -> dict[str, Any]:
+def rules() -> features.BoardRules:
     """The board's vocabulary as cv-core spells it, so the service copies none of it."""
     return {
         "active": sorted(ACTIVE_SLOT_IDS), "bench": BENCH_SLOT_ID, "ir": IR_SLOT_ID,
@@ -102,13 +102,14 @@ def held(holds: Sequence[steering.Hold], players: Sequence[PlannerPlayer],
 
 def request(state: Any, espn: Sequence[PlannerPlayer], verdict: Sequence[PlannerPlayer], *, day: date,
             weights: Optional[Mapping[str, float]], pinned: Sequence[int], sitting: Sequence[int],
-            fill: Optional[Statuses], ir_first_: bool, ir: Optional[Statuses], reaction: Optional[int],
-            reaction_on: Statuses, categories: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
-    """One board as the service takes it (`fantasy::day::DayRequest`): a points league's `weights`,
-    or a category league's `categories`."""
-    players = []
+            fill: Optional[features.Statuses], ir_first_: bool, ir: Optional[features.Statuses],
+            reaction: Optional[int], reaction_on: features.Statuses,
+            categories: Optional[Sequence[features.Category]] = None) -> features.DayRequest:
+    """One board as the service takes it: a points league's `weights`, or a category league's
+    `categories`."""
+    players: list[features.DayPlayer] = []
     for lp, e, v in zip(state.players, espn, verdict):
-        row: dict[str, Any] = {
+        row: features.DayPlayer = {
             "player_id": int(e.player_id), "nba_id": lp.nba_player_id, "name": e.name, "slot_id": int(e.slot_id),
             "eligible_slot_ids": sorted(int(s) for s in e.eligible_slot_ids), "has_game": bool(e.has_game),
             "locked": bool(e.locked), "injured": bool(e.injured), "game_note": e.game_note,
@@ -117,13 +118,13 @@ def request(state: Any, espn: Sequence[PlannerPlayer], verdict: Sequence[Planner
         if (v.injury_status, v.previous_status) != (e.injury_status, e.previous_status):
             row["verdict"] = {"status": v.injury_status, "previous": v.previous_status}
         players.append(row)
-    body: dict[str, Any] = {
+    body: features.DayRequest = {
         "day": day.isoformat(), "weights": dict(weights) if weights is not None else None, "rules": rules(),
         "slot_counts": {str(k): int(n) for k, n in slot_counts_of(state).items()}, "players": players,
         "pinned": list(pinned), "sitting": list(sitting),
     }
     if categories is not None:
-        body["categories"] = [dict(c) for c in categories]
+        body["categories"] = list(categories)
     if fill is not None:
         body["fill"] = {"statuses": fill, "ir_first": bool(ir_first_)}
     if ir is not None:
@@ -136,50 +137,29 @@ def request(state: Any, espn: Sequence[PlannerPlayer], verdict: Sequence[Planner
 # ------------------------------- the answer ------------------------------- #
 
 
-def _move(m: Mapping[str, Any], ids: frozenset[int]) -> Move:
-    player_id = int(m["player_id"])
-    if player_id not in ids:
-        raise ValueError(f"a move for player {player_id}, who is not on the board")
-    note = m.get("note")
-    if note is not None and not isinstance(note, str):
-        raise TypeError("a move's note is not text")
-    role = m["role"]
-    if role not in ("start", "bench", "shift"):
-        raise ValueError(f"a move with role {role!r}")
-    return Move(player_id, int(m["from_slot_id"]), int(m["to_slot_id"]), role=role, note=note)
+def _move(m: features.DayMove, ids: frozenset[int]) -> Move:
+    if m["player_id"] not in ids:
+        raise ValueError(f"a move for player {m['player_id']}, who is not on the board")
+    if m["role"] not in ("start", "bench", "shift"):        # any text, as far as the contract says
+        raise ValueError(f"a move with role {m['role']!r}")
+    return Move(m["player_id"], m["from_slot_id"], m["to_slot_id"], role=m["role"], note=m["note"])
 
 
-def _list(value: Any, what: str) -> list[Any]:
-    if not isinstance(value, list):
-        raise TypeError(f"{what} is not a list")
-    return value
+def _plan(p: features.DayPlan, ids: frozenset[int]) -> Plan:
+    return Plan(moves=tuple(_move(m, ids) for m in p["moves"]),
+                unfilled=tuple(Unfilled(u["player_id"], u["name"], u["slot_id"], u["reason"]) for u in p["unfilled"]),
+                summary=p["summary"])
 
 
-def _plan(p: Mapping[str, Any], ids: frozenset[int]) -> Plan:
-    summary = p["summary"]
-    if not isinstance(summary, str):
-        raise TypeError("a plan's summary is not text")
-    return Plan(
-        moves=tuple(_move(m, ids) for m in _list(p["moves"], "a plan's moves")),
-        unfilled=tuple(Unfilled(int(u["player_id"]), str(u["name"]), int(u["slot_id"]), str(u["reason"]))
-                       for u in _list(p["unfilled"], "a plan's unfilled slots")),
-        summary=summary,
-    )
-
-
-def _ir(a: Mapping[str, Any], ids: frozenset[int]) -> IrAction:
-    kind = a["kind"]
-    if kind not in ("ir_in", "ir_out"):
-        raise ValueError(f"an IR action of kind {kind!r}")
-    player_id = int(a["player_id"])
-    if player_id not in ids:
-        raise ValueError(f"an IR action for player {player_id}, who is not on the board")
-    move = _move(a["move"], ids) if a.get("move") is not None else None
-    if move is not None and move.player_id != player_id:
-        raise ValueError(f"an IR action for player {player_id} that moves another")
-    blocked = a.get("blocked_reason")
-    return IrAction(kind=kind, player_id=player_id, move=move,
-                    blocked_reason=str(blocked) if blocked is not None else None)
+def _ir(a: features.IrAction, ids: frozenset[int]) -> IrAction:
+    if a["kind"] not in ("ir_in", "ir_out"):                # any text, as far as the contract says
+        raise ValueError(f"an IR action of kind {a['kind']!r}")
+    if a["player_id"] not in ids:
+        raise ValueError(f"an IR action for player {a['player_id']}, who is not on the board")
+    move = _move(a["move"], ids) if a["move"] is not None else None
+    if move is not None and move.player_id != a["player_id"]:
+        raise ValueError(f"an IR action for player {a['player_id']} that moves another")
+    return IrAction(kind=a["kind"], player_id=a["player_id"], move=move, blocked_reason=a["blocked_reason"])
 
 
 def net_moves(players: Sequence[PlannerPlayer], moves: Sequence[Move]) -> list[Move]:
@@ -223,30 +203,27 @@ def _one_chain(moves: Sequence[Move], trigger: Optional[int]) -> None:
         raise ValueError(f"a reaction that neither starts nor benches player {trigger}")
 
 
-def read_answer(answer: Mapping[str, Any], *, espn: Sequence[PlannerPlayer], counts: Mapping[int, int],
+def read_answer(answer: features.DayAnswer, *, espn: Sequence[PlannerPlayer], counts: Mapping[int, int],
                 pinned: Sequence[int] = (), fill: bool, ir_first_: bool = False, ir: bool,
                 reaction: Optional[int]) -> DayPlan:
-    """The service's answer in the planner's types. Raises (ValueError, KeyError, TypeError) on one
-    that doesn't read back, lacks a part asked for, or that the Week desk's check would refuse on the
-    board as ESPN has it: the fill and the reaction each as one transaction, every IR move on its
-    own, and a reaction that moves anyone is the one chain that answers its player. The fill never moves Dime's
-    pins, nor (`ir_first_`) a bench player the answer's IR sends to IR, as `ir_first` plans it."""
+    """The service's answer in the planner's types. Raises ValueError on one that lacks a part asked
+    for, or that the Week desk's check would refuse on the board as ESPN has it: the fill and the
+    reaction each as one transaction, every IR move on its own, and a reaction that moves anyone is
+    the one chain that answers its player. The fill never moves Dime's pins, nor (`ir_first_`) a
+    bench player the answer's IR sends to IR, as `ir_first` plans it."""
     ids = frozenset(p.player_id for p in espn)
-
-    def part(name: str, asked: bool) -> Any:
-        found = answer.get(name)
+    f = answer["fill"] if fill else None
+    i = answer["ir"] if ir else None
+    r = answer["reaction"] if reaction is not None else None
+    for part, asked, found in (("fill", fill, f), ("ir", ir, i), ("reaction", reaction is not None, r)):
         if asked and found is None:
-            raise ValueError(f"an answer without its {name}")
-        return found if asked else None
-
-    f, i, r = part("fill", fill), part("ir", ir), part("reaction", reaction is not None)
-    engine = answer.get("engine")
-    as_of = engine.get("as_of") if isinstance(engine, dict) else None
+            raise ValueError(f"an answer without its {part}")
+    engine = answer["engine"]
     planned = DayPlan(
         fill=_plan(f, ids) if f is not None else None,
-        ir=tuple(_ir(a, ids) for a in _list(i, "IR's actions")) if i is not None else None,
+        ir=tuple(_ir(a, ids) for a in i) if i is not None else None,
         reaction=_plan(r, ids) if r is not None else None,
-        engine_as_of=as_of if isinstance(as_of, str) else None,
+        engine_as_of=engine["as_of"] if engine is not None else None,
     )
     if planned.fill is not None:
         bound = ({a.player_id for a in planned.ir or () if a.kind == "ir_in" and a.move is not None}
@@ -264,21 +241,22 @@ def read_answer(answer: Mapping[str, Any], *, espn: Sequence[PlannerPlayer], cou
     return planned
 
 
-def _scoring(league_info: Any, state: Any) -> dict[str, Any]:
+def _scoring(league_info: Any, state: Any) -> Optional[fantasy_client.Scoring]:
     """The scoring the board's values are under, as the service takes it: points weights, or a
     category board's categories. A board whose values aren't on that scoring (category values under
-    points weights, say) sends neither, and its players keep their values. Sync."""
+    points weights, say) sends neither (None), and its players keep their values. Sync."""
     scoring = fantasy_client.board_scoring(league_info)
     categories = "categories" in scoring
     if any((getattr(p, "value_kind", "fpts") == "cat_value") != categories for p in state.players):
-        return {"weights": None}
+        return None
     return scoring
 
 
 async def plan(state: Any, league_info: Any, *, day: Optional[date] = None,
                verdicts: Optional[Mapping[int, tuple[str, Optional[str]]]] = None,
-               holds: Sequence[steering.Hold] = (), fill: Optional[Statuses] = None, ir_first_: bool = False,
-               ir: Optional[Statuses] = None, reaction: Optional[int] = None, reaction_on: Statuses = "verdicts",
+               holds: Sequence[steering.Hold] = (), fill: Optional[features.Statuses] = None,
+               ir_first_: bool = False, ir: Optional[features.Statuses] = None, reaction: Optional[int] = None,
+               reaction_on: features.Statuses = "verdicts",
                context: Optional[Mapping[str, Any]] = None) -> DayPlan:
     """The parts asked of a board (`state`, a `LineupState`) on `day` (by default the board's own):
 
@@ -301,7 +279,6 @@ async def plan(state: Any, league_info: Any, *, day: Optional[date] = None,
     espn = planner_players(state)
     verdict = planner_players(state, dict(verdicts)) if verdicts else espn
     counts = slot_counts_of(state)
-    asked = dict(fill=fill, ir_first_=ir_first_, ir=ir, reaction=reaction, reaction_on=reaction_on)
     ctx = {"players": len(espn), **(context or {})}
     if time.monotonic() < _paused_until:  # turned away unasked; recorded like any failure
         raise fantasy_client.failed(KIND, fantasy_client.Paused("a timeout within the last minute"), ctx)
@@ -311,23 +288,25 @@ async def plan(state: Any, league_info: Any, *, day: Optional[date] = None,
         raise fantasy_client.failed(KIND, exc, ctx) from None
     # A pin binds by the statuses the fill plans with (our verdicts where it asks for them)
     pinned, sitting = held(holds, verdict if fill == "verdicts" else espn, day)
-    body = request(state, espn, verdict, day=day, weights=scoring.get("weights"), pinned=pinned, sitting=sitting,
-                   categories=scoring.get("categories"), **asked)
-    parts = dict(espn=espn, counts=counts, pinned=pinned, fill=fill is not None, ir_first_=ir_first_,
-                 ir=ir is not None, reaction=reaction)
-    answer = await asyncio.to_thread(fantasy_client.answer, KIND, body, ctx,
-                                     check=lambda a: read_answer(priced(a, state), **parts),
-                                     on_failure=_pause_on_timeout)
-    return read_answer(answer, **parts)
+    body = request(state, espn, verdict, day=day, weights=scoring["weights"] if scoring else None,
+                   categories=scoring.get("categories") if scoring else None, pinned=pinned, sitting=sitting,
+                   fill=fill, ir_first_=ir_first_, ir=ir, reaction=reaction, reaction_on=reaction_on)
+
+    def read(answer: features.DayAnswer) -> DayPlan:
+        return read_answer(priced(answer, state), espn=espn, counts=counts, pinned=pinned, fill=fill is not None,
+                           ir_first_=ir_first_, ir=ir is not None, reaction=reaction)
+
+    return read(await asyncio.to_thread(fantasy_client.answer, features.DAY_PLAN, body, ctx, check=read,
+                                        on_failure=_pause_on_timeout))
 
 
-def priced(answer: Mapping[str, Any], state: Any) -> Mapping[str, Any]:
+def priced(answer: features.DayAnswer, state: Any) -> features.DayAnswer:
     """`answer` when its order rests on prices. Without its engine state the service plans on the
     board's values, which are the engine's own since step 7e (`value_source` "engine"); a board
     whose prices couldn't be read has none, so that plan would order its players by nothing and
     could bench a star. It is a failed call: nothing is written from it, and a job leaves the
     team for its next run."""
-    if answer.get("engine") is None and not any(getattr(p, "value_source", None) for p in state.players):
+    if answer["engine"] is None and not any(getattr(p, "value_source", None) for p in state.players):
         raise ValueError("a plan on no prices: the engine had no state and the board has none")
     return answer
 

@@ -1,8 +1,8 @@
 """What the terminal reads to manage a team day to day (services/terminal_reads.py).
 
-The answers over a team's week are the features service's own shapes (`fantasy::terminal::read`),
-passed on as they come: the Rust crate is where they are defined and tested, and the shell reads
-them with the same crate's words. The news and today's moves are read here.
+The answers over a team's week are the features service's own shapes (`typestry.features.TerminalRead`),
+passed on as they come: the Rust crate (`fantasy::terminal::read`) is where they are defined and tested,
+and the shell reads them with the same crate's words. The news and today's moves are read here.
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ SampleRead = Literal["today", "matchup", "fa", "roster", "games", "pickups"]
 
 
 class TerminalReadResp(BaseResponse):
-    """`data`: what the command prints, as `fantasy::terminal::read` lays it out."""
+    """`data`: what the command prints, as `typestry.features.TerminalRead` has it."""
     data: Optional[dict[str, Any]] = None
 
 

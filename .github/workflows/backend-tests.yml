@@ -60,6 +60,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
 
+      # The modules that send the features service a request or read its answer, against the types
+      # its contract generates (pyrightconfig.json lists them)
+      - name: Check the messages against the features service's contract
+        run: pyright
+
       - name: Run unit and API tests
         run: |
           python -m pytest -m "unit or api" --cov=. --cov-report=term-missing --cov-report=xml

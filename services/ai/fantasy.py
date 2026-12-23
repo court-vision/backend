@@ -516,10 +516,9 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
             holdings.pop(drop_id)
             if add is None and drop_id not in on_ir and i not in claimed:
                 room += 1
-        if add is not None:
-            holdings[add.player_id] = add
-            weighed[add.player_id] = weigh_drop(add.player_id, add.value,
-                                                "engine" if add.player_id in valued else None, None)
+        if m.add is not None and add is not None:
+            holdings[m.add] = add
+            weighed[m.add] = weigh_drop(m.add, add.value, "engine" if m.add in valued else None, None)
         moves.append(Move(day, add, drop_id))
 
     try:
@@ -554,22 +553,22 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
         }
 
     move_rows = []
-    for i, applied in enumerate(what_if.moves):
-        add_points, drop_points = priced.moves[i].add_points, priced.moves[i].drop_points
+    for i, (applied, scored) in enumerate(zip(what_if.moves, priced.moves, strict=True)):
+        add_id = applied.add.player_id if applied.add else None
         move_rows.append({
             "day": applied.day,
             "date": start + timedelta(days=applied.day),
             "add": applied.add.name if applied.add else None,
-            "add_player_id": applied.add.player_id if applied.add else None,
+            "add_player_id": add_id,
             "add_team": applied.add.team if applied.add else None,
             "add_games": applied.add_games,
-            **({"add_points": add_points} if categories is None and applied.add else {}),
-            "availability": availability.get(applied.add.player_id) if applied.add else None,
+            **({"add_points": scored["add_points"]} if categories is None and applied.add else {}),
+            "availability": availability.get(add_id) if add_id is not None else None,
             "drop": applied.drop.name if applied.drop else None,
             "drop_player_id": applied.drop.player_id if applied.drop else None,
             "drop_team": applied.drop.team if applied.drop else None,
             "drop_games": applied.drop_games,
-            **({"drop_points": drop_points} if categories is None and applied.drop else {}),
+            **({"drop_points": scored["drop_points"]} if categories is None and applied.drop else {}),
             "drop_chosen": chosen.get(i),
         })
 
@@ -592,10 +591,10 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
             raise fantasy_client.failed(matchup_whatif.KIND, ValueError("a category what-if priced without them"),
                                         {"team_id": team.team_id, "caller": caller})
         # the service's totals, both sides priced alike; the league's own rule names each leader
-        rows_priced = priced.categories.rows
-        opp_totals = {r.key: r.opponent for r in rows_priced}
-        cmp_before = categories.compare({r.key: r.you_before for r in rows_priced}, opp_totals)
-        cmp_after = categories.compare({r.key: r.you_after for r in rows_priced}, opp_totals)
+        rows_priced = priced.categories["rows"]
+        opp_totals = {r["key"]: r["opponent"] for r in rows_priced}
+        cmp_before = categories.compare({r["key"]: r["you_before"] for r in rows_priced}, opp_totals)
+        cmp_after = categories.compare({r["key"]: r["you_after"] for r in rows_priced}, opp_totals)
         cat_chance = (priced.chance_before, priced.chance_after)
         assumes.append(
             "Each game left adds the player's line that night from the pricing engine times the chance he "
@@ -734,8 +733,8 @@ async def _matchup_values(scoring: Any, margins_by_key: Mapping[str, tuple[float
     weighed = await category_scores_engine.matchup_values(pool, cat_defs, totals, games, caller="matchup_values")
     # the answer is best first: of two rows under one ESPN id the lower one stands
     by_id = {row.id: row for row in pool}
-    values = {by_id[pid].espn_id: value for pid, value in weighed.values.items()
-              if by_id[pid].espn_id is not None}
+    values = {espn_id: value for pid, value in weighed.values.items()
+              if (espn_id := by_id[pid].espn_id) is not None}
     labels = {c.key: c.label for c in cat_defs}
     rows = [{"category": w["key"], "label": labels[w["key"]], "margin": w["margin"], "weight": w["weight"]}
             for w in weighed.weights]

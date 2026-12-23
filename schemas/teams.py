@@ -15,9 +15,9 @@ class ScheduleGame(ApiModel):
     home: bool = Field(..., description="Whether this is a home game")
     back_to_back: bool = Field(..., description="Whether this game is a back-to-back")
     status: str = Field(..., description="Game status: scheduled, in_progress, or final")
-    team_score: Optional[int] = Field(None, description="Team's score (if game completed)")
-    opponent_score: Optional[int] = Field(None, description="Opponent's score (if game completed)")
-    opponent_def_rating: Optional[float] = Field(None, description="Opponent's defensive rating (points allowed per 100 possessions)")
+    team_score: Optional[int] = Field(default=None, description="Team's score (if game completed)")
+    opponent_score: Optional[int] = Field(default=None, description="Opponent's score (if game completed)")
+    opponent_def_rating: Optional[float] = Field(default=None, description="Opponent's defensive rating (points allowed per 100 possessions)")
 
 
 class TeamScheduleData(ApiModel):
@@ -104,7 +104,7 @@ class NBATeamRosterData(ApiModel):
     team_name: str
     players: list[NBATeamRosterPlayer]
     as_of_date: str
-    season: Optional[str] = Field(None, description="Season supplying the roster's last known team assignments and statistics")
+    season: Optional[str] = Field(default=None, description="Season supplying the roster's last known team assignments and statistics")
 
 
 class NBATeamRosterResp(BaseResponse):

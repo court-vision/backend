@@ -12,12 +12,14 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
+from typestry import features
 
 from core.errors import ServiceUnavailableError
 from services import breakout_service as service
 from services import breakouts, optimizer_shadows
 from services import live_projection as live
 from services.scoring.models import StatLine
+from tests import features_standin
 
 pytestmark = pytest.mark.unit
 
@@ -152,21 +154,19 @@ def test_one_team_can_be_asked_for():
 @pytest.fixture
 def wired(monkeypatch):
     """The service over a hand-built morning: no database, no engine unless a test sets one."""
-    state = SimpleNamespace(snapshot=spurs(), verdicts={}, engine=None, asked=[])
+    state = SimpleNamespace(snapshot=spurs(), verdicts={}, engine=None)
 
     def reads():
         return service.Reads(today=TUE, snapshot=state.snapshot, game_days={"SAS": (WED,)}, verdicts=state.verdicts)
 
-    def post(path, payload, timeout):
-        assert path == "/v1/lines"
-        state.asked.append(payload)
+    def engine(ask):
         if isinstance(state.engine, Exception):
             raise state.engine
         return state.engine
 
     monkeypatch.setattr(service, "reads", reads)
     monkeypatch.setattr(service.optimizer_client, "enabled", lambda: state.engine is not None)
-    monkeypatch.setattr(service.optimizer_client, "post", post)
+    state.asked = features_standin.says(monkeypatch, engine)
     monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     monkeypatch.setattr(service, "_season_rows", lambda ids: {3: (21.5, "C"), 4: (11.0, "F")})
     monkeypatch.setattr(service, "get_remaining_games", lambda team: 3)
@@ -180,9 +180,16 @@ def read(**kwargs):
     return service.BreakoutService.get_breakout_candidates.__wrapped__(**kwargs)
 
 
-def engine_answer(nights, as_of=TUE):
-    return {"state": {"as_of": as_of.isoformat(), "version": 7},
-            "players": [{"player_id": pid, "team": "SAS", "nights": [night]} for pid, night in nights.items()]}
+def engine_answer(nights, as_of=TUE, absent=()):
+    """`absent`: the players the engine has no estimate for."""
+    return features_standin.whole(features.LinesResponse, {
+        "state": {"as_of": as_of.isoformat(), "version": 7},
+        "players": [{"player_id": pid, "team": "SAS", "nights": [night]} for pid, night in nights.items()]
+        + [{"player_id": pid, "absent": "no games this season"} for pid in absent]})
+
+
+def without_a_state(answer):
+    return {key: value for key, value in answer.items() if key != "state"}
 
 
 def night(chance, minutes, **more):
@@ -218,7 +225,8 @@ def test_the_engines_nights_are_read_when_it_answers_and_kept_a_minute(wired):
         4: night(0.97, 12.5), 5: night(0.97, 12.0)})
     resp = read(limit=20)
     assert [(c.beneficiary.nba_player_id, c.signals.projected_min_boost) for c in resp.data.candidates] == [(3, 9.0)]
-    (asked,) = wired.asked
+    ((route, asked),) = wired.asked
+    assert route is features.LINES
     assert asked["players"] == [2, 3, 4, 5, WEMBY] and asked["owed"] is True
     assert (asked["start"], asked["end"]) == ("2026-12-08", "2026-12-18")
     read(limit=20)
@@ -251,7 +259,7 @@ def test_no_status_but_out_caps_the_engines_chance(wired):
     None,                                                          # the features service not set up
     RuntimeError("503"),                                           # down, slow, or no state yet
     engine_answer({3: night(0.97, 40.0)}, as_of=TUE - timedelta(days=1)),   # not caught up with the morning
-    {"players": [{"player_id": 3, "nights": [night(0.97, 40.0)]}]},        # an answer with no state
+    without_a_state(engine_answer({3: night(0.97, 40.0)})),        # not the contract's answer
 ])
 def test_an_engine_that_cannot_be_read_is_an_error(wired, engine):
     from structlog.testing import capture_logs
@@ -266,9 +274,8 @@ def test_an_engine_that_cannot_be_read_is_an_error(wired, engine):
 
 
 def test_a_player_the_engine_leaves_out_or_answers_oddly_is_left_out(wired):
-    wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: {"date": "soon", "chance": 0.97, "minutes": 40.0},
-                                  4: night(0.97, 15.0), 5: night(1.7, 40.0)})
-    wired.engine["players"].append({"player_id": 2, "absent": "no games this season", "nights": []})
+    wired.engine = engine_answer({WEMBY: night(0.0, 33.0), 3: night(-0.2, 40.0), 4: night(0.97, 15.0),
+                                  5: night(1.7, 40.0)}, absent=[2])
     assert [(c.beneficiary.nba_player_id, c.signals.projected_min_boost) for c in read().data.candidates] == [
         (4, 3.0)]
 
