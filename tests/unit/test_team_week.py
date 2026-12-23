@@ -293,6 +293,13 @@ def test_a_board_that_can_t_be_read_again_leaves_the_one_held(reads):
     assert asyncio.run(svc.with_today(TEAM, body)) == body
 
 
+def test_a_strict_read_of_a_board_that_can_t_be_read_again_raises(reads):
+    body = read_whole(reads)
+    reads.state.broken = {None}
+    with pytest.raises(svc.LineupUnread):
+        asyncio.run(svc.with_today(TEAM, body, strict=True))
+
+
 def test_a_week_with_no_board_for_today_is_asked_for_again(reads):
     reads.state.broken = {None}
     body = read_whole(reads)

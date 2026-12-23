@@ -90,8 +90,9 @@ def desk(monkeypatch):
         asked["live"] += 1
         return state.live(held)
 
-    async def with_today(team, held):
+    async def with_today(team, held, *, strict=False):
         asked["today"] += 1
+        asked["strict"] = strict
         return state.today(held)
 
     async def get_score_history(team_id, period=None):
@@ -451,6 +452,51 @@ def test_a_team_with_no_matchup_now_names_nobody(desk):
     r = desk.macro("worst")
     assert r.data is None and r.message == "No current matchup found"
     assert desk.sent == []
+
+
+def test_a_macro_never_names_anyone_on_a_lineup_held_from_before(desk):
+    desk.ask(read="all")
+
+    def unread(held):
+        raise svc.team_week.LineupUnread()
+    desk.state.today = unread
+    r = desk.macro("bench", day=2)
+    assert desk.asked["strict"] is True
+    assert r.data == {"error": svc.LINEUP_UNREAD}
+    assert desk.sent[-1][0] == "/v1/desk"                           # the service wasn't asked
+
+
+def test_a_macro_whose_whole_week_can_t_be_read_again_says_so(desk):
+    desk.ask(read="all")
+    week_hold_kept = desk.asked["whole"]
+
+    async def broken(team):
+        raise RuntimeError("ESPN is down")
+    desk.state.today = lambda held: None                            # today's board moved: read it whole
+    svc.team_week.read_facts, kept = broken, svc.team_week.read_facts
+    try:
+        r = desk.macro("idle", day=2)
+    finally:
+        svc.team_week.read_facts = kept
+    assert r.data == {"error": svc.LINEUP_UNREAD} and desk.asked["whole"] == week_hold_kept
+
+
+def test_a_bye_names_nobody_even_when_the_search_fails(desk, monkeypatch):
+    desk.state.body = None
+
+    async def failing(**kw):
+        raise RuntimeError("search down")
+    monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(failing))
+    r = desk.macro("fa")
+    assert r.data is None and r.message == "No current matchup found"
+
+
+def test_a_failing_search_still_fails_fa_when_there_is_a_week(desk, monkeypatch):
+    async def failing(**kw):
+        raise RuntimeError("search down")
+    monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(failing))
+    with pytest.raises(RuntimeError):
+        desk.macro("fa")
 
 
 def test_a_macro_s_time_zone_must_be_one(desk):

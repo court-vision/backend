@@ -223,16 +223,24 @@ async def with_live(team: OwnedTeamContext, body: dict[str, Any]) -> Optional[di
     return await _with_verdicts(team, {**body, "live": _json(live.data), "matchup": None})
 
 
-async def with_today(team: OwnedTeamContext, body: dict[str, Any]) -> Optional[dict[str, Any]]:
+class LineupUnread(Exception):
+    """ESPN's board for today couldn't be read now, and the ask needs it as it is now."""
+
+
+async def with_today(team: OwnedTeamContext, body: dict[str, Any], *, strict: bool = False) -> Optional[dict[str, Any]]:
     """Facts read before with ESPN's board for today as it is now: who has locked, who is hurt. None
     when its day has turned (or had when the week was read, and the week still calls the day before
     today) or its lineup has changed, which can change every later day's, so the whole week has to
-    be read; and when there was none for today. A board that can't be read now leaves the one held."""
+    be read; and when there was none for today. A board that can't be read now leaves the one held,
+    unless `strict`: then it raises LineupUnread (the terminal names players and plans writes on
+    today's lineup as it is now, never on one held from minutes ago)."""
     today = body["today_day"]
     if today is None:
         return None
     board = await _board(team, await load_owned_league_info(team), None)
     if board is None:
+        if strict:
+            raise LineupUnread()
         return body
     held = body["boards"][today]
     if any(held[k] != getattr(board, k) for k in ("nba_date", "scoring_period_id", "roster_version")):

@@ -32,7 +32,7 @@ def week(monkeypatch):
     """The week as kept; `.reads` is how much of it each ask read again."""
     seen = SimpleNamespace(reads=[])
 
-    async def read(team, how):
+    async def read(team, how, *, strict=False):
         seen.reads.append(how)
         return svc.Week(body=BODY, read_at=1, history=[], boards_id="b1")
 
