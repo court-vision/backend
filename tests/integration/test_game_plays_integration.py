@@ -1,7 +1,7 @@
 """One game's plays (GET /v1/games/{date}/{game_id}/plays), against the real migrations."""
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
 
 import pytest
 
@@ -56,6 +56,17 @@ def test_the_plays_come_back_in_the_games_order_whatever_their_numbers_say():
     assert (dunk.player_id, dunk.player, dunk.words, dunk.made, dunk.points) == (
         WEMBY, "V. Wembanyama", "makes alley-oop dunk", True, 2)
     assert (data.plays[0].team, data.plays[0].made, data.plays[0].points) == (None, None, 0)
+
+
+def test_a_play_says_when_it_happened():
+    feed(1)
+    at = datetime(2026, 12, 21, 1, 12, 33, tzinfo=timezone.utc)
+    play(1, 1, happened_at=at), play(2, 2)
+
+    data = get().data
+
+    assert [p.happened_at for p in data.plays] == [at, None]
+    assert data.model_dump(mode="json")["plays"][0]["happened_at"] == "2026-12-21T01:12:33Z"
 
 
 def test_only_the_games_own_plays_come_back():
