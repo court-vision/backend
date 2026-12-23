@@ -118,21 +118,23 @@ def start(name: str) -> StartedLogin:
 def claim(device_code: str) -> tuple[str, Optional[str]]:
     """How the login stands (pending, approved, denied, expired), and its token when it was approved.
 
-    Deleting the approved row is what hands the token over, so two asks at once can't both get one."""
+    The row is read once, locked, and everything follows from what it said: two asks at once can't
+    both get a token, and an approval that lands in the middle is the next ask's answer."""
     now = _now()
-    mine = (CvLogin.device_hash == _hash(device_code)) & (CvLogin.expires_at > now)
     with db.atomic():
-        taken = list(CvLogin.delete().where(mine & (CvLogin.status == "approved"))
-                     .returning(CvLogin.user, CvLogin.name).execute())
-        if taken:
-            login = taken[0]
-            new_token = f"{TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
-            row = CvToken.create(user=login.user_id, token_hash=_hash(new_token), name=login.name,
-                                 created_at=now, last_used_at=now)
-            log.info("cv_token_issued", user_id=login.user_id, cv_token_id=row.id)
-            return "approved", new_token
-    login = CvLogin.get_or_none(mine)
-    return (login.status, None) if login else ("expired", None)
+        login = (CvLogin.select()
+                 .where((CvLogin.device_hash == _hash(device_code)) & (CvLogin.expires_at > now))
+                 .for_update().first())
+        if login is None:
+            return "expired", None
+        if login.status != "approved":
+            return login.status, None
+        login.delete_instance()
+        new_token = f"{TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
+        row = CvToken.create(user=login.user_id, token_hash=_hash(new_token), name=login.name,
+                             created_at=now, last_used_at=now)
+    log.info("cv_token_issued", user_id=login.user_id, cv_token_id=row.id)
+    return "approved", new_token
 
 
 # ---- The person's side, signed in on Court Vision ----

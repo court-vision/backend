@@ -5,6 +5,7 @@ A terminal starts a login, its person approves it in a browser session, and the 
 for a token that works until it is revoked, logged out or left unused.
 """
 
+import asyncio
 import hashlib
 from datetime import datetime, timedelta, timezone
 
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 
 from api.deps import signed_in_user
 from core.rate_limit import limiter
-from db.base import db
+from db.base import db, run_db
 from db.models.cv_sign_in import CvLogin, CvToken
 from db.models.users import User
 from services import cv_sign_in
@@ -136,6 +137,19 @@ def test_an_expired_login_is_gone(cv):
     _start(cv)
     assert CvLogin.select().count() == 1
     assert CvToken.select().count() == 0
+
+
+def test_two_asks_at_once_share_one_token(cv):
+    login = _start(cv)
+    _browser(_user(1)).post(f"/v1/internal/cv/logins/{login['code']}/approve")
+
+    async def both():
+        return await asyncio.gather(*(run_db("cv.claim_login", cv_sign_in.claim, login["device_code"]) for _ in range(4)))
+
+    answers = asyncio.run(both())
+    assert sorted(state for state, _ in answers) == ["approved", "expired", "expired", "expired"]
+    assert [token is not None for state, token in answers if state == "approved"] == [True]
+    assert CvToken.select().count() == 1
 
 
 def test_the_account_lists_its_terminals_and_revokes_one(cv):
