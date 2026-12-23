@@ -6,6 +6,7 @@ on IPv6 (its private network), and still starting where there is no IPv6.
 import errno
 import http.client
 import logging
+import signal
 import socket
 import threading
 import time
@@ -209,7 +210,7 @@ class _Supervisor:
 
 @pytest.fixture
 def several(recorder, monkeypatch):
-    """API_WORKERS=4, with the migrations and the supervisor recorded instead of run."""
+    """API_WORKERS=4, with the migrations, the loading of the app and the supervisor recorded instead of run."""
     from core import logging as core_logging
     from core.settings import settings
     from db import migrate
@@ -217,6 +218,7 @@ def several(recorder, monkeypatch):
     migrated: list[str] = []
     monkeypatch.setattr(settings, "api_workers", 4)
     monkeypatch.setattr(migrate, "apply_migrations", lambda url: migrated.append(url) or [])
+    monkeypatch.setattr(serve, "share_the_app", lambda: migrated.append("app loaded"))
     monkeypatch.setattr(core_logging, "setup_logging", lambda **kw: None)
     monkeypatch.setenv(migrate.MIGRATED_ENV, "0")      # put back as it was after the test
     monkeypatch.setattr(serve, "Multiprocess", _Supervisor)
@@ -235,10 +237,10 @@ def test_several_workers_share_the_sockets_after_one_migration(several, recorder
     (server,) = recorder.instances
     assert server.config.app == "main:app"
     assert supervisor.config.workers == server.config.workers == 4
-    assert supervisor.target == server.run                # each worker runs the same server
+    assert supervisor.target.__self__.server is server    # each worker runs the same server
     assert supervisor.sockets[0].family == socket.AF_INET
     assert server.sockets is None                         # the parent serves nothing itself
-    assert several == [settings.database_url]             # applied once, before the workers
+    assert several == [settings.database_url, "app loaded"]   # each once, before the workers
     assert os.environ[MIGRATED_ENV] == "1"                # and each worker is told
 
 
@@ -253,6 +255,38 @@ def test_no_worker_starts_when_the_migrations_fail(several, monkeypatch):
         serve.main()
     assert exit_info.value.code == serve.STARTUP_FAILURE
     assert _Supervisor.runs == []
+
+
+def test_no_worker_starts_when_the_app_fails_to_load(several, monkeypatch):
+    def broken():
+        raise ImportError("no such module")
+
+    monkeypatch.setattr(serve, "share_the_app", broken)
+    with pytest.raises(SystemExit) as exit_info:
+        serve.main()
+    assert exit_info.value.code == serve.STARTUP_FAILURE
+    assert _Supervisor.runs == []
+
+
+def test_a_worker_drops_the_supervisors_signal_handlers():
+    """Forked, it starts with them, and they only note the signal for the supervisor's loop."""
+    seen = {}
+
+    class Server:
+        def run(self, sockets):
+            seen.update({sig: signal.getsignal(sig) for sig in serve.SIGNALS}, sockets=sockets)
+
+    before = {sig: signal.getsignal(sig) for sig in serve.SIGNALS}
+    try:
+        for sig in serve.SIGNALS:
+            signal.signal(sig, lambda *_: None)
+        serve._Worker(Server()).run(sockets=["the launcher's"])
+    finally:
+        for sig, handler in before.items():
+            signal.signal(sig, handler)
+    assert seen.pop("sockets") == ["the launcher's"]
+    assert seen.pop(signal.SIGINT) is signal.default_int_handler
+    assert set(seen.values()) == {signal.SIG_DFL}
 
 
 def test_one_worker_is_the_single_server_it_always_was(recorder, monkeypatch):
@@ -275,16 +309,24 @@ def test_a_worker_skips_the_migrations_the_launcher_applied(monkeypatch):
     base.init_db()
 
 
+# The launcher as main() runs it, around a stand-in for the app: the real one is loaded by
+# `import main` in share_the_app, and this one is what the workers serve.
 _WORKERS = """
+import os
 import sys
+import types
 import uvicorn
 from uvicorn.supervisors import Multiprocess
 import serve
+from tests.unit import serve_workers_app
 
 sockets = serve.open_sockets(0)
 print(sockets[0].getsockname()[1], flush=True)
+serve_workers_app.loaded_by = os.getpid()
+sys.modules["main"] = types.SimpleNamespace(app=types.SimpleNamespace(openapi=dict))
+serve.share_the_app()
 config = uvicorn.Config("tests.unit.serve_workers_app:app", workers=2, log_level="warning", lifespan="off")
-Multiprocess(config, target=uvicorn.Server(config).run, sockets=sockets).run()
+Multiprocess(config, target=serve._Worker(uvicorn.Server(config)).run, sockets=sockets).run()
 """
 
 
@@ -299,10 +341,10 @@ def _get_retrying(host: str, port: int, deadline: float) -> tuple[int, bytes]:
 
 
 def test_two_worker_processes_answer_on_the_launchers_sockets():
-    """The sockets survive the trip to spawned workers, and a worker busy with one request
-    leaves the next to the other: what more than one core buys a page load's burst."""
+    """The workers answer on the launcher's sockets, and a worker busy with one request leaves the
+    next to the other: what more than one core buys a page load's burst. Each is a copy of the
+    launcher, with the app it loaded."""
     import os
-    import signal
     import subprocess
     import sys
     from pathlib import Path
@@ -313,6 +355,8 @@ def test_two_worker_processes_answer_on_the_launchers_sockets():
         port = int(launcher.stdout.readline())
         deadline = time.monotonic() + 20
         _get_retrying("127.0.0.1", port, deadline)          # one worker is up
+
+        loaded_by: set[int] = set()
 
         def overlapping_pair() -> set[int]:
             answers: list[bytes] = []
@@ -328,7 +372,8 @@ def test_two_worker_processes_answer_on_the_launchers_sockets():
             first.join(10)
             second.join(10)
             assert len(answers) == 2
-            return {int(a) for a in answers}
+            loaded_by.update(int(a.split()[1]) for a in answers)
+            return {int(a.split()[0]) for a in answers}
 
         # Until the second worker has started, both of a pair queue on the first: ask again.
         pids = overlapping_pair()
@@ -337,6 +382,7 @@ def test_two_worker_processes_answer_on_the_launchers_sockets():
         assert len(pids) == 2
         assert launcher.pid not in pids
         assert all(pid != os.getpid() for pid in pids)
+        assert loaded_by == {launcher.pid}                   # neither worker loaded the app itself
     finally:
         launcher.send_signal(signal.SIGTERM)
         try:
