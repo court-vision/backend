@@ -306,7 +306,7 @@ class TeamService:
         secrets = credential_service.load_provider_tokens(user_id, connection_id, provider="espn")
         if not secrets:
             raise BadRequestError("ESPN_CONNECTION_NOT_FOUND",
-                                  "ESPN connection not found; connect your ESPN account in Manage Teams")
+                                  "ESPN connection not found; connect ESPN in Account")
         return TeamService._with_secrets(league_info, secrets)
 
     @staticmethod

@@ -58,7 +58,7 @@ class YahooService(YahooMatchupService):
             ProviderError / ProviderTimeout: Yahoo itself was unavailable during the refresh
         """
         if not league_info.yahoo_access_token:
-            raise ProviderAuthError("yahoo", "No Yahoo access token — connect your Yahoo account in Manage Teams")
+            raise ProviderAuthError("yahoo", "No Yahoo access token — connect Yahoo in Account")
 
         # Refresh when the token is expired or expires within 5 minutes
         if league_info.yahoo_token_expiry:
