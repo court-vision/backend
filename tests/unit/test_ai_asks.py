@@ -160,6 +160,7 @@ class TestStart:
         assert _start_ask() == 7
         assert starting.taken == [(4, 7)] and starting.events == []
         turn, kind = starting.launched[0]
+        assert turn.opening == ()               # an ask reads what it needs itself
         assert kind == "ask" and turn.live_chips is True and turn.checkin_id == 7
         assert turn.tools is agent.CHECKIN_TOOLS and turn.limits == agent.Limits.checkin()
         assert turn.message.startswith("[The user's ask for team_id 22")

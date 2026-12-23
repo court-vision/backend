@@ -400,6 +400,27 @@ def test_the_market_searches_once_and_weighs_on_every_ask(desk):
     assert desk.sent[-1][1]["choices"]["drops"] == [BENCH] and desk.sent[-1][1]["ask"] == {"ask": "week"}
 
 
+def test_the_week_can_be_read_with_its_free_agents_for_a_reader_that_weighs_them_itself(desk):
+    """Dime's board and weigh_pickups: one read of the week, the lanes, pickups and protections beside it."""
+    found = asyncio.run(svc.with_pool(TEAM, "all"))
+    assert [f["player_id"] for f in found.pool["rows"]] == [NEW, 99] and found.week.body["week"] is not None
+    assert reads(desk) == (1, 0, 0) and desk.asked["streamers"] == [(StreamerMode.WEEK, None, 150)] and desk.sent == []
+    asyncio.run(svc.with_pool(TEAM, "kept", day=2))
+    assert reads(desk) == (1, 0, 0) and desk.asked["streamers"][-1] == (StreamerMode.DAILY, 2, 150)
+    desk.state.body = None
+    week_hold.clear()
+    assert isinstance(asyncio.run(svc.with_pool(TEAM, "all")), svc.NoWeek)
+
+
+def test_the_matchup_before_this_one_is_its_stored_lineups(desk):
+    from schemas.matchup import WeeklyMatchupResp
+
+    found = asyncio.run(svc.with_pool(TEAM, "all"))
+    desk.state.past = WeeklyMatchupResp(status=ApiStatus.SUCCESS, message="nothing stored", data=None)
+    before = asyncio.run(svc.finished_before(TEAM, found.week))
+    assert isinstance(before, svc.NoWeek) and before.message == "nothing stored"
+
+
 def test_a_day_s_market_is_a_search_of_its_own(desk):
     desk.search(ask="day", day=2)
     assert desk.asked["streamers"] == [(StreamerMode.DAILY, 2, 150)]

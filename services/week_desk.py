@@ -257,14 +257,14 @@ def _board_today(week: Week) -> Optional[dict[str, Any]]:
     return week.body["boards"][today] if today is not None else None
 
 
-def _dates(week: Week) -> list[date]:
+def dates_of(week: Week) -> list[date]:
     days = sorted(week.body["week"]["days"], key=lambda d: d["day_index"])
     return [date.fromisoformat(d["date"]) for d in days]
 
 
 def _periods(week: Week) -> list[Optional[int]]:
     """ESPN's number for each day, counted from a board that knows its own."""
-    dates = _dates(week)
+    dates = dates_of(week)
     for board in week.body["boards"] or ():
         if board and board["scoring_period_id"] is not None and board["nba_date"]:
             at = date.fromisoformat(board["nba_date"])
@@ -316,7 +316,7 @@ def desk_facts(week: Week, ask: WeekDeskBase, *, now: datetime, lanes: Sequence[
 async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase,
                  pool: Sequence[Mapping[str, Any]] = ()) -> features.DeskFacts:
     """`pool`: the market's free agents, whose schedules are read with those of the ones named."""
-    dates = _dates(week)
+    dates = dates_of(week)
     teams = sorted({t for t in [*(f.team for f in ask.free_agents), *(f["team"] for f in pool)] if t})
 
     async def games() -> dict[str, list[features.TeamGame]]:
@@ -466,14 +466,36 @@ async def weigh(week: Week, facts: features.DeskFacts, pool: Mapping[str, Any], 
                               pool=None if ask.pool == pool["id"] else [StreamerPlayerResp(**r) for r in pool["rows"]])
 
 
+@dataclass(frozen=True)
+class WithPool:
+    """A team's week with the free agents it can be weighed against: what `draw` and `weigh` take."""
+    week: Week
+    facts: features.DeskFacts
+    pool: dict[str, Any]
+
+
+async def with_pool(team: OwnedTeamContext, read: Read, ask: Optional[WeekDeskBase] = None,
+                    day: Optional[int] = None) -> Union[WithPool, NoWeek]:
+    """The week, read again as far as `read` says, and the free agents a market lists for it (or for
+    `day`)."""
+    week, pool = await asyncio.gather(_week(team, read), _pool(team, day))
+    if isinstance(week, NoWeek):
+        return week
+    return WithPool(week, await _facts(team, week, ask or WeekDeskBase(), pool["rows"]), pool)
+
+
+async def finished_before(team: OwnedTeamContext, week: Week) -> Union[Week, NoWeek]:
+    """The matchup before this one, from its stored lineups."""
+    return await _finished(team, week.body["week"]["matchup_period"] - 1)
+
+
 async def market(team: OwnedTeamContext, ask: WeekDeskMarketReq) -> WeekDeskMarketResp:
     """The free agents weighed against the week as the user has it staged."""
-    week, pool = await asyncio.gather(_week(team, "kept"), _pool(team, ask.day))
-    if isinstance(week, NoWeek):
-        return WeekDeskMarketResp(status=week.status, message=week.message, data=None)
-    return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(pool['rows'])} free agents",
-                              data=await weigh(week, await _facts(team, week, ask, pool["rows"]), pool, ask,
-                                               {"team_id": team.team_id}))
+    found = await with_pool(team, "kept", ask, ask.day)
+    if isinstance(found, NoWeek):
+        return WeekDeskMarketResp(status=found.status, message=found.message, data=None)
+    return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(found.pool['rows'])} free agents",
+                              data=await weigh(found.week, found.facts, found.pool, ask, {"team_id": team.team_id}))
 
 
 # ------------------------------- the terminal's macros ------------------------------- #

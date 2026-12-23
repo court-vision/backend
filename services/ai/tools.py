@@ -54,8 +54,8 @@ from services.schedule_service import get_matchup_by_number, get_streaming_match
 from services import matchup_whatif, move_ledger, roster_protection
 from services import news_service
 from services.ai import (
-    adds, app_map, asks, automations, decisions, draft as ai_draft, league, league_engine, memory, news as ai_news,
-    player_cards, prices as ai_prices, signals, steering as ai_steering,
+    adds, app_map, asks, automations, checkin_board, decisions, draft as ai_draft, league, league_engine, memory,
+    news as ai_news, pickups, player_cards, prices as ai_prices, signals, steering as ai_steering,
 )
 from services.ai.fantasy import (
     AGENT_FANTASY_TOOLS,
@@ -1542,6 +1542,19 @@ async def _get_players(args: player_cards.GetPlayersInput, ctx: ToolContext | No
                                     league_info=load_owned_league_info(team))
 
 
+# What a pickup adds to the week with every lineup seated again (pickups.py): the Week desk's own market
+
+async def _weigh_pickups(args: pickups.WeighPickupsInput, ctx: ToolContext | None) -> dict[str, Any]:
+    return await pickups.weigh_pickups(await _owned_team(ctx, args.team_id), args)
+
+
+# Everything a check-in starts from, in one read (checkin_board.py)
+
+async def _get_checkin_board(args: checkin_board.CheckinBoardInput, ctx: ToolContext | None) -> dict[str, Any]:
+    team, league_info = await _owned(ctx, args.team_id)
+    return await checkin_board.read(team, league_info, ctx.user_id, args)
+
+
 # Stats and status (step 0), name lookup, the user's teams, their leagues, the
 # stats query, the fantasy logic (step 4), then the proposals (step 5: the add /
 # drop, then the lineup board and its moves), then the app map, then Dime's
@@ -1570,9 +1583,15 @@ LEAGUE_ENGINE_TOOL_NAMES = league_engine.LEAGUE_ENGINE_TOOL_NAMES
 
 SIGNAL_TOOLS: list[dict[str, Any]] = signals.SIGNAL_TOOLS
 SIGNAL_TOOL_NAMES = signals.SIGNAL_TOOL_NAMES
-# Several players in one read (services/ai/player_cards.py), last in the AI desk's list and a check-in's (agent.py)
+# Several players in one read (services/ai/player_cards.py), near the end of the AI desk's list and a check-in's (agent.py)
 PLAYER_CARD_TOOLS: list[dict[str, Any]] = player_cards.PLAYER_CARD_TOOLS
 PLAYER_CARD_TOOL_NAMES = player_cards.PLAYER_CARD_TOOL_NAMES
+# Pickups weighed by open lineup spots (services/ai/pickups.py), after it in both
+PICKUP_TOOLS: list[dict[str, Any]] = pickups.PICKUP_TOOLS
+PICKUP_TOOL_NAMES = pickups.PICKUP_TOOL_NAMES
+# A check-in's board (services/ai/checkin_board.py), last in its list alone
+CHECKIN_BOARD_TOOLS: list[dict[str, Any]] = checkin_board.CHECKIN_BOARD_TOOLS
+CHECKIN_BOARD_NAME = checkin_board.NAME
 # A draft note's conversation gets these after the agent's (services/ai/draft.py)
 DRAFT_ONLY_TOOLS: list[dict[str, Any]] = ai_draft.DRAFT_ONLY_TOOLS
 DRAFT_TOOL_NAMES = AGENT_TOOL_NAMES | ai_draft.DRAFT_ONLY_TOOL_NAMES
@@ -1636,9 +1655,12 @@ _REGISTRY: dict[str, _Tool] = {
     signals.GET_INJURY_BENEFICIARIES_NAME: _Tool(signals.InjuryBeneficiariesInput, _get_injury_beneficiaries),
     signals.GET_BENCH_POINTS_NAME: _Tool(signals.BenchPointsInput, _get_bench_points),
     player_cards.GET_PLAYERS_NAME: _Tool(player_cards.GetPlayersInput, _get_players),
+    pickups.WEIGH_PICKUPS_NAME: _Tool(pickups.WeighPickupsInput, _weigh_pickups),
+    CHECKIN_BOARD_NAME: _Tool(checkin_board.CheckinBoardInput, _get_checkin_board),
 }
 assert CHECKIN_TOOL_NAMES | STEERING_TOOL_NAMES | DRAFT_TOOL_NAMES | DIME_ASK_TOOL_NAMES \
-    | LEAGUE_ENGINE_TOOL_NAMES | SIGNAL_TOOL_NAMES | PLAYER_CARD_TOOL_NAMES == set(_REGISTRY), "every defined tool needs a handler, and vice versa"
+    | LEAGUE_ENGINE_TOOL_NAMES | SIGNAL_TOOL_NAMES | PLAYER_CARD_TOOL_NAMES | PICKUP_TOOL_NAMES \
+    | {CHECKIN_BOARD_NAME} == set(_REGISTRY), "every defined tool needs a handler, and vice versa"
 
 
 @dataclass(frozen=True)

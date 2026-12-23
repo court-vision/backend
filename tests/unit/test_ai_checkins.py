@@ -18,6 +18,7 @@ from core.nba_calendar import EASTERN
 from core.settings import settings
 from services import ask_flow, team_flow
 from services.ai import agent, automations, checkins, conversations, decisions, proposals, spend
+from services.ai.checkin_board import CheckinBoardInput
 from services.scheduled_pickup_service import et_at
 
 pytestmark = [pytest.mark.unit]
@@ -124,21 +125,34 @@ class TestBrief:
         assert text.startswith("[Morning check-in for team_id 23, about Tuesday 2026-11-10.")
         assert "It started on its schedule." in text
         assert "nothing you do reaches ESPN" in text and "log_decision" in text and "holds included" in text
-        assert "get_automations" in text
+        assert "the board" in text
 
     def test_each_kind_has_its_own_steps(self):
         assert "The user asked for it from the AI desk." in checkins.brief("pre_lock", TUE, 23, manual=True)
         assert "get_league" in checkins.brief("weekly", MON, 23, manual=False)
         night = checkins.brief("night", MON, 23, manual=False)
-        assert "get_decisions" in night and "Monday 2026-11-09" in night
-        # Its own steps, not the closing advice every kind ends with, which names get_players too
-        assert "get_players" in checkins._STEPS["night"] and "no box score" in checkins._STEPS["night"]
+        assert "`decisions`" in night and "`night`" in night and "Monday 2026-11-09" in night
+        assert "left unjudged" in night
         assert "propose_lineup" in checkins.brief("pre_lock", TUE, 23, manual=False)
 
     def test_every_kind_says_how_far_to_read_after_its_steps(self):
         for kind in checkins._STEPS:
             text = checkins.brief(kind, TUE, 23, manual=False)
             assert text.index(checkins._STEPS[kind]) < text.index(checkins._READING) < text.index("End with a short note")
+
+    def test_every_kind_but_an_ask_opens_with_its_board(self):
+        def ask(kind, day, taken=()):
+            name, given = checkins.board_call(kind, 23, day, taken)
+            assert name == "get_checkin_board"
+            CheckinBoardInput.model_validate(given)
+            return given
+        assert ask("morning", TUE) == ask("pre_lock", TUE) == {"team_id": 23}
+        # The night looks back on its own day, the week's first morning on last night and all of last week's calls
+        assert ask("night", MON) == {"team_id": 23, "night": "2026-11-09", "calls_since": "2026-11-09"}
+        assert ask("weekly", MON) == {"team_id": 23, "night": "2026-11-08", "calls_since": "2026-11-02"}
+        # A card for whoever its events name, once each and no more than a board has
+        named = [SimpleNamespace(player_id=pid) for pid in (7, 9, 7, *range(20, 40))]
+        assert ask("event", TUE, named)["players"] == [7, 9, *range(20, 28)]
 
     def test_the_title_says_the_kind_and_the_day(self):
         assert checkins.title_of("night", MON) == "Night follow-up · Mon Nov 9"
@@ -556,7 +570,8 @@ class TestStart:
         assert starting.created == [(42, 23, "checkin", "Morning check-in · Tue Nov 10")]
         turn, header_line, checkin_id = starting.launched[0]
         assert (checkin_id, header_line) == (7, "[header 23 31]")
-        assert turn.tools is agent.CHECKIN_TOOLS and turn.allowed == agent.CHECKIN_ALLOWED
+        assert turn.tools is agent.CHECKIN_RUN_TOOLS and turn.allowed == agent.CHECKIN_RUN_ALLOWED
+        assert turn.opening == (("get_checkin_board", {"team_id": 23}),)
         assert turn.checkin_id == 7 and turn.reservation_id == 55 and turn.conversation_id == 31
         assert turn.limits == agent.Limits.checkin()
         assert turn.message.startswith("[Morning check-in for team_id 23")

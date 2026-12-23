@@ -9,8 +9,10 @@
   "typeCheckingMode": "basic",
   "pythonVersion": "3.12",
   "include": [
+    "services/ai/checkin_board.py",
     "services/ai/fantasy.py",
     "services/ai/league_engine.py",
+    "services/ai/pickups.py",
     "services/breakout_service.py",
     "services/category_scores_engine.py",
     "services/day_plan.py",
