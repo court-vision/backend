@@ -2,8 +2,8 @@
 Scheduled pickups for a saved team: schedule a free-agent add (optionally with a
 drop) for a later ESPN day, list what is scheduled and what became of it, cancel
 one that has not run. Clerk-authenticated; ownership via `get_owned_team`;
-credentials hydrated only here, at the provider boundary. The executor itself is
-the pipeline-token route in `jobs.py`.
+credentials hydrated only here, at the provider boundary. The attempts are made by
+the flows service's steps (`flows.py`).
 """
 
 from typing import Optional

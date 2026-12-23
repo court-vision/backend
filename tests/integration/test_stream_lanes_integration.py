@@ -27,6 +27,7 @@ from db.models.stream_lanes import StreamLane, StreamLaneEvent, active_lane_hold
 from db.models.teams import Team
 from db.models.users import User
 from schemas.stream_lane import StreamLaneUpdateReq
+from services import lane_flow
 from services import scheduled_pickup_service as pickups
 from services import stream_lane_service as svc
 
@@ -83,10 +84,11 @@ def test_0030_and_0037_are_applied_by_the_chain(integration_db):
     assert {"0030__stream_lanes", "0037__stream_lanes_per_spot"} <= ids
 
 
-def _new_lane(user, team, holder):
+def _new_lane(user, team, holder, others=(), **kw):
     return svc._insert_lane(dict(user=user.user_id, team=team.team_id, holder_player_id=holder, holder_name="K",
                                  original_player_id=holder, original_name="K", start_period=28, end_period=34,
-                                 end_date=date(2026, 11, 22), next_period=28), dict(action="started"))
+                                 end_date=date(2026, 11, 22), next_period=28, updated_at=NOW, **kw),
+                            dict(action="started"), others)
 
 
 def test_one_open_lane_per_spot(user, team):
@@ -184,11 +186,13 @@ def test_the_claim_leases_due_active_lanes_only(user, team):
     _lane(user, other_team, status="paused")
     third = Team.create(user_id=user.user_id, team_identifier="x3", league_info="{}")
     _lane(user, third, next_decision_at=NOW + timedelta(hours=1))
-    (claimed,) = svc._claim_due_lanes(NOW, 10)
+    (claimed,) = svc._claim_due_lanes(NOW, team.team_id)
     assert claimed.id == due.id and claimed.attempts == 1 and claimed.reason == "in_progress"
     assert claimed.next_decision_at == NOW + svc.LEASE
-    assert svc._claim_due_lanes(NOW, 10) == []                    # leased
-    assert [r.id for r in svc._claim_due_lanes(NOW + svc.LEASE, 10)] == [due.id]
+    assert svc._claim_due_lanes(NOW, team.team_id) == []            # leased
+    assert [r.id for r in svc._claim_due_lanes(NOW + svc.LEASE, team.team_id)] == [due.id]
+    for quiet in (other_team, third):                              # paused; not due yet
+        assert svc._claim_due_lanes(NOW, quiet.team_id) == []
 
 
 def test_the_claim_takes_a_teams_due_lanes_together(user, team):
@@ -197,49 +201,44 @@ def test_the_claim_takes_a_teams_due_lanes_together(user, team):
     later = _lane(user, team, holder_player_id=FA2, next_decision_at=NOW + timedelta(hours=1))
     other_team = Team.create(user_id=user.user_id, team_identifier="x2", league_info="{}")
     _lane(user, other_team)
-    claimed = svc._claim_due_lanes(NOW, 1)                         # one lane's team: both its due lanes
-    assert sorted(r.id for r in claimed) == [first.id, second.id] and later.id not in {r.id for r in claimed}
-    assert [r.team_id for r in svc._claim_due_lanes(NOW, 1)] == [other_team.team_id]
+    claimed = svc._claim_due_lanes(NOW, team.team_id)              # both its due lanes, no one else's
+    assert [r.id for r in claimed] == [first.id, second.id] and later.id not in {r.id for r in claimed}
+    assert [r.team_id for r in svc._claim_due_lanes(NOW, other_team.team_id)] == [other_team.team_id]
 
 
 def test_a_team_whose_decisions_are_running_is_left_alone_until_they_land(user, team):
     running = _lane(user, team)
-    (claimed,) = svc._claim_due_lanes(NOW, 10)
+    (claimed,) = svc._claim_due_lanes(NOW, team.team_id)
     started = _lane(user, team, holder_player_id=FA)                # started meanwhile, due at once
     other_team = Team.create(user_id=user.user_id, team_identifier="x2", league_info="{}")
     elsewhere = _lane(user, other_team)
     later = NOW + timedelta(minutes=1)
-    assert [r.id for r in svc._claim_due_lanes(later, 10)] == [elsewhere.id]
+    assert svc._claim_due_lanes(later, team.team_id) == []
+    assert svc._lane_timers(team.team_id, later) == (NOW + svc.LEASE, [])   # looked at again when the lease ends
+    assert [r.id for r in svc._claim_due_lanes(later, other_team.team_id)] == [elsewhere.id]
     svc._record_decision(running.id, claimed.attempts, later,
                          dict(next_period=30, next_decision_at=NOW + timedelta(days=1), reason=None), [], None)
-    assert [r.id for r in svc._claim_due_lanes(later, 10)] == [started.id]
+    assert svc._lane_timers(team.team_id, later) == (NOW - timedelta(minutes=1), [])
+    assert [r.id for r in svc._claim_due_lanes(later, team.team_id)] == [started.id]
     # A run that dies mid-decision holds the team only until its lease runs out.
     third = _lane(user, team, holder_player_id=FA2)
-    assert svc._claim_due_lanes(later + timedelta(minutes=1), 10) == []
-    reclaimed = svc._claim_due_lanes(later + svc.LEASE, 10)
-    assert {r.id for r in reclaimed if r.team_id == team.team_id} == {started.id, third.id}
+    assert svc._claim_due_lanes(later + timedelta(minutes=1), team.team_id) == []
+    assert {r.id for r in svc._claim_due_lanes(later + svc.LEASE, team.team_id)} == {started.id, third.id}
 
 
-def test_writes_off_push_due_decisions_back(user, team):
+def test_writes_off_push_the_teams_due_decisions_back(user, team):
     lane = _lane(user, team)
-    assert svc._release_due_lanes(NOW, NOW + timedelta(minutes=10)) == 1
+    other_team = Team.create(user_id=user.user_id, team_identifier="x2", league_info="{}")
+    elsewhere = _lane(user, other_team)
+    assert svc._release_due_lanes(NOW, NOW + timedelta(minutes=10), team.team_id) == 1
     lane = StreamLane.get_by_id(lane.id)
     assert lane.next_decision_at == NOW + timedelta(minutes=10) and lane.reason == "writes_disabled" and lane.attempts == 0
-
-
-def test_writes_off_on_a_named_run_push_back_only_the_named_lanes(user, team):
-    named = _lane(user, team)
-    other = _lane(user, team, holder_player_id=FA2)
-    assert svc._release_due_lanes(NOW, NOW + timedelta(minutes=10), [named.id]) == 1
-    assert StreamLane.get_by_id(named.id).reason == "writes_disabled"
-    untouched = StreamLane.get_by_id(other.id)
-    assert untouched.next_decision_at == NOW - timedelta(minutes=1) and untouched.reason is None
-    assert svc._release_due_lanes(NOW, NOW + timedelta(minutes=10), []) == 0
+    assert StreamLane.get_by_id(elsewhere.id).reason is None
 
 
 def test_a_decision_writes_together_and_only_for_its_claim(user, team):
     lane = _lane(user, team)
-    (claimed,) = svc._claim_due_lanes(NOW, 1)
+    (claimed,) = svc._claim_due_lanes(NOW, team.team_id)
     fields = dict(next_period=30, next_decision_at=NOW + timedelta(days=1), reason=None,
                   projection={"days": [], "gain": 4.0})
     switch = dict(action="switch", scoring_period_id=29, nba_date=TUE, add_player_id=FA, add_name="Kawhi Leonard",
@@ -259,7 +258,7 @@ def test_a_decision_writes_together_and_only_for_its_claim(user, team):
 def test_a_switch_to_a_player_already_scheduled_is_recorded_as_blocked(user, team):
     lane = _lane(user, team)
     ScheduledPickup.create(**_pickup_fields(user, team))           # the user's own pending pickup of the same player
-    (claimed,) = svc._claim_due_lanes(NOW, 1)
+    (claimed,) = svc._claim_due_lanes(NOW, team.team_id)
     recorded = svc._record_decision(lane.id, claimed.attempts, NOW, dict(next_period=30),
                                     [dict(action="switch", add_player_id=FA, scoring_period_id=29)],
                                     _pickup_fields(user, team, lane.id))
@@ -272,15 +271,22 @@ def test_a_switch_to_a_player_already_scheduled_is_recorded_as_blocked(user, tea
 def test_a_new_lanes_projections_for_the_others_land_only_where_unclaimed(user, team):
     idle = _lane(user, team, next_decision_at=NOW + timedelta(hours=1))
     busy = _lane(user, team, holder_player_id=FA)
-    (claimed,) = svc._claim_due_lanes(NOW, 1)                       # a decision is running for `busy`
-    svc._set_projections([(idle.id, idle.attempts, {"lanes": 2}), (busy.id, busy.attempts, {"lanes": 2})], NOW)
+    (claimed,) = svc._claim_due_lanes(NOW, team.team_id)            # a decision is running for `busy`
+    _new_lane(user, team, FA2, others=[(idle.id, idle.attempts, {"lanes": 2}), (busy.id, busy.attempts, {"lanes": 2})])
     assert StreamLane.get_by_id(idle.id).projection == {"lanes": 2}
     assert StreamLane.get_by_id(busy.id).projection is None and claimed.id == busy.id
 
 
+def test_a_start_run_again_finds_the_lane_it_stored(user, team):
+    lane_id = svc._next_lane_id()
+    first, again = _new_lane(user, team, HOLDER, id=lane_id), _new_lane(user, team, HOLDER, id=lane_id)
+    assert first.id == again.id == lane_id
+    assert StreamLaneEvent.select().where(StreamLaneEvent.lane == lane_id).count() == 1
+
+
 def test_a_users_change_fences_out_a_running_decision(user, team):
     lane = _lane(user, team)
-    (claimed,) = svc._claim_due_lanes(NOW, 1)
+    (claimed,) = svc._claim_due_lanes(NOW, team.team_id)
     assert svc._lane_step(lane.id, None, NOW, dict(status="paused", next_decision_at=None), dict(action="paused"))
     assert svc._lane_step(lane.id, None, NOW, dict(status="active", next_decision_at=NOW), dict(action="resumed"))
     # Paused and resumed while the decision ran: it is active again, but no longer that claim's.
@@ -336,14 +342,15 @@ def test_a_pause_cancels_the_lanes_pickup_before_the_executor_can_claim_it(user,
     paused = StreamLane.get_by_id(lane.id)
     assert (paused.status, paused.next_period) == ("paused", 29)                # day 29 is decided again on resume
     assert ScheduledPickup.get_by_id(pickup.id).status == "cancelled"
-    assert pickups._claim_due(NOW, 4) == []
+    assert pickups._claim_due(NOW, pickup.id) is None
 
 
 def test_a_pause_waits_while_the_lanes_pickup_is_being_made(user, team, monkeypatch):
     lane = _lane(user, team, next_period=30)
     pickup = ScheduledPickup.create(**_pickup_fields(user, team, lane.id))
-    (claimed,) = pickups._claim_due(NOW, 4)                                     # an attempt holds it
-    monkeypatch.setattr(svc, "datetime", _clock(NOW))                           # the pause comes inside its lease
+    claimed = pickups._claim_due(NOW, pickup.id)                                # an attempt holds it
+    for module in (svc, lane_flow):
+        monkeypatch.setattr(module, "datetime", _clock(NOW))                    # the pause comes inside its lease
     with pytest.raises(svc.StreamLaneBusy):
         asyncio.run(svc.StreamLaneService.update(team, None, lane.id, StreamLaneUpdateReq(status="paused")))
     assert StreamLane.get_by_id(lane.id).status == "active"
@@ -356,7 +363,7 @@ def test_an_attempt_on_a_paused_lanes_pickup_cancels_it_unsent(user, team, monke
     monkeypatch.setattr(pickups, "_load_team_for_job", no_further)
     lane = _lane(user, team, status="paused")
     pickup = ScheduledPickup.create(**_pickup_fields(user, team, lane.id))
-    (claimed,) = pickups._claim_due(NOW, 4)
+    claimed = pickups._claim_due(NOW, pickup.id)
     assert asyncio.run(pickups.ScheduledPickupService._execute_one(claimed, NOW)) is None
     row = ScheduledPickup.get_by_id(pickup.id)
     assert (row.status, row.reason, row.audit_id) == ("cancelled", "lane_paused", None)
@@ -412,6 +419,7 @@ def test_0030_rollback_and_forward(user, team):
     db.execute_sql((Path(MIGRATIONS_DIR) / "0037__stream_lanes_per_spot.sql").read_text())   # as the chain left it
     db.execute_sql((Path(MIGRATIONS_DIR) / "0069__due_events.sql").read_text())               # and 0069's trigger
     db.execute_sql((Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.sql").read_text())          # as 0077 redefined it
+    db.execute_sql((Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text())   # which 0081 took away
 
 
 def test_0037_rollback_and_forward(user, team):

@@ -276,15 +276,14 @@ class RosterProtectionService:
 
     @staticmethod
     async def _cancel_drops(team, player_id: int, name: str) -> tuple[list[ProtectionCancelled], list[str]]:
-        from services.scheduled_pickup_service import IN_PROGRESS, PENDING, _cancel_pickup
+        from services import pickup_flow
         from services.stream_lane_service import StreamLaneBusy, StreamLaneEnded, StreamLaneService
 
-        now = datetime.now(timezone.utc)
         cancelled: list[ProtectionCancelled] = []
         busy: list[str] = []
         for lane in await run_db("protections.lanes", _lanes_holding, team.team_id, player_id):
             try:
-                await StreamLaneService.stop(team, lane.id, why=dict(reason=LANE_STOPPED, detail=None))
+                await StreamLaneService.stop(team, lane.id, why=dict(reason=LANE_STOPPED))
                 cancelled.append(ProtectionCancelled(kind="lane", id=lane.id,
                                                      summary=f"the stream lane on {name}'s spot"))
             except StreamLaneBusy:
@@ -294,14 +293,11 @@ class RosterProtectionService:
             except StreamLaneEnded:
                 pass
         for pickup in await run_db("protections.pickups", _pickups_dropping, team.team_id, player_id):
-            found = await run_db("pickup.cancel", _cancel_pickup, team.team_id, pickup.id, now)
-            if found is None:
-                continue
-            prior, _row = found
-            if prior == PENDING:
+            outcome, _row = await pickup_flow.cancel(team.team_id, pickup.id)
+            if outcome == "cancelled":
                 cancelled.append(ProtectionCancelled(kind="pickup", id=pickup.id,
                                                      summary=f"{_day(pickup.nba_date)}'s pickup of {pickup.add_name}"))
-            elif prior == IN_PROGRESS:
+            elif outcome == "in_progress":
                 busy.append(f"{_day(pickup.nba_date)}'s pickup of {pickup.add_name}")
         return cancelled, busy
 

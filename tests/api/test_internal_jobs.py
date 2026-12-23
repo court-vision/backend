@@ -1,5 +1,5 @@
 """
-/v1/internal/jobs/lineup/evaluate, /jobs/pickups/execute and /jobs/asks/run: the pipeline-token
+/v1/internal/jobs/lineup/evaluate, /jobs/checkins/run and the rest of the pipeline-token
 routes. No Clerk user — a missing or wrong bearer is refused, the right one reaches
 the (stubbed) service.
 """
@@ -11,10 +11,7 @@ import pytest
 from core import pipeline_auth
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupEvaluationData, LineupEvaluationResp
-from schemas.scheduled_pickup import PickupExecuteData, PickupExecuteResp
 from services import lineup_editor_service as svc
-from services import scheduled_pickup_service as pickups
-from services.ai import asks
 
 BODY = {"team_id": 21, "user_id": 11, "nba_date": "2026-10-20", "apply": False}
 
@@ -57,37 +54,7 @@ def test_unconfigured_token_is_a_500(client, monkeypatch):
     assert r.status_code == 500
 
 
-# ---- /v1/internal/jobs/asks/run --------------------------------------------------
-
-ASKS = "/v1/internal/jobs/asks/run"
-
-
-@pytest.mark.api
-def test_asks_missing_or_wrong_bearer_is_refused(client, token):
-    assert client.post(ASKS).status_code in (401, 403)
-    assert client.post(ASKS, headers={"Authorization": "Bearer nope"}).status_code == 401
-
-
-@pytest.mark.api
-def test_asks_right_bearer_runs_one_look_and_says_what_started(client, token, monkeypatch):
-    looks = []
-
-    async def fake(now=None, ask_ids=None):
-        looks.append(ask_ids)
-        return {"off": False, "started": [{"ask_id": 5, "team_id": 21, "checkin_id": 9}], "waiting": 1,
-                "closed": 2, "stale": 0, "requeued": 0}
-
-    monkeypatch.setattr(asks, "run_due", fake)
-    r = client.post(ASKS, headers={"Authorization": "Bearer pipe-token"})
-    assert r.status_code == 200 and looks == [None]
-    assert r.json()["data"] == {"off": False, "started": [{"ask_id": 5, "team_id": 21, "checkin_id": 9}],
-                                "waiting": 1, "closed": 2, "stale": 0, "requeued": 0, "events": 0}
-    assert r.json()["message"] == "Started 1 ask(s)"
-    # gofer's call: the ask its due event names (migration 0070)
-    body = {"trigger": "event", "events": [{"id": 3, "kind": "ask.due", "keys": {"asks": [5]},
-                                            "at": "2026-11-22T23:00:00Z", "due_at": "2026-11-22T23:30:00Z"}]}
-    r = client.post(ASKS, json=body, headers={"Authorization": "Bearer pipe-token"})
-    assert r.status_code == 200 and looks == [None, [5]] and r.json()["data"]["events"] == 1
+# ---- /v1/internal/jobs/checkins/run ----------------------------------------------
 
 
 @pytest.mark.api
@@ -111,55 +78,6 @@ def test_checkins_right_bearer_looks_at_the_teams_named(client, token, monkeypat
     assert r.json()["data"]["events"] == 2 and r.json()["message"] == "Started 0 check-in(s)"
     r = client.post("/v1/internal/jobs/checkins/run", headers={"Authorization": "Bearer pipe-token"})
     assert r.status_code == 200 and looks[-1] == (None, [])
-
-
-# ---- /v1/internal/jobs/pickups/execute ------------------------------------------
-
-PICKUPS = "/v1/internal/jobs/pickups/execute"
-
-
-@pytest.mark.api
-def test_pickups_missing_or_wrong_bearer_is_refused(client, token):
-    assert client.post(PICKUPS, json={}).status_code in (401, 403)
-    assert client.post(PICKUPS, json={}, headers={"Authorization": "Bearer nope"}).status_code == 401
-
-
-@pytest.mark.api
-def test_pickups_right_bearer_reaches_the_service_with_defaults(client, token, monkeypatch):
-    seen = []
-
-    async def fake(req):
-        seen.append(req)
-        return PickupExecuteResp(status=ApiStatus.SUCCESS, message="0 pickup(s) attempted",
-                                 data=PickupExecuteData(due=0, results=[]))
-
-    monkeypatch.setattr(pickups.ScheduledPickupService, "execute_due", staticmethod(fake))
-    r = client.post(PICKUPS, json={}, headers={"Authorization": "Bearer pipe-token"})
-    assert r.status_code == 200 and r.json()["data"] == {"due": 0, "results": [], "lanes": [], "requeued": 0}
-    assert seen[0].limit == 4 and seen[0].now is None
-    assert seen[0].pickup_ids is None and seen[0].lane_ids is None                  # no ids: every due row
-
-    r = client.post(PICKUPS, json={"limit": 2, "now": "2026-10-22T00:05:00Z"}, headers={"Authorization": "Bearer pipe-token"})
-    assert r.status_code == 200 and seen[1].limit == 2 and seen[1].now.isoformat() == "2026-10-22T00:05:00+00:00"
-    assert client.post(PICKUPS, json={"limit": 0}, headers={"Authorization": "Bearer pipe-token"}).status_code == 422
-
-
-@pytest.mark.api
-def test_pickups_clock_override_without_an_offset_is_422(client, token, monkeypatch):
-    seen = []
-
-    async def fake(req):
-        seen.append(req)
-        return PickupExecuteResp(status=ApiStatus.SUCCESS, message="0 pickup(s) attempted",
-                                 data=PickupExecuteData(due=0, results=[]))
-
-    monkeypatch.setattr(pickups.ScheduledPickupService, "execute_due", staticmethod(fake))
-    auth = {"Authorization": "Bearer pipe-token"}
-    # read in the server's own zone it would claim rows for another instant than the caller meant
-    assert client.post(PICKUPS, json={"now": "2026-10-22T00:05:00"}, headers=auth).status_code == 422
-    assert seen == []
-    r = client.post(PICKUPS, json={"now": "2026-10-21T20:05:00-04:00"}, headers=auth)
-    assert r.status_code == 200 and seen[0].now.utcoffset() == timedelta(hours=-4)
 
 
 # ---- /v1/internal/jobs/analyst ---------------------------------------------------
@@ -445,43 +363,13 @@ def test_late_scratch_events_answer_500_when_a_change_must_be_sent_again(client,
     assert r.status_code == 500
 
 
-# ---- /v1/internal/jobs/pickups/run and /ai/questions/redact (gofer's clock jobs, step 3) ------
+# ---- /v1/internal/jobs/ai/questions/redact (gofer's clock job) ----------------------
 
 @pytest.mark.api
-@pytest.mark.parametrize("path", ["/v1/internal/jobs/pickups/run", "/v1/internal/jobs/ai/questions/redact"])
+@pytest.mark.parametrize("path", ["/v1/internal/jobs/checkins/run", "/v1/internal/jobs/ai/questions/redact"])
 def test_clock_jobs_refuse_a_missing_or_wrong_bearer(client, token, path):
     assert client.post(path).status_code in (401, 403)
     assert client.post(path, headers={"Authorization": "Bearer nope"}).status_code == 401
-
-
-@pytest.mark.api
-def test_the_pickups_run_takes_the_due_events_or_no_body_and_a_limit(client, token, monkeypatch):
-    from schemas.scheduled_pickup import PickupRunData, PickupRunResp
-    from services import clock_jobs
-
-    seen = []
-
-    async def run(limit, req=None):
-        seen.append((limit, req))
-        return PickupRunResp(status=ApiStatus.SUCCESS, message="No scheduled pickups are due",
-                             data=PickupRunData(ran=False))
-
-    monkeypatch.setattr(clock_jobs, "pickups", run)
-    auth = {"Authorization": "Bearer pipe-token"}
-    assert client.post("/v1/internal/jobs/pickups/run", headers=auth).json()["data"]["ran"] is False
-    assert client.post("/v1/internal/jobs/pickups/run?limit=6", headers=auth).status_code == 200
-    assert client.post("/v1/internal/jobs/pickups/run?limit=0", headers=auth).status_code == 422
-    assert seen == [(4, None), (6, None)]                     # a hand call: no body
-
-    body = {"trigger": "event", "events": [
-        {"id": 41, "kind": "pickup.due", "keys": {"pickups": [7]}, "at": "2026-12-13T15:00:00Z"},
-        {"id": 42, "kind": "lane.due", "keys": {"lanes": [3]}, "at": "2026-12-13T15:00:01Z"}]}
-    assert client.post("/v1/internal/jobs/pickups/run", json=body, headers=auth).status_code == 200
-    limit, req = seen[-1]
-    assert limit == 4 and [(e.id, e.kind, e.keys) for e in req.events] == [
-        (41, "pickup.due", {"pickups": [7]}), (42, "lane.due", {"lanes": [3]})]
-    assert client.post("/v1/internal/jobs/pickups/run", json={"events": [{"id": 0, "kind": "x"}]},
-                       headers=auth).status_code == 422
 
 
 @pytest.mark.api

@@ -1,6 +1,6 @@
 """
 A free-agent pickup a user schedules for a later ESPN day — the week grid's
-"pick him up on Thursday" — and what the executor job made of it.
+"pick him up on Thursday" — and what became of it.
 
 `SchedulePickupReq` names the player to add (ESPN id), optionally the player to
 drop, and the ESPN day D. The row that comes back carries its first-attempt
@@ -9,12 +9,10 @@ the outcome: executed (with the audit ids and the seat he was given for D),
 skipped (he was gone — the no-op), failed (ESPN refused, the connection
 expired), expired (D's games started first) or cancelled.
 
-`PickupExecuteReq` / `PickupResult` are the pipeline route's: one result per
-row attempted this run, `deferred` meaning it stays pending and waits. A row
-that stopped being the run's under it (cancelled, or claimed by a later run)
-has no result. A stream lane's pickup carries `lane` (what its email adds), and
-the run's `lanes` are the lane decisions a user hears about: a lane that paused,
-a day it missed (schemas.stream_lane).
+`PickupResult` is what one attempt made of a row: `deferred` means it stays pending and waits. A row
+that stopped being the run's under it (cancelled, or claimed by a later run) has no result. A
+stream lane's pickup carries `lane` (what its email adds); `LaneNotice` (schemas.stream_lane) is a
+lane decision the owner hears about: a lane that paused, a day it missed.
 """
 
 from __future__ import annotations
@@ -22,7 +20,7 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Literal, Optional
 
-from pydantic import AwareDatetime, Field
+from pydantic import Field
 
 from schemas.common import ApiModel, BaseResponse
 
@@ -84,19 +82,6 @@ class ScheduledPickupListResp(BaseResponse):
 # ------------------------------- Pipeline route ------------------------------- #
 
 
-MAX_NAMED = 200   # pickups, and lanes, one run may name
-
-
-class PickupExecuteReq(ApiModel):
-    """Without ids, the run takes every due row and lane decision, up to `limit` of each. With ids
-    (gofer's due events, migration 0069), it takes the rows and lanes named and nothing else:
-    each that is due is made, and one that is not due yet is put back on the bus at its own time."""
-    limit: int = Field(default=4, ge=1, le=50)   # rows per run; each is several ESPN calls
-    now: Optional[AwareDatetime] = None          # clock override for dogfooding, with its offset; omit in production
-    pickup_ids: Optional[list[int]] = Field(default=None, max_length=MAX_NAMED)  # these pickups only (and the lanes'),
-    lane_ids: Optional[list[int]] = Field(default=None, max_length=MAX_NAMED)    # these lanes' decisions only
-
-
 class PickupLane(ApiModel):
     """A stream lane's pickup, for its email: the lane, whether it emails at all, and how the
     move compares with the projection shown before it."""
@@ -142,31 +127,3 @@ class LaneNotice(ApiModel):
     scoring_period_id: Optional[int] = None
     nba_date: Optional[date] = None
     ended: bool = False                           # the lane ended with this notice (no matchup day left)
-
-
-class PickupExecuteData(ApiModel):
-    due: int                                     # due rows this run took (results may hold fewer)
-    results: list[PickupResult] = []
-    lanes: list[LaneNotice] = []                 # stream lane decisions to tell (switches come as results)
-    requeued: int = 0                            # rows and lanes named but not due yet: due again at their time
-
-
-class PickupExecuteResp(BaseResponse):
-    data: Optional[PickupExecuteData] = None
-
-
-class PickupRunData(ApiModel):
-    """gofer's scheduled-pickups run (POST /jobs/pickups/run): whether anything was due, and if
-    so the run's results and lane notices, as /pickups/execute answers them, and the emails sent."""
-    ran: bool                                    # a pickup or a lane decision was named (or, on a hand call, due)
-    events: int = 0                              # due events the run was sent (0: a hand call, which looks itself)
-    due: int = 0                                 # due rows the run took
-    results: list[PickupResult] = []
-    lanes: list[LaneNotice] = []
-    requeued: int = 0                            # named but not due yet: due again at their time
-    emailed: int = 0                             # owners emailed (settled pickups, lane notices)
-    email_failed: int = 0                        # emails not sent: no recipient, or the send failed
-
-
-class PickupRunResp(BaseResponse):
-    data: Optional[PickupRunData] = None
