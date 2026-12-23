@@ -116,8 +116,9 @@ class TerminalLogEntry(ApiModel):
                                 "Dime or ESPN (its own app)")
     day: Optional[str] = Field(default=None, description="The day it is for, when it wasn't made that day: Thu 12/24")
     moves: list[TerminalLogMove] = []
-    ok: bool = Field(description="ESPN has it; false: it was refused, failed or never ran")
-    why: Optional[str] = Field(default=None, description="Why it isn't made, or that ESPN hadn't shown it yet")
+    ok: bool = Field(description="It was made: ESPN took it; false: it was refused, failed or never ran")
+    why: Optional[str] = Field(default=None, description="Why it wasn't made, or what fell short: ESPN hadn't shown it "
+                                                         "yet, nobody was dropped, he was left on the bench")
 
 
 class TerminalLog(ApiModel):

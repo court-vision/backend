@@ -360,7 +360,8 @@ NEVER_FINISHED = "it never finished"
 PICKUP_WORDS = {
     "add_on_waivers": "he's on waivers", "add_locked": "his game has started",
     "drop_locked": "the player to drop was locked", "drop_missing": "the player to drop had already left the roster",
-    "already_on_roster": "he was already on your roster", "already_rostered": "he was already on your roster",
+    "already_on_roster": "he was already on your roster",
+    "already_rostered": "ESPN's answer was lost; he's on your roster",
     "unavailable": "he was no longer available", "roster_full": "your roster was full",
     "acquisition_limit": "your league's add limit", "locked_on_day": "his game had started",
     "deadline": "that day's games started first", "max_attempts": "too many tries",
@@ -372,6 +373,8 @@ PICKUP_WORDS = {
     "dime_not_allowed": "the account no longer has Dime", "dime_not_acting": "daily actions aren't at AI on this team any more",
     "dime_reserve": "it would have used the add Dime keeps for you",
 }
+# A pickup made as an add alone, into an open spot: why the player to drop stayed.
+KEPT_DROP = ("drop_locked", "drop_missing", "drop_protected")
 SEAT_WORDS = {"no_open_slot": "no open spot", "not_on_board": "ESPN hadn't listed him yet"}
 
 
@@ -384,7 +387,8 @@ def _picked_up(p: ScheduledPickup) -> list[TerminalLogMove]:
     def move(who: ScheduledPickupPlayer, action: Literal["add", "drop"]) -> TerminalLogMove:
         return TerminalLogMove(name=who.name, nba_id=who.nba_player_id, action=action)
 
-    return [move(p.add, "add"), *([move(p.drop, "drop")] if p.drop is not None else [])]
+    kept = p.status == "executed" and p.reason in KEPT_DROP
+    return [move(p.add, "add"), *([move(p.drop, "drop")] if p.drop is not None and not kept else [])]
 
 
 def _settled(p: ScheduledPickup) -> Optional[str]:
@@ -394,7 +398,7 @@ def _settled(p: ScheduledPickup) -> Optional[str]:
         return p.detail or said or "ESPN refused it"
     if p.status != "executed":
         return said or p.status
-    if p.reason == "drop_protected":
+    if p.reason in KEPT_DROP:
         said = f"nobody dropped: {said}"
     # His spot in that day's lineup, when he didn't get one: "seat:<code>[: ESPN's sentence]".
     code, _, sentence = (p.detail or "").partition("seat:")[2].partition(": ")
@@ -461,7 +465,8 @@ async def whereis(team: OwnedTeamContext, *, player: Optional[int] = None, espn_
     if league_info.provider != FantasyProvider.ESPN:
         raise BadRequestError("LEAGUE_ESPN_ONLY", "who has a player is read for ESPN leagues only, and this is a Yahoo team")
     row = await run_db("terminal.player", _player, player, espn_id)
-    wanted = espn_id or (row.espn_id if row is not None else None)
+    # The player the row is of, whichever id named him; the ESPN id given stands in where he has none.
+    wanted = (row.espn_id if row is not None else None) or espn_id
     if wanted is None:
         raise NotFoundError("PLAYER_NOT_FOUND", "No such player on ESPN")
     pool, league = await asyncio.gather(EspnService.get_player_pool_entries(league_info, [wanted]),
@@ -474,10 +479,14 @@ async def whereis(team: OwnedTeamContext, *, player: Optional[int] = None, espn_
     holder = next((t for t in teams if entry.on_team_id and t.get("id") == entry.on_team_id), None)
     if entry.on_team_id:
         place = "yours" if entry.on_team_id == mine.get("id") else "taken"
+    elif entry.status == "WAIVERS":
+        place = "waivers"
+    elif entry.status == "FREEAGENT":
+        place = "free"
     else:
-        place = "waivers" if entry.status == "WAIVERS" else "free"
+        raise ServiceUnavailableError("PLAYER_PLACE_UNKNOWN", "ESPN didn't say who has him: try again in a moment")
     until = entry.waivers_until.isoformat() if place == "waivers" and entry.waivers_until else None
     return TerminalWhereResp(status=ApiStatus.SUCCESS, message=entry.name, data=TerminalWhere(
-        player=TerminalMovePlayer(name=entry.name, nba_id=row.id if row is not None else player, espn_id=entry.player_id),
+        player=TerminalMovePlayer(name=entry.name, nba_id=row.id if row is not None else None, espn_id=entry.player_id),
         nba_team=entry.pro_team, place=place, holder=team_name(holder) if holder else None,
         until=_short(until, weekday=True)))
