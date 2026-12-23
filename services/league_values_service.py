@@ -210,7 +210,10 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         "players": players,
         "free_agents_read": len(pool) if listed is not None else None,
         "ranked_players": len(result["free_agents"]) + sum(len(r.players) for r in rosters),
+        "starters": result["starters"],
         "tiers": result["tiers"],
+        "edge": result["edge"],
+        "tracks": result["tracks"],
         "notes": notes_for(result, date.fromisoformat(as_of) if as_of else None, unprojected,
                            len(pool) if listed is not None else None, mine, unplayed),
     }

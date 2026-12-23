@@ -60,6 +60,8 @@ class PlayerStats(ApiModel):
     avg_stats: AvgStats
     advanced_stats: Optional[AdvancedStatsData] = None
     game_logs: List[GameLog]
+    # What one of each stat is worth in a game log's `fpts`, by the log's own field names
+    point_weights: dict[str, float]
 
 
 class PlayerStatsResp(BaseResponse):

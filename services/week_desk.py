@@ -71,7 +71,7 @@ DESK = "week_desk"
 MARKET = "week_desk_market"
 
 WEEK = "week"
-# The market's free agents: the service weighs the best 120 of a list.
+# The market's free agents: the service weighs the best 150 of a list.
 POOL_SIZE = 150
 POOL_TTL_S = 5 * 60.0
 # The desk's timers read tonight's scores and today's lineup again. The later days and the stored

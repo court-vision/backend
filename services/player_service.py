@@ -29,6 +29,7 @@ from db.base import db_operation
 from core.season import previous_season
 from core.settings import settings
 from services.schedule_service import get_season_bounds
+from services.scoring.points import DEFAULT_POINTS
 
 
 def _parse_window_size(window: str) -> int | None:
@@ -367,6 +368,7 @@ class PlayerService:
             avg_stats=avg_stats,
             advanced_stats=advanced_stats,
             game_logs=game_logs,
+            point_weights=DEFAULT_POINTS.weights,
         )
 
         return PlayerStatsResp(
