@@ -24,8 +24,8 @@ from peewee import (
 )
 
 from db.base import BaseModel
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 
 # `PlayerRollingStats._latest_as_of`'s answers per window: (monotonic time read, date)
 LATEST_DATE_HOLD_SECONDS = 60.0

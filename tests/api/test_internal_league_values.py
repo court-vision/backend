@@ -97,7 +97,7 @@ def test_a_window_the_route_can_t_read_is_refused_before_any_read(authed_client,
 @pytest.mark.api
 def test_a_window_that_is_over_answers_400_with_its_code(authed_client, as_user_42, monkeypatch):
     from api.v1.internal import teams as teams_routes
-    from core.errors import BadRequestError
+    from cv_core.errors import BadRequestError
     _own_team(monkeypatch, SimpleNamespace(team_id=7, user_id_id=42, league_info=LEAGUE_INFO))
 
     async def refuse(league_info, **kwargs):

@@ -34,13 +34,13 @@ from typing import Any, Optional
 from peewee import JOIN
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from core.errors import AppError, ConflictError, NotFoundError
-from core.logging import get_logger
-from core.nba_calendar import EASTERN
+from cv_core.errors import AppError, ConflictError, NotFoundError
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from db.base import db, db_operation
 from db.models.autopilot import AiAsk, AiCheckin
-from db.models.teams import Team
+from cv_core.db.models.teams import Team
 from schemas.flows import ScheduleAsk
 from services import flows_client
 

@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.errors import AppError, ConflictError, NotFoundError
+from cv_core.errors import AppError, ConflictError, NotFoundError
 from core.settings import settings
 from schemas.ai import AiProposalChip
 from services import steering as rules

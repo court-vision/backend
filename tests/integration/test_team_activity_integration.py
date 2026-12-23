@@ -16,13 +16,13 @@ import pytest
 
 from api.deps import OwnedTeamContext
 from db.models.autopilot import AiCheckin, AiDecision, AutopilotAction
-from db.models.nba.players import Player
-from db.models.notifications import NotificationLog
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.notifications import NotificationLog
 from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
 from db.models.stream_lanes import StreamLane, StreamLaneEvent
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services.ai import conversations
 from services.team_activity_service import TeamActivityService
 
@@ -209,7 +209,8 @@ class TestTheLog:
     def test_espn_s_side_is_joined_to_the_rows_as_they_are_stored(self, integration_db, monkeypatch):
         from types import SimpleNamespace
 
-        from services import espn_transactions, schedule_service
+        from cv_core import schedule_service
+        from services import espn_transactions
         from services.espn_transactions import Item, Transaction
 
         user = _user(5)

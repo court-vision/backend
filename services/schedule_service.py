@@ -22,8 +22,8 @@ from cv_core.season_calendar import CALENDAR_DIR, CalendarKind, SeasonBounds, Se
 from cv_core.season_calendar import espn_scoring_periods  # noqa: F401 (re-exported)
 from cv_core.season_calendar import parse_date as _parse_date  # noqa: F401 (tests clear its cache)
 
-from core.logging import get_logger
-from core.nba_calendar import FANTASY_DAY_ROLLOVER_ET, fantasy_day, fantasy_day_start  # noqa: F401 (constant re-exported)
+from cv_core.logging import get_logger
+from cv_core.nba_calendar import FANTASY_DAY_ROLLOVER_ET, fantasy_day, fantasy_day_start  # noqa: F401 (constant re-exported)
 from core.settings import settings
 
 log = get_logger("schedule_service")
@@ -84,7 +84,7 @@ def _get_nba_today() -> date:
     Before 3 AM ET counts as yesterday — ESPN rolls its fantasy day at 3 AM
     ET (midnight Pacific), after which the new day is active.
 
-    DO NOT collapse this onto core.nba_calendar.nba_date_et. That is the NBA
+    DO NOT collapse this onto cv_core.nba_calendar.nba_date_et. That is the NBA
     *game*-date rule (6 AM ET); this is the ESPN *fantasy*-day rule (3 AM ET),
     and they deliberately disagree for three hours a night. Conflating them is
     not hypothetical: it dropped a full day off live matchup scores whenever

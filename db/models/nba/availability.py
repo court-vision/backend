@@ -28,8 +28,8 @@ from peewee import (
 )
 
 from db.base import BaseModel
-from db.models.nba.news import NewsItem
-from db.models.nba.players import Player
+from cv_core.db.models.nba.news import NewsItem
+from cv_core.db.models.nba.players import Player
 
 REPORT_SOURCES = ("nba_boxscore", "nba_report", "espn_injuries", "espn_fantasy", "news_claim")
 # `inactive` / `active` only ever come from the box score.

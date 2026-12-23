@@ -74,14 +74,15 @@ from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import TYPE_CHECKING, Iterable, Mapping, Optional
 
-from core.nba_calendar import nba_date_et
+from cv_core.nba_calendar import nba_date_et
 from db.models.drafts import DraftPick, DraftSession
-from db.models.nba.draft_market import DraftMarket
-from db.models.nba.player_profiles import PlayerProfile
-from db.models.nba.player_projections import PlayerProjection
-from db.models.nba.players import Player
+from cv_core.db.models.nba.draft_market import DraftMarket
+from cv_core.db.models.nba.player_profiles import PlayerProfile
+from cv_core.db.models.nba.player_projections import PlayerProjection
+from cv_core.db.models.nba.players import Player
 from schemas.draft import DraftBoardResp, DraftBoardRow, DraftType, RankBasis, RankSource
-from services import draft_in_season, draft_live, schedule_service
+from cv_core import schedule_service
+from services import draft_in_season, draft_live
 from services.fantasy_weeks import NON_STARTING_SLOTS as _NON_STARTING_SLOTS
 from services.fantasy_weeks import week_from_calendar
 from services.draft_service import draft_front, next_pick_for_slot, resolve_lagging_picks
@@ -90,7 +91,7 @@ from services.scoring.models import StatLine
 from services.scoring.points import DEFAULT_POINTS
 from services.scoring.pool import baseline_season, load_baseline_pool
 from services.scoring.providers.espn_settings import POSITION_ID_MAP
-from utils.espn_helpers import POSITION_MAP
+from cv_core.espn_vocab import POSITION_MAP
 
 if TYPE_CHECKING:  # pragma: no cover
     from api.deps import OwnedDraftSessionContext

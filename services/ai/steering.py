@@ -40,12 +40,13 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from core.errors import AppError, ConflictError, NotFoundError
-from core.logging import get_logger
+from cv_core.errors import AppError, ConflictError, NotFoundError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db, db_operation, run_db
 from schemas.common import LeagueInfo
-from services import roster_protection, schedule_service, steering
+from cv_core import schedule_service
+from services import roster_protection, steering
 from services.ai import proposals
 from services.ai.fantasy import _identities
 from services.ai.proposals import CANCEL_PICKUP, CHIP_KEY, LANE, PROPOSED, SENT, SHADOW, STEER, SHADOW_WORDS

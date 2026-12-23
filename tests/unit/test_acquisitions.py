@@ -15,7 +15,7 @@ import pytest
 from schemas.lineup_editor import AcquisitionState
 from core.settings import settings
 from services import acquisitions as mod
-from services import schedule_service
+from cv_core import schedule_service
 from services.acquisitions import espn_game_days as REAL_ESPN_GAME_DAYS   # before the autouse stub
 from services.acquisitions import (
     budget_block,

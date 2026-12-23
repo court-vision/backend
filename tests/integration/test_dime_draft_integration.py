@@ -23,7 +23,7 @@ import httpx
 import pytest
 from typestry import features
 
-from core.errors import ConflictError, ServiceUnavailableError
+from cv_core.errors import ConflictError, ServiceUnavailableError
 from core.settings import settings
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
@@ -31,12 +31,12 @@ from db.models.ai_conversations import AiConversation, AiSpend
 from db.models.ai_conversations import AiMemory
 from db.models.dime_draft import AiDraftNote, AiDraftRoom
 from db.models.drafts import DraftPick
-from db.models.leagues import League
-from db.models.nba.draft_market import DraftMarket
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.draft_market import DraftMarket
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.draft import DraftInitSyncRequest, DraftSessionCreate
 from services.ai import agent, ai_settings, conversations, draft, spend, tools
 from services.draft_service import DraftService

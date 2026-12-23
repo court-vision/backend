@@ -13,11 +13,11 @@ import pytest
 from peewee import IntegrityError
 
 from db.models.autopilot import Autopilot
-from db.models.nba import Player, PlayerAvailability
-from db.models.notifications import NotificationPreference, NotificationTeamPreference
+from cv_core.db.models.nba import Player, PlayerAvailability
+from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from db.models.roster_moves import RosterMove
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services import late_scratch_service as late
 from services import lineup_editor_service as svc
 

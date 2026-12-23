@@ -18,7 +18,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Optional
 from urllib.parse import urlencode
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 from services.providers.http import provider_post
 

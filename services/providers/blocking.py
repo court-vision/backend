@@ -10,8 +10,8 @@ from typing import Any, Callable, TypeVar
 
 import sentry_sdk
 
-from core.errors import ProviderTimeout
-from core.logging import get_logger
+from cv_core.errors import ProviderTimeout
+from cv_core.logging import get_logger
 from core.request_timing import OTHER_HTTP
 from core.settings import settings
 from core.tracing import timed, waiting

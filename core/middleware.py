@@ -4,7 +4,7 @@ Exception handlers and CORS.
 `render_error(request, exc)` is the one place an exception becomes an HTTP
 response. It classifies:
 
-- `AppError` (core.errors)             -> its status / api_status / error_code
+- `AppError` (cv_core.errors)             -> its status / api_status / error_code
 - `HTTPException` (residual FastAPI)   -> as raised, `error_code = HTTP_{code}`
 - `RequestValidationError`             -> 422 VALIDATION_ERROR, `data.errors`
 - peewee `OperationalError`/`InterfaceError` -> 503 DATABASE_UNAVAILABLE
@@ -35,14 +35,14 @@ from fastapi.responses import JSONResponse
 from peewee import InterfaceError, OperationalError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from core.errors import (
+from cv_core.errors import (
     DATABASE_UNAVAILABLE_CODE,
     INTERNAL_ERROR_CODE,
     VALIDATION_ERROR_CODE,
     AppError,
     api_status_for,
 )
-from core.logging import get_correlation_id, get_logger
+from cv_core.logging import get_correlation_id, get_logger
 from schemas.common import ApiStatus, error_response
 
 CORRELATION_HEADER = "X-Correlation-ID"

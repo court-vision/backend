@@ -4,10 +4,10 @@ from datetime import datetime, timezone
 
 from peewee import Case, JOIN, fn
 
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from db.base import db_operation
-from db.models.nba.player_profiles import PlayerProfile
-from db.models.nba.players import Player
+from cv_core.db.models.nba.player_profiles import PlayerProfile
+from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.player_profiles import (
     PlayerProfileData,

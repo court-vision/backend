@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.security import HTTPAuthorizationCredentials
 
 from core import clerk_auth
-from core.errors import AuthenticationError, ServiceUnavailableError
+from cv_core.errors import AuthenticationError, ServiceUnavailableError
 from core.settings import settings
 
 

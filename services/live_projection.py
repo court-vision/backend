@@ -180,8 +180,8 @@ def _rates(raw: object) -> dict[str, float]:
 def load(season: str, day: date, fresh_days: int = FRESH_DAYS, source: str = SOURCE) -> Optional[LiveSnapshot]:
     """The newest live snapshot a board counting from `day` may read, or None.
     `source` is whose: the live projection's unless the shadow one is asked for."""
-    from db.models.nba.player_projections import PlayerProjection
-    from db.models.nba.players import Player
+    from cv_core.db.models.nba.player_projections import PlayerProjection
+    from cv_core.db.models.nba.players import Player
 
     of_season = (PlayerProjection.season == season) & (PlayerProjection.source == source)
     latest = (
@@ -229,7 +229,7 @@ def carried(season: str, day: date, fresh_days: int = FRESH_DAYS, source: str = 
     ids alone. The Draft lab reads it to know who the pricing engine values before it asks the
     features service for a board (`services.draft_board_engine`): the engine's own state prices
     them there, so only their names and teams are wanted here."""
-    from db.models.nba.player_projections import PlayerProjection
+    from cv_core.db.models.nba.player_projections import PlayerProjection
 
     of_season = (PlayerProjection.season == season) & (PlayerProjection.source == source)
     latest = (

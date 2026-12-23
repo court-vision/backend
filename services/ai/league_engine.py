@@ -29,9 +29,9 @@ from typing import Any, Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typestry import features
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from db.base import run_db
-from db.models.nba.players import Player
+from cv_core.db.models.nba.players import Player
 from schemas.common import LeagueInfo
 
 GET_LEAGUE_OUTLOOK_NAME = "get_league_outlook"

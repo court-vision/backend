@@ -23,9 +23,9 @@ from api.v1.internal import notifications as route
 from core.settings import settings
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
-from db.models.notifications import NotificationPreference, NotificationTeamPreference, PushSubscription
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference, PushSubscription
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from schemas.notifications import NotificationPreferenceReq, NotificationTeamPreferenceReq
 from services.notification_service import NotificationResult, NotificationService
 

@@ -13,9 +13,9 @@ from peewee import IntegrityError
 from core.settings import settings
 from db.base import db
 from db.models.ai_conversations import AiSpend
-from db.models.nba import AnalystRead, Player, ProjectionAdjustment
-from db.models.nba.analyst_reads import SETTLED
-from db.models.users import User
+from cv_core.db.models.nba import AnalystRead, Player, ProjectionAdjustment
+from cv_core.db.models.nba.analyst_reads import SETTLED
+from cv_core.db.models.users import User
 from services.ai import spend
 
 pytestmark = pytest.mark.integration

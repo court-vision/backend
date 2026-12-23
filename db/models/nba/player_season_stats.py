@@ -22,8 +22,8 @@ from peewee import (
 )
 
 from db.base import BaseModel
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 
 
 class PlayerSeasonStats(BaseModel):
@@ -157,7 +157,7 @@ class PlayerSeasonStats(BaseModel):
     @classmethod
     def available_season(cls) -> str:
         """Active season, or the previous one when no active-season rows exist."""
-        from core.season import previous_season
+        from cv_core.season import previous_season
         from core.settings import settings
 
         if cls.select().where(cls.season == settings.nba_season).exists():

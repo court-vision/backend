@@ -4,9 +4,9 @@ from datetime import date, timedelta
 
 import pytest
 
-from core import season as season_mod
+from cv_core import season as season_mod
 from core.settings import settings
-from services import schedule_service as ss
+from cv_core import schedule_service as ss
 
 STATIC = ss.CALENDAR_DIR
 HAS_26_27 = (STATIC / "schedule26-27.json").exists() and (STATIC / "matchupsPerDay26-27.json").exists()

@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from core import pipeline_auth
+from cv_core import pipeline_auth
 from services import news_service
 
 pytestmark = pytest.mark.api

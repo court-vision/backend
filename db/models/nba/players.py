@@ -14,7 +14,7 @@ from peewee import (
     DateTimeField,
 )
 
-from core.season import previous_season
+from cv_core.season import previous_season
 from core.settings import settings
 from db.base import BaseModel
 

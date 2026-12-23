@@ -12,7 +12,7 @@ evaluate route.
 
 "Today" here is ESPN's fantasy day: the board is for `scoringPeriodId`, mapped
 to a date through the season calendar (`date_for_espn_scoring_period`), never
-`core.nba_calendar.nba_date_et` (the 6 AM game-date rule).
+`cv_core.nba_calendar.nba_date_et` (the 6 AM game-date rule).
 
 A caller may ask for a later ESPN day (`scoring_period_id`): ESPN returns the
 roster as set for that day, and edits to it go out as FUTURE_ROSTER
@@ -34,9 +34,9 @@ from typing import Any, Literal, Mapping, Optional
 
 import pytz
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from services.providers.capabilities import ProviderCapabilityMissing
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
@@ -48,8 +48,9 @@ from services.espn_service import EspnService
 from services.lineup_planner import OUT_STATUSES
 from services.matchup_days import index_games
 from services.nba_id_resolver import nba_ids_by_espn_id
-from services import espn_trim, schedule_service
-from utils.espn_helpers import POSITION_MAP, PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
+from cv_core import schedule_service
+from services import espn_trim
+from cv_core.espn_vocab import POSITION_MAP, PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 
 EASTERN = pytz.timezone("US/Eastern")
 LINEUP_VIEWS = ["mTeam", "mRoster", "mSettings"]
@@ -218,7 +219,7 @@ def slot_rows(slot_counts: Mapping[int, int]) -> list[LineupSlotDef]:
 
 
 def _games_on(nba_date: date) -> list[Any]:
-    from db.models.nba.games import Game
+    from cv_core.db.models.nba.games import Game
     return Game.get_games_on_date(nba_date)
 
 

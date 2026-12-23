@@ -56,7 +56,7 @@ from typing import Iterable, Mapping, Optional, Sequence
 # team insights and the overview too. DTD / GTD / QUESTIONABLE count as healthy here:
 # ESPN still scores them if they play. A suspension is out but never opens IR (ESPN
 # refuses it, TRAN_ROSTER_INELIGIBLE_IR_NOT_INJURED). DOUBTFUL is its own tier.
-from utils.espn_helpers import (  # noqa: F401  (re-exported: providers.vocab and the readers import them here)
+from cv_core.espn_vocab import (  # noqa: F401  (re-exported: providers.vocab and the readers import them here)
     ACTIVE_SLOT_IDS,
     BENCH_SLOT_ID,
     IR_SLOT_ID,
@@ -207,7 +207,7 @@ class IrAction:
 
 
 def _slot_label(slot_id: int) -> str:
-    from utils.espn_helpers import POSITION_MAP  # a plain dict; the planner stays I/O-free
+    from cv_core.espn_vocab import POSITION_MAP  # a plain dict; the planner stays I/O-free
     label = POSITION_MAP.get(slot_id)
     return label if isinstance(label, str) and label else str(slot_id)
 

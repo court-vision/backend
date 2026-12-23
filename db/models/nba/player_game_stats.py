@@ -23,9 +23,9 @@ from peewee import (
 from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel, db
-from db.models.nba.games import FANTASY_SEASON_TYPES, Game, season_for, season_type_for
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES, Game, season_for, season_type_for
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 
 
 class PlayerGameStats(BaseModel):

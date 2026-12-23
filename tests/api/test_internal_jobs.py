@@ -8,7 +8,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from core import pipeline_auth
+from cv_core import pipeline_auth
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupEvaluationData, LineupEvaluationResp
 from services import lineup_editor_service as svc

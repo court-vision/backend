@@ -1,6 +1,6 @@
 """Yahoo matchup retrieval and projection assembly."""
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.matchup import (
@@ -12,7 +12,7 @@ from services.providers.identity import nba_ids_by_name_and_team
 from services.player_service import _normalize_name
 from services.player_value_service import PlayerValueService
 from services.providers.http import provider_get
-from services.schedule_service import get_current_matchup, get_nba_today, get_remaining_games, season_day
+from cv_core.schedule_service import get_current_matchup, get_nba_today, get_remaining_games, season_day
 from services.scoring.providers.yahoo_settings import parse_yahoo_matchup_categories
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
 from services.yahoo.rosters import YahooRosterService
@@ -37,7 +37,7 @@ class YahooMatchupService(YahooRosterService):
         Returns:
             MatchupResp with current matchup data
         """
-        from services.schedule_service import get_matchup_dates
+        from cv_core.schedule_service import get_matchup_dates
 
         scoring = scoring or resolve_scoring(None)
         access_token = await cls._ensure_valid_token(league_info, team_id)

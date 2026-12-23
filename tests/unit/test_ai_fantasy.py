@@ -15,7 +15,7 @@ from types import SimpleNamespace
 import pytest
 from typestry import features
 
-from core.errors import AppError, ServiceUnavailableError
+from cv_core.errors import AppError, ServiceUnavailableError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.matchup import (

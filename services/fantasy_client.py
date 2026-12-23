@@ -66,11 +66,11 @@ import httpx
 from pydantic import BaseModel
 from typestry import Route, features
 
-from core.errors import BadRequestError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError
+from cv_core.logging import get_logger
 from services import league_projection as lp
 from services import optimizer_client
-from utils.espn_helpers import normalize_nba_abbrev
+from cv_core.espn_vocab import normalize_nba_abbrev
 
 log = get_logger("optimizer")
 
@@ -152,7 +152,7 @@ class Scoring(TypedDict):
 def category_of(key: str, higher_is_better: bool) -> features.Category:
     """A category as the service takes it. Whether it is a rate, and of which makes and attempts, is
     the vocabulary's word."""
-    from services.scoring.vocab import STATS
+    from cv_core.scoring_vocab import STATS
 
     d = STATS.get(key)
     rate = d if d is not None and d.is_rate else None

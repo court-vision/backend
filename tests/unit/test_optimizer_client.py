@@ -22,7 +22,7 @@ from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from core.request_timing import BUCKET_ATTR, SERVICE_MS_ATTR
 from core.settings import settings
 from services import optimizer_client as oc

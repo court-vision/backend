@@ -4,7 +4,7 @@ Sentry initialisation and event scrubbing.
 `init_sentry(settings)` is called once, before the FastAPI app is created.
 Without `SENTRY_DSN` it does nothing (local dev, tests). What gets captured:
 unhandled 500s (ASGI integration), `OperationalError` 503s and every
-`log.exception(...)` site (via `core.logging.sentry_processor`), plus explicit
+`log.exception(...)` site (via `cv_core.logging.sentry_processor`), plus explicit
 `sentry_sdk.capture_exception` calls. INFO+ structlog lines become breadcrumbs.
 
 `scrub_request` is the `before_send` hook: it drops cookies and blanks any key

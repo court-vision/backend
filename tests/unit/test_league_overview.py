@@ -229,7 +229,7 @@ def _info(**over) -> LeagueInfo:
 @pytest.fixture
 def espn(monkeypatch):
     """Stub the one ESPN read and the DB lookups around it."""
-    from services import schedule_service
+    from cv_core import schedule_service
     from services.espn_service import EspnService
     from services.player_value_service import PlayerValueService
     from services.stream_rank import PlayerPrices, RosterPrices

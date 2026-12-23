@@ -55,7 +55,7 @@ from typing import Any, AsyncIterator, Awaitable, Callable, Hashable, Optional, 
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from core import shared_state
-from core.logging import get_logger
+from cv_core.logging import get_logger
 
 log = get_logger("inflight")
 

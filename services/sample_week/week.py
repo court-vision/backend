@@ -18,8 +18,8 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from typestry import features
 
-from core.errors import NotFoundError
-from core.nba_calendar import EASTERN
+from cv_core.errors import NotFoundError
+from cv_core.nba_calendar import EASTERN
 from schemas.breakout import BreakoutCandidateResp
 from schemas.common import FantasyProvider
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState

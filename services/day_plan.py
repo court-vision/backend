@@ -39,8 +39,8 @@ from typing import Any, Mapping, Optional, Sequence
 import httpx
 from typestry import features
 
-from core.errors import BadRequestError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError
+from cv_core.logging import get_logger
 from db.base import run_db
 from services import fantasy_client, steering
 from services.lineup_editor_service import planner_players, slot_counts_of

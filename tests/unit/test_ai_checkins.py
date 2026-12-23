@@ -13,8 +13,8 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 
-from core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
-from core.nba_calendar import EASTERN
+from cv_core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
+from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from services import ask_flow, team_flow
 from services.ai import agent, automations, checkins, conversations, decisions, proposals, spend

@@ -34,11 +34,11 @@ import httpx
 from cv_core.availability import chance_cap, game_caps, verdict_game
 from typestry import features
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from core.sync_cache import SyncTTLCache
 from db.base import db_operation
-from db.models.nba import PlayerSeasonStats
+from cv_core.db.models.nba import PlayerSeasonStats
 from schemas.breakout import (
     BreakoutData,
     BreakoutResp,
@@ -48,12 +48,13 @@ from schemas.breakout import (
     BreakoutSignals,
 )
 from schemas.common import ApiStatus
-from services import breakouts, live_projection, optimizer_client, schedule_service
-from services.schedule_service import (
+from cv_core import schedule_service
+from services import breakouts, live_projection, optimizer_client
+from cv_core.schedule_service import (
     get_remaining_games,
     has_remaining_b2b,
 )
-from utils.espn_helpers import normalize_nba_abbrev
+from cv_core.espn_vocab import normalize_nba_abbrev
 
 log = get_logger("breakouts")
 
@@ -100,7 +101,7 @@ def _schedule_game_days(today: date) -> dict[str, tuple[date, ...]]:
     from functools import reduce
     from operator import or_
 
-    from db.models.nba.games import FANTASY_SEASON_TYPES, SEASON_TYPES, Game
+    from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES, SEASON_TYPES, Game
 
     # the games fantasy counts, by the id's own prefix (the season type every writer derives from it)
     counted = reduce(or_, (Game.game_id.startswith(prefix) for prefix, kind in SEASON_TYPES.items()
@@ -143,7 +144,7 @@ def _load_verdicts(today: date) -> Standing:
     """Each player's verdicts that can still speak for a game of his: not older than
     `VERDICT_FRESH`, and either not settled by a box score yet or on a game from today on
     (a box score's OUT before the tip). By NBA id, (date, verdict), oldest first."""
-    from db.models.nba.availability import PlayerAvailability as A
+    from cv_core.db.models.nba.availability import PlayerAvailability as A
 
     out: dict[int, list[tuple[date, str]]] = {}
     rows = (A.select(A.player, A.game_date, A.verdict)

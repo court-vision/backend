@@ -35,7 +35,7 @@ from peewee import (
 from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel
-from db.models.nba.players import Player
+from cv_core.db.models.nba.players import Player
 
 ADJUSTMENT_KINDS = ("year2", "trade", "role", "injury_return", "injury_current", "age", "other")
 SCOPE_PRESEASON = "preseason"

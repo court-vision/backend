@@ -7,12 +7,12 @@ No authentication required.
 
 from fastapi import APIRouter, Request
 
-from core.errors import ProviderError, ProviderTimeout
+from cv_core.errors import ProviderError, ProviderTimeout
 from core.live_age import live_age_ms
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.rate_limit import limiter, PUBLIC_RATE_LIMIT
-from db.models.nba.live_player_stats import LivePlayerStats
-from db.models.nba.players import Player
+from cv_core.db.models.nba.live_player_stats import LivePlayerStats
+from cv_core.db.models.nba.players import Player
 from pipelines.extractors.nba_api import NBAApiExtractor
 from db.base import db_operation
 from services.providers.blocking import run_blocking_provider
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/live", tags=["Live"])
 log = get_logger("live_api")
 
 
-from core.nba_calendar import nba_date_et as _get_nba_date  # noqa: E402
+from cv_core.nba_calendar import nba_date_et as _get_nba_date  # noqa: E402
 
 
 @router.get("/players/today", response_model=LivePlayersResp)

@@ -45,8 +45,8 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Optional, Sequence
 
-from core.errors import ProviderAuthError
-from core.logging import get_logger
+from cv_core.errors import ProviderAuthError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.common import ApiStatus

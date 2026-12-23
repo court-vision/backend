@@ -20,10 +20,10 @@ from typing import Optional
 import httpx
 from typestry import features
 
-from core.logging import get_logger
-from core.season import previous_season
+from cv_core.logging import get_logger
+from cv_core.season import previous_season
 from db.base import DB_RUNTIME_ERRORS, db, run_db
-from db.models.nba.games import season_for
+from cv_core.db.models.nba.games import season_for
 from schemas.teams import GameScoreSnapshot
 from services import optimizer_client
 

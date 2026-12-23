@@ -25,7 +25,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import run_db
 
 log = get_logger("ai.prices")
@@ -109,7 +109,7 @@ def _note(player_id: int, today: date) -> Optional[dict[str, Any]]:
 async def projection_note(player_id: int, today: Optional[date] = None) -> Optional[dict[str, Any]]:
     """The projection's one line on the player this morning (`as_of`, `reason`), or None when it
     has nothing to say, carries no row for him, or can't be read."""
-    from services.schedule_service import get_nba_today
+    from cv_core.schedule_service import get_nba_today
 
     try:
         return await run_db("ai.projection_note", _note, player_id, today or get_nba_today())

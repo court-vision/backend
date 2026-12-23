@@ -20,7 +20,7 @@ import httpx2
 import pytest
 from pydantic import SecretStr
 
-from core.errors import ProviderError, ProviderTimeout, ServiceUnavailableError
+from cv_core.errors import ProviderError, ProviderTimeout, ServiceUnavailableError
 from core.settings import settings
 from schemas.analyst import AnalystReadReq
 from services.ai import analyst, client, service, spend

@@ -11,11 +11,11 @@ from typing import Optional
 from peewee import IntegrityError
 
 from db.base import db
-from db.models import User
+from cv_core.db.models.users import User
 
 from core import clerk_auth
-from core.errors import ServiceUnavailableError
-from core.logging import get_logger
+from cv_core.errors import ServiceUnavailableError
+from cv_core.logging import get_logger
 
 log = get_logger("user_sync")
 

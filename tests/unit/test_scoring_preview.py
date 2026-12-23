@@ -11,7 +11,7 @@ from schemas.league import LeagueSummary
 from services.league_service import LeagueService
 from services.scoring import DEFAULT_POINT_WEIGHTS
 from services.scoring.resolver import _preview_of, resolve_scoring
-from services.scoring.vocab import DEFAULT_CATEGORIES
+from cv_core.scoring_vocab import DEFAULT_CATEGORIES
 from services.team_service import TeamService
 
 NINE_CAT = [

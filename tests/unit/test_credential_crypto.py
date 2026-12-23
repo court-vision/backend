@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from cryptography.fernet import Fernet
 
-from core import crypto
+from cv_core import crypto
 from services import credential_service
 
 
@@ -140,7 +140,7 @@ class TestDualRead:
             id = SimpleNamespace()
 
         module = SimpleNamespace(ProviderConnection=FakeConnection)
-        monkeypatch.setitem(__import__("sys").modules, "db.models.provider_connections", module)
+        monkeypatch.setitem(__import__("sys").modules, "cv_core.db.models.provider_connections", module)
 
         public, _ = credential_service.split_secrets(ESPN_PAYLOAD)
         team = SimpleNamespace(team_id=1, provider_connection_id=7)

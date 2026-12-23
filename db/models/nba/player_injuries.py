@@ -17,9 +17,9 @@ from peewee import (
     ForeignKeyField,
 )
 
-from core.nba_calendar import nba_date_et
+from cv_core.nba_calendar import nba_date_et
 from db.base import BaseModel
-from db.models.nba.players import Player
+from cv_core.db.models.nba.players import Player
 
 # data-platform's availability pipeline copies each date's verdicts here: every
 # hurt player again on a date's first run, days without games and the offseason

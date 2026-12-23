@@ -376,7 +376,7 @@ class Settings(BaseSettings):
     # Envelope-encryption keys for stored provider credentials, as
     # "1:<fernet-key>,2:<fernet-key>" (newest last). Empty disables the
     # encrypted store and falls back to the legacy plaintext column -- see
-    # core/crypto.py. Not a SecretStr: it is parsed once at import and the
+    # cv_core/crypto.py. Not a SecretStr: it is parsed once at import and the
     # wrapper only makes that awkward without hiding anything (Sentry scrubbing
     # already covers keys named like this).
     credential_keys: str = ""

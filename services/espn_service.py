@@ -4,8 +4,8 @@ from typing import Optional, Sequence
 
 import pytz
 
-from core.errors import BadRequestError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError
+from cv_core.logging import get_logger
 from db.base import run_db
 from services import espn_trim
 from cv_core.espn_vocab import find_espn_team
@@ -20,9 +20,9 @@ import json
 from schemas.espn import ValidateLeagueResp, PlayerResp, LeagueInfo, TeamDataResp
 from schemas.matchup import MatchupResp, MatchupData, MatchupTeamResp, MatchupPlayerResp
 from utils.constants import ESPN_FANTASY_ENDPOINT
-from utils.espn_helpers import TEAM_ABBREV_CORRECTIONS, POSITION_MAP, PRO_TEAM_MAP, STATS_MAP, STAT_ID_MAP, AVG_WINDOW_MAP, first_values
+from cv_core.espn_vocab import TEAM_ABBREV_CORRECTIONS, POSITION_MAP, PRO_TEAM_MAP, STATS_MAP, STAT_ID_MAP, AVG_WINDOW_MAP, first_values
 from schemas.common import ApiStatus
-from services.schedule_service import (
+from cv_core.schedule_service import (
     get_current_matchup,
     get_espn_matchup_dates,
     get_nba_today,

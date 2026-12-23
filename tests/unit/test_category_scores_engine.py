@@ -25,7 +25,7 @@ from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 from db import base as db_base
 from schemas.common import ApiStatus

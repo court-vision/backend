@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from structlog.testing import capture_logs
 
 from cv_core.correlation_middleware import RequestContextMiddleware
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from core.middleware import setup_middleware
 
 

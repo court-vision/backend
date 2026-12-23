@@ -19,7 +19,7 @@ import pytest
 from peewee import OperationalError
 
 from core import public_read_cache as caches
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from core.settings import settings
 from schemas.common import ApiStatus, BaseResponse
 from schemas.games import GameDetailResp, GamePlaysResp, GamesOnDateResp
@@ -681,7 +681,7 @@ def test_injury_status_ownership_and_live_reads_stay_uncached(client, monkeypatc
 
 @pytest.fixture
 def season_25_26(monkeypatch):
-    from services import schedule_service as ss
+    from cv_core import schedule_service as ss
 
     monkeypatch.setattr(settings, "nba_season", "2025-26")
     ss.reset_cache()

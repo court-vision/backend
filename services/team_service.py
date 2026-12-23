@@ -1,7 +1,7 @@
 """
 Saved teams: the usr.teams rows holding a user's league credentials.
 
-Failures raise `core.errors` AppErrors — 404 TEAM_NOT_FOUND, 400
+Failures raise `cv_core.errors` AppErrors — 404 TEAM_NOT_FOUND, 400
 LEAGUE_VALIDATION_FAILED / TEAM_NAME_NOT_IN_LEAGUE when the provider cannot
 validate the league — and provider problems propagate from EspnService /
 YahooService untouched (403 PROVIDER_AUTH_EXPIRED, 400 LEAGUE_NOT_FOUND,
@@ -13,9 +13,10 @@ from typing import NamedTuple
 
 from peewee import JOIN
 
-from core.errors import BadRequestError, NotFoundError
-from core.logging import get_logger
-from db.models import Team, League
+from cv_core.errors import BadRequestError, NotFoundError
+from cv_core.logging import get_logger
+from cv_core.db.models.leagues import League
+from cv_core.db.models.teams import Team
 from db.base import db_operation, db, run_db
 from schemas.common import ApiStatus, LeagueInfo, LeagueInfoPublic, FantasyProvider
 from schemas.espn import ValidateLeagueResp

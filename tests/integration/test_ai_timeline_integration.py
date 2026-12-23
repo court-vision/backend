@@ -14,12 +14,12 @@ import pytest
 
 from db.models.ai_conversations import AiMemory, AiProposal
 from db.models.autopilot import AiCheckin, AiDecision, Autopilot, AutopilotAction
-from db.models.move_outcomes import MoveOutcome
-from db.models.nba.games import Game
-from db.models.nba.teams import NBATeam
-from db.models.teams import Team
-from db.models.users import User
-from services import schedule_service
+from cv_core.db.models.move_outcomes import MoveOutcome
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.teams import NBATeam
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
+from cv_core import schedule_service
 from services.ai import conversations, timeline
 
 pytestmark = [pytest.mark.integration]

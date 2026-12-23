@@ -13,13 +13,13 @@ import json
 from datetime import datetime
 from typing import Optional
 
-from core.logging import get_logger
-from db.models.leagues import League
-from db.models.teams import Team
+from cv_core.logging import get_logger
+from cv_core.db.models.leagues import League
+from cv_core.db.models.teams import Team
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.league import CategoryDefResp, LeagueDetail, LeagueSummary
 from services.scoring.models import CategoryDef, LeagueSettings
-from services.scoring.vocab import DEFAULT_CATEGORIES
+from cv_core.scoring_vocab import DEFAULT_CATEGORIES
 from services.providers import get_provider_adapter
 from db.base import DB_RUNTIME_ERRORS, run_db
 

@@ -29,7 +29,7 @@ import requests
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from db.base import init_db  # noqa: E402
-from db.models.teams import Team  # noqa: E402
+from cv_core.db.models.teams import Team  # noqa: E402
 from services.team_service import TeamService  # noqa: E402
 from utils.constants import ESPN_FANTASY_ENDPOINT  # noqa: E402
 

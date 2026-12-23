@@ -20,12 +20,12 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Optional
 
-from core.errors import BadRequestError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import DB_RUNTIME_ERRORS, db, run_db
 from db.models.drafts import DraftSession
-from db.models.teams import Team
+from cv_core.db.models.teams import Team
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.draft import DraftInitSyncResponse, DraftLeagueAdoption
 from services.draft_service import DraftService, league_pending, lock_room

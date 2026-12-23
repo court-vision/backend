@@ -38,7 +38,7 @@ import time
 from collections import OrderedDict
 from typing import Any, Callable, Hashable, Optional, TypeVar
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 
 log = get_logger("cache")
 

@@ -26,7 +26,7 @@ from peewee import (
 )
 
 from db.base import BaseModel
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.teams import NBATeam
 
 
 class TeamStats(BaseModel):

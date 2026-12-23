@@ -13,7 +13,7 @@ from services.scoring.models import CategoryDef
 from services.scoring.points import PointsScoring
 
 if TYPE_CHECKING:  # pragma: no cover
-    from db.models.leagues import League
+    from cv_core.db.models.leagues import League
     from schemas.common import LeagueInfo
 
 
@@ -116,7 +116,7 @@ def resolve_scoring_for_room(
 def resolve_scoring_for_team(team_id: int | None, roto: bool = False) -> ResolvedScoring:
     if team_id is None:
         return resolve_scoring(None)
-    from db.models.teams import Team
+    from cv_core.db.models.teams import Team
 
     team = Team.get_or_none(Team.team_id == team_id)
     league = team.league if (team is not None and team.league_id is not None) else None

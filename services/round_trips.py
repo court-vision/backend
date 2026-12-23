@@ -18,7 +18,7 @@ from collections import deque
 from typing import Optional
 
 from core import shared_state
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.request_timing import ROUND_TRIP_BUCKETS, set_round_trip
 from db.base import db, db_operation
 

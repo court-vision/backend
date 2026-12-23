@@ -69,7 +69,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 from pydantic import ValidationError
 
 from api.deps import OwnedTeamContext
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import ApiStatus
 from schemas.team_activity import (
@@ -146,8 +146,8 @@ def _aware(value: datetime) -> datetime:
 
 def _read(team_id: int, since: datetime) -> Found:
     from db.models.autopilot import AiCheckin, AutopilotAction
-    from db.models.nba.players import Player
-    from db.models.notifications import NotificationLog
+    from cv_core.db.models.nba.players import Player
+    from cv_core.db.models.notifications import NotificationLog
     from db.models.roster_moves import RosterMove
     from db.models.scheduled_pickups import ScheduledPickup
     from db.models.stream_lanes import StreamLane, StreamLaneEvent
@@ -213,7 +213,7 @@ def _read(team_id: int, since: datetime) -> Found:
 
 def _names(espn_ids: Sequence[int]) -> dict[int, tuple[Optional[int], str]]:
     """ESPN id -> (NBA id, name), for the players nba.players knows."""
-    from db.models.nba.players import Player
+    from cv_core.db.models.nba.players import Player
 
     if not espn_ids:
         return {}
@@ -446,9 +446,10 @@ async def _espn_side(team: OwnedTeamContext, *, since: datetime, now: datetime) 
     ESPN side to read (another provider's, another season's). Never raises: whatever goes
     wrong costs ESPN's side only, and is said (`read` false)."""
     from api.deps import load_owned_league_info
-    from core.nba_calendar import fantasy_day
+    from cv_core.nba_calendar import fantasy_day
     from schemas.common import FantasyProvider
-    from services import espn_transactions, schedule_service
+    from cv_core import schedule_service
+    from services import espn_transactions
 
     try:
         league_info = await load_owned_league_info(team)

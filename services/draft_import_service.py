@@ -19,7 +19,7 @@ from typing import Iterator, Optional
 
 from peewee import IntegrityError
 
-from core.errors import BadRequestError, ConflictError
+from cv_core.errors import BadRequestError, ConflictError
 from db.base import db, db_operation
 from db.models.drafts import DraftPick, DraftSession
 from schemas.common import ApiStatus, LeagueInfo

@@ -6,13 +6,13 @@ from datetime import date, datetime, timedelta
 import pytest
 
 from core.settings import settings
-from db.models.nba.games import Game
-from db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
-from db.models.nba.live_player_stats import LivePlayerStats
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
+from cv_core.db.models.nba.live_player_stats import LivePlayerStats
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 from schemas.common import ApiStatus
 from services import game_detail_service
 from services.game_detail_service import GameDetailService

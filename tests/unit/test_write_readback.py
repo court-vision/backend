@@ -7,7 +7,7 @@ import asyncio
 
 import pytest
 
-from core.errors import ProviderTimeout
+from cv_core.errors import ProviderTimeout
 from services import write_readback
 
 

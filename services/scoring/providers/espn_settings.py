@@ -8,8 +8,8 @@ Category-league fields are parsed defensively: unknown stat ids are reported in
 from typing import Any
 
 from services.scoring.models import CategoryDef, CategoryTeamScoreData, LeagueSettings, StatLine
-from services.scoring.vocab import ESPN_ID_TO_KEY, RATE_KEYS, STATS
-from utils.espn_helpers import ESPN_SCORING_TYPES, POSITION_MAP, STATS_MAP
+from cv_core.scoring_vocab import ESPN_ID_TO_KEY, RATE_KEYS, STATS
+from cv_core.espn_vocab import ESPN_SCORING_TYPES, POSITION_MAP, STATS_MAP
 
 # ESPN player position ids (defaultPositionId space, used by rosterSettings.positionLimits).
 # Not the lineup-slot ids POSITION_MAP covers.

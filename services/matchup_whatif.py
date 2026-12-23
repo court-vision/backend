@@ -46,7 +46,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 import httpx
 from typestry import features
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import FantasyProvider
 from services import fantasy_client
@@ -64,7 +64,7 @@ KIND = features.MATCHUP_WHATIF.name
 def game_days(week: Mapping[str, Any], team: Optional[str], from_day: int) -> tuple[int, ...]:
     """The matchup days (0-based) from `from_day` on that `team` plays, off the calendar the
     projection reads."""
-    from utils.espn_helpers import normalize_nba_abbrev
+    from cv_core.espn_vocab import normalize_nba_abbrev
 
     if not team:
         return ()
@@ -291,7 +291,7 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
     try:
         if md is None or _paused():
             return None
-        from services import schedule_service
+        from cv_core import schedule_service
 
         today = today or schedule_service.get_nba_today()
         week = week or schedule_service.get_current_matchup(today)

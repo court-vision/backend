@@ -11,7 +11,7 @@ from slowapi import Limiter
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
-from core.errors import RATE_LIMITED_CODE
+from cv_core.errors import RATE_LIMITED_CODE
 from core.middleware import error_json_response
 from core.settings import settings
 from schemas.common import ApiStatus

@@ -23,8 +23,8 @@ from core.settings import settings
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.autopilot import AiAsk, AiCheckin, Autopilot
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services.ai import checkins, levels
 
 pytestmark = [pytest.mark.integration]

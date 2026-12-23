@@ -34,7 +34,7 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from core.season import validate_season
+from cv_core.season import validate_season
 from services.ai.stats.catalog import GAMES_VIEW, METRICS, SEASONS_VIEW, Metric
 from services.ai.stats.catalog import label as metric_label
 

@@ -24,7 +24,7 @@ from peewee import (
 from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel
-from db.models.teams import Team
+from cv_core.db.models.teams import Team
 
 SOURCES = ("you", "scheduled", "lane", "dime", "outside")
 FORMATS = ("points", "categories")

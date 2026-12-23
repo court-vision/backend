@@ -25,11 +25,11 @@ from datetime import date, datetime, timedelta
 
 import pytz
 
-from services.schedule_service import get_upcoming_games_on_date
+from cv_core.schedule_service import get_upcoming_games_on_date
 from core.live_age import live_age_ms
-from core.logging import get_logger
-from db.models.nba.games import Game, STATUS_ORDER
-from db.models.nba.live_game_score_snapshots import LatestSnapshot, LiveGameScoreSnapshot
+from cv_core.logging import get_logger
+from cv_core.db.models.nba.games import Game, STATUS_ORDER
+from cv_core.db.models.nba.live_game_score_snapshots import LatestSnapshot, LiveGameScoreSnapshot
 from db.base import DB_RUNTIME_ERRORS, run_db
 from services.providers.blocking import run_blocking_provider
 from schemas.common import ApiStatus
@@ -37,7 +37,7 @@ from schemas.games import GamesOnDateResp, GamesOnDateData, GameInfo
 
 
 # The shared 6 AM ET rule; the alias keeps this module's historical name.
-from core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
+from cv_core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
 
 
 _GAME_STATUS_MAP = {1: "scheduled", 2: "in_progress", 3: "final"}

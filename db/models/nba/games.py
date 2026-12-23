@@ -16,7 +16,7 @@ from peewee import (
 )
 
 from db.base import BaseModel
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.teams import NBATeam
 
 
 # A game id opens with its season type and season: 0022500123 is game 123 of

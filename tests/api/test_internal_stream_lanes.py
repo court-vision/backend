@@ -14,7 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from api.v1.internal import stream_lanes as routes
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.stream_lane import (
     LanePlayer,

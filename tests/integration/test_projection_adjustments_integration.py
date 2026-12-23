@@ -12,7 +12,7 @@ import pytest
 from peewee import IntegrityError
 
 from db.base import db
-from db.models.nba import Player, PlayerHistory, ProjectionAdjustment
+from cv_core.db.models.nba import Player, PlayerHistory, ProjectionAdjustment
 
 pytestmark = pytest.mark.integration
 

@@ -18,7 +18,7 @@ import threading
 import time
 from typing import Callable, Optional
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 
 EXIT_CODE = 70  # EX_SOFTWARE
 

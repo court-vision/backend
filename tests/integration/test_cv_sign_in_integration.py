@@ -16,7 +16,7 @@ from api.deps import signed_in_user
 from core.rate_limit import limiter
 from db.base import db, run_db
 from db.models.cv_sign_in import CvLogin, CvToken
-from db.models.users import User
+from cv_core.db.models.users import User
 from services import cv_sign_in
 from tests.api.conftest import make_test_app
 

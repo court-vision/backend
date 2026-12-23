@@ -13,7 +13,7 @@ import httpx
 import pytest
 from typestry import features
 
-from core.errors import ServiceUnavailableError
+from cv_core.errors import ServiceUnavailableError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData, DailyActionsResp
 from schemas.games import GameInfo, GamesOnDateData, GamesOnDateResp

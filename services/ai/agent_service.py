@@ -14,8 +14,8 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from api.deps import ensure_team_owned, load_owned_league_info
-from core.errors import AuthorizationError, ConflictError, NotFoundError
-from core.logging import get_logger
+from cv_core.errors import AuthorizationError, ConflictError, NotFoundError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.ai import (

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from db import base as db_base
-from db.models.users import User
+from cv_core.db.models.users import User
 from services import user_sync_service
 from services.user_sync_service import UserSyncService
 

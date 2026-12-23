@@ -23,9 +23,9 @@ import pytest
 from typestry import features
 
 from api import deps
-from core.errors import ServiceUnavailableError
-from db.models.leagues import League
-from db.models.nba.draft_market import DraftMarket
+from cv_core.errors import ServiceUnavailableError
+from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.draft_market import DraftMarket
 from schemas.draft import DraftPickCreate
 from services.draft_recap_service import DraftRecapService
 from services.draft_service import DraftService

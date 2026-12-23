@@ -16,7 +16,7 @@ def persist_espn_identity(team_id: int, espn_team_id: Optional[int], team_name: 
     again is recognised, so it moves with the name. Returns whether anything
     changed.
     """
-    from db.models.teams import Team
+    from cv_core.db.models.teams import Team
 
     team = Team.get_or_none(Team.team_id == team_id)
     if team is None:

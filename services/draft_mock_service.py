@@ -61,13 +61,13 @@ from peewee import IntegrityError
 from typestry import features
 
 from core.compute import run_cpu
-from core.errors import BadRequestError, ConflictError
+from cv_core.errors import BadRequestError, ConflictError
 from core.settings import settings
 from db import base as db_base
 from db.base import db
 from db.models.drafts import DraftPick, DraftSession
-from db.models.nba.draft_market import DraftMarket
-from db.models.nba.players import Player
+from cv_core.db.models.nba.draft_market import DraftMarket
+from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.draft import (
     DraftType,

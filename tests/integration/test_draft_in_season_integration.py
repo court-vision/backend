@@ -13,16 +13,17 @@ from datetime import date, datetime
 import pytest
 from typestry import features
 
-from core.nba_calendar import nba_date_et
+from cv_core.nba_calendar import nba_date_et
 from core.settings import settings
 from db.models.drafts import DraftSession
-from db.models.nba.draft_market import DraftMarket
-from db.models.nba.player_injuries import PlayerInjury
-from db.models.nba.player_projections import PlayerProjection
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
-from db.models.users import User
-from services import draft_board_engine, live_projection, schedule_service
+from cv_core.db.models.nba.draft_market import DraftMarket
+from cv_core.db.models.nba.player_injuries import PlayerInjury
+from cv_core.db.models.nba.player_projections import PlayerProjection
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.users import User
+from cv_core import schedule_service
+from services import draft_board_engine, live_projection
 from services.draft_board_service import BoardSession, DraftBoardService
 from services.scoring.pool import baseline_season
 from services.scoring.resolver import resolve_scoring

@@ -2,7 +2,7 @@
 Yahoo Fantasy Basketball API endpoints.
 
 Handles the OAuth 2.0 flow and Yahoo Fantasy API integration. Provider failures
-raise `core.errors` AppErrors — 403 PROVIDER_AUTH_EXPIRED for a rejected token,
+raise `cv_core.errors` AppErrors — 403 PROVIDER_AUTH_EXPIRED for a rejected token,
 502/504 for a Yahoo outage, 503 YAHOO_NOT_CONFIGURED without client credentials —
 and render through the global handlers. The OAuth callback is the one exception:
 the browser is mid-redirect, so it sends the user back to the frontend (the
@@ -18,7 +18,7 @@ from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
 from core.clerk_auth import get_current_user, is_app_map_crawl
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from schemas.common import ApiStatus, BaseResponse
 from services.yahoo_service import YahooService
@@ -26,7 +26,7 @@ from services.yahoo.oauth import safe_return_path
 from services import credential_service
 from services.user_sync_service import UserSyncService
 from api.deps import UserContext, get_db_user
-from core.errors import AuthorizationError, BadRequestError, ProviderAuthError
+from cv_core.errors import AuthorizationError, BadRequestError, ProviderAuthError
 from db.base import run_db
 
 router = APIRouter(prefix="/yahoo", tags=["Yahoo Fantasy"])

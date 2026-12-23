@@ -2,12 +2,12 @@
 Service for player trend operations.
 """
 
-from core.logging import get_logger
-from db.models.nba.players import Player
-from db.models.nba.player_rolling_stats import PlayerRollingStats
-from db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.logging import get_logger
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from services.players_list_service import PlayersListService
-from db.models.nba.player_ownership import PlayerOwnership
+from cv_core.db.models.nba.player_ownership import PlayerOwnership
 from db.base import DB_RUNTIME_ERRORS, db_operation
 from schemas.common import ApiStatus
 from schemas.player_trends import (

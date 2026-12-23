@@ -22,7 +22,7 @@ from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
 
-from core.errors import BadRequestError, ServiceUnavailableError
+from cv_core.errors import BadRequestError, ServiceUnavailableError
 from core.settings import settings
 from schemas.lineup_editor import LineupPlayer, LineupState
 from services import day_plan

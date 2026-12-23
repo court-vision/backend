@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.nba_calendar import EASTERN
+from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from services.ai import agent, checkins, conversations, events, spend
 

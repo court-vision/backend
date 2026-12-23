@@ -24,11 +24,11 @@ from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.ai_conversations import AiProposal
 from db.models.autopilot import AiDecision, AiSettings, Autopilot, AutopilotAction
-from db.models.notifications import NotificationTeamPreference
+from cv_core.db.models.notifications import NotificationTeamPreference
 from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
-from db.models.teams import Team
-from db.models.users import User
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
 from services.ai import acting, ai_settings, checkins, conversations, levels
 
 pytestmark = [pytest.mark.integration]

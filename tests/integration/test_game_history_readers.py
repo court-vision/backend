@@ -11,12 +11,12 @@ import pytest
 from core.settings import settings
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
-from db.models.nba.games import Game
-from db.models.nba.player_game_stats import PlayerGameStats
-from db.models.nba.player_profiles import PlayerProfile
-from db.models.nba.player_season_stats import PlayerSeasonStats
-from db.models.nba.players import Player
-from db.models.nba.teams import NBATeam
+from cv_core.db.models.nba.games import Game
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_profiles import PlayerProfile
+from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
+from cv_core.db.models.nba.players import Player
+from cv_core.db.models.nba.teams import NBATeam
 from services.player_games_service import PlayerGamesService
 from services.player_service import PlayerService
 
@@ -68,7 +68,7 @@ def test_the_game_log_never_shows_playoffs_or_history():
 
 
 def test_the_fantasy_schedule_leaves_out_the_playoffs():
-    from db.models.nba.games import FANTASY_SEASON_TYPES
+    from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES
 
     games = Game.get_team_games("OKC", season=SEASON, season_types=FANTASY_SEASON_TYPES)
     assert [g.game_id for g in games] == ["0022500010"]
@@ -103,7 +103,7 @@ def test_a_profile_whose_career_ended_before_last_season_has_aged_out():
 
 
 def test_stats_by_name_never_guess_between_current_namesakes():
-    from core.errors import NotFoundError
+    from cv_core.errors import NotFoundError
 
     lookup = PlayerService.get_player_stats.__wrapped__
     assert lookup(name="Shai Gilgeous-Alexander").data.id == SGA

@@ -48,7 +48,7 @@ class PeeweeAlertStore:
     """The sender's view of the database (cv_core.notifications.AlertStore)."""
 
     def picks(self, user_id: int, team_id: Optional[int]) -> tuple[Any, Any, Optional[str]]:
-        from db.models.notifications import NotificationPreference, NotificationTeamPreference
+        from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 
         with _db():
             prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)
@@ -60,13 +60,13 @@ class PeeweeAlertStore:
         return getattr(team, "channels", None), getattr(prefs, "channels", None), getattr(prefs, "delivery", None)
 
     def devices(self, user_id: int) -> list:
-        from db.models.notifications import PushSubscription
+        from cv_core.db.models.notifications import PushSubscription
 
         with _db():
             return list(PushSubscription.select().where(PushSubscription.user == user_id).order_by(PushSubscription.id))
 
     def record_pushes(self, devices: list, outcomes: list) -> None:
-        from db.models.notifications import PushSubscription
+        from cv_core.db.models.notifications import PushSubscription
 
         now = datetime.now(timezone.utc).replace(tzinfo=None)
         with _db():

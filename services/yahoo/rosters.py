@@ -1,7 +1,7 @@
 """Yahoo roster and free-agent retrieval."""
 
-from core.errors import BadRequestError
-from core.logging import get_logger
+from cv_core.errors import BadRequestError
+from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.espn import PlayerResp, TeamDataResp

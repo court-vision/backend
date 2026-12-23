@@ -32,7 +32,7 @@ from peewee import (
 from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel
-from db.models.nba.players import Player
+from cv_core.db.models.nba.players import Player
 
 
 class DraftMarket(BaseModel):

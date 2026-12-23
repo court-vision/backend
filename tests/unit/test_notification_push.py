@@ -17,7 +17,7 @@ from cv_core.web_push import PushOutcome
 from cv_core.alert_channels import pushes
 from pydantic import SecretStr
 
-from db.models import notifications as models
+from cv_core.db.models import notifications as models
 from services import notification_service
 from services.notification_service import NotificationResult, NotificationService
 

@@ -33,8 +33,8 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from core import crypto
-from core.logging import get_logger
+from cv_core import crypto
+from cv_core.logging import get_logger
 from cv_core.espn_vocab import normalize_swid
 
 log = get_logger("credentials")
@@ -97,7 +97,7 @@ def _fingerprint(connection) -> tuple[str, int]:
 
 
 def _find_connection(user_id: int, provider: str, account: str):
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     return ProviderConnection.get_or_none(
         (ProviderConnection.user == user_id)
@@ -113,7 +113,7 @@ def _row_holding(user_id: int, provider: str, secrets: dict):
     that arrives without one still has to find the callback's row rather than
     open a second, unkeyed one for the same tokens.
     """
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     rows = (
         ProviderConnection.select()
@@ -150,7 +150,7 @@ def _upsert_connection(
     from peewee import IntegrityError
 
     from db.base import db
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     if provider == "espn" and secrets.get("swid"):
         secrets = {**secrets, "swid": normalize_swid(secrets["swid"])}
@@ -242,7 +242,7 @@ def store_espn_cookies(user_id: int, espn_s2: str, swid: str, *, verified: bool 
 
 
 def _owned_connection(user_id: int, connection_id: int, provider: Optional[str]):
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     where = (ProviderConnection.id == connection_id) & (ProviderConnection.user == user_id)
     if provider is not None:
@@ -289,7 +289,7 @@ def connection_ids(user_id: int, provider: str) -> list[int]:
     if not crypto.is_enabled():
         return []
 
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     rows = (
         ProviderConnection.select(ProviderConnection.id)
@@ -308,7 +308,7 @@ def mark_checked(connection_id: int, ok: bool, *, fingerprint: tuple[str, int]) 
     purpose: it means "credentials last written", which is what migration 0024
     went by to keep the newest of two duplicates.
     """
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     now = _utcnow()
     if ok:
@@ -335,8 +335,8 @@ def delete_connection(user_id: int, connection_id: int) -> Optional[list[int]]:
     `usr.teams.provider_connection_id` is ON DELETE SET NULL, so a public
     league keeps working and a private one asks for cookies again.
     """
-    from db.models.provider_connections import ProviderConnection
-    from db.models.teams import Team
+    from cv_core.db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.teams import Team
 
     connection = ProviderConnection.get_or_none(
         (ProviderConnection.id == connection_id) & (ProviderConnection.user == user_id)
@@ -436,7 +436,7 @@ def hydrate(team, payload: dict) -> dict:
     if not connection_id or not crypto.is_enabled():
         return payload
 
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     connection = ProviderConnection.get_or_none(ProviderConnection.id == connection_id)
     if connection is None:
@@ -465,7 +465,7 @@ def update_yahoo_tokens(team, access_token: str, refresh_token: str, token_expir
     if not (crypto.is_enabled() and getattr(team, "provider_connection_id", None)):
         return False
 
-    from db.models.provider_connections import ProviderConnection
+    from cv_core.db.models.provider_connections import ProviderConnection
 
     connection = ProviderConnection.get_or_none(ProviderConnection.id == team.provider_connection_id)
     if connection is None:

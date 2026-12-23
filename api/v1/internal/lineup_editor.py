@@ -10,7 +10,7 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
 
-from core.errors import AppError
+from cv_core.errors import AppError
 from schemas.availability import TeamAvailabilityResp
 from services.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
 

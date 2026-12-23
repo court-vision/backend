@@ -24,8 +24,8 @@ from peewee import BigAutoField, CharField, DateField, DateTimeField, DoubleFiel
 from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel
-from db.models.nba.news import NewsItem
-from db.models.nba.players import Player
+from cv_core.db.models.nba.news import NewsItem
+from cv_core.db.models.nba.players import Player
 
 CLAIM_STATUSES = ("out", "doubtful", "questionable", "probable", "available")
 

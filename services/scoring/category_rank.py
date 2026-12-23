@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from typing import Iterable
 
 from services.scoring.models import CategoryDef, StatLine
-from services.scoring.vocab import STATS
+from cv_core.scoring_vocab import STATS
 
 # Rate stats whose makes/attempts are stored at every grain (rolling, season, live).
 _RANKABLE_RATE_KEYS: tuple[str, ...] = ("fg_pct", "ft_pct", "fg3_pct")

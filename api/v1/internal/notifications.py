@@ -16,11 +16,11 @@ from cv_core.web_push import is_push_endpoint, vapid_public_key
 from fastapi import APIRouter, Depends
 
 from api.deps import UserContext, get_db_user
-from core.errors import BadRequestError, NotFoundError
+from cv_core.errors import BadRequestError, NotFoundError
 from core.settings import settings
 from db.base import db, db_operation, run_db
-from db.models.teams import Team
-from db.models.notifications import NotificationPreference, NotificationTeamPreference, PushSubscription
+from cv_core.db.models.teams import Team
+from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference, PushSubscription
 from schemas.common import ApiStatus
 from schemas.notifications import (
     NotificationPreferenceReq,

@@ -39,7 +39,7 @@ import uuid
 from typing import Any, Awaitable, Callable, Optional, TypeVar
 from urllib.parse import urlsplit
 
-from core.logging import get_logger
+from cv_core.logging import get_logger
 from core.settings import settings
 from core.tracing import timed
 

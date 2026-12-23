@@ -18,7 +18,7 @@ from peewee import (
 )
 
 from db.base import BaseModel
-from db.models.nba.players import Player
+from cv_core.db.models.nba.players import Player
 
 
 class PlayerOwnership(BaseModel):

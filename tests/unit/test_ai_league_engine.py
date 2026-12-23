@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 from typestry import features
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from services.ai import agent, league_engine as le, prices as ai_prices, tools
 from services import live_projection as live
 from services.scoring.models import StatLine

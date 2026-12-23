@@ -1,7 +1,7 @@
 """
 Real HTTP statuses on the top endpoints.
 
-Services either raise `core.errors` AppErrors (rendered by the global handlers)
+Services either raise `cv_core.errors` AppErrors (rendered by the global handlers)
 or return envelopes that `core.responses.respond` maps: SUCCESS is always 200 —
 including empty states with `data: null` / `[]` and a message — and only
 failures get 4xx/5xx, with the status pinned by `error_code` first, then by the
@@ -15,7 +15,7 @@ from unittest.mock import MagicMock
 import pytest
 from fastapi.responses import JSONResponse
 
-from core.errors import BadRequestError, NotFoundError, ProviderAuthError, ProviderError, ProviderTimeout
+from cv_core.errors import BadRequestError, NotFoundError, ProviderAuthError, ProviderError, ProviderTimeout
 from core.responses import http_status_for, respond
 from schemas.common import ApiStatus, BaseResponse
 from schemas.matchup import MatchupResp

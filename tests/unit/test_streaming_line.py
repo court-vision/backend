@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from typestry import features
 
-from core.errors import BadRequestError
+from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider
 from schemas.lineup_editor import AcquisitionState
 from schemas.streaming_line import StreamingLineData

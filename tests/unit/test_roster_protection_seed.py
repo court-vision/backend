@@ -260,7 +260,7 @@ def test_a_league_without_a_matchup_limit_still_says_how_many_were_made(limits):
 
 
 def test_unread_settings_say_so_and_a_yahoo_team_is_refused(limits):
-    from core.errors import AppError
+    from cv_core.errors import AppError
     from services.ai import acting
     assert run(adds.get_add_limits(TEAM, ESPN)) == {"team_id": 21, **acting.LIMITS_UNREAD}
     with pytest.raises(AppError):

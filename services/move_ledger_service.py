@@ -10,7 +10,7 @@ from datetime import date
 from typing import Optional
 
 from api.deps import OwnedTeamContext
-from core.errors import NotFoundError
+from cv_core.errors import NotFoundError
 from db.base import run_db
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.move_outcomes import MoveOutcomeListData, MoveOutcomeListResp

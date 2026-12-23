@@ -23,7 +23,7 @@ from peewee import (
 )
 
 from db.base import BaseModel
-from db.models.users import User
+from cv_core.db.models.users import User
 
 
 def _utcnow() -> datetime:

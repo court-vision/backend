@@ -7,7 +7,7 @@ from datetime import date
 from fastapi import APIRouter, Request
 from schemas.schedule import ScheduleWeeksResp, ScheduleWeeksData, ScheduleWeek, SeasonInfo
 from schemas.common import ApiStatus
-from services.schedule_service import (
+from cv_core.schedule_service import (
     get_current_matchup,
     get_nba_today,
     get_season_bounds,
@@ -18,7 +18,7 @@ from services.schedule_service import (
 )
 from core import public_read_cache as caches
 from core.http_cache import serve_cached_envelope
-from core.season import season_label
+from cv_core.season import season_label
 from core.rate_limit import limiter, PUBLIC_RATE_LIMIT
 
 router = APIRouter(prefix="/schedule", tags=["Schedule"])

@@ -57,8 +57,8 @@ from typing import Optional
 
 from peewee import fn
 
-from core.errors import AppError, ServiceUnavailableError
-from core.logging import get_logger
+from cv_core.errors import AppError, ServiceUnavailableError
+from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db, db_operation
 from db.models.ai_conversations import AiCap, AiSpend
