@@ -41,8 +41,10 @@ SHOW_TABLE: dict[str, Any] = {
     "description": (
         "Show the user a table built from tool results you already have. Name the result(s) by "
         "their result_id, the list inside them to show (`rows`, a key such as 'players' or "
-        "'your_roster'; a dotted path for a nested list), and the columns (keys of that list's "
-        "items, or of the result itself, such as a player's `name` beside each of his games). "
+        "'your_roster'; a dotted path for a nested list: get_players' stat lines are 'players.lines', "
+        "one of them for every player 'players.lines.season', and his box scores 'players.games'), and "
+        "the columns (keys of that list's items, or of what holds them, such as a player's `name` beside "
+        "each of his games). "
         "Several result_ids of the same kind are joined into one table. The server copies the "
         "values: use this instead of writing numbers out in a list or a markdown table."
     ),
@@ -196,6 +198,35 @@ def _lists_in(data: dict[str, Any]) -> list[str]:
     return [k for k, v in data.items() if isinstance(v, list) and v and all(isinstance(i, dict) for i in v)]
 
 
+def _own_fields(item: dict[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in item.items() if not isinstance(v, (list, dict))}
+
+
+def _follow(node: Any, keys: list[str], beside: dict[str, Any], names: dict[str, Any]) -> Optional[list[dict[str, Any]]]:
+    """The rows `keys` lead to from `node`, each with the fields of what holds it (`beside`): a player's name
+    beside his games. None when they lead to something that isn't a list of rows; KeyError when to nothing.
+
+    Rows kept as bare values (get_players' `lines` and `games`) are named by the result's own list of their
+    columns (`line_columns`, `game_columns` in `names`), and a further key picks those whose first value it is."""
+    if isinstance(node, list) and all(isinstance(i, dict) for i in node):
+        if not keys:
+            return [{**beside, **row} for row in node]
+        found = [_follow(i, keys, {**beside, **_own_fields(i)}, names) for i in node if keys[0] in i]
+        if not found:
+            raise KeyError(keys[0])
+        return None if any(f is None for f in found) else [row for f in found for row in f or []]
+    if not keys:
+        return None
+    if not isinstance(node, dict) or keys[0] not in node:
+        raise KeyError(keys[0])
+    below, rest = node[keys[0]], keys[1:]
+    columns = names.get(f"{keys[0].removesuffix('s')}_columns")
+    if columns and isinstance(below, list) and all(isinstance(i, list) for i in below):
+        picked = [i for i in below if not rest or i[0] == rest[0]]
+        below, rest = [dict(zip(columns, i)) for i in picked], rest[1:]
+    return _follow(below, rest, beside, names)
+
+
 def _rows_of(data: dict[str, Any], path: Optional[str], result_id: str) -> list[dict[str, Any]]:
     if path is None:
         lists = _lists_in(data)
@@ -203,16 +234,13 @@ def _rows_of(data: dict[str, Any], path: Optional[str], result_id: str) -> list[
             raise DisplayError(f"{result_id} has {len(lists) or 'no'} lists of rows "
                                f"({', '.join(lists) or 'none'}); name one in `rows`")
         path = lists[0]
-    node: Any = data
-    for key in path.split("."):
-        if not isinstance(node, dict) or key not in node:
-            raise DisplayError(f"{result_id} has no '{path}'")
-        node = node[key]
-    if not isinstance(node, list) or not all(isinstance(i, dict) for i in node):
+    try:
+        rows = _follow(data, path.split("."), _own_fields(data), data)
+    except KeyError as exc:
+        raise DisplayError(f"{result_id} has no '{path}'") from exc
+    if rows is None:
         raise DisplayError(f"'{path}' in {result_id} is not a list of rows")
-    # Each row may show its parent's own fields (a player's name beside his games)
-    parent = {k: v for k, v in data.items() if not isinstance(v, (list, dict))}
-    return [{**parent, **row} for row in node]
+    return rows
 
 
 def _cell(value: Any, column: str) -> Any:
