@@ -44,6 +44,7 @@ from schemas.draft import (
     DraftBoardRow,
     DraftCongestionResp,
     DraftInSeasonResp,
+    DraftLineupResp,
     DraftLiveRanksResp,
     DraftPlayoffsResp,
     DraftRecommendation,
@@ -248,6 +249,7 @@ def request_of(
             "my_next_pick": session.my_next_pick,
             "picked": sorted(picked | facts.picks.session_picked),
             "mine": sorted(mine | facts.picks.session_mine),
+            "unlisted": list(facts.picks.session_unlisted),
             "seats": {str(seat): sorted(ids) for seat, ids in facts.picks.seat_players.items()},
         },
     }
@@ -263,7 +265,7 @@ def _check(answer: Mapping[str, Any]) -> None:
     for key in ("players", "market_only", "recommendations"):
         if not isinstance(answer.get(key), list):
             raise ValueError(f"a draft board without its {key}")
-    for key in ("congestion", "counts"):
+    for key in ("lineup", "congestion", "counts"):
         if not isinstance(answer.get(key), Mapping):
             raise ValueError(f"a draft board without its {key}")
     for key in ("players", "market_only"):
@@ -513,6 +515,7 @@ def response_of(
             category_need=[CategoryNeedResp(**need) for need in fit["needs"]] if fit is not None else [],
             pace_source=(fit["pace_source"] if fit is not None else None),
             seats_drafted=(fit["seats_drafted"] if fit is not None else 0),
+            lineup=DraftLineupResp(**answer["lineup"]),
             congestion=_congestion(answer["congestion"]),
             playoffs=DraftPlayoffsResp(**answer["playoffs"]) if answer.get("playoffs") else None,
             settings_synced=scoring.settings_synced if scoring.league is not None else None,

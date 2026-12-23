@@ -24,7 +24,9 @@ priced over the days of the window still to come, the way the league projection
 
 The tiers set each roster against the rest of the league: its best player's window
 value against the other rosters' best, its second against their second, down the
-roster, so a gap shows where it is (the top, the middle, the bench).
+roster, so a gap shows where it is (the top, the middle, the bench). The tracks split the
+same window by where each roster's points come from: its lineup, by position group, its
+bench, its depth, and the games it is expected to miss.
 
 A window is a run of matchups (a two-week playoff round counts both weeks), named by a
 preset or by its first and last matchup. One under way counts from today.

@@ -85,7 +85,7 @@ def facts(reads=None) -> engine.BoardFacts:
     return engine.BoardFacts(
         season=SEASON,
         picks=_Picks(session_picked=frozenset({WING, STRANGER}), session_mine=frozenset({STRANGER}),
-                     used_picks=(1, 2), keeper_picks=(),
+                     session_unlisted=(7,), used_picks=(1, 2), keeper_picks=(),
                      seat_players={1: frozenset({STRANGER}), 2: frozenset({WING})}),
         priors=_Priors(
             pool=pool, source={GUARD: "baseline", WEMBY: "projection", WING: "projection"},
@@ -137,6 +137,14 @@ def session(**fields) -> BoardSession:
     return BoardSession(**base)
 
 
+# The caller's one known player and the seventh pick, whom nba.players doesn't have yet
+LINEUP = {
+    "seats": [{"slot": "PG", "holder": None}, {"slot": "C", "holder": {"player_id": STRANGER, "pick": None}},
+              {"slot": "UT", "holder": {"player_id": None, "pick": 7}}],
+    "overflow": [], "open": [{"slot": "PG", "count": 1}], "caps": [{"position": "C", "count": 1, "limit": 2}],
+}
+
+
 def valued(pid, cv_rank, value, source="projection", **fields) -> dict:
     """One valued player as the service answers him."""
     base = {
@@ -175,6 +183,7 @@ def answer(**fields) -> dict:
         }],
         "rank_source": "cv",
         "fit": None,
+        "lineup": LINEUP,
         "congestion": {"benched_per_week": 0.0, "benched_season": 0.0, "sample_weeks": [8], "season_weeks": 1,
                        "slots": 3, "stacks": [{"team": "SAS", "count": 2, "player_ids": [1, 8]}], "no_team": [],
                        "evaluated": 2},
@@ -240,7 +249,8 @@ def test_a_room_goes_as_the_service_takes_it():
     # the caller's picks joined with the room's own
     assert body["room"] == {
         "my_slot": 1, "punts": ["tov"], "rank_source": "cv", "has_market": True, "front": 3, "my_next_pick": 4,
-        "picked": [GUARD, WING, STRANGER], "mine": [STRANGER], "seats": {"1": [STRANGER], "2": [WING]},
+        "picked": [GUARD, WING, STRANGER], "mine": [STRANGER], "unlisted": [7],
+        "seats": {"1": [STRANGER], "2": [WING]},
     }
 
 
@@ -332,6 +342,7 @@ def test_the_answer_is_laid_out_in_rows():
     assert (meta.projections_as_of, meta.market_as_of, meta.projection_source) == (
         date(2026, 10, 15), date(2026, 10, 31), "espn")
     assert meta.congestion.stacks[0].player_ids == [1, 8] and meta.congestion.evaluated == 2
+    assert meta.lineup.model_dump() == LINEUP
     assert meta.playoffs.label == "weeks 20-23" and meta.playoffs.games_mean == 13.2
     assert meta.in_season is None and meta.live_ranks is None and meta.category_need == []
     assert "3 available of 4" in resp.message
@@ -556,6 +567,7 @@ def test_a_board_the_service_cant_answer_is_an_error(service, failure):
     {"players": None},                                  # not a board at all
     {"recommendations": [{"player_id": WEMBY}]},        # a card without its terms
     {"congestion": {"benched_per_week": 0.0}},          # a part without its fields
+    {"lineup": None},                                   # a part missing
     {"market_only": [{"player_id": float("inf")}]},     # an id that is no number
     {"players": [{"cv_rank": 1, "value": 55.2}]},       # a row that names nobody
     {"players": ["Victor Wembanyama"]},                 # a row that is no row

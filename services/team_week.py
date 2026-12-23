@@ -18,6 +18,9 @@ the rest (`fantasy::week`); nothing is worked out here:
 - ESPN's board for today and for each later day of the week ESPN will answer for, up to the
   season's last day (the desk's useDayBoards); other providers have no boards. A board that
   can't be read is missing, as on the desk;
+- the players' prices ride on the matchup. A read without them (the features service didn't answer
+  in time) would show every projection as 0 and fill a later day's lineup by it, so it is no week:
+  `read_facts` and `with_live` raise 503 WEEK_UNAVAILABLE and a desk keeps the one it has;
 - our verdicts on both rosters over the days left (the desk's `verdictAsk`: at most MAX_DAYS
   dates and MAX_PLAYERS players). Verdicts that can't be read leave ESPN's statuses standing.
 
@@ -30,7 +33,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence, Union
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from api.deps import OwnedTeamContext, load_owned_league_info
@@ -38,6 +41,7 @@ from core.errors import BadRequestError, ServiceUnavailableError
 from core.logging import get_logger
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
+from schemas.matchup import LiveMatchupData, MatchupData
 from schemas.team_week import TeamWeekResp, TerminalWeekResp, WeekAsk
 from services import fantasy_client, matchup_hold
 from services.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
@@ -130,6 +134,18 @@ async def _board(team: OwnedTeamContext, league_info: LeagueInfo, period: Option
     return resp.data if resp.status == ApiStatus.SUCCESS else None
 
 
+def _priced(matchup: Union[MatchupData, LiveMatchupData]) -> bool:
+    """Whether the pricing engine priced the matchup's players (any of them: it leaves out one it
+    doesn't know)."""
+    rosters = [*matchup.your_team.roster, *matchup.opponent_team.roster]
+    return not rosters or any(p._value_source == "engine" for p in rosters)
+
+
+def _no_prices() -> ServiceUnavailableError:
+    return ServiceUnavailableError(UNAVAILABLE, "The players couldn't be priced just now, so there are no "
+                                                "projections. Try again in a minute.")
+
+
 async def _matchup(team: OwnedTeamContext):
     """The provider's matchup read once, the week's days built from it and tonight's box scores
     laid over it. Returns (matchup resp, weekly resp, live data or None)."""
@@ -138,6 +154,8 @@ async def _matchup(team: OwnedTeamContext):
     matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season")
     if matchup.status != ApiStatus.SUCCESS or not matchup.data:
         return matchup, None, None
+    if not _priced(matchup.data):
+        raise _no_prices()
     kept = matchup_hold.keep(user_id, team_id, matchup, epoch)
     weekly, live = await asyncio.gather(
         MatchupService.weekly_of(team_id, matchup.data),
@@ -150,9 +168,9 @@ async def _matchup(team: OwnedTeamContext):
         log.warning("team_week_live_failed", team_id=team_id, error=f"{type(live).__name__}: {live}")
         live = None
     elif live.status != ApiStatus.SUCCESS or live.data is None \
-            or live.data.matchup_period != matchup.data.matchup_period:
+            or live.data.matchup_period != matchup.data.matchup_period or not _priced(live.data):
         # a write dropped the read just kept and the overlay read the provider again, into another
-        # matchup period: the days are the first read's, so its matchup stands in
+        # matchup period or without prices: the days are the first read's, so its matchup stands in
         live = None
     else:
         live = live.data
@@ -161,8 +179,8 @@ async def _matchup(team: OwnedTeamContext):
 
 async def read_facts(team: OwnedTeamContext) -> Facts:
     """A team's week as the provider, ESPN's boards and our verdicts have it now (see the module
-    docstring). Raises the provider's errors for the matchup read; a board or the verdicts that
-    can't be read are left out."""
+    docstring). Raises the provider's errors for the matchup read, and WEEK_UNAVAILABLE when its
+    players have no prices; a board or the verdicts that can't be read are left out."""
     league_info = await load_owned_league_info(team)
     espn = league_info.provider == FantasyProvider.ESPN
 
@@ -215,11 +233,13 @@ async def with_live(team: OwnedTeamContext, body: dict[str, Any]) -> Optional[di
     """Facts read before with tonight's box scores and our verdicts as they are now. The provider's
     matchup under them is read again unless it was in the last seconds (services/matchup_hold.py).
     None when the matchup is another one now, so the whole week has to be read. Raises when the
-    matchup can't be read."""
+    matchup can't be read or its players have no prices."""
     live = await MatchupService.get_live_matchup_by_team_id(team.user_id, team.team_id, reuse_from=0)
     if live.status != ApiStatus.SUCCESS or live.data is None \
             or live.data.matchup_period != body["week"]["matchup_period"]:
         return None
+    if not _priced(live.data):
+        raise _no_prices()
     return await _with_verdicts(team, {**body, "live": _json(live.data), "matchup": None})
 
 

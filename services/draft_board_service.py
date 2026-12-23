@@ -183,6 +183,7 @@ class _Picks:
 
     session_picked: frozenset[int] = frozenset()        # drafted by anyone
     session_mine: frozenset[int] = frozenset()          # drafted by the caller
+    session_unlisted: tuple[int, ...] = ()              # the caller's picks of players not in nba.players yet
     used_picks: tuple[int, ...] = ()                    # pick numbers recorded in the session
     keeper_picks: tuple[int, ...] = ()                  # the subset spent before the draft started
     seat_players: dict[int, frozenset[int]] = field(default_factory=dict)   # seat -> its players
@@ -267,6 +268,7 @@ class DraftBoardService:
         """The room's recorded picks: who is drafted, by whom, and which pick numbers are spent."""
         session_picked: set[int] = set()
         session_mine: set[int] = set()
+        session_unlisted: list[int] = []
         used_picks: list[int] = []
         keeper_picks: list[int] = []
         seat_players: dict[int, set[int]] = {}
@@ -288,6 +290,8 @@ class DraftBoardService:
                 if pick.source == "keeper":
                     keeper_picks.append(int(pick.overall_pick))
                 if pick.player_id is None:
+                    if pick.by_me:
+                        session_unlisted.append(int(pick.overall_pick))
                     continue
                 session_picked.add(pick.player_id)
                 if pick.by_me:
@@ -300,6 +304,7 @@ class DraftBoardService:
                     seat_players.setdefault(int(pick.slot), set()).add(pick.player_id)
         return _Picks(
             session_picked=frozenset(session_picked), session_mine=frozenset(session_mine),
+            session_unlisted=tuple(sorted(session_unlisted)),
             used_picks=tuple(sorted(used_picks)), keeper_picks=tuple(sorted(keeper_picks)),
             seat_players={seat: frozenset(ids) for seat, ids in seat_players.items()},
         )
