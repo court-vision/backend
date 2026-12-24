@@ -18,7 +18,9 @@ without it and says so, rather than not starting.
 Several worker processes (API_WORKERS, core/settings.py) share those sockets
 under uvicorn's own supervisor, which restarts a worker that dies. The schema
 migrations are then applied once, here, before any worker starts; each worker
-skips them. One worker (the default) is the single server it always was.
+skips them. The app is loaded once here too, and each worker starts as a copy of
+this process, so the workers share its memory instead of each loading their own
+(`share_the_app`). One worker (the default) is the single server it always was.
 
 Local development is unchanged: `uvicorn main:app --reload --port 8000`.
 """
@@ -26,13 +28,18 @@ Local development is unchanged: `uvicorn main:app --reload --port 8000`.
 from __future__ import annotations
 
 import errno
+import gc
 import logging
+import multiprocessing
 import os
+import signal
 import socket
 import sys
 
 import uvicorn
+from uvicorn import _subprocess
 from uvicorn.supervisors import Multiprocess
+from uvicorn.supervisors.multiprocess import SIGNALS
 
 PORT = 8080
 STARTUP_FAILURE = 3  # uvicorn's own exit code when the application fails to start
@@ -83,7 +90,47 @@ def migrate_once() -> None:
     setup_logging(log_level=settings.log_level, json_format=settings.log_format == "json",
                   service_name=settings.service_name, version=settings.version)
     apply_migrations(settings.database_url)
-    os.environ[MIGRATED_ENV] = "1"   # the workers are spawned with this environment
+    os.environ[MIGRATED_ENV] = "1"   # the workers start with this environment
+
+
+def share_the_app() -> None:
+    """Load the app before the workers start, and start each as a copy of this process.
+
+    uvicorn spawns its workers: each is a new Python that imports the app for itself, about
+    190 MB apiece, nearly all of it the same code. A forked worker starts with this process's
+    memory and shares every page neither of them has written since, so two workers cost little
+    more than one. Railway bills the memory, not the workers.
+
+    Forking is safe here because nothing runs yet. Importing the app opens no connection and
+    starts no thread but the span exporter's, which starts itself again in a forked process; the
+    DB pool, the HTTP clients, the executors and the watchdog all start in each worker's lifespan.
+    Keep it so: whatever a new import starts would be started here, and dead in the workers.
+    """
+    from core.warmup import warm_openapi
+    from main import app
+
+    warm_openapi(app)   # each worker's own warm-up then finds it built
+    # What is loaded stays loaded. Frozen, the garbage collector never visits it, and so never
+    # writes to its pages: that alone would give each worker a copy of them.
+    gc.collect()
+    gc.freeze()
+    _subprocess.spawn = multiprocessing.get_context("fork")
+
+
+class _Worker:
+    """The server as a forked worker runs it: with the signal handlers of a new process.
+
+    A forked process inherits the supervisor's, which only note a signal for the supervisor's
+    loop to read. The server installs its own as it starts and puts these back as it stops.
+    """
+
+    def __init__(self, server: uvicorn.Server) -> None:
+        self.server = server
+
+    def run(self, sockets: list[socket.socket] | None = None) -> None:
+        for sig in SIGNALS:
+            signal.signal(sig, signal.default_int_handler if sig == signal.SIGINT else signal.SIG_DFL)
+        self.server.run(sockets=sockets)
 
 
 def main() -> None:
@@ -103,8 +150,13 @@ def main() -> None:
         except Exception:
             log.exception("Schema migrations failed; no worker started")
             sys.exit(STARTUP_FAILURE)
+        try:
+            share_the_app()
+        except Exception:
+            log.exception("The app failed to load; no worker started")
+            sys.exit(STARTUP_FAILURE)
         log.info("Starting %d worker processes", workers)
-        Multiprocess(config, target=server.run, sockets=sockets).run()
+        Multiprocess(config, target=_Worker(server).run, sockets=sockets).run()
         return
     try:
         server.run(sockets=sockets)
