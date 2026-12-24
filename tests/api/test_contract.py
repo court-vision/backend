@@ -47,7 +47,7 @@ def test_every_operation_has_a_name_of_its_own(doc):
     assert sorted(ids) == [
         "account_save", "answer_late_scratch", "ask_cancel", "ask_look", "ask_schedule", "attempt_pickup",
         "calendar_look", "cancel_ask", "cancel_pickup", "change_lane", "decide_lanes", "lane_change",
-        "lane_start", "look_at_team", "pickup_cancel", "pickup_schedule", "read_timers",
+        "lane_start", "league_open", "look_at_team", "pickup_cancel", "pickup_schedule", "read_timers",
         "redact_old_questions", "run_asks", "save_settings", "start_lane", "store_ask", "team_look",
         "write_pickup"]
 

@@ -26,7 +26,7 @@ from db.models.drafts import DraftSession
 from schemas.common import LeagueInfo
 from schemas.draft import DraftStatus, DraftType
 from schemas.league import LeagueDetail
-from services import cv_sign_in
+from services import cv_sign_in, league_open
 from services.league_service import LeagueService
 from services.team_service import TeamService
 from services.user_sync_service import UserSyncService
@@ -164,7 +164,9 @@ async def get_owned_team(team_id: int, user: UserContext = Depends(get_db_user))
     team = await run_db("auth.owned_team", ensure_team_owned, team_id, user.user_id)
     if team is None:
         raise NotFoundError("TEAM_NOT_FOUND", "Team not found")
-    return _as_owned_team_context(team, user.user_id)
+    owned = _as_owned_team_context(team, user.user_id)
+    league_open.opened(owned.league)
+    return owned
 
 
 def _owned_session(session_id: int, user_id: int) -> Optional[OwnedDraftSessionContext]:
