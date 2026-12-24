@@ -58,13 +58,10 @@ def test_a_page_s_many_requests_are_one_word_a_minute_for_each_league(flows):
     assert [key for _, key, _, _ in flows.sent] == [7, 8, 7]
 
 
-def test_a_word_nobody_took_is_not_said_again_for_a_while(flows):
+def test_a_word_nobody_took_is_said_again_a_minute_later(flows):
     flows.taken = False
     say(a_league())
     flows.clock += league_open.SAY_EVERY + 1
-    say(a_league())
-    assert len(flows.sent) == 1
-    flows.clock += league_open.NOT_TAKEN
     say(a_league())
     assert len(flows.sent) == 2
 

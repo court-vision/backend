@@ -23,8 +23,6 @@ from services import flows_client
 # How often it is said while requests come in, and how long one word holds: two may be lost
 SAY_EVERY = 60.0
 OPEN_FOR = timedelta(minutes=3)
-# The flows service didn't take it: it doesn't serve leagues yet, or is down
-NOT_TAKEN = 600.0
 
 _quiet_until: dict[int, float] = {}         # league: monotonic seconds
 _telling: set[asyncio.Task] = set()
@@ -49,5 +47,4 @@ async def _tell(league_id: int) -> None:
     now = datetime.now(timezone.utc)
     # One word a minute whichever process says it: Restate takes a key once
     key = f"league-open-{league_id}-{int(now.timestamp() // SAY_EVERY)}"
-    if not await flows_client.send(LEAGUE_OPEN, league_id, OpenLeague(until=now + OPEN_FOR), idempotency_key=key):
-        _quiet_until[league_id] = time.monotonic() + NOT_TAKEN
+    await flows_client.send(LEAGUE_OPEN, league_id, OpenLeague(until=now + OPEN_FOR), idempotency_key=key)
