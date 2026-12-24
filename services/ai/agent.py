@@ -43,11 +43,13 @@ import asyncio
 import json
 import re
 import time
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 import anthropic
+from anthropic.types import ToolUseBlock
 
 from cv_core.errors import AppError, ProviderError
 from cv_core.logging import get_logger
@@ -55,7 +57,7 @@ from cv_core.nba_calendar import EASTERN, nba_date_et
 from core.settings import settings
 from core.tracing import timed
 from schemas.ai import AiToolCall
-from services.ai import conversations, memory, proposals, spend
+from services.ai import checkin_board, conversations, memory, proposals, spend
 from services.ai.asks import ASK_KEY, ASK_TOOL_NAMES, ASK_TOOLS
 from services.ai.client import get_client
 from services.ai.decisions import DECISION_KEY, LOG_DECISION_NAME
@@ -66,9 +68,10 @@ from services.ai.prompts import AGENT_PROMPT
 from services.ai.proposals import CHIP_KEY
 from services.ai.service import FALLBACK_BETA, _names_in, _Run, _season_line, _served_content, map_sdk_error
 from services.ai.tools import (
-    AGENT_TOOL_NAMES, AGENT_TOOLS, CHECKIN_ONLY_TOOLS, CHECKIN_TOOL_NAMES, DRAFT_ONLY_TOOLS, DRAFT_TOOL_NAMES,
-    LEAGUE_ENGINE_TOOL_NAMES, LEAGUE_ENGINE_TOOLS, PLAYER_CARD_TOOL_NAMES, PLAYER_CARD_TOOLS, SIGNAL_TOOL_NAMES,
-    SIGNAL_TOOLS, STEERING_TOOLS, ToolContext, in_eastern, list_my_teams, run_tool,
+    AGENT_TOOL_NAMES, AGENT_TOOLS, CHECKIN_BOARD_NAME, CHECKIN_BOARD_TOOLS, CHECKIN_ONLY_TOOLS, CHECKIN_TOOL_NAMES,
+    DRAFT_ONLY_TOOLS, DRAFT_TOOL_NAMES,
+    LEAGUE_ENGINE_TOOL_NAMES, LEAGUE_ENGINE_TOOLS, PICKUP_TOOL_NAMES, PICKUP_TOOLS, PLAYER_CARD_TOOL_NAMES,
+    PLAYER_CARD_TOOLS, SIGNAL_TOOL_NAMES, SIGNAL_TOOLS, STEERING_TOOLS, ToolContext, in_eastern, list_my_teams, run_tool,
 )
 
 # Progress notes between tool calls come back as `thinking` blocks;
@@ -94,15 +97,31 @@ _BASE: list[dict[str, Any]] = [*AGENT_TOOLS, SHOW_TABLE, SHOW_CHART, SHOW_PLACE,
 # (get_league_outlook, test_move, find_trades; services/ai/league_engine.py) comes last, in the AI desk's list
 # only: a check-in's list, written fresh on every run, stays the size it was. The audit's next three reads
 # (get_ownership_trends, get_injury_beneficiaries, get_bench_points; services/ai/signals.py) follow, the same way.
-# get_players (services/ai/player_cards.py) ends the AI desk's list and a check-in's, so a turn that weighs several
-# players makes one lookup
-TOOLS: list[dict[str, Any]] = [*_BASE, *ASK_TOOLS, *LEAGUE_ENGINE_TOOLS, *SIGNAL_TOOLS, *PLAYER_CARD_TOOLS]
+# get_players (services/ai/player_cards.py) comes after them in the AI desk's list and a check-in's, so a turn that
+# weighs several players makes one lookup, and weigh_pickups (services/ai/pickups.py) ends both; a check-in's
+# board (services/ai/checkin_board.py) follows in its own list
+TOOLS: list[dict[str, Any]] = [*_BASE, *ASK_TOOLS, *LEAGUE_ENGINE_TOOLS, *SIGNAL_TOOLS, *PLAYER_CARD_TOOLS,
+                               *PICKUP_TOOLS]
 ALLOWED = (AGENT_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES | LEAGUE_ENGINE_TOOL_NAMES | SIGNAL_TOOL_NAMES
-           | PLAYER_CARD_TOOL_NAMES)
+           | PLAYER_CARD_TOOL_NAMES | PICKUP_TOOL_NAMES)
 # A check-in's conversation: the same tools, then the check-in's own, appended so the
 # rest of the prefix is the AI desk's
-CHECKIN_TOOLS: list[dict[str, Any]] = [*_BASE, *CHECKIN_ONLY_TOOLS, *ASK_TOOLS, *PLAYER_CARD_TOOLS]
-CHECKIN_ALLOWED = CHECKIN_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES | PLAYER_CARD_TOOL_NAMES
+CHECKIN_TOOLS: list[dict[str, Any]] = [*_BASE, *CHECKIN_ONLY_TOOLS, *ASK_TOOLS, *PLAYER_CARD_TOOLS, *PICKUP_TOOLS,
+                                       *CHECKIN_BOARD_TOOLS]
+CHECKIN_ALLOWED = (CHECKIN_TOOL_NAMES | _STEERING_NAMES | ASK_TOOL_NAMES | PLAYER_CARD_TOOL_NAMES | PICKUP_TOOL_NAMES
+                   | {CHECKIN_BOARD_NAME})
+# The check-in's own turn, which starts from its board (services/ai/checkin_board.py), is offered only the tools
+# a check-in uses: its list is written to the prompt cache on nearly every run. Left out are the ones that show
+# something to a user who isn't there or find a place in the app, the draft's, the asks' (only a user's turn may
+# save one), and the reads the board or get_players stands in for. When the user writes in its conversation
+# later, that turn has the whole list again
+_NOT_IN_A_RUN = (DISPLAY_TOOL_NAMES | ASK_TOOL_NAMES | {
+    "find_in_app", "get_draft_board", "get_draft_rooms", "get_draft_room", "get_draft_recap", "get_draft_market",
+    "get_market_movement", "get_projections", "get_my_teams", "get_player_stats", "get_player_status",
+    "get_scheduled_pickups", "get_free_agents", "get_league_activity", "query_stats",
+})
+CHECKIN_RUN_TOOLS: list[dict[str, Any]] = [t for t in CHECKIN_TOOLS if t["name"] not in _NOT_IN_A_RUN]
+CHECKIN_RUN_ALLOWED = CHECKIN_ALLOWED - _NOT_IN_A_RUN
 # A draft note's conversation (services/ai/draft.py): the same tools, then the room's plan and the
 # mock seat's pick, appended the same way (no asks: a draft note answers at the pick)
 DRAFT_TOOLS: list[dict[str, Any]] = [*_BASE, *DRAFT_ONLY_TOOLS]
@@ -122,6 +141,8 @@ STATUS: dict[str, str] = {
     "get_player_stats": "Reading player stats",
     "get_player_status": "Checking injury reports",
     "get_players": "Reading up on the players",
+    "weigh_pickups": "Weighing pickups",
+    CHECKIN_BOARD_NAME: "Reading the team",
     "get_my_teams": "Reading your teams",
     "get_matchup": "Reading your matchup",
     "get_free_agents": "Reading free agents",
@@ -237,6 +258,11 @@ class Turn:
     # shown so far is saved on its conversation, for a page that lost the stream. None for a
     # check-in's or a draft note's turn, which nobody watches stream
     pending_since: Optional[datetime] = None
+    # The lookups the server makes for it before its first step (tool, input), as if it had asked: a check-in
+    # always starts from its board
+    opening: tuple[tuple[str, dict[str, Any]], ...] = ()
+    # Whether the model has been called: until then nothing in the turn can have decided or done anything
+    asked: bool = False
     limits: Limits = field(default_factory=Limits.chat)
     run: _Run = field(default_factory=_Run)
     messages: list[dict[str, Any]] = field(default_factory=list)
@@ -472,7 +498,9 @@ async def _run_one(turn: Turn, block: Any, emit: Emitter) -> dict[str, Any]:
     turn.results[result_id] = {"tool": name, "input": raw if isinstance(raw, dict) else {}, "data": data}
     turn.run.names |= _names_in(outcome.content)
     return {"type": "tool_result", "tool_use_id": block.id,
-            "content": json.dumps({"result_id": result_id, **data}, default=str, ensure_ascii=False)}
+            # No spaces between the values: in a long table they would be a tenth of it
+            "content": json.dumps({"result_id": result_id, **data}, default=str, ensure_ascii=False,
+                                  separators=(",", ":"))}
 
 
 async def _run_tools(turn: Turn, tool_uses: list[Any], emit: Emitter) -> list[dict[str, Any]]:
@@ -601,6 +629,15 @@ FIND_IN_APP = "find_in_app"
 # Results whose numbers never ground an answer's: the app map's sample data, notes, and the
 # check-in's own logged calls (their summary and reason are the model's words)
 NOT_SOURCES = frozenset({FIND_IN_APP, *memory.MEMORY_TOOL_NAMES, LOG_DECISION_NAME})
+
+
+def _source(result: dict[str, Any]) -> Any:
+    """What a tool result supports a number with: on a check-in's board, not the agent's own notes and calls."""
+    if result["tool"] != CHECKIN_BOARD_NAME:
+        return result["data"]
+    return {k: v for k, v in result["data"].items() if k not in checkin_board.WORDS}
+
+
 # What an answer names in the app: a bold or quoted span of a few words
 _NAMED = re.compile(r"\*\*([^*\n]{1,60})\*\*|\"([^\"\n]{1,60})\"|“([^”\n]{1,60})”")
 _MAX_NAME_WORDS = 6
@@ -726,6 +763,16 @@ async def _step(turn: Turn, emit: Emitter, *, final: bool) -> list[Any]:
     return [block for block in content if block.type == "tool_use"]
 
 
+async def _open(turn: Turn, emit: Emitter) -> None:
+    """Make the turn's opening lookups and hand them over as the model's own first step: a tool result is
+    data to it, never the user's words, whoever wrote the names and headlines in it."""
+    blocks = [ToolUseBlock(type="tool_use", id=f"toolu_{uuid.uuid4().hex}", name=name, input=raw)
+              for name, raw in turn.opening]
+    turn.messages.append({"role": "assistant", "content": [
+        {"type": "tool_use", "id": b.id, "name": b.name, "input": b.input} for b in blocks]})
+    turn.messages.append({"role": "user", "content": await _run_tools(turn, blocks, emit)})
+
+
 async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult:
     """Run one turn to the end, write it, and close the stream. Never raises:
     failures become an `error` event and the turn's outcome, which it returns."""
@@ -742,11 +789,14 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
         limits = turn.limits
         async with asyncio.timeout(limits.timeout_seconds):
             max_cost = round(limits.max_usd * 1_000_000)
+            if turn.opening:
+                await _open(turn, emit)
             for call in range(1, limits.model_calls + 1):
                 if call > 1:
                     # A new step: whatever the last status said (a table, a lookup) is done
                     emit("status", {"text": "Thinking", "kind": "step"})
                 final = call == limits.model_calls or turn.cost >= max_cost
+                turn.asked = True
                 tool_uses = await _step(turn, emit, final=final)
                 if final or not tool_uses:
                     break
@@ -773,7 +823,7 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
             turn.answer_text(),
             # A number in a crawled screen is sample data, and one in a note is the
             # agent's own earlier words: neither is a source for the user's stats
-            [r["data"] for r in turn.all_results().values() if r["tool"] not in NOT_SOURCES]
+            [_source(r) for r in turn.all_results().values() if r["tool"] not in NOT_SOURCES]
             + [r["input"] for r in turn.results.values() if r["tool"] not in NOT_SOURCES]
             + user_texts,
             turn.run.names,

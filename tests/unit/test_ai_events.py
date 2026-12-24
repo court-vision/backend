@@ -84,7 +84,7 @@ class TestBrief:
                                "It started because news came in about the roster.")
         assert "\n\nWhat came in:\n- Josh Hart cleared to play" in text
         assert text.index("What came in:") < text.index(checkins._STEPS[checkins.EVENT])
-        assert "get_player_news" in checkins._STEPS[checkins.EVENT]
+        assert "get_player_news" in checkins._STEPS[checkins.EVENT] and "`players`" in checkins._STEPS[checkins.EVENT]
 
     def test_a_scheduled_check_in_weighs_what_came_in_since_the_last_one(self):
         text = checkins.brief("pre_lock", TUE, 23, manual=False, events=self.LINES)
@@ -576,6 +576,8 @@ class TestTaking:
         assert _start("pre_lock") == 7
         message = starting.launched[0].message
         assert "What came in since your last check-in" in message and "(player_id 1628404)" in message
+        # ...and its board has a card for whom they are about
+        assert starting.launched[0].opening == (("get_checkin_board", {"team_id": 23, "players": [1628404]}),)
         assert starting.take_rows == [starting.autopilot]          # what it takes is the team's levels' call
 
     def test_an_event_check_in_with_nothing_left_to_take_is_skipped(self, starting):

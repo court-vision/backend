@@ -202,12 +202,18 @@ def _own_fields(item: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in item.items() if not isinstance(v, (list, dict))}
 
 
+def _is_table(node: Any) -> bool:
+    return isinstance(node, dict) and isinstance(node.get("columns"), list) and isinstance(node.get("rows"), list) \
+        and all(isinstance(i, list) for i in node["rows"])
+
+
 def _follow(node: Any, keys: list[str], beside: dict[str, Any], names: dict[str, Any]) -> Optional[list[dict[str, Any]]]:
     """The rows `keys` lead to from `node`, each with the fields of what holds it (`beside`): a player's name
     beside his games. None when they lead to something that isn't a list of rows; KeyError when to nothing.
 
-    Rows kept as bare values (get_players' `lines` and `games`) are named by the result's own list of their
-    columns (`line_columns`, `game_columns` in `names`), and a further key picks those whose first value it is."""
+    Rows kept as bare values are named by the list of columns they sit beside or under (`names`): a table's
+    `rows` by its `columns`, get_players' `lines` and `games` by `line_columns` and `game_columns`. A table is
+    reached by its own key too, and a further key picks the rows whose first value it is."""
     if isinstance(node, list) and all(isinstance(i, dict) for i in node):
         if not keys:
             return [{**beside, **row} for row in node]
@@ -215,19 +221,24 @@ def _follow(node: Any, keys: list[str], beside: dict[str, Any], names: dict[str,
         if not found:
             raise KeyError(keys[0])
         return None if any(f is None for f in found) else [row for f in found for row in f or []]
+    if isinstance(node, dict) and _is_table(node) and keys[:1] != ["rows"]:
+        keys = ["rows", *keys]
     if not keys:
         return None
     if not isinstance(node, dict) or keys[0] not in node:
         raise KeyError(keys[0])
+    names = {**names, **{k: v for k, v in node.items() if k.endswith("columns")}}
     below, rest = node[keys[0]], keys[1:]
-    columns = names.get(f"{keys[0].removesuffix('s')}_columns")
+    columns = names.get("columns" if keys[0] == "rows" else f"{keys[0].removesuffix('s')}_columns")
     if columns and isinstance(below, list) and all(isinstance(i, list) for i in below):
-        picked = [i for i in below if not rest or i[0] == rest[0]]
+        picked = [i for i in below if not rest or str(i[0]) == rest[0]]      # a player_id is a number there
         below, rest = [dict(zip(columns, i)) for i in picked], rest[1:]
     return _follow(below, rest, beside, names)
 
 
 def _rows_of(data: dict[str, Any], path: Optional[str], result_id: str) -> list[dict[str, Any]]:
+    if path is None and _is_table(data):
+        path = "rows"
     if path is None:
         lists = _lists_in(data)
         if len(lists) != 1:
@@ -235,7 +246,7 @@ def _rows_of(data: dict[str, Any], path: Optional[str], result_id: str) -> list[
                                f"({', '.join(lists) or 'none'}); name one in `rows`")
         path = lists[0]
     try:
-        rows = _follow(data, path.split("."), _own_fields(data), data)
+        rows = _follow(data, path.split("."), _own_fields(data), {})
     except KeyError as exc:
         raise DisplayError(f"{result_id} has no '{path}'") from exc
     if rows is None:

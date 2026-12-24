@@ -47,9 +47,9 @@ look (services/team_flow.py, `run_due` for its one team). A check-in tells it wh
 what ops.ai_team_freed does on the bus.
 
 A check-in is an ordinary agent turn (services/ai/agent.py) with its own
-conversation (kind `checkin`), the server's brief as its message, the check-in
-tool list (`log_decision` added) and bounds, and its spend on the autopilot line
-(services/ai/spend.py). In shadow nothing reaches ESPN: its proposals are stored
+conversation (kind `checkin`), the server's brief as its message, the board read for it
+before its first step (services/ai/checkin_board.py; an ask reads what it needs), the tools a check-in uses (`log_decision` added) and bounds, and its spend on the
+autopilot line (services/ai/spend.py). In shadow nothing reaches ESPN: its proposals are stored
 `shadow`, and every call it makes is a decision (services/ai/decisions.py) the
 user marks agree or disagree.
 
@@ -492,64 +492,57 @@ _SHADOW = (
 # A change to an automation's plan is a chip too (Dime's steering, the plan's step 4): steer it with
 # holds, or change the lane or the pickup, and cite that
 _REVIEW_STEER = (
-    "- Judge each automation's plan: auto-lineup's fill, each lane's next decision, each scheduled pickup, "
-    "and your own holds (get_automations lists them). Log one decision for each, a hold when you'd keep it. "
+    "- Judge each automation's plan: auto-lineup's fill (`tonight`), each lane's next decision, each scheduled "
+    "pickup, and your own holds (`automations`). Log one decision for each, a hold when you'd keep it. "
     "For a lineup or roster change, propose it first and cite the proposal. To change what an automation "
     "does, steer it rather than work around it: steer holds (keep, block, override, pin, or clear one "
     "that no longer fits), set_lane, or cancel_pickup, and cite that chip.\n"
 )
 _REVIEW = (
     _REVIEW_STEER +
-    "- Then look for what no automation does: an add or drop worth making (run your playbook's checks "
-    "first, and project_matchup it). Log it as a change with automation none, or log that you'd stand pat.\n"
+    "- Tonight's `swaps` are bench players expected to outscore a starter: the fill leaves them, since it only "
+    "replaces a starter with no game. Propose the ones worth making as one lineup.\n"
+    "- Then the add or drop no automation makes: `pickups` against `drops` and the adds left, with your playbook's "
+    "checks on both players' cards. Log it as a change with automation none, or log that you'd stand pat.\n"
     "- remember what the follow-up should check (a thesis, a player to watch), with a recheck day."
 )
 
 _STEPS = {
-    MORNING: (
-        "Go through the day:\n"
-        "- recall your plans for the team, then get_automations for what the automations will do today "
-        "and next.\n"
-        "- get_lineup for today, get_players for anyone doubtful, project_matchup for where the "
-        "matchup stands.\n" + _REVIEW
-    ),
+    MORNING: "Go through the day from the board:\n" + _REVIEW,
     WEEKLY: (
         "It's the matchup's first day, so this is the week's check-in:\n"
-        "- recall your plans, then get_decisions and get_move_outcomes for last week: which of your calls "
-        "were right, and which moves paid.\n"
-        "- get_matchup and get_league for this week's opponent and the race; set the week's plan (where to "
-        "stream, which categories or how many adds to spend) and remember it as a plan, revising last week's.\n"
-        "- get_automations, get_lineup and project_matchup for today.\n" + _REVIEW
+        "- Last week, from `decisions`, `moves` and `night`: which of your calls were right, and which moves "
+        "paid.\n"
+        "- The race: get_league for the standings when the plan turns on them. Set the week's plan (where to "
+        "stream, which categories or how many adds to spend) and remember it as a plan, revising last week's.\n" +
+        _REVIEW
     ),
     PRE_LOCK: (
         "The first game tips soon:\n"
-        "- get_automations for what auto-lineup wrote today and any late-scratch swap, then get_lineup for "
-        "today and get_players for anyone doubtful.\n"
+        "- `tonight` has what auto-lineup would still do, IR's moves and the `swaps` that would raise tonight's "
+        "expected points; `automations` what it wrote today and any late-scratch swap.\n"
         "- Log one lineup decision: hold if the lineup is right, or propose_lineup the change and cite it.\n"
         "- Log another call only if something changed since the morning (a scratch, a lane's pickup that "
         "no longer fits)."
     ),
     NIGHT: (
-        "Follow up on that day's games:\n"
-        "- get_decisions since that day for what your check-ins decided, then get_players for everyone "
-        "the calls were about and get_move_outcomes for the moves. A call whose player has no box score for "
-        "that day on his card is one to check in get_game_log, or to leave unjudged.\n"
-        "- For each call, say whether it was right and why, against what happened. A disagree from the "
-        "user is a call to learn from too: read why if they said.\n"
+        "Follow up on that day's games from the board:\n"
+        "- For each call in `decisions`, say whether it was right and why, against `night` and `moves`. A "
+        "disagree from the user is a call to learn from too: read why if they said. A call on a player with no "
+        "box score for that day, there or on his card, is left unjudged.\n"
         "- remember a lesson only when several cases point the same way, naming them; revise a note the "
         "night proved wrong.\n"
         "- Log a decision only for something that needs a call now."
     ),
     EVENT: (
-        "Something came in about players on the team (listed above). Decide whether anything should change now:\n"
-        "- get_players for everyone named (the verdict for his next game, the latest news, his form), "
-        "get_player_news when the news needs more, and get_automations for what auto-lineup and the "
-        "late-scratch check have written or will write today.\n"
-        "- get_lineup for the day his game is on. If he is out and in a starting slot, or cleared and on the bench "
-        "while a worse player starts, propose_lineup the change, unless the fill or the late-scratch check "
-        "already makes it.\n"
-        "- If he will miss more than that game (a long absence, a lost role), weigh an add or a drop: run your "
-        "playbook's checks and project_matchup it first, or hold and say why.\n" +
+        "Something came in about players on the team (listed above; each has a card in the board's `players`). "
+        "Decide whether anything should change now:\n"
+        "- get_player_news only when the news on his card isn't enough to say what changes.\n"
+        "- If he is out and in a starting slot, or cleared and on the bench while a worse player starts, "
+        "propose_lineup the change, unless the fill (`tonight`) or the late-scratch check already makes it. For a "
+        "later day, get_lineup reads that day's board.\n"
+        "- If he will miss more than that game (a long absence, a lost role), weigh an add or a drop from "
+        "`pickups` and `drops`, with your playbook's checks, or hold and say why.\n"
         "- To keep an automation from undoing your call, steer it: a pin, or an override at zero for the days "
         "he is out, ending when he is due back.\n"
         "- Log one decision for each player named: a change citing its proposal, or a hold and why.\n"
@@ -559,16 +552,32 @@ _STEPS = {
 
 
 # What a check-in reads is most of what it costs: every result is written to the prompt cache and read back at
-# each later step. Opus 5.6 reads far more than 5.5 did on the same brief (35 tool calls against 5 to 13 in an
-# event check-in, 2026-12-22), so the brief says when a further look is worth it
+# each later step. On Opus 5.6 a check-in made thirty lookups, nearly all of them the same ones every time
+# (forty stored check-ins, 2026-12-23), so the server makes those first (services/ai/checkin_board.py)
 _READING = (
-    "Look up only what a call turns on. After the reads above, look further at a player only when what you find "
-    "could change a call you are weighing, and look once: one get_players call names everyone in question and "
-    "holds the status, news, form, projection, last season and draft cost your playbook's checks ask for. "
-    "get_lineup already gives every player's injury, with Court Vision's own verdict where it differs, and in a "
-    "points league what he is expected to score that day and is worth from here: a healthy player whose place "
-    "isn't in question needs no look of his own."
+    "The board (get_checkin_board) was read for you just now, right after this message: decide from it, and don't "
+    "read again what it holds. `unread` names any part that couldn't be read and what to call for it; if all of "
+    "it failed, start from recall, get_automations, get_lineup, get_matchup and weigh_pickups. Most check-ins "
+    "need no lookup, or one: look further only when what you find could change a call you are weighing. "
+    "get_players has the card of anyone without one, weigh_pickups any other pickup or drop. Make independent "
+    "calls together in one response: the lookups, then the proposals, then every log_decision with your notes."
 )
+
+
+def board_call(kind: str, team_id: int, nba_date: date, taken: Sequence[Any] = ()) -> tuple[str, dict[str, Any]]:
+    """The lookup every check-in but an ask's opens with: its team's board, looking back where its kind does,
+    with a card for each player its events (`taken`) name."""
+    from services.ai import checkin_board
+    ask: dict[str, Any] = {"team_id": team_id}
+    if kind == NIGHT:
+        ask |= {"night": nba_date.isoformat(), "calls_since": nba_date.isoformat()}
+    elif kind == WEEKLY:
+        ask |= {"night": (nba_date - timedelta(days=1)).isoformat(),
+                "calls_since": (nba_date - timedelta(days=7)).isoformat()}
+    named = list(dict.fromkeys(e.player_id for e in taken))[:checkin_board.CARDS]
+    if named:
+        ask["players"] = named
+    return checkin_board.NAME, ask
 
 
 def acting_rules(rows: list[str], *, event: bool = False) -> str:
@@ -648,7 +657,7 @@ def ask_brief(team_id: int, what: str, due_at: datetime, asked_at: datetime, act
         f"{head}\n\nWhat they asked:\n\"{what}\"\n\n"
         "Do it now:\n"
         "- recall your notes on the team, then read what the ask needs (get_lineup, get_players, "
-        "get_automations, get_matchup, ...).\n"
+        "get_automations, get_matchup, ...; get_checkin_board is all of the team in one read).\n"
         "- If it calls for a change, propose it (propose_lineup, propose_move, or steer, set_lane or cancel_pickup) "
         "and log it as a change citing the chip; run your playbook's checks before an add or a drop. If nothing "
         "should change, log a hold and say why.\n"
@@ -781,7 +790,11 @@ async def _start(team_id: int, user_id: int, kind: str, nba_date: date, due_at: 
                    ask_brief(team_id, ask.what, _aware(ask.due_at), _aware(ask.created_at), acting))
         turn = agent.Turn(conversation_id=conversation_id, user_id=user_id, message=message,
                           history=conversations.History(), reservation_id=reservation_id,
-                          tools=agent.CHECKIN_TOOLS, allowed=agent.CHECKIN_ALLOWED, checkin_id=checkin_id,
+                          tools=agent.CHECKIN_TOOLS if ask is not None else agent.CHECKIN_RUN_TOOLS,
+                          allowed=agent.CHECKIN_ALLOWED if ask is not None else agent.CHECKIN_RUN_ALLOWED,
+                          # An ask is the user's errand and may need none of the board
+                          opening=() if ask is not None else (board_call(kind, team_id, nba_date, taken),),
+                          checkin_id=checkin_id,
                           live_chips=ask is not None, limits=agent.Limits.checkin())
     except Exception:
         get_logger().exception("ai_checkin_start_failed", checkin_id=checkin_id, team_id=team_id, kind=kind)
@@ -842,9 +855,12 @@ async def _run(turn: agent.Turn, header_line: str, checkin_id: int, team_id: int
             # Cancelled in its wait (a shutdown): no call went out, and the turn that would settle the
             # reservation and free the conversation never ran
             await _hand_back(turn, checkin_id)
+        elif result is None and not turn.asked:
+            # Cancelled in its opening lookups: the turn settled its own, but its events reached no one
+            await _release_events(checkin_id)
         ok = result is not None and result.outcome == "ok"
         state, reason = ((DONE, None) if ok else
-                         (FAILED, result.outcome if result is not None else "crashed" if began else "start_failed"))
+                         (FAILED, result.outcome if result is not None else "crashed" if turn.asked else "start_failed"))
         cost = result.cost if result is not None else turn.cost
         try:
             await _settle(checkin_id, state, reason, result.turn_id if result is not None else None, cost, _now())
@@ -862,20 +878,25 @@ async def _hand_back(turn: agent.Turn, checkin_id: int) -> None:
     """What a check-in that never made its first call took at its start, as a failed start gives it
     back: its spend reservation (nothing was spent), its events (for the next check-in) and its
     conversation."""
-    from services.ai import events
     try:
         if turn.reservation_id is not None:
             await spend.cancel(turn.reservation_id)
     except Exception:
         get_logger().exception("ai_checkin_reservation_cancel_failed", checkin_id=checkin_id)
-    try:
-        await events.release(checkin_id)
-    except Exception:
-        get_logger().exception("ai_checkin_events_release_failed", checkin_id=checkin_id)
+    await _release_events(checkin_id)
     try:
         await conversations.release(turn.conversation_id)
     except Exception:
         get_logger().exception("ai_checkin_conversation_release_failed", checkin_id=checkin_id)
+
+
+async def _release_events(checkin_id: int) -> None:
+    """The events a check-in took, given to the next one."""
+    from services.ai import events
+    try:
+        await events.release(checkin_id)
+    except Exception:
+        get_logger().exception("ai_checkin_events_release_failed", checkin_id=checkin_id)
 
 
 async def _freed(team_id: int, checkin_id: int) -> None:

@@ -18,6 +18,7 @@ from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from services import ask_flow, team_flow
 from services.ai import agent, automations, checkins, conversations, decisions, proposals, spend
+from services.ai.checkin_board import CheckinBoardInput
 from services.scheduled_pickup_service import et_at
 
 pytestmark = [pytest.mark.unit]
@@ -124,21 +125,34 @@ class TestBrief:
         assert text.startswith("[Morning check-in for team_id 23, about Tuesday 2026-11-10.")
         assert "It started on its schedule." in text
         assert "nothing you do reaches ESPN" in text and "log_decision" in text and "holds included" in text
-        assert "get_automations" in text
+        assert "the board" in text
 
     def test_each_kind_has_its_own_steps(self):
         assert "The user asked for it from the AI desk." in checkins.brief("pre_lock", TUE, 23, manual=True)
         assert "get_league" in checkins.brief("weekly", MON, 23, manual=False)
         night = checkins.brief("night", MON, 23, manual=False)
-        assert "get_decisions" in night and "Monday 2026-11-09" in night
-        # Its own steps, not the closing advice every kind ends with, which names get_players too
-        assert "get_players" in checkins._STEPS["night"] and "no box score" in checkins._STEPS["night"]
+        assert "`decisions`" in night and "`night`" in night and "Monday 2026-11-09" in night
+        assert "left unjudged" in night
         assert "propose_lineup" in checkins.brief("pre_lock", TUE, 23, manual=False)
 
     def test_every_kind_says_how_far_to_read_after_its_steps(self):
         for kind in checkins._STEPS:
             text = checkins.brief(kind, TUE, 23, manual=False)
             assert text.index(checkins._STEPS[kind]) < text.index(checkins._READING) < text.index("End with a short note")
+
+    def test_every_kind_but_an_ask_opens_with_its_board(self):
+        def ask(kind, day, taken=()):
+            name, given = checkins.board_call(kind, 23, day, taken)
+            assert name == "get_checkin_board"
+            CheckinBoardInput.model_validate(given)
+            return given
+        assert ask("morning", TUE) == ask("pre_lock", TUE) == {"team_id": 23}
+        # The night looks back on its own day, the week's first morning on last night and all of last week's calls
+        assert ask("night", MON) == {"team_id": 23, "night": "2026-11-09", "calls_since": "2026-11-09"}
+        assert ask("weekly", MON) == {"team_id": 23, "night": "2026-11-08", "calls_since": "2026-11-02"}
+        # A card for whoever its events name, once each and no more than a board has
+        named = [SimpleNamespace(player_id=pid) for pid in (7, 9, 7, *range(20, 40))]
+        assert ask("event", TUE, named)["players"] == [7, 9, *range(20, 28)]
 
     def test_the_title_says_the_kind_and_the_day(self):
         assert checkins.title_of("night", MON) == "Night follow-up · Mon Nov 9"
@@ -556,7 +570,8 @@ class TestStart:
         assert starting.created == [(42, 23, "checkin", "Morning check-in · Tue Nov 10")]
         turn, header_line, checkin_id = starting.launched[0]
         assert (checkin_id, header_line) == (7, "[header 23 31]")
-        assert turn.tools is agent.CHECKIN_TOOLS and turn.allowed == agent.CHECKIN_ALLOWED
+        assert turn.tools is agent.CHECKIN_RUN_TOOLS and turn.allowed == agent.CHECKIN_RUN_ALLOWED
+        assert turn.opening == (("get_checkin_board", {"team_id": 23}),)
         assert turn.checkin_id == 7 and turn.reservation_id == 55 and turn.conversation_id == 31
         assert turn.limits == agent.Limits.checkin()
         assert turn.message.startswith("[Morning check-in for team_id 23")
@@ -724,6 +739,7 @@ class TestStagger:
 
         async def run_turn(turn, emit, *, header_line):
             turns.append(header_line)
+            turn.asked = True
 
         async def cancel(reservation_id):
             handed.append(("reservation", reservation_id))
@@ -748,8 +764,8 @@ class TestStagger:
         monkeypatch.setattr(conversations, "release", release)
         monkeypatch.setattr(checkins, "_settle", settle)
         monkeypatch.setattr(checkins, "_after", after)
-        leader = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=55, conversation_id=31)
-        follower = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32)
+        leader, follower = (SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=r,
+                                            conversation_id=c, asked=False) for r, c in ((55, 31), (56, 32)))
         run(checkins._run(leader, "[a]", 7, 23, "morning"))
         with pytest.raises(asyncio.CancelledError):
             run(checkins._run(follower, "[b]", 8, 24, "morning"))
@@ -757,6 +773,40 @@ class TestStagger:
         assert turns == ["[a]"]
         assert handed == [("reservation", 56), ("events", 8), ("conversation", 32)]
         assert settled[-1] == (8, "failed", "start_failed", None, 0)
+
+    @pytest.mark.parametrize("asked, handed, reason", [(False, [("events", 7)], "start_failed"), (True, [], "crashed")])
+    def test_one_cancelled_in_its_opening_reads_hands_its_events_back(self, monkeypatch, asked, handed, reason):
+        """The turn settles its own spend and conversation. Once the model has been called it may have acted
+        on the events, so they stay its own."""
+        from services.ai import events
+        given, settled = [], []
+
+        async def run_turn(turn, emit, *, header_line):
+            turn.asked = asked
+            raise asyncio.CancelledError  # a shutdown, mid-turn
+
+        async def release_events(checkin_id):
+            given.append(("events", checkin_id))
+
+        async def never(*args):
+            raise AssertionError("the turn's own to settle")
+
+        async def settle(checkin_id, st, reason, turn_id, cost, now):
+            settled.append((checkin_id, st, reason))
+
+        async def after(team_id, user_id):
+            pass
+        monkeypatch.setattr(agent, "run_turn", run_turn)
+        monkeypatch.setattr(spend, "cancel", never)
+        monkeypatch.setattr(conversations, "release", never)
+        monkeypatch.setattr(events, "release", release_events)
+        monkeypatch.setattr(checkins, "_settle", settle)
+        monkeypatch.setattr(checkins, "_after", after)
+        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32,
+                               asked=False)
+        with pytest.raises(asyncio.CancelledError):
+            run(checkins._run(turn, "[b]", 7, 23, "event"))
+        assert given == handed and settled == [(7, "failed", reason)]
 
     def test_one_cancelled_while_asking_who_leads_still_raises_its_cancel(self, monkeypatch):
         """A cancel during the shared leader's lookup (before any wait is known) is the cancel the
@@ -778,7 +828,8 @@ class TestStagger:
         monkeypatch.setattr(events, "release", handed_back)
         monkeypatch.setattr(conversations, "release", handed_back)
         monkeypatch.setattr(checkins, "_settle", settle)
-        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32)
+        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32,
+                               asked=False)
         with pytest.raises(asyncio.CancelledError):
             run(checkins._run(turn, "[b]", 8, 24, "morning"))
         assert settled == [(8, "failed", "start_failed")]
