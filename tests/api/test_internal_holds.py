@@ -7,7 +7,6 @@ the shape the Week desk reads and every documented status are exercised.
 
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -25,15 +24,6 @@ def hold_row(**kw):
                 reason="Out with a hamstring through Tuesday", applied_by="user", proposal_id_id=41, created_at=AT)
     base.update(kw)
     return SimpleNamespace(**base)
-
-
-@pytest.fixture
-def owned(monkeypatch):
-    from api import deps
-    from services import user_sync_service
-    user = MagicMock(); user.user_id = 42
-    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
-    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
 
 
 @pytest.fixture

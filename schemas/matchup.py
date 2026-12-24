@@ -1,4 +1,4 @@
-from pydantic import BaseModel, PrivateAttr
+from pydantic import PrivateAttr
 from typing import Any, Literal, Optional
 from .common import ApiModel, BaseResponse
 

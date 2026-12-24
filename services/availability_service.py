@@ -28,15 +28,6 @@ log = get_logger("availability")
 # The verdicts that keep a player off the floor, or likely do
 SITS = frozenset({"out", "doubtful"})
 
-# The source that decided a verdict, in words (decided_by)
-SOURCE_WORDS = {
-    "nba_report": "the NBA injury report",
-    "nba_boxscore": "the NBA box score",
-    "espn_injuries": "ESPN's injury list",
-    "espn_fantasy": "ESPN fantasy",
-    "news_claim": "a news report",
-}
-
 # How many players and days one read may name (both rosters of a matchup, a week of days)
 MAX_PLAYERS = 60
 MAX_DAYS = 14

@@ -4,8 +4,6 @@ GET /v1/internal/teams/{id}/actions over the test app: ownership via the usual
 service replaced per test. The route only hydrates the league and hands it on.
 """
 
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -30,15 +28,6 @@ ROW = DailyAction(
 RESULT = DailyActionsResp(status=ApiStatus.SUCCESS, message="1 action(s) today", data=DailyActionsData(
     lineup=BOARD, roster_version="v1", scoring_period_id=1, nba_date="2026-10-20", can_write=True,
     actions=[ROW], streamers_error="day_mismatch"))
-
-
-@pytest.fixture
-def owned(monkeypatch):
-    from api import deps
-    from services import user_sync_service
-    user = MagicMock(); user.user_id = 42
-    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
-    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
 
 
 def _league(monkeypatch, league_info):

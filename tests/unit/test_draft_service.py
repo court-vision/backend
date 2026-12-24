@@ -488,6 +488,7 @@ def test_a_finished_draft_reports_no_next_turn_rather_than_a_round_it_never_play
     assert done.next_overall_pick == 53 and done.total_picks == 52
 
 
+@pytest.mark.unit
 def test_the_last_pick_closes_a_draft_of_known_length_only():
     session = SimpleNamespace(pick_order=[1, 2, 3, 4], rounds=2, status="active", completed_at=None)
     assert DraftService._closes_draft(session, 7) is False
@@ -501,6 +502,7 @@ def test_the_last_pick_closes_a_draft_of_known_length_only():
     assert len(fields) == 2
 
 
+@pytest.mark.unit
 def test_a_pick_sits_where_espn_says_when_its_team_is_known():
     from services.draft_service import pick_placement, seat_of
 
@@ -562,6 +564,7 @@ def test_normalize_punts_dedupes_lowercases_and_reports_the_unknown():
     assert normalize_punts(["pts"], []) == ([], ["pts"])
 
 
+@pytest.mark.unit
 def test_a_points_league_has_nothing_to_punt():
     from services.draft_service import punt_options
 

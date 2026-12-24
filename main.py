@@ -97,7 +97,7 @@ async def lifespan(app: FastAPI):
             timings = asyncio.create_task(request_timings.keep_writing())
             # Each worker's round trip to Postgres and Redis, for the timings' wire estimate.
             trips = asyncio.create_task(round_trips.keep_measuring())
-        # The Rust optimizer shadow's comparisons, for the same page (services/optimizer_shadows.py).
+        # Failed calls to the features service, for the same page (services/optimizer_shadows.py).
         shadows = asyncio.create_task(optimizer_shadows.keep_writing())
         yield
     finally:

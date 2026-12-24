@@ -14,7 +14,7 @@ from services import round_trips
 def fresh(monkeypatch):
     monkeypatch.setattr(round_trips, "_samples", {b: round_trips.deque(maxlen=round_trips.SAMPLES)
                                                   for b in request_timing.ROUND_TRIP_BUCKETS})
-    before = request_timing.round_trips()
+    before = dict(request_timing._round_trips)
     yield
     for bucket in request_timing.ROUND_TRIP_BUCKETS:
         request_timing.set_round_trip(bucket, before.get(bucket))
@@ -26,7 +26,7 @@ def test_the_round_trip_is_the_median_of_the_last_pings_so_one_slow_ping_moves_n
         trip = round_trips.note("postgres", ms)
 
     assert trip == 1.0
-    assert request_timing.round_trips()["postgres"] == 1.0
+    assert request_timing._round_trips["postgres"] == 1.0
 
 
 @pytest.mark.unit
@@ -58,7 +58,7 @@ async def test_measure_pings_both_and_a_failed_ping_keeps_the_last_estimate(monk
 
     monkeypatch.setattr(round_trips.shared_state, "ping_ms", down)
     assert await round_trips.measure() == {"postgres": 2.0}
-    assert request_timing.round_trips()["redis"] == 0.7
+    assert request_timing._round_trips["redis"] == 0.7
 
 
 @pytest.mark.unit

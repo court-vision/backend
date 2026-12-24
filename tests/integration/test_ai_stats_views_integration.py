@@ -1,5 +1,5 @@
 """
-Integration: the data behind query_stats (docs/QUERY_STATS_PLAN.md step 1).
+Integration: the data behind query_stats.
 
 Migration 0036's views against the real schema: game_no counts played games
 per player, season and season type; the Cup final is a regular-season game;

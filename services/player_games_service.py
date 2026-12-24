@@ -7,10 +7,9 @@ from cv_core.season import previous_season
 from core.settings import settings
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.player_game_stats import PlayerGameStats
-from cv_core.db.models.nba.games import Game
 from db.base import DB_RUNTIME_ERRORS, db_operation
 from schemas.common import ApiStatus
-from schemas.player_games import PlayerGamesResp, PlayerGamesData, GameLog
+from schemas.player_games import PlayerGamesResp, PlayerGamesData
 from services.game_context import GameContext
 
 
@@ -53,28 +52,7 @@ class PlayerGamesService:
 
             fixtures = GameContext.for_rows(games)
 
-            game_logs = [
-                GameLog(
-                    date=g.game_date.isoformat(),
-                    **fixtures.of(g),
-                    **fixtures.score(g),
-                    fpts=g.fpts,
-                    pts=g.pts,
-                    reb=g.reb,
-                    ast=g.ast,
-                    stl=g.stl,
-                    blk=g.blk,
-                    tov=g.tov,
-                    min=g.min,
-                    fgm=g.fgm,
-                    fga=g.fga,
-                    fg3m=g.fg3m,
-                    fg3a=g.fg3a,
-                    ftm=g.ftm,
-                    fta=g.fta,
-                )
-                for g in games
-            ]
+            game_logs = [fixtures.log(g) for g in games]
 
             # Get current team from most recent game
             current_team = games[0].team_id if games else None

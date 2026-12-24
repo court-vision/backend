@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta
+from datetime import date
 from types import SimpleNamespace
 
-import pytz
 
 from cv_core.logging import get_logger
 from cv_core.season import previous_season
@@ -28,13 +27,11 @@ from schemas.teams import (
 )
 from services.game_chance import with_chances
 from services.game_detail_service import score_history as score_history_for
+from services.games_service import _GAME_STATUS_MAP
 from services.providers.blocking import run_blocking_provider
 
 
 from cv_core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
-
-
-_GAME_STATUS_MAP = {1: "scheduled", 2: "in_progress", 3: "final"}
 
 
 def _game_dict(game) -> dict:
@@ -136,7 +133,7 @@ class NBATeamLiveGameService:
         )
 
     @staticmethod
-    def _live_extras(game: dict, status: str, team_id: str, player_ids: set[int]) -> dict:
+    def _live_extras(game: dict, status: str, player_ids: set[int]) -> dict:
         home_performers: list[TopPerformer] = []
         away_performers: list[TopPerformer] = []
         if game["game_id"] and status in ("in_progress", "final"):
@@ -186,18 +183,12 @@ class NBATeamLiveGameService:
                             status = _GAME_STATUS_MAP.get(box.get("gameStatus", 1), status)
                             home_periods = [row.get("score", 0) for row in home.get("periods", [])]
                             away_periods = [row.get("score", 0) for row in away.get("periods", [])]
-                        else:
-                            snapshot = await run_db(
-                                "nba_team.live_snapshot", NBATeamLiveGameService._latest_live_snapshot, game["game_id"]
-                            )
-                            if snapshot:
-                                home_score, away_score = snapshot.home_score, snapshot.away_score
-                                period, game_clock = snapshot.period, snapshot.game_clock
-                                status = _GAME_STATUS_MAP.get(snapshot.game_status, status)
                     except DB_RUNTIME_ERRORS:
                         raise
                     except Exception as exc:
                         log.warning("live_box_score_fetch_failed", error=str(exc), game_id=game["game_id"])
+                        box = None
+                    if not box:
                         snapshot = await run_db(
                             "nba_team.live_snapshot", NBATeamLiveGameService._latest_live_snapshot, game["game_id"]
                         )
@@ -208,7 +199,7 @@ class NBATeamLiveGameService:
 
                 extras = await run_db(
                     "nba_team.live_extras", NBATeamLiveGameService._live_extras,
-                    game, status, team_id, context["player_ids"],
+                    game, status, context["player_ids"],
                 )
                 score_history = extras["score_history"]
                 if game["game_id"]:

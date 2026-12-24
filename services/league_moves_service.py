@@ -48,8 +48,7 @@ async def _read(league_info: LeagueInfo, today: date):
     if read.league.mine is None:
         raise BadRequestError("LEAGUE_MOVE_NO_TEAM", "Court Vision could not tell which team in this league is yours")
     rostered = {e.player_id for _, _, es in read.entries for e in es}
-    pool = await run_db("league_moves.free_agents", lvs.value_free_agents, listed or [], league_info, read.snapshot,
-                        rostered)
+    pool = await run_db("league_moves.free_agents", lvs.value_free_agents, listed or [], read.snapshot, rostered)
     return read, [p for _, p in pool], listed is not None
 
 

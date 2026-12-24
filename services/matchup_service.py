@@ -11,9 +11,6 @@ from services.scoring.resolver import resolve_scoring_for_team
 from schemas.matchup import CategoryTeamScore
 from services.providers import get_provider_adapter
 from services.matchup_history_service import MatchupHistoryService
-# Compatibility exports for tests/scripts that patch provider clients at this module boundary.
-from services.espn_service import EspnService
-from services.yahoo_service import YahooService
 from services.team_service import TeamService
 from schemas.matchup import (
     MatchupResp,
@@ -22,10 +19,6 @@ from schemas.matchup import (
     LiveMatchupTeam,
     LiveMatchupPlayer,
     PlayerLiveStats,
-    DailyMatchupData,
-    DailyMatchupTeam,
-    DailyMatchupPlayerStats,
-    DailyMatchupFuturePlayer,
 )
 from schemas.common import ApiStatus
 from cv_core.db.models.stats.daily_matchup_score import DailyMatchupScore
@@ -113,7 +106,7 @@ class MatchupService(MatchupHistoryService):
         Get current matchup data for a saved team.
 
         Args:
-            user_id: The user's ID (for authorization)
+            user_id: Not read here: the caller checks that the team is this user's
             team_id: The saved team's ID
             avg_window: Averaging window for projections
 

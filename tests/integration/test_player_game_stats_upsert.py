@@ -8,7 +8,7 @@ id the schedule has not caught up with, and a row written before its id was
 known.
 """
 
-from datetime import date, datetime
+from datetime import date
 
 import pytest
 

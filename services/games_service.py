@@ -20,9 +20,8 @@ core/live_age.py), so a screen can time its next read to the next write.
 """
 
 from collections.abc import Mapping
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
-import pytz
 
 from cv_core.schedule_service import get_upcoming_games_on_date
 from core.live_age import live_age_ms

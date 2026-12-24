@@ -15,7 +15,7 @@ from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.live_game_score_snapshots import LatestSnapshot, LiveGameScoreSnapshot
 from cv_core.db.models.nba.teams import NBATeam
 from schemas.common import ApiStatus
-from services import game_detail_service, games_service
+from services import games_service
 from services.game_detail_service import score_history
 from services.games_service import GamesService
 

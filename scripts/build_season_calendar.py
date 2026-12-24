@@ -140,10 +140,6 @@ def fmt_mdy(d: date) -> str:
     return d.strftime("%m/%d/%Y")
 
 
-def parse_mdy(value: str) -> date:
-    return datetime.strptime(value, "%m/%d/%Y").date()
-
-
 def daterange(start: date, end: date) -> Iterator[date]:
     """Inclusive range of dates."""
     d = start

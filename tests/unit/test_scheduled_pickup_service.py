@@ -26,7 +26,7 @@ from services import fantasy_writer_client, pickup_flow
 from services import lineup_editor_service as editor
 from services import roster_transaction_service as txn
 from services import scheduled_pickup_service as svc
-from services.espn_service import PoolEntry
+from services.espn_service import EspnService, PoolEntry
 from services.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable, WriterResult
 from services.lineup_read_service import LineupReadService
 from services.stream_lane_service import StreamLaneService
@@ -162,7 +162,7 @@ def h(monkeypatch):
         return h.held
 
     monkeypatch.setattr(LineupReadService, "read", staticmethod(fake_read))
-    monkeypatch.setattr(txn.EspnService, "get_player_pool_entries", staticmethod(fake_pool))
+    monkeypatch.setattr(EspnService, "get_player_pool_entries", staticmethod(fake_pool))
     monkeypatch.setattr(fantasy_writer_client, "apply_transaction", fake_txn)
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", fake_lineup)
     for module in (svc, txn, editor):

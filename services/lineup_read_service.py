@@ -32,8 +32,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
 from typing import Any, Literal, Mapping, Optional
 
-import pytz
-
+from cv_core.nba_calendar import EASTERN
 from cv_core.errors import BadRequestError
 from services.providers.capabilities import ProviderCapabilityMissing
 from cv_core.logging import get_logger
@@ -47,12 +46,11 @@ from services.espn_team_match import persist_espn_identity
 from services.espn_service import EspnService
 from services.lineup_planner import OUT_STATUSES
 from services.matchup_days import index_games
-from services.nba_id_resolver import nba_ids_by_espn_id
+from services.providers.identity import nba_ids_by_espn_id
 from cv_core import schedule_service
 from services import espn_trim
 from cv_core.espn_vocab import POSITION_MAP, PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 
-EASTERN = pytz.timezone("US/Eastern")
 LINEUP_VIEWS = ["mTeam", "mRoster", "mSettings"]
 # Rendering order for slot rows; combo slots appear only when the league uses them.
 SLOT_ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
@@ -319,11 +317,11 @@ class LineupReadService:
 
         now_et = (now or datetime.now(EASTERN)).astimezone(EASTERN)
         if scoring_period_id is None:
-            period, source, nba_date = LineupReadService._resolve_period(parsed.scoring_period_id, now_et)
+            period, source, nba_date = LineupReadService._resolve_period(parsed.scoring_period_id)
             current = period
         else:
             # The payload's top-level period is the echo of our request; today is in `status`.
-            current, source, today = LineupReadService._resolve_period(parsed.current_scoring_period_id, now_et)
+            current, source, today = LineupReadService._resolve_period(parsed.current_scoring_period_id)
             period, nba_date = LineupReadService._requested_period(
                 scoring_period_id, current, today, parsed.final_scoring_period_id)
 
@@ -415,7 +413,7 @@ class LineupReadService:
         return state.model_copy(update={"players": players})
 
     @staticmethod
-    def _resolve_period(provider_period: Optional[int], now_et: datetime):
+    def _resolve_period(provider_period: Optional[int]):
         """(scoring_period_id, source, nba_date) — ESPN's period first, the calendar second."""
         fantasy_today = schedule_service.get_nba_today()
         calendar_period = schedule_service.season_day(fantasy_today)

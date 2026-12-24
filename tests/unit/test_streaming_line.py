@@ -29,9 +29,11 @@ TUE = date(2026, 12, 1)
 EVERYONE = frozenset({"ATL", "BOS", "DEN"})
 
 
-def proj(name, team, value, timeline=(), slot=None):
-    return lp.ProjPlayer(name=name, team=team, value=value, slots=frozenset({"UT"}), timeline=tuple(timeline),
-                         slot=slot)
+PER_GAME = {"Star": 30, "Depth": 8, "Hurt": 25}
+
+
+def proj(name, team, slot=None):
+    return lp.ProjPlayer(name=name, team=team, slots=frozenset({"UT"}), slot=slot)
 
 
 # ------------------------------- the service's pieces ------------------------------- #
@@ -60,7 +62,7 @@ def test_the_pool_leaves_out_the_out_and_dates_a_waiver_claim():
     fa = lambda pid, injury=None, status="free_agent", until=None: SimpleNamespace(
         player_id=pid, injury_status=injury, acquisition_status=status, waivers_until=until,
         valid_positions=["PG", "G", "UT1"])
-    p = proj("X", "ATL", 10)
+    p = proj("X", "ATL")
     out = sls.free_agents_for([(fa(1), p), (fa(2, "OUT"), p), (fa(3, status="waivers", until=TUE), p),
                                (fa(4, status="waivers"), p)])
     assert [(f.espn_id, f.available_on) for f in out] == [(1, None), (3, TUE + timedelta(1))]
@@ -116,15 +118,15 @@ def _fake(monkeypatch, listed, *, acq=GAME_DAY_ADDS):
         return [LaneDay(p, base_date + timedelta(p - base_period), EVERYONE,
                         datetime(2026, 12, 1, 0, 0, tzinfo=timezone.utc) + timedelta(p)) for p in range(start, end + 1)]
 
-    roster = (proj("Star", "ATL", 30, slot="UT"), proj("Depth", "BOS", 8, slot="BE"), proj("Hurt", "DEN", 25, slot="IR"))
+    roster = (proj("Star", "ATL", slot="UT"), proj("Depth", "BOS", slot="BE"), proj("Hurt", "DEN", slot="IR"))
     monkeypatch.setattr(lps, "read_points_league", read)
     monkeypatch.setattr(lvs, "read_free_agents", free)
     monkeypatch.setattr(EspnService, "resolve_team", staticmethod(lambda info, teams: teams[0]))
     monkeypatch.setattr(lps, "parse_inputs", lambda payload, mine: ([], [], entries))
-    monkeypatch.setattr(lps, "value_players", lambda rosters, info, today: (
+    monkeypatch.setattr(lps, "value_players", lambda rosters, today: (
         (lp.Roster(1, "Atlas", roster),), SimpleNamespace(as_of=TUE)))
-    monkeypatch.setattr(lvs, "value_free_agents", lambda fas, info, snap, rostered: [
-        (f, proj(f.name, f.team, f.avg_points)) for f in fas])
+    monkeypatch.setattr(lvs, "value_free_agents", lambda fas, snap, rostered: [
+        (f, proj(f.name, f.team)) for f in fas])
     monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(weeks))
     monkeypatch.setattr(sls, "run_db", direct)
     monkeypatch.setattr(lps, "run_db", direct)
@@ -154,7 +156,7 @@ def rust_line(line, roster, *, holder=102, line_value=20.0, as_of="2026-12-01"):
             "worth": [[p["espn_id"], 0.0 if p["espn_id"] == holder else 10.0] for p in line["players"]]})
     return whole(features.LeagueLine, {
         "matchups": matchups, "solves": 9,
-        "players": [{"espn_id": sent["espn_id"], "nba_team": p.team, "per_game": p.value, "projected": True}
+        "players": [{"espn_id": sent["espn_id"], "nba_team": p.team, "per_game": PER_GAME[p.name], "projected": True}
                     for sent, p in zip(line["players"], roster)],
         "engine": {"version": 7, "as_of": as_of}, "ms": 40.0})
 

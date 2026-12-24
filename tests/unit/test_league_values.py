@@ -17,7 +17,6 @@ from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
 from services import league_values_service as lvs
-from services.live_projection import Run
 from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
@@ -34,9 +33,13 @@ def full_week(number, start, teams=ALL):
     return week(number, start, [teams] * 7)
 
 
-def player(name, team, value, slots=("UT",), chance=1.0, timeline=(), projected=True, slot=None, unplayed=False):
-    return lp.ProjPlayer(name=name, team=team, value=value, slots=frozenset(slots), chance=chance,
-                         timeline=tuple(timeline), projected=projected, slot=slot, unplayed=unplayed)
+PRICED = {}                                      # each player's points a game and chance to play, by name
+
+
+def player(name, team, value, slots=("UT",), chance=1.0, projected=True, slot=None, unplayed=False):
+    PRICED[name] = (value, chance)
+    return lp.ProjPlayer(name=name, team=team, slots=frozenset(slots), projected=projected, slot=slot,
+                         unplayed=unplayed)
 
 
 # ------------------------------- a day's seats ------------------------------- #
@@ -126,37 +129,30 @@ def test_a_free_agent_list_that_doesn_t_load_is_none(monkeypatch):
     assert asyncio.run(lvs.read_free_agents(info)) is None
 
 
-def test_free_agents_are_valued_off_the_live_projection_and_else_play_no_games(monkeypatch):
+def test_a_free_agent_the_live_projection_does_not_carry_is_marked_unprojected(monkeypatch):
     from services import live_projection
-    from services.player_value_service import PlayerValueService
     from services.providers import identity
-    from services.scoring.models import StatLine
 
-    monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(
-        lambda info: SimpleNamespace(points=SimpleNamespace(score=lambda line: line.pts * 1.0))))
     monkeypatch.setattr(identity, "nba_ids_by_espn_id", lambda ids: {201: 1, 204: 4, 205: 5})
-    timeline = (Run(MON, MON + timedelta(60), 30, 0.8),)
-    snapshot = live_projection.LiveSnapshot(as_of=MON, version="v", players={
-        1: live_projection.LivePlayer(player_id=1, name="Live", espn_id=201, name_normalized="live", team="DEN",
-                                      line=StatLine(pts=24.0), games=27.0, timeline=timeline)})
+    snapshot = live_projection.LiveSnapshot(as_of=MON, players={
+        1: live_projection.LivePlayer(player_id=1, name="Live", espn_id=201, name_normalized="live", team="DEN")})
     fa = lambda pid, name, team, avg, injury=None, source="rolling": SimpleNamespace(
         player_id=pid, name=name, team=team, avg_points=avg, injury_status=injury, value_source=source,
         valid_positions=["PG", "G", "UT1", "UT2"])
     listed = [fa(201, "Live", "DEN", 20.0), fa(202, "Stored", "BOS", 15.0), fa(203, "Hurt", "CHI", 18.0, "OUT"),
               fa(101, "Rostered", "ATL", 30.0), fa(204, "Idle", "ORL", 42.1, source="baseline"),
               fa(205, "Debut", "MIA", 25.0)]
-    info = SimpleNamespace(model_copy=lambda update: None)
-    out = lvs.value_free_agents(listed, info, snapshot, {101})
+    out = lvs.value_free_agents(listed, snapshot, {101})
     assert [f.name for f, _ in out] == ["Live", "Stored", "Hurt", "Idle", "Debut"]   # ESPN's stale rostered one left out
     live, stored, hurt, idle, debut = (p for _, p in out)
-    assert (live.value, live.team, live.timeline, live.projected, live.player_id) == (24.0, "DEN", timeline, True, 1)
+    assert (live.team, live.projected, live.player_id) == ("DEN", True, 1)
     assert live.slots == {"PG", "G", "UT"} and lv.positions(live.slots) == ["PG"]
     # one the morning's projection doesn't carry plays no games: no stored average stands in
     # (Rust plan step 7e), whatever ESPN lists him at
     for p, nba in ((stored, None), (hurt, None), (idle, 4), (debut, 5)):
-        assert (p.value, p.chance, p.projected, p.player_id) == (0.0, 0.0, False, nba)
+        assert (p.projected, p.player_id) == (False, nba)
     # with no snapshot this morning nobody is priced
-    assert all(p.value == 0.0 and p.chance == 0.0 for _, p in lvs.value_free_agents(listed, info, None, {101}))
+    assert not any(p.projected for _, p in lvs.value_free_agents(listed, None, {101}))
 
 
 def _fake_reads(monkeypatch, listed, today_left=None, unplayed=()):
@@ -186,7 +182,7 @@ def _fake_reads(monkeypatch, listed, today_left=None, unplayed=()):
     league = priced_league()
     free_agents = []
 
-    def value(fas, info, snap, rostered):
+    def value(fas, snap, rostered):
         free_agents[:] = [player(f.name, f.team, f.avg_points, slots=("PG", "UT"), projected=False,
                                  chance=0.0 if f.name in unplayed else 1.0, unplayed=f.name in unplayed)
                           for f in fas]
@@ -201,7 +197,7 @@ def _fake_reads(monkeypatch, listed, today_left=None, unplayed=()):
     monkeypatch.setattr(lvs, "read_free_agents", free)
     monkeypatch.setattr(EspnService, "resolve_team", staticmethod(lambda info, teams: {"id": 1}))
     monkeypatch.setattr(lps, "parse_inputs", lambda payload, mine: ([], [], entries))
-    monkeypatch.setattr(lps, "value_players", lambda rosters, info, today: (league.rosters, None))
+    monkeypatch.setattr(lps, "value_players", lambda rosters, today: (league.rosters, None))
     monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(WEEKS))
     monkeypatch.setattr(lps, "games_left_today", left)
     monkeypatch.setattr(lvs, "run_db", direct)
@@ -221,12 +217,13 @@ def rust_priced(league, free_agents, window):
     """The service's answer: each player at his value a game for four games at his chance, ranked by
     that (the pricing itself is the features service's own)."""
     rows = [p for r in league.rosters for p in r.players] + list(free_agents)
-    worth = {id(p): round(4 * p.chance * p.value, 1) for p in rows}
+    worth = {id(p): round(4 * PRICED[p.name][1] * PRICED[p.name][0], 1) for p in rows}
     rank = {id(p): n for n, p in enumerate(sorted(rows, key=lambda p: -worth[id(p)]), 1)}
 
     def price(p, started):
-        return {"per_game": p.value, "team_games": 4, "games": 4.0 * p.chance, "value": worth[id(p)],
-                "season_games": 20.0 * p.chance, "season_value": 5 * worth[id(p)], "started": started,
+        value, chance = PRICED[p.name]
+        return {"per_game": value, "team_games": 4, "games": 4.0 * chance, "value": worth[id(p)],
+                "season_games": 20.0 * chance, "season_value": 5 * worth[id(p)], "started": started,
                 "window_rank": rank[id(p)], "season_rank": rank[id(p)], "projected": p.projected,
                 "unplayed": p.unplayed, "team": p.team}
 

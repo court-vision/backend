@@ -1,9 +1,9 @@
 from datetime import date
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from typing import Optional
-from .common import ApiModel, BaseRequest, BaseResponse
+from .common import ApiModel, BaseResponse
 from .espn import AcquisitionStatus, ValueKind
 
 

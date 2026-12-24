@@ -8,19 +8,17 @@ from schemas.matchup import (
 )
 from datetime import timedelta
 
+from services.matchup_days import comparison_to_schema
 from services.providers.identity import nba_ids_by_name_and_team
-from services.player_service import _normalize_name
 from services.player_value_service import PlayerValueService
 from services.providers.http import provider_get
 from cv_core.schedule_service import get_current_matchup, get_nba_today, get_remaining_games, season_day
 from services.scoring.providers.yahoo_settings import parse_yahoo_matchup_categories
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
-from services.yahoo.rosters import YahooRosterService
-from cv_core.yahoo_helpers import (
-    YAHOO_POSITION_MAP, normalize_team_abbr, parse_yahoo_player_positions, parse_yahoo_team_key,
-)
-
-YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
+from services.yahoo.oauth import YAHOO_API_BASE
+from services.yahoo.rosters import YahooRosterService, _players
+from cv_core.transformers import normalize_name
+from cv_core.yahoo_helpers import YAHOO_POSITION_MAP, parse_yahoo_team_key
 
 
 class YahooMatchupService(YahooRosterService):
@@ -168,14 +166,14 @@ class YahooMatchupService(YahooRosterService):
 
         # Fetch our team roster
         our_roster, our_priced = await cls._fetch_roster_for_matchup(
-            team_key, access_token, avg_window, scoring, days_left
+            team_key, access_token, scoring, days_left
         )
 
         # Fetch opponent roster if we have their team key
         opponent_roster, opponent_priced = [], True
         if opponent_team_key:
             opponent_roster, opponent_priced = await cls._fetch_roster_for_matchup(
-                opponent_team_key, access_token, avg_window, scoring, days_left
+                opponent_team_key, access_token, scoring, days_left
             )
 
         # Projected scores: each starter's expected points on the days left (the pricing engine's)
@@ -189,7 +187,6 @@ class YahooMatchupService(YahooRosterService):
         category_comparison = projected_category_comparison = None
         your_cat_schema = opp_cat_schema = None
         if scoring.is_categories and scoring.categories is not None:
-            from services.espn_service import EspnService
             cats = scoring.categories
             parsed = parse_yahoo_matchup_categories(current_matchup, team_key, cats.categories)
             if parsed is None:
@@ -206,7 +203,7 @@ class YahooMatchupService(YahooRosterService):
                 lines = projected_lines.get(id(roster), {})
                 out = []
                 for p in roster:
-                    line = lines.get(_normalize_name(p.name))
+                    line = lines.get(normalize_name(p.name))
                     counts = p.lineup_slot not in ("IR", "IL", "IL+", "BE") and not p.injured
                     if line is not None:
                         # Kept for the what-if projection (services.matchup_projection)
@@ -226,8 +223,8 @@ class YahooMatchupService(YahooRosterService):
             }
             proj_cmp = cats.compare(cats.project(your_cat, proj_inputs(our_roster)),
                                     cats.project(opp_cat, proj_inputs(opponent_roster)))
-            category_comparison = EspnService._comparison_schema(current_cmp)
-            projected_category_comparison = EspnService._comparison_schema(proj_cmp)
+            category_comparison = comparison_to_schema(current_cmp)
+            projected_category_comparison = comparison_to_schema(proj_cmp)
             your_cat_schema = CategoryTeamScore(**your_cat.__dict__)
             opp_cat_schema = CategoryTeamScore(**opp_cat.__dict__)
             our_score, opponent_score = float(your_cat.wins), float(your_cat.losses)
@@ -296,7 +293,6 @@ class YahooMatchupService(YahooRosterService):
     async def _fetch_roster_for_matchup(cls, 
         team_key: str,
         access_token: str,
-        avg_window: str,
         scoring: ResolvedScoring | None = None,
         days_left: list | tuple = (),
     ) -> tuple[list[MatchupPlayerResp], bool]:
@@ -306,7 +302,6 @@ class YahooMatchupService(YahooRosterService):
         Args:
             team_key: Yahoo team key
             access_token: Valid Yahoo access token
-            avg_window: Averaging window for stats
             scoring: The league's resolved scoring (default points scoring when omitted)
             days_left: The matchup's days still to play; each player's projected points are
                 the pricing engine's expected points summed over them
@@ -319,87 +314,13 @@ class YahooMatchupService(YahooRosterService):
 
         data = await provider_get("yahoo", endpoint, headers=headers, expect_key="fantasy_content")
 
-        # Parse roster
         parsed_players = []
-        fantasy_content = data.get("fantasy_content", {})
-        team = fantasy_content.get("team", [])
-
-        for item in team:
-            if isinstance(item, dict) and "roster" in item:
-                roster = item["roster"]
-                players_data = roster.get("0", {}).get("players", {})
-
-                if isinstance(players_data, dict):
-                    players_iter = players_data.items()
-                elif isinstance(players_data, list):
-                    players_iter = enumerate(players_data)
-                else:
-                    continue
-
-                for player_key, player_data in players_iter:
-                    if player_key == "count":
-                        continue
-                    if isinstance(player_data, dict) and "player" in player_data:
-                        player_info = player_data["player"]
-                        player_details = {}
-                        eligible_positions = []
-                        selected_position = "UT"
-
-                        for player_item in player_info:
-                            if isinstance(player_item, list):
-                                for sub_item in player_item:
-                                    if isinstance(sub_item, dict):
-                                        if "eligible_positions" in sub_item:
-                                            eligible_positions = sub_item["eligible_positions"]
-                                        elif "selected_position" in sub_item:
-                                            sp = sub_item["selected_position"]
-                                            if isinstance(sp, list) and len(sp) > 0:
-                                                selected_position = sp[0].get("position", "UT")
-                                            elif isinstance(sp, dict):
-                                                selected_position = sp.get("position", "UT")
-                                        else:
-                                            player_details.update(sub_item)
-                            elif isinstance(player_item, dict):
-                                if "selected_position" in player_item:
-                                    sp = player_item["selected_position"]
-                                    if isinstance(sp, list) and len(sp) > 0:
-                                        selected_position = sp[0].get("position", "UT")
-                                    elif isinstance(sp, dict):
-                                        selected_position = sp.get("position", "UT")
-                                else:
-                                    player_details.update(player_item)
-
-                        player_id = int(player_details.get("player_id", 0))
-                        name = player_details.get("name", {})
-                        if isinstance(name, dict):
-                            full_name = name.get("full", "Unknown")
-                        else:
-                            full_name = str(name)
-
-                        team_abbrev = normalize_team_abbr(
-                            player_details.get("editorial_team_abbr", "FA").upper()
-                        )
-
-                        # Get primary position
-                        positions = parse_yahoo_player_positions(eligible_positions)
-                        primary_pos = positions[0] if positions else "UT"
-
-                        # Normalize lineup slot
-                        lineup_slot = YAHOO_POSITION_MAP.get(selected_position, selected_position)
-
-                        status = player_details.get("status", "")
-                        injured = status in ("IL", "IL+", "O", "GTD", "DTD")
-                        injury_status = status if status else None
-
-                        parsed_players.append({
-                            "player_id": player_id,
-                            "name": full_name,
-                            "team": team_abbrev,
-                            "position": primary_pos,
-                            "lineup_slot": lineup_slot,
-                            "injured": injured,
-                            "injury_status": injury_status,
-                        })
+        for player, slot in _players(data, "team",
+                                     lambda item: item.get("roster", {}).get("0", {}).get("players")):
+            positions = player.pop("positions")
+            player["position"] = positions[0] if positions else "UT"
+            player["lineup_slot"] = YAHOO_POSITION_MAP.get(slot, slot)
+            parsed_players.append(player)
 
         # Players priced by the pricing engine under the league's scoring (Rust plan step 7e):
         # the per-game figure, and the expected points on each day left that the projection sums.
@@ -408,13 +329,13 @@ class YahooMatchupService(YahooRosterService):
         prices = await cls._name_prices(parsed_players, scoring, days=days_left, caller="matchup")
         nba_id_map = prices.nba_ids if prices is not None else await run_db(
             "yahoo.matchup_nba_ids", nba_ids_by_name_and_team,
-            [(_normalize_name(p["name"]), p["team"]) for p in parsed_players],
+            [(normalize_name(p["name"]), p["team"]) for p in parsed_players],
         )
 
         # Build MatchupPlayerResp list
         roster = []
         for p in parsed_players:
-            normalized_name = _normalize_name(p["name"])
+            normalized_name = normalize_name(p["name"])
             per_game = prices.per_game(normalized_name) if prices is not None else None
             avg_points = per_game if per_game is not None else 0.0
             games_remaining = get_remaining_games(p["team"])

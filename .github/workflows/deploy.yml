@@ -18,7 +18,7 @@ name: Deploy Backend
 
 on:
   repository_dispatch:
-    types: [nightly-deploy]  # triggered by data-platform cron at 2AM CST
+    types: [nightly-deploy]  # sent by data-platform's POST /deploy, by hand
   workflow_dispatch:
 
 jobs:

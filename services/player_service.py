@@ -1,16 +1,15 @@
 import math
 import threading
 import time
-import unicodedata
 from typing import Optional
 from datetime import date, timedelta
+from cv_core.transformers import normalize_name
 from peewee import fn, Case
 from schemas.player import (
     PlayerStatsResp,
     PlayerStats,
     AvgStats,
     AdvancedStatsData,
-    GameLog,
     PercentileData,
     PlayerPercentilesResp,
     PlayerStatusData,
@@ -39,13 +38,6 @@ def _parse_window_size(window: str) -> int | None:
     if window.startswith("l") and window[1:].isdigit():
         return int(window[1:])
     return None
-
-
-def _normalize_name(name: str) -> str:
-    """Normalize a name by removing diacritics and converting to lowercase."""
-    normalized = unicodedata.normalize("NFD", name)
-    ascii_name = "".join(c for c in normalized if unicodedata.category(c) != "Mn")
-    return ascii_name.lower().strip()
 
 
 def _compute_avg_stats(game_logs_list: list) -> AvgStats:
@@ -271,7 +263,7 @@ class PlayerService:
         elif player_id is not None:
             player = Player.get_or_none(Player.id == player_id)
         elif name is not None:
-            normalized_name = _normalize_name(name)
+            normalized_name = normalize_name(name)
             # One player in play with the name, or none: never a guess between namesakes
             matches = list(
                 Player.select()
@@ -333,28 +325,7 @@ class PlayerService:
 
         # Step 5: Build full game logs (always return all for charts/tables)
         fixtures = GameContext.for_rows(game_logs_list)
-        game_logs = [
-            GameLog(
-                date=str(g.game_date),
-                **fixtures.of(g),
-                **fixtures.score(g),
-                fpts=g.fpts,
-                pts=g.pts,
-                reb=g.reb,
-                ast=g.ast,
-                stl=g.stl,
-                blk=g.blk,
-                tov=g.tov,
-                min=g.min,
-                fgm=g.fgm,
-                fga=g.fga,
-                fg3m=g.fg3m,
-                fg3a=g.fg3a,
-                ftm=g.ftm,
-                fta=g.fta,
-            )
-            for g in game_logs_list
-        ]
+        game_logs = [fixtures.log(g) for g in game_logs_list]
 
         resolved_player_id = player.id
 
@@ -487,7 +458,7 @@ class PlayerService:
         name_team_map = {}
         normalized_names = []
         for name, team in players:
-            normalized = _normalize_name(name)
+            normalized = normalize_name(name)
             name_team_map[normalized] = team
             normalized_names.append(normalized)
 

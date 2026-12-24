@@ -6,10 +6,12 @@ Rust plan step 5d; its own suite checks it (`fantasy/tests/recap.rs` and the uni
 """
 
 from types import SimpleNamespace
+from typing import get_args
 
 import pytest
 
-from services.draft_recap import GRADE_BASIS_REASONS, RecapPick, grade_basis_for
+from schemas.draft import GradeBasisReason
+from services.draft_recap import RecapPick, grade_basis_for
 
 pytestmark = pytest.mark.unit
 
@@ -34,7 +36,7 @@ def test_every_reason_a_basis_gives_is_one_the_response_names():
     priced = {1: {"overall_rank": 1, "auction_value": 12.0}}
     reasons = {grade_basis_for(league, linked, market, "standard")[1]
                for league in (espn, yahoo, None) for linked in (None, 42) for market in (priced, {})}
-    assert reasons <= set(GRADE_BASIS_REASONS)
+    assert reasons <= set(get_args(GradeBasisReason))
 
 
 def test_a_pick_as_recorded_needs_only_its_number():

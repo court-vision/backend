@@ -90,7 +90,7 @@ def _valuations():
     points = resolve_scoring(None)
     return {
         "categories": _category(cats, espn_ids=ESPN_IDS),
-        "categories_recent": _category(cats, espn_ids=ESPN_IDS, recent=True),
+        "categories_7": _category(cats, espn_ids=ESPN_IDS, days=7),
         "categories_by_name": _category(cats, names=[("P3", None), ("p4", None), ("Nobody", None)]),
         "projection_pool": [row.id for row in PlayerValueService._category_pool(14)[1]],
         "points": PlayerValueService.avg_points_for(points, espn_ids=ESPN_IDS),
@@ -103,7 +103,7 @@ def test_cached_valuations_match_the_uncached_queries(integration_db, monkeypatc
     _seed(rolling=rolling)
 
     cold, warm = _valuations(), _valuations()
-    # one pool scored for the window and one for the shortest (`recent`), each asked for once
+    # one pool scored for each window, each asked for once
     assert len(scored) == 2
     _uncached(monkeypatch)
     uncached = _valuations()

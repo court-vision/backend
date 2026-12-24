@@ -7,7 +7,6 @@ import pytest
 from schemas.player_games import GameLog
 from services.scoring import (
     DEFAULT_CATEGORIES,
-    DEFAULT_POINT_WEIGHTS,
     DEFAULT_POINTS,
     ESPN_ID_TO_KEY,
     STATS,

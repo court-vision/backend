@@ -29,10 +29,9 @@ from typing import Union
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 
+from cv_core.correlation_middleware import ERROR_CODE_HEADER
 from cv_core.logging import get_logger
 from schemas.common import ApiStatus, BaseResponse
-
-ERROR_CODE_HEADER = "X-Error-Code"
 
 STATUS_MAP: dict[ApiStatus, int] = {
     ApiStatus.SUCCESS: 200,

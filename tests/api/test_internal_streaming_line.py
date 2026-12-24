@@ -5,22 +5,12 @@ GET /v1/internal/teams/{team_id}/league/streaming-line
 """
 
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
 from schemas.common import LeagueInfo
 
 LEAGUE_INFO = '{"provider": "espn", "league_id": 1, "team_name": "T", "year": 2027}'
-
-
-@pytest.fixture
-def as_user_42(monkeypatch):
-    from services import user_sync_service
-    user = MagicMock()
-    user.user_id = 42
-    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user",
-                        staticmethod(lambda clerk_id, email: user))
 
 
 def _own_team(monkeypatch, team):

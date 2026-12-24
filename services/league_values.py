@@ -45,7 +45,6 @@ from services import league_projection as lp
 
 # this_week: the current matchup; next_4: it and the three after; to_playoffs: the rest of
 # the regular season; playoffs: the league's playoff matchups; rest_of_season: all of them
-WINDOWS = ("this_week", "next_4", "to_playoffs", "playoffs", "rest_of_season")
 DEFAULT_WINDOW = "this_week"
 POSITIONS = ("PG", "SG", "SF", "PF", "C")
 

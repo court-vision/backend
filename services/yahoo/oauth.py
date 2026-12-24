@@ -24,6 +24,7 @@ from services.providers.http import provider_post
 
 YAHOO_AUTH_URL = "https://api.login.yahoo.com/oauth2/request_auth"
 YAHOO_TOKEN_URL = "https://api.login.yahoo.com/oauth2/get_token"
+YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
 
 # What the app asks Yahoo for. Yahoo grants exactly the permission the app was
 # approved for in its developer console: Court Vision holds Read (2026-09-15),

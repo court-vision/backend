@@ -38,6 +38,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 import pytz
 from typestry import Route, features
 
+from cv_core.nba_calendar import EASTERN
 from cv_core.errors import BadRequestError, ProviderError, ServiceUnavailableError
 from cv_core.logging import get_logger
 from core.settings import settings
@@ -46,15 +47,12 @@ from schemas.common import FantasyProvider, LeagueInfo
 from cv_core import schedule_service
 from services import fantasy_client, league_overview, live_projection
 from services import league_projection as lp
+from services.league_overview import _int
 from services.fantasy_weeks import NON_STARTING_SLOTS, week_from_calendar
 from cv_core.espn_vocab import POSITION_MAP
 
 log = get_logger("league_projection")
 
-# ESPN's `playoffSeedingRule` is the tiebreaker between equal records, not the seeding
-TIEBREAKERS = {"H2H_RECORD": "head_to_head", "TOTAL_POINTS_SCORED": "points_for"}
-
-EASTERN = pytz.timezone("US/Eastern")
 REGULATION_SECONDS = 48 * 60
 QUARTER_SECONDS = 12 * 60
 # a game under way with no clock to read is guessed from its tip at this length
@@ -66,13 +64,6 @@ _CLOCK = re.compile(r"^PT(\d+)M(\d+(?:\.\d+)?)S$")
 
 class LeagueProjectionUnavailable(BadRequestError):
     """The league can't be projected yet (not ESPN, not points)."""
-
-
-def _int(value: Any) -> Optional[int]:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None
 
 
 def roster_slots(payload: Mapping[str, Any]) -> dict[str, int]:
@@ -299,16 +290,12 @@ def parse_inputs(payload: Mapping[str, Any], mine: Optional[int]) -> tuple[list,
     return standings, pairings, rosters
 
 
-def value_players(rosters: list, league_info: LeagueInfo, today: date):
+def value_players(rosters: list, today: date):
     """Every rostered player as a ProjPlayer: one the morning's snapshot doesn't carry plays no
     games (the engine prices whom it carries now, `projected` is the snapshot's word). Sync: runs
     through run_db."""
-    from services.player_value_service import PlayerValueService
     from services.providers.identity import nba_ids_by_espn_id
 
-    # the league's own points, never the team's display preview: a points team shown as
-    # categories would otherwise value its players in category units
-    scoring = PlayerValueService.scoring_for(league_info.model_copy(update={"scoring_preview": None}))
     espn_ids = sorted({e.player_id for _, _, entries in rosters for e in entries})
     nba_ids = nba_ids_by_espn_id(espn_ids)
     snapshot = live_projection.load(settings.nba_season, today)
@@ -325,13 +312,12 @@ def value_players(rosters: list, league_info: LeagueInfo, today: date):
             slot = POSITION_MAP.get(e.lineup_slot_id)
             if row is not None:
                 players.append(lp.ProjPlayer(
-                    name=e.name, team=row.team or espn_team, value=max(scoring.points.score(row.line), 0.0),
-                    slots=slots, timeline=row.timeline, player_id=nba, projected=True, slot=slot,
-                    espn_id=e.player_id,
+                    name=e.name, team=row.team or espn_team, slots=slots, player_id=nba,
+                    projected=True, slot=slot, espn_id=e.player_id,
                 ))
             else:
                 players.append(lp.ProjPlayer(
-                    name=e.name, team=espn_team, value=0.0, slots=slots, chance=0.0, player_id=nba,
+                    name=e.name, team=espn_team, slots=slots, player_id=nba,
                     projected=False, slot=slot, espn_id=e.player_id,
                 ))
         out.append(lp.Roster(league_team_id=tid, team_name=name, players=tuple(players)))
@@ -421,14 +407,14 @@ async def read_league(league_info: LeagueInfo, today: date, *,
     playoff_teams = _int(sched.get("playoffTeamCount")) or 0
 
     rule = sched.get("playoffSeedingRule")
-    tiebreaker = TIEBREAKERS.get(str(rule), str(rule).lower()) if rule else None
+    tiebreaker = league_overview.TIEBREAKERS.get(str(rule), str(rule).lower()) if rule else None
     standings, pairings, entries = parse_inputs(payload, mine)
     if any(p.matchup == current and (p.home_score is None or (p.away is not None and p.away_score is None))
            for p in pairings):
         # a side without its score so far would skew the matchup and the odds, so no projection
         raise ProviderError("espn", "ESPN didn't send this matchup's scores so far; try again in a minute",
                             error_code="LEAGUE_PROJECTION_NO_SETTLED_SCORE")
-    rosters, snapshot = await run_db("league_projection.values", value_players, entries, league_info, today)
+    rosters, snapshot = await run_db("league_projection.values", value_players, entries, today)
     weeks = await run_db("league_projection.calendar", dated_calendar)
     if weeks is None:
         raise ServiceUnavailableError("LEAGUE_PROJECTION_NO_CALENDAR",
