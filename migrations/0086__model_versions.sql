@@ -5,7 +5,7 @@
 -- counting, how much a missing teammate's minutes are worth, and so on. Until now a refit of them
 -- was a new file in two repositories. From here on it is a row: data-platform's `model_refit`
 -- pipeline has the engine fit them again on past seasons (POST /v1/refit) and stores the answer,
--- and someone adopts it on the dashboard's Model page.
+-- and someone adopts it on the dashboard's Refits page.
 --
 -- The engine prices from the row adopted last, of those not dropped and with its own file as
 -- `base`; with none it prices from that file, as it always has. So:
