@@ -2,9 +2,10 @@
 League settings: detect a league's scoring format from its provider and keep usr.leagues in sync.
 
 Credentials never live here — they stay in usr.teams.league_info. A league row is
-identified by (provider, provider_league_id, season). Sync never raises: a provider
-failure leaves (or creates) a row with settings_synced_at = NULL, and every consumer
-falls back to the default points scoring.
+identified by (provider, sport, provider_league_id, season); every one is the NBA's
+today, so nothing here asks for the sport. Sync never raises: a provider failure leaves
+(or creates) a row with settings_synced_at = NULL, and every consumer falls back to the
+default points scoring.
 """
 
 from __future__ import annotations

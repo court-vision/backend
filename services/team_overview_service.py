@@ -97,7 +97,7 @@ from schemas.team_overview import (
     TeamOverview,
     TeamsOverviewData,
 )
-from services import matchup_hold, matchup_whatif
+from services import league_open, matchup_hold, matchup_whatif
 from services.ai import autonomy, checkins, levels
 from services.ai.automations import FILL_WINDOW_CLOSES, _pending_pickups, _todays_writes, fill_setting
 from services.availability_service import AvailabilityService
@@ -1063,6 +1063,8 @@ def summarize(teams: list[TeamOverview], now: datetime) -> TeamsOverviewData:
 async def _build(user_id: int, now: datetime) -> TeamsOverviewData:
     started = clock.perf_counter()         # the account's own reads count toward the build's time
     teams = await run_db("teams_overview.teams", _owned_teams, user_id)
+    for team in teams:
+        league_open.opened(team.league)
     if not teams:
         return summarize([], now)
     acct = await _account(user_id, [t.team_id for t in teams], now)
