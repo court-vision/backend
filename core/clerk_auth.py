@@ -31,6 +31,7 @@ from typing import Optional
 
 from cv_core.errors import AppError, AuthenticationError, AuthorizationError, ServiceUnavailableError
 from cv_core.logging import get_logger
+from core.app_map_crawl import is_app_map_crawl
 from core.settings import settings
 from core.tracing import timed
 
@@ -319,19 +320,6 @@ APP_MAP_READS = (
     re.compile(r"/v1/internal/teams/\d+/streamers/find"),     # the market's search
     re.compile(r"/v1/internal/teams/\d+/stream-lanes/plan"),  # a stream lane's dry run
 )
-
-
-# The header the app map's crawl puts on every request it lets through to the
-# API (src/lib/app-map/crawl-mark.ts in the frontend). A write that carries it
-# is refused whoever is signed in, so the account the crawl signs in as writes
-# when a person (or autopilot) uses it, and never from the crawl. It only takes
-# rights away, so it holds no secret.
-APP_MAP_CRAWL_HEADER = "x-app-map-crawl"
-
-
-def is_app_map_crawl(request: Optional[Request]) -> bool:
-    """Whether this request comes from the app map's crawl (it carries `APP_MAP_CRAWL_HEADER`)."""
-    return request is not None and APP_MAP_CRAWL_HEADER in request.headers
 
 
 def refuse_app_map_writes(request: Optional[Request]) -> None:
