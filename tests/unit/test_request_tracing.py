@@ -117,6 +117,23 @@ def test_each_answer_tells_an_allowed_page_its_key_and_our_time(finished):
 
 
 @pytest.mark.unit
+def test_the_app_map_s_crawl_is_traced_but_not_timed(finished):
+    client = TestClient(_app())
+    origin = {"Origin": "https://www.courtvision.dev"}
+    crawled = client.get("/v1/things/7", headers={**origin, "X-App-Map-Crawl": "1"})
+    person = client.get("/v1/things/8", headers=origin)
+
+    requests = finished()
+    assert len(requests) == 2  # both reach the rollup, and Railway's traces
+    [crawl, row] = _rows(requests)
+    assert crawl is None
+    assert row["route"] == "/v1/things/{thing_id}"
+    # No key, so its browser has no half of a request that has no row to send back.
+    assert crawled.status_code == 200 and "server-timing" not in crawled.headers
+    assert row["request_key"] in person.headers["server-timing"]
+
+
+@pytest.mark.unit
 def test_the_time_an_answer_tells_starts_with_its_own_span(finished, monkeypatch):
     """The header and the row time one request from one start: a pause while the span
     opens (a busy worker, a collection) is in neither, so the header's time can never be

@@ -17,7 +17,8 @@ from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import RedirectResponse
 from pydantic import BaseModel
 
-from core.clerk_auth import get_current_user, is_app_map_crawl
+from core.app_map_crawl import is_app_map_crawl
+from core.clerk_auth import get_current_user
 from cv_core.logging import get_logger
 from core.settings import settings
 from schemas.common import ApiStatus, BaseResponse

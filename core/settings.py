@@ -320,7 +320,7 @@ class Settings(BaseSettings):
 
     # The app map's account (docs/APP_MAP_PLAN.md): the Clerk user the crawler
     # signs in as to map the signed-in desks. The account writes like any other;
-    # the crawl's own requests carry core/clerk_auth.APP_MAP_CRAWL_HEADER and are
+    # the crawl's own requests carry core/app_map_crawl.APP_MAP_CRAWL_HEADER and are
     # refused anything but GET/HEAD/OPTIONS and the two searches in
     # APP_MAP_READS (403 APP_MAP_READ_ONLY). APP_MAP_TOKEN is the bearer the crawl presents to
     # POST /v1/internal/app-map/sign-in-token for a one-time sign-in as that
