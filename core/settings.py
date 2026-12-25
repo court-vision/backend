@@ -22,6 +22,7 @@ WORKER_SHARED_LIMITS = (
     "db_max_in_flight",
     "db_pool_warm_connections",
     "espn_max_in_flight",
+    "espn_guest_max_in_flight",
     "yahoo_max_in_flight",
     "nba_max_in_flight",
     "sqlmate_max_in_flight",
@@ -122,6 +123,8 @@ class Settings(BaseSettings):
     http_timeout: int = 30
     provider_queue_timeout_seconds: float = 5.0
     espn_max_in_flight: int = 8
+    # How many of those guests (core/guests.py) may hold at once, so they never keep an account waiting
+    espn_guest_max_in_flight: int = 4
     yahoo_max_in_flight: int = 8
     nba_max_in_flight: int = 4
     # Concurrent identical provider GETs share one upstream request (core/inflight.py):
@@ -443,6 +446,7 @@ class Settings(BaseSettings):
             "db_max_in_flight": self.db_max_in_flight,
             "cpu_max_in_flight": self.cpu_max_in_flight,
             "espn_max_in_flight": self.espn_max_in_flight,
+            "espn_guest_max_in_flight": self.espn_guest_max_in_flight,
             "yahoo_max_in_flight": self.yahoo_max_in_flight,
             "nba_max_in_flight": self.nba_max_in_flight,
             "sqlmate_max_in_flight": self.sqlmate_max_in_flight,
@@ -484,16 +488,20 @@ class Settings(BaseSettings):
         Rounded up, so a share is never 0 and the service's total can exceed the
         setting by less than one per process. The pool keeps one connection more
         than the process may use at once (validate_concurrency_limits), and the
-        warm-up stays off when it was off.
+        warm-up stays off when it was off. Guests are the other way round: their
+        share is rounded down and stays under ESPN's, whatever the workers and
+        the settings, so there is always a call to ESPN they can't hold.
         """
         if self.api_workers < 1:
             raise ValueError("api_workers must be at least 1")
         workers = self.api_workers
-        if workers == 1:
-            return self
-        for name in WORKER_SHARED_LIMITS:
-            setattr(self, name, -(-getattr(self, name) // workers))
-        self.db_pool_max_connections = max(self.db_pool_max_connections, self.db_max_in_flight + 1)
+        guests = self.espn_guest_max_in_flight // workers
+        if workers > 1:
+            for name in WORKER_SHARED_LIMITS:
+                setattr(self, name, -(-getattr(self, name) // workers))
+            self.db_pool_max_connections = max(self.db_pool_max_connections, self.db_max_in_flight + 1)
+        self.espn_max_in_flight = max(self.espn_max_in_flight, 2)
+        self.espn_guest_max_in_flight = max(1, min(guests, self.espn_max_in_flight - 1))
         return self
 
     @model_validator(mode="after")

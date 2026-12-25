@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials
 from peewee import JOIN
 
-from core import cv_tokens
+from core import cv_tokens, guests as guest_key, rate_limit
 from core.clerk_auth import get_current_user, refuse_app_map_writes, security
 from cv_core.errors import AuthenticationError, BadRequestError, NotFoundError
 from db.base import run_db
@@ -26,7 +26,7 @@ from db.models.drafts import DraftSession
 from schemas.common import LeagueInfo
 from schemas.draft import DraftStatus, DraftType
 from schemas.league import LeagueDetail
-from services import cv_sign_in, league_open
+from services import cv_sign_in, guests, league_open
 from services.league_service import LeagueService
 from services.team_service import TeamService
 from services.user_sync_service import UserSyncService
@@ -83,10 +83,14 @@ def _get_or_create_user_context(clerk_user_id: str | None, email: str | None) ->
 async def signed_in_user(
     request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ) -> dict:
-    """Who is signed in: a browser with Clerk's session token, or a terminal with cv's own.
+    """Who is signed in: a browser with Clerk's session token, or a terminal with cv's own. Or nobody,
+    but a guest with the key to one league.
 
-    The only place a cv token is taken, and only for the routes the terminal uses (core/cv_tokens.py).
+    The only place a cv token or a guest's key is taken, and only for the routes that the terminal
+    (core/cv_tokens.py) or a guest (core/guests.py) uses.
     """
+    if credentials is not None and guest_key.is_guest_token(credentials.credentials):
+        return await _guest(request, credentials.credentials)
     if credentials is None or not cv_tokens.is_cv_token(credentials.credentials):
         return await run_in_threadpool(get_current_user, credentials, request)
     # Who it is comes first, so a token that is no good learns nothing about the routes.
@@ -101,8 +105,24 @@ async def signed_in_user(
     return {"clerk_user_id": cv_user.clerk_user_id, "email": None, "user_id": cv_user.user_id}
 
 
+async def _guest(request: Request, token: str) -> dict:
+    # The path the router matched on, as for cv
+    path = request.scope["path"]
+    lane_plan = guest_key.LANE_PLAN.fullmatch(path) is not None
+    await run_in_threadpool(rate_limit.count_guest_call, request, lane_plan=lane_plan)
+    guest = await run_db("auth.guest", guests.user_of, token)
+    if guest is None:
+        raise AuthenticationError("GUEST_EXPIRED", "This league is no longer kept here. Add it again.")
+    guest_key.refuse_other_routes(request.method, path)
+    refuse_app_map_writes(request)
+    guest_key.mark()
+    if request.method != "DELETE":      # forgetting it works whatever became of the league
+        await guests.stay(guest)
+    return {"clerk_user_id": None, "email": None, "user_id": guest.user_id}
+
+
 async def get_db_user(request: Request, current_user: dict = Depends(signed_in_user)) -> UserContext:
-    if current_user.get("user_id") is not None:   # a cv token names its user's row
+    if current_user.get("user_id") is not None:   # a cv token or a guest's key names its user's row
         user = UserContext(user_id=current_user["user_id"])
     else:
         user = await run_db(
