@@ -63,7 +63,7 @@ from services.lineup_editor_service import (
     _roster_slots,
 )
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
-from services.move_metrics import MOVE_SHOWN, recorded
+from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
 from services.write_readback import read_until_shown
 
@@ -419,6 +419,7 @@ class RosterTransactionService:
             # just unverified, and hand back the pre-write board (same as the lineup chain).
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "applied_unverified",
                          provider_status=result.espn_status, error=f"verify_read_failed: {exc}")
+            MOVE_SHOWN.refused(UNREAD, source=source, team=team_id, kind="transaction")
             log.warning("roster_transaction_unverified", team_id=team_id, add=add, drop=drop,
                         espn_status=result.espn_status, error=str(exc))
             await _dime_roster_follows(team_id, add, drop, later_day)

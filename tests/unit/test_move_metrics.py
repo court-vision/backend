@@ -8,12 +8,13 @@ moves, which must.
 import asyncio
 
 import pytest
+from cv_core.errors import ProviderTimeout
 from metrics_client import recording
 
 from schemas.common import FantasyProvider
 from services import lineup_editor_service, roster_transaction_service
 from services.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable
-from services.move_metrics import MOVE_SHOWN, MOVES, recorded
+from services.move_metrics import MOVE_SHOWN, MOVES, UNREAD, recorded
 from services.providers.capabilities import ProviderCapabilityMissing
 from tests.unit import test_lineup_editor_service as lineup
 from tests.unit import test_roster_transaction_service as transaction
@@ -29,12 +30,13 @@ def of(points, metric):
 def sent(error=None):
     """The one point of a move that ended this way."""
     with recording() as points:
-        try:
+        if error is None:
             with recorded(source="scheduled", team_id=21, kind="transaction"):
-                if error is not None:
-                    raise error
-        except BaseException as raised:
-            assert raised is error          # whatever it is, the write chain still gets it
+                pass
+        else:
+            with pytest.raises(type(error)) as raised, recorded(source="scheduled", team_id=21, kind="transaction"):
+                raise error
+            assert raised.value is error          # whatever it is, the write chain still gets it
     assert len(points) <= 1
     return points[0] if points else None
 
@@ -61,7 +63,7 @@ def test_a_normal_no_is_refused(error, why):
 @pytest.mark.parametrize("error, why", [
     (FantasyWriterRejected("ESPN rejected the change", espn_status=400), "ESPN answered 400 without a code"),
     (FantasyWriterRejected("Not Found", espn_status=404, espn_error_code="GENERAL_NOT_FOUND"), "ESPN answered 404 GENERAL_NOT_FOUND"),
-    (FantasyWriterRejected("duplicate player"), "our writer wouldn't send it: duplicate player"),
+    (FantasyWriterRejected("duplicate player"), "no answer from ESPN: our writer said no"),
     (FantasyWriterUnavailable("down", espn_status=503), "ESPN answered 503"),
     (FantasyWriterUnavailable("down"), "no usable answer"),
     (KeyError("x"), "KeyError"),
@@ -72,9 +74,10 @@ def test_anything_else_is_a_failure(error, why):
 
 
 @pytest.mark.unit
-def test_espn_s_own_words_are_not_recorded():
+@pytest.mark.parametrize("status", [409, None])
+def test_the_words_of_an_answer_are_not_recorded(status):
     """They can name a player or somebody's team. The moves table has them."""
-    assert "Wembanyama" not in str(sent(FantasyWriterRejected("Victor Wembanyama is locked.", espn_status=409)))
+    assert "Wembanyama" not in str(sent(FantasyWriterRejected("Victor Wembanyama is locked.", espn_status=status)))
 
 
 @pytest.mark.unit
@@ -125,3 +128,27 @@ def test_a_lineup_that_never_shows_fails_the_check_and_not_the_move(lineup_chain
     shown, = of(points, MOVE_SHOWN)
     assert (move["outcome"], move["labels"]["kind"]) == ("ok", "lineup")
     assert (shown["outcome"], shown["why"]) == ("failed", "not after 3 reads")
+
+
+def says_nothing_either_way(points, kind):
+    move, = of(points, MOVES)
+    shown, = of(points, MOVE_SHOWN)
+    assert (move["outcome"], shown["outcome"], shown["why"], shown["labels"]["kind"]) == ("ok", "refused", UNREAD, kind)
+
+
+@pytest.mark.unit
+def test_a_lineup_whose_board_cannot_be_read(lineup_chain):
+    lineup_chain.reads = [lineup.state(lineup.board()), ProviderTimeout("espn")]
+    with recording() as points:
+        asyncio.run(lineup_editor_service.LineupEditorService.apply_manual(lineup.TEAM, lineup.LEAGUE, lineup.manual(lineup.SWAP)))
+    says_nothing_either_way(points, "lineup")
+
+
+@pytest.mark.unit
+def test_an_add_whose_board_cannot_be_read(transaction_chain):
+    t = transaction
+    transaction_chain.pool = {t.KAWHI: t.pool()}
+    transaction_chain.reads = [t.state(t.board()), ProviderTimeout("espn")]
+    with recording() as points:
+        t.apply(t.req(add=t.KAWHI, drop=t.EDWARDS))
+    says_nothing_either_way(points, "transaction")

@@ -36,11 +36,13 @@ MOVE_SHOWN = check(
     "espn.move_shown", "A move that ESPN took shows on the team's board", subject="source", level="warning",
     title="Moves that ESPN took don't show on the board", in_a_row_of=3,
     do="Compare one team's board on ESPN with ours: ESPN may be slow today, or may answer yes to moves it doesn't make.")
+UNREAD = "the board couldn't be read"         # said with MOVE_SHOWN.refused: counted, and no sign either way
 
 
 @contextmanager
 def recorded(*, source: str, team_id: int, kind: Kind) -> Iterator[None]:
-    """Around the call to the writer, and nothing else: records how the move went, and lets whatever is raised go on."""
+    """Around the call to the writer, and nothing else: records how the move went, and lets whatever is raised go on.
+    Never the words of an answer, which can name a player or a team: `usr.roster_moves` has them."""
     started = time.perf_counter()
 
     def labels() -> dict:
@@ -55,8 +57,8 @@ def recorded(*, source: str, team_id: int, kind: Kind) -> Iterator[None]:
         if code.startswith(ESPN_RULE_CODE):
             MOVES.refused(code, **labels())
         elif exc.espn_status is None:
-            MOVES.failed(f"our writer wouldn't send it: {exc.message}", **labels())
-        else:                                   # its words can name a player or a team: they are in usr.roster_moves
+            MOVES.failed("no answer from ESPN: our writer said no", **labels())
+        else:
             MOVES.failed(f"ESPN answered {exc.espn_status} {code or 'without a code'}", **labels())
         raise
     except FantasyWriterAuthRejected:

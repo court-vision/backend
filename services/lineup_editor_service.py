@@ -66,7 +66,7 @@ from services.fantasy_writer_client import (
 )
 from services.lineup_planner import Move, Plan, PlannerPlayer, validate_moves
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
-from services.move_metrics import MOVE_SHOWN, recorded
+from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
 from services.write_readback import read_until_shown
 from utils.constants import PROVIDER_AUTH_MESSAGES
@@ -509,6 +509,7 @@ class LineupEditorService:
             # send the same moves a second time — so settle it as applied, just unverified.
             await run_db("lineup.audit_update", _audit_update, audit_id, "applied_unverified",
                          provider_status=result.espn_status, error=f"verify_read_failed: {exc}")
+            MOVE_SHOWN.refused(UNREAD, source=source, team=team_id, kind="lineup")
             log.warning("lineup_write_unverified", team_id=team_id, source=source, move_count=len(moves),
                         scoring_period_id=state.scoring_period_id,
                         current_scoring_period_id=state.current_scoring_period_id,

@@ -47,7 +47,7 @@ cv-core @ https://github.com/court-vision/cv-core/archive/6173f9efbe3dd072ad8bcb
 typestry @ https://github.com/court-vision/typestry/archive/f54c820af892e07f5198f1ed2c22e79aaff9d37f.tar.gz
 # What we measure, sent to the metrics proxy (services/move_metrics.py). It takes its messages from
 # typestry too, so the pin above has to be a commit that has the `metrics` contract
-metrics-client @ https://github.com/court-vision/moxie/archive/e11bb3866b610923ec1ee2064cb967e73d5224b8.tar.gz#subdirectory=clients/python
+metrics-client @ https://github.com/court-vision/moxie/archive/b85f07594f156c2d7a0c95dcefdb86857249f1ac.tar.gz#subdirectory=clients/python
 cryptography==50.0.0
 # Web push for alerts (cv_core.web_push, migration 0074): pywebpush and what it signs and
 # encrypts with; aiohttp, requests and cryptography above are its other needs

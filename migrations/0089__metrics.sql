@@ -9,7 +9,7 @@
 --   ops.metric_days     daily totals, kept for good. They hold no label, so no team and no user.
 --   ops.alerts          one open row for each problem, so a deploy never tells the same thing twice.
 --
--- The proxy has a role of its own, metrics_writer (ops/roles.sql). It may write these and nothing else, and it owns
+-- The proxy has a role of its own, metrics_writer (ops/roles.sql). It may write these tables and no other, and it owns
 -- none of them, so the table for a new day is made by a function that runs with the owner's rights.
 
 SET LOCAL lock_timeout = '5s';
