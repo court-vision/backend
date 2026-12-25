@@ -5,7 +5,7 @@ held against ESPN every few seconds instead of every quarter of an hour.
 A league is open while requests come in for a team in it: every route that takes a team says so (api/deps.py),
 and so does Home for each of the account's. The word goes to the league's object on Restate at most once a
 minute from each process, on a task of its own, so no request waits for it. One that is lost is said again a
-minute later.
+minute later. A guest's team says nothing: we keep no copy for them.
 """
 
 from __future__ import annotations
@@ -15,6 +15,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from core import guests
 from core.settings import settings
 from schemas.flows import LEAGUE_OPEN, OpenLeague
 from schemas.league import LeagueSummary
@@ -30,7 +31,7 @@ _telling: set[asyncio.Task] = set()
 
 def opened(league: Optional[LeagueSummary]) -> None:
     """Somebody is looking at this league. Neither waits nor raises."""
-    if not settings.restate_ingress_url or league is None:
+    if not settings.restate_ingress_url or league is None or guests.asking():
         return
     if league.provider != "espn" or league.season != settings.espn_year:
         return      # only this season's ESPN leagues have a copy

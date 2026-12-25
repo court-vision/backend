@@ -22,6 +22,7 @@ WORKER_SHARED_LIMITS = (
     "db_max_in_flight",
     "db_pool_warm_connections",
     "espn_max_in_flight",
+    "espn_guest_max_in_flight",
     "yahoo_max_in_flight",
     "nba_max_in_flight",
     "sqlmate_max_in_flight",
@@ -122,6 +123,8 @@ class Settings(BaseSettings):
     http_timeout: int = 30
     provider_queue_timeout_seconds: float = 5.0
     espn_max_in_flight: int = 8
+    # How many of those guests (core/guests.py) may hold at once, so they never keep an account waiting
+    espn_guest_max_in_flight: int = 4
     yahoo_max_in_flight: int = 8
     nba_max_in_flight: int = 4
     # Concurrent identical provider GETs share one upstream request (core/inflight.py):

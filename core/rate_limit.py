@@ -10,11 +10,12 @@ from ipaddress import IPv6Address, IPv6Network, ip_address
 from typing import Optional
 
 from fastapi import Request, Response
+from limits import parse
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
-from cv_core.errors import RATE_LIMITED_CODE
+from cv_core.errors import RATE_LIMITED_CODE, AppError
 from core.middleware import error_json_response
 from core.settings import settings
 from schemas.common import ApiStatus
@@ -103,3 +104,17 @@ async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) 
 PUBLIC_RATE_LIMIT = "100/minute"
 SQLMATE_QUERY_RATE_LIMIT = "30/minute"
 API_KEY_RATE_LIMIT = "1000/minute"
+
+# A guest's calls to the routes accounts use (core/guests.py). Counted by visitor, not by key: anybody can
+# have another key. A press on the Week desk is one or two calls, and an open desk makes a dozen at once.
+_GUEST = parse("300/minute")
+_GUEST_LANE_PLAN = parse("30/minute")
+
+
+def count_guest_call(request: Request, *, lane_plan: bool) -> None:
+    """Count one, and refuse it (429) once the visitor has had the minute's. Blocking (Redis)."""
+    visitor = visitor_address(request)
+    for limit, name in ((_GUEST, "guest"), *(((_GUEST_LANE_PLAN, "guest-lane-plan"),) if lane_plan else ())):
+        if not limiter.limiter.hit(limit, "courtvision", name, visitor):
+            raise AppError(RATE_LIMITED_CODE, "Too many requests. Try again in a minute.", status_code=429,
+                           api_status=ApiStatus.RATE_LIMITED, log_level="info")

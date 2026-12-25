@@ -33,10 +33,10 @@ from api.v1.internal import (teams, yahoo, matchups, streamers, notifications,
                              drafts, dime_draft, lineup_editor, jobs, team_streamers, roster_transactions,
                              scheduled_pickups, stream_lanes, holds, protections,
                              connections, ai, lineup_snapshots, app_map, move_outcomes, team_activity,
-                             flows, team_week, terminal_reads, week_desk, cv)
+                             flows, team_week, terminal_reads, week_desk, cv, guest)
 from api.v1.public import (rankings, players, games, teams as public_teams, ownership, analytics,
                            schedule, live as live_public, sqlmate as public_sqlmate, timings as public_timings,
-                           week_sample, terminal_reads as public_terminal_reads, cv as public_cv)
+                           week_sample, terminal_reads as public_terminal_reads, cv as public_cv, guest as public_guest)
 
 # Sentry must be initialised before the app exists so its ASGI integration wraps it.
 # No SENTRY_DSN (dev, tests) -> nothing happens.
@@ -172,6 +172,7 @@ api_v1_public.include_router(public_timings.router)
 api_v1_public.include_router(week_sample.router)
 api_v1_public.include_router(public_terminal_reads.router)
 api_v1_public.include_router(public_cv.router)
+api_v1_public.include_router(public_guest.router)
 
 app.include_router(api_v1_public)
 
@@ -206,6 +207,7 @@ api_v1_internal.include_router(team_week.router)
 api_v1_internal.include_router(terminal_reads.router)
 api_v1_internal.include_router(week_desk.router)
 api_v1_internal.include_router(cv.router)
+api_v1_internal.include_router(guest.router)
 
 app.include_router(api_v1_internal)
 

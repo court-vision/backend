@@ -13,6 +13,7 @@ import orjson
 import sentry_sdk
 
 from cv_core.errors import AppError, BadRequestError, ProviderAuthError, ProviderError, ProviderTimeout
+from core import guests
 from core.http_phases import mark_shared, phase_hooks
 from core.inflight import InFlight, provider_write, write_epoch
 from cv_core.logging import get_logger
@@ -56,6 +57,9 @@ class _NoCookiePersistenceTransport(httpx.AsyncBaseTransport):
 
 _clients: dict[str, httpx.AsyncClient] = {}
 _capacity: dict[str, asyncio.Semaphore] = {}
+# The ESPN slots guests may hold among them (core/guests.py): one is taken here first, so a crowd of guests
+# waits for each other and an account finds the rest of the slots free.
+_guest_capacity: dict[str, asyncio.Semaphore] = {}
 # Identical GETs in flight at the same time share one request (core/inflight.py).
 _reads = InFlight("provider_get")
 
@@ -90,9 +94,11 @@ def start_provider_runtime() -> None:
     for provider in _LABELS:
         _clients[provider] = _make_client(provider)
         _capacity[provider] = asyncio.Semaphore(_limit_for(provider))
+    _guest_capacity["espn"] = asyncio.Semaphore(settings.espn_guest_max_in_flight)
     get_logger("provider").info(
         "provider_runtime_started",
         espn_max_in_flight=settings.espn_max_in_flight,
+        espn_guest_max_in_flight=settings.espn_guest_max_in_flight,
         yahoo_max_in_flight=settings.yahoo_max_in_flight,
         nba_max_in_flight=settings.nba_max_in_flight,
         queue_timeout_s=settings.provider_queue_timeout_seconds,
@@ -103,6 +109,7 @@ async def stop_provider_runtime() -> None:
     clients = list(_clients.values())
     _clients.clear()
     _capacity.clear()
+    _guest_capacity.clear()
     await asyncio.gather(*(client.aclose() for client in clients), return_exceptions=True)
 
 
@@ -206,6 +213,26 @@ async def _attempt(
         raise NetworkError("Request failed") from exc
 
 
+async def _take_slot(provider: str, capacity: asyncio.Semaphore) -> Callable[[], None]:
+    """Wait for a slot at the provider. Answers with what gives it back."""
+    guest = _guest_capacity.get(provider) if guests.asking() else None
+    if guest is None:
+        await capacity.acquire()
+        return capacity.release
+    await guest.acquire()
+    try:
+        await capacity.acquire()
+    except BaseException:       # gave up waiting: the guests' slot goes to the next of them
+        guest.release()
+        raise
+
+    def give_back() -> None:
+        capacity.release()
+        guest.release()
+
+    return give_back
+
+
 async def _send(
     method: str,
     provider: str,
@@ -219,13 +246,14 @@ async def _send(
     queued_at = time.perf_counter()
     try:
         with waiting(f"{provider} slot"):
-            await asyncio.wait_for(capacity.acquire(), settings.provider_queue_timeout_seconds)
+            give_back = await asyncio.wait_for(_take_slot(provider, capacity), settings.provider_queue_timeout_seconds)
     except asyncio.TimeoutError as exc:
         get_logger("provider").warning(
             "provider_capacity_timeout",
             provider=provider,
             queue_timeout_s=settings.provider_queue_timeout_seconds,
             max_in_flight=_limit_for(provider),
+            guest=guests.asking(),
         )
         raise NetworkError("Provider capacity timeout") from exc
 
@@ -254,7 +282,7 @@ async def _send(
         finally:
             elapsed_ms = round((time.perf_counter() - started) * 1000)
             span.set_data("execution_ms", elapsed_ms)
-            capacity.release()
+            give_back()
             if queue_ms >= 50:
                 get_logger("provider").warning(
                     "provider_queue_slow", provider=provider, queue_ms=queue_ms

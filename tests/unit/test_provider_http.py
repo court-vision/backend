@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 from structlog.testing import capture_logs
 
+from core import guests
 from cv_core.errors import BadRequestError, ProviderAuthError, ProviderError, ProviderTimeout
 from services.providers import http as provider_http
 
@@ -338,6 +339,50 @@ async def test_provider_capacity_is_enforced(http):
         for n in range(10)
     ))
     assert maximum == 2
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_guests_wait_for_each_other_and_an_account_does_not_wait_for_them(http):
+    """Guests hold at most their own share of ESPN's slots, so the rest are free for accounts."""
+    held = asyncio.Event()
+    waiting = {"guest": 0, "account": 0}
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        waiting[request.url.params["who"]] += 1
+        await held.wait()
+        return httpx.Response(200, json={"teams": []})
+
+    await provider_http.stop_provider_runtime()
+    provider_http._clients["espn"] = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider_http._capacity["espn"] = capacity = asyncio.Semaphore(4)
+    provider_http._guest_capacity["espn"] = theirs = asyncio.Semaphore(2)
+
+    async def read(who: str, n: int):
+        if who == "guest":
+            guests.mark()       # each task has a context of its own, as each request does
+        await provider_http.provider_get("espn", URL, params={"who": who, "n": n}, expect_key="teams")
+
+    reads = [asyncio.create_task(read("guest", n)) for n in range(6)]
+    await _settle()
+    reads += [asyncio.create_task(read("account", n)) for n in range(2)]
+    await _settle()
+    assert waiting == {"guest": 2, "account": 2}
+    held.set()
+    await asyncio.gather(*reads)
+    assert (waiting["guest"], capacity._value, theirs._value) == (6, 4, 2)
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_a_guest_who_gives_up_waiting_leaves_the_guests_share_whole(http, monkeypatch):
+    monkeypatch.setattr(provider_http.settings, "provider_queue_timeout_seconds", 0.01)
+    provider_http._capacity["espn"] = asyncio.Semaphore(0)
+    provider_http._guest_capacity["espn"] = theirs = asyncio.Semaphore(1)
+    guests.mark()
+    with pytest.raises(ProviderTimeout):
+        await provider_http.provider_get("espn", URL)
+    assert theirs._value == 1
 
 
 @pytest.mark.unit
