@@ -63,6 +63,7 @@ from services.lineup_editor_service import (
     _roster_slots,
 )
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
+from services.move_metrics import MOVE_SHOWN, recorded
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
 from services.write_readback import read_until_shown
 
@@ -371,7 +372,8 @@ class RosterTransactionService:
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed", error=f"not_sent: {exc}")
             raise
         try:
-            result = await get_roster_writer(league_info.provider).apply_transaction(league_info, state, add, drop, key)
+            with recorded(source=source, team_id=team_id, kind="transaction"):
+                result = await get_roster_writer(league_info.provider).apply_transaction(league_info, state, add, drop, key)
         except FantasyWriterRejected as exc:
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "rejected",
                          provider_status=exc.espn_status, error=exc.message)
@@ -424,6 +426,7 @@ class RosterTransactionService:
 
         await run_db("roster_txn.audit_update", _audit_update, audit_id,
                      "applied" if verified else "applied_unverified", provider_status=result.espn_status)
+        MOVE_SHOWN(verified, source=source, team=team_id, kind="transaction", why=f"not after {reads} reads")
         log.info("roster_transaction_applied", team_id=team_id, add=add, drop=drop, verified=verified,
                  reads=reads, espn_status=result.espn_status, idempotent_replay=result.idempotent_replay)
         await _dime_roster_follows(team_id, add, drop, later_day)

@@ -370,6 +370,12 @@ class Settings(BaseSettings):
     request_timings_retention_days: int = 30
     request_timings_queue_max: int = 5000
 
+    # Our own metrics (the repo moxie; services/move_metrics.py is the first to record any): where the
+    # metrics proxy is, over private networking on Railway, and the token it takes. Without both,
+    # nothing is kept or sent, and nothing else changes.
+    metrics_url: Optional[str] = None
+    metrics_token: Optional[SecretStr] = None
+
     # Event-loop watchdog: exit the process (Railway restarts it) when the loop has not
     # serviced a heartbeat for this many seconds. 0 disables (tests, local dev).
     loop_watchdog_stall_s: float = 45.0
