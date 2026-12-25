@@ -2,6 +2,7 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 
+import metrics_client
 from fastapi import FastAPI, APIRouter
 from slowapi.errors import RateLimitExceeded
 
@@ -99,6 +100,9 @@ async def lifespan(app: FastAPI):
             trips = asyncio.create_task(round_trips.keep_measuring())
         # Failed calls to the features service, for the same page (services/optimizer_shadows.py).
         shadows = asyncio.create_task(optimizer_shadows.keep_writing())
+        # Each worker process sends its own points to the metrics proxy.
+        metrics_client.start("backend", url=settings.metrics_url,
+                             token=settings.metrics_token.get_secret_value() if settings.metrics_token else None)
         yield
     finally:
         if trips is not None:
@@ -115,6 +119,7 @@ async def lifespan(app: FastAPI):
                 await asyncio.wait_for(optimizer_shadows.flush(), 5)
             except Exception as exc:
                 log.warning("optimizer_shadows_final_flush_failed", error=type(exc).__name__)
+        await asyncio.to_thread(metrics_client.stop, 5)  # what is still queued goes out now
         if watchdog is not None:
             watchdog.stop()
         # All lifecycle functions are idempotent, including partial-startup cleanup.
