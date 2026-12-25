@@ -1,13 +1,14 @@
 """
-The backend's contract (api/contract.py) says what the backend really does: its paths are the flow
-routes main.py serves, and its webhooks are the commands the flow services send. The type
-registry checks what a change to it would break (.github/workflows/contract.yml).
+The backend's contracts (api/contract.py) say what the backend really does. gofer's paths are the flow
+routes main.py serves, and its webhooks are the commands the flow services send. The data platform's
+paths are the job routes it calls. The type registry checks what a change to one would break
+(.github/workflows/contract.yml).
 """
 
 import pytest
 from fastapi.routing import iter_route_contexts
 
-from api.contract import contract
+from api.contract import contract, jobs_contract
 from schemas import flows
 from services import pickup_flow
 
@@ -68,3 +69,40 @@ def test_ids_and_words_stay_named(doc):
     outcome = schemas["PickupOutcome"]
     assert set(pickup_flow.CANCEL_OUTCOMES) < set(outcome["enum"])
     assert len(outcome["x-enum-descriptions"]) == len(outcome["enum"])
+
+
+# ---- backend-jobs: what the data platform calls ----
+
+@pytest.fixture(scope="module")
+def jobs_doc() -> dict:
+    return jobs_contract()
+
+
+@pytest.mark.api
+def test_the_data_platforms_calls_are_routes_served(jobs_doc):
+    from main import app
+
+    asked = {(method.upper(), path): op["operationId"] for path, ops in jobs_doc["paths"].items() for method, op in ops.items()}
+    assert asked == {
+        ("POST", "/v1/internal/jobs/lineup/evaluate"): "evaluate_lineup",
+        ("POST", "/v1/internal/jobs/daily-actions/run"): "run_daily_actions",
+        ("POST", "/v1/internal/jobs/analyst/read"): "analyst_read",
+        ("GET", "/v1/internal/jobs/analyst/spend"): "analyst_spend",
+        ("GET", "/v1/internal/jobs/ai/spend"): "ai_spend",
+        ("GET", "/v1/internal/jobs/ai/bill"): "ai_bill",
+        ("PUT", "/v1/internal/jobs/ai/caps"): "ai_cap",
+    }
+    served = {(method, r.path) for r in iter_route_contexts(app.routes) for method in r.methods or ()}
+    assert asked.keys() <= served
+
+
+@pytest.mark.api
+def test_what_it_answers_is_always_there_and_what_it_takes_may_be_left_out(jobs_doc):
+    """FastAPI writes every field of an answer, so the reader may count on each, and is told when one goes."""
+    schemas = jobs_doc["components"]["schemas"]
+    for name in ("LineupEvaluationData", "LineupMoveResult", "DailyActionsRunData", "AnalystReadData", "AnalystUsage",
+                 "AiSpendReport", "AiBill", "AiCapData"):
+        assert set(schemas[name]["required"]) == schemas[name]["properties"].keys(), name
+    assert schemas["LineupEvaluateReq"]["required"] == ["team_id", "user_id", "nba_date"]
+    assert schemas["AiCapReq"]["required"] == ["line"]
+    assert not [name for name in schemas if name.endswith(("-Input", "-Output"))]

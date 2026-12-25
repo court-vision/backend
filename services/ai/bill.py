@@ -29,7 +29,7 @@ import httpx
 from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db, db_operation
-from schemas.ai_spend import AiBill, AiBillDay, AiBillKey, AiBillMonth, BillState
+from schemas.ai_spend import AiBill, AiBillDay, AiBillKey, AiBillMonth, AiBillState
 from services.ai import spend
 
 BASE_URL = "https://api.anthropic.com"
@@ -60,7 +60,7 @@ GROUP BY 1
 
 
 class _Failed(Exception):
-    def __init__(self, state: BillState, message: str):
+    def __init__(self, state: AiBillState, message: str):
         super().__init__(message)
         self.state = state
         self.message = message

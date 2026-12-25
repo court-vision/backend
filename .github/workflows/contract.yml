@@ -1,8 +1,9 @@
 name: Contract
 
-# What the backend serves other services and what it sends them (api/contract.py), checked against
-# the type registry and published there. The registry generates the other side's types from it. A
-# change that a build without it can't take fails here.
+# What the backend serves other services and what it sends them (api/contract.py: one contract that
+# gofer reads, and one that the data platform does), checked against the type registry and published
+# there. The registry generates the other side's types from them. A change that a build without it
+# can't take fails here.
 #
 # So does a change to the whole API that a browser tab from before it can't take. The frontend writes
 # its types from the same document (its `bun run generate:api`), and pins no commit for it, so a pull
@@ -37,8 +38,10 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
-      - name: Write the contract
-        run: python scripts/export_contract.py > "$RUNNER_TEMP/backend.json"
+      - name: Write the contracts
+        run: |
+          python scripts/export_contract.py backend > "$RUNNER_TEMP/backend.json"
+          python scripts/export_contract.py backend-jobs > "$RUNNER_TEMP/backend-jobs.json"
 
       - name: Write the whole API
         run: python scripts/export_openapi.py > "$RUNNER_TEMP/backend-api.json"
@@ -55,6 +58,7 @@ jobs:
           name: contracts
           path: |
             ${{ runner.temp }}/backend.json
+            ${{ runner.temp }}/backend-jobs.json
             ${{ runner.temp }}/backend-api.json
           if-no-files-found: error
           overwrite: true
@@ -72,11 +76,18 @@ jobs:
         with:
           name: contracts
 
-      - name: Publish the contract
+      - name: Publish the contract gofer reads
         uses: court-vision/typestry@3c8577fb8677cdf47c2d91f06f528e8372203232
         with:
           service: backend
           document: backend.json
+          key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
+
+      - name: Publish the contract the data platform reads
+        uses: court-vision/typestry@3c8577fb8677cdf47c2d91f06f528e8372203232
+        with:
+          service: backend-jobs
+          document: backend-jobs.json
           key: ${{ secrets.TYPESTRY_DEPLOY_KEY }}
 
       - name: Check the API against open tabs, and publish it from main
