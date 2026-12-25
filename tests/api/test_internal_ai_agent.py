@@ -13,7 +13,7 @@ import pytest
 
 from cv_core.errors import ConflictError, NotFoundError
 from core.settings import settings
-from schemas.ai import AiConversationDetail
+from schemas.ai import AiConversationDetail, AiTurnDone, AiTurnStatus, AiTurnText
 from services.ai import agent
 from services.ai.agent_service import AgentService
 
@@ -99,10 +99,10 @@ def test_a_turn_streams_its_events_in_order(authed_client, user, invited, monkey
     async def start(conversation_id, user_id, message, build=None, place=None):
         seen.append((conversation_id, user_id, message, build, place))
         emit = agent.Emitter()
-        emit("status", {"text": "Reading your matchup", "kind": "tool", "tool": "get_matchup"})
-        emit("text", {"delta": "You trail in blocks."})
-        emit("block", {"type": "table", "id": "t1", "rows": [["Jalen Duren", 1.8]]})
-        emit("done", {"turn_id": 9, "outcome": "ok"})
+        emit(AiTurnStatus(text="Reading your matchup", kind="tool", tool="get_matchup"))
+        emit(AiTurnText(delta="You trail in blocks."))
+        emit({"type": "table", "id": "t1", "rows": [["Jalen Duren", 1.8]]})
+        emit(AiTurnDone(turn_id=9, outcome="ok", cost_usd=0.02, model_calls=2, duration_ms=4100))
         emit.close()
         return emit
     monkeypatch.setattr(AgentService, "start_turn", staticmethod(start))

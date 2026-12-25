@@ -67,7 +67,8 @@ from cv_core.logging import get_logger
 from db.base import db_operation, run_db
 from db.models.ai_conversations import AiProposal
 from cv_core.db.models.nba.games import Game
-from schemas.common import FantasyProvider, LeagueInfo
+from schemas.ai import AiCancelPickupAction, AiLaneAction, AiSteerAction
+from schemas.common import ApiModel, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from cv_core import schedule_service
 from services import day_plan, flagged_drops, roster_protection, steering
@@ -522,11 +523,17 @@ def chip_of(row: Any, now: datetime) -> dict[str, Any]:
         "scoring": projection.get("scoring"),
         "expires_at": _aware(row.expires_at).isoformat(),
         "sent_at": _aware(row.sent_at).isoformat() if row.sent_at else None,
-        # A steering chip's action, under its kind's key (the frontend's AiProposalChip)
-        "steer": (row.action or {}) if row.kind == STEER else None,
-        "lane": (row.action or {}) if row.kind == LANE else None,
-        "pickup": (row.action or {}) if row.kind == CANCEL_PICKUP else None,
+        # A steering chip's action, under its kind's key
+        "steer": _action(row, STEER, AiSteerAction),
+        "lane": _action(row, LANE, AiLaneAction),
+        "pickup": _action(row, CANCEL_PICKUP, AiCancelPickupAction),
     }
+
+
+def _action(row: Any, kind: str, says: type[ApiModel]) -> Optional[dict[str, Any]]:
+    """The row's action, if it is of this kind, with a null for each field that the stored one leaves out (a pause has
+    no projected gain): a page has the chip from the stream before it reads it from the API, and it is the same."""
+    return says.model_validate(row.action).model_dump(mode="json") if row.kind == kind and row.action else None
 
 
 # ------------------------------- DB ------------------------------- #

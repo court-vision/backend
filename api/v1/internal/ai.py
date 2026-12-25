@@ -11,7 +11,9 @@ from fastapi import APIRouter, Body, Depends, Path, Query
 from fastapi.responses import StreamingResponse
 
 from api.deps import UserContext, get_db_user
+from core.event_stream import events_of
 from schemas.ai import (
+    AI_TURN_EVENTS,
     AiAskResp,
     AiAsksResp,
     AiAutopilotReq,
@@ -147,15 +149,12 @@ async def _events(emit: Emitter) -> AsyncIterator[str]:
     summary="Send the agent a message; the answer streams back",
     description=(
         "A `text/event-stream` of the turn as it happens:\n\n"
-        "- `status` `{text, kind, tool?}`: what the agent is doing (`kind` is `tool` for a lookup, "
-        "`note` for the agent's own progress note, `step` for the start of each step after the "
-        "first, when whatever the last status said is done);\n"
-        "- `text` `{delta}`: the answer's prose, as it is written;\n"
-        "- `block` (an `AiTable`, `AiChart`, `AiProposal`, `AiPlace`, `AiAskBlock` or, in a check-in, "
-        "`AiDecisionBlock`): a table, chart, proposed move, place in the app, ask saved for later or logged "
-        "call the server built from the agent's lookups;\n"
-        "- `error` `{code, message}`: the turn failed (AI_DECLINED, AI_TIMEOUT, AI_INCOMPLETE, AI_BUSY, ...);\n"
-        "- `done` `{turn_id, outcome, cost_usd, model_calls, duration_ms, spend}`: always last.\n\n"
+        "- `status`: what the agent is doing;\n"
+        "- `text`: the answer's prose, as it is written;\n"
+        "- `block`: a table, chart, proposed move, place in the app, ask saved for later or, in a check-in, "
+        "logged call, which the server built from the agent's lookups;\n"
+        "- `error`: the turn failed;\n"
+        "- `done`: always last.\n\n"
         "Text and blocks arrive in the order the user should see them. Lines starting with `:` are "
         "keepalives. Errors before the stream starts are ordinary JSON errors.\n\n"
         "The turn runs to the end and is written whether or not anyone still reads the stream. Until it "
@@ -163,7 +162,7 @@ async def _events(emit: Emitter) -> AsyncIterator[str]:
         "had it about a second ago: what a page that lost the stream shows in its place."
     ),
     responses={
-        200: {"content": {"text/event-stream": {}}, "description": "The turn's events"},
+        200: events_of(AI_TURN_EVENTS, "The turn's events"),
         **_AGENT_ERRORS,
         404: {"description": "No such conversation for this caller (AI_CONVERSATION_NOT_FOUND)"},
         409: {"description": "Another turn is running (AI_CONVERSATION_BUSY), or the conversation "

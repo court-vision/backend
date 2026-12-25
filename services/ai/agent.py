@@ -46,7 +46,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, Optional, Union
 
 import anthropic
 from anthropic.types import ToolUseBlock
@@ -56,7 +56,9 @@ from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN, nba_date_et
 from core.settings import settings
 from core.tracing import timed
-from schemas.ai import AiToolCall
+from schemas.ai import (
+    AI_TURN_EVENTS, AiToolCall, AiTurnDone, AiTurnError, AiTurnSpend, AiTurnStatus, AiTurnText,
+)
 from services.ai import checkin_board, conversations, memory, proposals, spend
 from services.ai.asks import ASK_KEY, ASK_TOOL_NAMES, ASK_TOOLS
 from services.ai.client import get_client
@@ -317,6 +319,9 @@ class Turn:
         return "".join(p["text"] for p in self.parts if p["kind"] == "text")
 
 
+_EVENT = {data: event for event, data in AI_TURN_EVENTS.items() if isinstance(data, type)}
+
+
 class Emitter:
     """Events for the stream. Never blocks the turn: an unbounded queue, and
     nothing is lost if no one is listening any more. It keeps what the stream's
@@ -329,13 +334,14 @@ class Emitter:
         self.status: Optional[str] = "Thinking"
         self.sent = 0
 
-    def __call__(self, event: str, data: dict[str, Any]) -> None:
-        if event == "status":
-            self.status = data.get("text")
-        elif event == "text":
+    def __call__(self, said: Union[AiTurnStatus, AiTurnText, AiTurnError, AiTurnDone, dict[str, Any]]) -> None:
+        """A dict is a block, as the turn's parts keep it."""
+        if isinstance(said, AiTurnStatus):
+            self.status = said.text
+        elif isinstance(said, AiTurnText):
             self.status = None
         self.sent += 1
-        self.queue.put_nowait((event, data))
+        self.queue.put_nowait(("block", said) if isinstance(said, dict) else (_EVENT[type(said)], said.model_dump()))
 
     def close(self) -> None:
         self.queue.put_nowait(None)
@@ -435,16 +441,16 @@ async def _stream_call(turn: Turn, emit: Emitter, *, final: bool, messages: list
                         # A new text block (the answer after a lookup) starts a new paragraph
                         if turn.answer_text() and not turn.answer_text().endswith("\n"):
                             turn.add_text("\n\n")
-                            emit("text", {"delta": "\n\n"})
+                            emit(AiTurnText(delta="\n\n"))
                     elif event.type == "content_block_delta":
                         delta = event.delta
                         if delta.type == "text_delta" and delta.text:
                             turn.add_text(delta.text)
-                            emit("text", {"delta": delta.text})
+                            emit(AiTurnText(delta=delta.text))
                         elif delta.type == "thinking_delta" and delta.thinking:
                             notes[event.index] = notes.get(event.index, "") + delta.thinking
                     elif event.type == "content_block_stop" and notes.get(event.index, "").strip():
-                        emit("status", {"text": notes.pop(event.index).strip(), "kind": "note"})
+                        emit(AiTurnStatus(text=notes.pop(event.index).strip(), kind="note"))
                 return await stream.get_final_message()
     except anthropic.AnthropicError as exc:
         raise map_sdk_error(exc) from exc
@@ -454,7 +460,7 @@ async def _stream_call(turn: Turn, emit: Emitter, *, final: bool, messages: list
 
 async def _run_one(turn: Turn, block: Any, emit: Emitter) -> dict[str, Any]:
     name, raw = block.name, block.input
-    emit("status", {"text": STATUS.get(name, "Working"), "kind": "tool", "tool": name})
+    emit(AiTurnStatus(text=STATUS.get(name, "Working"), kind="tool", tool=name))
     if name in DISPLAY_TOOL_NAMES:
         try:
             if name == SHOW_CHART["name"]:
@@ -469,7 +475,7 @@ async def _run_one(turn: Turn, block: Any, emit: Emitter) -> dict[str, Any]:
         except DisplayError as exc:
             return {"type": "tool_result", "tool_use_id": block.id, "content": str(exc), "is_error": True}
         turn.parts.append({"kind": "block", "block": shown.block})
-        emit("block", shown.block)
+        emit(shown.block)
         return {"type": "tool_result", "tool_use_id": block.id, "content": shown.summary}
 
     outcome = await run_tool(name, raw, ctx=ToolContext(user_id=turn.user_id, conversation_id=turn.conversation_id,
@@ -488,21 +494,21 @@ async def _run_one(turn: Turn, block: Any, emit: Emitter) -> dict[str, Any]:
         shown = {"type": "proposal", "id": f"p{turn.chips}", **chip}
         turn.parts.append({"kind": "block", "block": shown})
         turn.proposals.append(chip["proposal_id"])
-        emit("block", shown)
+        emit(shown)
     decision = data.pop(DECISION_KEY, None)
     if decision is not None:
         # A check-in's call: shown in its conversation for the user to agree or disagree with
         turn.decisions += 1
         shown = {"type": "decision", "id": f"d{turn.decisions}", **decision}
         turn.parts.append({"kind": "block", "block": shown})
-        emit("block", shown)
+        emit(shown)
     ask = data.pop(ASK_KEY, None)
     if ask is not None:
         # An ask saved (or cancelled): shown in the chat with its time and a Cancel
         turn.asks += 1
         shown = {"type": "ask", "id": f"a{turn.asks}", **conversations.storable(ask)}
         turn.parts.append({"kind": "block", "block": shown})
-        emit("block", shown)
+        emit(shown)
     # What the model reads speaks Eastern, as the prompt says (the chip and the call above keep
     # the server's own instants: they are the user's blocks)
     data = in_eastern(data)
@@ -806,7 +812,7 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
             for call in range(1, limits.model_calls + 1):
                 if call > 1:
                     # A new step: whatever the last status said (a table, a lookup) is done
-                    emit("status", {"text": "Thinking", "kind": "step"})
+                    emit(AiTurnStatus(text="Thinking", kind="step"))
                 final = call == limits.model_calls or turn.cost >= max_cost
                 turn.asked = True
                 tool_uses = await _step(turn, emit, final=final)
@@ -821,7 +827,7 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
                     # the empty reply, rather than throw the reading away
                     turn.messages.pop()
                     results.append({"type": "text", "text": ANSWER_NOW})
-                    emit("status", {"text": "Thinking", "kind": "step"})
+                    emit(AiTurnStatus(text="Thinking", kind="step"))
                     await _step(turn, emit, final=True)
                     turn.empty_replies += not turn.answered()
         if not turn.answered():
@@ -847,16 +853,16 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
         outcome = "ok"
     except TimeoutError:
         outcome = "AI_TIMEOUT"
-        emit("error", {"code": outcome, "message": "The assistant took too long; try again"})
+        emit(AiTurnError(code=outcome, message="The assistant took too long; try again"))
     except AppError as exc:
         outcome = exc.error_code
-        emit("error", {"code": outcome, "message": exc.message})
+        emit(AiTurnError(code=outcome, message=exc.message))
     except asyncio.CancelledError:
         cut_off = True          # from outside (we are stopping), which says nothing about the turn
         raise
     except Exception:
         get_logger().exception("ai_turn_failed", conversation_id=turn.conversation_id)
-        emit("error", {"code": outcome, "message": "Something went wrong; try again"})
+        emit(AiTurnError(code=outcome, message="Something went wrong; try again"))
     finally:
         duration_ms = round((time.monotonic() - started) * 1000)
         if progress is not None:
@@ -903,17 +909,11 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
             record_call(turn.feature(), turn.run, outcome, ms=duration_ms, cost_micros=turn.cost, turn=turn_id)
         try:
             month = await spend.month_spend(turn.user_id)
-            spent = {"month_usd": month.user / 1e6, "cap_usd": month.user_cap / 1e6}
+            spent = AiTurnSpend(month_usd=month.user / 1e6, cap_usd=month.user_cap / 1e6)
         except Exception:
             spent = None
-        emit("done", {
-            "turn_id": turn_id,
-            "outcome": outcome,
-            "cost_usd": turn.cost / 1e6,
-            "model_calls": turn.run.model_calls,
-            "duration_ms": duration_ms,
-            "spend": spent,
-        })
+        emit(AiTurnDone(turn_id=turn_id, outcome=outcome, cost_usd=turn.cost / 1e6,
+                        model_calls=turn.run.model_calls, duration_ms=duration_ms, spend=spent))
         emit.close()
     return TurnResult(turn_id=turn_id, outcome=outcome, cost=turn.cost)
 

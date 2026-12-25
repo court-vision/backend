@@ -10,6 +10,7 @@ from slowapi.errors import RateLimitExceeded
 import utils.patches  # noqa: F401 - imported for side effect (patches nba_api)
 
 from core.compute import start_cpu_runtime, stop_cpu_runtime
+from core.event_stream import App
 from core.middleware import setup_middleware
 from cv_core.correlation_middleware import RequestContextMiddleware
 from core.health import health_response
@@ -134,7 +135,7 @@ async def lifespan(app: FastAPI):
         log.info("application_stopped")
 
 
-app = FastAPI(
+app = App(
     title="Court Vision API",
     description="Fantasy basketball analytics and insights",
     version="1.0.0",

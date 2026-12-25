@@ -23,6 +23,7 @@ from schemas.ai import AiProposalChip
 from services import steering as rules
 from services.ai import decisions, proposals
 from services.ai import steering as mod
+from tests.ai_events import as_said
 from tests.unit.test_ai_proposals import (
     EDWARDS, JOKIC, KAWHI, LEAGUE, NBA_EDWARDS, NBA_JOKIC, NBA_KAWHI, NOW, TEAM, TODAY, WEEK, board, row, state,
 )
@@ -140,6 +141,7 @@ def test_a_steer_chip_carries_each_hold_with_espn_ids_and_what_it_does(chips):
     chip = out[proposals.CHIP_KEY]
     assert chip["steer"]["holds"][1]["player"]["espn_id"] == KAWHI and chip["lane"] is None
     assert AiProposalChip.model_validate(chip).steer.holds[0].kind == "keep"
+    as_said("block", {"type": "proposal", "id": "p1", **chip})
 
 
 @pytest.mark.unit
@@ -243,6 +245,7 @@ def test_a_lane_start_is_planned_as_the_preview_plans_it(chips, monkeypatch):
     assert stored["summary"].startswith("Stream Anthony Edwards's spot through Sun 10/25: +19.5 projected")
     chip = AiProposalChip.model_validate(out[proposals.CHIP_KEY])
     assert chip.lane.op == "start" and chip.lane.days[0].player.espn_id == KAWHI
+    as_said("block", {"type": "proposal", "id": "p1", **out[proposals.CHIP_KEY]})
 
 
 @pytest.mark.unit
@@ -272,7 +275,7 @@ def test_a_lane_is_paused_resumed_or_stopped_only_from_a_state_it_can_leave(chip
     def lane(action, lane_id):
         return run(mod.set_lane(11, 7, TEAM, LEAGUE, mod.SetLaneInput(team_id=21, action=action, lane_id=lane_id,
                                                                       reason="the week is won"), NOW))
-    lane("pause", 3)
+    as_said("block", {"type": "proposal", "id": "p1", **lane("pause", 3)[proposals.CHIP_KEY]})
     lane("resume", 4)
     lane("stop", 4)
     assert [(i["action"]["op"], i["action"]["lane_id"]) for i in chips.inserted] == \
@@ -306,6 +309,7 @@ def test_a_pickup_is_cancelled_only_while_pending_and_before_its_deadline(chips,
     assert stored["expires_at"] == deadline   # the chip lasts as long as the pickup may still be made
     assert "a stream lane's" in stored["summary"]
     assert AiProposalChip.model_validate(out[proposals.CHIP_KEY]).pickup.drop.espn_id == EDWARDS
+    as_said("block", {"type": "proposal", "id": "p1", **out[proposals.CHIP_KEY]})
     # Deferred past the rollover into its day (a waiver period), it can still be cancelled before the tip.
     cancel(mod.rollover_at(TOMORROW) + timedelta(hours=2))
     with pytest.raises(AppError, match="deadline has passed"):
