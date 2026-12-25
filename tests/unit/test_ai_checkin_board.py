@@ -164,6 +164,12 @@ class TestLayout:
         assert board.in_question([9, 8], week, LINEUP, plan, picks, board.drops_part(week)) == [9, 8, 7, 104, 201, 203, 103]
         assert len(board.in_question(range(1, 40), None, None, None, None, None)) == board.CARDS
 
+    def test_both_sides_of_a_close_swap_get_one(self, week):
+        def swap(start, sit, gain):
+            return {"start": {"player_id": start}, "gain": gain, **({"sit": {"player_id": sit}} if sit else {})}
+        tonight = {"swaps": [swap(1, 2, 21.2), swap(3, 4, 4.9), swap(5, None, 3.0), swap(6, 7, 2.0), swap(8, 9, 0.5)]}
+        assert board.in_question([], week, None, None, None, None, tonight) == [3, 4, 6, 7]
+
 
 def test_the_automations_leave_out_what_the_board_has_elsewhere():
     found = {"team_id": 23, "today": "2026-12-22", "first_tip_et": "19:00", "late_scratch": [], "protected": [{"player_id": 1}],

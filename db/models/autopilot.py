@@ -4,7 +4,8 @@ usr.autopilot_events -- Dime's check-ins (migration 0042, the Dime autopilot pla
 step 3; services/ai/checkins.py), what it does on its own (migration 0044, step 5;
 services/ai/acting.py), the events that start a check-in (migration 0045, step 6;
 services/ai/events.py) and what the user asks Dime to do at a time (migration 0055, the Dime
-desk redesign's step 2; services/ai/asks.py).
+desk redesign's step 2; services/ai/asks.py), and what the decision graph would have done at each
+check-in (migration 0087; services/ai/checkin_graph_runs.py).
 
 A team Dime runs on has an `Autopilot` row (any team of an account with CV AI access),
 which also says which automations Dime does itself there (`ai_rows`, and the
@@ -113,6 +114,31 @@ class AiDecision(BaseModel):
     class Meta:
         table_name = "ai_decisions"
         schema = "usr"
+
+
+class AiCheckinGraph(BaseModel):
+    """What the decision graph's rules at `version` made of a check-in's board, beside what the
+    check-in did (services/ai/checkin_graph.py). `forks` are its picks, each with its `result` against
+    the check-in's own `calls`; `missed` is what the check-in changed that no fork is about. The model
+    and its cost are Jev's, empty when the numbers settled every fork."""
+
+    checkin_id = ForeignKeyField(AiCheckin, column_name="checkin_id", on_delete="CASCADE")
+    version = SmallIntegerField()
+    created_at = DateTimeField(default=_now)
+    forks = BinaryJSONField()
+    calls = BinaryJSONField()
+    missed = BinaryJSONField()
+    same = SmallIntegerField()
+    differs = SmallIntegerField()
+    asked = SmallIntegerField()
+    model = TextField(null=True)
+    input_tokens = IntegerField(default=0)
+    cost_micros = BigIntegerField(default=0)
+
+    class Meta:
+        table_name = "ai_checkin_graphs"
+        schema = "usr"
+        primary_key = CompositeKey("checkin_id", "version")
 
 
 class AutopilotAction(BaseModel):

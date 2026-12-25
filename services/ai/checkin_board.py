@@ -26,7 +26,8 @@ What is on it (`read`):
 - `night` and `moves`, for a check-in that looks back: what each player scored that day and whether it
   counted, and what the latest moves have netted.
 - `players`: `get_players` cards for everyone a call is likely to turn on: those the check-in's
-  events name, the doubtful, the lanes' and pickups' players, the best adds and the cheapest drops.
+  events name, the lanes' and pickups' players, the closest calls in tonight's lineup, the doubtful, the
+  best adds and the cheapest drops.
 
 The numbers are the ones the Week desk shows, from the same read and the same service. A part
 that can't be read is left out and named in `unread`, so the model knows to ask for it instead of
@@ -67,6 +68,8 @@ CARDS = 10
 CARD_GAMES = 3
 TOP_PICKUPS = 8
 CARDED_PICKUPS = 3
+CARDED_SWAPS = 2
+CLOSE_SWAP = 5.0
 CHEAPEST = 4
 CARDED_DROPS = 2
 SWAPS = 4
@@ -452,13 +455,17 @@ async def _win_chance(team: OwnedTeamContext, user_id: int, league_info: Any) ->
 
 def in_question(named: Iterable[int], read: Optional[WeekRead], lineup: Optional[Mapping[str, Any]],
                 planned: Optional[Mapping[str, Any]], picks: Optional[Mapping[str, Any]],
-                drops: Optional[Mapping[str, Any]]) -> list[int]:
+                drops: Optional[Mapping[str, Any]], tonight: Optional[Mapping[str, Any]] = None) -> list[int]:
     """Who gets a card, the ones a call is likeliest to turn on first: the players the events name, the
-    lanes' and pickups' players, the doubtful who aren't on IR, the best pickups, the cheapest drops."""
+    lanes' and pickups' players, both sides of the best of tonight's close swaps (their recent games decide them),
+    the doubtful who aren't on IR, the best pickups, the cheapest drops."""
     wanted: list[Optional[int]] = list(named)
     if planned is not None:
         wanted += [(p.get("add") or {}).get("player_id") for p in planned.get("pickups", ())]
         wanted += [(lane.get("spot_holder") or {}).get("player_id") for lane in planned.get("lanes", ())]
+    close = [swap for swap in (tonight or {}).get("swaps", ()) if "sit" in swap and swap["gain"] <= CLOSE_SWAP]
+    for swap in close[:CARDED_SWAPS]:                        # best first, as `swaps` ranks them
+        wanted += [swap["start"]["player_id"], swap["sit"]["player_id"]]
     if lineup is not None:
         wanted += [p["player_id"] for p in lineup["players"] if _status(p) is not None and p["slot"] != "IR"]
     if picks is not None:
@@ -536,7 +543,8 @@ async def read(team: OwnedTeamContext, league_info: Any, user_id: int, args: Che
         return night
     roster_ids = [p["player_id"] for p in lineup["players"] if p["player_id"] is not None] if lineup is not None else \
         [p["nbaId"] for p in week.desk["source"]["mine"] if p["nbaId"] is not None] if week is not None else []
-    wanted = in_question(args.players, week, lineup, plan, picks, drops)
+    tonight = tonight_part(week, lineup)
+    wanted = in_question(args.players, week, lineup, plan, picks, drops, tonight)
     night, news, cards = await asyncio.gather(
         part("night", night_of(args.night)) if args.night else nothing(),
         part("news", _news(roster_ids, now)) if roster_ids else nothing(),
@@ -548,7 +556,7 @@ async def read(team: OwnedTeamContext, league_info: Any, user_id: int, args: Che
         "adds": limits,
         "days": days_part(week) if week else None,
         "roster": roster_part(week, lineup),
-        "tonight": tonight_part(week, lineup),
+        "tonight": tonight,
         "pickups": picks,
         "drops": drops,
         "night": night,
