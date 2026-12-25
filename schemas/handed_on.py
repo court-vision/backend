@@ -25,12 +25,13 @@ from pydantic import ConfigDict, GetCoreSchemaHandler, WithJsonSchema, WrapSeria
 from pydantic_core import CoreSchema
 
 
-def _mark(message: Any) -> dict[str, Any]:
-    """Which contract a type of typestry's is from, and its name there."""
+def _mark(message: Any, without: tuple[str, ...]) -> dict[str, Any]:
+    """Which contract a type of typestry's is from and its name there, and the fields that are taken out of it first."""
     package, _, document = message.__module__.partition(".")
     if package != "typestry" or not document:
         raise TypeError(f"{message!r} is not a message of another service's (typestry)")
-    return {"type": "object", "x-message": f"{document.replace('_', '-')}/{message.__name__}"}
+    mark = {"x-message": f"{document.replace('_', '-')}/{message.__name__}"}
+    return {**mark, "x-without": sorted(without)} if without else mark
 
 
 class HandedOn:
@@ -40,14 +41,14 @@ class HandedOn:
         self.without = without
 
     def __get_pydantic_core_schema__(self, message: Any, handler: GetCoreSchemaHandler) -> CoreSchema:
-        said = {**_mark(message), **({"x-without": sorted(self.without)} if self.without else {})}
+        said = {"type": "object", **_mark(message, self.without)}
         return handler.generate_schema(Annotated[dict[str, Any], WithJsonSchema(said)])
 
 
-def beside(message: Any) -> ConfigDict:
-    """The `model_config` of a model whose own fields go beside all of a typestry message's, which it keeps as given.
-    One of its own that has a default may be missing from what is sent."""
-    return ConfigDict(extra="allow", json_schema_extra={"x-message": _mark(message)["x-message"]},
+def beside(message: Any, *without: str) -> ConfigDict:
+    """The `model_config` of a model whose own fields go beside a typestry message's, which it keeps as given.
+    `without` as for `HandedOn`. One of its own that has a default may be missing from what is sent."""
+    return ConfigDict(extra="allow", json_schema_extra=_mark(message, without),
                       json_schema_serialization_defaults_required=False)
 
 

@@ -15,6 +15,7 @@
     "schemas/move_outcomes.py",
     "schemas/sample_week.py",
     "schemas/team_week.py",
+    "schemas/terminal_reads.py",
     "schemas/week_desk.py",
     "services/ai/checkin_board.py",
     "services/ai/fantasy.py",
