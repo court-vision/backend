@@ -872,6 +872,17 @@ async def _run(turn: agent.Turn, header_line: str, checkin_id: int, team_id: int
         await _freed(team_id, checkin_id)
         await _after(team_id, turn.user_id)
         await _look_again(team_id, checkin_id)
+    if state == DONE:
+        await _graph(team_id)
+
+
+async def _graph(team_id: int) -> None:
+    """What the decision graph makes of the check-in, recorded beside it: nothing waits on it or acts on it."""
+    from services.ai import checkin_graph_runs
+    try:
+        await checkin_graph_runs.beside(team_id, _now())
+    except Exception:
+        get_logger().exception("ai_checkin_graph_failed", team_id=team_id)
 
 
 async def _hand_back(turn: agent.Turn, checkin_id: int) -> None:

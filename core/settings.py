@@ -239,6 +239,12 @@ class Settings(BaseSettings):
     # rest wait this long after it, then read the prefix (services/ai/checkins.py
     # `_stagger`). 0 starts every check-in at once; at most 60.
     autopilot_checkin_stagger_seconds: float = 15.0
+    # The decision graph beside the check-ins (services/ai/checkin_graph_runs.py): what each
+    # check-in's calls come to without Claude, recorded and never acted on. Its close calls go to
+    # Jev through OpenRouter, at a fraction of a cent a check-in, so the key is also its switch:
+    # without one no graph is run, and once it is set the next check-in works out the ones before.
+    openrouter_api_key: Optional[SecretStr] = None
+    checkin_graph_model: str = "typesafe/jev-1.14"
     # Steering, acting, event check-ins and the draft (the plan's steps 4 to 7) have no
     # switch of their own. Steering (services/ai/steering.py: the steer, set_lane and
     # cancel_pickup tools, their chips, and the pins a sent lineup chip leaves) and Dime in

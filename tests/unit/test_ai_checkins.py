@@ -17,7 +17,7 @@ from cv_core.errors import AppError, AuthorizationError, ConflictError, ServiceU
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from services import ask_flow, team_flow
-from services.ai import agent, automations, checkins, conversations, decisions, proposals, spend
+from services.ai import agent, automations, checkin_graph_runs, checkins, conversations, decisions, proposals, spend
 from services.ai.checkin_board import CheckinBoardInput
 from services.scheduled_pickup_service import et_at
 
@@ -662,6 +662,18 @@ class TestRun:
     def test_a_failed_turn_settles_it_failed_with_the_outcome(self, monkeypatch):
         assert self._run(monkeypatch, agent.TurnResult(turn_id=81, outcome="AI_TIMEOUT", cost=900_000)) == \
             [(7, "failed", "AI_TIMEOUT", 81, 900_000)]
+
+    def test_the_graph_runs_beside_a_finished_one_and_can_t_hurt_it(self, monkeypatch, looks):
+        teams = []
+
+        async def beside(team_id, now):
+            teams.append((team_id, list(looks)))
+            raise RuntimeError("no such table")
+        monkeypatch.setattr(checkin_graph_runs, "beside", beside)
+        assert self._run(monkeypatch, agent.TurnResult(turn_id=80, outcome="ok", cost=41_000))[0][1] == "done"
+        assert teams == [(23, [(23, 7)])]       # once everything that waits on the check-in has been told
+        self._run(monkeypatch, agent.TurnResult(turn_id=81, outcome="AI_TIMEOUT", cost=900_000))
+        assert len(teams) == 1
 
 
 class TestStagger:
