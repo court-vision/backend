@@ -44,10 +44,10 @@ cv-core @ https://github.com/court-vision/cv-core/archive/6173f9efbe3dd072ad8bcb
 # The shape of every message that crosses a service: the features service's, generated from the
 # contract its CI publishes (services/fantasy_client.py). A field changes in features, never here;
 # this pin moves to read it
-typestry @ https://github.com/court-vision/typestry/archive/dfd7c7c50fa2cf0641d3c835ef7ba76a27c2ba81.tar.gz
+typestry @ https://github.com/court-vision/typestry/archive/f54c820af892e07f5198f1ed2c22e79aaff9d37f.tar.gz
 # What we measure, sent to the metrics proxy (services/move_metrics.py). It takes its messages from
 # typestry too, so the pin above has to be a commit that has the `metrics` contract
-metrics-client @ https://github.com/court-vision/moxie/archive/ed2fd984abdb39bb68568059624dec11bfef0307.tar.gz#subdirectory=clients/python
+metrics-client @ https://github.com/court-vision/moxie/archive/c12dbcf307a68cbcaff7ca54ee414af330497301.tar.gz#subdirectory=clients/python
 cryptography==50.0.0
 # Web push for alerts (cv_core.web_push, migration 0074): pywebpush and what it signs and
 # encrypts with; aiohttp, requests and cryptography above are its other needs
