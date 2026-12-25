@@ -12,15 +12,54 @@ what it cost.
 from __future__ import annotations
 
 from datetime import date
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
 from pydantic import Field
 
+from cv_core.flows import Words
 from schemas.common import ApiModel, BaseRequest, BaseResponse
 
-Decision = Literal["write", "keep", "retire", "none"]
-Confidence = Literal["confirmed", "likely", "possible"]
-NoteKind = Literal["injury_current", "injury_return", "role", "trade", "other"]
+type AnalystDecision = Annotated[
+    Literal["write", "keep", "retire", "none"],
+    Field(description="What a read says to do with the player's note"),
+    Words({
+        "write": "a note should stand from today, given whole: it replaces the analyst's own",
+        "keep": "the analyst's own note still says it: only its review date and what it cites are new",
+        "retire": "the analyst's own note no longer holds, and nothing replaces it",
+        "none": "no note is warranted, and there is none to retire",
+    }),
+]
+type AnalystConfidence = Annotated[
+    Literal["confirmed", "likely", "possible"],
+    Field(description="How sure the news is"),
+    Words({
+        "confirmed": "the team or the league has said it",
+        "likely": "a credible report has, and nothing contradicts it",
+        "possible": "anything less",
+    }),
+]
+type AnalystNoteKind = Annotated[
+    Literal["injury_current", "injury_return", "role", "trade", "other"],
+    Field(description="What a note is about"),
+    Words({
+        "injury_current": "a player who is out",
+        "injury_return": "limits on his way back",
+        "role": "a change in his minutes or his share of the offense",
+        "trade": "a trade",
+        "other": "none of these",
+    }),
+]
+type AnalystOutcome = Annotated[
+    Literal["read", "declined", "malformed", "budget", "off"],
+    Field(description="How one read went"),
+    Words({
+        "read": "a proposal came back",
+        "declined": "the model declined the request",
+        "malformed": "the answer could not be read as a proposal",
+        "budget": "this month's budget for reads is used up: nothing was asked",
+        "off": "the analyst is switched off: nothing was asked",
+    }),
+]
 
 
 class AnalystItem(BaseRequest):
@@ -67,9 +106,9 @@ class AnalystReadReq(BaseRequest):
 class AnalystProposal(ApiModel):
     """What the analyst answered. Inputs only: a date, minutes, a share of the offense."""
 
-    decision: Decision
+    decision: AnalystDecision
     reason: str = Field(description="One or two plain sentences: what the items say and what follows")
-    kind: NoteKind = "other"
+    kind: AnalystNoteKind = "other"
     return_date: Optional[date] = None
     return_earliest: Optional[date] = None
     return_latest: Optional[date] = None
@@ -78,7 +117,7 @@ class AnalystProposal(ApiModel):
     usage: Optional[float] = None
     until_date: Optional[date] = None
     until_player_id: Optional[int] = None
-    confidence: Confidence = "possible"
+    confidence: AnalystConfidence = "possible"
     review_date: Optional[date] = None
     cites: list[str] = Field(default_factory=list)
     against_owner_note: Optional[str] = None
@@ -95,15 +134,9 @@ class AnalystUsage(ApiModel):
 
 
 class AnalystReadData(ApiModel):
-    """How one read went.
+    """How one read went, with the proposal when one came back."""
 
-    `outcome`: `read` (a proposal came back), `declined` (the model declined
-    the request), `malformed` (the answer could not be read as a proposal),
-    `budget` (this month's budget for reads is used up: nothing was asked) or
-    `off` (the analyst is switched off: nothing was asked).
-    """
-
-    outcome: Literal["read", "declined", "malformed", "budget", "off"]
+    outcome: AnalystOutcome
     proposal: Optional[AnalystProposal] = None
     detail: Optional[str] = None
     usage: Optional[AnalystUsage] = None
