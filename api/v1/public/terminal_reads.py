@@ -15,7 +15,7 @@ Tz = Query(default=None, max_length=64, description="IANA time zone for times (A
 
 @router.get("/games", response_model=TerminalReadResp)
 @limiter.limit(PUBLIC_RATE_LIMIT)
-async def get_games(
+async def get_terminal_public_games(
     request: Request,
     when: Optional[str] = Query(default=None, max_length=20,
                                 description="today, tomorrow, yesterday, a weekday, 12/25 or 2026-12-25"),
@@ -27,7 +27,7 @@ async def get_games(
 
 @router.get("/news", response_model=TerminalNewsResp)
 @limiter.limit(PUBLIC_RATE_LIMIT)
-async def get_news(
+async def get_terminal_public_news(
     request: Request,
     player: Optional[int] = Query(default=None, gt=0, description="NBA player id"),
     espn_id: Optional[int] = Query(default=None, gt=0, description="ESPN player id, without an NBA one"),

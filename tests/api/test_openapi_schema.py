@@ -13,6 +13,9 @@ generated types depend on:
    advertised them would type them right back into a generated client.
 """
 
+import re
+from collections import Counter
+
 import pytest
 
 from main import app
@@ -38,6 +41,13 @@ def _response_schema(paths, path, method="get"):
         .get("application/json", {})
         .get("schema")
     )
+
+
+@pytest.mark.api
+def test_every_route_has_a_name_of_its_own(paths):
+    """The website's call to a route is named after its function, so typestry refuses two of one name."""
+    names = Counter(op["operationId"] for ops in paths.values() for op in ops.values())
+    assert [name for name, times in names.items() if times > 1 or not re.fullmatch(r"[a-z][a-z0-9_]*", name)] == []
 
 
 @pytest.mark.api
