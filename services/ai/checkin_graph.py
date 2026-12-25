@@ -30,6 +30,7 @@ ten games were far better, and went by season price alone once the matchup was d
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import Any, Iterable, Mapping, Optional, Sequence
@@ -61,9 +62,9 @@ LINES = ("season", "last_10", "last_5")
 
 @dataclass
 class Fork:
-    """One move the team could make. `move` says it in NBA ids: start / sit, ir, add / drop, or the
-    cancel, clear or lane it is about. Without a `pick` it waits for Jev's answer to `question`,
-    where a yes is `yes` and a no is `no`."""
+    """One move the team could make. `move` says it in NBA ids: start / sit, ir, add / drop, gone (a player
+    to replace, however that is done), or the cancel, clear or lane it is about. Without a `pick` it waits
+    for Jev's answer to `question`, where a yes is `yes` and a no is `no`."""
 
     key: str
     asks: str
@@ -105,12 +106,13 @@ def _name(player: Optional[Mapping[str, Any]]) -> str:
 
 class Board:
     """A stored board, read `at` a time, with the players the check-in's events `named`. Its parts are
-    absent when they couldn't be read, so every lookup is soft."""
+    absent when they couldn't be read, so every lookup is soft. Its own `today` wins over `at`, which can
+    be the check-in's start: the board is read a little later, on the next day if that crossed the rollover."""
 
     def __init__(self, data: Mapping[str, Any], at: datetime, named: Sequence[int] = ()):
         self.data = data
         self.at = at
-        self.today = fantasy_day(at)
+        self.today = date.fromisoformat(data["today"]) if data.get("today") else fantasy_day(at)
         self.named = tuple(named)
         self.roster = {r["player_id"]: r for r in _rows(data.get("roster")) if r["player_id"] is not None}
         self.cards = {p["player_id"]: p for p in (data.get("players") or {}).get("players", ())}
@@ -145,6 +147,18 @@ class Board:
         card, row = self.cards.get(pid), self.roster.get(pid)
         return (card or {}).get("status") or (row or {}).get("status")
 
+    def carded(self, players: Iterable[int]) -> bool:
+        """Whether the board holds these players' cards, so their recent games."""
+        return all(pid in self.cards for pid in players)
+
+    def nameless(self, text: Optional[str]) -> Optional[str]:
+        """Dime's own words as they may leave us: without the two teams' names, which it reads on its board."""
+        for side, word in (("you", "our team"), ("opponent", "the opponent")):
+            name = (self.matchup.get(side) or {}).get("name")
+            if text and name:
+                text = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", word, text, flags=re.IGNORECASE)
+        return text
+
     def headlines(self, player: Optional[Mapping[str, Any]]) -> list[str]:
         """The board's news lines about him: a roster player's only."""
         name = (player or {}).get("name")
@@ -175,6 +189,16 @@ def _noul(instructions: str, yes: str, no: str) -> dict[str, Any]:
     return {"type": "noul", "instructions": instructions, "criteria": {"true": yes, "false": no}}
 
 
+def _by_games(b: Board, fork: Fork, players: Iterable[Optional[int]]) -> bool:
+    """Put the fork to Jev on these players' recent games; Claude's, and False, where the board has no games."""
+    fork.players = tuple(pid for pid in players if pid is not None)
+    if b.carded(fork.players):
+        fork.by, fork.pick = JEV, None
+        return True
+    fork.pick, fork.why = CLAUDE, fork.why + ", and their recent games aren't on the board"
+    return False
+
+
 def _swap(b: Board, swap: Mapping[str, Any]) -> Fork:
     """Start a bench player over a starter tonight."""
     start, sit = swap["start"], swap.get("sit")
@@ -193,8 +217,9 @@ def _swap(b: Board, swap: Mapping[str, Any]) -> Fork:
     if share >= SWAP_MADE or share < SWAP_NOISE:
         fork.pick = CHANGE if share >= SWAP_MADE else HOLD
         return fork
+    if not _by_games(b, fork, (_id(start), _id(sit))):
+        return fork
     call = f"calls.{fork.name}"
-    fork.by, fork.players = JEV, tuple(p for p in (_id(start), _id(sit)) if p is not None)
     fork.facts = {"bench_player": _name(start), "starter": _name(sit), "bench_player_expected": b.expected(_id(start)),
                   "starter_expected": worth}
     fork.question = _noul(
@@ -208,6 +233,8 @@ def _swap(b: Board, swap: Mapping[str, Any]) -> Fork:
 
 
 def _lineup(b: Board) -> list[Fork]:
+    if b.tonight.get("blocked"):
+        return []                      # nobody can change this team's lineup now, so there is nothing to call
     forks = [Fork(f"ir:{m['player_id']}", f"Move {m['name']} to IR", {"ir": m["player_id"]}, pick=CHANGE,
                   why="he is out and IR has a seat") for m in b.tonight.get("to_ir", ()) if m.get("player_id") is not None]
     fill = [m for m in b.tonight.get("fill", ()) if m.get("role") == "start" and m.get("player_id") is not None]
@@ -226,7 +253,7 @@ def _absences(b: Board) -> list[Fork]:
         row = b.roster.get(pid)
         if row is None or row["slot"] == "IR" or pid in moving or b.status(pid) is None:
             continue
-        fork = Fork(f"out:{pid}", f"Replace {row['name']} while he is out", by=JEV, players=(pid,),
+        fork = Fork(f"out:{pid}", f"Replace {row['name']} while he is out", {"gone": pid}, by=JEV, players=(pid,),
                     facts={"player": row["name"], "today": b.today.isoformat()}, yes=CLAUDE)
         fork.question = _noul(
             f"Going by his entry in `players`, will `calls.{fork.name}.player` miss a week or more from `today`?",
@@ -285,15 +312,13 @@ def _holds(b: Board) -> list[Fork]:
     for h in b.automations.get("holds", ()):
         player = h.get("player")
         fork = Fork(f"hold:{h['hold_id']}", f"Clear the {h['kind']} on {_name(player)}", {"clear": h["hold_id"]})
-        if str(h.get("until") or "9999") <= b.today.isoformat():
-            fork.pick, fork.why = HOLD, "it ends today by itself"
-        elif h["kind"] in ("keep", "pin") and b.roster and _id(player) not in b.roster:
+        if h["kind"] in ("keep", "pin") and b.roster and _id(player) not in b.roster:
             fork.pick, fork.why = CHANGE, "he is no longer on the roster"
         else:
             fork.by, fork.players = JEV, tuple(i for i in (_id(player),) if i is not None)
             fork.yes, fork.no = HOLD, CHANGE
-            fork.facts = {"player": _name(player), "kind": h["kind"], "reason": h.get("reason"), "set": h.get("set"),
-                          "until": h.get("until"), "today": b.today.isoformat()}
+            fork.facts = {"player": _name(player), "kind": h["kind"], "reason": b.nameless(h.get("reason")),
+                          "set": h.get("set"), "until": h.get("until"), "today": b.today.isoformat()}
             fork.question = _noul(
                 f"`calls.{fork.name}` is a hold on a player: keep (don't drop him), block (don't add him), pin (leave "
                 "him in his lineup slot) or override (count him for part of his value). Is its `reason` still true?",
@@ -332,19 +357,23 @@ def _adds(b: Board) -> Optional[Fork]:
         fork.why = "today's adds are used"
         return fork
     planned = {i for p in b.automations.get("pickups", ()) for i in (_id(p.get("add")), _id(p.get("drop")))}
-    found, rows = [], _rows(b.data["pickups"])
+    found, rows, unpriced = [], _rows(b.data["pickups"]), False
     for row in rows:
         add, drop = row["player_id"], _id(row["drop"])
         price, given = b.season(add), 0.0 if row["drop"] is None else b.season(drop)
-        if add in planned or (drop is not None and drop in planned) or price is None or given is None:
+        if add in planned or (drop is not None and drop in planned):
             continue
-        if "pinned" not in (b.roster.get(drop) or {}).get("flags", ()):
+        if "pinned" in (b.roster.get(drop) or {}).get("flags", ()):
+            continue
+        if price is None or given is None:
+            unpriced = True
+        else:
             found.append(_Pickup(row, price, given))
     if rows and not found:
-        if all(b.season(row["player_id"]) is None for row in rows):
-            fork.pick, fork.why = CLAUDE, "no season price for any of the free agents"
+        if unpriced:
+            fork.pick, fork.why = CLAUDE, "no season prices to weigh them by"
         else:
-            fork.why = "everyone worth adding is in a plan already"
+            fork.why = "everyone worth adding is in a plan already, or would cost a pinned player"
         return fork
     better = [p for p in found if p.edge >= ADD_MADE]
     level = [p for p in found if ADD_LEVEL <= p.edge < ADD_MADE and p.gain >= LEVEL_GAIN]
@@ -355,15 +384,14 @@ def _adds(b: Board) -> Optional[Fork]:
         fork.why = f"worth {best.add} a game against {best.drop}, picked by {by}"
     elif level or (rentals and not b.decided):
         best = max(level or rentals, key=lambda p: p.gain)
-        fork.by, fork.pick, fork.why = JEV, None, f"worth {best.add} a game against {best.drop}, +{best.gain} this week"
+        fork.why = f"worth {best.add} a game against {best.drop}, +{best.gain} this week"
     else:
         fork.why = "no free agent is worth more than the player he would replace"
         return fork
     add_name, drop_name = best.row["name"], _name(best.row["drop"])
     fork.asks = f"Add {add_name}" + (f", drop {drop_name}" if best.row["drop"] else "")
     fork.move = {"add": best.row["player_id"], **({"drop": _id(best.row["drop"])} if best.row["drop"] else {})}
-    if fork.by == JEV:
-        fork.players = tuple(i for i in (best.row["player_id"], _id(best.row["drop"])) if i is not None)
+    if not better and _by_games(b, fork, (best.row["player_id"], _id(best.row["drop"]))):
         fork.facts = {"add": add_name, "drop": drop_name, "add_season_price": best.add, "drop_season_price": best.drop,
                       "week_gain": best.gain, "adds_left": adds.get("left"), "matchup_ends": b.matchup.get("last_day")}
         fork.question = _noul(
@@ -498,14 +526,17 @@ def _all(calls: Iterable[Mapping[str, Any]], key: str) -> set[Any]:
 
 
 def _made(fork: Fork, calls: Sequence[Mapping[str, Any]]) -> Optional[bool]:
-    """Whether the check-in made the fork's move; None for a fork without one."""
+    """Whether the check-in made the fork's move; None for a fork without one. An add or a swap is its pair:
+    whom to give up is half the call. Where the graph adds nobody, any add at all is the other answer. A
+    player is replaced once he is dropped or on IR."""
     if fork.key == "add":
-        added = _all(calls, "add")
-        return bool(added) if "add" not in fork.move or fork.pick == HOLD else fork.move["add"] in added
-    for key in ("start", "ir", "cancel", "clear", "lane"):
-        if key in fork.move:
-            return set(_ids(fork.move[key])) <= _all(calls, key)
-    return None
+        added = [(c["add"], c.get("drop")) for c in calls if "add" in c]
+        return bool(added) if fork.pick == HOLD else (fork.move.get("add"), fork.move.get("drop")) in added
+    if "gone" in fork.move:
+        return fork.move["gone"] in _all(calls, "drop") | _all(calls, "ir")
+    if not fork.move:
+        return None
+    return all(set(_ids(ids)) <= _all(calls, key) for key, ids in fork.move.items())
 
 
 def compare(found: Sequence[Fork], calls: Sequence[Mapping[str, Any]],
@@ -521,9 +552,11 @@ def compare(found: Sequence[Fork], calls: Sequence[Mapping[str, Any]],
             results[fork.key] = SAME if made == (fork.pick == CHANGE) else DIFFERS
     covered = {i for f in found for k in ("start", "sit") for i in _all([f.move], k)}
     covered |= {m.get("player_id") for m in b.tonight.get("fill", ())}       # auto-lineup's, whoever sends it
-    missed = [f"start {i}" for i in sorted(_all(calls, "start") - covered)]
-    for key in ("ir", "cancel", "clear", "lane"):
-        missed += [f"{key} {i}" for i in sorted(_all(calls, key) - _all([f.move for f in found], key))]
+    missed = [f"{key} {i}" for key in ("start", "sit") for i in sorted(_all(calls, key) - covered)]
+    moves = [f.move for f in found]
+    for key, about in (("ir", _all(moves, "ir") | _all(moves, "gone")),
+                       *((key, _all(moves, key)) for key in ("cancel", "clear", "lane"))):
+        missed += [f"{key} {i}" for i in sorted(_all(calls, key) - about)]
     if not any(f.key == "add" for f in found):
         missed += [f"add {i}" for i in sorted(_all(calls, "add"))]
     return results, missed + sorted(_all(calls, "other"))

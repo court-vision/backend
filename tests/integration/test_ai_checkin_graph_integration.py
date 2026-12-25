@@ -27,6 +27,8 @@ BOARD = {
     "roster": {"columns": list(ROSTER_COLUMNS), "rows": [
         [102, "Steady Starter", "SAS", "UT", "C", 23.0, [30.0], None, []],
         [103, "Bench Bat", "SAS", "BE", "C", 24.0, [32.0], None, []]]},
+    "players": {"line_columns": ["line", "games", "min", "fpts"], "players": [
+        {**p, "lines": [["last_10", 10, 30.0, 25.0]]} for p in (STARTER, BENCH)]},
     "tonight": {"fill": [], "to_ir": [], "swaps": [{"start": BENCH, "sit": STARTER, "slot": "UT", "gain": 2.0}]},
 }
 
@@ -38,12 +40,13 @@ class FakeJev:
         self.enabled = enabled
         self.asked = []
         self.answer = 0.9
+        self.cost = 0.000038
 
     def decide(self, state, questions):
         self.asked.append((state, questions))
         if self.answer is None:
             return Decision.failed("timeout")
-        return Decision(ok=True, model="typesafe/jev-1.14-20261014", input_tokens=900, cost_usd=0.000038, status_code=200,
+        return Decision(ok=True, model="typesafe/jev-1.14-20261014", input_tokens=900, cost_usd=self.cost, status_code=200,
                         answers={name: {"type": "noul", "noul": self.answer} for name in questions})
 
 
@@ -109,6 +112,24 @@ def test_a_check_in_is_worked_out_once_beside_what_it_did(team, jev):
     assert (row.version, row.model, row.input_tokens, row.cost_micros) == (
         checkin_graph.VERSION, "typesafe/jev-1.14-20261014", 900, 38)
     assert len(jev.asked) == 1
+
+
+def test_a_check_in_two_runs_work_out_at_once_is_kept_and_counted_once(team, jev, monkeypatch):
+    done = _checkin(team)
+    decide = jev.decide
+
+    def meanwhile(state, questions):
+        monkeypatch.setattr(jev, "decide", decide)
+        assert _beside(team) == 1              # the other run, while this one waits on Jev
+        return decide(state, questions)
+    monkeypatch.setattr(jev, "decide", meanwhile)
+    assert _beside(team) == 0 and list(_kept()) == [done.id]
+
+
+def test_a_request_of_unknown_cost_is_not_kept_as_free(team, jev):
+    jev.cost = None
+    first = _checkin(team)
+    assert _beside(team) == 1 and _kept()[first.id].cost_micros is None
 
 
 def test_only_finished_check_ins_that_opened_with_a_board_are_taken(team, jev):

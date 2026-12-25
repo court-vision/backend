@@ -120,7 +120,8 @@ class AiCheckinGraph(BaseModel):
     """What the decision graph's rules at `version` made of a check-in's board, beside what the
     check-in did (services/ai/checkin_graph.py). `forks` are its picks, each with its `result` against
     the check-in's own `calls`; `missed` is what the check-in changed that no fork is about. The model
-    and its cost are Jev's, empty when the numbers settled every fork."""
+    and its cost are Jev's: no model and 0 when the numbers settled every fork, and no cost when Jev's
+    answer didn't say."""
 
     checkin_id = ForeignKeyField(AiCheckin, column_name="checkin_id", on_delete="CASCADE")
     version = SmallIntegerField()
@@ -133,7 +134,7 @@ class AiCheckinGraph(BaseModel):
     asked = SmallIntegerField()
     model = TextField(null=True)
     input_tokens = IntegerField(default=0)
-    cost_micros = BigIntegerField(default=0)
+    cost_micros = BigIntegerField(null=True)
 
     class Meta:
         table_name = "ai_checkin_graphs"

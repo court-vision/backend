@@ -47,6 +47,8 @@ def pickup(pid: int, gain: float, drop: int | None = STARTER, per_game: float = 
 def board(*, cards: tuple[dict[str, Any], ...] = (), pickups: tuple[list[Any], ...] = (), named: tuple[int, ...] = (),
           roster: list[list[Any]] | None = None, tonight: dict[str, Any] | None = None, win_chance: float | None = 0.5,
           automations: dict[str, Any] | None = None, **parts: Any) -> Board:
+    """A board with cards for `cards`, and for the starter and the bench player too."""
+    held = {c["player_id"]: c for c in (card(STARTER), card(BENCH), *cards)}
     data = {
         "team_id": 23,
         "matchup": {"period": 9, "last_day": "2026-12-27", "win_chance": win_chance, "starts_left": {"you": 9, "opponent": 8},
@@ -59,7 +61,7 @@ def board(*, cards: tuple[dict[str, Any], ...] = (), pickups: tuple[list[Any], .
         "pickups": {"open_roster_spots": 0, "columns": list(PICKUP_COLUMNS), "rows": list(pickups)},
         "drops": {"columns": list(DROP_COLUMNS), "rows": []},
         "automations": {"auto_lineup": {"runs": True, "applies": True}, **(automations or {})},
-        "news": [], "players": {"line_columns": list(LINE_COLUMNS), "game_columns": list(GAME_COLUMNS), "players": list(cards)},
+        "news": [], "players": {"line_columns": list(LINE_COLUMNS), "game_columns": list(GAME_COLUMNS), "players": list(held.values())},
         **parts,
     }
     return Board({k: v for k, v in data.items() if v is not None}, NOW, named)
@@ -83,6 +85,13 @@ def test_a_swap_is_made_ignored_or_asked_about_by_its_share_of_the_starter_s_nig
     assert fork.by == (JEV if pick is None else "code")
 
 
+def test_a_close_call_whose_games_aren_t_on_the_board_is_claude_s():
+    bare = {"players": {"line_columns": [], "game_columns": [], "players": [card(FREE, 23.3)]}}
+    found = forks(board(tonight=swap(2.0), pickups=(pickup(FREE, 2.0),), **bare))
+    assert {k: (f.pick, f.question) for k, f in found.items()} == {f"start:{BENCH}": (CLAUDE, None), "add": (CLAUDE, None)}
+    assert forks(board(tonight=swap(6.0), **bare))[f"start:{BENCH}"].pick == CHANGE      # the numbers need no games
+
+
 def test_an_empty_spot_is_filled_and_a_pinned_player_is_left_alone():
     assert forks(board(tonight=swap(4.0, sit=None)))[f"start:{BENCH}"].pick == CHANGE
     pinned = [row(STARTER, "UT", 20.0, 23.0, flags=("pinned",)), row(BENCH, "BE", 32.0, 24.0)]
@@ -94,6 +103,11 @@ def test_the_fill_is_a_call_only_where_auto_lineup_doesn_t_apply_it():
     assert "fill" not in forks(board(tonight=fill))
     fork = forks(board(tonight=fill, automations={"auto_lineup": {"runs": True, "applies": False}}))["fill"]
     assert (fork.pick, fork.move) == (CHANGE, {"start": [BENCH]})
+
+
+def test_a_lineup_nobody_can_change_is_no_call():
+    b = board(tonight={**swap(6.0), "to_ir": [{**who(WEMBY), "to_slot": "IR"}], "blocked": "ESPN has locked the league"})
+    assert set(forks(b)) == {"add"}
 
 
 def test_a_seat_on_ir_is_used():
@@ -137,6 +151,17 @@ def test_without_a_season_price_claude_is_asked_and_an_open_spot_costs_nobody():
     assert (fork.pick, fork.move) == (CHANGE, {"add": FREE})
 
 
+def test_a_drop_without_a_season_price_is_claude_s_and_not_called_planned():
+    unpriced = [row(STARTER, "UT", 30.0, None), row(BENCH, "BE", 32.0, 24.0)]
+    best = {"cards": (card(FREE, 40.0), card(OTHER, 26.0)), "roster": unpriced}
+    fork = forks(board(**best, pickups=(pickup(FREE, 12.0),)))["add"]
+    assert (fork.pick, fork.why) == (CLAUDE, "no season prices to weigh them by")
+    # One that can be weighed is, and a planned one still doesn't count
+    assert forks(board(**best, pickups=(pickup(FREE, 12.0), pickup(OTHER, 7.0, drop=BENCH))))["add"].move["add"] == OTHER
+    planned = {"pickups": [{"pickup_id": 5, "date": "2026-12-25", "add": who(FREE), "drop": who(STARTER)}]}
+    assert forks(board(**best, pickups=(pickup(FREE, 12.0),), automations=planned))["add"].pick == HOLD
+
+
 # ------------------------------- plans in force ------------------------------- #
 
 
@@ -159,14 +184,16 @@ def test_a_lane_is_looked_at_when_its_player_is_in_doubt():
     assert forks(board(automations=lanes, roster=doubtful))["lane:3"].pick is None
 
 
-def test_a_hold_ends_by_itself_goes_with_its_player_or_is_asked_about():
+def test_a_hold_goes_with_its_player_or_is_asked_about_through_its_last_day():
     def hold(**kw: Any) -> graph.Fork:
         h = {"hold_id": 9, "kind": "keep", "player": who(STARTER), "until": "2026-12-27", "reason": "Two games left", **kw}
         return forks(board(automations={"holds": [h]}))["hold:9"]
-    assert hold(until="2026-12-24").pick == HOLD
+    assert hold(until="2026-12-24").pick is None                       # today is its last day, and it still holds
     assert hold(player=who(OTHER)).pick == CHANGE
     assert hold(kind="block", player=who(OTHER)).pick is None          # a block is on someone off the roster
     assert (hold().pick, hold().yes, hold().no) == (None, HOLD, CHANGE)
+    said = hold(reason="Rival's streamers and my team name: MY TEAM. Rivalry week").facts["reason"]
+    assert said == "the opponent's streamers and our team name: our team. Rivalry week"
 
 
 def test_an_event_s_player_is_asked_about_when_he_is_in_doubt_and_not_on_ir():
@@ -176,11 +203,29 @@ def test_an_event_s_player_is_asked_about_when_he_is_in_doubt_and_not_on_ir():
     assert found[f"out:{STARTER}"].yes == CLAUDE
 
 
+@pytest.mark.parametrize("calls,result,missed", [
+    ([], SAME, []), ([{"add": FREE, "drop": STARTER}], DIFFERS, []), ([{"ir": [STARTER]}], DIFFERS, []),
+    ([{"ir": [BENCH]}], SAME, [f"ir {BENCH}"]),
+])
+def test_leaving_a_doubtful_player_is_held_against_whether_he_was_replaced(calls, result, missed):
+    b = board(roster=[row(STARTER, "UT", "out", 23.0, status="OUT"), row(BENCH, "BE", 32.0, 24.0)], named=(STARTER,))
+    found = graph.forks(b)
+    graph.settle(found, {f"out_{STARTER}": {"type": "noul", "noul": 0.1}})
+    results, others = graph.compare(found, calls, b)
+    assert (results[f"out:{STARTER}"], others) == (result, missed)
+
+
 def test_a_part_that_couldn_t_be_read_is_claude_s():
     b = board(pickups=(), unread=["pickups: call weigh_pickups", "news: call get_news"])
     assert (forks(b)["unread"].pick, forks(b)["unread"].why) == (CLAUDE, "pickups")
     empty = Board({"team_id": 23, "matchup": {"none": "No matchup this week"}}, NOW)
     assert graph.forks(empty) == []
+
+
+def test_the_board_s_own_day_wins_over_the_check_in_s_start():
+    late = datetime(2026, 12, 24, 7, 59, 50, tzinfo=timezone.utc)      # ten seconds before the day turns at 3 AM ET
+    assert Board({"team_id": 23}, late).today == date(2026, 12, 23)
+    assert Board({"team_id": 23, "today": "2026-12-24"}, late).today == TODAY
 
 
 # ------------------------------- Jev ------------------------------- #
@@ -255,16 +300,35 @@ def test_each_pick_is_held_against_what_the_check_in_did():
         {f"start:{BENCH}": SAME, "add": DIFFERS}, [f"start {WEMBY}", "clear 9", "pin 7"])
 
 
-def test_an_add_is_the_same_only_for_the_same_player():
+@pytest.mark.parametrize("calls,result", [
+    ([{"add": FREE, "drop": STARTER}], SAME), ([{"add": FREE, "drop": BENCH}], DIFFERS), ([{"add": FREE}], DIFFERS),
+    ([{"add": OTHER, "drop": STARTER}], DIFFERS), ([], DIFFERS),
+    ([{"add": OTHER, "drop": BENCH}, {"add": FREE, "drop": STARTER}], SAME),
+])
+def test_an_add_is_the_same_only_with_the_same_player_dropped(calls, result):
     b = board(cards=(card(FREE, 40.0),), pickups=(pickup(FREE, 12.0),))
-    found = graph.forks(b)
-    assert graph.compare(found, [{"add": FREE}], b)[0] == {"add": SAME}
-    assert graph.compare(found, [{"add": OTHER}], b)[0] == {"add": DIFFERS}
+    assert graph.compare(graph.forks(b), calls, b)[0] == {"add": result}
+
+
+def test_an_add_into_an_open_spot_drops_nobody():
+    b = board(cards=(card(FREE, 40.0),), pickups=(pickup(FREE, 12.0, drop=None),))
+    assert graph.compare(graph.forks(b), [{"add": FREE}], b)[0] == {"add": SAME}
+
+
+def test_a_swap_is_the_same_only_with_the_same_starter_sat():
+    b = board(tonight=swap(6.0))
+    assert graph.compare(graph.forks(b), [{"start": [BENCH], "sit": [WEMBY]}], b) == (
+        {f"start:{BENCH}": DIFFERS, "add": SAME}, [f"sit {WEMBY}"])
 
 
 def test_what_auto_lineup_fills_is_no_change_the_graph_missed():
-    b = board(tonight={"fill": [{**who(BENCH), "role": "start"}]})
-    assert graph.compare(graph.forks(b), [{"start": [BENCH]}], b)[1] == []
+    b = board(tonight={"fill": [{**who(BENCH), "role": "start"}, {**who(STARTER), "role": "bench"}]})
+    assert graph.compare(graph.forks(b), [{"start": [BENCH], "sit": [STARTER]}], b)[1] == []
+
+
+def test_a_starter_benched_for_nobody_is_a_change_the_graph_missed():
+    b = board()
+    assert graph.compare(graph.forks(b), [{"sit": [STARTER]}], b)[1] == [f"sit {STARTER}"]
 
 
 def test_a_fork_left_to_claude_is_asked_whatever_the_check_in_did():

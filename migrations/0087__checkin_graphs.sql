@@ -11,7 +11,8 @@
 --   calls    what the check-in changed, as the ids it moved
 --   missed   what it changed that no fork is about
 --   same, differs, asked   the forks counted by result
---   model, input_tokens, cost_micros   Jev's request, when there was one
+--   model, input_tokens, cost_micros   Jev's request: no model and a cost of 0 when none was made, and
+--            no cost when its answer didn't say what it cost
 
 SET LOCAL lock_timeout = '5s';
 
@@ -27,6 +28,6 @@ CREATE TABLE IF NOT EXISTS usr.ai_checkin_graphs (
     asked         smallint                 NOT NULL,
     model         text,
     input_tokens  integer                  NOT NULL DEFAULT 0,
-    cost_micros   bigint                   NOT NULL DEFAULT 0,
+    cost_micros   bigint,
     PRIMARY KEY (checkin_id, version)
 );

@@ -96,9 +96,9 @@ class CheckinBoardInput(BaseModel):
 GET_CHECKIN_BOARD: dict[str, Any] = {
     "name": NAME,
     "description": (
-        "Everything a check-in starts from, in one read of one team. Tables are rows under their columns, and "
-        "points are the league's own, or category value in a categories league. matchup: the score, the projected "
-        "finish and the win chance. adds: what is left of the matchup's. days: each day left at its best lineup; "
+        "Everything a check-in starts from, in one read of one team, on the day today says. Tables are rows under "
+        "their columns, and points are the league's own, or category value in a categories league. matchup: the "
+        "score, the projected finish and the win chance. adds: what is left of the matchup's. days: each day left at its best lineup; "
         "open_spots are lineup spots no game fills, no_seat who plays without one. roster: expected runs over "
         "expected_days, and is what he should score that day, out, what he has scored, or null with no game. "
         "tonight: fill is what auto-lineup would change now, to_ir IR's moves, and swaps the bench players expected "
@@ -458,7 +458,7 @@ def in_question(named: Iterable[int], read: Optional[WeekRead], lineup: Optional
                 drops: Optional[Mapping[str, Any]], tonight: Optional[Mapping[str, Any]] = None) -> list[int]:
     """Who gets a card, the ones a call is likeliest to turn on first: the players the events name, the
     lanes' and pickups' players, both sides of the best of tonight's close swaps (their recent games decide them),
-    the doubtful who aren't on IR, the best pickups, the cheapest drops."""
+    the doubtful who aren't on IR, the best pickups and whom each would replace, the cheapest drops."""
     wanted: list[Optional[int]] = list(named)
     if planned is not None:
         wanted += [(p.get("add") or {}).get("player_id") for p in planned.get("pickups", ())]
@@ -469,7 +469,9 @@ def in_question(named: Iterable[int], read: Optional[WeekRead], lineup: Optional
     if lineup is not None:
         wanted += [p["player_id"] for p in lineup["players"] if _status(p) is not None and p["slot"] != "IR"]
     if picks is not None:
-        wanted += [row[0] for row in picks["rows"][:CARDED_PICKUPS]]
+        for row in picks["rows"][:CARDED_PICKUPS]:
+            pick = dict(zip(picks["columns"], row))
+            wanted += [pick["player_id"], (pick["drop"] or {}).get("player_id")]
     if drops is not None:
         wanted += [row[0] for row in drops["rows"][:CARDED_DROPS]]
     return list(dict.fromkeys(pid for pid in wanted if pid is not None))[:CARDS]
@@ -552,6 +554,7 @@ async def read(team: OwnedTeamContext, league_info: Any, user_id: int, args: Che
                                            now=now)) if wanted else nothing())
     board: dict[str, Any] = {
         "team_id": team.team_id,
+        "today": today.isoformat(),
         "matchup": matchup,
         "adds": limits,
         "days": days_part(week) if week else None,

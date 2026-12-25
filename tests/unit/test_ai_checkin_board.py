@@ -159,9 +159,10 @@ class TestLayout:
 
     def test_who_gets_a_card(self, week):
         plan = {"pickups": [{"add": {"player_id": 7}}], "lanes": [{"spot_holder": {"player_id": 8}}, {}]}
-        picks = {"rows": [[201], [None], [203], [204]]}
-        # Whom the events name, the plans' players, the doubtful, the best adds, the cheapest drops; once each
-        assert board.in_question([9, 8], week, LINEUP, plan, picks, board.drops_part(week)) == [9, 8, 7, 104, 201, 203, 103]
+        picks = {"columns": ["player_id", "drop"], "rows": [[201, {"player_id": 101}], [None, None], [203, {"player_id": 101}],
+                                                            [204, None]]}
+        # Whom the events name, the plans' players, the doubtful, the best adds with their drops, the cheapest drops; once each
+        assert board.in_question([9, 8], week, LINEUP, plan, picks, board.drops_part(week)) == [9, 8, 7, 104, 201, 101, 203, 103]
         assert len(board.in_question(range(1, 40), None, None, None, None, None)) == board.CARDS
 
     def test_both_sides_of_a_close_swap_get_one(self, week):
@@ -233,7 +234,7 @@ def reads(monkeypatch, week):
 class TestRead:
     def test_a_morning_s_board_has_every_part_and_nothing_behind_it(self, reads):
         out = reads.read()
-        assert list(out) == ["team_id", "matchup", "adds", "days", "roster", "tonight", "pickups", "drops", "automations",
+        assert list(out) == ["team_id", "today", "matchup", "adds", "days", "roster", "tonight", "pickups", "drops", "automations",
                              "news", "players", "decisions", "notes"]
         assert out["matchup"]["win_chance"] == 0.8 and out["pickups"]["rows"][0][1] == "Free Guy"
         assert reads.since == [None] and reads.carded == [[104, 201, 103]]
@@ -297,7 +298,7 @@ class TestRead:
         reads.fail = {"week", "lineup", "automations", "notes", "decisions", "win_chance", "moves", "news", "players"}
         out = reads.read(night=date(2026, 12, 21), players=[102])
         assert {line.split(":")[0] for line in out["unread"]} == reads.fail - {"news"}     # nobody to read news about
-        assert set(out) == {"team_id", "unread"}
+        assert set(out) == {"team_id", "today", "unread"}
 
 
 def test_its_input_is_bounded():

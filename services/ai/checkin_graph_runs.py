@@ -81,8 +81,9 @@ def _waiting(team_id: int, since: datetime, version: int, limit: int) -> list[St
 
 
 @db_operation("ai.checkin_graph_keep")
-def _keep(**fields: Any) -> None:
-    AiCheckinGraph.insert(**fields).on_conflict_ignore().execute()
+def _keep(**fields: Any) -> bool:
+    """Store a graph; False when another run stored this check-in's first."""
+    return AiCheckinGraph.insert(**fields).on_conflict_ignore().execute() is not None
 
 
 # ------------------------------- a run ------------------------------- #
@@ -94,23 +95,33 @@ async def _decide(jev: JevClient, board: Board, forks: list[Fork]) -> Optional[D
     return await asyncio.to_thread(jev.decide, state, questions) if questions else None
 
 
-async def _run(jev: JevClient, stored: Stored) -> bool:
-    """One check-in's graph, worked out and kept; False when Jev couldn't be asked, for a later run."""
+def _cost(decision: Optional[Decision]) -> Optional[int]:
+    """What Jev's request cost, in micros: nothing when none was made, None when its answer didn't say."""
+    if decision is None:
+        return 0
+    return None if decision.cost_usd is None else round(decision.cost_usd * 1_000_000)
+
+
+async def _run(jev: JevClient, stored: Stored) -> Optional[bool]:
+    """One check-in's graph, worked out and kept: whether its row is new, or None when Jev couldn't be
+    asked, for a later run."""
     board = Board(stored.board, stored.at, stored.named)
     forks = checkin_graph.forks(board)
     decision = await _decide(jev, board, forks)
     if decision is not None and not decision.ok:
-        return False                     # the client has logged why
+        return None                      # the client has logged why
     checkin_graph.settle(forks, decision.answers if decision is not None else {})
     calls = checkin_graph.calls_of(stored.calls, board.today)
     results, missed = checkin_graph.compare(forks, calls, board)
     counts = Counter(results.values())
-    cost = round((decision.cost_usd or 0.0) * 1_000_000) if decision is not None else 0
-    await _keep(checkin_id=stored.checkin_id, version=checkin_graph.VERSION, created_at=datetime.now(timezone.utc),
-                forks=[{**f.view(), "result": results.get(f.key)} for f in forks], calls=calls, missed=missed,
-                same=counts[SAME], differs=counts[DIFFERS], asked=counts[ASKED],
-                model=decision.model if decision is not None else None,
-                input_tokens=decision.input_tokens if decision is not None else 0, cost_micros=cost)
+    cost = _cost(decision)
+    new = await _keep(checkin_id=stored.checkin_id, version=checkin_graph.VERSION, created_at=datetime.now(timezone.utc),
+                      forks=[{**f.view(), "result": results.get(f.key)} for f in forks], calls=calls, missed=missed,
+                      same=counts[SAME], differs=counts[DIFFERS], asked=counts[ASKED],
+                      model=decision.model if decision is not None else None,
+                      input_tokens=decision.input_tokens if decision is not None else 0, cost_micros=cost)
+    if not new:
+        return False                     # another check-in of the team ended meanwhile and worked it out too
     log.info("ai_checkin_graph", checkin_id=stored.checkin_id, kind=stored.kind, version=checkin_graph.VERSION,
              same=counts[SAME], differs=counts[DIFFERS], asked=counts[ASKED], missed=missed, cost_micros=cost,
              forks=[" ".join(str(w) for w in (f.key, f.by, f.pick, f.chance, results.get(f.key)) if w is not None)
@@ -126,7 +137,8 @@ async def beside(team_id: int, now: datetime) -> int:
         return 0
     kept = 0
     for stored in await _waiting(team_id, now - BACK, checkin_graph.VERSION, AT_ONCE):
-        if not await _run(jev, stored):
+        new = await _run(jev, stored)
+        if new is None:
             break
-        kept += 1
+        kept += new
     return kept
