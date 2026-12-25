@@ -116,6 +116,8 @@ async def _guest(request: Request, token: str) -> dict:
     guest_key.refuse_other_routes(request.method, path)
     refuse_app_map_writes(request)
     guest_key.mark()
+    if request.method != "DELETE":      # forgetting it works whatever became of the league
+        await guests.stay(guest)
     return {"clerk_user_id": None, "email": None, "user_id": guest.user_id}
 
 

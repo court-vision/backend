@@ -117,6 +117,17 @@ def test_the_whole_api_route_by_route(guest):
     ]
 
 
+def test_the_breakouts_take_a_guests_key(guest, monkeypatch):
+    from schemas.breakout import BreakoutResp
+    from services.breakout_service import BreakoutService
+
+    async def candidates(**_):
+        return BreakoutResp(status=ApiStatus.SUCCESS, message="none", data=None)
+
+    monkeypatch.setattr(BreakoutService, "get_breakout_candidates", candidates)
+    assert guest.get("/v1/internal/streamers/breakout", headers=BEARER).status_code == 200
+
+
 def test_the_host_header_cant_dress_up_a_path(guest):
     r = guest.get("/v1/internal/connections/", headers={**BEARER, "Host": "x/v1/internal/teams/1/league?"})
     assert r.status_code in (400, 403)

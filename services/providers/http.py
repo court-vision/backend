@@ -299,12 +299,14 @@ def _read_key(provider: str, url: str, *, params: Optional[dict], headers: dict,
     caller's identity -- ESPN's cookies, Yahoo's bearer token -- so two users,
     or one league read with two sets of cookies, never share a response. The
     headers are hashed so the in-flight map never holds a credential. The write
-    epoch fences reads across a roster write (core/inflight.py).
+    epoch fences reads across a roster write (core/inflight.py). A guest's reads
+    are apart: they wait for the guests' slots, and an account that joined one
+    would wait there too.
     """
     query = tuple(sorted(httpx.QueryParams(params or {}).multi_items(), key=lambda item: item[0]))
     header_items = sorted((name.lower(), str(value)) for name, value in headers.items())
     identity = hashlib.sha256(repr(header_items).encode()).hexdigest()
-    return (write_epoch(), provider, url, query, identity, timeout)
+    return (write_epoch(), provider, url, query, identity, timeout, guests.asking())
 
 
 def _parse_body(response: httpx.Response) -> Any:

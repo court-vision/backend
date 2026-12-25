@@ -375,9 +375,9 @@ The `clerk_user_id` is used to look up or lazily create a local `User` row via `
 
 Anybody may paste a link to a public ESPN league and look at a team in it. `services/guests.py` gives them a user and a team like everybody else's, marked by a row in `usr.guests`, and a key (`cvg_…`) their browser sends as `Authorization: Bearer`. The database keeps only its hash.
 
-- **What it opens**: the reads of Home, Week and Team, listed in `core/guests.py`. `api.deps.signed_in_user` is the one place that takes it; any other route is a 403 `GUEST_NEEDS_ACCOUNT`, and a key that has ended a 401 `GUEST_EXPIRED`. A new read those desks need goes on the list; a write never does.
+- **What it opens**: the reads of Home, Week and Team, listed in `core/guests.py`. `api.deps.signed_in_user` is the one place that takes it; any other route is a 403 `GUEST_NEEDS_ACCOUNT`, and a key that has ended a 401 `GUEST_EXPIRED`. Every five minutes of use the league is looked at again, and one that has gone private is a 403 `GUEST_LEAGUE_PRIVATE`. A new read those desks need goes on the list; a write never does.
 - **Limits**: each visitor has a rate of their own whatever the key (`core/rate_limit.py`), and all guests together share `espn_guest_max_in_flight` of the calls to ESPN, so they never keep an account waiting.
-- **Nothing runs for a guest**: no alerts, no flows, no nightly snapshots. A query that goes through everybody's teams asks for `of_an_account()` (`cv_core/db/saved_teams.py`).
+- **Nothing runs for a guest**: no alerts, no flows, no nightly snapshots. So their Week desk has finished weeks only where an account in the league has had its lineups stored. A query that goes through everybody's teams asks for `of_an_account()` (`cv_core/db/saved_teams.py`).
 - **The end**: deleted with their team on asking, or by the daily sweep (`services/retention_flow.py`) after 14 days unused.
 
 ### Scoped API Keys (analytics routes)

@@ -375,6 +375,35 @@ async def test_guests_wait_for_each_other_and_an_account_does_not_wait_for_them(
 
 @pytest.mark.unit
 @pytest.mark.asyncio
+async def test_an_account_never_joins_a_guests_wait_for_the_same_read(http):
+    """Both read a public league without a sign-in, so ESPN is asked the same thing. The guest's has no slot."""
+    asked = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        asked.append(request.url)
+        return httpx.Response(200, json={"teams": []})
+
+    await provider_http.stop_provider_runtime()
+    provider_http._clients["espn"] = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    provider_http._capacity["espn"] = asyncio.Semaphore(2)
+    provider_http._guest_capacity["espn"] = theirs = asyncio.Semaphore(0)
+
+    async def read(guest: bool):
+        if guest:
+            guests.mark()
+        return await provider_http.provider_get("espn", URL, expect_key="teams")
+
+    waiting = [asyncio.create_task(read(True)) for _ in range(2)]
+    await _settle()
+    assert await asyncio.wait_for(read(False), 1) == {"teams": []}
+    assert len(asked) == 1
+    theirs.release()
+    await asyncio.gather(*waiting)
+    assert len(asked) == 2      # two guests of one league still share theirs
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
 async def test_a_guest_who_gives_up_waiting_leaves_the_guests_share_whole(http, monkeypatch):
     monkeypatch.setattr(provider_http.settings, "provider_queue_timeout_seconds", 0.01)
     provider_http._capacity["espn"] = asyncio.Semaphore(0)

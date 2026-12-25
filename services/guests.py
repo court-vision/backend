@@ -12,6 +12,7 @@ any other, and a key for their browser in place of a sign-in. The row in `usr.gu
   So is one who asks for it.
 
 A private league ends here: ESPN shows it only to its members, which takes an account and their sign-in.
+So does one its members close later: the key is looked at again every few minutes (`stay`).
 """
 
 from __future__ import annotations
@@ -25,20 +26,22 @@ from typing import Optional
 from core.guests import TOKEN_PREFIX
 from core.settings import settings
 from cv_core.db.models.guests import Guest
+from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from cv_core.errors import AuthorizationError, BadRequestError, NotFoundError, ProviderAuthError
+from cv_core.errors import AppError, AuthorizationError, BadRequestError, NotFoundError, ProviderAuthError
 from cv_core.logging import get_logger
 from db.base import db, run_db
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.guest import GuestLeague, GuestLeagueTeam, GuestStarted
 from services.espn_service import EspnService
 from services.league_service import LeagueService
+from services.scoring.models import LeagueSettings
 from services.team_service import TeamService
 
 log = get_logger("guests")
 
 IDLE = timedelta(days=14)
-# `last_used_at` is written at most this often: an open desk calls every few seconds
+# How often a guest in use is looked at (`stay`): an open desk calls every few seconds
 USED_EVERY = timedelta(minutes=5)
 UNNAMED = "-"       # until ESPN has said what the team is called
 # All a guest's league takes: the teams' names, and the settings its scoring comes from
@@ -56,14 +59,18 @@ def _hash(token: str) -> str:
 
 # ---- The league, as ESPN shows it to anybody ----
 
+def _private() -> AuthorizationError:
+    return AuthorizationError(
+        "GUEST_LEAGUE_PRIVATE",
+        "ESPN keeps this league private. Make an account and connect ESPN to see it here.",
+    )
+
+
 async def _read(info: LeagueInfo) -> dict:
     try:
         return await EspnService.fetch_league(info, VIEWS)
     except ProviderAuthError as refused:
-        raise AuthorizationError(
-            "GUEST_LEAGUE_PRIVATE",
-            "ESPN keeps this league private. Make an account and connect ESPN to see it here.",
-        ) from refused
+        raise _private() from refused
     except BadRequestError as unknown:
         raise NotFoundError(
             "GUEST_LEAGUE_NOT_FOUND",
@@ -99,13 +106,14 @@ async def start(league_id: int, espn_team_id: int) -> GuestStarted:
         info.team_name = f"Team {espn_team_id}"
     info.league_name = _league_name(payload) or None
     token = f"{TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
-    user_id, team_id = await run_db("guests.create", _create, token, info, payload["teams"])
-    await LeagueService.sync_for_team(team_id, info, espn_payload=payload)
+    scoring = await LeagueService.fetch_settings(info, espn_payload=payload)     # out of what was just read
+    user_id, team_id = await run_db("guests.create", _create, token, info, payload["teams"], scoring)
     log.info("guest_started", user_id=user_id, team_id=team_id)
     return GuestStarted(token=token, team_id=team_id, idle_days=IDLE.days)
 
 
-def _create(token: str, info: LeagueInfo, teams: list[dict]) -> tuple[int, int]:
+def _create(token: str, info: LeagueInfo, teams: list[dict], scoring: Optional[LeagueSettings]) -> tuple[int, int]:
+    """All of it or none: a start that failed halfway would leave a guest nobody holds the key of."""
     now = _now()
     with db.atomic():
         # usr.users wants an address. `.invalid` is reserved: no one can have it, so no account ever links to it.
@@ -114,6 +122,7 @@ def _create(token: str, info: LeagueInfo, teams: list[dict]) -> tuple[int, int]:
         # Before the team: the trigger that times a new team's alerts passes over a guest's (migration 0091)
         Guest.create(user=user.user_id, token_hash=_hash(token), created_at=now, last_used_at=now)
         saved = TeamService._create_or_find(user.user_id, f"{info.league_id}{info.team_name}", info, teams)
+        LeagueService._persist_for_team(saved.team_id, scoring)
     return user.user_id, saved.team_id
 
 
@@ -122,6 +131,8 @@ def _create(token: str, info: LeagueInfo, teams: list[dict]) -> tuple[int, int]:
 @dataclass(frozen=True)
 class GuestUser:
     user_id: int
+    # The league to look at first (`stay`). None: that was done within `USED_EVERY`
+    due: Optional[LeagueInfo] = None
 
 
 def user_of(token: str) -> Optional[GuestUser]:
@@ -130,9 +141,29 @@ def user_of(token: str) -> Optional[GuestUser]:
     row = Guest.get_or_none((Guest.token_hash == _hash(token)) & (Guest.last_used_at > now - IDLE))
     if row is None:
         return None
-    if row.last_used_at <= now - USED_EVERY:
-        Guest.update(last_used_at=now).where(Guest.user == row.user_id).execute()
-    return GuestUser(user_id=row.user_id)
+    if row.last_used_at > now - USED_EVERY:
+        return GuestUser(user_id=row.user_id)
+    kept = Team.select(Team.league_info).where(Team.user_id == row.user_id).scalar()
+    return GuestUser(user_id=row.user_id, due=LeagueInfo.model_validate_json(kept))
+
+
+async def stay(guest: GuestUser) -> None:
+    """A guest in use has `IDLE` more, as long as ESPN still shows their league to anybody. A league its
+    members have closed is a 403: the weeks stored of it (an account in it may have them kept) are its
+    members' to see. When ESPN can't say, the guest goes on."""
+    if guest.due is None:
+        return
+    try:
+        await EspnService.fetch_league(guest.due, ["mStatus"], expect_key="status")
+    except ProviderAuthError as refused:
+        raise _private() from refused
+    except AppError as unanswered:
+        log.warning("guest_league_unanswered", user_id=guest.user_id, error=str(unanswered))
+    await run_db("guests.used", _used, guest.user_id)
+
+
+def _used(user_id: int) -> None:
+    Guest.update(last_used_at=_now()).where(Guest.user == user_id).execute()
 
 
 # ---- The end of a guest ----
@@ -151,5 +182,8 @@ def drop_idle() -> int:
 
 
 def _delete(which) -> int:
-    # The team, and whatever hangs off it, goes with the user (ON DELETE CASCADE)
-    return User.delete().where(User.user_id.in_(Guest.select(Guest.user).where(which))).execute()
+    with db.atomic():
+        # Locked first: a guest who comes back just now is waited for, and no longer matches
+        ids = [user_id for (user_id,) in Guest.select(Guest.user).where(which).for_update().tuples()]
+        # The team, and whatever hangs off it, goes with the user (ON DELETE CASCADE)
+        return User.delete().where(User.user_id.in_(ids)).execute() if ids else 0
