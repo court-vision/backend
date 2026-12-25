@@ -6,6 +6,9 @@ Uses slowapi to enforce request limits:
 - API Key endpoints: 1000 requests/minute
 """
 
+from ipaddress import IPv6Address, IPv6Network, ip_address
+from typing import Optional
+
 from fastapi import Request, Response
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -17,9 +20,48 @@ from core.settings import settings
 from schemas.common import ApiStatus
 
 
+# Railway's edge puts the visitor's address here and overwrites whatever the caller sent.
+VISITOR_ADDRESS_HEADER = "X-Real-IP"
+
+
+def _one_visitor(address: str) -> Optional[str]:
+    """The address a quota is counted by, or None when it isn't one. A home or a phone holds a
+    whole IPv6 /64 and can send from any address in it, so the /64 counts as one visitor."""
+    try:
+        ip = ip_address(address.strip())
+    except ValueError:
+        return None
+    if not isinstance(ip, IPv6Address):
+        return str(ip)
+    return str(ip.ipv4_mapped or IPv6Network((int(ip), 64), strict=False))
+
+
+def _is_ipv4(address: str) -> bool:
+    try:
+        return ip_address(address).version == 4
+    except ValueError:
+        return False
+
+
+def visitor_address(request: Request) -> str:
+    """
+    Who is asking. On Railway the public's end of the socket is Railway's own proxy, the same
+    for everybody, so its header names the visitor. Only the proxy is believed: it comes over
+    IPv4 (serve.py) and sends the header once. A call over the private network, which is IPv6,
+    counts by its socket whatever it says, and so does every call off Railway.
+    """
+    socket = get_remote_address(request)
+    if settings.railway_environment_name and _is_ipv4(socket):
+        named = request.headers.getlist(VISITOR_ADDRESS_HEADER)
+        visitor = _one_visitor(named[0]) if len(named) == 1 else None
+        if visitor:
+            return visitor
+    return socket
+
+
 def get_rate_limit_key(request: Request) -> str:
     """
-    Use a verified key identity on protected routes; otherwise use the IP.
+    Use a verified key identity on protected routes; otherwise use the visitor's address.
 
     Public routes do not authenticate X-API-Key. Trusting that header here lets
     anonymous callers reset their quota by sending a different string each time.
@@ -27,7 +69,7 @@ def get_rate_limit_key(request: Request) -> str:
     identity = getattr(request.state, "api_key_identity", None)
     if identity:
         return f"api_key:{identity}"
-    return get_remote_address(request)
+    return visitor_address(request)
 
 
 # Redis is mandatory in deployed Railway environments (validated by Settings).

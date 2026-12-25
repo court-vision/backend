@@ -1,6 +1,6 @@
 # Async / HTTP
 aiohappyeyeballs==2.6.1
-aiohttp==3.14.3
+aiohttp==3.14.5
 aiosignal==1.4.0
 anyio==4.14.2
 httpcore==1.0.9
@@ -40,7 +40,7 @@ nba_api==1.9.0
 curl_cffi==0.7.4
 
 # Auth / Security
-cv-core @ https://github.com/court-vision/cv-core/archive/f348bebaa701aea28490821508c28cd230eeb97d.tar.gz
+cv-core @ https://github.com/court-vision/cv-core/archive/6173f9efbe3dd072ad8bcbb85c5d30008766b8d3.tar.gz
 # The shape of every message that crosses a service: the features service's, generated from the
 # contract its CI publishes (services/fantasy_client.py). A field changes in features, never here;
 # this pin moves to read it
@@ -51,7 +51,7 @@ cryptography==50.0.0
 pywebpush==2.3.0
 http-ece==1.2.2
 py-vapid==1.9.6
-PyJWT==2.14.0
+PyJWT==2.15.1
 cffi==2.0.0
 pycparser==2.23
 
@@ -64,14 +64,14 @@ redis==5.2.1
 sentry-sdk[fastapi]==2.68.1
 # Request timing (core/tracing.py): spans per request, OTLP export to Railway when tracing is on
 googleapis-common-protos==1.75.5
-opentelemetry-api==1.45.1
-opentelemetry-exporter-http-transport==0.66b1
-opentelemetry-exporter-otlp-common==0.66b1
-opentelemetry-exporter-otlp-proto-common==1.45.1
-opentelemetry-exporter-otlp-proto-http==1.45.1
-opentelemetry-proto==1.45.1
-opentelemetry-sdk==1.45.1
-opentelemetry-semantic-conventions==0.66b1
+opentelemetry-api==1.45.2
+opentelemetry-exporter-http-transport==0.66b2
+opentelemetry-exporter-otlp-common==0.66b2
+opentelemetry-exporter-otlp-proto-common==1.45.2
+opentelemetry-exporter-otlp-proto-http==1.45.2
+opentelemetry-proto==1.45.2
+opentelemetry-sdk==1.45.2
+opentelemetry-semantic-conventions==0.66b2
 protobuf==7.36.2
 
 # AI (anthropic 1.x runs on httpx2, which installs alongside httpx)
@@ -87,18 +87,18 @@ resend==2.19.0
 
 # Utilities
 attrs==25.4.0
-certifi==2025.10.5
+certifi==2026.11.20
 charset-normalizer==3.4.4
 click==8.3.0
 frozenlist==1.8.0
 h11==0.16.0
 idna==3.20
-multidict==6.7.1
+multidict==6.9.1
 packaging==26.0
 propcache==0.4.1
 python-dotenv==1.2.2
 requests==2.33.0
 six==1.17.0
 sniffio==1.3.1
-urllib3==2.7.0
-yarl==1.22.0
+urllib3==2.8.1
+yarl==1.25.1
