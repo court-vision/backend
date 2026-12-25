@@ -130,6 +130,8 @@ def test_403_means_the_cookies_are_dead(writer):
     httpx.Response(504, json={"ok": False, "error_code": "ESPN_TIMEOUT"}),
     httpx.Response(401, json={"detail": "Invalid token"}),
     httpx.Response(200, content=b"not json"),
+    httpx.Response(200, json={"ok": "true"}),       # not the writer's answer, so the write may or may not have gone
+    httpx.Response(200, json=[]),
 ])
 def test_everything_else_is_unavailable(writer, response):
     writer.responses.append(response)
@@ -197,7 +199,7 @@ def test_transaction_403_422_and_503_map_like_the_lineup_route(writer):
     with pytest.raises(fw.FantasyWriterAuthRejected):
         asyncio.run(fw.apply_transaction(TXN_PAYLOAD))
 
-    writer.responses.append(httpx.Response(422, json={"ok": False, "error_code": "INVALID_TRANSACTION", "detail": "add equals drop"}))
+    writer.responses.append(httpx.Response(422, json={"ok": False, "error_code": "INVALID_MOVES", "detail": "add equals drop"}))
     with pytest.raises(fw.FantasyWriterRejected) as exc:
         asyncio.run(fw.apply_transaction(TXN_PAYLOAD))
     assert exc.value.message == "add equals drop" and exc.value.espn_status is None

@@ -1,5 +1,5 @@
-"""The type checker's list (`pyrightconfig.json`) covers every module that reads the features
-service's contract: one left off would build a request, or read an answer, with nothing holding it to
+"""The type checker's list (`pyrightconfig.json`) covers every module that reads another service's
+contract: one left off would build a request, or read an answer, with nothing holding it to
 the generated types."""
 
 import json

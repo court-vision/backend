@@ -172,7 +172,7 @@ These need no new provider ingestion unless noted:
 | Next | Team roster provenance | Evaluate `player_profiles.team_id` and its update cadence against season-stat assignments. Define when profile data is authoritative before using it for current rosters. The current route deliberately reports last known statistical membership. |
 | Later | Advanced-stat comparison | Advanced player stats are already embedded in `/players/stats`; a bounded batch comparison endpoint can reuse them. Specify season/freshness and percent units before adding another representation. |
 | Later | Historical performance queries | Add explicit season/date bounds and game-log pagination. Avoid silently mixing regular season, playoffs, or career totals. Existing game facts have team/date but no game ID/season FK, so persistent normalization is a separate migration/backfill. |
-| Later | Public schema and docs coverage | Give the SQLMate passthrough a concrete response contract; derive developer endpoint inventory from OpenAPI to avoid maintaining two catalogs. |
+| Later | Public schema and docs coverage | Derive developer endpoint inventory from OpenAPI to avoid maintaining two catalogs. |
 | Later | Cache and quota policy | Measure the uncached public reads before extending the rankings byte-cache pattern. Verified-key upgrades for ordinary public reads, if desired, need optional authentication plus an explicit quota policy; an arbitrary header must never grant one. |
 
 The registry also retains advanced stats, profiles, team stats, ownership/injuries,
