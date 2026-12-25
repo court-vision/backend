@@ -46,7 +46,7 @@ from cv_core.logging import get_logger
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from schemas.matchup import LiveMatchupData, MatchupData
-from schemas.team_week import TeamWeekResp, TerminalWeekResp, WeekAsk
+from schemas.team_week import TeamWeekData, TeamWeekResp, TerminalWeekResp, WeekAsk
 from services import fantasy_client, matchup_hold
 from services.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
 from services.fantasy_client import dumped
@@ -321,7 +321,7 @@ async def week(team: OwnedTeamContext, ask: WeekAsk) -> TeamWeekResp:
         return TeamWeekResp(status=facts.status, message=facts.message, data=None)
     answer = await _answer(team, facts.body, ask)
     return TeamWeekResp(status=ApiStatus.SUCCESS, message=facts.message,
-                        data={"source": answer["source"], "grid": answer["grid"]})
+                        data=TeamWeekData(source=answer["source"], grid=answer["grid"]))
 
 
 def check_tz(tz: Optional[str]) -> None:
@@ -356,4 +356,4 @@ async def terminal_week(team: OwnedTeamContext, tz: Optional[str], *, market: bo
         return TerminalWeekResp(status=facts.status, message=facts.message, data=None)
     answer = await _answer(team, facts.body, WeekAsk(),
                            {"team_id": team.team_id, "team_name": facts.team_name, "tz": tz}, pool)
-    return TerminalWeekResp(status=ApiStatus.SUCCESS, message=facts.message, data=dict(answer.get("terminal") or {}))
+    return TerminalWeekResp(status=ApiStatus.SUCCESS, message=facts.message, data=answer.get("terminal"))

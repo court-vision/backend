@@ -8,14 +8,16 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
+from typestry import features
 
 from schemas.breakout import BreakoutCandidateResp
 from schemas.common import ApiModel, BaseResponse
+from schemas.handed_on import HandedOn
 from schemas.matchup import PastWeek
 from schemas.scheduled_pickup import ScheduledPickupListData
 from schemas.stream_lane import LaneNotify, StreamLaneListData, StreamLanePlan
-from schemas.team_week import MAX_DAYS, MAX_FA, TZ_MAX, PlanOp, TerminalPlanReq
+from schemas.team_week import MAX_DAYS, MAX_FA, TZ_MAX, LockPlan, PlanOp, TerminalPlanReq
 from schemas.teams import ScheduleGame
 from schemas.week_desk import Moves, WeekDeskData, WeekDeskMarketReq, WeekDeskReq
 
@@ -23,6 +25,11 @@ from schemas.week_desk import Moves, WeekDeskData, WeekDeskMarketReq, WeekDeskRe
 MAX_SENT = 200
 # A day of the sample's one week, Monday to Sunday.
 Day = Annotated[int, Field(ge=0, lt=7)]
+
+
+# A plan's answer has the send that makes it, which the browser adds to its list as it is. Without this its fields
+# with a default would be always there in the answer only, and the document would have the model twice, under two names.
+TOLD_BACK = ConfigDict(json_schema_serialization_defaults_required=False)
 
 
 class SentLineup(ApiModel):
@@ -48,6 +55,8 @@ class SentLineups(ApiModel):
 
 class SentRoster(ApiModel):
     """An add, a drop or both."""
+    model_config = TOLD_BACK
+
     do: Literal["roster"]
     add: Optional[int] = None
     drop: Optional[int] = None
@@ -55,6 +64,8 @@ class SentRoster(ApiModel):
 
 class SentPickup(ApiModel):
     """A pickup scheduled for a later day. Its id is its place in the list, from 1."""
+    model_config = TOLD_BACK
+
     do: Literal["pickup"]
     add: int
     drop: Optional[int] = None
@@ -105,6 +116,10 @@ Sent = Annotated[
           SentProtect],
     Field(discriminator="do"),
 ]
+
+
+# The ones a write planned in the terminal makes.
+Planned = Annotated[Union[SentLineup, SentLineups, SentRoster, SentPickup, SentCancel, SentProtect], Field(discriminator="do")]
 
 
 class SampleBase(ApiModel):
@@ -173,11 +188,9 @@ class SampleTerminalPlanReq(SampleBase, TerminalPlanReq):
 
 
 class SampleTerminalPlanData(ApiModel):
-    plan: dict[str, Any] = Field(description="What the write does, as the shell prints it (`Plan`), without an id: "
-                                             "the sample keeps no plans")
-    # An object, as `SentLane.plan` is: a model both asked with and answered is documented twice.
-    sent: dict[str, Any] = Field(description="What a `y` adds to `sent`: a lineup, lineups, roster, pickup, "
-                                             "cancel_pickup, protect or unprotect send")
+    plan: Union[Annotated[features.WritePlan, HandedOn()], LockPlan] = Field(
+        description="What the write does, as the shell prints it. It has no id: the sample keeps no plans")
+    sent: Planned = Field(description="What a `y` adds to `sent`")
 
 
 class SampleTerminalPlanResp(BaseResponse):

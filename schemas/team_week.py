@@ -1,18 +1,19 @@
 """A team's matchup week as the features service works it out (services/team_week.py).
 
 The ask is the Week desk's what-ifs, as the service reads them (`typestry.features.WeekAsk`); the
-answers are the service's own shapes (`WeekAnswer`, `TeamWeek`), which its contract has already held
-them to when they get here, so they are typed here only as objects. The terminal's writes (`swap`,
-`add`, ...) are asked as the shell names them (`TerminalPlanReq`); the write a plan comes with is
-typed (`PlanWrite`), since the backend makes it.
+answers are the service's own messages, handed on (schemas/handed_on.py). The terminal's writes
+(`swap`, `add`, ...) are asked as the shell names them (`TerminalPlanReq`); the write a plan comes
+with is typed (`PlanWrite`), since the backend makes it.
 """
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Optional, Union
+from typing import Annotated, Literal, Optional, Union
 
 from pydantic import ConfigDict, Field, field_validator
+from typestry import features
 
 from schemas.common import ApiModel, BaseResponse
+from schemas.handed_on import HandedOn, beside
 from schemas.lineup_editor import LineupMoveReq
 
 # Generous bounds on what a desk stages: a week is at most a fortnight (the All-Star break's) and
@@ -36,8 +37,8 @@ class WeekIncoming(ApiModel):
     or an add (`from` the day a scheduled pickup lands, `until` the day the stretch ends, exclusive)."""
     model_config = ConfigDict(populate_by_name=True)
 
-    player: dict[str, Any] = Field(description="The previewed player, as the week's source lists one "
-                                               "(camelCase: id, name, team, nbaId, avg, eligible, games, ...)")
+    player: Annotated[features.SourcePlayerIn, HandedOn()] = Field(
+        description="The previewed player, as the week's source lists one")
     replaces: int
     from_: Optional[int] = Field(default=None, alias="from", ge=0, lt=MAX_DAYS)
     until: Optional[int] = Field(default=None, ge=0, le=MAX_DAYS)
@@ -64,15 +65,19 @@ class WeekAsk(ApiModel):
         return staged
 
 
+class TeamWeekData(ApiModel):
+    source: Annotated[features.WeekSource, HandedOn()] = Field(description="The week's players and games")
+    grid: Annotated[features.WeekGrid, HandedOn()] = Field(description="Every day's lineup, cells and totals")
+
+
 class TeamWeekResp(BaseResponse):
-    """`data`: the week's players and games (`source`) and every day's lineup, cells and totals (`grid`)."""
-    data: Optional[dict[str, Any]] = None
+    data: Optional[TeamWeekData] = None
 
 
 class TerminalWeekResp(BaseResponse):
-    """`data`: the terminal's layout of the week (`TeamWeek`: its days, both sides' totals, each
-    player's cells), what `ls` prints."""
-    data: Optional[dict[str, Any]] = None
+    """`data`: the terminal's layout of the week (its days, both sides' totals, each player's cells),
+    what `ls` prints."""
+    data: Optional[Annotated[features.TeamWeek, HandedOn()]] = None
 
 
 # The terminal's macros (`@fa:5`, `@worst`, ...), as the shell names them.
@@ -82,11 +87,9 @@ MAX_FA = 25
 
 
 class TerminalMacroResp(BaseResponse):
-    """`data`: who the macro names, as the shell reads it: `{"picks": [{"player": ..., "note": ...}],
-    "about": ...}`, each player as the shell names him (`name`, `team`, `pos`, `nbaId`, `espnId`,
-    `where`); or `{"error": ...}`, why it names nobody (no day to work on, a lineup that can't be
-    read, nobody who can be dropped)."""
-    data: Optional[dict[str, Any]] = None
+    """`data`: who the macro names, or why it names nobody (`error`: no day to work on, a lineup that
+    can't be read, nobody who can be dropped)."""
+    data: Optional[Annotated[features.MacroAnswer, HandedOn("ms")]] = None
 
 
 # ------------------------------- the terminal's writes ------------------------------- #
@@ -166,9 +169,35 @@ class TerminalPlanReq(ApiModel):
                               description="IANA time zone for tip times (America/Chicago); default ET")
 
 
+class LockedPlayer(ApiModel):
+    who: Annotated[features.TerminalPlayer, HandedOn()]
+    team: Optional[str]
+
+
+class LockPlan(ApiModel):
+    """What the roster lock does, set on a player or lifted, as the shell prints it. The features service has
+    no part in it."""
+    kind: Literal["protect", "unprotect"]
+    team: str = Field(description="The fantasy team's name")
+    add: LockedPlayer = Field(description="Whom it is about")
+    cancels: list[str] = Field(description="What protecting him calls off, a line each: the pickup of A Free Agent on "
+                                           "Thu 12/24")
+
+
+class KeptLockPlan(LockPlan):
+    """A roster lock's plan, kept for its send."""
+    id: int = Field(description="Names it to the send")
+
+
+class KeptWritePlan(ApiModel):
+    """What a write does, as the shell prints it, kept for its send."""
+    model_config = beside(features.WritePlan)
+
+    id: int = Field(description="Names it to the send")
+
+
 class TerminalPlanData(ApiModel):
-    plan: dict[str, Any] = Field(description="What the write does, as the shell prints it (`Plan`); its `id` names "
-                                             "it to the send")
+    plan: Union[KeptWritePlan, KeptLockPlan]
 
 
 class TerminalPlanResp(BaseResponse):
