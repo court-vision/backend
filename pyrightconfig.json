@@ -10,6 +10,7 @@
   "pythonVersion": "3.12",
   "include": [
     "schemas/handed_on.py",
+    "schemas/move_outcomes.py",
     "schemas/sample_week.py",
     "schemas/team_week.py",
     "schemas/week_desk.py",

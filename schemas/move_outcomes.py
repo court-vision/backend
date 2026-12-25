@@ -5,9 +5,13 @@ desk's "How moves went" and by Dime's `get_move_outcomes`; rebuilt nightly by th
 data platform's `move_ledger` pipeline.
 """
 
-from typing import Any, Literal, Optional
+from typing import Literal, Optional
+
+from pydantic import ConfigDict, Field
+from typestry import features
 
 from schemas.common import ApiModel, BaseResponse
+from schemas.handed_on import AsKept, beside
 
 MoveSource = Literal["you", "scheduled", "lane", "dime", "outside"]
 MoveScope = Literal["team", "league"]
@@ -16,6 +20,23 @@ MoveScope = Literal["team", "league"]
 class MoveOutcomePlayer(ApiModel):
     player_id: Optional[int] = None              # NBA id; None when nba.players has no match
     name: Optional[str] = None
+
+
+class MoveWindows(ApiModel):
+    """What a move earned, as the rebuild stored it: the day it counted, the rest of that matchup and two weeks."""
+    model_config = beside(features.LedgerWindows)
+
+    held_through: Optional[str] = Field(description="The last day the added player was still on the team (YYYY-MM-DD)")
+    through: Optional[str] = Field(description="The team's last stored day that the rebuild read: he is still held when "
+                                               "`held_through` reached it (YYYY-MM-DD)")
+
+
+class MoveForecast(ApiModel):
+    """What the proposal the move was sent from projected. Its other fields are the proposal's kind's own."""
+    model_config = ConfigDict(extra="allow", json_schema_serialization_defaults_required=False)
+
+    change: Optional[float] = Field(None, description="Points, or categories in a category league")
+    scoring: Optional[str] = None
 
 
 class MoveOutcome(ApiModel):
@@ -27,10 +48,8 @@ class MoveOutcome(ApiModel):
     add: Optional[MoveOutcomePlayer] = None
     drop: Optional[MoveOutcomePlayer] = None
     paired: bool
-    # {"day" | "matchup" | "two_weeks": {start, end, complete, add, drop, net | edge}, "held_through",
-    #  "through" (the team's last stored day the rebuild read)}
-    windows: dict[str, Any]
-    forecast: Optional[dict[str, Any]] = None    # a Dime proposal's projection, beside the result
+    windows: AsKept[MoveWindows]
+    forecast: AsKept[Optional[MoveForecast]] = None     # a Dime proposal's projection, beside the result
     reason: Optional[str] = None
 
 
