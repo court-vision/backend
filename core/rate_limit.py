@@ -36,17 +36,27 @@ def _one_visitor(address: str) -> Optional[str]:
     return str(ip.ipv4_mapped or IPv6Network((int(ip), 64), strict=False))
 
 
+def _is_ipv4(address: str) -> bool:
+    try:
+        return ip_address(address).version == 4
+    except ValueError:
+        return False
+
+
 def visitor_address(request: Request) -> str:
     """
-    Who is asking. On Railway the socket's other end is Railway's own proxy, the same for
-    everybody, so its header names the visitor. Anywhere else nothing vouches for that header.
-    A call over Railway's private network has none, and its socket is the calling service.
+    Who is asking. On Railway the public's end of the socket is Railway's own proxy, the same
+    for everybody, so its header names the visitor. Only the proxy is believed: it comes over
+    IPv4 (serve.py) and sends the header once. A call over the private network, which is IPv6,
+    counts by its socket whatever it says, and so does every call off Railway.
     """
-    if settings.railway_environment_name:
-        visitor = _one_visitor(request.headers.get(VISITOR_ADDRESS_HEADER) or "")
+    socket = get_remote_address(request)
+    if settings.railway_environment_name and _is_ipv4(socket):
+        named = request.headers.getlist(VISITOR_ADDRESS_HEADER)
+        visitor = _one_visitor(named[0]) if len(named) == 1 else None
         if visitor:
             return visitor
-    return get_remote_address(request)
+    return socket
 
 
 def get_rate_limit_key(request: Request) -> str:

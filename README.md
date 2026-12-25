@@ -228,7 +228,7 @@ All routes are prefixed under `/v1`. The server exposes two route groups:
 
 ### Public Routes (`/v1/...`)
 
-No authentication required. Rate-limited to **100 requests/minute per endpoint per IP** (an IPv6 /64 counts as one). On Railway the IP is the one its edge names in `X-Real-IP`, since every connection comes from Railway's proxy (`core/rate_limit.py`). Supplying an unverified `X-API-Key` header does not change this quota. The SQLMate visual-query route has its own 30/minute quota, and signing in to cv has its own two (below).
+No authentication required. Rate-limited to **100 requests/minute per endpoint per IP**. On Railway, where every public connection comes from Railway's proxy, the IP is the one the proxy names in `X-Real-IP`, and an IPv6 /64 named there counts as one. Off Railway, over the private network, and when that header is missing or malformed, it is the socket's address (`core/rate_limit.py`). Supplying an unverified `X-API-Key` header does not change this quota. The SQLMate visual-query route has its own 30/minute quota, and signing in to cv has its own two (below).
 
 | Method | Path | Description |
 |---|---|---|

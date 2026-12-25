@@ -11,16 +11,29 @@ pytestmark = pytest.mark.unit
 SOCKET = "203.0.113.42"
 
 
-def request(key=None, **headers):
+PRIVATE_SOCKET = "fd12:a5c:3b7e::1f"
+
+
+def request(key=None, *, socket=SOCKET, **headers):
+    """A header given a list is sent once for each value."""
     sent = {"x-api-key": key, **{name.replace("_", "-"): value for name, value in headers.items()}}
     return Request({
-        "type": "http", "client": (SOCKET, 1234),
-        "headers": [(name.encode(), value.encode()) for name, value in sent.items() if value],
+        "type": "http", "client": (socket, 1234),
+        "headers": [
+            (name.encode(), value.encode())
+            for name, values in sent.items()
+            for value in (values if isinstance(values, list) else [values]) if value
+        ],
     })
 
 
+@pytest.fixture(autouse=True)
+def off_railway(monkeypatch):
+    monkeypatch.setattr(rate_limit.settings, "railway_environment_name", None)
+
+
 @pytest.fixture
-def on_railway(monkeypatch):
+def on_railway(off_railway, monkeypatch):
     monkeypatch.setattr(rate_limit.settings, "railway_environment_name", "production")
 
 
@@ -48,6 +61,14 @@ def test_the_forwarded_list_a_caller_can_write_is_not_read(on_railway):
 @pytest.mark.parametrize("sent", [None, "not an address", "198.51.100.7, 10.0.0.1"])
 def test_without_a_visitor_address_the_socket_counts(on_railway, sent):
     assert get_rate_limit_key(request(x_real_ip=sent)) == SOCKET
+
+
+def test_an_address_named_twice_is_not_believed(on_railway):
+    assert get_rate_limit_key(request(x_real_ip=["198.51.100.7", "198.51.100.8"])) == SOCKET
+
+
+def test_a_caller_on_the_private_network_cannot_name_another_visitor(on_railway):
+    assert get_rate_limit_key(request(socket=PRIVATE_SOCKET, x_real_ip="198.51.100.7")) == PRIVATE_SOCKET
 
 
 def test_off_railway_the_header_is_only_what_the_caller_says():
