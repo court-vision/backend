@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS ops.metrics (
     said_at     timestamp with time zone NOT NULL DEFAULT now(),
     gone_at     timestamp with time zone,           -- its service no longer measures it
     PRIMARY KEY (service, name),
-    CONSTRAINT metrics_share_is_a_share CHECK (share > 0 AND share <= 1)
+    CONSTRAINT metrics_share_is_a_share CHECK (share BETWEEN 0.0001 AND 1)
 );
 
 CREATE TABLE IF NOT EXISTS ops.metric_points (
