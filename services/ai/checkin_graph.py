@@ -495,8 +495,7 @@ def calls_of(rows: Iterable[tuple[Any, Any]], today: date) -> list[dict[str, Any
         if chip is None:
             call["other"] = [f"{decision.area} without a move"]
         elif chip.kind in ("transaction", "scheduled"):
-            call |= {"add": chip.add_nba_id, "drop": chip.drop_nba_id} if chip.add_nba_id is not None else \
-                {"other": [f"drop {chip.drop_nba_id}"]}
+            call |= {"add": chip.add_nba_id, "drop": chip.drop_nba_id}
         elif chip.kind == "lineup" and chip.nba_date == today:
             moves = chip.moves or []
             call |= {"start": [m["nba_player_id"] for m in moves if m["role"] == "start"],
@@ -559,4 +558,5 @@ def compare(found: Sequence[Fork], calls: Sequence[Mapping[str, Any]],
         missed += [f"{key} {i}" for i in sorted(_all(calls, key) - about)]
     if not any(f.key == "add" for f in found):
         missed += [f"add {i}" for i in sorted(_all(calls, "add"))]
+    missed += [f"drop {i}" for i in sorted(_all([c for c in calls if "add" not in c], "drop") - _all(moves, "gone"))]
     return results, missed + sorted(_all(calls, "other"))

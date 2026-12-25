@@ -205,7 +205,8 @@ def test_an_event_s_player_is_asked_about_when_he_is_in_doubt_and_not_on_ir():
 
 @pytest.mark.parametrize("calls,result,missed", [
     ([], SAME, []), ([{"add": FREE, "drop": STARTER}], DIFFERS, []), ([{"ir": [STARTER]}], DIFFERS, []),
-    ([{"ir": [BENCH]}], SAME, [f"ir {BENCH}"]),
+    ([{"ir": [BENCH]}], SAME, [f"ir {BENCH}"]), ([{"drop": STARTER}], DIFFERS, []),
+    ([{"drop": BENCH}], SAME, [f"drop {BENCH}"]),
 ])
 def test_leaving_a_doubtful_player_is_held_against_whether_he_was_replaced(calls, result, missed):
     b = board(roster=[row(STARTER, "UT", "out", 23.0, status="OUT"), row(BENCH, "BE", 32.0, 24.0)], named=(STARTER,))
@@ -285,10 +286,11 @@ def test_the_check_in_s_changes_become_the_ids_they_move():
         (decision(id=6), chip("lane", action={"op": "pause", "lane_id": 3})),
         (decision(id=7), chip("steer", action={"holds": [{"kind": "pin", "player": {"nba_player_id": WEMBY}}],
                                                "clear": [{"hold_id": 9}]})),
-        (decision(id=8, area="streaming"), None)], TODAY)
+        (decision(id=8, area="streaming"), None), (decision(id=9), chip("transaction", drop_nba_id=BENCH))], TODAY)
     assert [{k: v for k, v in c.items() if k not in ("decision_id", "area")} for c in calls] == [
         {"start": [BENCH], "sit": [STARTER]}, {"other": ["lineup on 2026-12-25"]}, {"add": FREE, "drop": STARTER},
-        {"cancel": 5}, {"lane": 3}, {"clear": [9], "other": [f"pin {WEMBY}"]}, {"other": ["streaming without a move"]}]
+        {"cancel": 5}, {"lane": 3}, {"clear": [9], "other": [f"pin {WEMBY}"]}, {"other": ["streaming without a move"]},
+        {"drop": BENCH}]
 
 
 def test_each_pick_is_held_against_what_the_check_in_did():
