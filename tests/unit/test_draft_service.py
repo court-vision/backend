@@ -290,6 +290,8 @@ def test_two_resolved_players_who_share_a_name_are_not_the_same_pick():
     assert duplicate_pick_of(existing, 1630000, None, "Jaren Jackson") is None
     # ...but an unresolved pick with only that name is, until an id says otherwise.
     assert duplicate_pick_of([_pick(6, player_name="Jaren Jackson")], 1630000, None, "Jaren Jackson") == 6
+    # ESPN and the board don't spell his accents alike
+    assert duplicate_pick_of([_pick(7, player_name="Nikola Jokić")], None, None, "Nikola Jokic") == 7
 
 
 @pytest.mark.unit
