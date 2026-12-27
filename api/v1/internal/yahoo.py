@@ -23,7 +23,7 @@ from cv_core.logging import get_logger
 from core.settings import settings
 from schemas.common import ApiStatus, BaseResponse
 from services.yahoo_service import YahooService
-from services.yahoo.oauth import safe_return_path
+from services.yahoo.oauth import SIGN_INS, record_no_tokens, record_not_authorized, safe_return_path
 from services import credential_service
 from services.user_sync_service import UserSyncService
 from api.deps import UserContext, get_db_user
@@ -138,6 +138,7 @@ async def yahoo_callback(
 
     This endpoint is called by Yahoo after the user authorizes the app.
     It exchanges the authorization code for tokens and redirects to the frontend.
+    Anybody can call it, so how it went is measured only with a state that we signed.
     """
     # Where to land: the path authorize was asked for, read from the signed
     # state. Yahoo echoes the state on a refusal too, so a decline goes back
@@ -148,6 +149,8 @@ async def yahoo_callback(
     # The user declined, or Yahoo could not authorize
     if error:
         log.info("yahoo_oauth_denied", error=error)
+        if state_data:
+            record_not_authorized(error)
         return _frontend_redirect(return_to, yahoo_error=error_description or error)
 
     if not state_data:
@@ -167,6 +170,7 @@ async def yahoo_callback(
     except Exception as exc:  # mid-redirect: never render an error body, never echo the cause
         log.warning("yahoo_oauth_exchange_failed", error=type(exc).__name__,
                     error_code=getattr(exc, "error_code", None))
+        record_no_tokens("connect", exc)
         return _frontend_redirect(return_to, yahoo_error="oauth_failed")
 
     # Yahoo names the account in the token response; when it does not, ask the
@@ -178,16 +182,19 @@ async def yahoo_callback(
         guid = tokens.get("guid") or await YahooService.get_user_guid(tokens.get("access_token", ""))
     except ProviderAuthError:
         log.warning("yahoo_fantasy_not_authorized")
+        SIGN_INS.failed("fantasy_not_authorized", step="connect")
         return _frontend_redirect(return_to, yahoo_error="fantasy_not_authorized")
     except Exception as exc:
         log.warning("yahoo_oauth_account_lookup_failed", error=type(exc).__name__,
                     error_code=getattr(exc, "error_code", None))
+        SIGN_INS.failed(getattr(exc, "error_code", None) or type(exc).__name__, step="connect")
         return _frontend_redirect(return_to, yahoo_error="oauth_failed")
 
     if not guid:
         # A row with no account id is the pre-0025 shape: two such accounts
         # would share one row. Refuse rather than store what cannot be told apart.
         log.warning("yahoo_oauth_no_account_id")
+        SIGN_INS.failed("no_account_id", step="connect")
         return _frontend_redirect(return_to, yahoo_error="no_account_id")
 
     # Tokens are stored server-side and the redirect carries only an opaque,
@@ -199,23 +206,29 @@ async def yahoo_callback(
     # The row is keyed by the account guid from the token response, so one
     # Yahoo account is one row however often it reconnects, and it records
     # the scope Yahoo granted so a write is refused before it is tried.
-    connection_id = await run_db(
-        "yahoo.store_tokens", _store_tokens_for_clerk_user,
-        state_data.get("user_id"), "yahoo",
-        {
-            "yahoo_access_token": tokens.get("access_token", ""),
-            "yahoo_refresh_token": tokens.get("refresh_token", ""),
-            "yahoo_token_expiry": tokens.get("token_expiry", ""),
-        },
-        guid,
-        tokens.get("scope"),
-    )
+    try:
+        connection_id = await run_db(
+            "yahoo.store_tokens", _store_tokens_for_clerk_user,
+            state_data.get("user_id"), "yahoo",
+            {
+                "yahoo_access_token": tokens.get("access_token", ""),
+                "yahoo_refresh_token": tokens.get("refresh_token", ""),
+                "yahoo_token_expiry": tokens.get("token_expiry", ""),
+            },
+            guid,
+            tokens.get("scope"),
+        )
+    except Exception:
+        SIGN_INS.failed("not_stored", step="connect")
+        raise
     if connection_id is None:
         # CREDENTIAL_KEYS unset: nothing can be stored, so the flow cannot
         # complete without putting tokens in the URL. Refuse rather than regress.
         log.error("yahoo_oauth_store_unavailable")
+        SIGN_INS.failed("CREDENTIAL_KEYS isn't set", step="connect")
         return _frontend_redirect(return_to, yahoo_error="oauth_storage_unavailable")
 
+    SIGN_INS.ok(step="connect")
     return _frontend_redirect(return_to, 
         yahoo_connected="true",
         yahoo_connection=str(connection_id),

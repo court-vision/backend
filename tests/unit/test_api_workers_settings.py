@@ -39,6 +39,18 @@ def test_a_share_rounds_up_and_the_pool_stays_bigger_than_its_use():
     assert four.db_pool_max_connections == 4    # ceil(10/4) is 3, the number in use: one more
 
 
+@pytest.mark.parametrize("workers,espn,theirs", [(1, 8, 4), (2, 4, 2), (3, 3, 1), (4, 2, 1), (8, 2, 1)])
+def test_guests_never_hold_every_call_to_espn(workers, espn, theirs):
+    """Their share rounds down, and each worker keeps one call for accounts whatever its share came to."""
+    each = Settings(api_workers=workers, espn_max_in_flight=8, espn_guest_max_in_flight=4)
+    assert (each.espn_max_in_flight, each.espn_guest_max_in_flight) == (espn, theirs)
+
+
+def test_guests_are_held_under_a_limit_set_below_their_own():
+    one = Settings(api_workers=1, espn_max_in_flight=3, espn_guest_max_in_flight=4)
+    assert (one.espn_max_in_flight, one.espn_guest_max_in_flight) == (3, 2)
+
+
 def test_a_warm_up_that_was_off_stays_off():
     assert Settings(api_workers=4, db_pool_warm_connections=0).db_pool_warm_connections == 0
 
