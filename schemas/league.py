@@ -11,7 +11,8 @@ class MatchupPeriods(ApiModel):
     model_config = ConfigDict(json_schema_serialization_defaults_required=False)
 
     periods: dict[str, list[int]] = Field(default_factory=dict, description="ESPN: a matchup's scoring weeks, by its number")
-    period_count: Optional[int] = Field(None, description="Matchups before the playoffs")
+    period_count: Optional[int] = Field(None, description="ESPN: matchups before the playoffs. Yahoo: weeks in the season, "
+                                                          "the playoffs' too")
     period_length: Optional[int] = Field(None, description="ESPN: weeks in a matchup")
     playoff_period_length: Optional[int] = Field(None, description="ESPN: weeks in a playoff round")
     playoff_team_count: Optional[int] = None

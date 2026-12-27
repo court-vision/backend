@@ -9,6 +9,7 @@ from typestry import features
 from schemas.common import ApiModel
 from schemas.handed_on import AsKept, HandedOn, beside
 from schemas.lineup_editor import LineupState
+from schemas.move_outcomes import MoveWindows
 
 pytestmark = pytest.mark.unit
 
@@ -59,3 +60,8 @@ def test_a_board_kept_by_an_older_build_is_still_sent():
 def test_only_a_type_of_typestrys_is_anothers():
     with pytest.raises(TypeError, match="not a message of another service's"):
         beside(LineupState)
+
+
+def test_a_date_that_older_moves_were_kept_without_may_be_missing():
+    """The rebuild wrote `through` from December 15, 2026 on, and never goes back to a league that went quiet before."""
+    assert MoveWindows.model_json_schema(mode="serialization")["required"] == ["held_through"]

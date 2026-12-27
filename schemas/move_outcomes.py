@@ -27,8 +27,9 @@ class MoveWindows(ApiModel):
     model_config = beside(features.LedgerWindows)
 
     held_through: Optional[str] = Field(description="The last day the added player was still on the team (YYYY-MM-DD)")
-    through: Optional[str] = Field(description="The team's last stored day that the rebuild read: he is still held when "
-                                               "`held_through` reached it (YYYY-MM-DD)")
+    through: Optional[str] = Field(None, description=(
+        "The team's last stored day that the rebuild read: he is still held when `held_through` reached it (YYYY-MM-DD). "
+        "Not on a move of a league that was last rebuilt before December 15, 2026"))
 
 
 class MoveForecast(ApiModel):
