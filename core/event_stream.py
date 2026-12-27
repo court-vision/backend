@@ -21,9 +21,11 @@ def events_of(events: dict[str, Any], description: str) -> dict[str, Any]:
     shapes, shared = TypeAdapter.json_schemas(
         [(name, "serialization", TypeAdapter(data)) for name, data in events.items()],
         ref_template="#/components/schemas/{model}")
-    # As FastAPI writes the document's own: without what is null
-    _messages.update({name: jsonable_encoder(Schema(**schema), by_alias=True, exclude_none=True)
-                      for name, schema in shared.get("$defs", {}).items()})
+    for name, schema in shared.get("$defs", {}).items():
+        # As FastAPI writes the document's own: without what is null
+        said = jsonable_encoder(Schema(**schema), by_alias=True, exclude_none=True)
+        if _messages.setdefault(name, said) != said:
+            raise ValueError(f"{name} in a stream isn't what another stream has under that name")
     return {"description": description, "content": {"text/event-stream": {"itemSchema": {"oneOf": [
         {"type": "object", "required": ["event", "data"], "properties": {
             "event": {"const": name},
