@@ -2,10 +2,11 @@
 
 fantasy-writer is the only place the ESPN transaction protocol lives; this API
 is its only client, reached over Railway private networking with a bearer
-token. Two routes share one contract — `/v1/espn/lineup` (slot moves) and
-`/v1/espn/transaction` (add/drop) — and both are POSTs that ESPN executes
-immediately, so the client **never retries**: an ambiguous timeout is reported
-as unavailable and the caller re-reads the roster to learn what happened.
+token. Its messages are its own contract's (`typestry.fantasy_writer`). Two
+routes, slot moves and add/drop, are both POSTs that ESPN executes immediately,
+so the client **never retries**: an ambiguous timeout, or an answer that isn't
+the writer's, is reported as unavailable and the caller re-reads the roster to
+learn what happened.
 
 `client_factory` exists for tests (an `httpx.AsyncClient` over a MockTransport).
 """
@@ -19,6 +20,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 import httpx
+from typestry import Route, fantasy_writer
 
 from core.inflight import provider_write
 from core.http_phases import phase_hooks
@@ -27,8 +29,6 @@ from core.settings import settings
 from core.tracing import timed, trace_headers, waiting
 
 UNAVAILABLE_MESSAGE = "Lineup write service unavailable — try again in a minute"
-LINEUP_PATH = "/v1/espn/lineup"
-TRANSACTION_PATH = "/v1/espn/transaction"
 
 log = get_logger("fantasy_writer")
 
@@ -117,7 +117,7 @@ def _headers() -> dict[str, str]:
     return trace_headers(headers)
 
 
-def espn_error(body: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
+def espn_error(body: fantasy_writer.WriteResponse) -> tuple[Optional[str], Optional[str]]:
     """(message, code) from a writer answer. The writer relays what it parsed as
     `espn_message` / `espn_error_code`; failing that, ESPN's own error body is JSON
     shaped {"messages": [...], "details": [{"shortMessage", "type", ...}]} and is
@@ -147,43 +147,46 @@ def espn_error(body: dict[str, Any]) -> tuple[Optional[str], Optional[str]]:
     return None, code
 
 
-def _parse(response: httpx.Response) -> dict[str, Any]:
+def _read(route: Route[Any, fantasy_writer.WriteResponse], response: httpx.Response) -> fantasy_writer.WriteResponse:
+    """What the writer says came of the write, whatever its status. A body that isn't its answer (a refused token, a
+    proxy's page) says nothing about the write: not ok, and no more."""
     try:
-        body = response.json()
-    except ValueError:
-        return {}
-    return body if isinstance(body, dict) else {}
+        return route.read(response.content)
+    except ValueError as exc:
+        log.warning("fantasy_writer_answer_unread", path=route.path, status_code=response.status_code,
+                    error=type(exc).__name__)
+        return {"ok": False}
 
 
-async def apply_lineup(payload: dict[str, Any]) -> WriterResult:
+async def apply_lineup(payload: fantasy_writer.LineupWriteRequest) -> WriterResult:
     """POST one lineup transaction (`moves`). Exactly one attempt; the body never appears in logs."""
-    return await _post(LINEUP_PATH, payload, item_count=len(payload.get("moves") or []),
+    return await _post(fantasy_writer.ESPN_LINEUP, payload, item_count=len(payload["moves"]),
                        rejected_default="ESPN rejected the lineup change",
                        refused_default="The writer refused the moves")
 
 
-async def apply_transaction(payload: dict[str, Any]) -> WriterResult:
+async def apply_transaction(payload: fantasy_writer.TransactionWriteRequest) -> WriterResult:
     """POST one add/drop transaction: the lineup envelope with `add_player_id` /
     `drop_player_id` (at least one) in place of `moves`. Same answers, same one attempt."""
     item_count = sum(1 for key in ("add_player_id", "drop_player_id") if payload.get(key))
-    return await _post(TRANSACTION_PATH, payload, item_count=item_count,
+    return await _post(fantasy_writer.ESPN_TRANSACTION, payload, item_count=item_count,
                        rejected_default="ESPN rejected the change",
                        refused_default="The writer refused the change")
 
 
-async def _post(path: str, payload: dict[str, Any], *, item_count: int, rejected_default: str,
-                refused_default: str) -> WriterResult:
+async def _post[Takes](route: Route[Takes, fantasy_writer.WriteResponse], payload: Takes, *, item_count: int,
+                       rejected_default: str, refused_default: str) -> WriterResult:
     # Every ESPN write passes here, so this is where provider reads are fenced
     # (core/inflight.py): from the moment the write is attempted until it has
     # answered or failed, no read may join one that began on the other side of
     # it -- the verify re-read always sees a response that started afterwards.
     async with provider_write():
-        return await _send_write(path, payload, item_count=item_count, rejected_default=rejected_default,
+        return await _send_write(route, payload, item_count=item_count, rejected_default=rejected_default,
                                  refused_default=refused_default)
 
 
-async def _send_write(path: str, payload: dict[str, Any], *, item_count: int, rejected_default: str,
-                      refused_default: str) -> WriterResult:
+async def _send_write[Takes](route: Route[Takes, fantasy_writer.WriteResponse], payload: Takes, *, item_count: int,
+                             rejected_default: str, refused_default: str) -> WriterResult:
     client, capacity = _ensure_runtime()
     try:
         with waiting("fantasy_writer slot"):
@@ -194,25 +197,25 @@ async def _send_write(path: str, payload: dict[str, Any], *, item_count: int, re
 
     started = time.perf_counter()
     try:
-        with timed("fantasy_writer", f"POST fantasy_writer {path}"):
+        with timed("fantasy_writer", f"POST fantasy_writer {route.path}"):
             if client_factory is not None:
                 async with client_factory() as test_client:
-                    response = await test_client.post(path, json=payload, headers=_headers())
+                    response = await test_client.post(route.path, json=payload, headers=_headers())
             else:
-                response = await client.post(path, json=payload, headers=_headers())
+                response = await client.post(route.path, json=payload, headers=_headers())
     except httpx.RequestError as exc:
-        log.error("fantasy_writer_request_failed", path=path, error=type(exc).__name__, detail=str(exc),
+        log.error("fantasy_writer_request_failed", path=route.path, error=type(exc).__name__, detail=str(exc),
                   move_count=item_count)
         raise FantasyWriterUnavailable(UNAVAILABLE_MESSAGE) from exc
     finally:
         capacity.release()
 
-    body = _parse(response)
+    body = _read(route, response)
     espn_status = body.get("http_status")
     excerpt = body.get("espn_body_excerpt")
     log.info(
         "fantasy_writer_request",
-        path=path,
+        path=route.path,
         status_code=response.status_code,
         espn_status=espn_status,
         error_code=body.get("error_code"),

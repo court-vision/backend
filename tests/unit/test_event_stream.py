@@ -53,3 +53,12 @@ def test_a_message_of_another_shape_under_the_name_is_refused():
 
     with pytest.raises(ValueError, match="Line in a stream"):
         _app(other).openapi()
+
+
+def test_two_streams_with_messages_of_one_name_and_two_shapes_are_refused():
+    events_of({"line": Line}, "A draft")
+    events_of({"line": Line}, "Another, of the same lines")
+
+    other = type("Line", (BaseModel,), {"__annotations__": {"words": int}})
+    with pytest.raises(ValueError, match="Line in a stream isn't what another stream has"):
+        events_of({"line": other}, "One of others")

@@ -230,6 +230,21 @@ def test_add_drop_never_carries_the_future_marker():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("league, board_of", [
+    (LEAGUE.model_copy(update={"swid": ""}), {}),
+    (LEAGUE.model_copy(update={"espn_s2": None}), {}),
+    (LEAGUE, {"espn_team_id": None}),
+], ids=["no swid", "no espn_s2", "no team"])
+def test_a_write_without_what_espn_needs_is_refused_before_it_is_sent(league, board_of):
+    from services.providers.writers import espn_lineup_payload, espn_transaction_payload
+    today = state(board()).model_copy(update=board_of)
+    with pytest.raises(FantasyWriterRejected, match="Nothing was sent to ESPN"):
+        espn_lineup_payload(league, today, [Move(11, BE, UT, "start")], "k")
+    with pytest.raises(FantasyWriterRejected, match="Nothing was sent to ESPN"):
+        espn_transaction_payload(league, today, 11, None, "k")
+
+
+@pytest.mark.unit
 def test_manual_apply_reports_unverified_when_the_reread_disagrees(harness):
     harness.reads = [state(board()), state(board(), version="v1b")]  # ESPN shows the old board
     resp = asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
