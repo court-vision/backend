@@ -54,7 +54,7 @@ import time
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
-from typing import Any, Callable, Collection, Mapping, Optional, Sequence, Union, cast
+from typing import Any, Callable, Collection, Literal, Mapping, Optional, Sequence, Union, cast
 
 from typestry import Route, features
 
@@ -76,6 +76,10 @@ from schemas.stream_lane import StreamLane
 from schemas.streamer import StreamerMode, StreamerPlayerResp
 from schemas.team_week import (
     DayLineup,
+    KeptLockPlan,
+    KeptWritePlan,
+    LockPlan,
+    LockedPlayer,
     MacroName,
     PlanWrite,
     TerminalMacroResp,
@@ -345,10 +349,10 @@ async def _answer[Takes, Answers](route: Route[Takes, Answers], body: Takes, con
                                                              "Try again in a minute.") from None
 
 
-def _drawn(answer: features.DeskView | features.PoolAnswer | features.MacroAnswer | features.TerminalRead,
-           ) -> dict[str, Any]:
-    """The answer as the browser or the terminal gets it: all of it but how long the service took."""
-    return {k: v for k, v in answer.items() if k != "ms"}
+def _drawn[Answer: (features.DeskView, features.PoolAnswer, features.MacroAnswer, features.TerminalRead)](answer: Answer) -> Answer:
+    """The answer as the browser or the terminal gets it: all of it but how long the service took, which
+    would make a new answer of one that says the same (`HandedOn("ms")`)."""
+    return cast(Answer, {k: v for k, v in answer.items() if k != "ms"})
 
 
 async def draw(week: Week, facts: features.DeskFacts, ask: WeekDeskReq, act: Optional[features.DeskAct],
@@ -530,7 +534,8 @@ async def terminal_macro(team: OwnedTeamContext, name: MacroName, *, day: Option
     reads = [_week(team, "lineup", strict=True), *([_pool(team, None)] if name == "fa" else [])]
     week, *pool = await asyncio.gather(*reads, return_exceptions=True)
     if isinstance(week, team_week.LineupUnread):
-        return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}", data={"error": LINEUP_UNREAD})
+        return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}",
+                                 data=_drawn(features.MacroAnswer(error=LINEUP_UNREAD, ms=0)))
     if isinstance(week, BaseException):
         raise week
     if isinstance(week, NoWeek):                    # a bye: no matchup, whatever the search said
@@ -758,11 +763,11 @@ async def _plan_op(team: OwnedTeamContext, team_name: str, op: Mapping[str, Any]
 PROTECTIONS = ("protect", "unprotect")
 
 
-def protection_plan(kind: str, team_name: str, player: Mapping[str, Any], cancels: Sequence[str] = ()) -> dict[str, Any]:
-    """The roster lock's plan as the shell prints it: whom it is about (`add`) and what protecting him
-    calls off. The engine has no part in it, so it is written here."""
-    who = {"name": player["name"], "nbaId": player.get("nba_player_id"), "espnId": player["player_id"]}
-    return {"kind": kind, "team": team_name, "add": {"who": who, "team": player.get("team")}, "cancels": list(cancels)}
+def protection_plan(kind: Literal["protect", "unprotect"], team_name: str, player: Mapping[str, Any],
+                    cancels: Sequence[str] = ()) -> LockPlan:
+    """The roster lock's plan: whom it is about and what protecting him calls off."""
+    who: features.TerminalPlayer = {"name": player["name"], "nbaId": player.get("nba_player_id"), "espnId": player["player_id"]}
+    return LockPlan(kind=kind, team=team_name, add=LockedPlayer(who=who, team=player.get("team")), cancels=list(cancels))
 
 
 def protection_refusal(kind: str, name: str, protected: bool) -> Optional[str]:
@@ -772,7 +777,7 @@ def protection_refusal(kind: str, name: str, protected: bool) -> Optional[str]:
     return None
 
 
-async def _protection(team: OwnedTeamContext, league_info: LeagueInfo, op: Mapping[str, Any]) -> Union[dict[str, Any], str]:
+async def _protection(team: OwnedTeamContext, league_info: LeagueInfo, op: Mapping[str, Any]) -> Union[LockPlan, str]:
     """What setting or lifting the roster lock on one of the team's players would do; a sentence is
     why there is nothing to do."""
     listed = (await RosterProtectionService.list_for_team(team)).data
@@ -803,7 +808,7 @@ async def _send_protection(team: OwnedTeamContext, league_info: LeagueInfo, kept
         again = await _protection(team, league_info, op)
         if isinstance(again, str):
             return False, again
-        if {**again, "id": kept["plan"]["id"]} != kept["plan"]:
+        if {**dumped(again), "id": kept["plan"]["id"]} != kept["plan"]:
             return False, _changed(kept["plan"])
         made = (await RosterProtectionService.protect(team, league_info, op["p"]) if op["kind"] == "protect"
                 else await RosterProtectionService.unprotect(team, op["p"]))
@@ -828,12 +833,15 @@ async def terminal_plan(team: OwnedTeamContext, ask: TerminalPlanReq) -> Termina
         return TerminalPlanResp(status=made.status, message=made.message, data=None)
     if isinstance(made, str):
         raise BadRequestError(PLAN_REFUSED, made)
-    printed, write = (made, None) if isinstance(made, dict) else (made[0].plan, made[0].write.model_dump(mode="json"))
     plan_id = secrets.randbelow(PLAN_IDS - 1) + 1
-    plan = {**printed, "id": plan_id}
+    plan: Union[KeptWritePlan, KeptLockPlan]
+    if isinstance(made, LockPlan):
+        plan, write = KeptLockPlan(**dict(made), id=plan_id), None
+    else:
+        plan, write = KeptWritePlan.model_validate({**made[0].plan, "id": plan_id}), dumped(made[0].write)
     await _keep_plan(_plan_name(team.team_id, plan_id), {
         "user_id": team.user_id, "team_id": team.team_id, "day": ask.day, "tz": ask.tz, "op": op,
-        "write": write, "plan": plan,
+        "write": write, "plan": dumped(plan),
     })
     return TerminalPlanResp(status=ApiStatus.SUCCESS, message=f"{op['kind']} planned", data=TerminalPlanData(plan=plan))
 
@@ -1002,10 +1010,10 @@ async def read_out(week: Optional[Week], facts: features.DeskFacts, ask: feature
                    pickups: Sequence[features.StoredPickup] = ()) -> dict[str, Any]:
     """The service's answer to one read of a week as it was read, or of none (a night's games outside
     a team). `pool`, `games` and `pickups` are what the read needs beside them."""
-    return _drawn(await _answer(features.TERMINAL_READ, {
+    return dict(_drawn(await _answer(features.TERMINAL_READ, {
         "week": team_week.facts_in(week.body if week is not None else {}), "desk": facts, "ask": ask, "tz": tz,
         "pool": list(pool), "games": list(games), "pickups": list(pickups),
-    }, context))
+    }, context)))
 
 
 async def terminal_read(team: OwnedTeamContext, ask: features.ReadAsk, *, tz: Optional[str], read: Read = "lineup",

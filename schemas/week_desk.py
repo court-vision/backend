@@ -2,17 +2,19 @@
 
 The browser keeps what the user has chosen (`WeekChoices`) and sends it with every ask, with the
 press that changes it (`WeekAct`) and what is on screen (`WeekLook`). The answer is the choices the
-press leaves and everything the desk draws. The answers are the service's own shapes
-(`typestry.features.DeskView` and `PoolAnswer`), which its contract has already held them to when
-they get here, so they are typed here only as objects.
+press leaves and everything the desk draws. The answers are the service's own messages, handed on
+(schemas/handed_on.py) but for how long it took (`ms`).
 """
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Optional, Union
+from typing import Annotated, Literal, Optional, Union
 
 from pydantic import ConfigDict, Field, model_validator
+from typestry import features
 
 from schemas.common import ApiModel, BaseResponse
+from schemas.handed_on import AsKept, HandedOn
+from schemas.lineup_editor import LineupState
 from schemas.streamer import StreamerPlayerResp
 from schemas.team_week import MAX_DAYS, MAX_DROPPING, MAX_STAGED
 
@@ -210,11 +212,12 @@ class WeekDeskMarketReq(WeekDeskBase):
 
 
 class WeekDeskData(ApiModel):
-    desk: dict[str, Any] = Field(description="Everything the desk draws, with the choices the press leaves")
+    desk: Annotated[features.DeskView, HandedOn("ms")] = Field(
+        description="Everything the desk draws, with the choices the press leaves")
     period: int
     boards_id: str
-    boards: Optional[list[Optional[dict[str, Any]]]] = Field(
-        default=None, description="Each day's lineup as ESPN holds it (`LineupState`), for the writes; null when "
+    boards: AsKept[Optional[list[Optional[LineupState]]]] = Field(
+        default=None, description="Each day's lineup as ESPN holds it, for the writes; null when "
                                   "they are the ones the browser said it holds")
     today_day: Optional[int] = Field(default=None, description="The index of ESPN's today in the week")
     periods: list[Optional[int]] = Field(default_factory=list, description="ESPN's day number for each day")
@@ -230,7 +233,8 @@ class WeekDeskResp(BaseResponse):
 
 
 class WeekDeskMarketData(ApiModel):
-    market: dict[str, Any] = Field(description="The free agents ranked: what each adds, and for whom")
+    market: Annotated[features.PoolAnswer, HandedOn("ms")] = Field(
+        description="The free agents ranked: what each adds, and for whom")
     pool_id: str
     pool: Optional[list[StreamerPlayerResp]] = Field(
         default=None, description="The free agents; null when they are the ones the browser said it holds")
