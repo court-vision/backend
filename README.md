@@ -272,7 +272,15 @@ These routes live under `/v1/analytics/` and require an `X-API-Key` header with 
 
 ### Internal Routes (`/v1/internal/...`)
 
-Require a valid **Clerk JWT** in the `Authorization: Bearer <token>` header. The terminal's routes take cv's own token too (see [cv tokens](#cv-tokens-the-terminal-as-its-own-program)).
+Require a valid **Clerk JWT** in the `Authorization: Bearer <token>` header. The terminal's routes take cv's own token too (see [cv tokens](#cv-tokens-the-terminal-as-its-own-program)). A guest's key opens a few of the reads (see [Guests](#guests-a-league-without-an-account)).
+
+#### A guest
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/v1/guest/leagues/{league_id}` | The teams of a public ESPN league, to say which is yours (no sign-in) |
+| `POST` | `/v1/guest` | Look at one of them without an account: answers with the guest's key (no sign-in) |
+| `DELETE` | `/v1/internal/guest` | Delete the guest whose key this is, and their team |
 
 #### Signing in to cv
 
@@ -362,6 +370,15 @@ The `clerk_user_id` is used to look up or lazily create a local `User` row via `
 `cv login` signs a terminal in without a browser session: it shows a short code, the person approves it on Court Vision's `/cv` page, and the terminal gets a token of its own (`cvt_…`), which it sends as `Authorization: Bearer`. The database keeps only its hash; it ends when it is revoked on the Account desk, on `cv logout`, or after 90 days unused.
 
 `api.deps.get_db_user` is the one place that takes it, and only for the routes in `core/cv_tokens.py`: everything under `/v1/internal/terminal/`, the list of teams, and Dime. Anywhere else it is a 403 `CV_TOKEN_NOT_ALLOWED` (or a 401, where a route asks Clerk directly). A new route the terminal needs goes under `/v1/internal/terminal/`.
+
+### Guests (a league without an account)
+
+Anybody may paste a link to a public ESPN league and look at a team in it. `services/guests.py` gives them a user and a team like everybody else's, marked by a row in `usr.guests`, and a key (`cvg_…`) their browser sends as `Authorization: Bearer`. The database keeps only its hash.
+
+- **What it opens**: the reads of Home, Week and Team, listed in `core/guests.py`. `api.deps.signed_in_user` is the one place that takes it; any other route is a 403 `GUEST_NEEDS_ACCOUNT`, and a key that has ended a 401 `GUEST_EXPIRED`. Every five minutes of use the league is looked at again, and one that has gone private is a 403 `GUEST_LEAGUE_PRIVATE`. A new read those desks need goes on the list; a write never does.
+- **Limits**: each visitor has a rate of their own whatever the key (`core/rate_limit.py`), and all guests together share `espn_guest_max_in_flight` of the calls to ESPN, so they never keep an account waiting.
+- **Nothing runs for a guest**: no alerts, no flows, no nightly snapshots. So their Week desk has finished weeks only where an account in the league has had its lineups stored. A query that goes through everybody's teams asks for `of_an_account()` (`cv_core/db/saved_teams.py`).
+- **The end**: deleted with their team on asking, or by the daily sweep (`services/retention_flow.py`) after 14 days unused.
 
 ### Scoped API Keys (analytics routes)
 

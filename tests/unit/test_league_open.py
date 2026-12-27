@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core import guests
 from schemas.flows import LEAGUE_OPEN
 from services import league_open
 
@@ -71,3 +72,15 @@ def test_only_a_league_that_has_a_copy_is_told_of(flows, monkeypatch):
     monkeypatch.setattr(league_open.settings, "restate_ingress_url", None)
     say(a_league())
     assert flows.sent == []
+
+
+def test_a_guest_s_league_is_not_opened(flows):
+    async def requests():
+        guests.mark()
+        league_open.opened(a_league())
+        await asyncio.gather(*league_open._telling)
+
+    asyncio.run(requests())
+    assert flows.sent == []
+    say(a_league())     # and the word is still there for the first account that opens it
+    assert len(flows.sent) == 1

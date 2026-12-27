@@ -1,4 +1,4 @@
-"""The daily sweep of old question texts as a calendar step (services/retention_flow.py)."""
+"""The daily sweep of what is kept only for a while, as a calendar step (services/retention_flow.py)."""
 
 import asyncio
 from datetime import datetime, timezone
@@ -28,9 +28,16 @@ def test_a_sweep_answers_what_it_cleared_and_when_the_next_one_is(monkeypatch):
         assert trigger == "flow"
         return 3
 
+    ran = []
+
+    async def run_db(name, operation):
+        ran.append(operation)
+
     monkeypatch.setattr(retention_flow.questions, "redact_expired", redact)
+    monkeypatch.setattr(retention_flow, "run_db", run_db)
     got = asyncio.run(retention_flow.sweep())
     assert got.redacted == 3
+    assert ran == [retention_flow.guests.drop_idle]
     assert got.due_at > datetime.now(timezone.utc)
     assert (got.due_at.hour, got.due_at.minute) == (9, 20)
 
