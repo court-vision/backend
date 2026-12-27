@@ -110,9 +110,12 @@ async def test_a_refusal_logs_the_providers_own_reason(http):
     same 403; only the body tells them apart, so the failure log carries it."""
     http.queue = [response(403, '<yahoo:error><yahoo:description>Please provide valid credentials. '
                                  'OAuth oauth_problem="this application is not authorized"</yahoo:description></yahoo:error>')]
-    with capture_logs() as logs, pytest.raises(ProviderAuthError):
+    with capture_logs() as logs, pytest.raises(ProviderAuthError) as refused:
         await provider_http.provider_get("yahoo", URL, headers={"Authorization": "Bearer t"})
     assert "not authorized" in failures(logs)[0]["body_preview"]
+    # ... and so does the error, for a caller that tells them apart: never in what a user is shown
+    assert isinstance(refused.value, provider_http.SignInRefused) and "not authorized" in refused.value.answer
+    assert "not authorized" not in f"{refused.value} {refused.value.message} {refused.value.data}"
 
 
 @pytest.mark.unit

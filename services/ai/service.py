@@ -1,8 +1,8 @@
 """
 What every model call of ours shares: the Messages API call with the SDK's
-errors on the app's taxonomy, one request's meters, and the blocks to carry
-forward after a fallback. The agent's turn (agent.py) and the analyst
-(analyst.py) build their own loops on these.
+errors on the app's taxonomy, one request's meters, the blocks to carry
+forward after a fallback, and the metric of how it went. The agent's turn
+(agent.py) and the analyst (analyst.py) build their own loops on these.
 
 Refusals: Claude's safety classifiers can decline a request. The
 server-side `fallbacks="default"` option re-serves a declined request on
@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import anthropic
+from metrics_client import in_a_row, metric
 
 from cv_core.errors import AppError, ProviderError, ProviderTimeout, ServiceUnavailableError
 from cv_core.nba_calendar import nba_date_et
@@ -29,6 +30,15 @@ from services.ai.client import get_client
 from cv_core.schedule_service import get_season_bounds
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
+
+CALLS = metric(
+    "ai.call", "A turn of Dime's, or one read of the analyst's, from the question to the answer", subject="feature",
+    unit="ms", alert=in_a_row(
+        3, level="warning", title="Dime or the analyst isn't getting answers",
+        do="AI_MISCONFIGURED is our key or our credit at Anthropic. AI_UNAVAILABLE, AI_BUSY and AI_TIMEOUT are most "
+           "likely Anthropic's side: look at status.claude.com. Anything else is ours: the point's detail names the "
+           "turn in usr.ai_turns, and the log has the rest."))
+OK, DECLINED = "ok", "AI_DECLINED"
 
 
 @dataclass
@@ -76,6 +86,23 @@ class _Run:
         self.output_tokens += getattr(usage, "output_tokens", 0) or 0
         self.cache_read_input_tokens += getattr(usage, "cache_read_input_tokens", 0) or 0
         self.cache_creation_input_tokens += getattr(usage, "cache_creation_input_tokens", 0) or 0
+
+
+def record_call(feature: str, run: _Run, outcome: str, *, ms: int, cost_micros: int, **ids: Any) -> None:
+    """How one turn or one read went: `ok`, `AI_DECLINED` (the model wouldn't, which is a normal no), or the code of
+    what went wrong. Its money is here to be seen beside it: usr.ai_spend is what the budgets go by."""
+    said: dict[str, Any] = {
+        "value": ms, "feature": feature, "model": run.model or None,
+        "detail": {**ids, "cost_micros": cost_micros, "model_calls": run.model_calls, "input_tokens": run.input_tokens,
+                   "output_tokens": run.output_tokens, "cache_read_input_tokens": run.cache_read_input_tokens,
+                   "cache_creation_input_tokens": run.cache_creation_input_tokens},
+    }
+    if outcome == OK:
+        CALLS.ok(**said)
+    elif outcome == DECLINED:
+        CALLS.refused(outcome, **said)
+    else:
+        CALLS.failed(outcome, **said)
 
 
 def _served_content(content: list[Any]) -> list[Any]:

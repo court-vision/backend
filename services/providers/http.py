@@ -140,6 +140,15 @@ def _rate_limited(provider: str, exc: RateLimitError) -> ProviderError:
     )
 
 
+class SignInRefused(ProviderAuthError):
+    """The provider refused the sign-in the request went with. `answer` is the start of what it answered: for a caller
+    that tells an expired sign-in from our own app being turned away, and never for a user or a log."""
+
+    def __init__(self, provider: str, message: Optional[str], answer: str):
+        super().__init__(provider, message)
+        self.answer = answer
+
+
 class _RefusedRequest(ClientError):
     """A 4xx with the start of its body, so the failure log can show the
     provider's own reason -- Yahoo's `<yahoo:description>` says "not authorized
@@ -376,7 +385,7 @@ async def _call(
                 if _sent_credentials(request_kwargs)
                 else PROVIDER_AUTH_MISSING_MESSAGES
             )
-            error = ProviderAuthError(provider, messages.get(provider))
+            error = SignInRefused(provider, messages.get(provider), preview or "")
         elif status == 404 and not_found is not None:
             error = not_found
         elif status == 404 and league_404:
