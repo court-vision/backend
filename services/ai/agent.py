@@ -66,7 +66,9 @@ from services.ai.display import (
 )
 from services.ai.prompts import AGENT_PROMPT
 from services.ai.proposals import CHIP_KEY
-from services.ai.service import FALLBACK_BETA, _names_in, _Run, _season_line, _served_content, map_sdk_error
+from services.ai.service import (
+    FALLBACK_BETA, _names_in, _Run, _season_line, _served_content, map_sdk_error, record_call,
+)
 from services.ai.tools import (
     AGENT_TOOL_NAMES, AGENT_TOOLS, CHECKIN_BOARD_NAME, CHECKIN_BOARD_TOOLS, CHECKIN_ONLY_TOOLS, CHECKIN_TOOL_NAMES,
     DRAFT_ONLY_TOOLS, DRAFT_TOOL_NAMES,
@@ -289,6 +291,15 @@ class Turn:
         """Whether the turn has anything to show: prose, or a block a tool made."""
         return bool(self.answer_text().strip() or self.tables or self.charts or self.chips or self.places
                     or self.decisions or self.asks)
+
+    def feature(self) -> str:
+        """What the turn is for, in the spend report's words (schemas/ai_spend.py)."""
+        if self.checkin_id is not None:
+            return "checkin"
+        # The user's own turn in a check-in's or a draft note's conversation keeps that conversation's tools
+        if self.tools is CHECKIN_TOOLS:
+            return "checkin_reply"
+        return "draft" if self.tools is DRAFT_TOOLS else "chat"
 
     def all_results(self) -> dict[str, Any]:
         return {**self.history.results, **self.results}
@@ -779,6 +790,7 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
     started = time.monotonic()
     progress = asyncio.create_task(_keep_progress(turn, emit)) if turn.pending_since is not None else None
     outcome = "INTERNAL_ERROR"
+    cut_off = False
     turn_id: Optional[int] = None
     ungrounded: Optional[int] = None
     places: Optional[int] = None
@@ -839,6 +851,9 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
     except AppError as exc:
         outcome = exc.error_code
         emit("error", {"code": outcome, "message": exc.message})
+    except asyncio.CancelledError:
+        cut_off = True          # from outside (we are stopping), which says nothing about the turn
+        raise
     except Exception:
         get_logger().exception("ai_turn_failed", conversation_id=turn.conversation_id)
         emit("error", {"code": outcome, "message": "Something went wrong; try again"})
@@ -884,6 +899,8 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
             await _settle_quietly(turn)
             await _release_quietly(turn.conversation_id)
         _log_turn(turn, outcome, duration_ms, ungrounded, turn_id, places, made_up=made_up)
+        if not cut_off:
+            record_call(turn.feature(), turn.run, outcome, ms=duration_ms, cost_micros=turn.cost, turn=turn_id)
         try:
             month = await spend.month_spend(turn.user_id)
             spent = {"month_usd": month.user / 1e6, "cap_usd": month.user_cap / 1e6}

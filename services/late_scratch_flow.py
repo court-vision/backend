@@ -27,10 +27,12 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Literal, NamedTuple, Optional, get_args
+from typing import Any, Literal, NamedTuple, Optional, Sequence, get_args
 
+from metrics_client import in_a_row, metric
 from peewee import fn
 
+from cv_core.errors import ProviderAuthError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import nba_date_et
 from db.base import db, run_db
@@ -59,6 +61,17 @@ RETRIED = frozenset({("failed", "read_failed"), ("failed", "unexpected_error"), 
 CLAIM_LEASE = timedelta(minutes=15)
 # When a change left unanswered is asked about again: this soon at first, twice as far out each time
 RETRY_FIRST, RETRY_MOST = timedelta(minutes=1), timedelta(minutes=10)
+
+ANSWERS = metric(
+    "late_scratch.answer", "A late scratch answered on the teams that start him, or could: from the news to our answer",
+    unit="s", alert=in_a_row(
+        1, level="warning", title="A late scratch went unanswered on a team",
+        do="The teams are in the point's detail; check their lineups before the next tip. read_failed: the team's board "
+           "couldn't be read. writer_unavailable or write_uncertain: the swap may have gone through or not, so look at "
+           "the board and the writer's log. busy: another change held the team too long. Anything else is ours, and "
+           "the log has it."))
+# The fixed words a team's failure may come with; any other is the writer's own message, which can name a player
+FAILED_WHYS = ("read_failed", "unexpected_error", "write_uncertain", "busy")
 
 
 def _now() -> datetime:
@@ -240,6 +253,25 @@ def _swap(req: ScratchedPlayer) -> LineupReactReq:
                           source=req.source, changed_at=req.changed_at)
 
 
+def _record(req: ScratchedPlayer, settled: Sequence[LineupReactTeam]) -> None:
+    """One pass's answer: failed if one of its teams was left as it was by a failure, else ok if one got an answer (a
+    swap, a suggestion, or that no swap is better). A no from ESPN, or an ended sign-in, is a normal one. Nothing when
+    no team had a lineup to change."""
+    late: dict[str, Any] = {"value": round((_now() - _aware(req.changed_at)).total_seconds())}
+    about: dict[str, Any] = {"player": req.player_id, "game_date": req.game_date.isoformat()}
+    failed = [t for t in settled if t.outcome == "failed" or (t.outcome, t.reason) in RETRIED]
+    if failed:
+        why = failed[0].reason or ""
+        ANSWERS.failed(why if why in FAILED_WHYS else "writer_unavailable",
+                       detail={**about, "teams": [t.team_id for t in failed]}, **late)
+    elif any(t.outcome in ("applied", "planned", "noop") for t in settled):
+        ANSWERS.ok(detail=about, **late)
+    elif no := [t for t in settled if t.outcome == "rejected"]:
+        expired = (no[0].reason or "").startswith(ProviderAuthError.error_code)
+        ANSWERS.refused("sign-in expired" if expired else "ESPN said no",
+                        detail={**about, "teams": [t.team_id for t in no]}, **late)
+
+
 async def _let_go(req: ScratchedPlayer, held: Claim) -> None:
     """Release the claim. If even that fails, the lease frees it later."""
     try:
@@ -267,6 +299,9 @@ async def run(req: ScratchedPlayer) -> Pass:
             log.info("late_scratch_change_closed", player_id=req.player_id, verdict=req.verdict, outcome=outcome,
                      stored=stands.verdict, tip_at=stands.tip_at)
             await run_db("late_scratch.close", close, req)
+            if outcome == "known" and held.tries > 1:
+                ANSWERS.failed("his game started first", detail={
+                    "player": req.player_id, "game_date": req.game_date.isoformat(), "tries": held.tries})
             return Pass(ScratchAnswer(outcome=outcome))
         done = await run_db("late_scratch.answered_teams", answered_teams, req)
         resp = await LateScratchService.react(_swap(req), skip=done)
@@ -284,6 +319,7 @@ async def run(req: ScratchedPlayer) -> Pass:
         log.error("late_scratch_change_failed", player_id=req.player_id, error=f"{type(exc).__name__}: {exc}")
         return Pass(ScratchAnswer(outcome="again",
                                   due_at=again_at(_now(), held.tries, stands.tip_at if stands else None)))
+    _record(req, settled)
     counts = {"teams": len(settled), "applied": sum(1 for t in settled if t.outcome == "applied"), "emailed": mailed}
     if later:
         # The teams answered keep their rows; the change is asked about again for the rest

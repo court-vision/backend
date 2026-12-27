@@ -73,6 +73,7 @@ from typing import Any, Callable, Optional
 
 import httpx
 import pytz
+from metrics_client import in_a_row, metric
 from peewee import fn
 
 from cv_core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError
@@ -201,6 +202,36 @@ def _audit_source(row: Any) -> str:
     """The usr.roster_moves source of the executor's writes for a pickup: 'autopilot' for one Dime
     scheduled on its own (migration 0044), 'scheduled' for every other."""
     return "autopilot" if getattr(row, "made_by_autopilot", False) else "scheduled"
+
+
+SETTLED = metric(
+    "pickup.settled", "A scheduled pickup that ended: how long after it could first go", subject="by", unit="s",
+    alert=in_a_row(1, level="warning", title="A pickup wasn't made in time",
+                   do="The pickup is in the point's detail, and the why says what it still waited for. day_passed, or "
+                      "deadline alone: it wasn't tried in time, so look at the Pickup flow in Restate. provider_error: "
+                      "ESPN couldn't be read. writer_unavailable or interrupted: the writer's log, and the team's board, "
+                      "since the move may have gone through. Tell the team's owner if a day was lost."))
+# What a pickup may wait for until its deadline with nothing wrong: he never cleared, the league had no adds left, ESPN
+# said no, or writes are turned off
+NORMAL_WAITS = frozenset({"add_on_waivers", "add_locked", "drop_locked", "acquisition_limit", "espn_rejected",
+                          "can_write:writes_disabled"})
+
+
+def _record(row: Any, now: datetime, status: str, reason: Optional[str], waited_for: Optional[str] = None) -> None:
+    """How a pickup ended, by codes and never the words beside them. Out of time or out of attempts is a failure, unless
+    what it `waited_for` is normal. So is a write that ESPN never showed. Any other end but the pickup made is a no that
+    has its reason (he was gone, the roster was full), and a cancelled one isn't recorded at all."""
+    first = row.not_before_at
+    said: dict[str, Any] = {"value": round((now - first).total_seconds()) if first else None, "team": row.team_id,
+                            "by": "lane" if getattr(row, "lane_id", None) else _audit_source(row),
+                            "detail": {"pickup": row.id, "attempts": row.attempts}}
+    why = f"{reason}: {waited_for}" if waited_for else reason or status
+    if status == EXECUTED:
+        SETTLED.ok(**said)
+    elif (status == EXPIRED or reason in ("max_attempts", "interrupted")) and waited_for not in NORMAL_WAITS:
+        SETTLED.failed(why, **said)
+    else:
+        SETTLED.refused(why, **said)
 
 
 def _lease_from_now(now: datetime) -> datetime:
@@ -608,6 +639,7 @@ class ScheduledPickupService:
         if row.status != PENDING:
             log.info("scheduled_pickup_settled", pickup_id=row.id, team_id=row.team_id, status=row.status,
                      reason=row.reason, attempts=row.attempts)
+            _record(row, now, row.status, row.reason)
             lane = (await StreamLaneService.note_pickup_settled(row, row.status, row.reason, row.detail, now)
                     if getattr(row, "lane_id", None) else None)
             return ScheduledPickupService._result(row, row.status, row.reason, detail=row.detail,
@@ -927,9 +959,11 @@ class ScheduledPickupService:
     @staticmethod
     async def _settle(row, now: datetime, status: str, reason: Optional[str], *, detail: Optional[str] = None,
                       audit_id: Optional[int] = None, seated: Optional[Seated] = None,
-                      verified: Optional[bool] = None, team_name: str = "") -> Optional[PickupResult]:
+                      verified: Optional[bool] = None, team_name: str = "",
+                      waited_for: Optional[str] = None) -> Optional[PickupResult]:
         """None when the row is no longer this attempt's: nothing is changed or reported. A write
-        that went out keeps its audit id on the row whatever the outcome."""
+        that went out keeps its audit id on the row whatever the outcome. `waited_for`: the reason
+        it was last put off for, when it ran out of time or attempts."""
         seated = seated or Seated()
         audit_id = audit_id if audit_id is not None else row.audit_id
         if seated.note:
@@ -942,6 +976,7 @@ class ScheduledPickupService:
             return None
         log.info("scheduled_pickup_settled", pickup_id=row.id, team_id=row.team_id, status=status, reason=reason,
                  seated_slot=seated.slot_id, attempts=row.attempts)
+        _record(row, now, status, reason, waited_for)
         lane = None
         if getattr(row, "lane_id", None):
             from services.stream_lane_service import StreamLaneService
@@ -966,10 +1001,10 @@ class ScheduledPickupService:
             when = max(when, row.next_attempt_at)
         if not in_flight and row.deadline_at is not None and when >= row.deadline_at:
             return await ScheduledPickupService._settle(row, now, EXPIRED, "deadline", detail=f"{reason}: {detail}" if detail else reason,
-                                                        team_name=team_name)
+                                                        team_name=team_name, waited_for=reason)
         if row.attempts >= MAX_ATTEMPTS + (1 if in_flight else 0):
             return await ScheduledPickupService._settle(row, now, FAILED, "max_attempts", detail=f"{reason}: {detail}" if detail else reason,
-                                                        team_name=team_name)
+                                                        team_name=team_name, waited_for=reason)
         if not await run_db("pickup.defer", _defer_row, row.id, row.attempts, now, when, reason, detail, row.audit_id):
             log.warning("scheduled_pickup_claim_lost", pickup_id=row.id, team_id=row.team_id, step="defer",
                         reason=reason)

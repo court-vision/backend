@@ -15,12 +15,14 @@ import json
 import re
 import secrets
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 from urllib.parse import urlencode
 
-from cv_core.errors import ServiceUnavailableError
+from metrics_client import in_a_row, metric
+
+from cv_core.errors import AppError, ProviderAuthError, ServiceUnavailableError
 from core.settings import settings
-from services.providers.http import provider_post
+from services.providers.http import SignInRefused, provider_post
 
 YAHOO_AUTH_URL = "https://api.login.yahoo.com/oauth2/request_auth"
 YAHOO_TOKEN_URL = "https://api.login.yahoo.com/oauth2/get_token"
@@ -32,6 +34,46 @@ YAHOO_API_BASE = "https://fantasysports.yahooapis.com/fantasy/v2"
 # the authorize step, so this changes only when that approval does. The scope
 # a connection was granted is stored on its row so the write gate can read it.
 YAHOO_SCOPE = "fspt-r"
+
+SIGN_INS = metric(
+    "yahoo.sign_in", "A Yahoo account connected, or a stored sign-in renewed", subject="step",
+    alert=in_a_row(2, level="warning", title="Yahoo sign-ins aren't going through",
+                   do="INVALID_CLIENT_SECRET or INVALID_CONSUMER_KEY: Yahoo doesn't take our app's id or secret "
+                      "(YAHOO_CLIENT_ID and YAHOO_CLIENT_SECRET on Railway, against developer.yahoo.com/apps). "
+                      "fantasy_not_authorized: our app has lost its access to the fantasy API. PROVIDER_...: Yahoo is "
+                      "down or slow, and it passes. Until then nobody can connect Yahoo, or Yahoo teams stop loading."))
+Step = Literal["connect", "renew"]
+
+# The codes of Yahoo's token endpoint. Some are its documented ones, two we have met (2026-12-27); what it answers can
+# change, so a code that isn't here is said to be another one and never passed on.
+OUR_APP_REFUSED = ("INVALID_CLIENT_SECRET", "INVALID_CONSUMER_KEY", "INVALID_CLIENT", "UNAUTHORIZED_CLIENT",
+                   "INVALID_REDIRECT_URI", "INVALID_INPUT", "ERROR_HANDLING_REQUEST", "SERVER_ERROR")
+CODE_USED = "INVALID_AUTHORIZATION_CODE"        # the page Yahoo sends back to was opened again, or too late
+SIGN_IN_ENDED = ("INVALID_REFRESH_TOKEN", "INVALID_GRANT")
+# What the authorize step may answer besides `access_denied` (RFC 6749, 4.1.2.1)
+OAUTH_ERRORS = ("invalid_request", "unauthorized_client", "unsupported_response_type", "invalid_scope", "server_error",
+                "temporarily_unavailable")
+
+
+def record_no_tokens(step: Step, exc: Exception) -> None:
+    """Yahoo gave no tokens. An ended sign-in is a normal no when one is renewed (the user changed the password, or took
+    the permission back). When one has just been made, any no but a used code is a sign that something is wrong."""
+    if not isinstance(exc, ProviderAuthError):
+        SIGN_INS.failed(exc.error_code if isinstance(exc, AppError) else type(exc).__name__, step=step)
+        return
+    answer = exc.answer.upper() if isinstance(exc, SignInRefused) else ""
+    code = next((c for c in (*OUR_APP_REFUSED, CODE_USED, *SIGN_IN_ENDED) if c in answer), "another refusal")
+    normal = code == CODE_USED if step == "connect" else code not in OUR_APP_REFUSED
+    (SIGN_INS.refused if normal else SIGN_INS.failed)(code, step=step)
+
+
+def record_not_authorized(error: str) -> None:
+    """Yahoo sent the user back without a code. `error` came in the address, so only OAuth's own words are kept."""
+    if error == "access_denied":
+        SIGN_INS.refused("the user said no", step="connect")
+    else:
+        SIGN_INS.failed(error if error in OAUTH_ERRORS else "another error", step="connect")
+
 
 # Where the callback may send the browser afterwards: a path on the frontend's
 # own origin, with an optional query. The state is signed, so the value cannot
@@ -134,10 +176,15 @@ class YahooOAuthService:
 
     @staticmethod
     async def refresh_access_token(refresh_token: str) -> dict:
-        result = await YahooOAuthService._request_tokens({
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_token,
-        })
+        try:
+            result = await YahooOAuthService._request_tokens({
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            })
+        except Exception as exc:
+            record_no_tokens("renew", exc)
+            raise
+        SIGN_INS.ok(step="renew")
         result["refresh_token"] = result.get("refresh_token") or refresh_token
         return result
 
