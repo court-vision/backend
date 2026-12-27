@@ -14,10 +14,11 @@ on ESPN, once a day before the first tip.
 from __future__ import annotations
 
 from datetime import date
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import Field
 
+from cv_core.flows import Words
 from schemas.common import ApiModel, BaseResponse
 from schemas.espn import ValueKind
 from schemas.lineup_editor import LineupMoveResult, LineupState, LineupUnfilled, WriteBlockedReason
@@ -106,10 +107,17 @@ class DailyActionsAdd(ApiModel):
     audit_id: Optional[int] = None
 
 
-# applied: at least one write went; noop: the list had no IR move or open-spot pickup; skipped:
-# the pass can't run on this team today (why in `reason`); rejected / failed: the first write
-# was refused by ESPN / couldn't reach the writer, so nothing went.
-DailyActionsOutcome = Literal["applied", "noop", "skipped", "rejected", "failed"]
+type DailyActionsOutcome = Annotated[
+    Literal["applied", "noop", "skipped", "rejected", "failed"],
+    Field(description="How one team's pass went"),
+    Words({
+        "applied": "at least one write went",
+        "noop": "the list had no IR move or open-spot pickup",
+        "skipped": "the pass can't run on this team today (why in `reason`)",
+        "rejected": "ESPN refused the first write, so nothing went",
+        "failed": "the first write couldn't reach the writer, so nothing went",
+    }),
+]
 
 
 class DailyActionsRunData(ApiModel):
