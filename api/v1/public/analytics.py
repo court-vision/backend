@@ -31,7 +31,7 @@ router = APIRouter(prefix="/analytics", tags=["Analytics"])
     },
 )
 @limiter.limit(API_KEY_RATE_LIMIT)
-async def get_breakout_streamers(
+async def get_breakout_analytics(
     request: Request,
     limit: int = Query(default=20, ge=1, le=50, description="Maximum candidates to return"),
     team: Optional[str] = Query(default=None, description="Filter by NBA team abbreviation (e.g. LAL, BOS)"),
