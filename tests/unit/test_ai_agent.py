@@ -28,8 +28,10 @@ import pytest
 
 from cv_core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
 from core.settings import settings
+from schemas.ai import AiTurnStatus, AiTurnText
 from services.ai import agent, agent_service, conversations, display, spend
 from services.ai.tools import ToolOutcome
+from tests.ai_events import as_said
 
 
 # ---- scripted stream ----
@@ -180,6 +182,8 @@ def _run(turn, header_line="[Today is Tuesday 2026-10-13.]"):
         if item is None:
             events.append(("<closed>", {}))
         else:
+            if item[1].get("type") not in ("proposal", "decision", "ask"):    # stubs here, held to it where they are built
+                as_said(*item)
             events.append(item)
     return events
 
@@ -303,7 +307,7 @@ class TestTurn:
         block = next(e[1] for e in events if e[0] == "block")
         assert block["rows"] == [["Walker Kessler", 2.4, 4], ["Jalen Duren", 1.8, 3]]
         assert block["id"] == "t1" and block["tools"] == ["get_matchup"]
-        assert ("status", {"text": "Checking your matchup.", "kind": "note"}) in events
+        assert ("status", {"text": "Checking your matchup.", "kind": "note", "tool": None}) in events
         assert ("status", {"text": "Reading your matchup", "kind": "tool", "tool": "get_matchup"}) in events
         # Each step after the first says so, so a finished table never leaves "Building a table" up
         names = [(e, d.get("text")) for e, d in events if e in ("status", "block")]
@@ -727,10 +731,10 @@ class TestProgress:
     def test_the_emitter_keeps_what_the_desk_would_show_now(self):
         emit = agent.Emitter()
         assert (emit.status, emit.sent) == ("Thinking", 0)
-        emit("status", {"text": "Reading your matchup", "kind": "tool", "tool": "get_matchup"})
-        emit("block", {"type": "table", "id": "t1"})
+        emit(AiTurnStatus(text="Reading your matchup", kind="tool", tool="get_matchup"))
+        emit({"type": "table", "id": "t1"})
         assert emit.status == "Reading your matchup"
-        emit("text", {"delta": "Duren"})
+        emit(AiTurnText(delta="Duren"))
         assert (emit.status, emit.sent) == (None, 3)
 
     def test_a_user_s_turn_saves_what_it_has_shown_and_stops_before_its_row(self, agent_on, progress_log,
@@ -779,9 +783,9 @@ class TestProgress:
             turn = _turn()
             turn.pending_since = NOW
             task = asyncio.create_task(agent._keep_progress(turn, emit))
-            emit("status", {"text": "Reading your matchup", "kind": "tool"})
+            emit(AiTurnStatus(text="Reading your matchup", kind="tool"))
             await asyncio.sleep(0.05)
-            emit("text", {"delta": "Duren"})
+            emit(AiTurnText(delta="Duren"))
             await asyncio.sleep(0.05)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
