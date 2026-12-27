@@ -29,14 +29,14 @@ Day = Query(default=None, ge=0, lt=MAX_DAYS, description="A day of the week, by 
 
 
 @router.get("/today", response_model=TerminalTodayResp)
-async def get_today(tz: Optional[str] = Tz, team: OwnedTeamContext = Depends(get_owned_team)) -> TerminalTodayResp:
+async def get_terminal_today(tz: Optional[str] = Tz, team: OwnedTeamContext = Depends(get_owned_team)) -> TerminalTodayResp:
     """Today's moves, as the Week desk lists them (`GET /teams/{team_id}/actions`), each with the
     terminal command that makes it."""
     return respond(await terminal_reads.today(team, tz))
 
 
 @router.get("/matchup", response_model=TerminalReadResp)
-async def get_matchup(
+async def get_terminal_matchup(
     day: Optional[int] = Day, tz: Optional[str] = Tz, team: OwnedTeamContext = Depends(get_owned_team),
 ) -> TerminalReadResp:
     """The score and the projected finish, a category league's categories and record, the chance to win
@@ -46,7 +46,7 @@ async def get_matchup(
 
 
 @router.get("/fa", response_model=TerminalReadResp)
-async def get_free_agents(
+async def get_terminal_free_agents(
     day: Optional[int] = Day,
     pos: Optional[str] = Query(default=None, max_length=20, description="C, G, PG/SF: any of the positions named"),
     n: Optional[int] = Query(default=None, ge=1, le=MAX_FREE_AGENTS, description="How many; default 15"),
@@ -60,7 +60,7 @@ async def get_free_agents(
 
 
 @router.get("/roster", response_model=TerminalReadResp)
-async def get_roster(
+async def get_terminal_roster(
     them: bool = Query(default=False, description="The opponent's"), tz: Optional[str] = Tz,
     team: OwnedTeamContext = Depends(get_owned_team),
 ) -> TerminalReadResp:
@@ -70,7 +70,7 @@ async def get_roster(
 
 
 @router.get("/games", response_model=TerminalReadResp)
-async def get_games(
+async def get_terminal_games(
     when: Optional[str] = Query(default=None, max_length=20,
                                 description="today, tomorrow, yesterday, a weekday, 12/25 or 2026-12-25"),
     tz: Optional[str] = Tz, team: OwnedTeamContext = Depends(get_owned_team),
@@ -81,13 +81,13 @@ async def get_games(
 
 
 @router.get("/pickups", response_model=TerminalReadResp)
-async def get_pickups(tz: Optional[str] = Tz, team: OwnedTeamContext = Depends(get_owned_team)) -> TerminalReadResp:
+async def get_terminal_pickups(tz: Optional[str] = Tz, team: OwnedTeamContext = Depends(get_owned_team)) -> TerminalReadResp:
     """The pickups scheduled for later days, what became of the last week's, and the adds left."""
     return respond(await terminal_reads.pickups(team, tz))
 
 
 @router.get("/news", response_model=TerminalNewsResp)
-async def get_news(
+async def get_terminal_news(
     player: Optional[int] = Query(default=None, gt=0, description="NBA player id"),
     espn_id: Optional[int] = Query(default=None, gt=0, description="ESPN player id, without an NBA one"),
     n: Optional[int] = Query(default=None, ge=1, le=MAX_NEWS, description="How many items; default 10"),
@@ -98,7 +98,7 @@ async def get_news(
 
 
 @router.get("/log", response_model=TerminalLogResp)
-async def get_log(
+async def get_terminal_log(
     n: Optional[int] = Query(default=None, ge=1, le=MAX_LOG, description="How many changes; default 12"),
     tz: Optional[str] = Tz, team: OwnedTeamContext = Depends(get_owned_team),
 ) -> TerminalLogResp:
@@ -108,7 +108,7 @@ async def get_log(
 
 
 @router.get("/whereis", response_model=TerminalWhereResp)
-async def get_whereis(
+async def get_terminal_whereis(
     player: Optional[int] = Query(default=None, gt=0, description="NBA player id"),
     espn_id: Optional[int] = Query(default=None, gt=0, description="ESPN player id"),
     team: OwnedTeamContext = Depends(get_owned_team),

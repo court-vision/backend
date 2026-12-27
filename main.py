@@ -141,6 +141,9 @@ app = FastAPI(
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
+    # An operation is named after its function, and so is the website's call to it (list_holds, listHolds), so no two
+    # functions here share a name.
+    generate_unique_id_function=lambda route: route.name,
     openapi_tags=[
         {"name": "Players", "description": "Player data and statistics"},
         {"name": "Games", "description": "Game schedule and results"},
