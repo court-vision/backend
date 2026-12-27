@@ -13,10 +13,11 @@ late-scratch swap after a verdict change. Slot ids are ESPN's
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import Field
 
+from cv_core.flows import Words
 from schemas.common import ApiModel, BaseResponse, FantasyProvider
 from schemas.espn import ValueKind
 
@@ -30,10 +31,29 @@ WriteBlockedReason = Literal[
     "not_team_owner",
     "team_id_unresolved",
 ]
-# start: a bench player enters an active slot; bench: an active player leaves for the
-# bench; shift: an active player moves between active slots to make a chain work.
-MoveRole = Literal["start", "bench", "shift"]
-EvaluationOutcome = Literal["planned", "applied", "noop", "rejected", "failed", "skipped"]
+# A set of words with a name of its own (`type`) is a type of its own in the contract the data platform
+# reads (api/contract.py), with what each word means beside it.
+type MoveRole = Annotated[
+    Literal["start", "bench", "shift"],
+    Field(description="What a lineup move does"),
+    Words({
+        "start": "a bench player enters an active slot",
+        "bench": "an active player leaves for the bench",
+        "shift": "an active player moves between active slots to make a chain work",
+    }),
+]
+type EvaluationOutcome = Annotated[
+    Literal["planned", "applied", "noop", "rejected", "failed", "skipped"],
+    Field(description="How a look at one team's lineup went"),
+    Words({
+        "planned": "there are moves, and none was made: that wasn't asked for, or writes are switched off",
+        "applied": "the moves were made",
+        "noop": "there is no move to make",
+        "rejected": "ESPN refused the moves, or the user's sign-in to it",
+        "failed": "ESPN or the writer couldn't be reached",
+        "skipped": "the team can't be looked at, or its moves can't be made (why in `reason`)",
+    }),
+]
 
 
 # ------------------------------- Read model ------------------------------- #
