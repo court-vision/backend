@@ -206,17 +206,21 @@ async def yahoo_callback(
     # The row is keyed by the account guid from the token response, so one
     # Yahoo account is one row however often it reconnects, and it records
     # the scope Yahoo granted so a write is refused before it is tried.
-    connection_id = await run_db(
-        "yahoo.store_tokens", _store_tokens_for_clerk_user,
-        state_data.get("user_id"), "yahoo",
-        {
-            "yahoo_access_token": tokens.get("access_token", ""),
-            "yahoo_refresh_token": tokens.get("refresh_token", ""),
-            "yahoo_token_expiry": tokens.get("token_expiry", ""),
-        },
-        guid,
-        tokens.get("scope"),
-    )
+    try:
+        connection_id = await run_db(
+            "yahoo.store_tokens", _store_tokens_for_clerk_user,
+            state_data.get("user_id"), "yahoo",
+            {
+                "yahoo_access_token": tokens.get("access_token", ""),
+                "yahoo_refresh_token": tokens.get("refresh_token", ""),
+                "yahoo_token_expiry": tokens.get("token_expiry", ""),
+            },
+            guid,
+            tokens.get("scope"),
+        )
+    except Exception:
+        SIGN_INS.failed("not_stored", step="connect")
+        raise
     if connection_id is None:
         # CREDENTIAL_KEYS unset: nothing can be stored, so the flow cannot
         # complete without putting tokens in the URL. Refuse rather than regress.

@@ -122,6 +122,14 @@ def test_a_claim_takes_the_row_when_it_is_due_and_leases_it(user, team):
     assert ScheduledPickup.get_by_id(elapsed.id).attempts == 1                               # only the one asked for
 
 
+def test_a_claim_says_what_the_row_was_put_off_for_unless_the_try_comes_late(user, team):
+    first = _pickup(user, team, add=1, not_before=NOW - timedelta(minutes=5))
+    assert svc._claim_due(NOW, first.id).put_off_for is None                                 # never tried
+    for late, expected in ((timedelta(0), "add_on_waivers"), (timedelta(minutes=9), "add_on_waivers"), (svc.RETRY, None)):
+        ScheduledPickup.update(reason="add_on_waivers", next_attempt_at=NOW - late).where(ScheduledPickup.id == first.id).execute()
+        assert svc._claim_due(NOW, first.id).put_off_for == expected
+
+
 def test_a_row_that_used_up_its_attempts_settles_when_due_instead_of_being_claimed(user, team):
     spent = _pickup(user, team, add=1, attempts=svc.MAX_ATTEMPTS, reason="in_progress",
                     next_attempt_at=NOW - timedelta(minutes=1))                # its last attempt died after the claim

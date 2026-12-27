@@ -364,7 +364,10 @@ def _claim_due(now: datetime, pickup_id: int):
     before they could settle or defer it (where `_defer` enforces the budget). It settles here
     as failed max_attempts, keeping its last reason in `detail`, and comes back settled for the
     attempt to report. A row whose write is out is still claimed once past the budget: that attempt
-    only reads the board, and learns whether the write landed."""
+    only reads the board, and learns whether the write landed.
+
+    The claimed row's `put_off_for` is the reason it was last put off for, for the metric. None when
+    it was never tried, or when this try comes so late that the wait itself is what went wrong."""
     from cv_core.db.models.teams import Team
 
     Row = _model()
@@ -376,7 +379,7 @@ def _claim_due(now: datetime, pickup_id: int):
                      .where(due & over).returning(Row).execute())
         if spent:
             return spent[0]
-        row = Row.select(Row.team).where(due).first()
+        row = Row.select(Row.team, Row.reason, Row.next_attempt_at).where(due).first()
         if row is None:
             return None
         Team.select(Team.team_id).where(Team.team_id == row.team_id).for_update().first()
@@ -386,7 +389,11 @@ def _claim_due(now: datetime, pickup_id: int):
         rows = list(Row.update(next_attempt_at=now + LEASE, attempts=Row.attempts + 1, last_attempt_at=now,
                                reason=IN_PROGRESS, updated_at=now)
                     .where(due).returning(Row).execute())
-        return rows[0] if rows else None
+        if not rows:
+            return None
+        in_time = row.next_attempt_at is not None and now - row.next_attempt_at < RETRY
+        rows[0].put_off_for = row.reason if in_time else None
+        return rows[0]
 
 
 def _held(Row, pickup_id: int, attempts: int):
@@ -703,6 +710,7 @@ class ScheduledPickupService:
                                                               team_name=team_name)
 
         period = state.scoring_period_id
+        put_off_for = getattr(row, "put_off_for", None)
         if not state.can_write:
             blocked = f"can_write:{state.write_blocked_reason}"
             if state.write_blocked_reason in ("no_scoring_period", "writes_disabled"):
@@ -711,9 +719,9 @@ class ScheduledPickupService:
         if period is None:
             return await defer(row, now, "no_scoring_period", team_name=team_name)
         if period > day:
-            return await settle(row, now, EXPIRED, "day_passed", team_name=team_name)
+            return await settle(row, now, EXPIRED, "day_passed", team_name=team_name, waited_for=put_off_for)
         if row.deadline_at is not None and now >= row.deadline_at:
-            return await settle(row, now, EXPIRED, "deadline", team_name=team_name)
+            return await settle(row, now, EXPIRED, "deadline", team_name=team_name, waited_for=put_off_for)
         if period < day - 1:
             return await defer(row, now, "period_lag", team_name=team_name)
 

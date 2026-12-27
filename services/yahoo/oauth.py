@@ -41,7 +41,8 @@ SIGN_INS = metric(
                    do="INVALID_CLIENT_SECRET or INVALID_CONSUMER_KEY: Yahoo doesn't take our app's id or secret "
                       "(YAHOO_CLIENT_ID and YAHOO_CLIENT_SECRET on Railway, against developer.yahoo.com/apps). "
                       "fantasy_not_authorized: our app has lost its access to the fantasy API. PROVIDER_...: Yahoo is "
-                      "down or slow, and it passes. Until then nobody can connect Yahoo, or Yahoo teams stop loading."))
+                      "down or slow, and it passes. not_stored: our own database, and the log has it. Until then nobody "
+                      "can connect Yahoo, or Yahoo teams stop loading."))
 Step = Literal["connect", "renew"]
 
 # The codes of Yahoo's token endpoint. Some are its documented ones, two we have met (2026-12-27); what it answers can

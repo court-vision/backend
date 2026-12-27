@@ -16,6 +16,7 @@ import pytest
 from cv_core.errors import ProviderAuthError, ProviderTimeout
 from metrics_client import recording
 
+from api.v1.internal import yahoo as yahoo_routes
 from api.v1.internal.yahoo import yahoo_callback
 from schemas.common import FantasyProvider, LeagueInfo
 from services import late_scratch_flow as flow
@@ -260,6 +261,15 @@ def test_a_yahoo_account_that_got_no_tokens(stored, monkeypatch, error, expected
     assert said(only(connected("abc"), "yahoo.sign_in")) == expected
 
 
+def test_a_yahoo_account_whose_tokens_could_not_be_stored(stored, monkeypatch):
+    def store(*args, **kwargs):
+        raise RuntimeError("the database went away")
+    monkeypatch.setattr(yahoo_routes, "_store_tokens_for_clerk_user", store)
+    with recording() as points, pytest.raises(RuntimeError):
+        asyncio.run(yahoo_callback(code="abc", state="signed", error=None, error_description=None))
+    assert said(only(points, "yahoo.sign_in")) == ("failed", "not_stored")
+
+
 def test_a_yahoo_login_without_the_fantasy_api(stored, monkeypatch):
     async def exchange(code):
         return {**callback.TOKENS, "guid": ""}
@@ -330,9 +340,21 @@ def test_a_team_asked_about_again_fails_only_once_nothing_can_be_done(passes):
 def test_a_change_left_open_until_his_game_started(passes):
     passes["now"] = scratch.TIP
     assert answered() == []                         # it reached us too late to do anything
-    passes["claim"] = flow.Claim("claimed", scratch.NOW, 4)
+    passes["claim"] = flow.Claim("claimed", scratch.NOW, 2)
+    assert answered() == []                         # every team was answered, and only the change's own mark was lost
+    passes["claim"] = flow.Claim("claimed", scratch.NOW, 4, unfinished=True)
     (point,) = answered()
     assert said(point) == ("failed", "his game started first") and point["detail"]["tries"] == 4
+
+
+def test_a_failure_is_kept_when_the_next_teams_answer_cannot_be_stored(passes, monkeypatch):
+    def team_answered(req, team_id):
+        if team_id == 22:
+            raise RuntimeError("the database went away")
+    monkeypatch.setattr(flow, "team_answered", team_answered)
+    passes["teams"] = [scratch.team(21, "failed", "write_uncertain"), scratch.team(22, "planned")]
+    (point,) = answered()                           # the next pass skips team 21
+    assert said(point) == ("failed", "write_uncertain") and point["detail"]["teams"] == [21]
 
 
 # ---- pickups ----------------------------------------------------------------------------
@@ -380,6 +402,14 @@ def test_a_pickup_first_tried_too_late(h):
     pickup.arrange_day_before(h)
     (point,) = settled(h, r=pickup.row(deadline_at=pickup.NOW))
     assert said(point) == ("failed", "deadline")
+
+
+@pytest.mark.parametrize("over, reason", [({"deadline_at": pickup.NOW}, "deadline"), ({"scoring_period_id": 1}, "day_passed")])
+@pytest.mark.parametrize("put_off_for, outcome", [("add_on_waivers", "refused"), ("provider_error", "failed")])
+def test_a_try_just_past_its_time_goes_by_what_it_was_put_off_for(h, over, reason, put_off_for, outcome):
+    pickup.arrange_day_before(h)
+    (point,) = settled(h, r=pickup.row(**over, put_off_for=put_off_for))
+    assert said(point) == (outcome, f"{reason}: {put_off_for}")
 
 
 def test_a_pickup_out_of_attempts(h):

@@ -92,6 +92,7 @@ class Claim:
     state: Literal["claimed", "busy", "done"]
     at: Optional[datetime] = None      # when this claim was made, which is how it is let go of
     tries: int = 0                     # how many times the change has been claimed, this one included
+    unfinished: bool = False           # the pass before left a team waiting (`claim` says how it is known)
 
 
 def _key(req: ScratchedPlayer) -> tuple[int, date, datetime]:
@@ -103,9 +104,14 @@ def _of(ledger: type[LateScratch] | type[LateScratchTeam], req: ScratchedPlayer)
 
 
 def claim(req: ScratchedPlayer) -> Claim:
-    """Take the change. One claimed longer ago than the lease and never answered is taken again."""
-    state, at, tries = db.execute_sql(
-        "WITH taken AS ("
+    """Take the change. One claimed longer ago than the lease and never answered is taken again.
+
+    A pass that let go of it had more to do. One that never did either died, or answered every team and couldn't mark
+    the change: it is the first if no team has an answer."""
+    state, at, tries, unfinished = db.execute_sql(
+        "WITH was AS (SELECT claimed_at FROM usr.late_scratches"
+        " WHERE player_id = %s AND game_date = %s AND changed_at = %s),"
+        " taken AS ("
         " INSERT INTO usr.late_scratches AS s (player_id, game_date, changed_at, verdict, claimed_at, tries)"
         " VALUES (%s, %s, %s, %s, now(), 1)"
         " ON CONFLICT (player_id, game_date, changed_at) DO UPDATE SET claimed_at = now(), tries = s.tries + 1"
@@ -114,10 +120,12 @@ def claim(req: ScratchedPlayer) -> Claim:
         " SELECT CASE WHEN EXISTS (SELECT 1 FROM taken) THEN 'claimed'"
         " WHEN (SELECT answered_at FROM usr.late_scratches"
         "       WHERE player_id = %s AND game_date = %s AND changed_at = %s) IS NULL THEN 'busy' ELSE 'done' END,"
-        " (SELECT claimed_at FROM taken), (SELECT tries FROM taken)",
-        (*_key(req), req.verdict, CLAIM_LEASE, *_key(req)),
+        " (SELECT claimed_at FROM taken), (SELECT tries FROM taken),"
+        " (SELECT claimed_at IS NULL OR NOT EXISTS (SELECT 1 FROM usr.late_scratch_teams"
+        "   WHERE player_id = %s AND game_date = %s AND changed_at = %s) FROM was)",
+        (*_key(req), *_key(req), req.verdict, CLAIM_LEASE, *_key(req), *_key(req)),
     ).fetchone()
-    return Claim(state, at, tries or 0)
+    return Claim(state, at, tries or 0, bool(unfinished))
 
 
 def close(req: ScratchedPlayer) -> None:
@@ -292,6 +300,7 @@ async def run(req: ScratchedPlayer) -> Pass:
     if held.state == "busy":
         return Pass(ScratchAnswer(outcome="again", due_at=_now() + RETRY_FIRST), busy=True)
     stands: Optional[Standing] = None
+    told: list[LineupReactTeam] = []        # the teams whose answer is kept, so no later pass has them
     try:
         stands = await run_db("late_scratch.standing", standing, req.player_id, req.game_date)
         if stands.past(req) or stands.over(req, _now()):
@@ -299,7 +308,7 @@ async def run(req: ScratchedPlayer) -> Pass:
             log.info("late_scratch_change_closed", player_id=req.player_id, verdict=req.verdict, outcome=outcome,
                      stored=stands.verdict, tip_at=stands.tip_at)
             await run_db("late_scratch.close", close, req)
-            if outcome == "known" and held.tries > 1:
+            if outcome == "known" and held.unfinished:
                 ANSWERS.failed("his game started first", detail={
                     "player": req.player_id, "game_date": req.game_date.isoformat(), "tries": held.tries})
             return Pass(ScratchAnswer(outcome=outcome))
@@ -312,9 +321,11 @@ async def run(req: ScratchedPlayer) -> Pass:
         mailed, settled = 0, [t for t in teams if t.team_id not in waiting]
         for team in settled:
             await run_db("late_scratch.team_answered", team_answered, req, team.team_id)
+            told.append(team)
             if emails(team):
                 mailed += await _send(req, team)
     except Exception as exc:
+        _record(req, told)
         await _let_go(req, held)
         log.error("late_scratch_change_failed", player_id=req.player_id, error=f"{type(exc).__name__}: {exc}")
         return Pass(ScratchAnswer(outcome="again",
