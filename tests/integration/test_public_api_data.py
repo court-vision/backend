@@ -18,6 +18,7 @@ from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
 from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
+from cv_core.transformers import normalize_name
 from services.nba_team_live_game_service import _get_team_player_ids
 from services.nba_team_roster_service import NBATeamRosterService
 from services.player_games_service import PlayerGamesService
@@ -44,7 +45,7 @@ def setup_public_data(clean_tables, monkeypatch):
 
 def player(pid, name=None):
     name = name or f"Player {pid}"
-    return Player.create(id=pid, espn_id=9000 + pid, name=name, name_normalized=name.lower(), position="C")
+    return Player.create(id=pid, espn_id=9000 + pid, name=name, name_normalized=normalize_name(name), position="C")
 
 
 def snapshot(pid, day, team="LAL", season=SEASON, fpts=100):

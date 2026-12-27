@@ -36,6 +36,7 @@ from db.models.drafts import DraftPick, DraftSession
 from cv_core.db.models.leagues import League
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
+from cv_core.transformers import normalize_name
 from schemas.common import ApiStatus
 from schemas.draft import (
     DraftKeeper,
@@ -428,7 +429,7 @@ def league_prefill(league: Optional[League]) -> dict:
 
 def _normalize_name(name: Optional[str]) -> str:
     """The `nba.players.name_normalized` rule, so names compare the way lookups do."""
-    return str(name).lower().strip() if name else ""
+    return normalize_name(str(name)) if name else ""
 
 
 def duplicate_pick_of(

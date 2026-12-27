@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from core.live_age import live_age_ms
 from cv_core.logging import get_logger
+from cv_core.transformers import normalize_name
 from core.settings import settings
 from services import matchup_hold
 from services.matchup_days import comparison_to_schema, nba_today as _nba_today, score_stat_row
@@ -89,7 +90,7 @@ class MatchupService(MatchupHistoryService):
             stat.player.espn_id: MatchupService._live_stat_snapshot(stat)
             for stat in LiveStatsModel.get_live_stats_by_espn_ids(espn_ids, overlay_date)
         }
-        unresolved = [name for name in names if name.lower().strip() not in {s.name_normalized for s in by_espn.values()}]
+        unresolved = [name for name in names if normalize_name(name) not in {s.name_normalized for s in by_espn.values()}]
         by_name = {
             stat.player.name_normalized: MatchupService._live_stat_snapshot(stat)
             for stat in LiveStatsModel.get_live_stats_by_names(unresolved, overlay_date)
@@ -274,7 +275,7 @@ class MatchupService(MatchupHistoryService):
         def build_live_roster(roster) -> list[LiveMatchupPlayer]:
             result = []
             for p in roster:
-                stat = espn_id_to_live.get(p.player_id) or name_to_live.get(p.name.lower().strip())
+                stat = espn_id_to_live.get(p.player_id) or name_to_live.get(normalize_name(p.name))
                 live_overlay = None
                 if stat:
                     live_rows[p.player_id] = stat
