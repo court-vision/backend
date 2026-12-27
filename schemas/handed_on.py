@@ -45,8 +45,10 @@ class HandedOn:
 
 
 def beside(message: Any) -> ConfigDict:
-    """The `model_config` of a model whose own fields go beside all of a typestry message's, which it keeps as given."""
-    return ConfigDict(extra="allow", json_schema_extra={"x-message": _mark(message)["x-message"]})
+    """The `model_config` of a model whose own fields go beside all of a typestry message's, which it keeps as given.
+    One of its own that has a default may be missing from what is sent."""
+    return ConfigDict(extra="allow", json_schema_extra={"x-message": _mark(message)["x-message"]},
+                      json_schema_serialization_defaults_required=False)
 
 
 def _as_it_is(kept: Any, _: Any):       # with a return type, the document would have that instead of the model
