@@ -2,7 +2,8 @@
 What the AI spend report and the caps editor send and take (services/ai/spend_report.py).
 
 The data platform's dashboard reads `GET /v1/internal/jobs/ai/spend` and writes
-`PUT /v1/internal/jobs/ai/caps`, both with the pipeline token. Money is in
+`PUT /v1/internal/jobs/ai/caps`, both with the pipeline token. What is said here of a
+field or a word is what that side reads beside its type (api/contract.py). Money is in
 millionths of a dollar (micros) everywhere except a cap's `monthly_usd`, which is
 the dollars typed into the dashboard. Days are UTC, the calendar the monthly caps
 reset on.
@@ -12,25 +13,44 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Literal, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import Field
 
+from cv_core.flows import Words
 from schemas.common import ApiModel, BaseRequest, BaseResponse
 
-Line = Literal["desk", "autopilot", "analyst"]
-# What a cap can be set on: a line, or `app`, the whole app's spend on every line
-# together (migration 0056). `app` is a cap only: no ledger row is on it.
-CapLine = Literal["desk", "autopilot", "analyst", "app"]
-
-# The ledger's rows, by what spent them:
-#   chat           a message to Dime on the AI desk
-#   draft          a note in Dime's draft room (the desk's budget)
-#   checkin_reply  the user's reply inside a check-in's conversation (the desk's budget)
-#   checkin        a check-in Dime started itself (the autopilot budget); `detail` is its kind
-#   analyst        one of the live rankings' analyst reads
-#   unlinked       desk spend whose turn is gone (a deleted chat) or was never written
-Feature = Literal["chat", "draft", "checkin_reply", "checkin", "analyst", "unlinked"]
+type AiLine = Annotated[
+    Literal["desk", "autopilot", "analyst"],
+    Field(description="A line of AI spend, each with a monthly cap"),
+    Words({
+        "desk": "Dime's chat, its draft room and the user's replies in a check-in",
+        "autopilot": "the check-ins Dime starts itself",
+        "analyst": "the live rankings' morning reads",
+    }),
+]
+type AiCapLine = Annotated[
+    Literal["desk", "autopilot", "analyst", "app"],
+    Field(description="What a cap can be set on"),
+    Words({
+        "desk": "Dime's chat, its draft room and the user's replies in a check-in",
+        "autopilot": "the check-ins Dime starts itself",
+        "analyst": "the live rankings' morning reads",
+        "app": "the whole app's spend, on every line together (migration 0056): a cap only, no ledger row is on it",
+    }),
+]
+type AiFeature = Annotated[
+    Literal["chat", "draft", "checkin_reply", "checkin", "analyst", "unlinked"],
+    Field(description="What spent a row of the ledger"),
+    Words({
+        "chat": "a message to Dime on the AI desk",
+        "draft": "a note in Dime's draft room (the desk's budget)",
+        "checkin_reply": "the user's reply inside a check-in's conversation (the desk's budget)",
+        "checkin": "a check-in Dime started itself (the autopilot budget); `detail` is its kind",
+        "analyst": "one of the live rankings' analyst reads",
+        "unlinked": "desk spend whose turn is gone (a deleted chat) or was never written",
+    }),
+]
 
 
 class AiCapView(ApiModel):
@@ -46,7 +66,7 @@ class AiCapView(ApiModel):
 class AiSpendLine(AiCapView):
     """One line's month so far."""
 
-    line: Line
+    line: AiLine
     spent_micros: int = Field(..., description="This month, settled turns and reads")
     open_micros: int = Field(..., description="This month, reservations not settled: running now, or died "
                                               "mid-call (counted at their ceiling)")
@@ -63,8 +83,8 @@ class AiSpendRow(ApiModel):
     """The ledger over the window, summed per UTC day, line, feature, user and team."""
 
     day: date
-    line: Line
-    feature: Feature
+    line: AiLine
+    feature: AiFeature
     detail: Optional[str] = Field(None, description="A check-in's kind: morning, weekly, pre_lock, night, event")
     user_id: Optional[int] = None
     team_id: Optional[int] = None
@@ -79,7 +99,7 @@ class AiUsageRow(ApiModel):
     never written (an open reservation) is in the ledger only."""
 
     day: date
-    feature: Feature
+    feature: AiFeature
     model: str
     records: int = Field(..., description="Turns, or analyst reads")
     model_calls: int
@@ -134,14 +154,14 @@ class AiCapReq(BaseRequest):
     user's on a line; `monthly_usd` null deletes the row, so the environment's number
     applies again."""
 
-    line: CapLine
+    line: AiCapLine
     user_id: Optional[int] = Field(None, ge=1)
     monthly_usd: Optional[Decimal] = Field(None, ge=0, le=1000, max_digits=6, decimal_places=2)
     author: Optional[str] = Field(None, max_length=80)
 
 
 class AiCapData(AiCapView):
-    line: CapLine
+    line: AiCapLine
     user_id: Optional[int] = None
 
 
@@ -152,12 +172,17 @@ class AiCapResp(BaseResponse):
 
 # ---- The bill check (services/ai/bill.py) ----
 
-# ok           Anthropic answered
-# no_key       ANTHROPIC_ADMIN_KEY isn't set on this service
-# refused      Anthropic refused the key (401 or 403): not an Admin key, or revoked
-# unavailable  The organization has no Usage and Cost Analytics API (404)
-# unreachable  Anthropic didn't answer, or answered with an error of its own
-BillState = Literal["ok", "no_key", "refused", "unavailable", "unreachable"]
+type AiBillState = Annotated[
+    Literal["ok", "no_key", "refused", "unavailable", "unreachable"],
+    Field(description="Whether Anthropic's bill could be read"),
+    Words({
+        "ok": "Anthropic answered",
+        "no_key": "ANTHROPIC_ADMIN_KEY isn't set on the backend",
+        "refused": "Anthropic refused the key (401 or 403): not an Admin key, or revoked",
+        "unavailable": "the organization has no Usage and Cost Analytics API (404)",
+        "unreachable": "Anthropic didn't answer, or answered with an error of its own",
+    }),
+]
 
 
 class AiBillMonth(ApiModel):
@@ -189,7 +214,7 @@ class AiBillKey(ApiModel):
 
 
 class AiBill(ApiModel):
-    state: BillState
+    state: AiBillState
     message: Optional[str] = Field(None, description="Why the check couldn't run, in Anthropic's words when it said")
     read_at: datetime = Field(..., description="When Anthropic was read (answers are kept a few minutes)")
     refreshed_at: Optional[datetime] = Field(
