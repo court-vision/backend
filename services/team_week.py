@@ -13,6 +13,10 @@ the terminal's step 2a): the Week desk's week math, read once for the desk, the 
 The backend reads the facts (`read_facts`) as the Week desk reads them and the service works out
 the rest (`typestry.features.TEAM_WEEK`); nothing is worked out here:
 
+- an ESPN team's league from our own copy of it, read once (services/league_reader.py), and the
+  matchup and the boards below are drawn from that. ESPN is read for them, as every other provider is,
+  when the copy can't say how the league is now, for a later day it can't tell, and for a few seconds
+  after a move was sent from here;
 - the matchup, from the provider once: the week's days (`MatchupService.weekly_of`) and tonight's
   box scores laid over it (`get_live_matchup_by_team_id`, handed that read through
   services/matchup_hold.py). When the live overlay fails, the matchup read stands in for it, as
@@ -41,6 +45,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import date, timedelta
+from functools import partial
 from typing import Any, Mapping, Optional, Sequence, Union, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -54,9 +59,10 @@ from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from schemas.matchup import LiveMatchupData, MatchupData
 from schemas.team_week import TeamWeekData, TeamWeekResp, TerminalWeekResp, WeekAsk
-from services import fantasy_client, matchup_hold
+from services import fantasy_client, league_reader, matchup_hold
 from services.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
 from services.fantasy_client import dumped
+from services.league_reader import LeagueNow
 from services.lineup_editor_service import LineupEditorService
 from services.lineup_planner import OUT_STATUSES
 from services.matchup_service import MatchupService
@@ -142,15 +148,33 @@ def verdict_ask(days: Sequence[Mapping[str, Any]], boards: Sequence[Optional[Map
     return sorted(ids)[:MAX_PLAYERS], start, end
 
 
-async def _board(team: OwnedTeamContext, league_info: LeagueInfo, period: Optional[int]) -> Optional[LineupState]:
+async def read_league(team: OwnedTeamContext) -> Optional[LeagueNow]:
+    """The team's league from our own copy; None: ESPN is read."""
+    return await league_reader.read(team, unless_just_moved=True)
+
+
+async def _board(team: OwnedTeamContext, league_info: LeagueInfo, period: Optional[int],
+                 league_now: Optional[LeagueNow]) -> Optional[LineupState]:
     """ESPN's board for a day (`period`; None: its today), or None when it can't be read."""
     try:
-        resp = await LineupEditorService.read_state(team, league_info, period)
+        resp = await LineupEditorService.read_state(team, league_info, period, league_now=league_now)
     except Exception as exc:
         log.warning("team_week_board_failed", team_id=team.team_id, scoring_period_id=period,
                     error=f"{type(exc).__name__}: {exc}")
         return None
     return resp.data if resp.status == ApiStatus.SUCCESS else None
+
+
+async def _boards(team: OwnedTeamContext, league_info: LeagueInfo, periods: Sequence[Optional[int]],
+                  league_now: Optional[LeagueNow]) -> list[Optional[LineupState]]:
+    """ESPN's board for each of these later days, None for one without a period or that can't be read."""
+    if league_now is not None:
+        league_now = await league_now.with_days([p for p in periods if p is not None], league_info.espn_team_id)
+
+    async def board(period: Optional[int]) -> Optional[LineupState]:
+        return await _board(team, league_info, period, league_now) if period is not None else None
+
+    return await asyncio.gather(*map(board, periods))
 
 
 def _priced(matchup: Union[MatchupData, LiveMatchupData]) -> bool:
@@ -165,17 +189,17 @@ def _no_prices() -> ServiceUnavailableError:
                                                 "projections. Try again in a minute.")
 
 
-async def _matchup(team: OwnedTeamContext):
+async def _matchup(team: OwnedTeamContext, league_now: Optional[LeagueNow]):
     """The provider's matchup read once, the week's days built from it and tonight's box scores
     laid over it. Returns (matchup resp, weekly resp, live data or None)."""
     user_id, team_id = team.user_id, team.team_id
-    epoch = matchup_hold.reading()
-    matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season")
+    epoch = matchup_hold.reading() if league_now is None else league_now.epoch
+    matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season", league_now=league_now)
     if matchup.status != ApiStatus.SUCCESS or not matchup.data:
         return matchup, None, None
     if not _priced(matchup.data):
         raise _no_prices()
-    kept = matchup_hold.keep(user_id, team_id, matchup, epoch)
+    kept = matchup_hold.keep(user_id, team_id, matchup, epoch, as_of=league_now.checked_at if league_now else None)
     weekly, live = await asyncio.gather(
         MatchupService.weekly_of(team_id, matchup.data),
         MatchupService.get_live_matchup_by_team_id(user_id, team_id, reuse_from=kept.read_ms),
@@ -202,12 +226,13 @@ async def read_facts(team: OwnedTeamContext) -> Facts:
     players have no prices; a board or the verdicts that can't be read are left out."""
     league_info = await load_owned_league_info(team)
     espn = league_info.provider == FantasyProvider.ESPN
+    league_now = await read_league(team)
 
     async def no_board() -> None:
         return None
 
     (matchup, weekly, live), anchor = await asyncio.gather(
-        _matchup(team), _board(team, league_info, None) if espn else no_board())
+        _matchup(team, league_now), _board(team, league_info, None, league_now) if espn else no_board())
     if weekly is None:
         return Facts(None, matchup.status, matchup.message, league_info.team_name)
     if weekly.status != ApiStatus.SUCCESS or weekly.data is None or not weekly.data.days:
@@ -222,7 +247,7 @@ async def read_facts(team: OwnedTeamContext) -> Facts:
         boards[today_day] = anchor
     later = later_periods(anchor, dates) if espn else []
     if later:
-        read = await asyncio.gather(*(_board(team, league_info, period) for _, period in later))
+        read = await _boards(team, league_info, [period for _, period in later], league_now)
         for (i, _), board in zip(later, read):
             boards[i] = board
 
@@ -247,8 +272,9 @@ async def read_ahead(team: OwnedTeamContext, matchup_period: int) -> Facts:
     the matchup read, WEEK_NOT_AHEAD for a week that has started or the league doesn't play, and
     WEEK_UNAVAILABLE when its players have no prices."""
     league_info = await load_owned_league_info(team)
+    league_now = await read_league(team)
     matchup = await MatchupService.get_matchup_by_team_id(team.user_id, team.team_id, avg_window="season",
-                                                          ahead=matchup_period)
+                                                          ahead=matchup_period, league_now=league_now)
     if matchup.status != ApiStatus.SUCCESS or not matchup.data:
         return Facts(None, matchup.status, matchup.message, league_info.team_name)
     if not _priced(matchup.data):
@@ -259,12 +285,7 @@ async def read_ahead(team: OwnedTeamContext, matchup_period: int) -> Facts:
 
     week = dumped(weekly.data)
     dates = [date.fromisoformat(d["date"]) for d in sorted(week["days"], key=lambda d: d["day_index"])]
-
-    async def board(day: date) -> Optional[LineupState]:
-        period = period_of(day)
-        return await _board(team, league_info, period) if period is not None else None
-
-    boards = await asyncio.gather(*(board(d) for d in dates))
+    boards = await _boards(team, league_info, [period_of(d) for d in dates], league_now)
     body = {"week": week, "live": None, "matchup": dumped(matchup.data),
             "boards": [dumped(b) for b in boards], "today_day": None, "verdicts": []}
     body = await _with_returns(team, await _with_verdicts(team, body))
@@ -315,7 +336,8 @@ async def with_live(team: OwnedTeamContext, body: dict[str, Any]) -> Optional[di
     matchup under them is read again unless it was in the last seconds (services/matchup_hold.py).
     None when the matchup is another one now, so the whole week has to be read. Raises when the
     matchup can't be read or its players have no prices."""
-    live = await MatchupService.get_live_matchup_by_team_id(team.user_id, team.team_id, reuse_from=0)
+    live = await MatchupService.get_live_matchup_by_team_id(team.user_id, team.team_id, reuse_from=0,
+                                                            read_league=partial(read_league, team))
     if live.status != ApiStatus.SUCCESS or live.data is None \
             or live.data.matchup_period != body["week"]["matchup_period"]:
         return None
@@ -338,7 +360,7 @@ async def with_today(team: OwnedTeamContext, body: dict[str, Any], *, strict: bo
     today = body["today_day"]
     if today is None:
         return None
-    board = await _board(team, await load_owned_league_info(team), None)
+    board = await _board(team, await load_owned_league_info(team), None, await read_league(team))
     if board is None:
         if strict:
             raise LineupUnread()

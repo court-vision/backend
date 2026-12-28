@@ -50,10 +50,13 @@ def test_a_bye_is_no_opponent():
 
 @pytest.fixture
 def league(monkeypatch):
-    state = SimpleNamespace(info=INFO, payload=PAYLOAD, views=[])
+    state = SimpleNamespace(info=INFO, payload=PAYLOAD, views=[], ours=None)
 
     async def info(team):
         return state.info
+
+    async def ours(team):
+        return state.ours
 
     async def fetch(league_info, views):
         state.views.append(views)
@@ -61,6 +64,7 @@ def league(monkeypatch):
 
     monkeypatch.setattr(svc, "load_owned_league_info", info)
     monkeypatch.setattr(svc.EspnService, "fetch_league", staticmethod(fetch))
+    monkeypatch.setattr(svc.league_reader, "read", ours)
     return state
 
 
@@ -71,6 +75,12 @@ def test_the_list_is_one_read_and_leaves_each_week_s_opponent_for_the_week_s_own
     assert len(league.views) == 1 and "mMatchupScore" in league.views[0] and "mRoster" not in league.views[0]
     assert espn_trim.recall_pair(INFO, 11) == espn_trim.MatchupPair(11, 1, 3)
     assert espn_trim.recall_pair(INFO, 20) is None and espn_trim.recall_pair(INFO) is None
+
+
+def test_the_list_comes_from_our_own_copy_of_the_league_when_it_answers(league):
+    from_espn = asyncio.run(svc.UpcomingWeekService.weeks(TEAM)).data
+    league.ours = SimpleNamespace(payload=PAYLOAD)
+    assert asyncio.run(svc.UpcomingWeekService.weeks(TEAM)).data == from_espn and len(league.views) == 1
 
 
 def test_a_yahoo_team_and_a_team_not_in_its_league_are_refused(league):

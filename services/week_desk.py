@@ -13,7 +13,8 @@ nothing about lineups, drops, adds or the score is worked out there or here.
 
 What goes with each ask (`typestry.features.DeskFacts`, beside the week's own facts):
 
-- **The week** (services/team_week.py), kept between presses (services/week_hold.py). The ask says
+- **The week** (services/team_week.py, from our own copy of the league while it is as ESPN has it now),
+  kept between presses (services/week_hold.py). The ask says
   how much of it to read again (`Read`): nothing for a press; tonight's box scores when a line of a
   rostered player's is pushed or the live timer comes round; ESPN's board for today too on the
   lineup timer; everything on opening the desk, coming back to the tab and after a send. Each reads
@@ -65,6 +66,7 @@ from api.deps import OwnedTeamContext, load_owned_league_info
 from core import shared_state
 from cv_core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
 from core.inflight import write_stamp
+from cv_core.db.league_copy import FREE_AGENTS
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN
 from db.base import run_db
@@ -123,8 +125,8 @@ from cv_core.espn_vocab import POSITION_MAP
 log = get_logger("week_desk")
 
 WEEK = "week"
-# The market's free agents: the service weighs the best 150 of a list.
-POOL_SIZE = 150
+# The market's free agents: the service weighs the best 150 of a list, and our copy of the league keeps as many.
+POOL_SIZE = FREE_AGENTS
 POOL_TTL_S = 5 * 60.0
 # The desk's timers read tonight's scores and today's lineup again. The later days and the stored
 # scores come only with the whole week, so a timer reads it all once it was last read this long ago.
@@ -430,7 +432,8 @@ async def _today_plan(team: OwnedTeamContext, week: Week
     """Today's lineup filled by the lineup editor, (player id, slot id) each, on the week it was made
     for; or why it couldn't be."""
     try:
-        found = await LineupEditorService.plan_today(team, await load_owned_league_info(team))
+        found = await LineupEditorService.plan_today(team, await load_owned_league_info(team),
+                                                     league_now=await team_week.read_league(team))
     except AppError as exc:
         return week, None, exc.message
     plan = found.data
@@ -469,7 +472,7 @@ async def desk(team: OwnedTeamContext, ask: WeekDeskReq) -> WeekDeskResp:
 
 async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
     """The free agents a market lists: the week's, or a day's. Kept for POOL_TTL_S, as the search
-    asks the provider."""
+    prices every one of them."""
     stamp = write_stamp()
     what = "pool" if day is None else f"pool:{day}"
     kept = await week_hold.take(team.user_id, team.team_id, what)
@@ -477,7 +480,8 @@ async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
         return kept
     found = await StreamerService.find_streamers(
         league_info=await load_owned_league_info(team), fa_count=POOL_SIZE, exclude_injured=True,
-        mode=StreamerMode.WEEK if day is None else StreamerMode.DAILY, target_day=day, team_id=team.team_id)
+        mode=StreamerMode.WEEK if day is None else StreamerMode.DAILY, target_day=day, team_id=team.team_id,
+        league_now=await team_week.read_league(team))
     rows = [dumped(f) for f in (found.data.streamers if found.data else [])]
     pool = pool_of(rows)
     if found.status == ApiStatus.SUCCESS:

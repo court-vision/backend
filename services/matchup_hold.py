@@ -15,7 +15,8 @@ and the scoring are read fresh every time.
 
 What keeps an old lineup off the screen:
 
-- **No `reuse_from`, no reuse.** A first read always reaches the provider, and
+- **No `reuse_from`, no reuse.** A first read always reaches the provider (or our own
+  copy of its league, as the provider has it now: services/league_reader.py), and
   so does the read a desk makes after a move: the frontend leaves the stamp out
   whenever something asked for the matchup again (`readLiveMatchup`).
 - **Never across a write.** A kept read carries the write epoch it began in

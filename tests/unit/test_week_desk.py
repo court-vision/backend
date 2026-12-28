@@ -87,7 +87,8 @@ def pickup():
 def desk(monkeypatch):
     """Every read stood in for, and the service: `.asked` is what each was asked."""
     week_hold.clear()
-    asked = {"whole": 0, "live": 0, "today": 0, "history": [], "games": [], "plan": 0, "streamers": [], "ahead": []}
+    asked = {"whole": 0, "live": 0, "today": 0, "history": [], "games": [], "plan": 0, "streamers": [], "ahead": [],
+             "from": []}
     state = SimpleNamespace(body=body(), live=lambda b: b, today=lambda b: b, history=None, plan=None, past=None,
                             unread=False, ahead=ahead_body())
 
@@ -134,8 +135,9 @@ def desk(monkeypatch):
         asked["games"].append(args)
         return {t: [{"date": DATES[2], "home": True, "opponent": "SAS", "status": "scheduled"}] for t in args[0]}
 
-    async def plan_today(team, info):
+    async def plan_today(team, info, *, league_now=None):
         asked["plan"] += 1
+        asked["from"].append(league_now)
         if isinstance(state.plan, Exception):
             raise state.plan
         return state.plan
@@ -150,6 +152,7 @@ def desk(monkeypatch):
 
     async def find_streamers(**kw):
         asked["streamers"].append((kw["mode"], kw["target_day"], kw["fa_count"]))
+        asked["from"].append(kw["league_now"])
         return StreamerResp(status=ApiStatus.SUCCESS, message="", data=StreamerData(
             matchup_number=10, current_day_index=1, game_span=3, start_date=date(2026, 12, 21),
             end_date=date(2026, 12, 23), avg_days=7, mode=kw["mode"], teams_with_b2b=[],
@@ -364,6 +367,17 @@ def test_autoslot_brings_the_editor_s_own_fill_for_today(desk):
     assert desk.sent[0][1]["act"] == {"do": "autoslot", "days": [1, 2], "today": [(BENCH, 11)]}
     desk.ask(act={"do": "autoslot", "days": [2]})
     assert desk.sent[1][1]["act"]["today"] is None and desk.asked["plan"] == 1
+
+
+def test_today_s_fill_and_the_market_are_read_from_our_copy_of_the_league(desk, monkeypatch):
+    async def read_league(team):
+        return f"the league of team {team.team_id}"
+
+    monkeypatch.setattr(svc.team_week, "read_league", read_league)
+    desk.state.plan = plan()
+    desk.ask(read="all", act={"do": "autoslot", "days": [1]})
+    desk.search()
+    assert desk.asked["from"] == [f"the league of team {TEAM.team_id}"] * 2
 
 
 def test_today_s_fill_made_on_a_newer_lineup_reads_the_week_first(desk):

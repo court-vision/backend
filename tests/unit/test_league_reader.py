@@ -16,11 +16,18 @@ pytestmark = [pytest.mark.unit]
 
 JAMES, SOMEBODY_ELSE = 11, 36
 TODAY = 70
+OURS, THEIRS = 1, 2         # teams of the league
 
 
 def a_team(league_id: int = 7, provider: str = "espn", season: int = 2027):
     return SimpleNamespace(user_id=JAMES, team_id=21,
                            league=SimpleNamespace(id=league_id, provider=provider, season=season))
+
+
+def entries(slots: dict[int, int]):
+    """A roster as ESPN gives it: {player: slot}."""
+    return {"entries": [{"playerId": player, "lineupSlotId": slot, "playerPoolEntry": {"player": {"id": player}}}
+                        for player, slot in slots.items()]}
 
 
 class Flows:
@@ -31,7 +38,7 @@ class Flows:
         self.exists = self.answers = self.espn_answers = self.served = True
         self.under_way = None           # when a look began that is stored while the page waits
         self.read_as = JAMES
-        self.asked, self.opened, self.points = [], [], []
+        self.asked, self.opened, self.points, self.days_read = [], [], [], []
 
     def look(self, ago: float = 0.0):
         self.checked_at = datetime.now(timezone.utc) - timedelta(seconds=ago)
@@ -55,8 +62,13 @@ class Flows:
     def read(self, league_id, period=TODAY):
         if not self.exists:
             return None
-        return Copy(4, self.checked_at, {"id": league_id, "scoringPeriodId": period}, [{"id": n} for n in range(100)],
-                    self.read_as)
+        return Copy(4, self.checked_at, {"id": league_id, "scoringPeriodId": period, "teams": [
+            {"id": OURS, "roster": entries({1: 0, 2: 12})}, {"id": THEIRS, "roster": entries({3: 0})}]},
+                    [{"id": n} for n in range(100)], self.read_as)
+
+    def ahead(self, league_id, periods, team_id):
+        self.days_read.append((periods, team_id))
+        return {TODAY + 1: [{"id": OURS, "roster": entries({1: 12, 2: 0})}]}
 
 
 @pytest.fixture
@@ -69,6 +81,7 @@ def flows(monkeypatch):
     monkeypatch.setattr(league_reader, "run_db", direct)
     monkeypatch.setattr(league_reader.league_copy, "last_check", it.last_check)
     monkeypatch.setattr(league_reader.league_copy, "read", it.read)
+    monkeypatch.setattr(league_reader.league_copy, "ahead", it.ahead)
     monkeypatch.setattr(league_reader.flows_client, "ask", it.ask)
     monkeypatch.setattr(league_open.settings, "espn_year", 2027)
     monkeypatch.setattr(league_open, "opened", lambda league: it.opened.append(league.id))
@@ -85,6 +98,12 @@ def read(team=None):
     return asyncio.run(league_reader.read(team or a_team()))
 
 
+def read_now() -> league_reader.LeagueNow:
+    found = read()
+    assert found is not None
+    return found
+
+
 def test_a_page_has_espn_asked_and_draws_what_the_copy_says_then(flows):
     before = datetime.now(timezone.utc)
 
@@ -93,7 +112,7 @@ def test_a_page_has_espn_asked_and_draws_what_the_copy_says_then(flows):
     [(command, key, message)] = flows.asked
     assert (command, key) == (LEAGUE_REFRESH, 7) and before <= message.asked_at <= found.checked_at
     assert message.until == message.asked_at + league_open.OPEN_FOR             # and it counts as open
-    assert found.payload == {"id": 7, "scoringPeriodId": TODAY} and found.version == 4 and len(found.most_owned(100)) == 100
+    assert (found.payload["id"], found.payload["scoringPeriodId"]) == (7, TODAY) and found.version == 4 and len(found.most_owned(100)) == 100
     assert found.epoch == inflight.write_epoch() and flows.points == [("ok", "the page")]
 
 
@@ -203,23 +222,61 @@ def test_a_copy_read_with_somebody_else_s_sign_in_while_the_page_reads_it_is_not
     assert read() is None and flows.points == [("refused", league_reader.OTHERS)]
 
 
-def test_the_next_day_comes_from_the_copy_as_long_as_it_is_read_with_ones_own_sign_in(flows):
-    found = read()
-    assert asyncio.run(found.next_day(TODAY + 1)) == {"id": 7, "scoringPeriodId": TODAY + 1}
-    assert asyncio.run(found.next_day(TODAY + 2)) is None
-
-    flows.read_as = SOMEBODY_ELSE
-    assert asyncio.run(found.next_day(TODAY + 1)) is None
+def slots(answer, team_id):
+    """{player: slot} of a team in an answer about the league; None when it has no roster there."""
+    roster = next(t for t in answer["teams"] if t["id"] == team_id).get("roster")
+    return roster and {e["playerId"]: e["lineupSlotId"] for e in roster["entries"]}
 
 
-def test_a_next_day_that_cant_be_read_is_read_from_espn(flows, monkeypatch):
-    found = read()
+def test_the_days_ahead_are_read_together_and_drawn_one_by_one(flows):
+    found = read_now()
 
-    def down(league_id, period):
+    async def days():
+        league = await found.with_days([TODAY + 1, TODAY + 2], OURS)
+        return [await league.day(TODAY + n, OURS) for n in range(3)]
+
+    today, tomorrow, later = asyncio.run(days())
+
+    assert flows.days_read == [([TODAY + 1, TODAY + 2], OURS)]
+    assert today["scoringPeriodId"] == TODAY and slots(today, OURS) == {1: 0, 2: 12} and slots(today, THEIRS) == {3: 0}
+    assert tomorrow["scoringPeriodId"] == TODAY + 1 and slots(tomorrow, OURS) == {1: 12, 2: 0}
+    assert slots(tomorrow, THEIRS) is None          # nobody asked for theirs, and today's isn't passed off as it
+    assert later is None                            # the copy can't tell it
+
+
+def test_a_day_nobody_read_before_is_read_when_it_is_asked_for(flows):
+    assert slots(asyncio.run(read_now().day(TODAY + 1, OURS)), OURS) == {1: 12, 2: 0}
+    assert flows.days_read == [([TODAY + 1], OURS)]
+
+
+def test_days_that_cant_be_read_are_read_from_espn(flows, monkeypatch):
+    def down(league_id, periods, team_id):
         raise ConnectionError("no database")
 
-    monkeypatch.setattr(league_reader.league_copy, "read", down)
-    assert asyncio.run(found.next_day(TODAY + 1)) is None
+    monkeypatch.setattr(league_reader.league_copy, "ahead", down)
+    assert asyncio.run(read_now().day(TODAY + 1, OURS)) is None
+
+
+def test_a_desk_that_shows_its_own_move_reads_espn_for_a_few_seconds_after_it(flows, monkeypatch):
+    flows.look()
+    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(seconds=8))
+
+    assert asyncio.run(league_reader.read(a_team(), unless_just_moved=True)) is None
+    assert flows.points == [("refused", league_reader.MOVED)] and flows.asked == []
+    assert read() is not None                                       # the other pages have their own rule
+
+    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(seconds=11))
+    assert asyncio.run(league_reader.read(a_team(), unless_just_moved=True)) is not None
+
+
+def test_the_look_a_page_waited_for_after_a_write_stands_for_the_next_page_too(flows, monkeypatch):
+    """By the clocks alone it wouldn't yet: they may be a second apart."""
+    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc))
+
+    assert read() is not None and read() is not None and len(flows.asked) == 1
+
+    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc))        # another write
+    assert read() is not None and len(flows.asked) == 2
 
 
 def test_a_league_without_the_day_s_rosters_is_read_from_espn(flows, monkeypatch):
