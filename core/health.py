@@ -6,7 +6,7 @@ Health endpoint.
 Body: `service`, `version` (git SHA[:7], "dev" locally), `environment`,
 `uptime_s`, `checks` = {name: {"ok": bool, "latency_ms"?, "error"?, ...}}.
 `database` gates the status; `calendar` is informational.
-`/ping` stays a static liveness probe; Railway / Better Stack / CI use
+`/ping` stays a static liveness probe; Railway / the watcher / CI use
 `/health` (`.status == "ok"`).
 """
 
