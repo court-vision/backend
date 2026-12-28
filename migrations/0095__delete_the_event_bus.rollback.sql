@@ -2,7 +2,7 @@
 -- empty, and the functions that record and cancel an event. Without them those builds fail, so run this
 -- before either goes back. With SOURCES_IN_FLOWS and RESTATE_INGRESS_URL set as they were on step 5 it is all
 -- they need. The triggers are not put back: only the jobs that step 5 had switched off read what they recorded,
--- and going back to those takes 0066, 0067, 0069, 0070, 0071, 0072, 0073, 0075 and 0081 run again, in that order.
+-- and going back to those takes 0066, 0067, 0069, 0070, 0071, 0072, 0073, 0075, 0081 and 0091 run again, in that order.
 -- What the tables held is gone: a clock that starts on them has nothing waiting.
 
 CREATE TABLE IF NOT EXISTS ops.events (

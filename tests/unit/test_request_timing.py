@@ -12,6 +12,7 @@ from opentelemetry import trace
 from opentelemetry.sdk.trace import ReadableSpan, TracerProvider
 from opentelemetry.trace import NonRecordingSpan, SpanContext, SpanKind, Status, StatusCode, TraceFlags
 
+from core import request_timing
 from core.request_timing import (
     BUCKET_ATTR,
     MAX_SPANS_PER_REQUEST,
@@ -20,7 +21,6 @@ from core.request_timing import (
     SERVICE_MS_ATTR,
     RequestQueue,
     RequestRollup,
-    round_trips,
     set_round_trip,
     summarize,
 )
@@ -342,13 +342,13 @@ def test_a_query_beside_an_outside_call_puts_only_its_share_on_the_wire():
 
 @pytest.mark.unit
 def test_the_process_round_trip_is_used_by_default():
-    before = round_trips()
+    before = request_timing._round_trips.get("postgres")
     set_round_trip("postgres", 3.0)
     try:
         row = summarize(_server(), [_span(2, 10, 20, bucket="postgres")], service="api",
                         version=None, keep_trace_id=False)
     finally:
-        set_round_trip("postgres", before.get("postgres"))
+        set_round_trip("postgres", before)
     assert row["wire"] == {"postgres": 3.0}
 
 

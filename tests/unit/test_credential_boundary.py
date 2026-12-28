@@ -14,6 +14,7 @@ import pytest
 
 from schemas.common import FantasyProvider, LeagueInfo, LeagueInfoPublic
 from services import credential_service
+from services.espn_service import EspnService
 from services.team_service import TeamService
 
 ESPN = {"provider": "espn", "league_id": 5, "team_name": "T", "year": 2026,
@@ -211,7 +212,7 @@ class TestProviderCallsGetCredentials:
         async def fake_espn(league_info, avg_window, scoring=None):
             seen["info"] = league_info
             return "ok"
-        monkeypatch.setattr(ms.EspnService, "get_matchup_data", fake_espn)
+        monkeypatch.setattr(EspnService, "get_matchup_data", fake_espn)
 
         await ms.MatchupService.get_matchup_by_team_id(1, 21, "season")
         info = seen["info"]

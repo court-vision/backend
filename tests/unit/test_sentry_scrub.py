@@ -52,6 +52,12 @@ def _event():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("secret", ["cvt_a-terminal_s", "cvd_a-login-s", "cvg_a-guest_s"])
+def test_a_token_of_ours_is_blanked_wherever_it_stands(secret):
+    assert scrub_string(f"user_of('{secret}') failed") == f"user_of('{FILTERED}') failed"
+
+
+@pytest.mark.unit
 def test_cookies_are_dropped_and_sensitive_headers_filtered():
     event = scrub_request(_event(), {})
     request = event["request"]

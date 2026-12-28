@@ -9,7 +9,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from cv_core.errors import AppError
 from schemas.common import ApiStatus
 from schemas.draft import (
     CategoryNeedResp,

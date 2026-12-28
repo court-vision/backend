@@ -1,6 +1,6 @@
 from datetime import date
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from typing import Literal, Optional
 from .common import ApiModel, BaseResponse, LeagueInfo  # noqa: F401  (re-exported: espn_service imports it from here)
 

@@ -22,6 +22,7 @@ WORKER_SHARED_LIMITS = (
     "db_max_in_flight",
     "db_pool_warm_connections",
     "espn_max_in_flight",
+    "espn_guest_max_in_flight",
     "yahoo_max_in_flight",
     "nba_max_in_flight",
     "sqlmate_max_in_flight",
@@ -122,6 +123,8 @@ class Settings(BaseSettings):
     http_timeout: int = 30
     provider_queue_timeout_seconds: float = 5.0
     espn_max_in_flight: int = 8
+    # How many of those guests (core/guests.py) may hold at once, so they never keep an account waiting
+    espn_guest_max_in_flight: int = 4
     yahoo_max_in_flight: int = 8
     nba_max_in_flight: int = 4
     # Concurrent identical provider GETs share one upstream request (core/inflight.py):
@@ -239,6 +242,12 @@ class Settings(BaseSettings):
     # rest wait this long after it, then read the prefix (services/ai/checkins.py
     # `_stagger`). 0 starts every check-in at once; at most 60.
     autopilot_checkin_stagger_seconds: float = 15.0
+    # The decision graph beside the check-ins (services/ai/checkin_graph_runs.py): what each
+    # check-in's calls come to without Claude, recorded and never acted on. Its close calls go to
+    # Jev through OpenRouter, at a fraction of a cent a check-in, so the key is also its switch:
+    # without one no graph is run, and once it is set the next check-in works out the ones before.
+    openrouter_api_key: Optional[SecretStr] = None
+    checkin_graph_model: str = "typesafe/jev-1.14"
     # Steering, acting, event check-ins and the draft (the plan's steps 4 to 7) have no
     # switch of their own. Steering (services/ai/steering.py: the steer, set_lane and
     # cancel_pickup tools, their chips, and the pins a sent lineup chip leaves) and Dime in
@@ -320,7 +329,7 @@ class Settings(BaseSettings):
 
     # The app map's account (docs/APP_MAP_PLAN.md): the Clerk user the crawler
     # signs in as to map the signed-in desks. The account writes like any other;
-    # the crawl's own requests carry core/clerk_auth.APP_MAP_CRAWL_HEADER and are
+    # the crawl's own requests carry core/app_map_crawl.APP_MAP_CRAWL_HEADER and are
     # refused anything but GET/HEAD/OPTIONS and the two searches in
     # APP_MAP_READS (403 APP_MAP_READ_ONLY). APP_MAP_TOKEN is the bearer the crawl presents to
     # POST /v1/internal/app-map/sign-in-token for a one-time sign-in as that
@@ -369,6 +378,12 @@ class Settings(BaseSettings):
     request_timings_flush_seconds: float = 10.0
     request_timings_retention_days: int = 30
     request_timings_queue_max: int = 5000
+
+    # Our own metrics (the repo moxie; services/move_metrics.py is the first to record any): where the
+    # metrics proxy is, over private networking on Railway, and the token it takes. Without both,
+    # nothing is kept or sent, and nothing else changes.
+    metrics_url: Optional[str] = None
+    metrics_token: Optional[SecretStr] = None
 
     # Event-loop watchdog: exit the process (Railway restarts it) when the loop has not
     # serviced a heartbeat for this many seconds. 0 disables (tests, local dev).
@@ -437,6 +452,7 @@ class Settings(BaseSettings):
             "db_max_in_flight": self.db_max_in_flight,
             "cpu_max_in_flight": self.cpu_max_in_flight,
             "espn_max_in_flight": self.espn_max_in_flight,
+            "espn_guest_max_in_flight": self.espn_guest_max_in_flight,
             "yahoo_max_in_flight": self.yahoo_max_in_flight,
             "nba_max_in_flight": self.nba_max_in_flight,
             "sqlmate_max_in_flight": self.sqlmate_max_in_flight,
@@ -478,16 +494,20 @@ class Settings(BaseSettings):
         Rounded up, so a share is never 0 and the service's total can exceed the
         setting by less than one per process. The pool keeps one connection more
         than the process may use at once (validate_concurrency_limits), and the
-        warm-up stays off when it was off.
+        warm-up stays off when it was off. Guests are the other way round: their
+        share is rounded down and stays under ESPN's, whatever the workers and
+        the settings, so there is always a call to ESPN they can't hold.
         """
         if self.api_workers < 1:
             raise ValueError("api_workers must be at least 1")
         workers = self.api_workers
-        if workers == 1:
-            return self
-        for name in WORKER_SHARED_LIMITS:
-            setattr(self, name, -(-getattr(self, name) // workers))
-        self.db_pool_max_connections = max(self.db_pool_max_connections, self.db_max_in_flight + 1)
+        guests = self.espn_guest_max_in_flight // workers
+        if workers > 1:
+            for name in WORKER_SHARED_LIMITS:
+                setattr(self, name, -(-getattr(self, name) // workers))
+            self.db_pool_max_connections = max(self.db_pool_max_connections, self.db_max_in_flight + 1)
+        self.espn_max_in_flight = max(self.espn_max_in_flight, 2)
+        self.espn_guest_max_in_flight = max(1, min(guests, self.espn_max_in_flight - 1))
         return self
 
     @model_validator(mode="after")

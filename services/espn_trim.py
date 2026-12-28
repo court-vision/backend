@@ -15,9 +15,9 @@ so they ask ESPN to leave the rest out (probed 2026-11-27 on a public league):
   only that team's matchup in that period (mMatchup puts every team's roster on
   the current period's entries). Matchup read with two rosters: 1.58 MB -> 332 KB.
 - the players filter's stat filters on `kona_player_info` (`season_totals`):
-  only the season's actual totals, the one split a free agent's parsing reads
-  (`Player`: `{year}_total`). 300 free agents: 2.43 MB -> 738 KB, the same
-  players in the same order.
+  only the season's actual totals, so ESPN doesn't send every split (nothing
+  reads them). 300 free agents: 2.43 MB -> 738 KB, the same players in the
+  same order.
 
 Player stat filters do nothing on mRoster: a roster's players keep every split.
 

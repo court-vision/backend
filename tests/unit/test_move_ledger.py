@@ -28,7 +28,7 @@ def outcome(**fields) -> SimpleNamespace:
     return SimpleNamespace(**base)
 
 
-Q = ml.OutcomeQuery(team_id=21, key=ml.LeagueKey("espn", "123", 2027), provider_team_id=1)
+Q = ml.OutcomeQuery(team_id=21, key=ml.LeagueRef("espn", "123", 2027), provider_team_id=1)
 
 
 def test_a_move_reads_with_nba_ids_and_says_whose_it_was():

@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from core.settings import settings
 from services.ai import agent, asks, checkins, conversations, spend, tools
+from tests.ai_events import as_said
 
 pytestmark = [pytest.mark.unit]
 
@@ -64,6 +65,7 @@ class TestViews:
         block = asks.block_of(view)
         assert block["due_at"] == "2026-11-22T23:30:00+00:00"
         assert (block["state"], block["checkin_id"], block["conversation_id"]) == ("done", 9, 77)
+        as_said("block", {"type": "ask", "id": "a1", **block})
         assert view["asked_in"] == 31
 
 
@@ -160,6 +162,7 @@ class TestStart:
         assert _start_ask() == 7
         assert starting.taken == [(4, 7)] and starting.events == []
         turn, kind = starting.launched[0]
+        assert turn.opening == ()               # an ask reads what it needs itself
         assert kind == "ask" and turn.live_chips is True and turn.checkin_id == 7
         assert turn.tools is agent.CHECKIN_TOOLS and turn.limits == agent.Limits.checkin()
         assert turn.message.startswith("[The user's ask for team_id 22")

@@ -1,4 +1,3 @@
-from pydantic import BaseModel
 from typing import Literal, Optional
 from .common import ApiModel, BaseResponse
 

@@ -1,5 +1,5 @@
 -- transactional: false
--- Migration 0085: the event bus goes (Backboard row restate-flows, step 6).
+-- Migration 0095: the event bus goes (Backboard row restate-flows, step 6).
 --
 -- The writes that a job reacts to were rows in ops.events, recorded by triggers and by the services, and
 -- gofer listened for them (migrations 0066 to 0075). Every one of those jobs is a durable flow on Restate

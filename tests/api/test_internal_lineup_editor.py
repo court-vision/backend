@@ -7,8 +7,6 @@ with the fresh board, 422 ROSTER_MOVE_INVALID with codes, 409 ROSTER_WRITE_REJEC
 503 ROSTER_WRITE_UNAVAILABLE, and FastAPI's own 422 for a malformed body.
 """
 
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -28,15 +26,6 @@ STATE = LineupState(provider=FantasyProvider.ESPN, team_name="T", espn_team_id=4
 
 BODY = {"moves": [{"player_id": 11, "from_slot_id": 12, "to_slot_id": 11}], "expected_scoring_period_id": 1,
         "roster_version": "abc"}
-
-
-@pytest.fixture
-def owned(monkeypatch):
-    from api import deps
-    from services import user_sync_service
-    user = MagicMock(); user.user_id = 42
-    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
-    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
 
 
 def _league(monkeypatch, league_info):

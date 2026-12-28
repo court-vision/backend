@@ -53,7 +53,8 @@ def test_the_definitions_match_their_inputs_and_carry_no_digits(tool, model):
 
 def test_the_three_come_after_the_league_engine_s_in_the_ai_desk_s_list_and_nowhere_else():
     names = [t["name"] for t in agent.TOOLS]
-    assert names[-4:] == ["get_ownership_trends", "get_injury_beneficiaries", "get_bench_points", "get_players"]
+    assert names[-5:] == ["get_ownership_trends", "get_injury_beneficiaries", "get_bench_points", "get_players",
+                          "weigh_pickups"]
     assert agent.TOOLS[:len(agent._BASE)] == agent._BASE
     assert signals.SIGNAL_TOOL_NAMES <= agent.ALLOWED
     for allowed, listed in ((agent.CHECKIN_ALLOWED, agent.CHECKIN_TOOLS), (agent.DRAFT_ALLOWED, agent.DRAFT_TOOLS)):

@@ -2,9 +2,10 @@
 League settings: detect a league's scoring format from its provider and keep usr.leagues in sync.
 
 Credentials never live here — they stay in usr.teams.league_info. A league row is
-identified by (provider, provider_league_id, season). Sync never raises: a provider
-failure leaves (or creates) a row with settings_synced_at = NULL, and every consumer
-falls back to the default points scoring.
+identified by (provider, sport, provider_league_id, season); every one is the NBA's
+today, so nothing here asks for the sport. Sync never raises: a provider failure leaves
+(or creates) a row with settings_synced_at = NULL, and every consumer falls back to the
+default points scoring.
 """
 
 from __future__ import annotations
@@ -13,6 +14,9 @@ import json
 from datetime import datetime
 from typing import Optional
 
+from metrics_client import in_a_row, metric
+
+from cv_core.errors import AppError, ProviderAuthError
 from cv_core.logging import get_logger
 from cv_core.db.models.leagues import League
 from cv_core.db.models.teams import Team
@@ -24,6 +28,23 @@ from services.providers import get_provider_adapter
 from db.base import DB_RUNTIME_ERRORS, run_db
 
 log = get_logger()
+
+SYNCS = metric(
+    "league.sync", "A league's settings read from its provider and saved", subject="provider",
+    alert=in_a_row(2, across="team", level="warning", title="League settings aren't being read",
+                   do="Two teams in a row, so it's likely not one odd league. A KeyError or the like: ESPN or Yahoo changed "
+                      "the shape of its settings. A PROVIDER_... code: it was down, or answered something else. The log "
+                      "lines league_settings_fetch_failed and league_sync_failed have the words. Until a sync goes "
+                      "through, a new team is scored by the default points."))
+
+
+def _record_failure(exc: Exception, league_info: LeagueInfo, team_id: Optional[int]) -> None:
+    """A sync that didn't go through, by its code or its type and never its words."""
+    provider = getattr(league_info.provider, "value", league_info.provider)
+    if isinstance(exc, ProviderAuthError):
+        SYNCS.refused("sign-in expired", provider=provider, team=team_id)
+    else:
+        SYNCS.failed(exc.error_code if isinstance(exc, AppError) else type(exc).__name__, provider=provider, team=team_id)
 
 
 class LeagueService:
@@ -59,6 +80,7 @@ class LeagueService:
         except Exception as exc:  # provider outages (typed AppErrors included) must never break team flows
             log.warning("league_settings_fetch_failed", provider=provider, team_id=team_id,
                         error=str(exc), error_code=getattr(exc, "error_code", None))
+            _record_failure(exc, league_info, team_id)
             return None
 
     # ---- persistence ---------------------------------------------------------
@@ -113,17 +135,20 @@ class LeagueService:
     async def sync_for_team(team: Team | int, league_info: LeagueInfo,
                             espn_payload: Optional[dict] = None) -> Optional[LeagueSummary]:
         """Fetch + upsert the team's league settings and link the team. Never raises."""
+        team_id = team if isinstance(team, int) else team.team_id
         try:
-            team_id = team if isinstance(team, int) else team.team_id
             parsed = await LeagueService.fetch_settings(league_info, team_id=team_id, espn_payload=espn_payload)
             summary = await run_db("league.sync", LeagueService._persist_for_team, team_id, parsed)
             log.info("league_synced", team_id=team_id, league_id=summary.id,
                      scoring_type=summary.scoring_type, synced=summary.settings_synced)
+            if parsed is not None:              # else fetch_settings has recorded why not
+                SYNCS.ok(provider=parsed.provider, team=team_id)
             return summary
         except DB_RUNTIME_ERRORS:
             raise
         except Exception as exc:
-            log.error("league_sync_failed", team_id=team if isinstance(team, int) else team.team_id, error=str(exc))
+            log.error("league_sync_failed", team_id=team_id, error=str(exc))
+            _record_failure(exc, league_info, team_id)
             return None
 
     # ---- response shaping ----------------------------------------------------

@@ -6,8 +6,6 @@ league (with credentials) reaches the service from the team, with `team_id`.
 """
 
 from datetime import date
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -30,15 +28,6 @@ RESULT = StreamerResp(status=ApiStatus.SUCCESS, message="Found 2 streaming candi
     upcoming=True, avg_days=7, mode=StreamerMode.WEEK, teams_with_b2b=["DEN"],
     streamers=[_pick(1, "free_agent"), _pick(2, "waivers", date(2026, 10, 25))],
 ))
-
-
-@pytest.fixture
-def owned(monkeypatch):
-    from api import deps
-    from services import user_sync_service
-    user = MagicMock(); user.user_id = 42
-    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
-    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
 
 
 def _league(monkeypatch, league_info):

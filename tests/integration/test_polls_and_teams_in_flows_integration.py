@@ -146,7 +146,7 @@ def _scratch(**over):
 def test_a_change_is_claimed_once_let_go_of_by_its_holder_and_taken_again_after_its_lease(user):
     req = _scratch()
     held = flow.claim(req)
-    assert (held.state, held.tries) == ("claimed", 1) and flow.claim(req).state == "busy"
+    assert (held.state, held.tries, held.unfinished) == ("claimed", 1, False) and flow.claim(req).state == "busy"
     # The same verdict changed again later that night is another change
     assert flow.claim(_scratch(changed_at=CHANGED + timedelta(minutes=5))).state == "claimed"
 
@@ -154,17 +154,28 @@ def test_a_change_is_claimed_once_let_go_of_by_its_holder_and_taken_again_after_
     assert flow.claim(req).state == "busy"
     flow.release(req, held)
     again = flow.claim(req)
-    assert (again.state, again.tries) == ("claimed", 2)
+    assert (again.state, again.tries, again.unfinished) == ("claimed", 2, True)
 
     # One whose process died is taken again once the lease has run out
     db.execute_sql("UPDATE usr.late_scratches SET claimed_at = now() - interval '16 minutes'")
     overtook = flow.claim(req)
-    assert (overtook.state, overtook.tries) == ("claimed", 3)
+    assert (overtook.state, overtook.tries, overtook.unfinished) == ("claimed", 3, True)
     flow.release(req, again)                                                       # overtaken: not its to let go of
     assert flow.claim(req).state == "busy"
     flow.close(req)
     flow.release(req, overtook)
     assert flow.claim(req).state == "done"
+
+
+def test_a_change_whose_teams_have_their_answer_was_left_unfinished_only_if_it_was_let_go_of(user):
+    req, team = _scratch(), _team(user, "A")
+    held = flow.claim(req)
+    flow.team_answered(req, team.team_id)
+    db.execute_sql("UPDATE usr.late_scratches SET claimed_at = now() - interval '16 minutes'")   # its end was lost
+    again = flow.claim(req)
+    assert (again.tries, again.unfinished) == (held.tries + 1, False)
+    flow.release(req, again)                                                        # another team still waits
+    assert flow.claim(req).unfinished
 
 
 def test_each_teams_answer_stays_with_the_change_and_goes_with_the_team(user):

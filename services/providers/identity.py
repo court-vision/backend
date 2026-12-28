@@ -7,7 +7,7 @@ batched query rather than per-player lookups; the adapter's `nba_ids()`
 decides which to use and keys the answer the way the provider keys players.
 
 ESPN ids map directly through `nba.players.espn_id`. Yahoo ids have no column
-of their own yet (docs/YAHOO_PARITY_PLAN.md P3) and share no namespace with
+of their own yet and share no namespace with
 ESPN's, so Yahoo resolves by normalized name; matching a Yahoo id against
 `espn_id` would silently return a different player.
 """
@@ -75,7 +75,7 @@ def nba_ids_by_name(names: list[str]) -> dict[str, int]:
     of them are dropped rather than guessed: an absent id costs the caller
     navigation, while a wrong one silently points at another player's stat line.
 
-    Callers must key lookups with `player_service._normalize_name`, the same
+    Callers must key lookups with `cv_core.transformers.normalize_name`, the same
     normalization the stored-stat lookups use.
     """
     if not names:

@@ -3,19 +3,18 @@ Writes what came of each call to the Rust service that is a row for the dashboar
 ops.optimizer_shadows.
 
 Every question the features service answers (services/optimizer_client.py,
-services/fantasy_client.py): a call that fails is a `failed` row (`optimizer_answer_failed`).
-Since "Facts in Python, processing in Rust" step 7c nothing answers it in Python, so its
-`answered` column says rust (the service's answer, its error here, is the one the user got;
-python on the rows from before), and since step 7d nothing is compared in shadow any more (the
-price reader's `engine_lines` rows stopped). Each row is handed to `record`, which only puts it
-on a bounded queue: it runs on the request's thread, and must never wait on the database.
+services/fantasy_client.py): a call that fails is a `failed` row (`optimizer_answer_failed`), its
+`answered` column rust (the service's error is what the user got). Older rows compared the
+service with its Python twin ("Facts in Python, processing in Rust", before step 7d). Each row
+is handed to `record`, which only puts it on a bounded queue: it runs on the request's thread,
+and must never wait on the database.
 `keep_writing()` (started by main.py's lifespan) inserts what is queued every FLUSH_SECONDS
 through the DB runtime, and once an hour deletes rows older than RETENTION_DAYS. The
 data-platform dashboard's Latency page reads the table.
 
 A failed write loses its rows, never touches an answer, and the queue drops new rows rather
-than grow while the database is away: like the request timings, the table is a record of the
-shadow for a person to read, the logs stay the full account.
+than grow while the database is away: like the request timings, the table is a record of
+failed calls for a person to read, the logs stay the full account.
 """
 
 from __future__ import annotations
@@ -26,23 +25,18 @@ import threading
 import time
 from collections import deque
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Mapping, Optional
 
 from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db_operation
 from db.models.optimizer_shadow import OptimizerShadow
 
-OUTCOMES = frozenset({"same", "tie", "mismatch", "failed", "skipped"})
-# Whose answer the user got: the features service's since step 7c (its error, on a failed row);
-# python on the rows from before, while a Python twin answered.
-PYTHON, RUST = "python", "rust"
-
 FLUSH_SECONDS = 10.0
 # The dashboard's longest window is 30 days.
 RETENTION_DAYS = 30
 PRUNE_EVERY_S = 3600
-# A busy minute is a few dozen comparisons; this is hours of them while the database is away.
+# A busy minute is a few dozen calls; this is hours of them while the database is away.
 QUEUE_MAX = 2000
 BATCH = 500
 
@@ -67,48 +61,29 @@ def _json(value: Any) -> Any:
     return str(value)
 
 
-def _ms(value: Optional[float]) -> Optional[float]:
-    if value is None:
-        return None
-    value = float(value)
-    return round(value, 1) if math.isfinite(value) else None
-
-
-def record(endpoint: str, outcome: str, *, fields: Sequence[str] = (), python_ms: Optional[float] = None,
-           rust_ms: Optional[float] = None, service_ms: Optional[float] = None, error: Optional[str] = None,
-           context: Optional[Mapping[str, Any]] = None, detail: Optional[Mapping[str, Any]] = None,
-           answered: str = RUST) -> None:
-    """Queue one comparison's row. Never raises and never waits: a row it can't keep is dropped."""
+def record(endpoint: str, *, error: str, context: Optional[Mapping[str, Any]] = None,
+           detail: Optional[Mapping[str, Any]] = None) -> None:
+    """Queue one failed call's row. Never raises and never waits: a row it can't keep is dropped."""
     global _dropped
     try:
-        if outcome not in OUTCOMES or answered not in (PYTHON, RUST):
-            raise ValueError(f"not a shadow row: outcome={outcome!r} answered={answered!r}")
         row = {
             "at": datetime.now(timezone.utc),
             "endpoint": str(endpoint),
-            "outcome": outcome,
-            "answered": answered,
-            "fields": [str(f) for f in fields],
-            "python_ms": _ms(python_ms),
-            "rust_ms": _ms(rust_ms),
-            "service_ms": _ms(service_ms),
+            "outcome": "failed",
+            "answered": "rust",
             "error": error,
             "context": _json(dict(context or {})),
             "detail": _json(dict(detail or {})),
             "version": settings.version,
         }
     except Exception:
-        log.exception("optimizer_shadow_row_failed", endpoint=endpoint, outcome=outcome)
+        log.exception("optimizer_shadow_row_failed", endpoint=endpoint)
         return
     with _lock:
         if len(_rows) >= QUEUE_MAX:
             _dropped += 1
             return
         _rows.append(row)
-
-
-def queued() -> int:
-    return len(_rows)
 
 
 def _take(limit: int) -> list[dict[str, Any]]:

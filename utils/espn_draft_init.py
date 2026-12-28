@@ -49,9 +49,6 @@ class Reader:
         # Two's complement: 0x80000000 is INT32_MIN, so the boundary is inclusive.
         return v - (1 << 32) if v >= (1 << 31) else v
 
-    def short(self) -> int:
-        return self._num(2)
-
     def long(self) -> int:
         return self._num(8)
 
@@ -61,12 +58,6 @@ class Reader:
     def double(self) -> None:
         """8 bytes consumed and discarded; the value is not meaningful in this format."""
         self._num(8)
-
-    def utf(self) -> str:
-        n = self.short()
-        s = self.b[self.i:self.i + n]
-        self.i += n
-        return s.decode("utf-8", errors="replace")
 
 
 def _obj(r: Reader, version: int, name: str):

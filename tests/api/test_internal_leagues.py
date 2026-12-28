@@ -11,7 +11,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from schemas.common import ApiStatus, LeagueInfo
+from schemas.common import LeagueInfo
 
 
 def _fake_user(user_id: int = 42) -> MagicMock:

@@ -2,8 +2,7 @@
 Startup warm-up for the request path.
 
 The first requests after every deploy (several a day) used to pay three cold
-costs between them, in the first Week open's 9-11 parallel requests
-(docs/PERF_AUDIT_2026-10.md, A2 and A3):
+costs between them, in the first Week open's 9-11 parallel requests:
 
 - Clerk's JWKS: each request fetched it itself, about 330 ms each in prod.
 - An empty DB pool: Peewee opens connections one at a time, so the burst's

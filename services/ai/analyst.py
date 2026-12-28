@@ -52,7 +52,7 @@ from core.settings import settings
 from schemas.analyst import AnalystProposal, AnalystReadData, AnalystReadReq, AnalystSpendData, AnalystUsage
 from services.ai import spend
 from services.ai.prompts import PLAYBOOK
-from services.ai.service import FALLBACK_BETA, _create, _Run, _served_content
+from services.ai.service import DECLINED, FALLBACK_BETA, OK, _create, _Run, _served_content, record_call
 
 # A change to the prompt or to the answer's schema is a new version: it is stored
 # with every read, so a change in what the analyst writes can be traced to it.
@@ -309,6 +309,19 @@ def _went_unanswered(exc: BaseException) -> bool:
     return not isinstance(sdk.__cause__, NEVER_SENT)
 
 
+def _record(req: AnalystReadReq, run: _Run, outcome: str, failure: Optional[BaseException], ms: int) -> None:
+    """The read as a point of `ai.call`. Nothing for one cut off from outside, which says nothing about the read."""
+    if isinstance(failure, asyncio.CancelledError):
+        return
+    if failure is None:
+        code = {"read": OK, "declined": DECLINED}.get(outcome, "AI_MALFORMED")
+    elif isinstance(failure, asyncio.TimeoutError):
+        code = "AI_TIMEOUT"
+    else:
+        code = failure.error_code if isinstance(failure, AppError) else "INTERNAL_ERROR"
+    record_call("analyst", run, code, ms=ms, cost_micros=_usage(run).cost_micros, player=req.player_id)
+
+
 async def _month() -> tuple[int, int]:
     return await spend.analyst_month_spend()
 
@@ -334,11 +347,12 @@ async def read(req: AnalystReadReq) -> AnalystReadData:
     outcome, detail = "error", None
     proposal: Optional[AnalystProposal] = None
     unanswered = False
+    failure: Optional[BaseException] = None
     try:
         try:
             response = await asyncio.wait_for(_ask(req, run), settings.analyst_read_timeout_seconds)
         except BaseException as exc:
-            unanswered = _went_unanswered(exc)
+            failure, unanswered = exc, _went_unanswered(exc)
             if isinstance(exc, asyncio.TimeoutError):
                 raise ProviderTimeout("anthropic", "The analyst's read timed out", error_code="AI_TIMEOUT") from exc
             raise
@@ -368,6 +382,8 @@ async def read(req: AnalystReadReq) -> AnalystReadData:
             await spend.hold(reservation)
         else:
             await spend.cancel(reservation)
+        ms = round((time.monotonic() - started) * 1000)
+        _record(req, run, outcome, failure, ms)
         get_logger().info(
             "analyst_read",
             player_id=req.player_id,
@@ -383,7 +399,7 @@ async def read(req: AnalystReadReq) -> AnalystReadData:
             cache_creation_input_tokens=run.cache_creation_input_tokens,
             fallback=run.fallback,
             items=len(req.items),
-            duration_ms=round((time.monotonic() - started) * 1000),
+            duration_ms=ms,
             request_ids=run.request_ids,
             held=unanswered and not run.model_calls,
         )

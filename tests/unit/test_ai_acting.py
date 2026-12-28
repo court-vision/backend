@@ -22,6 +22,7 @@ from core.settings import settings
 from schemas.lineup_editor import AcquisitionState
 from services.ai import acting, autonomy, decisions, levels, proposals
 from services.lineup_editor_service import RosterWriteRejected
+from tests.ai_events import as_said
 from tests.unit.test_ai_proposals import (
     BE, EDWARDS, JOKIC, KAWHI, LEAGUE, NBA_EDWARDS, NBA_JOKIC, NOW, TEAM, TODAY, WEEK, player, state,
 )
@@ -829,6 +830,7 @@ class TestTheDecisionCarriesTheAction:
         assert out["action"] == {"level": "ai", "outcome": "sent", "message": "Sent by Dime: Added Kawhi Leonard"}
         block = out[decisions.DECISION_KEY]["action"]
         assert block["outcome"] == "sent" and block["message"].startswith("Sent by Dime") and block["at"]
+        as_said("block", {"type": "decision", "id": "d1", **out[decisions.DECISION_KEY]})
         assert out["move"]["state"] == "sent"                  # the chip re-read after the send
 
     def test_a_chip_dime_left_alone_has_no_outcome(self, logging):

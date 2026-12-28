@@ -20,15 +20,6 @@ BODY = {"week": {"matchup_period": 10, "days": [{"day_index": 0, "date": "2026-1
 
 
 @pytest.fixture
-def owned(monkeypatch):
-    from api import deps
-    from services import user_sync_service
-    user = MagicMock(); user.user_id = 42
-    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
-    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
-
-
-@pytest.fixture
 def week(monkeypatch):
     """The week as kept; `.reads` is how much of it each ask read again."""
     seen = SimpleNamespace(reads=[])

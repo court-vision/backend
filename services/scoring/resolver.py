@@ -9,7 +9,6 @@ from typing import TYPE_CHECKING, Optional
 from cv_core.league_scoring import resolve_league_scoring
 
 from services.scoring.categories import CategoryScoring
-from services.scoring.models import CategoryDef
 from services.scoring.points import PointsScoring
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -82,7 +81,7 @@ def resolve_scoring(
     resolved = resolve_league_scoring(league, preview, roto)
     cats = None
     if resolved.categories is not None:
-        cats = CategoryScoring([CategoryDef.from_json(c.to_json()) for c in resolved.categories], resolved.win_mode)
+        cats = CategoryScoring(list(resolved.categories), resolved.win_mode)
     return ResolvedScoring(resolved.format, league, resolved.settings_synced, resolved.point_weights, cats)
 
 

@@ -228,7 +228,7 @@ All routes are prefixed under `/v1`. The server exposes two route groups:
 
 ### Public Routes (`/v1/...`)
 
-No authentication required. Rate-limited to **100 requests/minute per endpoint per IP**. Supplying an unverified `X-API-Key` header does not change this quota. The SQLMate visual-query route has its own 30/minute quota, and signing in to cv has its own two (below).
+No authentication required. Rate-limited to **100 requests/minute per endpoint per IP**. On Railway, where every public connection comes from Railway's proxy, the IP is the one the proxy names in `X-Real-IP`, and an IPv6 /64 named there counts as one. Off Railway, over the private network, and when that header is missing or malformed, it is the socket's address (`core/rate_limit.py`). Supplying an unverified `X-API-Key` header does not change this quota. The SQLMate visual-query route has its own 30/minute quota, and signing in to cv has its own two (below).
 
 | Method | Path | Description |
 |---|---|---|
@@ -272,7 +272,15 @@ These routes live under `/v1/analytics/` and require an `X-API-Key` header with 
 
 ### Internal Routes (`/v1/internal/...`)
 
-Require a valid **Clerk JWT** in the `Authorization: Bearer <token>` header. The terminal's routes take cv's own token too (see [cv tokens](#cv-tokens-the-terminal-as-its-own-program)).
+Require a valid **Clerk JWT** in the `Authorization: Bearer <token>` header. The terminal's routes take cv's own token too (see [cv tokens](#cv-tokens-the-terminal-as-its-own-program)). A guest's key opens a few of the reads (see [Guests](#guests-a-league-without-an-account)).
+
+#### A guest
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/v1/guest/leagues/{league_id}` | The teams of a public ESPN league, to say which is yours (no sign-in) |
+| `POST` | `/v1/guest` | Look at one of them without an account: answers with the guest's key (no sign-in) |
+| `DELETE` | `/v1/internal/guest` | Delete the guest whose key this is, and their team |
 
 #### Signing in to cv
 
@@ -362,6 +370,15 @@ The `clerk_user_id` is used to look up or lazily create a local `User` row via `
 `cv login` signs a terminal in without a browser session: it shows a short code, the person approves it on Court Vision's `/cv` page, and the terminal gets a token of its own (`cvt_…`), which it sends as `Authorization: Bearer`. The database keeps only its hash; it ends when it is revoked on the Account desk, on `cv logout`, or after 90 days unused.
 
 `api.deps.get_db_user` is the one place that takes it, and only for the routes in `core/cv_tokens.py`: everything under `/v1/internal/terminal/`, the list of teams, and Dime. Anywhere else it is a 403 `CV_TOKEN_NOT_ALLOWED` (or a 401, where a route asks Clerk directly). A new route the terminal needs goes under `/v1/internal/terminal/`.
+
+### Guests (a league without an account)
+
+Anybody may paste a link to a public ESPN league and look at a team in it. `services/guests.py` gives them a user and a team like everybody else's, marked by a row in `usr.guests`, and a key (`cvg_…`) their browser sends as `Authorization: Bearer`. The database keeps only its hash.
+
+- **What it opens**: the reads of Home, Week and Team, listed in `core/guests.py`. `api.deps.signed_in_user` is the one place that takes it; any other route is a 403 `GUEST_NEEDS_ACCOUNT`, and a key that has ended a 401 `GUEST_EXPIRED`. Every five minutes of use the league is looked at again, and one that has gone private is a 403 `GUEST_LEAGUE_PRIVATE`. A new read those desks need goes on the list; a write never does.
+- **Limits**: each visitor has a rate of their own whatever the key (`core/rate_limit.py`), and all guests together share `espn_guest_max_in_flight` of the calls to ESPN, so they never keep an account waiting.
+- **Nothing runs for a guest**: no alerts, no flows, no nightly snapshots. So their Week desk has finished weeks only where an account in the league has had its lineups stored. A query that goes through everybody's teams asks for `of_an_account()` (`cv_core/db/saved_teams.py`).
+- **The end**: deleted with their team on asking, or by the daily sweep (`services/retention_flow.py`) after 14 days unused.
 
 ### Scoped API Keys (analytics routes)
 
@@ -485,9 +502,10 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
 - The Draft lab's board (`services/draft_board_engine.py`), the mock seats' picks, the draft recap and the category scores of a pool of stat lines (the stats rankings, a category league's streamer values, Dime's matchup values) are worked out there too: the backend reads the facts and lays the answer out
 - There is no Python fallback: a question the features service can't answer is an error (503 `PRICING_UNAVAILABLE`)
 - What those requests and answers look like is the features service's contract, read here as types from the registry (`from typestry import features`): a route's constant (`features.LEAGUE_VALUES`) carries its path and the types of its body and its answer, and `optimizer_client.post` reads every answer against them, so one that isn't the contract's is the same 503. Nothing of the service's is typed again here. To use a field features added or renamed, move the `typestry` pin in `requirements.txt` past it: until then the answer's new fields are dropped as it is read. The modules that build a request or read an answer are held to the types by pyright (`pyrightconfig.json`), in CI
+- What we measure goes to the metrics proxy ([court-vision/moxie](https://github.com/court-vision/moxie)), which keeps it, checks its rules and alerts. A metric or a little check is declared at the top of the module it is about, with what to do when it goes wrong (`services/move_metrics.py`: every move sent to ESPN; and one each in `services/ai/service.py`, `services/league_service.py`, `services/yahoo/oauth.py`, `services/late_scratch_flow.py` and `services/scheduled_pickup_service.py`). An ordinary no is `refused`, which no rule counts; only what went wrong is `failed`. A point holds ids and fixed words, never a name or what a provider said. Recording one returns at once and never raises, and no code here may read one back to decide anything. Without `METRICS_URL` and `METRICS_TOKEN` nothing is kept
 - A scheduled pickup, a stream lane and something a user asks Dime to do at a time are durable flows: the backend checks what is asked and sends a command to Restate (`services/flows_client.py`), gofer's `flows` service holds the timer and calls the step back here (`api/v1/internal/flows.py`; `services/pickup_flow.py`, `lane_flow.py`, `ask_flow.py`). Nothing scans for due rows. Without `RESTATE_INGRESS_URL` a development backend runs the step itself, so the row is stored and nothing times it
 - A save of settings, a late scratch's swap and a look at a team Dime runs are steps of durable flows too (`services/settings_flow.py`, `late_scratch_flow.py`, `team_flow.py`): what is due on a team follows from what was saved, a verdict change is answered once per team, and a team is looked at when its next check-in opens or something comes in about its players. Settings are written directly when the flows don't answer, so a save never fails because of them, and each save is stored once (`usr.settings_saves`), so one that is tried again never undoes a later one
-- What other services call here, and the commands sent to them, is the backend's contract: `api/contract.py` writes it from the routes and models (`schemas/flows.py`), and CI publishes it to the type registry ([court-vision/typestry](https://github.com/court-vision/typestry)), which generates the types gofer's flows use. A change to it is made here and nowhere else; the registry's README has the rules for one
+- What other services call here, and the commands sent to them, is in two contracts: `backend`, which gofer's flows read (`schemas/flows.py`), and `backend-jobs`, the seven job routes the data platform calls (`api/v1/internal/jobs.py`). `api/contract.py` writes both from the routes and models, and CI publishes them to the type registry ([court-vision/typestry](https://github.com/court-vision/typestry)), which generates the other side's types. A change to one is made here and nowhere else; the registry's README has the rules for one
 
 The backend has no pipeline or ETL code — it is a pure read API. The `pipelines/extractors/` stub exists only for the live scoreboard and games endpoints that need direct NBA CDN access without going through the data-platform pipeline.
 

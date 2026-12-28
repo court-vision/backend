@@ -5,11 +5,41 @@ POST .../dime/seat.
 """
 
 from datetime import datetime
-from typing import Any, Literal, Optional
+from typing import Literal, Optional
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from schemas.common import ApiModel, BaseResponse
+from schemas.handed_on import AsKept
+
+
+class DimeDraftFacts(ApiModel):
+    """The numbers the server read for a note. These are a recap's, of the user's seat (all null when it wasn't in
+    the recap). A pick's are what the board said: pick, picks_until, on_clock, gone_before (the pick `gone` is
+    about), top (three recommendations), gone (who won't last), punts, roster and needs. A plan has none."""
+    model_config = ConfigDict(extra="allow", json_schema_serialization_defaults_required=False)
+
+    complete: Optional[bool] = None
+    seats: Optional[int] = Field(None, description="Seats in the draft")
+    grade: Optional[str] = None
+    place: Optional[int] = None
+    value_over_slot: Optional[float] = None
+    by_dime: Optional[int] = Field(None, description="Picks of the user's that Dime made")
+
+
+class DimeDraftPick(ApiModel):
+    """The player Dime chose for the user."""
+    player_id: int = Field(description="NBA id")
+    name: str
+    position: Optional[str]
+    team: Optional[str]
+    reason: str = Field(description="One line on why, for this roster")
+
+
+class DimeDraftTook(DimeDraftPick):
+    """The pick Dime recorded, holding the seat."""
+    overall_pick: int
+    round: Optional[int]
 
 
 class DimeDraftNote(ApiModel):
@@ -25,19 +55,15 @@ class DimeDraftNote(ApiModel):
         "Why it failed: an error code, no_pick (the turn chose or made no pick), stale, undone (the seat's pick "
         "was undone), taken (Dime's pick was drafted by another seat first, and Dime picked again), superseded "
         "(a note from before Dime chose players, replaced by Dime's pick)"))
-    facts: dict[str, Any] = Field(default_factory=dict, description=(
-        "pick: pick, picks_until, on_clock, gone_before (the pick `gone` is about), top (three "
-        "recommendations: name, position, score, availability, reason...), gone (who won't last), punts, "
-        "roster, needs. recap: grade, place, seats, value_over_slot, by_dime. plan: none"))
+    facts: AsKept[DimeDraftFacts]
     text: Optional[str] = None
     plan: Optional[str] = Field(None, description="A plan note: the plan it set")
     punts: Optional[list[str]] = Field(None, description="A plan note: the room's punts it set")
     punts_before: Optional[list[str]] = Field(None, description="A plan note: the room's punts before it")
-    took: Optional[dict[str, Any]] = Field(None, description=(
-        "A seat note: the pick it recorded (overall_pick, round, player_id, name, position, team, reason)"))
-    pick: Optional[dict[str, Any]] = Field(None, description=(
-        "Dime's pick (a pick note that is not the seat's): the player it would take at for_pick, which the "
-        "board highlights (player_id, name, position, team, reason: one line on why for this roster)"))
+    took: AsKept[Optional[DimeDraftTook]] = Field(None, description="A seat note: the pick it recorded")
+    pick: AsKept[Optional[DimeDraftPick]] = Field(None, description=(
+        "Dime's pick (a pick note that is not the seat's): the player it would take at for_pick, whom the "
+        "board highlights"))
     conversation_id: Optional[int] = Field(None, description="Opens in the AI desk")
     cost_usd: float = 0.0
     created_at: datetime

@@ -198,8 +198,8 @@ def test_free_agents_by_ids_are_the_pool_read_for_named_players(espn, monkeypatc
 def test_roster_entries_read_the_pool_status_under_player_pool_entry():
     player = espn_service.Player({"lineupSlotId": 0, "status": "NORMAL",
                                   "playerPoolEntry": {"status": "ONTEAM", "onTeamId": 1, "rosterLocked": True,
-                                                      "player": _espn_player(1, "Mine", 20.0)}}, YEAR)
-    assert (player.poolStatus, player.onTeamId, player.rosterLocked) == ("ONTEAM", 1, True)   # not the entry's NORMAL
+                                                      "player": _espn_player(1, "Mine", 20.0)}})
+    assert player.poolStatus == "ONTEAM"   # not the entry's NORMAL
 
 
 @pytest.mark.unit

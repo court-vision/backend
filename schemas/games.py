@@ -4,7 +4,7 @@ Schemas for game-related API responses.
 
 from datetime import datetime
 from typing import Literal, Optional
-from pydantic import BaseModel, Field
+from pydantic import Field
 from schemas.common import ApiModel, BaseResponse
 from schemas.teams import GameScoreSnapshot
 

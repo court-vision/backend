@@ -31,8 +31,7 @@ import asyncio
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Collection, Optional
 
-import pytz
-
+from cv_core.nba_calendar import EASTERN
 from cv_core.errors import AppError, ProviderAuthError
 from utils.constants import PROVIDER_AUTH_MESSAGES
 from cv_core.logging import get_logger
@@ -46,8 +45,8 @@ from schemas.roster_transaction import (
     RosterTransactionReq,
     RosterTransactionResp,
 )
-from services import fantasy_writer_client, roster_protection
-from services.espn_service import EspnService, PoolEntry
+from services import roster_protection
+from services.espn_service import PoolEntry
 from services.fantasy_writer_client import (
     FantasyWriterAuthRejected,
     FantasyWriterRejected,
@@ -64,12 +63,11 @@ from services.lineup_editor_service import (
     _roster_slots,
 )
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
+from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
 from services.write_readback import read_until_shown
 
 log = get_logger("roster_transaction")
-
-EASTERN = pytz.timezone("US/Eastern")
 
 
 def _now() -> datetime:
@@ -374,7 +372,8 @@ class RosterTransactionService:
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed", error=f"not_sent: {exc}")
             raise
         try:
-            result = await get_roster_writer(league_info.provider).apply_transaction(league_info, state, add, drop, key)
+            with recorded(source=source, team_id=team_id, kind="transaction"):
+                result = await get_roster_writer(league_info.provider).apply_transaction(league_info, state, add, drop, key)
         except FantasyWriterRejected as exc:
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "rejected",
                          provider_status=exc.espn_status, error=exc.message)
@@ -420,6 +419,7 @@ class RosterTransactionService:
             # just unverified, and hand back the pre-write board (same as the lineup chain).
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "applied_unverified",
                          provider_status=result.espn_status, error=f"verify_read_failed: {exc}")
+            MOVE_SHOWN.refused(UNREAD, source=source, team=team_id, kind="transaction")
             log.warning("roster_transaction_unverified", team_id=team_id, add=add, drop=drop,
                         espn_status=result.espn_status, error=str(exc))
             await _dime_roster_follows(team_id, add, drop, later_day)
@@ -427,6 +427,7 @@ class RosterTransactionService:
 
         await run_db("roster_txn.audit_update", _audit_update, audit_id,
                      "applied" if verified else "applied_unverified", provider_status=result.espn_status)
+        MOVE_SHOWN(verified, source=source, team=team_id, kind="transaction", why=f"not after {reads} reads")
         log.info("roster_transaction_applied", team_id=team_id, add=add, drop=drop, verified=verified,
                  reads=reads, espn_status=result.espn_status, idempotent_replay=result.idempotent_replay)
         await _dime_roster_follows(team_id, add, drop, later_day)

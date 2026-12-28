@@ -55,12 +55,6 @@ class RecapPick:
     bid: Optional[float] = None
 
 
-GRADE_BASIS_REASONS = (
-    "espn_league", "league_less_room", "linked_espn_draft", "provider_not_espn",
-    "no_market_snapshot", "no_auction_values",
-)
-
-
 def grade_basis_for(
     league,
     espn_league_id: Optional[int],

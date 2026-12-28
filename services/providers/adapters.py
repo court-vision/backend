@@ -4,7 +4,7 @@ ESPN and Yahoo expose the same Court Vision capabilities with different call
 signatures, data shapes and player-id spaces. Keeping those differences here
 prevents every consumer from growing its own provider conditional: a feature
 asks the adapter what the provider can do (`capabilities`) and what it
-returned, never which provider it is (docs/YAHOO_PARITY_PLAN.md §2).
+returned, never which provider it is.
 
 An operation a provider does not have yet raises `ProviderCapabilityMissing`
 (400 PROVIDER_NOT_SUPPORTED). Features that can answer with an empty state
@@ -15,6 +15,8 @@ from __future__ import annotations
 
 from datetime import datetime
 from typing import Any, Mapping, Optional, Protocol, Sequence, runtime_checkable
+
+from cv_core.transformers import normalize_name
 
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp, TeamDataResp, ValidateLeagueResp
@@ -261,9 +263,7 @@ class YahooAdapter:
         return {"names": [(player.name, player.team) for player in players]}
 
     def player_value_key(self, player: PlayerResp) -> object:
-        from services.player_service import _normalize_name
-
-        return _normalize_name(player.name)
+        return normalize_name(player.name)
 
 
 _ADAPTERS: dict[FantasyProvider, FantasyProviderAdapter] = {

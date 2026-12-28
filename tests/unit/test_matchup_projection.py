@@ -12,7 +12,6 @@ from services.matchup_projection import (
     SidePlayer,
     apply_moves,
     choose_drop,
-    games_counted,
 )
 
 LAST = 6     # a seven-day matchup, days 0..6
@@ -37,7 +36,7 @@ def counted(what_if):
 
 @pytest.mark.unit
 def test_without_moves_every_player_counts_for_his_games_left():
-    assert dict((p.name, g) for p, g in games_counted([A, B, HURT], last_day=LAST)) == {"A": 4, "B": 3, "Hurt": 4}
+    assert counted(apply_moves([A, B, HURT], [], last_day=LAST)) == {"A": 4, "B": 3, "Hurt": 4}
 
 
 @pytest.mark.unit

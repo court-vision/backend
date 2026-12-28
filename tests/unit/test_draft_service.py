@@ -290,6 +290,8 @@ def test_two_resolved_players_who_share_a_name_are_not_the_same_pick():
     assert duplicate_pick_of(existing, 1630000, None, "Jaren Jackson") is None
     # ...but an unresolved pick with only that name is, until an id says otherwise.
     assert duplicate_pick_of([_pick(6, player_name="Jaren Jackson")], 1630000, None, "Jaren Jackson") == 6
+    # ESPN and the board don't spell his accents alike
+    assert duplicate_pick_of([_pick(7, player_name="Nikola Jokić")], None, None, "Nikola Jokic") == 7
 
 
 @pytest.mark.unit
@@ -488,6 +490,7 @@ def test_a_finished_draft_reports_no_next_turn_rather_than_a_round_it_never_play
     assert done.next_overall_pick == 53 and done.total_picks == 52
 
 
+@pytest.mark.unit
 def test_the_last_pick_closes_a_draft_of_known_length_only():
     session = SimpleNamespace(pick_order=[1, 2, 3, 4], rounds=2, status="active", completed_at=None)
     assert DraftService._closes_draft(session, 7) is False
@@ -501,6 +504,7 @@ def test_the_last_pick_closes_a_draft_of_known_length_only():
     assert len(fields) == 2
 
 
+@pytest.mark.unit
 def test_a_pick_sits_where_espn_says_when_its_team_is_known():
     from services.draft_service import pick_placement, seat_of
 
@@ -562,6 +566,7 @@ def test_normalize_punts_dedupes_lowercases_and_reports_the_unknown():
     assert normalize_punts(["pts"], []) == ([], ["pts"])
 
 
+@pytest.mark.unit
 def test_a_points_league_has_nothing_to_punt():
     from services.draft_service import punt_options
 

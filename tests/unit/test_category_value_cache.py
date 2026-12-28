@@ -138,12 +138,11 @@ def _disable_cache(monkeypatch):
 
 
 def _every_valuation(scoring):
-    """Each shape a provider asks for: ESPN ids and names, the window, `recent`."""
+    """Each shape a provider asks for: ESPN ids and names, the window."""
     names = [("Twin Name", "MIA"), ("Twin Name", "BOS"), ("twin name", "XXX"), ("Player 7", "LAL"), ("Nobody", "SAS")]
     return {
         "espn": _values(scoring=scoring, espn_ids=ESPN_IDS),
         "espn_7": _values(scoring=scoring, espn_ids=ESPN_IDS, days=7),
-        "espn_recent": _values(scoring=scoring, espn_ids=ESPN_IDS, recent=True),
         "names": _values(scoring=scoring, names=names),
         "by_team": {t: _values(names=[("Twin Name", t)]) for t in ("MIA", "BOS", "XXX")},
     }

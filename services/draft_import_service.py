@@ -24,7 +24,7 @@ from db.base import db, db_operation
 from db.models.drafts import DraftPick, DraftSession
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.draft import DraftImportResp, DraftImportResponse
-from services.draft_service import SIMULATED_PICK_SOURCES, DraftService, _session_resp, lock_room
+from services.draft_service import SIMULATED_PICK_SOURCES, DraftService, _room_resp, lock_room
 from services.draft_sync_service import (
     ESPN_AFTER_DRAFT,
     DraftSyncService,
@@ -121,7 +121,7 @@ class DraftImportService:
         if not get_provider_adapter(league_info.provider).capabilities(league_info).draft_import:
             # Yahoo's draft results are a different endpoint and a different id
             # space (`nba.players` has no `yahoo_id`), so it is its own piece of
-            # work (docs/YAHOO_PARITY_PLAN.md P9) rather than a branch in this one.
+            # work rather than a branch in this one.
             raise BadRequestError(
                 "IMPORT_PROVIDER_UNSUPPORTED",
                 f"Importing a {league_info.provider.value} draft is not supported yet",
@@ -219,13 +219,7 @@ class DraftImportService:
             status=ApiStatus.SUCCESS,
             message=f"Draft imported: {folded.inserted} recorded, {folded.skipped} already held",
             data=DraftImportResp(
-                session=_session_resp(
-                    session,
-                    used_picks=[p.overall_pick for p in picks],
-                    picks=picks,
-                    keeper_count=DraftService._keeper_count_of(session),
-                    keeper_picks=[p.overall_pick for p in picks if p.source == "keeper"],
-                ),
+                session=_room_resp(session, picks),
                 espn_league_id=header.espn_league_id,
                 espn_team_id=espn_team_id,
                 draft_type=session.draft_type,

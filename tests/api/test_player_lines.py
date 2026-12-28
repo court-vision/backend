@@ -3,8 +3,6 @@ GET /v1/internal/teams/{id}/player-lines and the demo's GET /v1/week/sample/play
 app, the table read stood in for (tests/integration/test_player_lines_integration.py reads a real one).
 """
 
-from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import pytest
 
@@ -16,15 +14,6 @@ pytestmark = pytest.mark.api
 
 WEMBY = 1641705
 PATH = "/v1/internal/teams/7/player-lines"
-
-
-@pytest.fixture
-def owned(monkeypatch):
-    from api import deps
-    from services import user_sync_service
-    user = MagicMock(); user.user_id = 42
-    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
-    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
 
 
 @pytest.fixture

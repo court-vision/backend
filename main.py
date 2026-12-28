@@ -2,6 +2,7 @@ import asyncio
 import os
 from contextlib import asynccontextmanager
 
+import metrics_client
 from fastapi import FastAPI, APIRouter
 from slowapi.errors import RateLimitExceeded
 
@@ -9,6 +10,7 @@ from slowapi.errors import RateLimitExceeded
 import utils.patches  # noqa: F401 - imported for side effect (patches nba_api)
 
 from core.compute import start_cpu_runtime, stop_cpu_runtime
+from core.event_stream import App
 from core.middleware import setup_middleware
 from cv_core.correlation_middleware import RequestContextMiddleware
 from core.health import health_response
@@ -33,10 +35,10 @@ from api.v1.internal import (teams, yahoo, matchups, streamers, notifications,
                              drafts, dime_draft, lineup_editor, jobs, team_streamers, roster_transactions,
                              scheduled_pickups, stream_lanes, holds, protections,
                              connections, ai, lineup_snapshots, app_map, move_outcomes, team_activity,
-                             flows, team_week, terminal_reads, week_desk, cv)
+                             flows, team_week, terminal_reads, week_desk, cv, guest)
 from api.v1.public import (rankings, players, games, teams as public_teams, ownership, analytics,
                            schedule, live as live_public, sqlmate as public_sqlmate, timings as public_timings,
-                           week_sample, terminal_reads as public_terminal_reads, cv as public_cv)
+                           week_sample, terminal_reads as public_terminal_reads, cv as public_cv, guest as public_guest)
 
 # Sentry must be initialised before the app exists so its ASGI integration wraps it.
 # No SENTRY_DSN (dev, tests) -> nothing happens.
@@ -97,8 +99,11 @@ async def lifespan(app: FastAPI):
             timings = asyncio.create_task(request_timings.keep_writing())
             # Each worker's round trip to Postgres and Redis, for the timings' wire estimate.
             trips = asyncio.create_task(round_trips.keep_measuring())
-        # The Rust optimizer shadow's comparisons, for the same page (services/optimizer_shadows.py).
+        # Failed calls to the features service, for the same page (services/optimizer_shadows.py).
         shadows = asyncio.create_task(optimizer_shadows.keep_writing())
+        # Each worker process sends its own points to the metrics proxy.
+        metrics_client.start("backend", url=settings.metrics_url,
+                             token=settings.metrics_token.get_secret_value() if settings.metrics_token else None)
         yield
     finally:
         if trips is not None:
@@ -115,6 +120,7 @@ async def lifespan(app: FastAPI):
                 await asyncio.wait_for(optimizer_shadows.flush(), 5)
             except Exception as exc:
                 log.warning("optimizer_shadows_final_flush_failed", error=type(exc).__name__)
+        await asyncio.to_thread(metrics_client.stop, 5)  # what is still queued goes out now
         if watchdog is not None:
             watchdog.stop()
         # All lifecycle functions are idempotent, including partial-startup cleanup.
@@ -129,13 +135,16 @@ async def lifespan(app: FastAPI):
         log.info("application_stopped")
 
 
-app = FastAPI(
+app = App(
     title="Court Vision API",
     description="Fantasy basketball analytics and insights",
     version="1.0.0",
     lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
+    # An operation is named after its function, and so is the website's call to it (list_holds, listHolds), so no two
+    # functions here share a name.
+    generate_unique_id_function=lambda route: route.name,
     openapi_tags=[
         {"name": "Players", "description": "Player data and statistics"},
         {"name": "Games", "description": "Game schedule and results"},
@@ -172,6 +181,7 @@ api_v1_public.include_router(public_timings.router)
 api_v1_public.include_router(week_sample.router)
 api_v1_public.include_router(public_terminal_reads.router)
 api_v1_public.include_router(public_cv.router)
+api_v1_public.include_router(public_guest.router)
 
 app.include_router(api_v1_public)
 
@@ -206,6 +216,7 @@ api_v1_internal.include_router(team_week.router)
 api_v1_internal.include_router(terminal_reads.router)
 api_v1_internal.include_router(week_desk.router)
 api_v1_internal.include_router(cv.router)
+api_v1_internal.include_router(guest.router)
 
 app.include_router(api_v1_internal)
 

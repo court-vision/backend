@@ -42,11 +42,9 @@ from cv_core.errors import (
     AppError,
     api_status_for,
 )
+from cv_core.correlation_middleware import CORRELATION_HEADER, ERROR_CODE_HEADER
 from cv_core.logging import get_correlation_id, get_logger
 from schemas.common import ApiStatus, error_response
-
-CORRELATION_HEADER = "X-Correlation-ID"
-ERROR_CODE_HEADER = "X-Error-Code"
 
 DB_ERRORS = (OperationalError, InterfaceError)
 

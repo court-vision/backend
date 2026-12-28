@@ -27,9 +27,13 @@ ALL = frozenset({"ATL", "BOS", "CHI", "DEN"})
 WEEKS = [lp.DatedWeek(n, WEEK1 + timedelta(7 * (n - 1)), (ALL,) * 7) for n in range(1, 5)]
 
 
-def player(espn_id, name, team, value, slots=("UT",), slot="BE", chance=1.0):
-    return lp.ProjPlayer(name=name, team=team, value=value, slots=frozenset(slots), chance=chance,
-                         espn_id=espn_id, slot=slot, player_id=1000 + espn_id)
+PER_GAME = {}                                    # each player's points a game, by ESPN id
+
+
+def player(espn_id, name, team, value, slots=("UT",), slot="BE"):
+    PER_GAME[espn_id] = value
+    return lp.ProjPlayer(name=name, team=team, slots=frozenset(slots), espn_id=espn_id, slot=slot,
+                         player_id=1000 + espn_id)
 
 
 def league(rosters, slots, **over):
@@ -125,7 +129,7 @@ ENGINE = {"version": 1765267200000, "as_of": "2026-11-23", "built_at": "2026-11-
 
 def _player(p):
     return {"name": p.name, "espn_id": p.espn_id, "player_id": p.player_id, "nba_team": p.team,
-            "per_game": p.value, "season_value": 20 * p.value}
+            "per_game": PER_GAME[p.espn_id], "season_value": 20 * PER_GAME[p.espn_id]}
 
 
 def _side(tid, name):

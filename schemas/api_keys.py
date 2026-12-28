@@ -5,7 +5,6 @@ Pydantic schemas for API key management endpoints.
 from datetime import datetime
 from typing import Optional
 
-from pydantic import BaseModel
 
 from schemas.common import ApiModel, BaseResponse
 

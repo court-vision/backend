@@ -15,6 +15,8 @@ as the 500 envelope rather than re-raised into the test.
 """
 
 import asyncio
+from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 from fastapi import FastAPI
@@ -82,7 +84,7 @@ def make_test_app() -> FastAPI:
         drafts, lineup_editor, jobs, team_streamers, roster_transactions,
         connections, ai, scheduled_pickups, stream_lanes, lineup_snapshots,
         app_map, holds, protections, team_activity, flows, team_week,
-        terminal_reads, week_desk, cv,
+        terminal_reads, week_desk, cv, guest,
     )
     from api.v1.public import (
         rankings, players, games,
@@ -93,6 +95,7 @@ def make_test_app() -> FastAPI:
         week_sample,
         terminal_reads as public_terminal_reads,
         cv as public_cv,
+        guest as public_guest,
     )
 
     app = FastAPI(title="Court Vision API (test)")
@@ -125,6 +128,7 @@ def make_test_app() -> FastAPI:
     api_v1_public.include_router(week_sample.router)
     api_v1_public.include_router(public_terminal_reads.router)
     api_v1_public.include_router(public_cv.router)
+    api_v1_public.include_router(public_guest.router)
     app.include_router(api_v1_public)
 
     # Internal routes
@@ -156,6 +160,7 @@ def make_test_app() -> FastAPI:
     api_v1_internal.include_router(terminal_reads.router)
     api_v1_internal.include_router(week_desk.router)
     api_v1_internal.include_router(cv.router)
+    api_v1_internal.include_router(guest.router)
     app.include_router(api_v1_internal)
 
     return app
@@ -186,3 +191,21 @@ def authed_client(app):
         headers={"Authorization": "Bearer fake-jwt-token"},
         raise_server_exceptions=False,
     )
+
+
+@pytest.fixture
+def owned(monkeypatch):
+    from api import deps
+    from services import user_sync_service
+    user = MagicMock(); user.user_id = 42
+    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
+    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
+
+
+@pytest.fixture
+def as_user_42(monkeypatch):
+    from services import user_sync_service
+    user = MagicMock()
+    user.user_id = 42
+    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user",
+                        staticmethod(lambda clerk_id, email: user))

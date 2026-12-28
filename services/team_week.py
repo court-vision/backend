@@ -18,12 +18,12 @@ the rest (`typestry.features.TEAM_WEEK`); nothing is worked out here:
   services/matchup_hold.py). When the live overlay fails, the matchup read stands in for it, as
   the desk's /matchups/current read does;
 - ESPN's board for today and for each later day of the week ESPN will answer for, up to the
-  season's last day (the desk's useDayBoards); other providers have no boards. A board that
+  season's last day; other providers have no boards. A board that
   can't be read is missing, as on the desk;
 - the players' prices ride on the matchup. A read without them (the features service didn't answer
   in time) would show every projection as 0 and fill a later day's lineup by it, so it is no week:
   `read_facts` and `with_live` raise 503 WEEK_UNAVAILABLE and a desk keeps the one it has;
-- our verdicts on both rosters over the days left (the desk's `verdictAsk`: at most MAX_DAYS
+- our verdicts on both rosters over the days left (at most MAX_DAYS
   dates and MAX_PLAYERS players). Verdicts that can't be read leave ESPN's statuses standing.
 
 The facts go to the service apart from the ask (`typestry.features.WeekRequest`), so a caller that
@@ -46,7 +46,7 @@ from cv_core.logging import get_logger
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from schemas.matchup import LiveMatchupData, MatchupData
-from schemas.team_week import TeamWeekResp, TerminalWeekResp, WeekAsk
+from schemas.team_week import TeamWeekData, TeamWeekResp, TerminalWeekResp, WeekAsk
 from services import fantasy_client, matchup_hold
 from services.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
 from services.fantasy_client import dumped
@@ -85,7 +85,7 @@ def _day_diff(a: str, b: str) -> int:
 
 def later_periods(anchor: Optional[LineupState], dates: Sequence[str]) -> list[tuple[int, int]]:
     """(day index, ESPN scoring period) of each later day ESPN will answer for: after its today and
-    up to the season's last day (the desk's `periodMapper` and later-days filter)."""
+    up to the season's last day."""
     if anchor is None or anchor.scoring_period_id is None or not anchor.nba_date:
         return []
     current = anchor.current_scoring_period_id if anchor.current_scoring_period_id is not None \
@@ -101,7 +101,7 @@ def later_periods(anchor: Optional[LineupState], dates: Sequence[str]) -> list[t
 
 def verdict_ask(days: Sequence[Mapping[str, Any]], boards: Sequence[Optional[Mapping[str, Any]]],
                 matchups: Sequence[Optional[Mapping[str, Any]]]) -> Optional[tuple[list[int], date, date]]:
-    """The players and dates to read verdicts for (the desk's `verdictAsk`): everyone on a board,
+    """The players and dates to read verdicts for: everyone on a board,
     on either roster of the live or current matchup, or on either roster of a day not yet played;
     from the first day not played to the last, at most MAX_DAYS dates and MAX_PLAYERS players.
     `days` are sorted by their index. None when there is nothing to ask."""
@@ -321,7 +321,7 @@ async def week(team: OwnedTeamContext, ask: WeekAsk) -> TeamWeekResp:
         return TeamWeekResp(status=facts.status, message=facts.message, data=None)
     answer = await _answer(team, facts.body, ask)
     return TeamWeekResp(status=ApiStatus.SUCCESS, message=facts.message,
-                        data={"source": answer["source"], "grid": answer["grid"]})
+                        data=TeamWeekData(source=answer["source"], grid=answer["grid"]))
 
 
 def check_tz(tz: Optional[str]) -> None:
@@ -356,4 +356,4 @@ async def terminal_week(team: OwnedTeamContext, tz: Optional[str], *, market: bo
         return TerminalWeekResp(status=facts.status, message=facts.message, data=None)
     answer = await _answer(team, facts.body, WeekAsk(),
                            {"team_id": team.team_id, "team_name": facts.team_name, "tz": tz}, pool)
-    return TerminalWeekResp(status=ApiStatus.SUCCESS, message=facts.message, data=dict(answer.get("terminal") or {}))
+    return TerminalWeekResp(status=ApiStatus.SUCCESS, message=facts.message, data=answer.get("terminal"))

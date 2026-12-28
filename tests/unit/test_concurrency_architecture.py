@@ -17,7 +17,6 @@ REQUEST_ROOTS = (ROOT / "api", ROOT / "services", ROOT / "core")
 ASYNC_DB_ALLOWLIST: set = set()
 BLOCKING_HTTP_ALLOWLIST = {
     ROOT / "core" / "clerk_auth.py",       # FastAPI sync dependency
-    ROOT / "core" / "resilience.py",       # offline extractor compatibility
 }
 MODEL_QUERY_METHODS = {
     "select", "get", "get_by_id", "get_or_none", "create", "update",

@@ -22,22 +22,8 @@ from typing import Any, Iterable, Optional
 from cv_core.db.models.lineup_snapshots import LineupSnapshot
 from cv_core.db.models.move_outcomes import MoveOutcome
 from cv_core.db.models.teams import Team
+from services.lineup_snapshot_service import LeagueRef, _league_rows, league_ref
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
-
-
-@dataclass(frozen=True, order=True)
-class LeagueKey:
-    provider: str
-    provider_league_id: str
-    season: int
-
-
-def _league_rows(key: LeagueKey):
-    return (
-        (LineupSnapshot.provider == key.provider)
-        & (LineupSnapshot.provider_league_id == key.provider_league_id)
-        & (LineupSnapshot.season == key.season)
-    )
 
 
 def league_scoring(cv_teams: dict[int, int]) -> ResolvedScoring:
@@ -53,13 +39,10 @@ def league_scoring(cv_teams: dict[int, int]) -> ResolvedScoring:
 
 SCOPES = ("team", "league")
 
-
-def league_key_of(info: Any) -> LeagueKey:
-    provider = info.provider.value if hasattr(info.provider, "value") else str(info.provider)
-    return LeagueKey(provider=provider, provider_league_id=str(info.league_id), season=int(info.year))
+league_key_of = league_ref                       # the name Dime's league read asks for
 
 
-def own_provider_team_id(key: LeagueKey, info: Any) -> Optional[int]:
+def own_provider_team_id(key: LeagueRef, info: Any) -> Optional[int]:
     """The team's id inside its league: the one it learned from ESPN, else the newest stored
     day's team of the same name."""
     if getattr(info, "espn_team_id", None) is not None:
@@ -76,7 +59,7 @@ def own_provider_team_id(key: LeagueKey, info: Any) -> Optional[int]:
 @dataclass(frozen=True)
 class OutcomeQuery:
     team_id: int
-    key: LeagueKey
+    key: LeagueRef
     provider_team_id: Optional[int]
     scope: str = "team"                          # team | league
     sources: tuple[str, ...] = ()

@@ -24,6 +24,7 @@ from services.ai import proposals as mod
 from services.day_plan import DayPlan
 from services.lineup_planner import IrAction, Plan
 from services.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
+from tests.ai_events import as_said
 
 PG, UT, BE = 0, 11, 12
 COUNTS = {"11": 1, "12": 1}
@@ -157,6 +158,7 @@ def test_the_model_s_view_carries_nba_ids_only_and_the_chip_carries_espn_ids_too
     assert chip["drop"]["espn_id"] == EDWARDS
     assert (chip["team_id"], chip["scoring_period_id"], chip["dow"], chip["change"], chip["scoring"]) == (21, 2, "Wed", 1, "categories")
     assert chip["sent_at"] is None and chip["state"] == "proposed" and chip["summary"] == r.summary
+    as_said("block", {"type": "proposal", "id": "p1", **chip})
     # No projection: the chip shows no change
     assert mod.chip_of(row(projection=None), NOW)["change"] is None
     # A drop-only row has no add
@@ -638,6 +640,7 @@ def test_a_lineup_row_is_shown_two_ways_and_an_add_drop_row_carries_no_moves():
     assert "espn" not in str(view)
     chip = mod.chip_of(r, NOW)
     assert chip["moves"] == SWAP_JSON and chip["add"] is None and chip["drop"] is None
+    as_said("block", {"type": "proposal", "id": "p1", **chip})
     assert (chip["kind"], chip["change"], chip["scoring"], chip["scoring_period_id"]) == ("lineup", 42.5, "points", 2)
     assert mod.chip_of(row(), NOW)["moves"] == [] and mod.view_of(row(), NOW)["moves"] == []
     assert mod.row_moves(r) == SWAP_MOVES and mod.row_moves(row()) == []

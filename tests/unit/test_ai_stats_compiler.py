@@ -1,5 +1,5 @@
 """
-Unit: the query_stats spec and its compiler (docs/QUERY_STATS_PLAN.md step 2).
+Unit: the query_stats spec and its compiler.
 
 The spec refuses what the views cannot serve, with the fix in the message;
 the compiler binds every value the model supplies and takes every identifier

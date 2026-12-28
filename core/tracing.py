@@ -44,8 +44,9 @@ from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from cv_core.correlation_middleware import QUIET_PATHS, route_template
+from core.app_map_crawl import APP_MAP_CRAWL_HEADER
 from core.middleware import cors_allows
-from core.request_timing import BUCKET_ATTR, REQUEST_ATTR, RequestRollup, RequestSink
+from core.request_timing import BUCKET_ATTR, CRAWL_ATTR, REQUEST_ATTR, RequestRollup, RequestSink
 
 tracer = trace.get_tracer("court-vision.api")
 
@@ -216,7 +217,10 @@ class RequestSpanMiddleware:
     `traceparent`. The route template (`/v1/players/{player_id}/stats`) and the
     status are set when the response is done. Liveness and health polls and
     CORS preflights get no span. Each answer says its key and our time to its
-    first byte in `Server-Timing` (`timing_headers`).
+    first byte in `Server-Timing` (`timing_headers`). A request from the app
+    map's crawl is traced but not timed: its span says so (`CRAWL_ATTR`), which
+    leaves it out of ops.request_timings, and its answer has no key for a
+    browser's half to come back with.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -236,6 +240,7 @@ class RequestSpanMiddleware:
         status: Optional[int] = None
         started = 0.0  # set as the span opens
         key = ""
+        crawl = APP_MAP_CRAWL_HEADER in headers
 
         async def send_noting_status(message: Message) -> None:
             nonlocal status
@@ -258,7 +263,9 @@ class RequestSpanMiddleware:
             # otherwise count in the header and not in the request's row, and our time to the
             # first byte could read longer than the whole request.
             started = time.perf_counter()
-            if span.is_recording():
+            if crawl:
+                span.set_attribute(CRAWL_ATTR, True)
+            elif span.is_recording():
                 key = f"{span.get_span_context().span_id:016x}"
             try:
                 await self.app(scope, receive, send_noting_status)

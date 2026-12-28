@@ -21,7 +21,6 @@ from services import player_value_service as pvs
 from services.player_value_service import PlayerValueService, ValueResult
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import CategoryDef, StatLine
-from services.scoring.points import PointsScoring
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
 from cv_core.scoring_vocab import DEFAULT_CATEGORIES, DEFAULT_POINT_WEIGHTS
 
@@ -169,7 +168,7 @@ def test_category_value_falls_back_to_last_seasons_baseline_pool(pools):
     assert out[3112335] == ValueResult(expected[101], "baseline")
     assert out[4066648] == ValueResult(expected[102], "baseline")
     assert out[5550001] == ValueResult(None, None)                       # rookie: no baseline either
-    assert all(r.is_baseline for r in out.values() if r.value is not None)
+    assert all(r.source == "baseline" for r in out.values() if r.value is not None)
     assert pools.calls["baseline"] == 1
 
     pools.state["baseline"] = []
@@ -197,15 +196,12 @@ def test_category_value_by_name_normalizes_and_disambiguates_by_team(pools):
 
 
 @pytest.mark.unit
-def test_arbitrary_day_counts_snap_to_a_stored_window_and_recent_means_the_shortest(pools):
+def test_arbitrary_day_counts_snap_to_a_stored_window(pools):
     scoring = resolve_scoring(_league("categories", NINE_CAT_JSON))
     for days, window in ((3, 7), (7, 7), (10, 7), (14, 14), (22, 14), (30, 30)):
         PlayerValueService.clear_category_cache()                        # load every time, so the window shows
         _category_values(scoring, espn_ids=[3112335], days=days)
         assert pools.calls["rolling"][-1] == window, days
-    PlayerValueService.clear_category_cache()
-    _category_values(scoring, espn_ids=[3112335], days=14, recent=True)
-    assert pools.calls["rolling"][-1] == 7
 
 
 # ---- points leagues -----------------------------------------------------------------
@@ -234,24 +230,14 @@ def test_points_league_scores_fantasy_points_under_the_league_weights(pools, mon
 
 
 @pytest.mark.unit
-def test_points_league_recent_and_by_name_paths(monkeypatch):
-    monkeypatch.setattr(PlayerValueService, "recent_weighted_avg_by_espn_id",
-                        staticmethod(lambda ids, days, hl, weights: {1: 22.5}))
-    monkeypatch.setattr(PlayerValueService, "baseline_lines_by_espn_id", staticmethod(lambda ids, season=None: {}))
+def test_points_league_by_name_path(monkeypatch):
     scoring = resolve_scoring(None)
     assert scoring.point_weights == DEFAULT_POINT_WEIGHTS
-    assert PlayerValueService.avg_points_for(scoring, espn_ids=[1], recent=True) == {1: ValueResult(22.5, "recent")}
 
     monkeypatch.setattr(PlayerValueService, "rolling_avg_by_name",
                         staticmethod(lambda players, days, weights: {"nikola jokic": 55.5}))
     out = PlayerValueService.avg_points_for(scoring, names=[("Nikola Jokić", "DEN")])
     assert out == {"nikola jokic": ValueResult(55.5, "rolling")}
-
-    monkeypatch.setattr(PlayerValueService, "recent_weighted_avg_by_name",
-                        staticmethod(lambda players, days, hl, weights: {"nikola jokic": 58.0}))
-    monkeypatch.setattr(PlayerValueService, "baseline_lines_by_name", staticmethod(lambda players, season=None: {}))
-    out = PlayerValueService.avg_points_for(scoring, names=[("Nikola Jokić", "DEN")], recent=True)
-    assert out == {"nikola jokic": ValueResult(58.0, "recent")}
 
 
 @pytest.mark.unit

@@ -17,10 +17,13 @@ from cv_core.web_push import PushOutcome
 from cv_core.alert_channels import pushes
 from pydantic import SecretStr
 
+from cv_core.db import alerts
 from cv_core.db.models import notifications as models
-from services import notification_service
 from cv_core.notifications import NotificationResult
+from services import notification_service
 from services.notification_service import NotificationService
+
+pytestmark = pytest.mark.unit
 
 USER = SimpleNamespace(user_id=42, email="owner@courtvision.dev")
 TEAM = SimpleNamespace(team_id=7, league_info=json.dumps({"team_name": "Wemby's Team"}))
@@ -77,7 +80,7 @@ def rows(monkeypatch):
     """The account's and the team's preference rows as _route reads them, without a database; the
     devices are refused unless a test lists them."""
     state = SimpleNamespace(account=None, team=None, devices=None, sent=[])
-    monkeypatch.setattr(notification_service, "_db", contextlib.nullcontext)
+    monkeypatch.setattr(alerts, "connection", contextlib.nullcontext)
     monkeypatch.setattr(models.NotificationPreference, "get_or_none", classmethod(lambda cls, *a: state.account))
     monkeypatch.setattr(models.NotificationTeamPreference, "get_or_none", classmethod(lambda cls, *a: state.team))
 
@@ -228,7 +231,7 @@ def test_email_only_never_pushes(account):
 
 
 def test_a_message_without_a_user_only_emails(account, monkeypatch):
-    monkeypatch.setattr(notification_service, "_db", lambda: pytest.fail("the database was read"))
+    monkeypatch.setattr(alerts, "connection", lambda: pytest.fail("the database was read"))
     result = NotificationService().send_message(USER.email, "Subject", "Body line.\n\n-- Court Vision")
     assert result.success and account.pushed == [] and len(account.emails) == 1
 

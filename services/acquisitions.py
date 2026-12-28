@@ -51,14 +51,6 @@ def _limit(value: Any) -> Optional[int]:
     return n if n >= 0 else None
 
 
-def _hours(value: Any) -> Optional[int]:
-    try:
-        n = int(float(value))
-    except (TypeError, ValueError):
-        return None
-    return n if n >= 0 else None
-
-
 def parse_acquisitions(payload: Mapping[str, Any], team: Mapping[str, Any]) -> Optional[AcquisitionState]:
     """The league's add limits and `team`'s counts from one mSettings + mTeam read; None when
     the league sends no acquisition settings. A per-game-day limit has no matchup total yet:
@@ -79,7 +71,7 @@ def parse_acquisitions(payload: Mapping[str, Any], team: Mapping[str, Any]) -> O
         matchup_used=int(totals.get(str(matchup), 0) or 0) if matchup else 0,
         season_limit=_limit(rules.get("acquisitionLimit", -1)),
         season_used=int(counter.get("acquisitions") or 0),
-        waiver_hours=_hours(rules.get("waiverHours")),
+        waiver_hours=_limit(rules.get("waiverHours")),
     )
 
 

@@ -1,7 +1,7 @@
 from datetime import date
 from typing import Annotated, List, Literal, Optional
 
-from pydantic import BaseModel, BeforeValidator, Field
+from pydantic import BeforeValidator, Field
 
 from .common import ApiModel, BaseResponse, CategoryDefResp
 

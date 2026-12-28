@@ -12,7 +12,7 @@ and the next ask works the week out after it, refusing what a real send would ha
 """
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Optional
 
 from pydantic import TypeAdapter
 from typestry import features
@@ -20,11 +20,19 @@ from typestry import features
 from cv_core.errors import BadRequestError
 from schemas.common import ApiStatus
 from schemas.sample_week import (
+    Planned,
     SampleTerminalMacroReq,
     SampleTerminalPlanData,
     SampleTerminalPlanReq,
     SampleTerminalPlanResp,
     SampleTerminalWeekReq,
+    SentCancel,
+    SentDay,
+    SentLineup,
+    SentLineups,
+    SentPickup,
+    SentProtect,
+    SentRoster,
 )
 from schemas.team_week import MacroName, OpProtect, PlanWrite, TerminalMacroResp, TerminalWeekResp, WeekAsk
 from schemas.week_desk import WeekDeskBase
@@ -50,7 +58,7 @@ async def week(ask: SampleTerminalWeekReq) -> TerminalWeekResp:
     state = sample.after(ask.sent)
     pool = sample_desk._pool(state, None) if ask.market else None
     answer = await team_week.answer(sample.facts(state), WeekAsk(), sample_desk.CONTEXT, _terminal(ask.tz), pool)
-    return TerminalWeekResp(status=ApiStatus.SUCCESS, message="Sample week", data=dict(answer.get("terminal") or {}))
+    return TerminalWeekResp(status=ApiStatus.SUCCESS, message="Sample week", data=answer.get("terminal"))
 
 
 async def macro(name: MacroName, ask: SampleTerminalMacroReq) -> TerminalMacroResp:
@@ -66,17 +74,17 @@ async def macro(name: MacroName, ask: SampleTerminalMacroReq) -> TerminalMacroRe
     return TerminalMacroResp(status=ApiStatus.SUCCESS, message=f"@{name}", data=week_desk._drawn(answer))
 
 
-def _sent(write: PlanWrite) -> dict[str, Any]:
+def _sent(write: PlanWrite) -> Planned:
     """The demo's send that makes `write`, as `sent` lists it."""
     if write.kind == "lineup":
-        return {"do": "lineup", "day": write.day, "moves": [[m.player_id, m.to_slot_id] for m in write.moves]}
+        return SentLineup(do="lineup", day=write.day, moves=[(m.player_id, m.to_slot_id) for m in write.moves])
     if write.kind == "lineups":
-        return {"do": "lineups", "days": [{"day": d.day, "lineup": [list(one) for one in d.lineup]} for d in write.days]}
+        return SentLineups(do="lineups", days=[SentDay(day=d.day, lineup=d.lineup) for d in write.days])
     if write.kind == "transact":
-        return {"do": "roster", "add": write.add, "drop": write.drop}
+        return SentRoster(do="roster", add=write.add, drop=write.drop)
     if write.kind == "cancel":
-        return {"do": "cancel_pickup", "id": write.pickup}
-    return {"do": "pickup", "add": write.add, "drop": write.drop, "day": write.day}
+        return SentCancel(do="cancel_pickup", id=write.pickup)
+    return SentPickup(do="pickup", add=write.add, drop=write.drop, day=write.day)
 
 
 def _protection(state: sample.State, op: OpProtect) -> SampleTerminalPlanResp:
@@ -93,7 +101,7 @@ def _protection(state: sample.State, op: OpProtect) -> SampleTerminalPlanResp:
                      if p.drop is not None and p.drop.player_id == op.p)]
     who = {"name": found["name"], "nba_player_id": found["nba_id"], "player_id": op.p, "team": found["team"]}
     return SampleTerminalPlanResp(status=ApiStatus.SUCCESS, message=f"{op.kind} planned", data=SampleTerminalPlanData(
-        plan=week_desk.protection_plan(op.kind, sample.DATA["you"], who, cancels), sent={"do": op.kind, "player": op.p}))
+        plan=week_desk.protection_plan(op.kind, sample.DATA["you"], who, cancels), sent=SentProtect(do=op.kind, player=op.p)))
 
 
 async def plan(ask: SampleTerminalPlanReq) -> SampleTerminalPlanResp:
@@ -120,4 +128,4 @@ async def plan(ask: SampleTerminalPlanReq) -> SampleTerminalPlanResp:
     plan = answer.get("plan")
     assert plan is not None                         # _check_plan
     return SampleTerminalPlanResp(status=ApiStatus.SUCCESS, message=f"{ask.op.kind} planned", data=SampleTerminalPlanData(
-        plan=dict(plan), sent=_sent(WRITE.validate_python(answer.get("write")))))
+        plan=plan, sent=_sent(WRITE.validate_python(answer.get("write")))))

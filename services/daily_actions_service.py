@@ -54,7 +54,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Collection, Mapping, NamedTuple, Optional, Sequence
 
-import pytz
+from cv_core.nba_calendar import EASTERN
+from cv_core.notifications import VERDICT_SOURCES
 
 from cv_core.logging import get_logger
 from db.base import run_db
@@ -72,7 +73,7 @@ from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from cv_core import schedule_service
 from services import day_plan, flagged_drops, roster_protection, steering
 from services.acquisitions import budget_block
-from services.availability_service import SITS, SOURCE_WORDS, AvailabilityService, planner_verdicts
+from services.availability_service import SITS, AvailabilityService, planner_verdicts
 from services.lineup_editor_service import (
     _clock,
     _roster_slots,
@@ -90,7 +91,6 @@ from services.streamer_service import StreamerService
 
 log = get_logger("daily_actions")
 # The drop candidate is "streamable" only when the day's pool holds a comparable player.
-EASTERN = pytz.timezone("US/Eastern")
 # Why no pickup is offered once the day's first game has started, as `budget_block` says its own
 TIPPED_ADDS = "Today's games have started, so an add made now counts from tomorrow"
 STREAMABLE_RATIO = 0.85
@@ -148,7 +148,7 @@ def pickup_words(s: StreamerPlayerResp) -> str:
 
 def chains_of(moves: Sequence[Move]) -> list[list[Move]]:
     """The flat fill plan as [start, shifts..., bench?] chains — exact, because
-    `_apply_path` emits exactly that sequence per filler."""
+    the features service emits exactly that sequence per filler."""
     chains: list[list[Move]] = []
     for m in moves:
         if m.role == "start" or not chains:
@@ -262,7 +262,7 @@ def build_actions(
         detail = " · ".join(x for x in (start.note, _slot_name(start.to_slot_id)) if x)
         verdict = ruled.get(evicted.nba_player_id) if evicted is not None and evicted.nba_player_id else None
         if evicted is not None and verdict is not None and verdict.verdict in SITS:
-            why = ", ".join(x for x in (verdict.reason, f"per {SOURCE_WORDS.get(verdict.decided_by or '', 'our sources')}")
+            why = ", ".join(x for x in (verdict.reason, f"per {VERDICT_SOURCES.get(verdict.decided_by or '', 'our sources')}")
                             if x)
             out.append(DailyAction(
                 id=f"scratch:{filler.player_id}", kind="scratch",

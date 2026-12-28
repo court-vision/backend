@@ -7,7 +7,7 @@ Pydantic models for notification preferences and lineup check responses.
 from datetime import datetime
 from typing import Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from schemas.common import ApiModel, BaseResponse
 

@@ -1,21 +1,23 @@
 """The provider boundary for roster writes.
 
 Every write goes to the private fantasy-writer, which is the only process that
-speaks a provider's write protocol. This module owns the envelope each
-provider's route takes, so the editor and the transaction service ask a
-`RosterWriter` for the write and never build a provider payload themselves.
+speaks a provider's write protocol. This module fills in what each of its
+routes takes (`typestry.fantasy_writer`), so the editor and the transaction
+service ask a `RosterWriter` for the write and never build a payload themselves.
 The audit row, the idempotency key and the verify-by-re-read stay with the
 services; the writer client (`fantasy_writer_client`) stays the transport.
 """
 
 from __future__ import annotations
 
-from typing import Any, Optional, Protocol, Sequence, runtime_checkable
+from typing import Optional, Protocol, Sequence, runtime_checkable
+
+from typestry import fantasy_writer
 
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from services import fantasy_writer_client
-from services.fantasy_writer_client import WriterResult
+from services.fantasy_writer_client import FantasyWriterRejected, WriterResult
 from services.lineup_planner import Move
 from services.providers.capabilities import ProviderCapabilityMissing
 
@@ -33,14 +35,26 @@ class RosterWriter(Protocol):
     ) -> WriterResult: ...
 
 
-def espn_lineup_payload(league_info: LeagueInfo, state: LineupState, moves: Sequence[Move], key: str) -> dict[str, Any]:
-    payload = {
+def _held[Value](value: Optional[Value], name: str) -> Value:
+    """Something every write to ESPN carries. Without it nothing is sent, and the services record a refused write."""
+    if not value:
+        raise FantasyWriterRejected(f"Nothing was sent to ESPN: this team has no {name} stored")
+    return value
+
+
+def _cookies(league_info: LeagueInfo) -> fantasy_writer.EspnCredentials:
+    return {"espn_s2": _held(league_info.espn_s2, "ESPN sign-in"), "swid": _held(league_info.swid, "ESPN sign-in")}
+
+
+def espn_lineup_payload(league_info: LeagueInfo, state: LineupState, moves: Sequence[Move],
+                        key: str) -> fantasy_writer.LineupWriteRequest:
+    payload: fantasy_writer.LineupWriteRequest = {
         "season": league_info.year,
         "league_id": league_info.league_id,
-        "espn_team_id": state.espn_team_id,
-        "member_id": league_info.swid,
-        "credentials": {"espn_s2": league_info.espn_s2, "swid": league_info.swid},
-        "scoring_period_id": state.scoring_period_id,
+        "espn_team_id": _held(state.espn_team_id, "ESPN team"),
+        "member_id": _held(league_info.swid, "ESPN sign-in"),
+        "credentials": _cookies(league_info),
+        "scoring_period_id": _held(state.scoring_period_id, "scoring period"),
         "moves": [{"player_id": m.player_id, "from_slot_id": m.from_slot_id, "to_slot_id": m.to_slot_id} for m in moves],
         "idempotency_key": key,
     }
@@ -51,14 +65,19 @@ def espn_lineup_payload(league_info: LeagueInfo, state: LineupState, moves: Sequ
 
 
 def espn_transaction_payload(league_info: LeagueInfo, state: LineupState, add: Optional[int], drop: Optional[int],
-                             key: str) -> dict[str, Any]:
-    """The lineup envelope with `add_player_id` / `drop_player_id` in place of `moves`."""
-    payload = espn_lineup_payload(league_info, state, [], key)
-    del payload["moves"]
-    payload.pop("current_scoring_period_id", None)  # add/drop is today-only
-    payload["add_player_id"] = add
-    payload["drop_player_id"] = drop
-    return payload
+                             key: str) -> fantasy_writer.TransactionWriteRequest:
+    """An add/drop is today's only, so it says no other day."""
+    return {
+        "season": league_info.year,
+        "league_id": league_info.league_id,
+        "espn_team_id": _held(state.espn_team_id, "ESPN team"),
+        "member_id": _held(league_info.swid, "ESPN sign-in"),
+        "credentials": _cookies(league_info),
+        "scoring_period_id": _held(state.scoring_period_id, "scoring period"),
+        "add_player_id": add,
+        "drop_player_id": drop,
+        "idempotency_key": key,
+    }
 
 
 class EspnRosterWriter:
@@ -75,7 +94,7 @@ class EspnRosterWriter:
 
 
 class YahooRosterWriter:
-    """Not built yet (docs/YAHOO_PARITY_PLAN.md P6); refuses before anything is sent."""
+    """Not built yet; refuses before anything is sent."""
 
     provider = FantasyProvider.YAHOO
 

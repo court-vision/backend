@@ -15,6 +15,7 @@ from cv_core.db.models.nba.live_player_stats import LivePlayerStats
 from cv_core.db.models.nba.players import Player
 from pipelines.extractors.nba_api import NBAApiExtractor
 from db.base import db_operation
+from services.games_service import _GAME_STATUS_MAP
 from services.providers.blocking import run_blocking_provider
 from schemas.live import LivePlayersResp, ScoreboardResp
 
@@ -113,8 +114,6 @@ async def get_live_scoreboard(request: Request) -> dict:
         log.warning("live_scoreboard_error", error=type(exc).__name__, detail=str(exc)[:200])
         raise ProviderError("nba", "NBA scoreboard unavailable — retry in a minute") from exc
 
-    status_labels = {1: "scheduled", 2: "in_progress", 3: "final"}
-
     return {
         "status": "success",
         "message": f"Scoreboard for {game_date}",
@@ -125,7 +124,7 @@ async def get_live_scoreboard(request: Request) -> dict:
                 {
                     "game_id": g["game_id"],
                     "game_status": g["game_status"],
-                    "game_status_label": status_labels.get(g["game_status"], "unknown"),
+                    "game_status_label": _GAME_STATUS_MAP.get(g["game_status"], "unknown"),
                     "period": g["period"],
                     "game_clock": g["game_clock"],
                 }

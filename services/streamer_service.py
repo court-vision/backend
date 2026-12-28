@@ -8,12 +8,8 @@ from schemas.streamer import (
     StreamerMode
 )
 from cv_core.errors import BadRequestError
-from schemas.common import ApiStatus, LeagueInfo, FantasyProvider
+from schemas.common import ApiStatus, LeagueInfo
 from services.providers import get_provider_adapter
-# Compatibility exports for callers that patch provider clients here.
-from services.espn_service import EspnService
-from services.yahoo_service import YahooService
-from services.player_service import PlayerService
 from services.player_value_service import PlayerValueService
 from db.base import run_db
 from cv_core.schedule_service import (

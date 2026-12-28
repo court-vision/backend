@@ -14,7 +14,7 @@ writer stand-in applies the moves to the day written, so the re-read sees them.
 Before this change a later day's write cost 3 ESPN reads and 3 valuations
 (today's board, that day's, the re-read), and today's write 2 and 2. The
 valuation is the expensive half for a category league: it re-scores the whole
-player pool (~250-400 ms per pass, docs/PERF_AUDIT_2026-10.md).
+player pool (~250-400 ms per pass).
 """
 
 import asyncio

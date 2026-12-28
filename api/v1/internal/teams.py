@@ -3,7 +3,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, Query
 from services.team_service import TeamService
 from schemas.team import TeamAddReq, TeamUpdateReq, TeamGetResp, TeamAddResp, TeamRemoveResp, TeamUpdateResp
-from schemas.common import ApiStatus, FantasyProvider
+from schemas.common import ApiStatus
 from schemas.league import LeagueGetResp, LeagueSyncResp
 from schemas.league_projection import LeagueProjectionResp
 from schemas.league_moves import LeagueMoveReq, LeagueMoveTestResp, LeagueTradesResp

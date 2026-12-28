@@ -36,6 +36,7 @@ from db.models.drafts import DraftPick, DraftSession
 from cv_core.db.models.leagues import League
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
+from cv_core.transformers import normalize_name
 from schemas.common import ApiStatus
 from schemas.draft import (
     DraftKeeper,
@@ -428,7 +429,7 @@ def league_prefill(league: Optional[League]) -> dict:
 
 def _normalize_name(name: Optional[str]) -> str:
     """The `nba.players.name_normalized` rule, so names compare the way lookups do."""
-    return str(name).lower().strip() if name else ""
+    return normalize_name(str(name)) if name else ""
 
 
 def duplicate_pick_of(
@@ -617,6 +618,17 @@ def _pick_resp(pick: DraftPick) -> DraftPickResp:
     )
 
 
+def _room_resp(session: DraftSession, picks: list[DraftPick]) -> DraftSessionResp:
+    """The session with every pick it holds."""
+    return _session_resp(
+        session,
+        used_picks=[p.overall_pick for p in picks],
+        picks=picks,
+        keeper_count=DraftService._keeper_count_of(session),
+        keeper_picks=[p.overall_pick for p in picks if p.source == "keeper"],
+    )
+
+
 def _session_resp(
     session: DraftSession,
     used_picks: Iterable[int],
@@ -785,13 +797,7 @@ class DraftService:
         return DraftSessionResponse(
             status=ApiStatus.SUCCESS,
             message="Draft session fetched",
-            data=_session_resp(
-                session,
-                used_picks=[p.overall_pick for p in picks],
-                picks=picks,
-                keeper_count=DraftService._keeper_count_of(session),
-                keeper_picks=[p.overall_pick for p in picks if p.source == "keeper"],
-            ),
+            data=_room_resp(session, picks),
         )
 
     @staticmethod
@@ -890,13 +896,7 @@ class DraftService:
         return DraftSessionResponse(
             status=ApiStatus.SUCCESS,
             message="Draft session updated",
-            data=_session_resp(
-                session,
-                used_picks=[p.overall_pick for p in picks],
-                picks=picks,
-                keeper_count=DraftService._keeper_count_of(session),
-                keeper_picks=[p.overall_pick for p in picks if p.source == "keeper"],
-            ),
+            data=_room_resp(session, picks),
         )
 
     @staticmethod

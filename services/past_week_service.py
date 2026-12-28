@@ -51,7 +51,7 @@ from schemas.matchup import (
     WeeklyMatchupResp,
 )
 from cv_core import schedule_service
-from services.lineup_snapshot_service import LeagueRef, _load_snapshots, league_ref, public_league_info
+from services.lineup_snapshot_service import LeagueRef, _league_rows, _load_snapshots, league_ref, public_league_info
 from services.matchup_days import (
     DayRosters,
     RosterSide,
@@ -100,19 +100,11 @@ class StoredWeek:
 # ------------------------------- DB (sync; call through run_db) ------------------------------- #
 
 
-def _league(ref: LeagueRef):
-    return (
-        (SnapshotRow.provider == ref.provider)
-        & (SnapshotRow.provider_league_id == ref.provider_league_id)
-        & (SnapshotRow.season == ref.season)
-    )
-
-
 def _team_days(ref: LeagueRef, team_ids: Iterable[int], days: Optional[Iterable[date]] = None) -> list[TeamDay]:
     ids = sorted({int(t) for t in team_ids})
     if not ids:
         return []
-    where = _league(ref) & SnapshotRow.provider_team_id.in_(ids)
+    where = _league_rows(ref) & SnapshotRow.provider_team_id.in_(ids)
     if days is not None:
         wanted = sorted(set(days))
         if not wanted:
@@ -145,7 +137,7 @@ def _own_id(ref: LeagueRef, info: LeagueInfo) -> Optional[int]:
         return None
     row = (
         SnapshotRow.select(SnapshotRow.provider_team_id)
-        .where(_league(ref) & (SnapshotRow.team_name == name))
+        .where(_league_rows(ref) & (SnapshotRow.team_name == name))
         .order_by(SnapshotRow.nba_date.desc())
         .first()
     )

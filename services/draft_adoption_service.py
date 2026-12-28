@@ -30,6 +30,7 @@ from schemas.common import FantasyProvider, LeagueInfo
 from schemas.draft import DraftInitSyncResponse, DraftLeagueAdoption
 from services.draft_service import DraftService, league_pending, lock_room
 from services.espn_service import EspnService
+from services.league_overview import _int
 from services.league_service import LeagueService
 from services.team_service import TeamService
 
@@ -155,10 +156,3 @@ class DraftAdoptionService:
                 DraftSession.team, DraftSession.league, DraftSession.scoring_format, DraftSession.updated_at,
             ])
             return team.team_id, team.league_id
-
-
-def _int(value) -> Optional[int]:
-    try:
-        return int(value)
-    except (TypeError, ValueError):
-        return None

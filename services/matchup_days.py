@@ -10,7 +10,7 @@ category leagues get per-category day totals plus a comparison.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date
 from typing import Any, Callable, Iterable, Optional
 
 from schemas.matchup import (
@@ -103,13 +103,14 @@ def matchup_today(md: Any, fallback: Callable[[], date] = fantasy_today) -> date
 def make_nba_id_resolver(all_roster: Iterable[Any]) -> Callable[[Any], Optional[int]]:
     """Resolve fantasy roster players to nba.players ids: ESPN id first, normalized name second."""
     from cv_core.db.models.nba.players import Player
+    from cv_core.transformers import normalize_name
 
     roster = list(all_roster)
     espn_ids = [p.player_id for p in roster]
     espn_to_nba: dict[int, int] = {}
     if espn_ids:
         espn_to_nba = {p.espn_id: p.id for p in Player.select().where(Player.espn_id.in_(espn_ids))}
-    unresolved = [p.name.lower().strip() for p in roster if p.player_id not in espn_to_nba]
+    unresolved = [normalize_name(p.name) for p in roster if p.player_id not in espn_to_nba]
     name_to_nba: dict[str, int] = {}
     if unresolved:
         # Current players only: nba.players also holds retired namesakes (migration 0031)
@@ -122,7 +123,7 @@ def make_nba_id_resolver(all_roster: Iterable[Any]) -> Callable[[Any], Optional[
         nba_id = espn_to_nba.get(roster_player.player_id)
         if nba_id:
             return nba_id
-        return name_to_nba.get(roster_player.name.lower().strip())
+        return name_to_nba.get(normalize_name(roster_player.name))
 
     return resolve
 

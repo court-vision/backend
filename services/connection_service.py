@@ -32,6 +32,7 @@ from schemas.connections import (
 )
 from services import credential_service
 from services.espn_service import ESPN_ACCOUNT_NOT_FOUND, EspnService
+from services.team_service import _season_of
 from services.providers.http import LEAGUE_NOT_FOUND_CODE
 
 log = get_logger("connections")
@@ -239,13 +240,6 @@ def _tracked_espn_teams(user_id: int) -> list[tuple[int, dict]]:
         if info.get("provider", "espn") == "espn":
             tracked.append((team.team_id, info))
     return tracked
-
-
-def _season_of(info: dict) -> Optional[int]:
-    try:
-        return int(info.get("year"))
-    except (TypeError, ValueError):
-        return None
 
 
 def _mark_tracked(teams: list[EspnAccountTeam], tracked: list[tuple[int, dict]]) -> list[EspnAccountTeam]:

@@ -43,9 +43,11 @@ EXPOSE 8080
 
 # The deployed API runs two worker processes on the same sockets (serve.py), so
 # one page load's requests stop queuing for one core. It ran four from
-# 2026-12-04, but each worker holds its own copy of the app (~0.25 GB), Railway
+# 2026-12-04, but each worker held its own copy of the app (~0.25 GB), Railway
 # bills memory by the minute, and since the league math moved to the features
-# service (Rust) the api's CPU peaks under two cores. The limits below are
+# service (Rust) the api's CPU peaks under two cores. The workers now start as
+# copies of the launcher and share the app it loaded, so one more costs less
+# than half of that (serve.py, share_the_app). The limits below are
 # service totals that each worker takes half of (core/settings.py,
 # share_limits_across_workers): Postgres has 500 connection slots, so each worker
 # runs up to 16 queries at once from a pool of 20, warming 8 at startup; and each

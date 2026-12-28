@@ -7,7 +7,6 @@ that its answer comes back, and that an ask out of shape reads nothing.
 
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import MagicMock
 
 import httpx
 import pytest
@@ -40,15 +39,6 @@ from tests.features_standin import no_service, serve, whole
 
 BODY = {"week": {"matchup_period": 10, "days": [{"day_index": 0, "date": "2026-12-22", "day_type": "today"}]},
         "live": None, "matchup": None, "boards": [None], "today_day": None, "verdicts": []}
-
-
-@pytest.fixture
-def owned(monkeypatch):
-    from api import deps
-    from services import user_sync_service
-    user = MagicMock(); user.user_id = 42
-    monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
-    monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
 
 
 @pytest.fixture
@@ -318,6 +308,7 @@ def test_the_log_lists_the_changes_alone(authed_client, owned, monkeypatch):
     assert asked[1]["limit"] == terminal_reads.LOG_DEFAULT
 
 
+@pytest.mark.api
 @pytest.mark.parametrize("settled, why", [
     ({"status": "executed"}, None),
     ({"status": "executed", "reason": "unverified"}, "sent; ESPN hadn't shown it yet"),

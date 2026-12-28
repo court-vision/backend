@@ -2,9 +2,8 @@
 Service for ownership trend operations.
 """
 
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Optional
-import pytz
 
 from cv_core.logging import get_logger
 from cv_core.season import previous_season

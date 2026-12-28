@@ -2,12 +2,12 @@
 Dime's news tools (the Dime autopilot plan, step 6; services/ai/news.py) and the news
 get_player_status now carries: what each returns, the bounds on what the model may ask
 for, and a roster ESPN won't serve. news_service is stubbed; its queries run against the
-real schema in tests/integration/test_dime_events.py.
+real schema in tests/integration/test_dime_events_integration.py.
 """
 
 import asyncio
 import json
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from types import SimpleNamespace
 
 import pytest

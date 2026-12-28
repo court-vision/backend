@@ -62,6 +62,8 @@ from opentelemetry.trace import SpanKind, StatusCode
 BUCKET_ATTR = "cv.bucket"
 # Set on the server span core/tracing.py opens for each request.
 REQUEST_ATTR = "cv.request"
+# Set beside it on a request the app map's crawl sent (core/app_map_crawl.py).
+CRAWL_ATTR = "cv.crawl"
 # A span's phase of an outside HTTP call (core/http_phases.py lists them).
 PHASE_ATTR = "cv.phase"
 # The phase of a GET that joined an identical one already in flight.
@@ -77,11 +79,6 @@ SERVICE_MS_ATTR = "cv.service_ms"
 APP = "app"
 WAIT = "wait"
 OTHER_HTTP = "other_http"
-BUCKETS = (
-    "espn", "yahoo", "nba", "claude", "clerk", OTHER_HTTP,
-    "features", "sqlmate", "fantasy_writer",
-    "postgres", "redis", WAIT, APP,
-)
 # Buckets that are never an outside call, so their time has no phases.
 _NO_PHASES = frozenset({APP, WAIT})
 # Our own pieces: the time their calls spend in transit is time on our own wire.
@@ -102,9 +99,6 @@ def set_round_trip(bucket: str, ms: Optional[float]) -> None:
     else:
         _round_trips[bucket] = ms
 
-
-def round_trips() -> dict[str, float]:
-    return dict(_round_trips)
 
 # A request with more spans than this (thousands of queries) keeps its first
 # ones; the rest of its time reads as our own code.
@@ -209,12 +203,14 @@ def summarize(
     trips: Optional[Mapping[str, float]] = None,
 ) -> Optional[dict]:
     """The ops.request_timings row for one request, or None for a request no
-    route matched (scanners' 404s would only bury the real routes). `trips`
-    is the round trip per bucket (ms) to estimate wire with; this process's
-    latest by default."""
+    route matched (scanners' 404s would only bury the real routes) and for one
+    the app map's crawl sent (it opens the desks in bursts nobody waits for,
+    which would stand in the numbers for how long people wait). `trips` is the
+    round trip per bucket (ms) to estimate wire with; this process's latest by
+    default."""
     attributes = server.attributes or {}
     route = attributes.get("http.route")
-    if not route or server.start_time is None or server.end_time is None:
+    if not route or attributes.get(CRAWL_ATTR) or server.start_time is None or server.end_time is None:
         return None
     start, end = server.start_time, max(server.end_time, server.start_time)
 

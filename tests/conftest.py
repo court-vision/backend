@@ -133,7 +133,7 @@ def live_snapshot(monkeypatch):
 
     def apply(players, as_of=None):
         snapshot = live_projection.LiveSnapshot(
-            as_of=as_of or date(2026, 11, 4), version="test", players={p.player_id: p for p in players})
+            as_of=as_of or date(2026, 11, 4), players={p.player_id: p for p in players})
         monkeypatch.setattr(live_projection, "kept", lambda season, day: snapshot)
         return snapshot
 

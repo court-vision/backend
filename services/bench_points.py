@@ -38,8 +38,8 @@ from cv_core.db.models.lineup_snapshots import LineupSnapshot as SnapshotRow, Li
 from schemas.common import FantasyProvider, LeagueInfo
 from services.lineup_planner import ACTIVE_SLOT_IDS, IR_SLOT_ID
 from services.lineup_read_service import slot_counts_from_names
-from services.lineup_snapshot_service import LeagueRef, league_ref, public_league_info, slot_name
-from services.past_week_service import NOT_KEPT, NOT_STORED, TeamDay, _league, _own_id, stored_weeks
+from services.lineup_snapshot_service import LeagueRef, _league_rows, league_ref, public_league_info, slot_name
+from services.past_week_service import NOT_KEPT, NOT_STORED, TeamDay, _own_id, stored_weeks
 from services.providers.identity import nba_ids_by_espn_id
 from services.stream_planner import EPS, DayPlayer, best_lineup
 
@@ -150,7 +150,7 @@ def weeks_of(days: Mapping[date, Sequence[Seat]], team_days: list[TeamDay], slot
 def _stored_days(ref: LeagueRef, own_id: int) -> tuple[list[TeamDay], dict[date, list[Seat]], dict[int, int]]:
     """The team's stored days, every player on each, and NBA ids for the players."""
     headers = list(
-        SnapshotRow.select().where(_league(ref) & (SnapshotRow.provider_team_id == own_id))
+        SnapshotRow.select().where(_league_rows(ref) & (SnapshotRow.provider_team_id == own_id))
         .order_by(SnapshotRow.nba_date)
     )
     team_days = [
@@ -166,7 +166,7 @@ def _stored_days(ref: LeagueRef, own_id: int) -> tuple[list[TeamDay], dict[date,
         rows = (
             SnapshotPlayerRow.select(SnapshotPlayerRow, SnapshotRow.nba_date)
             .join(SnapshotRow)
-            .where(_league(ref) & (SnapshotRow.provider_team_id == own_id))
+            .where(_league_rows(ref) & (SnapshotRow.provider_team_id == own_id))
         )
         for row in rows:
             seats.setdefault(row.snapshot.nba_date, []).append(Seat(

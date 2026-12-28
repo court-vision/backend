@@ -1,5 +1,5 @@
 """
-Unit: run_query_stats around a scripted reader (docs/QUERY_STATS_PLAN.md step 2).
+Unit: run_query_stats around a scripted reader.
 
 Coverage decides the default season and refuses seasons outside it; the rows
 come back plain (floats and ISO dates) with `series` for charts, `labels` for

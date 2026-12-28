@@ -52,12 +52,11 @@ from services.draft_service import (
     lock_room,
     matching_keeper,
     pick_for_slot,
-    pick_geometry,
     pick_placement,
     round_of,
     total_picks_of,
     _keepers_of,
-    _session_resp,
+    _room_resp,
 )
 from utils.espn_draft_init import (
     decode_init,
@@ -435,13 +434,7 @@ class DraftSyncService:
 
         picks = DraftService._picks_of(session_id)
         data = DraftInitSyncResp(
-            session=_session_resp(
-                session,
-                used_picks=[p.overall_pick for p in picks],
-                picks=picks,
-                keeper_count=DraftService._keeper_count_of(session),
-                keeper_picks=[p.overall_pick for p in picks if p.source == "keeper"],
-            ),
+            session=_room_resp(session, picks),
             espn_league_id=header.espn_league_id,
             espn_team_id=header.espn_team_id,
             draft_state=header.draft_state,

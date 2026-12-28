@@ -28,8 +28,10 @@ import pytest
 
 from cv_core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
 from core.settings import settings
+from schemas.ai import AiTurnStatus, AiTurnText
 from services.ai import agent, agent_service, conversations, display, spend
 from services.ai.tools import ToolOutcome
+from tests.ai_events import as_said
 
 
 # ---- scripted stream ----
@@ -180,6 +182,8 @@ def _run(turn, header_line="[Today is Tuesday 2026-10-13.]"):
         if item is None:
             events.append(("<closed>", {}))
         else:
+            if item[1].get("type") not in ("proposal", "decision", "ask"):    # stubs here, held to it where they are built
+                as_said(*item)
             events.append(item)
     return events
 
@@ -248,6 +252,41 @@ class TestTurn:
         assert len(recorded.rows[0]["messages"]) == 2
         assert history.messages == earlier
 
+    def test_a_turn_s_opening_lookups_are_made_before_its_first_step(self, agent_on, recorded, monkeypatch):
+        board = {"team_id": 22, "tonight": {"swaps": [{"gain": 6.4}]}, "notes": [{"text": "Duren, 88 a game"}],
+                 "decisions": [{"summary": "Hold at 77"}]}
+        calls = _tools(monkeypatch, {"get_checkin_board": board})
+        fake = _client(monkeypatch, [msg("end_turn", text("One swap is worth 6.4, not 88 or 77."))])
+        turn = _turn(message="[Morning check-in]")
+        turn.opening = (("get_checkin_board", {"team_id": 22}),)
+
+        _run(turn)
+
+        assert calls == [("get_checkin_board", {"team_id": 22}, 42)] and turn.asked
+        # The model finds it made the call itself: the result is a tool's (data), never the user's words
+        asked, made, given = fake.calls[0]["messages"]
+        assert asked["content"].endswith("[Morning check-in]") and made["role"] == "assistant"
+        call, result = made["content"][0], given["content"][0]
+        assert call == {"type": "tool_use", "id": call["id"], "name": "get_checkin_board", "input": {"team_id": 22}}
+        assert result["type"] == "tool_result" and result["tool_use_id"] == call["id"]
+        assert json.loads(result["content"]) == {"result_id": "r1", **board}
+        assert ", " not in result["content"].replace("Duren, 88", "")            # no spaces to pay for
+        row = recorded.rows[0]
+        assert row["messages"][:3] == [asked, made, given] and row["results"]["r1"]["tool"] == "get_checkin_board"
+        # The board's figures are sources; the notes and calls on it are the agent's own words
+        assert row["ungrounded_numbers"] == 2
+
+    def test_a_turn_stopped_in_its_opening_lookups_never_asked_the_model(self, agent_on, recorded, monkeypatch):
+        async def stopped(turn, emit):
+            raise asyncio.CancelledError
+        monkeypatch.setattr(agent, "_open", stopped)
+        fake = _client(monkeypatch, [])
+        turn = _turn(message="[Event check-in]")
+        turn.opening = (("get_checkin_board", {"team_id": 22}),)
+        with pytest.raises(asyncio.CancelledError):
+            _run(turn)
+        assert not turn.asked and fake.calls == [] and recorded.rows[0]["cost_micros"] == 0
+
     def test_lookups_get_result_ids_and_a_table_is_built_from_them(self, agent_on, recorded, monkeypatch):
         calls = _tools(monkeypatch, {"get_matchup": MATCHUP})
         fake = _client(monkeypatch, [
@@ -268,7 +307,7 @@ class TestTurn:
         block = next(e[1] for e in events if e[0] == "block")
         assert block["rows"] == [["Walker Kessler", 2.4, 4], ["Jalen Duren", 1.8, 3]]
         assert block["id"] == "t1" and block["tools"] == ["get_matchup"]
-        assert ("status", {"text": "Checking your matchup.", "kind": "note"}) in events
+        assert ("status", {"text": "Checking your matchup.", "kind": "note", "tool": None}) in events
         assert ("status", {"text": "Reading your matchup", "kind": "tool", "tool": "get_matchup"}) in events
         # Each step after the first says so, so a finished table never leaves "Building a table" up
         names = [(e, d.get("text")) for e, d in events if e in ("status", "block")]
@@ -520,7 +559,7 @@ class TestTurn:
 
         assert turn.failed_tools == ["query_stats"]
         assert turn.tool_chars["query_stats"] == len("Database unavailable")
-        assert turn.tool_chars["get_matchup"] == 2 * len('{"result_id": "r1", "rows": []}')
+        assert turn.tool_chars["get_matchup"] == 2 * len('{"result_id":"r1","rows":[]}')
 
     def test_the_answer_tools_have_a_limit_of_their_own(self, agent_on, recorded, monkeypatch):
         monkeypatch.setattr(settings, "ai_agent_max_tool_calls", 1)
@@ -692,10 +731,10 @@ class TestProgress:
     def test_the_emitter_keeps_what_the_desk_would_show_now(self):
         emit = agent.Emitter()
         assert (emit.status, emit.sent) == ("Thinking", 0)
-        emit("status", {"text": "Reading your matchup", "kind": "tool", "tool": "get_matchup"})
-        emit("block", {"type": "table", "id": "t1"})
+        emit(AiTurnStatus(text="Reading your matchup", kind="tool", tool="get_matchup"))
+        emit({"type": "table", "id": "t1"})
         assert emit.status == "Reading your matchup"
-        emit("text", {"delta": "Duren"})
+        emit(AiTurnText(delta="Duren"))
         assert (emit.status, emit.sent) == (None, 3)
 
     def test_a_user_s_turn_saves_what_it_has_shown_and_stops_before_its_row(self, agent_on, progress_log,
@@ -744,9 +783,9 @@ class TestProgress:
             turn = _turn()
             turn.pending_since = NOW
             task = asyncio.create_task(agent._keep_progress(turn, emit))
-            emit("status", {"text": "Reading your matchup", "kind": "tool"})
+            emit(AiTurnStatus(text="Reading your matchup", kind="tool"))
             await asyncio.sleep(0.05)
-            emit("text", {"delta": "Duren"})
+            emit(AiTurnText(delta="Duren"))
             await asyncio.sleep(0.05)
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
@@ -1056,6 +1095,24 @@ class TestShowTable:
             rows("players.name", "name")
         with pytest.raises(display.DisplayError, match="no rows to show"):
             rows("players.lines.last_30", "name")
+
+    def test_a_table_of_bare_rows_shows_by_its_columns_wherever_it_sits(self):
+        picks = {"columns": ["name", "gain"], "rows": [["Wemby", 12.5], ["B", 3.0]]}
+        cards = {"line_columns": ["line", "pts"], "players": [{"name": "Wemby", "lines": [["season", 25.0]]}]}
+        data = {"r1": {"tool": "weigh_pickups", "input": {}, "data": {"team_id": 22, **picks}},
+                "r2": {"tool": "get_checkin_board", "input": {}, "data": {"pickups": picks, "players": cards}}}
+
+        def rows(rid, path, *columns):
+            return display.show_table({"result_ids": [rid], "columns": list(columns), "title": "x",
+                                       **({"rows": path} if path else {})}, data, "t1").block["rows"]
+
+        for rid, path in (("r1", None), ("r1", "rows"), ("r2", "pickups"), ("r2", "pickups.rows")):
+            assert rows(rid, path, "name", "gain") == [["Wemby", 12.5], ["B", 3.0]]
+        assert rows("r2", "players.players.lines.season", "name", "pts") == [["Wemby", 25.0]]
+        # A row is named by its first value, a player_id as a number or not
+        data["r3"] = {"tool": "weigh_pickups", "input": {}, "data": {"pickups": {
+            "columns": ["player_id", "name"], "rows": [[1641705, "Wemby"], [201, "B"]]}}}
+        assert rows("r3", "pickups.1641705", "name") == [["Wemby"]]
 
     def test_an_unknown_result_or_column_is_refused_with_what_exists(self):
         with pytest.raises(display.DisplayError, match="No result r9"):
@@ -1463,15 +1520,27 @@ class TestStartTurn:
         assert follow_up.tools is agent.CHECKIN_TOOLS and follow_up.allowed == agent.CHECKIN_ALLOWED
         assert follow_up.checkin_id is None and follow_up.limits == agent.Limits.chat()
         # Every list keeps the prefix it had: the desk's and the check-in's add the asks at their end, and the
-        # desk's alone the league engine's reads and the audit's next three after them. get_players ends both
+        # desk's alone the league engine's reads and the audit's next three after them. get_players and
+        # weigh_pickups end both
         base = [t["name"] for t in agent._BASE]
         assert [t["name"] for t in agent.TOOLS] == [*base, "schedule_ask", "cancel_ask",
                                                      "get_league_outlook", "test_move", "find_trades",
                                                      "get_ownership_trends", "get_injury_beneficiaries",
-                                                     "get_bench_points", "get_players"]
+                                                     "get_bench_points", "get_players", "weigh_pickups"]
         assert [t["name"] for t in agent.CHECKIN_TOOLS] == [*base, "log_decision", "schedule_ask", "cancel_ask",
-                                                             "get_players"]
+                                                             "get_players", "weigh_pickups", "get_checkin_board"]
+        assert "get_checkin_board" not in agent.ALLOWED
         assert "log_decision" not in agent.ALLOWED and {"schedule_ask", "cancel_ask"} <= agent.CHECKIN_ALLOWED
+
+    def test_a_check_in_s_own_run_has_only_the_tools_its_calls_use(self):
+        full, lean = ([t["name"] for t in listed] for listed in (agent.CHECKIN_TOOLS, agent.CHECKIN_RUN_TOOLS))
+        assert lean == [name for name in full if name in agent.CHECKIN_RUN_ALLOWED]      # the same order
+        assert agent.CHECKIN_RUN_ALLOWED == agent.CHECKIN_ALLOWED - agent._NOT_IN_A_RUN
+        assert agent._NOT_IN_A_RUN <= set(full)                                          # no name that is gone
+        # What its steps and its board send it to, and every tool that makes a call or a note
+        assert {"get_players", "weigh_pickups", "get_lineup", "get_matchup", "get_automations", "get_league",
+                "get_player_news", "propose_lineup", "propose_move", "steer", "set_lane", "cancel_pickup",
+                "log_decision", "recall", "remember", "revise", "forget", "get_checkin_board"} <= agent.CHECKIN_RUN_ALLOWED
 
     def test_off_and_invite_only_come_first(self, service_stubs, monkeypatch):
         monkeypatch.setattr(settings, "ai_agent_user_ids", [])

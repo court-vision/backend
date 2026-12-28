@@ -430,7 +430,7 @@ async def name_prices(players: Iterable[tuple[str, Optional[str]]], resolved: An
                       today: Optional[date] = None,
                       context: Optional[Mapping[str, Any]] = None) -> RosterPrices:
     """`roster_prices` for a provider with no ESPN ids (Yahoo): players by normalized name
-    (`player_service._normalize_name`) with their NBA team, under the league's resolved scoring,
+    (`cv_core.transformers.normalize_name`) with their NBA team, under the league's resolved scoring,
     keyed by the name. A name shared by two players in play resolves by the team
     (`nba_ids_by_name_and_team`); one the team doesn't settle has no NBA id, so no price. Raises
     `unavailable()` when the service can't answer."""

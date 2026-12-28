@@ -1,5 +1,5 @@
 """
-Schemas for the AI layer (docs/AI_LAYER_PLAN.md).
+Schemas for the AI layer.
 
 The answer is prose, but everything around it is structured on purpose: the
 tool calls say which Court Vision lookups the answer rests on.
@@ -341,6 +341,54 @@ class AiBlockPart(ApiModel):
 
 
 AiPart = Annotated[Union[AiTextPart, AiBlockPart], Field(discriminator="kind")]
+
+
+# ---- a turn as it happens: the events of its stream (services/ai/agent.py) ----
+
+class AiTurnStatus(ApiModel):
+    """What the agent is doing."""
+
+    text: str
+    kind: Literal["tool", "note", "step"] = Field(..., description="tool (a lookup) · note (the agent's own progress "
+                                                                   "note) · step (each step after the first starts, "
+                                                                   "when whatever the last status said is done)")
+    tool: Optional[str] = Field(default=None, description="Which lookup, for a tool")
+
+
+class AiTurnText(ApiModel):
+    """More of the answer's prose, as it is written."""
+
+    delta: str
+
+
+class AiTurnError(ApiModel):
+    """The turn failed."""
+
+    code: str = Field(..., description="AI_DECLINED, AI_TIMEOUT, AI_INCOMPLETE, AI_BUSY, ...")
+    message: str
+
+
+class AiTurnSpend(ApiModel):
+    """The caller's month so far, this turn included."""
+
+    month_usd: float
+    cap_usd: float
+
+
+class AiTurnDone(ApiModel):
+    """The turn is over: always the last event."""
+
+    turn_id: Optional[int] = Field(None, description="Its row; null when it couldn't be written")
+    outcome: str = Field(..., description="ok, or the code of the error that ended it")
+    cost_usd: float
+    model_calls: int
+    duration_ms: int
+    spend: Optional[AiTurnSpend] = Field(None, description="Null when it couldn't be read")
+
+
+# What each event is called, and what its data is. A block is one of the answer's, as its parts keep it
+AI_TURN_EVENTS: dict[str, Any] = {"status": AiTurnStatus, "text": AiTurnText, "block": AiBlock, "error": AiTurnError,
+                                  "done": AiTurnDone}
 
 
 class AiTurnView(ApiModel):

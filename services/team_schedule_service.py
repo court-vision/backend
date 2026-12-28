@@ -2,7 +2,7 @@
 Service for NBA team schedule operations.
 """
 
-from datetime import date, timedelta
+from datetime import timedelta
 
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import nba_date_et

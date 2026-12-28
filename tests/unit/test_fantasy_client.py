@@ -35,7 +35,6 @@ from services import league_projection_service as lps
 from services import league_values_service as lvs
 from services import optimizer_client as oc
 from services import optimizer_shadows
-from services.live_projection import Run
 from tests.features_standin import heard, stand_in, whole
 
 pytestmark = pytest.mark.unit
@@ -60,12 +59,9 @@ def rows():
     return optimizer_shadows._take(100)
 
 
-def proj(name, team, value, *, nba=None, espn=None, projected=True, chance=1.0, unplayed=False, slot=None,
-         slots=("PG", "UT")):
-    timeline = (Run(first=MON, last=MON + timedelta(days=30), games=12, chance=0.9),) if projected else ()
-    return lp.ProjPlayer(name=name, team=team, value=value, slots=frozenset(slots), timeline=timeline,
-                         chance=chance, player_id=nba, projected=projected, slot=slot, unplayed=unplayed,
-                         espn_id=espn)
+def proj(name, team, *, nba=None, espn=None, projected=True, unplayed=False, slot=None, slots=("PG", "UT")):
+    return lp.ProjPlayer(name=name, team=team, slots=frozenset(slots), player_id=nba, projected=projected,
+                         slot=slot, unplayed=unplayed, espn_id=espn)
 
 
 WEEKS = [lp.DatedWeek(number=n, start=MON + timedelta(days=7 * (n - 1)), days=tuple(frozenset() for _ in range(7)))
@@ -73,9 +69,9 @@ WEEKS = [lp.DatedWeek(number=n, start=MON + timedelta(days=7 * (n - 1)), days=tu
 
 
 def small_league(today_left=None):
-    wemby = proj("Victor Wembanyama", "SA", 52.0, nba=1641705, espn=5104157, slot="UT")
-    out = proj("Out Guy", "NO", 20.0, nba=None, espn=77, projected=False, chance=0.0, slot="BE")
-    rookie = proj("Rookie", "GS", 15.0, nba=9, espn=78, projected=False, chance=0.0, unplayed=True, slot="IR")
+    wemby = proj("Victor Wembanyama", "SA", nba=1641705, espn=5104157, slot="UT")
+    out = proj("Out Guy", "NO", nba=None, espn=77, projected=False, slot="BE")
+    rookie = proj("Rookie", "GS", nba=9, espn=78, projected=False, unplayed=True, slot="IR")
     return lp.League(
         rosters=(lp.Roster(1, "Atlas", (wemby, out, rookie)),),
         standings=(lp.Standing(league_team_id=1, team_name="Atlas", rank=1, wins=3, losses=1, ties=0,
@@ -87,7 +83,7 @@ def small_league(today_left=None):
 
 
 def test_the_request_names_each_player_as_the_engine_knows_him():
-    free = proj("Free", "PHO", 11.0, nba=5, espn=99)
+    free = proj("Free", "PHO", nba=5, espn=99)
     req = fc.league_request(small_league({"SA": 0.5, "SAS": 0.25, "NO": 1.0}), WEEKS, MON, {"pts": 1.0}, seed=42,
                             runs=500, free_agents=[free])
     heard(features.LEAGUE_PROJECTION, req)

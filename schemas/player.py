@@ -1,4 +1,3 @@
-from pydantic import BaseModel
 from typing import List, Optional
 from .common import ApiModel, BaseResponse
 # One game-log model, shared. Two of them, named alike, made the OpenAPI export

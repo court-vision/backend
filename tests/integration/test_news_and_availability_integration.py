@@ -206,7 +206,7 @@ def test_0062_a_claim_is_kept_once_per_item_and_player_and_goes_with_its_item(pl
     assert stored.cost_usd == pytest.approx(0.000017304) and stored.created_at is not None
 
     # A question the model refused leaves its columns empty; the row still says the item was read.
-    other = Player.create(id=203999, espn_id=3112335, name="Nikola Jokić", name_normalized="nikola jokić",
+    other = Player.create(id=203999, espn_id=3112335, name="Nikola Jokić", name_normalized="nikola jokic",
                           created_at=datetime.utcnow(), updated_at=datetime.utcnow())
     refused = NewsClaim.create(news_item=item, player=other, game_date=date(2026, 10, 21), game_id="0022600017",
                                claimed_at=NOW, model="typesafe/jev-1.14-20261014")

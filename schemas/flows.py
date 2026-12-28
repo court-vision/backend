@@ -41,6 +41,8 @@ type NewsItemId = Annotated[int, Field(gt=0, description="a stored news item (nb
 type EspnDayId = Annotated[int, Field(gt=0, description="a day of the season in ESPN's count (its scoringPeriodId)")]
 type PickupId = Annotated[int, Field(gt=0, description="a scheduled pickup (usr.scheduled_pickups.id)")]
 type LaneId = Annotated[int, Field(gt=0, description="a stream lane (usr.stream_lanes.id)")]
+type LeagueId = Annotated[int, Field(gt=0, description="a fantasy league as Court Vision keeps it (usr.leagues.id), not "
+                                                       "ESPN's number for it")]
 type AskId = Annotated[int, Field(gt=0, description="something a user asked Dime to do at a time (usr.ai_asks.id)")]
 type ConversationId = Annotated[int, Field(gt=0, description="a conversation with Dime (usr.ai_conversations.id)")]
 
@@ -443,6 +445,16 @@ class Told(Message):
     """when it looks"""
 
 
+# ------------------------------- leagues ------------------------------- #
+
+
+class OpenLeague(Message):
+    """Somebody has a league open."""
+
+    until: AwareDatetime
+    """how long that holds; said again while they do"""
+
+
 # ------------------------------- the calendar ------------------------------- #
 
 
@@ -590,7 +602,10 @@ ACCOUNT_SAVE = Command("Account", "save", SaveSettings, SettingsAnswer,
                        "the account's own settings reach every team of the user's, so one save at a time.")
 CALENDAR_LOOK = Command("Calendar", "look", Look, Told,
                         "Have a job of the calendar look now: a team was added, say, which pre-game doesn't know yet.")
+LEAGUE_OPEN = Command("League", "open", OpenLeague, Told,
+                      "Somebody has the league open: ask ESPN whether it has changed every few seconds until then. The "
+                      "key is the league's id.")
 
 # Every command the backend sends, for the contract.
 COMMANDS: tuple[Command, ...] = (PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE, ASK_SCHEDULE, ASK_CANCEL,
-                                 ASK_LOOK, TEAM_LOOK, ACCOUNT_SAVE, CALENDAR_LOOK)
+                                 ASK_LOOK, TEAM_LOOK, ACCOUNT_SAVE, CALENDAR_LOOK, LEAGUE_OPEN)

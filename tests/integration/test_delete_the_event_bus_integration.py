@@ -1,5 +1,5 @@
 """
-Integration: migration 0085 (the event bus deleted, step 6 of Backboard row `restate-flows`) against the real
+Integration: migration 0095 (the event bus deleted, step 6 of Backboard row `restate-flows`) against the real
 schema: no trigger, function or table of it is left and nothing else in `ops` went, and its rollback puts back
 what a gofer or data-platform build from before it names itself.
 """
@@ -14,8 +14,8 @@ from db.migrate import MIGRATIONS_DIR
 
 pytestmark = [pytest.mark.integration]
 
-FORWARD = (Path(MIGRATIONS_DIR) / "0085__delete_the_event_bus.sql").read_text()
-ROLLBACK = (Path(MIGRATIONS_DIR) / "0085__delete_the_event_bus.rollback.sql").read_text()
+FORWARD = (Path(MIGRATIONS_DIR) / "0095__delete_the_event_bus.sql").read_text()
+ROLLBACK = (Path(MIGRATIONS_DIR) / "0095__delete_the_event_bus.rollback.sql").read_text()
 KEPT = {"request_timings", "browser_timings", "optimizer_shadows"}
 BUS = {"events", "events_handled", "event_answers"}
 
@@ -25,12 +25,14 @@ def rows(sql, args=()):
 
 
 def tables():
-    return {t for (t,) in rows("SELECT tablename FROM pg_tables WHERE schemaname = 'ops'")}
+    """What `ops` holds beside the metrics (migration 0089), whose points have a table a day."""
+    return {t for (t,) in rows("SELECT tablename FROM pg_tables WHERE schemaname = 'ops'"
+                               " AND tablename !~ '^metric' AND tablename <> 'alerts'")}
 
 
 def functions():
     return {f for (f,) in rows("SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
-                               " WHERE n.nspname = 'ops'")}
+                               " WHERE n.nspname = 'ops' AND p.proname !~ '^metric'")}
 
 
 def triggers():

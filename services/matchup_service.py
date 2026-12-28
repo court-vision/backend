@@ -3,6 +3,7 @@ from types import SimpleNamespace
 
 from core.live_age import live_age_ms
 from cv_core.logging import get_logger
+from cv_core.transformers import normalize_name
 from core.settings import settings
 from services import matchup_hold
 from services.matchup_days import comparison_to_schema, nba_today as _nba_today, score_stat_row
@@ -11,9 +12,6 @@ from services.scoring.resolver import resolve_scoring_for_team
 from schemas.matchup import CategoryTeamScore
 from services.providers import get_provider_adapter
 from services.matchup_history_service import MatchupHistoryService
-# Compatibility exports for tests/scripts that patch provider clients at this module boundary.
-from services.espn_service import EspnService
-from services.yahoo_service import YahooService
 from services.team_service import TeamService
 from schemas.matchup import (
     MatchupResp,
@@ -22,10 +20,6 @@ from schemas.matchup import (
     LiveMatchupTeam,
     LiveMatchupPlayer,
     PlayerLiveStats,
-    DailyMatchupData,
-    DailyMatchupTeam,
-    DailyMatchupPlayerStats,
-    DailyMatchupFuturePlayer,
 )
 from schemas.common import ApiStatus
 from cv_core.db.models.stats.daily_matchup_score import DailyMatchupScore
@@ -96,7 +90,7 @@ class MatchupService(MatchupHistoryService):
             stat.player.espn_id: MatchupService._live_stat_snapshot(stat)
             for stat in LiveStatsModel.get_live_stats_by_espn_ids(espn_ids, overlay_date)
         }
-        unresolved = [name for name in names if name.lower().strip() not in {s.name_normalized for s in by_espn.values()}]
+        unresolved = [name for name in names if normalize_name(name) not in {s.name_normalized for s in by_espn.values()}]
         by_name = {
             stat.player.name_normalized: MatchupService._live_stat_snapshot(stat)
             for stat in LiveStatsModel.get_live_stats_by_names(unresolved, overlay_date)
@@ -113,7 +107,7 @@ class MatchupService(MatchupHistoryService):
         Get current matchup data for a saved team.
 
         Args:
-            user_id: The user's ID (for authorization)
+            user_id: Not read here: the caller checks that the team is this user's
             team_id: The saved team's ID
             avg_window: Averaging window for projections
 
@@ -281,7 +275,7 @@ class MatchupService(MatchupHistoryService):
         def build_live_roster(roster) -> list[LiveMatchupPlayer]:
             result = []
             for p in roster:
-                stat = espn_id_to_live.get(p.player_id) or name_to_live.get(p.name.lower().strip())
+                stat = espn_id_to_live.get(p.player_id) or name_to_live.get(normalize_name(p.name))
                 live_overlay = None
                 if stat:
                     live_rows[p.player_id] = stat

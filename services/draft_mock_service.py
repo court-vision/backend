@@ -82,7 +82,7 @@ from services import fantasy_client
 from services.draft_board_service import BoardSession, DraftBoardService
 from services.draft_service import (
     DraftService,
-    _session_resp,
+    _room_resp,
     draft_front,
     lock_room,
     next_pick_for_slot,
@@ -425,13 +425,7 @@ class DraftMockService:
 
         stored = DraftService._picks_of(session_id)
         data = MockAdvanceResp(
-            session=_session_resp(
-                session,
-                used_picks=[p.overall_pick for p in stored],
-                picks=stored,
-                keeper_count=DraftService._keeper_count_of(session),
-                keeper_picks=[p.overall_pick for p in stored if p.source == "keeper"],
-            ),
+            session=_room_resp(session, stored),
             picks_made=len(result.picks),
             until=until,
             from_pick=geometry.front,

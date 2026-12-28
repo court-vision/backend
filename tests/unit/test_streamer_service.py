@@ -5,16 +5,18 @@ import asyncio
 from datetime import date
 
 import pytest
+from cv_core.transformers import normalize_name
 
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp, TeamDataResp
 from schemas.streamer import StreamerMode
 from services import streamer_service as ss
-from services.player_service import _normalize_name
 from services.player_value_service import ValueResult
 from services.scoring.resolver import ResolvedScoring
 from services.streamer_service import StreamerService
+from services.espn_service import EspnService
 from services.providers import identity
+from services.yahoo_service import YahooService
 
 MATCHUP = {
     "matchup_number": 3,
@@ -55,10 +57,10 @@ def stubbed(monkeypatch):
     async def direct_run_db(operation_name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    def fake_avg_points_for(scoring, *, espn_ids=None, names=None, days=14, recent=False):
+    def fake_avg_points_for(scoring, *, espn_ids=None, names=None, days=14):
         state["value_calls"].append((scoring, espn_ids, names, days))
         if names is not None:
-            return {_normalize_name(name): ValueResult(48.5, "rolling") for name, _ in names}
+            return {normalize_name(name): ValueResult(48.5, "rolling") for name, _ in names}
         return {eid: state["values"].get(eid, ValueResult(None, None)) for eid in espn_ids}
 
     monkeypatch.setattr(ss, "run_db", direct_run_db)
@@ -81,7 +83,7 @@ def stubbed(monkeypatch):
 def _espn_fas(monkeypatch, fas):
     async def fake_fas(li, count):
         return TeamDataResp(status=ApiStatus.SUCCESS, message="ok", data=fas)
-    monkeypatch.setattr(ss.EspnService, "get_free_agents", staticmethod(fake_fas))
+    monkeypatch.setattr(EspnService, "get_free_agents", staticmethod(fake_fas))
 
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="T", year=2027)
@@ -173,7 +175,7 @@ def test_no_matchup_on_the_calendar_is_an_empty_success(stubbed, monkeypatch):
     monkeypatch.setattr(ss, "get_streaming_matchup", lambda *a, **k: None)
     called = []
     _espn_fas(monkeypatch, [])
-    monkeypatch.setattr(ss.EspnService, "get_free_agents", staticmethod(lambda *a, **k: called.append(1)))
+    monkeypatch.setattr(EspnService, "get_free_agents", staticmethod(lambda *a, **k: called.append(1)))
 
     resp = asyncio.run(StreamerService.find_streamers(ESPN))
     assert resp.status == ApiStatus.SUCCESS and resp.data is None and called == []
@@ -187,7 +189,7 @@ def test_yahoo_accented_names_resolve_their_average(stubbed, monkeypatch):
     async def fake_fas(li, count, team_id):
         return TeamDataResp(status=ApiStatus.SUCCESS, message="ok", data=fas)
 
-    monkeypatch.setattr(ss.YahooService, "get_free_agents", staticmethod(fake_fas))
+    monkeypatch.setattr(YahooService, "get_free_agents", staticmethod(fake_fas))
 
     li = LeagueInfo(provider=FantasyProvider.YAHOO, league_id=1, team_name="T", year=2027, yahoo_team_key="466.l.1.t.1")
     resp = asyncio.run(StreamerService.find_streamers(li, mode=StreamerMode.WEEK, team_id=5))

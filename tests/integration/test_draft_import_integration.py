@@ -17,7 +17,6 @@ import pytest
 
 from cv_core.errors import BadRequestError, ConflictError
 from db.models.drafts import DraftPick, DraftSession
-from cv_core.db.models.teams import Team
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.draft import DraftPickCreate, DraftSessionCreate
 from services.draft_import_service import DraftImportService
