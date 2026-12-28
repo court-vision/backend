@@ -129,6 +129,19 @@ async def push_key() -> Optional[str]:
     return _push_key
 
 
+async def push_key_if_read() -> Optional[str]:
+    """`push_key` for what doesn't rest on it, such as turning push off: None too while the notification service can't be
+    reached. `can_send` tells the two apart."""
+    try:
+        return await push_key()
+    except NotifierUnavailable:
+        return None
+
+
+def can_send() -> bool:
+    return bool(settings.notifier_url)
+
+
 async def try_device(user_id: int, device_id: int) -> bool:
     """Whether the device took a test push. One that its push service says is gone is dropped by the notification service,
     as an alert would drop it. Raises NotifierUnavailable."""

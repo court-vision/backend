@@ -103,7 +103,7 @@ class PushStateResp(ApiModel):
     alerts go out, and its devices."""
     # There is a notification service to send them; without one push can't be turned on
     enabled: bool
-    # The browser's applicationServerKey (base64url)
+    # The browser's applicationServerKey (base64url). Also None after a device is turned off while that service is down
     public_key: Optional[str] = None
     delivery: Delivery = "email"
     devices: list[PushDeviceResp] = Field(default_factory=list)

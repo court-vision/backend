@@ -38,7 +38,7 @@ from schemas.notifications import (
     PushTestResponse,
 )
 from services import settings_flow
-from services.notifier_client import push_key, try_device
+from services.notifier_client import NotifierUnavailable, can_send, push_key, push_key_if_read, try_device
 from services.push_endpoints import is_push_endpoint
 
 # Devices an account keeps; turning push on in one more drops the oldest
@@ -197,7 +197,7 @@ async def delete_team_preference(
 
 # ------------------------------- push devices ------------------------------- #
 # `public_key` is what a browser subscribes with, None while push is off. It is a dependency, so it is read before the
-# route opens its database connection.
+# route opens its database connection. Turning push off never waits on the notification service being up.
 
 
 def _device(row: PushSubscription) -> PushDeviceResp:
@@ -212,7 +212,7 @@ def _devices(user_id: int) -> list[PushSubscription]:
 def _state(user_id: int, public_key: Optional[str]) -> PushStateResp:
     prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)
     return PushStateResp(
-        enabled=public_key is not None,
+        enabled=can_send(),
         public_key=public_key,
         delivery=(prefs.delivery if prefs is not None else None) or "email",
         devices=[_device(row) for row in _devices(user_id)],
@@ -284,7 +284,7 @@ def add_push_device(req: PushDeviceReq, user: UserContext = Depends(get_db_user)
 @router.post("/push/devices/remove", response_model=PushStateResponse)
 @db_operation("notifications.push_remove_device")
 def remove_push_device(req: PushEndpointReq, user: UserContext = Depends(get_db_user),
-                       public_key: Optional[str] = Depends(push_key)):
+                       public_key: Optional[str] = Depends(push_key_if_read)):
     """Turn push off for one of the account's devices (the browser unsubscribes itself). The delivery
     stays as chosen: Push with no device left emails."""
     PushSubscription.delete().where(
@@ -301,6 +301,14 @@ def _test_targets(user_id: int, endpoint: Optional[str]) -> list[PushSubscriptio
     return list(query.order_by(PushSubscription.id))
 
 
+async def _tried(user_id: int, device_id: int) -> Optional[bool]:
+    """Whether the device took a test push, None where the notification service couldn't be reached for it."""
+    try:
+        return await try_device(user_id, device_id)
+    except NotifierUnavailable:
+        return None
+
+
 @router.post("/push/test", response_model=PushTestResponse)
 async def test_push(req: PushTestReq, user: UserContext = Depends(get_db_user),
                     public_key: Optional[str] = Depends(push_key)):
@@ -312,13 +320,15 @@ async def test_push(req: PushTestReq, user: UserContext = Depends(get_db_user),
     if not devices:
         raise NotFoundError("PUSH_NO_DEVICE", "No device has push alerts on" if req.endpoint is None
                             else "Push alerts aren't on for this device")
-    took = await asyncio.gather(*(try_device(user.user_id, device.id) for device in devices))
+    took = await asyncio.gather(*(_tried(user.user_id, device.id) for device in devices))
+    if all(ok is None for ok in took):
+        raise NotifierUnavailable()
     rows = await run_db("notifications.push_test_rows", _devices, user.user_id)
     # One that didn't take it and whose row went with it is gone; the rest failed
     left = {row.id for row in rows}
     missed = [device.id for device, ok in zip(devices, took) if not ok]
     data = PushTestResp(
-        sent=sum(took),
+        sent=sum(1 for ok in took if ok),
         failed=sum(1 for device_id in missed if device_id in left),
         gone=sum(1 for device_id in missed if device_id not in left),
         devices=[_device(row) for row in rows],

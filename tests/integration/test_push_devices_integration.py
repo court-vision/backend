@@ -12,13 +12,18 @@ import asyncio
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from fastapi.testclient import TestClient
 
+from api.deps import get_db_user
 from api.v1.internal import notifications as route
 from cv_core.errors import BadRequestError, NotFoundError
 from cv_core.db.models.notifications import NotificationPreference, PushSubscription
 from cv_core.db.models.users import User
 from schemas.notifications import NotificationPreferenceReq, PushDeviceReq, PushEndpointReq, PushTestReq
+from services.notifier_client import NotifierUnavailable
+from tests.api.conftest import make_test_app
 from tests.notifier_standin import PUBLIC_KEY, stand_in
 
 pytestmark = [pytest.mark.integration]
@@ -170,6 +175,24 @@ def test_turning_one_device_off_leaves_the_rest_and_the_choice(notifier):
     assert PushSubscription.select().where(PushSubscription.endpoint == endpoint(3)).exists()
 
 
+def test_turning_a_device_off_works_while_the_notification_service_is_down(notifier):
+    user = _user(1)
+    add(user, 1)
+    notifier.failures = [httpx.ConnectError("refused")] * 2
+    app = make_test_app()
+    app.dependency_overrides[get_db_user] = lambda: user
+    try:
+        with TestClient(app) as client:
+            assert client.get("/v1/internal/notifications/push").status_code == 503
+            gone = client.post("/v1/internal/notifications/push/devices/remove", json={"endpoint": endpoint(1)})
+    finally:
+        app.dependency_overrides.clear()
+    assert gone.status_code == 200, gone.text
+    # Push is still a thing here, only its key is missing for now
+    assert gone.json()["data"] == {"enabled": True, "public_key": None, "delivery": "both", "devices": []}
+    assert PushSubscription.select().count() == 0
+
+
 def test_a_test_push_is_tried_on_each_device_and_a_gone_one_is_told_from_a_failed_one(notifier, monkeypatch):
     user = _user(1)
     ids = {d.endpoint: d.id for d in [add(user, n) for n in (1, 2, 3)][-1].devices}
@@ -195,3 +218,16 @@ def test_a_test_push_is_tried_on_each_device_and_a_gone_one_is_told_from_a_faile
         asyncio.run(route.test_push(PushTestReq(endpoint=endpoint(2)), user, PUBLIC_KEY))
     with pytest.raises(NotFoundError):      # another account's device isn't this one's to try
         asyncio.run(route.test_push(PushTestReq(endpoint=endpoint(1)), _user(2), PUBLIC_KEY))
+
+
+def test_a_device_the_notification_service_had_no_answer_for_failed_and_the_rest_got_theirs(notifier):
+    user = _user(1)
+    add(user, 1)
+    add(user, 2)
+    notifier.failures = [503]
+    answer = asyncio.run(route.test_push(PushTestReq(), user, PUBLIC_KEY)).data
+    assert (answer.sent, answer.failed, answer.gone, len(answer.devices)) == (1, 1, 0, 2)
+
+    notifier.failures = [503, httpx.ConnectError("refused")]
+    with pytest.raises(NotifierUnavailable):        # no device was tried at all
+        asyncio.run(route.test_push(PushTestReq(), user, PUBLIC_KEY))
