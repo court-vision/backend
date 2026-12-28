@@ -266,9 +266,10 @@ def _record(req: ScratchedPlayer, settled: Sequence[LineupReactTeam]) -> None:
     """One pass's answer: failed if one of its teams was left as it was by a failure, else ok if one got an answer (a
     swap, a suggestion, or that no swap is better). A no from ESPN, or an ended sign-in, is a normal one. Nothing when
     no team had a lineup to change."""
-    # A verdict on a later day's game is asked about when that day begins, and no answer is late before then
+    # A verdict on a later day's game is asked about when that day begins, and no answer is late before then: one that is
+    # given earlier took no time
     asked = max(_aware(req.changed_at), et_at(req.game_date, time(DAY_ROLLOVER_HOUR_ET)))
-    late: dict[str, Any] = {"value": round((_now() - asked).total_seconds())}
+    late: dict[str, Any] = {"value": max(0, round((_now() - asked).total_seconds()))}
     about: dict[str, Any] = {"player": req.player_id, "game_date": req.game_date.isoformat()}
     failed = [t for t in settled if t.outcome == "failed" or (t.outcome, t.reason) in RETRIED]
     if failed:

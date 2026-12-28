@@ -22,9 +22,9 @@ def empty():
     db.execute_sql("TRUNCATE ops.metric_points, ops.metric_days, nba.data_quality_runs CASCADE")
 
 
-def _ran(day: date, checks: list[tuple]) -> UUID:
+def _ran(day: date, checks: list[tuple], ended: time = time(11, 0)) -> UUID:
     """A run of the checks as data-platform kept it: UTC without a zone, and each check stamped as it ended."""
-    run, at = uuid4(), datetime.combine(day, time(11, 0))
+    run, at = uuid4(), datetime.combine(day, ended)
     db.execute_sql(
         "INSERT INTO nba.data_quality_runs (id, status, triggered_by, started_at, completed_at, total_checks, passed_checks, "
         "failed_checks, created_at, updated_at) VALUES (%s, 'success', 'cron', %s, %s, 0, 0, 0, %s, %s)", (run, at, at, at, at))
@@ -77,8 +77,20 @@ def test_a_day_s_totals(integration_db):
     assert row == [(5, 1, 0, 4, 4, 14, 8, {"0": 1, "b12": 2, "b24": 1})]
 
 
+def test_each_check_has_a_total_of_its_own_for_each_day(integration_db):
+    yesterday = TODAY - timedelta(days=1)
+    _ran(yesterday, [("ids_agree", "passed", 0, None, 1), ("rows_agree", "failed", 5, "Rows disagree", 1)], ended=time(23, 59))
+    _ran(TODAY, [("ids_agree", "failed", 2, "Ids disagree", 1), ("rows_agree", "failed", 7, "Rows disagree", 1)], ended=time(0, 1))
+    _ran(TODAY, [("rows_agree", "passed", 0, None, 1)])
+    _copy()
+    rows = db.execute_sql("SELECT day, subject, points, failed, total FROM ops.metric_days ORDER BY day, subject").fetchall()
+    assert rows == [(yesterday, "ids_agree", 1, 0, 0), (yesterday, "rows_agree", 1, 1, 5),
+                    (TODAY, "ids_agree", 1, 1, 2), (TODAY, "rows_agree", 2, 1, 7)]
+
+
 def test_only_days_older_than_thirty_are_dropped(integration_db):
     old, kept = TODAY - timedelta(days=31), TODAY - timedelta(days=30)
+    db.execute_sql("SELECT ops.metric_points_drop(%s)", (kept,))        # what a run of these tests on another day left
     for day in (old, kept):
         db.execute_sql("SELECT ops.metric_points_day(%s)", (day,))
     with pytest.raises(PeeweeException, match="last 30 days are kept"), db.atomic():

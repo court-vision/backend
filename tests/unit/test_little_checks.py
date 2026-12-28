@@ -322,13 +322,17 @@ def test_a_late_scratch_answered(passes, teams, expected):
         assert point["detail"]["teams"] == [20 + len(teams)]
 
 
-def test_a_verdict_from_the_day_before_waits_from_the_morning_of_his_game(passes):
+@pytest.mark.parametrize("now, seconds", [
+    (datetime(2026, 12, 10, 11, 0, 40, tzinfo=timezone.utc), 40),       # 6:00:40 AM ET
+    (datetime(2026, 12, 9, 23, 11, tzinfo=timezone.utc), 0),            # answered the evening before
+])
+def test_a_verdict_from_the_day_before_waits_from_the_morning_of_his_game(passes, now, seconds):
     passes["teams"] = [scratch.team(21, "applied")]
-    passes["now"] = datetime(2026, 12, 10, 11, 0, 40, tzinfo=timezone.utc)      # 6:00:40 AM ET
+    passes["now"] = now
     known = datetime(2026, 12, 9, 23, 10, tzinfo=timezone.utc)
     passes["stands"] = flow.Standing("out", known, scratch.TIP)
     (point,) = answered(changed_at=known)
-    assert point["value"] == 40
+    assert point["value"] == seconds
 
 
 def test_a_late_scratch_no_team_had_a_lineup_for(passes):

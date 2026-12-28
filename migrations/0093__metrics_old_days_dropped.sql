@@ -14,7 +14,8 @@ DECLARE
     old     text;
     dropped integer := 0;
 BEGIN
-    IF before IS NULL OR before > current_date - 30 THEN
+    -- A point's day is the day in UTC, whatever zone the caller's session is in
+    IF before IS NULL OR before > (now() AT TIME ZONE 'UTC')::date - 30 THEN
         RAISE EXCEPTION 'the points of the last 30 days are kept, and % is one of them', before;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('ops.metric_points_day', 0));

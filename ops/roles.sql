@@ -71,7 +71,9 @@ ALTER ROLE metrics_writer SET idle_in_transaction_session_timeout = '15s';
 GRANT USAGE ON SCHEMA ops TO metrics_writer;
 GRANT SELECT, INSERT, UPDATE ON ops.metrics, ops.metric_days, ops.alerts TO metrics_writer;
 GRANT SELECT, INSERT ON ops.metric_points TO metrics_writer;
-GRANT EXECUTE ON FUNCTION ops.metric_points_day(date), ops.metric_points_drop(date) TO metrics_writer;
+GRANT EXECUTE ON FUNCTION ops.metric_points_day(date) TO metrics_writer;
+-- By itself, because it fails on a database that doesn't have migration 0093 yet. That one grants it when it runs.
+GRANT EXECUTE ON FUNCTION ops.metric_points_drop(date) TO metrics_writer;
 
 -- Expect the four tables, and no DELETE.
 SELECT table_schema, table_name, string_agg(privilege_type, ', ' ORDER BY privilege_type)
