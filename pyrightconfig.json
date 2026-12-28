@@ -39,6 +39,7 @@
     "services/league_values.py",
     "services/league_values_service.py",
     "services/matchup_whatif.py",
+    "services/notifier_client.py",
     "services/optimizer_client.py",
     "services/providers/writers.py",
     "services/sample_week",

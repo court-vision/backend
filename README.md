@@ -20,7 +20,7 @@ Runs on port **8000** locally (port **8080** in Docker/Railway).
 | Resilience | tenacity (retries) + circuitbreaker |
 | Logging | structlog (JSON in production, console in dev) |
 | NBA data | nba_api 1.9 |
-| Email | Resend |
+| Emails and pushes | gofer's `notifier` |
 | Containerization | Docker (multi-stage, linux/amd64, non-root user) |
 
 ---
@@ -82,7 +82,7 @@ backend/
 │   ├── games_service.py
 │   ├── espn_service.py
 │   ├── yahoo_service.py
-│   ├── notification_service.py
+│   ├── notifier_client.py
 │   ├── lineup_check_service.py
 │   ├── trends_service.py
 │   ├── user_sync_service.py
@@ -212,9 +212,7 @@ refused.
 | `YAHOO_REDIRECT_URI` | No | `http://localhost:8000/v1/internal/yahoo/callback` | Yahoo OAuth redirect URI |
 | `REDIS_URL` | On Railway | — | Shared Redis storage for rate-limit counters (local development falls back to memory) |
 | `FRONTEND_URL` | No | `http://localhost:3000` | Frontend URL (used for OAuth redirects) |
-| `RESEND_API_KEY` | No | — | [Resend](https://resend.com) API key for email notifications |
-| `VAPID_PRIVATE_KEY` | No | — | Web push key (base64url P-256 scalar, the same on backend and data-platform); unset, alerts only email. The browser's public key is derived from it (`GET /v1/internal/notifications/push`) |
-| `NOTIFICATION_FROM_EMAIL` | No | `alerts@courtvision.dev` | From address for notification emails |
+| `NOTIFIER_URL`, `NOTIFIER_TOKEN` | No | — | The notification service ([gofer](https://github.com/court-vision/gofer)'s `notifier`), over private networking on Railway, and the token it takes. It sends every email and push (`services/notifier_client.py`) and has the key that browsers subscribe to pushes with. Unset, nothing is sent and push can't be turned on |
 | `LOG_LEVEL` | No | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `LOG_FORMAT` | No | `json` | Log format: `json` (production) or `console` (development) |
 | `RETRY_MAX_ATTEMPTS` | No | `3` | Max retry attempts for external API calls |

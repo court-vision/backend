@@ -1,9 +1,10 @@
 """
-services/flow_emails.py: who hears what became of a pickup or a lane's decision. The recipient's
-queries and the sends are stubbed.
+services/flow_emails.py: who hears what became of a pickup or a lane's decision. The team's
+query is stubbed, and the notification service stands in for itself.
 """
 
 import asyncio
+import json
 from datetime import date
 from types import SimpleNamespace
 
@@ -11,7 +12,7 @@ import pytest
 
 from schemas.scheduled_pickup import LaneNotice, PickupLane, PickupResult, ScheduledPickupPlayer
 from services import flow_emails
-from cv_core.notifications import NotificationResult
+from tests.notifier_standin import stand_in
 
 WEMBY = ScheduledPickupPlayer(player_id=5104157, name="Victor Wembanyama", team="SAS", nba_player_id=1641705)
 HOLDER = ScheduledPickupPlayer(player_id=4278073, name="Keldon Johnson", team="SAS")
@@ -28,60 +29,59 @@ def notice(notify="email", action="paused"):
 
 
 @pytest.fixture
-def mail(monkeypatch):
-    state = SimpleNamespace(sent=[], gone=False, answer=NotificationResult(success=True, error=None))
-
+def notifier(monkeypatch):
     async def run_db(_name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    def sender(kind):
-        def send(self, user, team, body, prefs=None):
-            state.sent.append((kind, team.team_id, body, prefs))
-            if isinstance(state.answer, Exception):
-                raise state.answer
-            return state.answer
-        return send
-
     monkeypatch.setattr(flow_emails, "run_db", run_db)
-    monkeypatch.setattr(flow_emails, "recipient", lambda user_id, team_id: None if state.gone else (
-        "user", SimpleNamespace(team_id=team_id), "prefs"))
-    monkeypatch.setattr(flow_emails.NotificationService, "__init__", lambda self: None)
-    monkeypatch.setattr(flow_emails.NotificationService, "send_scheduled_pickup_result", sender("pickup"))
-    monkeypatch.setattr(flow_emails.NotificationService, "send_stream_lane_notice", sender("lane"))
-    return state
+    monkeypatch.setattr(flow_emails, "_team", lambda team_id: SimpleNamespace(
+        team_id=team_id, league_info=json.dumps({"team_name": "Minomjep"})))
+    return stand_in(monkeypatch)
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("outcome", ["executed", "skipped", "failed", "expired"])
-def test_a_settled_pickup_is_told_with_the_body_the_email_reads(mail, outcome):
+def test_a_settled_pickup_is_told_once_by_its_outcome(notifier, outcome):
     lane = PickupLane(lane_id=4, notify="email", projected=HOLDER, why="as_projected")
-    assert asyncio.run(flow_emails.pickup_result(result(outcome, lane=lane, seated_slot="UT")))
-    ((kind, team_id, body, prefs),) = mail.sent
-    assert (kind, team_id, prefs) == ("pickup", 21, "prefs")
-    assert body["add"]["name"] == "Victor Wembanyama" and body["nba_date"] == "2026-12-12"
-    assert body["seated_slot"] == "UT" and body["lane"]["projected"]["name"] == "Keldon Johnson"
+    assert asyncio.run(flow_emails.pickup_result(result(outcome, lane=lane, lane_id=4, seated_slot="UT")))
+    (told,) = notifier.sent
+    assert (told["user_id"], told["team_id"], told["kind"], told["by"]) == (11, 21, "stream_lane", "pick")
+    assert told["key"] == f"backend/pickup/1/{outcome}"
+    assert "Victor Wembanyama" in told["title"] + told["body"] and "Minomjep" in told["body"]
 
 
 @pytest.mark.unit
-def test_a_deferred_pickup_and_a_desk_only_lane_are_quiet(mail):
+def test_a_pickup_of_no_lane_goes_by_the_pick_for_scheduled_pickups(notifier):
+    assert asyncio.run(flow_emails.pickup_result(result("executed")))
+    assert notifier.sent[0]["kind"] == "scheduled_pickup"
+
+
+@pytest.mark.unit
+def test_a_deferred_pickup_and_a_desk_only_lane_are_quiet(notifier):
     assert not asyncio.run(flow_emails.pickup_result(result("deferred")))
     assert not asyncio.run(flow_emails.pickup_result(result("executed", lane=PickupLane(lane_id=3, notify="desk"))))
     assert not asyncio.run(flow_emails.lane_notice(notice(notify="desk", action="blocked")))
-    assert mail.sent == []
+    assert notifier.sent == []
 
 
 @pytest.mark.unit
-def test_a_lane_s_notice_is_told(mail):
-    assert asyncio.run(flow_emails.lane_notice(notice()))
-    ((kind, _, body, _),) = mail.sent
-    assert kind == "lane" and body["holder"]["name"] == "Keldon Johnson"
+def test_a_lane_that_pauses_twice_in_a_day_is_told_twice(notifier):
+    assert asyncio.run(flow_emails.lane_notice(notice())) and asyncio.run(flow_emails.lane_notice(notice()))
+    first, second = notifier.sent
+    assert first["kind"] == "stream_lane" and "Keldon Johnson" in first["body"]
+    assert first["key"].startswith("backend/lane/7/") and first["key"] != second["key"]
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("answer", [NotificationResult(success=False, error="resend 500"), RuntimeError("no template"),
-                                    NotificationResult(success=True, error=None, muted=True)])
-def test_an_email_that_does_not_go_fails_nothing(mail, answer):
-    mail.answer = answer
-    assert asyncio.run(flow_emails.pickup_result(result("executed"))) is False
-    mail.gone = True
+def test_an_alert_that_does_not_go_fails_nothing(notifier, monkeypatch):
+    told = lambda: asyncio.run(flow_emails.pickup_result(result("executed")))
+    notifier.failures = [422]
+    assert told() is False
+    notifier.off = {"scheduled_pickup"}
+    assert told() is False              # picked Off: nothing went
+    notifier.off = set()
+    monkeypatch.setattr(flow_emails.notifications, "scheduled_pickup", lambda team, result: 1 / 0)
+    assert told() is False
+    monkeypatch.setattr(flow_emails, "_team", lambda team_id: None)
     assert asyncio.run(flow_emails.lane_notice(notice())) is False
+    assert len(notifier.requests) == 2
