@@ -131,3 +131,20 @@ def test_past_weeks_lists_the_season(authed_client, owned, monkeypatch):
     monkeypatch.setattr(past_week_service.PastWeekService, "weeks", staticmethod(weeks))
     body = authed_client.get("/v1/internal/matchups/past-weeks/7").json()
     assert body["data"]["team_id"] == 7 and body["data"]["weeks"][0]["matchup_period"] == 1
+
+
+@pytest.mark.api
+def test_upcoming_weeks_lists_the_season_ahead(authed_client, owned, monkeypatch):
+    from schemas.matchup import UpcomingWeek, UpcomingWeeksData, UpcomingWeeksResp
+    from services import upcoming_week_service
+
+    async def weeks(team):
+        return UpcomingWeeksResp(status=ApiStatus.SUCCESS, message="ok", data=UpcomingWeeksData(
+            team_id=team.team_id, weeks=[
+                UpcomingWeek(matchup_period=11, start_date="2026-12-28", end_date="2027-01-03", opponent_team_name="Opp"),
+                UpcomingWeek(matchup_period=20, start_date="2027-03-08", end_date="2027-03-21", playoffs=True)]))
+
+    monkeypatch.setattr(upcoming_week_service.UpcomingWeekService, "weeks", staticmethod(weeks))
+    body = authed_client.get("/v1/internal/matchups/upcoming-weeks/7").json()
+    assert body["data"]["team_id"] == 7
+    assert [(w["opponent_team_name"], w["playoffs"]) for w in body["data"]["weeks"]] == [("Opp", False), (None, True)]

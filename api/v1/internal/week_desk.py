@@ -24,8 +24,9 @@ async def post_week_desk(
     `read` says how much of the week to read again: `kept` works on the week last read (a press),
     `live` reads tonight's box scores, `lineup` today's board too, `all` everything. A week not read
     in the last quarter hour, or before a move was sent, is read whole whatever `read` says.
-    `period` is a finished week, read-only. An ask that names a day the week doesn't have is a
-    400 WEEK_BAD_ASK; a team with no matchup now answers with no data.
+    `period` is another week: a finished one, read-only, or a later one, whose lineups can be set. An
+    ask that names a day the week doesn't have is a 400 WEEK_BAD_ASK; a team with no matchup now
+    answers with no data.
     """
     return respond(await week_desk.desk(team, ask))
 

@@ -26,6 +26,12 @@ the rest (`typestry.features.TEAM_WEEK`); nothing is worked out here:
 - our verdicts on both rosters over the days left (at most MAX_DAYS
   dates and MAX_PLAYERS players). Verdicts that can't be read leave ESPN's statuses standing.
 
+A later week of the season (`read_ahead`, ESPN teams) is the same facts for that matchup: its
+opponent, both rosters as they are now, and ESPN's board for each of its days. It has no today and no
+box scores. A player listed out tonight isn't out weeks from now for that: where we hold no verdict of
+our own on a day, he is day-to-day once ESPN's injury list has him back, and questionable when it has
+no day for that (`availability_service.returns`).
+
 The facts go to the service apart from the ask (`typestry.features.WeekRequest`), so a caller that
 holds them can ask again with new what-ifs. A team with no matchup now (a bye, the offseason)
 answers SUCCESS with no data, as /matchups/week does.
@@ -41,6 +47,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typestry import features
 
 from api.deps import OwnedTeamContext, load_owned_league_info
+from cv_core import schedule_service
 from cv_core.errors import BadRequestError, ServiceUnavailableError
 from cv_core.logging import get_logger
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
@@ -51,6 +58,7 @@ from services import fantasy_client, matchup_hold
 from services.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
 from services.fantasy_client import dumped
 from services.lineup_editor_service import LineupEditorService
+from services.lineup_planner import OUT_STATUSES
 from services.matchup_service import MatchupService
 
 log = get_logger("team_week")
@@ -223,6 +231,68 @@ async def read_facts(team: OwnedTeamContext) -> Facts:
             "boards": [dumped(b) for b in boards], "today_day": today_day, "verdicts": []}
     return Facts(await _with_verdicts(team, body), ApiStatus.SUCCESS, "Week fetched", league_info.team_name,
                  unread=espn and anchor is None)
+
+
+def period_of(day: date) -> Optional[int]:
+    """ESPN's number for a day of the regular season; None on one it has none for."""
+    try:
+        return schedule_service.season_day(day)
+    except FileNotFoundError:
+        return None
+
+
+async def read_ahead(team: OwnedTeamContext, matchup_period: int) -> Facts:
+    """A later week of the team's season as ESPN has it now (see the module docstring). No facts for a
+    week with no opponent yet (a playoff round before it is seeded). Raises the provider's errors for
+    the matchup read, WEEK_NOT_AHEAD for a week that has started or the league doesn't play, and
+    WEEK_UNAVAILABLE when its players have no prices."""
+    league_info = await load_owned_league_info(team)
+    matchup = await MatchupService.get_matchup_by_team_id(team.user_id, team.team_id, avg_window="season",
+                                                          ahead=matchup_period)
+    if matchup.status != ApiStatus.SUCCESS or not matchup.data:
+        return Facts(None, matchup.status, matchup.message, league_info.team_name)
+    if not _priced(matchup.data):
+        raise _no_prices()
+    weekly = await MatchupService.weekly_of(team.team_id, matchup.data)
+    if weekly.status != ApiStatus.SUCCESS or weekly.data is None or not weekly.data.days:
+        return Facts(None, weekly.status, weekly.message, league_info.team_name)
+
+    week = dumped(weekly.data)
+    dates = [date.fromisoformat(d["date"]) for d in sorted(week["days"], key=lambda d: d["day_index"])]
+
+    async def board(day: date) -> Optional[LineupState]:
+        period = period_of(day)
+        return await _board(team, league_info, period) if period is not None else None
+
+    boards = await asyncio.gather(*(board(d) for d in dates))
+    body = {"week": week, "live": None, "matchup": dumped(matchup.data),
+            "boards": [dumped(b) for b in boards], "today_day": None, "verdicts": []}
+    body = await _with_returns(team, await _with_verdicts(team, body))
+    return Facts(body, ApiStatus.SUCCESS, "Week fetched", league_info.team_name)
+
+
+def _listed_out(body: Mapping[str, Any]) -> list[int]:
+    """The NBA ids of everyone on a board or a roster of the week whom ESPN has out now."""
+    rosters = [b["players"] for b in body["boards"] if b is not None]
+    rosters += [d[side]["roster"] for d in body["week"]["days"] for side in ("your_team", "opponent_team")]
+    return sorted({p["nba_player_id"] for players in rosters for p in players
+                   if p.get("nba_player_id") and (p.get("injury_status") or "").upper() in OUT_STATUSES})
+
+
+async def _with_returns(team: OwnedTeamContext, body: dict[str, Any]) -> dict[str, Any]:
+    """A later week's facts with what being out now says about its days (`availability_service.returns`),
+    where we hold no verdict on the day."""
+    out, dates = _listed_out(body), sorted(date.fromisoformat(d["date"]) for d in body["week"]["days"])
+    if not out:
+        return body
+    try:
+        found = await AvailabilityService.returns(out, dates[0], dates[-1])
+    except Exception as exc:
+        log.warning("team_week_returns_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
+        return body
+    ruled = {(v["nba_player_id"], v["game_date"]) for v in body["verdicts"]}
+    due = [dumped(v) for v in found if (v.nba_player_id, v.game_date) not in ruled]
+    return {**body, "verdicts": [*body["verdicts"], *due]}
 
 
 async def _with_verdicts(team: OwnedTeamContext, body: dict[str, Any]) -> dict[str, Any]:

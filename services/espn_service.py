@@ -23,10 +23,14 @@ from utils.constants import ESPN_FANTASY_ENDPOINT
 from cv_core.espn_vocab import TEAM_ABBREV_CORRECTIONS, POSITION_MAP, PRO_TEAM_MAP, first_values
 from schemas.common import ApiStatus
 from cv_core.schedule_service import (
+    espn_scoring_periods,
     get_current_matchup,
+    get_dates_for_scoring_periods,
     get_espn_matchup_dates,
     get_nba_today,
+    get_remaining_game_days,
     get_remaining_games,
+    iter_weeks,
 )
 
 # ESPN's pool-entry `status` -> the acquisition status we expose. ONTEAM (or a
@@ -375,25 +379,43 @@ class EspnService:
         return out
 
     @staticmethod
+    def _games_between(team_abbrev: str, span: Optional[tuple[date, date]]) -> int:
+        """How many games an NBA team plays from the first day of `span` to the last."""
+        if span is None:
+            return 0
+        first, last = span
+        return sum(
+            week["start_date"] + timedelta(days=day) <= last
+            for week in iter_weeks() if week["start_date"] <= last and week["end_date"] >= first
+            for day in get_remaining_game_days(team_abbrev, max(first, week["start_date"]))
+        )
+
+    @staticmethod
     async def get_matchup_data(
         league_info: LeagueInfo,
         avg_window: str = "season",
         scoring: ResolvedScoring | None = None,
+        ahead: int | None = None,
     ) -> MatchupResp:
         """
-        Fetches current matchup data from ESPN API.
+        Fetches a team's matchup from ESPN's API: the one under way, or a later one of the season.
 
         Args:
             league_info: League credentials and team info
             avg_window: Averaging window for projections (season, last_7, last_14, last_30)
+            ahead: A matchup period after the one under way: that week's opponent and days, with
+                both rosters as they are now. Its `projected_score` is no forecast: it lacks who is
+                hurt now and the nights past the engine's reach. The features service projects a week
 
         Returns:
-            MatchupResp with current matchup data including both teams and projections;
-            SUCCESS with data=None when there is no matchup (bye week / offseason).
+            MatchupResp with the matchup's data including both teams and projections;
+            SUCCESS with data=None when there is no matchup (bye week / offseason / a playoff
+            round ESPN hasn't seeded).
 
         Raises:
             BadRequestError (TEAM_NAME_NOT_IN_LEAGUE) when the stored team name is not in the
-            league; ProviderAuthError / ProviderError / ProviderTimeout from provider_get.
+            league, or (WEEK_NOT_AHEAD) when `ahead` has started or the league doesn't play it;
+            ProviderAuthError / ProviderError / ProviderTimeout from provider_get.
         """
         scoring = scoring or resolve_scoring(None)
         cookies = {
@@ -413,29 +435,35 @@ class EspnService:
             return await provider_get("espn", endpoint, params=params, headers=headers, cookies=cookies,
                                       expect_key="teams")
 
-        pair = espn_trim.recall_pair(league_info)
+        pair = espn_trim.recall_pair(league_info, ahead)
         data = await read(pair)
-        if pair is not None and not espn_trim.pair_holds(data, pair):
+        if pair is not None and not espn_trim.pair_holds(data, pair, ahead=ahead is not None):
             get_logger().info("espn_matchup_pair_moved", league_id=league_info.league_id,
                               matchup_period=pair.matchup_period_id,
                               current=(data.get('status') or {}).get('currentMatchupPeriod'))
             data = await read(None)
 
-        # Get current matchup period from ESPN
+        # The matchup period: ESPN's current one, or the later one asked for
         status = data.get('status', {})
-        current_matchup_period = status.get('currentMatchupPeriod', 1)
         latest_scoring_period = status.get('latestScoringPeriod')
+        current_period = status.get('currentMatchupPeriod', 1)
+        matchup_period = current_period if ahead is None else ahead
 
         # Resolve matchup period dates via ESPN's scoring period map (handles playoffs).
         # During playoffs, one matchup period spans multiple scoring periods (e.g., [21, 22]).
         league_settings = data.get('settings', {})
         matchup_period_map = league_settings.get('scheduleSettings', {}).get('matchupPeriods', {})
-        # matchupPeriods values are WEEK ids; status.latestScoringPeriod is a
-        # DAY index. The resolver indexes the weekly ids into our calendar and
-        # falls back to the calendar week containing the day if they disagree.
-        matchup_dates = get_espn_matchup_dates(
-            matchup_period_map, current_matchup_period, latest_scoring_period
-        )
+        if ahead is not None:
+            if ahead <= current_period or str(ahead) not in matchup_period_map:
+                raise BadRequestError("WEEK_NOT_AHEAD", f"Week {ahead} isn't a later week of this league's season")
+            matchup_dates = get_dates_for_scoring_periods(espn_scoring_periods(matchup_period_map, ahead))
+        else:
+            # matchupPeriods values are WEEK ids; status.latestScoringPeriod is a
+            # DAY index. The resolver indexes the weekly ids into our calendar and
+            # falls back to the calendar week containing the day if they disagree.
+            matchup_dates = get_espn_matchup_dates(
+                matchup_period_map, matchup_period, latest_scoring_period
+            )
         matchup_start_date = matchup_dates[0] if matchup_dates else None
         matchup_end_date = matchup_dates[1] if matchup_dates else None
 
@@ -450,13 +478,13 @@ class EspnService:
                 f"Team '{league_info.team_name}' not found in league {league_info.league_id}",
             )
 
-        # Find current matchup from schedule
+        # Find the period's matchup in the schedule
         schedule = data.get('schedule', [])
         current_matchup = None
         opponent_team_id = None
 
         for matchup in schedule:
-            if matchup.get('matchupPeriodId') == current_matchup_period:
+            if matchup.get('matchupPeriodId') == matchup_period:
                 home_team_id = matchup.get('home', {}).get('teamId')
                 away_team_id = matchup.get('away', {}).get('teamId')
 
@@ -471,10 +499,11 @@ class EspnService:
 
         if not current_matchup:
             # An empty state, not a failure (bye week / offseason): 200 with data: null
-            espn_trim.forget_pair(league_info, our_team_id)
+            espn_trim.forget_pair(league_info, our_team_id, ahead)
             return MatchupResp(
                 status=ApiStatus.SUCCESS,
-                message="No current matchup found (possibly bye week)",
+                message="No current matchup found (possibly bye week)" if ahead is None
+                else f"Week {ahead} has no opponent yet",
                 data=None
             )
 
@@ -486,13 +515,14 @@ class EspnService:
                 break
 
         if not opponent_team:
-            espn_trim.forget_pair(league_info, our_team_id)
+            espn_trim.forget_pair(league_info, our_team_id, ahead)
             return MatchupResp(
                 status=ApiStatus.SUCCESS,
                 message="Opponent team not found for this matchup period",
                 data=None
             )
-        espn_trim.remember_pair(league_info, current_matchup_period, our_team_id, opponent_team_id)
+        espn_trim.remember_pair(league_info, matchup_period, our_team_id, opponent_team_id,
+                                ahead=ahead is not None)
 
         # Extract current scores
         home_data = current_matchup.get('home', {})
@@ -578,7 +608,8 @@ class EspnService:
                 left = prices.left(player_id) if prices is not None else 0.0
 
                 # Calculate games remaining for this player using schedule service
-                games_remaining = get_remaining_games(team_abbrev)
+                games_remaining = get_remaining_games(team_abbrev) if ahead is None \
+                    else EspnService._games_between(team_abbrev, matchup_dates)
 
                 # Only add to projection if not on IR and not injured: each game left at what
                 # the engine expects him to score that night
@@ -656,7 +687,7 @@ class EspnService:
 
         # Build response
         matchup_data = MatchupData(
-            matchup_period=current_matchup_period,
+            matchup_period=matchup_period,
             schedule_week=schedule_week,
             matchup_period_start=matchup_start_date.isoformat() if matchup_start_date else "",
             matchup_period_end=matchup_end_date.isoformat() if matchup_end_date else "",

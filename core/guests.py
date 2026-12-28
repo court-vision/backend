@@ -40,7 +40,7 @@ GUEST_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
                       r"(actions|activity|availability|holds|lineup|pickups|player-lines|protections|stream-lanes)")),
     (_POST, re.compile(r"/v1/internal/teams/\d+/desk(/market)?")),
     (_POST, LANE_PLAN),
-    (_GET, re.compile(r"/v1/internal/matchups/(live|past-weeks)/\d+")),
+    (_GET, re.compile(r"/v1/internal/matchups/(live|past-weeks|upcoming-weeks)/\d+")),
     (_GET, re.compile(r"/v1/internal/streamers/breakout")),
     # "Forget this league": the key itself
     (frozenset({"DELETE"}), re.compile(r"/v1/internal/guest")),

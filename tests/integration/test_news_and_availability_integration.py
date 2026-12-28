@@ -10,7 +10,7 @@ the rollback applies and the forward file restores it.
 """
 
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -31,6 +31,7 @@ from cv_core.db.models.nba import (
 from db.models.roster_moves import RosterMove
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
+from services import availability_service
 
 pytestmark = [pytest.mark.integration]
 
@@ -113,6 +114,24 @@ def test_availability_report_and_verdict_round_trip(player):
         AvailabilityReport.create(player=player, game_date=DAY, source="twitter", status="out", confidence=50)
     with pytest.raises(IntegrityError), db.atomic():
         AvailabilityReport.create(player=player, game_date=DAY, source="nba_report", status="gtd", confidence=50)
+
+
+def test_espn_s_injury_list_as_it_last_stood(player):
+    def said(status, at, back=None, source="espn_injuries", day=DAY):
+        AvailabilityReport.create(player=player, game_date=day, source=source, status=status, reason="Knee",
+                                  expected_return=back, observed_at=at, confidence=70)
+
+    def ask(today=DAY):
+        return availability_service.espn_list([player.id], today)
+
+    assert ask() == {}
+    said("out", NOW - timedelta(hours=2), DAY + timedelta(days=9))
+    said("out", NOW - timedelta(hours=1), DAY + timedelta(days=5))
+    said("out", NOW, source="nba_report")                    # the NBA's report gives no day
+    assert ask() == {player.id: ("Knee", DAY + timedelta(days=5))}
+    said("available", NOW)                                   # ESPN has left him off its list since
+    assert ask() == {player.id: ("Knee", None)}
+    assert ask(DAY + timedelta(days=3)) == {}                # a list that stopped coming says nothing
 
 
 def test_one_counted_reaction_per_scratch_per_team_per_day(team):
