@@ -26,7 +26,6 @@ WORKER_SHARED_LIMITS = (
     "yahoo_max_in_flight",
     "nba_max_in_flight",
     "sqlmate_max_in_flight",
-    "email_max_in_flight",
     "fantasy_writer_max_in_flight",
 )
 
@@ -143,9 +142,6 @@ class Settings(BaseSettings):
     sqlmate_internal_url: str = "http://localhost:8081"
     sqlmate_max_in_flight: int = 4
     sqlmate_timeout_seconds: float = 30.0
-    # Outbound email is synchronous and low-volume; it gets its own small
-    # pool so a burst of alerts can never consume the NBA workers.
-    email_max_in_flight: int = 2
 
     # Lineup writes go through the private fantasy-writer service (the only
     # place the ESPN transaction protocol lives). ROSTER_WRITES_ENABLED is the
@@ -347,17 +343,13 @@ class Settings(BaseSettings):
     yahoo_redirect_uri: str = "http://localhost:8000/v1/internal/yahoo/callback"
     frontend_url: str = "http://localhost:3000"
 
-    # Resend (email notifications)
-    resend_api_key: Optional[SecretStr] = None
-    notification_from_email: str = "alerts@courtvision.dev"
-    lineup_alert_window_minutes: int = 150  # broad outer gate; must be >= max user-configurable value (150)
-
-    # Web push (push alerts, phone screens step 2b): the VAPID private key, the 32-byte P-256
-    # scalar in base64url (cv_core.web_push.generate_vapid_keys). Unset, alerts only email.
-    # The browser's public key is derived from it, so it is the one value to set, the same on
-    # the backend and the data platform. The subject tells push services who sends.
-    vapid_private_key: Optional[SecretStr] = None
-    vapid_subject: str = "https://www.courtvision.dev"
+    # The notification service (`notifier`, in the repo gofer; services/notifier_client.py), over private
+    # networking on Railway, and the token it takes. It sends every email and push. Unset, nothing is sent
+    # and push can't be turned on.
+    notifier_url: Optional[str] = None
+    notifier_token: Optional[SecretStr] = None
+    # Lineup alerts: the broad outer gate, in minutes before the first tip. Must be >= the longest a user can pick (150)
+    lineup_alert_window_minutes: int = 150
 
     # Deployment metadata (Railway injects these at runtime; unset locally)
     railway_git_commit_sha: Optional[str] = None
@@ -451,7 +443,6 @@ class Settings(BaseSettings):
             "yahoo_max_in_flight": self.yahoo_max_in_flight,
             "nba_max_in_flight": self.nba_max_in_flight,
             "sqlmate_max_in_flight": self.sqlmate_max_in_flight,
-            "email_max_in_flight": self.email_max_in_flight,
             "fantasy_writer_max_in_flight": self.fantasy_writer_max_in_flight,
         }
         invalid = [name for name, value in limits.items() if value <= 0]

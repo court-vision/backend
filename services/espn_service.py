@@ -1,19 +1,19 @@
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Optional, Sequence
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 from cv_core.nba_calendar import EASTERN
 from cv_core.errors import BadRequestError
 from cv_core.logging import get_logger
 from db.base import run_db
-from services import espn_trim
+from services import espn_trim, player_lines_service
 from cv_core.espn_vocab import find_espn_team
 from services.matchup_days import comparison_to_schema
 from services.providers.http import provider_get
 from services.providers.identity import nba_ids_by_espn_id
 from services.player_value_service import PlayerValueService
 from services.scoring.models import CategoryTeamScoreData, StatLine
-from services.scoring.providers.espn_settings import parse_espn_category_score, statline_from_espn_stats
+from services.scoring.providers.espn_settings import parse_espn_category_score
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
 from schemas.matchup import CategoryTeamScore
 import json
@@ -32,6 +32,12 @@ from cv_core.schedule_service import (
     get_remaining_games,
     iter_weeks,
 )
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
+
+# The days behind a category league's average lines, by the window asked for; "season" is all of it
+WINDOW_DAYS = {"last_7": 7, "last_14": 14, "last_30": 30}
 
 # ESPN's pool-entry `status` -> the acquisition status we expose. ONTEAM (or a
 # missing status) maps to nothing: the player is not in the free-agent pool.
@@ -285,8 +291,14 @@ class EspnService:
         return out
 
     @staticmethod
-    async def get_free_agents(league_info: LeagueInfo, fa_count: int) -> TeamDataResp:
-        """The `fa_count` most-owned free agents and waiver claims: the market's read."""
+    async def get_free_agents(league_info: LeagueInfo, fa_count: int, *,
+                              league_now: Optional["LeagueNow"] = None) -> TeamDataResp:
+        """The `fa_count` most-owned free agents and waiver claims: the market's read. With `league_now`
+        (services/league_reader.py) they are its own, and ESPN isn't read unless it keeps fewer than that."""
+        kept = league_now.most_owned(fa_count) if league_now is not None else None
+        if kept is not None:
+            return TeamDataResp(status=ApiStatus.SUCCESS, message="Free agents fetched successfully",
+                                data=await EspnService._priced(league_info, kept))
         filters = {"players":{"filterStatus":{"value":["FREEAGENT","WAIVERS"]},"filterSlotIds":{"value":[]},"limit":fa_count,"sortPercOwned":{"sortPriority":1,"sortAsc":False},"sortDraftRanks":{"sortPriority":100,"sortAsc":True,"value":"STANDARD"}}}
         return TeamDataResp(
             status=ApiStatus.SUCCESS,
@@ -327,7 +339,12 @@ class EspnService:
         endpoint = ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id)
         data = await provider_get("espn", endpoint, params=params, headers=headers,
                             cookies=EspnService._cookies(league_info), expect_key="players")
-        players = [Player(player) for player in data['players']]
+        return await EspnService._priced(league_info, data['players'])
+
+    @staticmethod
+    async def _priced(league_info: LeagueInfo, pool: Sequence[Mapping[str, Any]]) -> list[PlayerResp]:
+        """ESPN's player pool entries as the players every read here answers with."""
+        players = [Player(player) for player in pool]
         scoring = await run_db("espn.free_agent_scoring", EspnService._scoring_for, league_info)
         prices = await EspnService._prices(league_info, [p.playerId for p in players], caller="free_agents",
                                            scoring=scoring)
@@ -396,16 +413,19 @@ class EspnService:
         avg_window: str = "season",
         scoring: ResolvedScoring | None = None,
         ahead: int | None = None,
+        *,
+        league_now: Optional["LeagueNow"] = None,
     ) -> MatchupResp:
         """
-        Fetches a team's matchup from ESPN's API: the one under way, or a later one of the season.
+        A team's matchup, from ESPN's API: the one under way, or a later one of the season.
 
         Args:
             league_info: League credentials and team info
-            avg_window: Averaging window for projections (season, last_7, last_14, last_30)
+            avg_window: What a category league's projection averages (season, last_7, last_14, last_30)
             ahead: A matchup period after the one under way: that week's opponent and days, with
                 both rosters as they are now. Its `projected_score` is no forecast: it lacks who is
                 hurt now and the nights past the engine's reach. The features service projects a week
+            league_now: The league as our copy has it (services/league_reader.py), and ESPN isn't read
 
         Returns:
             MatchupResp with the matchup's data including both teams and projections;
@@ -424,7 +444,7 @@ class EspnService:
         }
         endpoint = ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id)
 
-        async def read(pair: Optional[espn_trim.MatchupPair]) -> dict:
+        async def ask(pair: Optional[espn_trim.MatchupPair]) -> dict:
             # With the matchup this team was last read in: only its two rosters and that
             # matchup's schedule entry (services.espn_trim), checked below; else the whole league.
             params: dict = {'view': ['mTeam', 'mRoster', 'mMatchup', 'mSettings', 'mSchedule']}
@@ -435,13 +455,17 @@ class EspnService:
             return await provider_get("espn", endpoint, params=params, headers=headers, cookies=cookies,
                                       expect_key="teams")
 
-        pair = espn_trim.recall_pair(league_info, ahead)
-        data = await read(pair)
-        if pair is not None and not espn_trim.pair_holds(data, pair, ahead=ahead is not None):
-            get_logger().info("espn_matchup_pair_moved", league_id=league_info.league_id,
-                              matchup_period=pair.matchup_period_id,
-                              current=(data.get('status') or {}).get('currentMatchupPeriod'))
-            data = await read(None)
+        async def read() -> dict:
+            pair = espn_trim.recall_pair(league_info, ahead)
+            answer = await ask(pair)
+            if pair is not None and not espn_trim.pair_holds(answer, pair, ahead=ahead is not None):
+                get_logger().info("espn_matchup_pair_moved", league_id=league_info.league_id,
+                                  matchup_period=pair.matchup_period_id,
+                                  current=(answer.get('status') or {}).get('currentMatchupPeriod'))
+                answer = await ask(None)
+            return answer
+
+        data = league_now.payload if league_now is not None else await read()
 
         # The matchup period: ESPN's current one, or the later one asked for
         status = data.get('status', {})
@@ -538,8 +562,6 @@ class EspnService:
             opp_cat = parse_espn_category_score(away_data if is_home else home_data) or CategoryTeamScoreData(totals={})
 
         # Build roster responses
-        window_prefix = {'season': '00', 'last_7': '01', 'last_14': '02', 'last_30': '03'}.get(avg_window, '00')
-
         def _entry_player(entry: dict) -> dict:
             return entry.get('playerPoolEntry', {}).get('player', {}) or entry.get('player', {})
 
@@ -552,15 +574,18 @@ class EspnService:
         days_left = [] if span is None else [
             span[0] + timedelta(days=i) for i in range((span[1] - span[0]).days + 1)
             if span[0] + timedelta(days=i) >= today]
-        prices = await EspnService._prices(
-            league_info,
-            [
-                _entry_player(entry).get('id', 0)
-                for team_data in (our_team, opponent_team)
-                for entry in team_data.get('roster', {}).get('entries', [])
-            ],
-            caller="matchup", days=days_left, scoring=scoring,
-        )
+        espn_ids = [
+            _entry_player(entry).get('id', 0)
+            for team_data in (our_team, opponent_team)
+            for entry in team_data.get('roster', {}).get('entries', [])
+        ]
+        prices = await EspnService._prices(league_info, espn_ids, caller="matchup", days=days_left, scoring=scoring)
+
+        # Terminal panels navigate by NBA player ID; ESPN rosters carry ESPN's.
+        nba_ids = prices.nba_ids if prices is not None else await run_db("espn.matchup_nba_ids", nba_ids_by_espn_id, espn_ids)
+        # A category league's projected comparison adds each player's average line for each of his games left
+        averages = await run_db("espn.matchup_averages", player_lines_service.averages, list(nba_ids.values()),
+                                WINDOW_DAYS.get(avg_window)) if scoring.is_categories else {}
 
         def build_roster(team_data: dict) -> tuple[list[MatchupPlayerResp], float, list]:
             """Build roster list and calculate projected score."""
@@ -587,19 +612,8 @@ class EspnService:
                 injured = player_data.get('injured', False)
                 injury_status = player_data.get('injuryStatus')
 
-                # ESPN's own figures: its average line for the selected window (a category
-                # league's projected comparison) and its projected total
-                stats = player_data.get('stats', [])
-                projected_points = 0.0
-
-                avg_line = StatLine()
-                for stat_split in stats:
-                    if stat_split.get('seasonId') == league_info.year:
-                        stat_id = str(stat_split.get('id', ''))
-                        if stat_id.startswith(window_prefix):
-                            avg_line = statline_from_espn_stats(stat_split.get('averageStats'))
-                        elif stat_id.startswith('10'):  # Projected
-                            projected_points = round(stat_split.get('appliedTotal', 0), 2)
+                nba_id = nba_ids.get(player_id)
+                avg_line = averages.get(nba_id, StatLine()) if nba_id is not None else StatLine()
                 # His price off the pricing engine; one it doesn't price counts nothing
                 priced = prices.priced.get(player_id) if prices is not None else None
                 per_game = priced.per_game if priced is not None else None
@@ -620,19 +634,17 @@ class EspnService:
 
                 player = MatchupPlayerResp(
                     player_id=player_id,
+                    nba_player_id=nba_id,
                     name=name,
                     team=team_abbrev,
                     position=position,
                     lineup_slot=lineup_slot,
                     avg_points=avg_points,
-                    projected_points=projected_points,
+                    projected_points=round(left, 2),
                     games_remaining=games_remaining,
                     injured=injured,
                     injury_status=injury_status
                 )
-                # The what-if projection re-runs this projection with moves applied, from
-                # the same inputs (services.matchup_projection)
-                player._avg_line = avg_line
                 player._value_source = value_source
                 players.append(player)
 
@@ -640,15 +652,6 @@ class EspnService:
 
         our_roster, our_projected, our_inputs = build_roster(our_team)
         opponent_roster, opponent_projected, opp_inputs = build_roster(opponent_team)
-
-        # Terminal panels navigate by NBA player ID; ESPN rosters carry ESPN's.
-        nba_id_map = prices.nba_ids if prices is not None else await run_db(
-            "espn.matchup_nba_ids",
-            nba_ids_by_espn_id,
-            [p.player_id for p in (*our_roster, *opponent_roster)],
-        )
-        for player in (*our_roster, *opponent_roster):
-            player.nba_player_id = nba_id_map.get(player.player_id)
 
         category_comparison = projected_category_comparison = None
         your_cat_schema = opp_cat_schema = None
@@ -715,7 +718,7 @@ class EspnService:
             settings_synced=scoring.settings_synced,
             category_comparison=category_comparison,
             projected_category_comparison=projected_category_comparison,
-            # a category league projects on ESPN's own lines; a points league on the engine's prices
+            # a category league projects on its players' averages; a points league on the engine's prices
             projection_available=prices is not None or scoring.is_categories,
         )
 
