@@ -14,6 +14,7 @@ import pytest
 
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
+from services import checkin_flow
 from services.ai import agent, checkins, conversations, events, spend
 
 pytestmark = [pytest.mark.unit]
@@ -506,7 +507,20 @@ def starting(on, monkeypatch):
         state.cancelled.append(reservation_id)
 
     async def claim(team_id, user_id, kind, nba_date, due_at, *, manual, now, state="running", reason=None):
+        state_.row = SimpleNamespace(id=7, team_id_id=team_id, user_id_id=user_id, kind=kind, nba_date=nba_date,
+                                     manual=manual, conversation_id_id=31, runs=1)
         return 7
+
+    state_ = state
+
+    async def events_of(checkin_id):
+        return list(state.taken)
+
+    async def keep(conversation_id, hold):
+        pass
+
+    async def hand_over(checkin_id, reservation_id):
+        await checkins._go(state.row, reservation_id, retried=True)
 
     async def take(team_id, checkin_id, now=None, *, row):
         state.take_rows.append(row)
@@ -539,8 +553,9 @@ def starting(on, monkeypatch):
     async def autopilot_row(team_id):
         return state.autopilot
 
-    async def fake_run(turn, header_line, checkin_id, team_id, kind):
+    async def fake_run(turn, header_line, checkin_id, team_id, kind, *, retried):
         state.launched.append(turn)
+        return "done"
 
     monkeypatch.setattr(spend, "reserve_autopilot", reserve)
     monkeypatch.setattr(spend, "cancel", cancel)
@@ -555,15 +570,14 @@ def starting(on, monkeypatch):
     monkeypatch.setattr(checkins, "_settle", settle)
     monkeypatch.setattr(checkins, "_autopilot_row", autopilot_row)
     monkeypatch.setattr(checkins, "_run", fake_run)
+    monkeypatch.setattr(checkins, "_events_of", events_of)
+    monkeypatch.setattr(conversations, "keep", keep)
+    monkeypatch.setattr(checkin_flow, "hand_over", hand_over)
     return state
 
 
 def _start(kind):
-    async def go():
-        out = await checkins._start(23, 42, kind, TUE, et(TUE, 15), manual=False, now=et(TUE, 15))
-        await asyncio.sleep(0)
-        return out
-    return run(go())
+    return run(checkins._start(23, 42, kind, TUE, et(TUE, 15), manual=False, now=et(TUE, 15)))
 
 
 EVENT_ROW = SimpleNamespace(summary="Josh Hart cleared to play for Tue Nov 10", player_id=1628404)

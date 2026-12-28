@@ -13,6 +13,7 @@ import pytest
 from pydantic import ValidationError
 
 from core.settings import settings
+from services import checkin_flow
 from services.ai import agent, asks, checkins, conversations, spend, tools
 from tests.ai_events import as_said
 
@@ -101,7 +102,20 @@ def starting(monkeypatch):
 
     async def claim(team_id, user_id, kind, nba_date, due_at, *, manual, now, state="running", reason=None):
         assert (kind, manual) == ("ask", True)
+        state_.row = SimpleNamespace(id=7, team_id_id=team_id, user_id_id=user_id, kind=kind, nba_date=nba_date,
+                                     manual=manual, conversation_id_id=31, runs=1)
         return 7
+
+    state_ = state
+
+    async def of_checkins(checkin_ids):
+        return {7: _row()}
+
+    async def keep(conversation_id, hold):
+        pass
+
+    async def hand_over(checkin_id, reservation_id):
+        await checkins._go(state.row, reservation_id, retried=True)
 
     async def take(ask_id, checkin_id, now):
         state.taken.append((ask_id, checkin_id))
@@ -130,8 +144,9 @@ def starting(monkeypatch):
         state.events.append(checkin_id)
         return []
 
-    async def fake_run(turn, header_line, checkin_id, team_id, kind):
+    async def fake_run(turn, header_line, checkin_id, team_id, kind, *, retried):
         state.launched.append((turn, kind))
+        return "done"
 
     from services.ai import events
     monkeypatch.setattr(spend, "reserve_autopilot", reserve)
@@ -146,6 +161,9 @@ def starting(monkeypatch):
     monkeypatch.setattr(checkins, "_autopilot_row", autopilot_row)
     monkeypatch.setattr(events, "take", events_take)
     monkeypatch.setattr(checkins, "_run", fake_run)
+    monkeypatch.setattr(asks, "_of_checkins", of_checkins)
+    monkeypatch.setattr(conversations, "keep", keep)
+    monkeypatch.setattr(checkin_flow, "hand_over", hand_over)
     return state
 
 

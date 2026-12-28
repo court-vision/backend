@@ -8,9 +8,9 @@ the team, which holds when its check-ins are looked at next and what has come in
 
 A look records the verdicts and news it is given as the team's events (services/ai/events.py), starts the
 check-in that is due (services/ai/checkins.py), which takes them, and answers when to look next: the next
-check-in's opening, or, while one runs, the time it is given up on. A check-in goes on in this service for
-minutes after the look has answered, so its end is told rather than waited for. A check-in whose process
-died tells no one: the look at its stale time fails it, and what waited for it goes then.
+check-in's opening, or, while one runs, the time it is given up on. The check-in itself is a flow of its own
+(services/checkin_flow.py) that takes up to minutes, so its end is told rather than waited for. One that no
+run brings to its end tells no one: the look at its stale time fails it, and what waited for it goes then.
 """
 
 from __future__ import annotations

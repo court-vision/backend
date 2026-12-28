@@ -8,10 +8,10 @@ the Ask object, keyed by the team, since a team's asks run one at a time.
     flows:   a timer for the team's next ask, held by Restate
     flows    ->  backend  /flows/asks/{team}/run         `run`, at that time: the asks that are due
 
-An ask whose team has a check-in running waits for it. The check-in runs in this service for minutes, so
-its end is told rather than waited for: `freed` sends Ask/{team}/look. The object's own timer stands at
-the check-in's stale time meanwhile, so a check-in that died, or a word that was lost, costs minutes and
-never the ask.
+An ask whose team has a check-in running waits for it. The check-in, an ask's own too, is a flow of its own
+(services/checkin_flow.py) that takes up to minutes, so its end is told rather than waited for: `freed` sends
+Ask/{team}/look. The object's own timer stands at the check-in's stale time meanwhile, so a check-in that no
+run brings to its end, or a word that was lost, costs minutes and never the ask.
 
 A command whose answer never comes back: `schedule` waits out its `good_until`, and then the database says
 whether the ask got in; `cancel` closes the ask in the database directly, and the object's timer finds it

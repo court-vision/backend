@@ -1,0 +1,244 @@
+"""
+Integration: a check-in as the step of its flow, against the real schema (migration 0097) and Postgres's own
+locks. One run at a time, whoever asks; a check-in whose process was killed is run again once, told what the
+first run had decided; and a third time it ends. The turn itself is stubbed.
+"""
+
+import asyncio
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from core import locks
+from core.settings import settings
+from cv_core.db.models.teams import Team
+from cv_core.db.models.users import User
+from cv_core.nba_calendar import fantasy_day
+from db.models.ai_conversations import AiConversation, AiProposal, AiSpend
+from db.models.autopilot import AiCheckin, AiDecision, AutopilotAction
+from schemas.flows import RunCheckin
+from services import checkin_flow, flows_client
+from services.ai import agent, checkins, conversations, spend
+
+pytestmark = [pytest.mark.integration]
+
+BACKEND = Path(__file__).parents[2]
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+@pytest.fixture
+def me(integration_db, monkeypatch):
+    monkeypatch.setattr(settings, "autopilot_monthly_budget_usd", 100.0)
+    monkeypatch.setattr(settings, "ai_agent_turn_max_usd", 1.0)
+    monkeypatch.setattr(settings, "autopilot_checkin_stagger_seconds", 0.0)
+    return User.create(email="dime1@courtvision.dev", clerk_user_id="user_dime_1", created_at=_now())
+
+
+@pytest.fixture
+def team(me):
+    return Team.create(user_id=me.user_id, team_identifier="1234Mine",
+                       league_info='{"provider": "espn", "league_id": 1234, "team_name": "Mine", "year": 2027}')
+
+
+@pytest.fixture
+def turns(monkeypatch):
+    """The turns that ran, each answered after `takes` seconds."""
+    ran = []
+
+    async def run_turn(turn, emit, *, header_line):
+        ran.append(turn)
+        await asyncio.sleep(0.2)
+        await spend.settle(turn.reservation_id, 1000)
+        await conversations.release(turn.conversation_id)
+        return agent.TurnResult(turn_id=None, outcome="ok", cost=1000)
+
+    async def header(user_id, pinned, now=None, *, conversation_id=None):
+        return f"[header {pinned}]"
+    monkeypatch.setattr(agent, "run_turn", run_turn)
+    monkeypatch.setattr(agent, "header", header)
+    return ran
+
+
+@pytest.fixture
+def handed(monkeypatch):
+    """Restate takes every command, and what it was told."""
+    sent = []
+
+    async def send(command, key, message, *, idempotency_key):
+        sent.append((command.object, key, message))
+        return True
+    monkeypatch.setattr(flows_client, "send", send)
+    return sent
+
+
+async def _start(team, me, **has):
+    now = _now()
+    return await checkins._start(team.team_id, me.user_id, "morning", fantasy_day(now), now, manual=True, now=now, **has)
+
+
+def _of(handed):
+    """What Restate would ask the backend: the check-in's step, with its message."""
+    (message,) = [m for obj, _, m in handed if obj == "Checkin"]
+    return message
+
+
+def test_a_start_leaves_it_ready_and_its_step_runs_it(team, me, turns, handed):
+    checkin_id = asyncio.run(_start(team, me))
+    row = AiCheckin.get_by_id(checkin_id)
+    assert (row.state, row.runs) == ("running", 0) and row.conversation_id_id is not None and turns == []
+    assert handed == [("Checkin", checkin_id, RunCheckin(reservation_id=AiSpend.get().id))]
+    assert asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome == "done"
+    row = AiCheckin.get_by_id(checkin_id)
+    assert (row.state, row.runs, row.cost_micros) == ("done", 1, 1000)
+    assert turns[0].conversation_id == row.conversation_id_id and "cut it off" not in turns[0].message
+    # Asked once more (its answer was lost): nothing left to do
+    assert asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome == "over"
+    assert len(turns) == 1 and AiSpend.select().count() == 1
+
+
+def test_a_call_that_comes_again_waits_for_the_run_that_goes_on(team, me, turns, handed):
+    async def go():
+        checkin_id = await _start(team, me)
+        first = asyncio.create_task(checkin_flow.run(checkin_id, _of(handed)))
+        await asyncio.sleep(0.1)
+        return [a.outcome for a in await asyncio.gather(first, checkin_flow.run(checkin_id, _of(handed)))]
+    assert asyncio.run(go()) == ["done", "over"] and len(turns) == 1
+
+
+def test_a_lock_that_stays_held_is_given_up_on(integration_db):
+    async def go():
+        async with locks.held(locks.CHECKIN, 7, wait_seconds=1):
+            async with locks.held(locks.CHECKIN, 8, wait_seconds=1):    # another one's is free
+                pass
+            with pytest.raises(locks.StillHeld):
+                async with locks.held(locks.CHECKIN, 7, wait_seconds=0.1):
+                    pass
+        async with locks.held(locks.CHECKIN, 7, wait_seconds=0.1):      # let go of with the body's end
+            pass
+    asyncio.run(go())
+
+
+# A backend that runs the check-in as far as a logged change it sent and one it didn't, and is killed there
+CHILD = textwrap.dedent("""
+    import asyncio, sys
+    from services import flows_client
+    from services.ai import agent, checkins
+    from db.base import db_operation
+    from db.models.ai_conversations import AiProposal
+    from db.models.autopilot import AiDecision
+    from datetime import datetime, timedelta, timezone
+
+    @db_operation("test.decide")
+    def decide(turn, team_id, summary, state):
+        now = datetime.now(timezone.utc)
+        chip = AiProposal.create(user_id=turn.user_id, conversation_id=turn.conversation_id, team_id=team_id,
+                                 kind="lineup", day=1, scoring_period_id=20, nba_date=now.date(), reason="Plays",
+                                 summary=summary, state=state, moves=[{"player_id": 1}],
+                                 expires_at=now + timedelta(hours=8))
+        AiDecision.create(checkin_id=turn.checkin_id, user_id=turn.user_id, team_id=team_id, area="lineup",
+                          call="change", summary=summary, reason="Plays", proposal_id=chip.id)
+
+    async def header(user_id, pinned, now=None, *, conversation_id=None):
+        return "[header]"
+
+    async def run_turn(turn, emit, *, header_line):
+        turn.asked = True
+        team_id = int(sys.argv[2])
+        await decide(turn, team_id, "Start Victor Wembanyama", "sent")
+        await decide(turn, team_id, "Bench Luke Kornet", "proposed")
+        print("deciding", flush=True)
+        await asyncio.sleep(60)
+
+    agent.header, agent.run_turn = header, run_turn
+    asyncio.run(checkins.run(int(sys.argv[1]), int(sys.argv[3])))
+""")
+
+
+def _killed_midway(checkin_id, team, message):
+    child = subprocess.Popen([sys.executable, "-c", CHILD, str(checkin_id), str(team.team_id),
+                              str(message.reservation_id)], cwd=BACKEND, stdout=subprocess.PIPE, text=True,
+                             env={**os.environ, "AUTOPILOT_CHECKIN_STAGGER_SECONDS": "0"})
+    try:
+        assert child.stdout is not None
+        for line in child.stdout:
+            if line.strip() == "deciding":
+                break
+        else:
+            pytest.fail("the run never got to its turn")
+    finally:
+        child.send_signal(signal.SIGKILL)
+        child.wait()
+
+
+def test_one_whose_process_is_killed_is_run_again_and_told_what_it_had_done(team, me, turns, handed):
+    checkin_id = asyncio.run(_start(team, me))
+    _killed_midway(checkin_id, team, _of(handed))
+    row = AiCheckin.get_by_id(checkin_id)
+    assert (row.state, row.runs) == ("running", 1)
+    before = row.stale_at
+
+    assert asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome == "done"
+    row = AiCheckin.get_by_id(checkin_id)
+    assert (row.state, row.runs) == ("done", 2) and row.stale_at > before
+    (turn,) = turns
+    assert turn.conversation_id == row.conversation_id_id and AiConversation.select().count() == 1
+    assert "- change: Start Victor Wembanyama (sent)" in turn.message
+    assert "- change: Bench Luke Kornet (no record that it was sent: check the roster)" in turn.message
+    # The first run's budget stays charged in full (nobody knows what it spent), the second pays its own
+    assert sorted(s.cost_micros for s in AiSpend.select()) == [1000, 1_000_000]
+
+
+def test_a_check_in_that_takes_its_process_down_every_time_ends(team, me, turns, handed):
+    checkin_id = asyncio.run(_start(team, me))
+    AiCheckin.update(runs=2).where(AiCheckin.id == checkin_id).execute()
+    assert asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome == "failed"
+    row = AiCheckin.get_by_id(checkin_id)
+    assert (row.state, row.reason) == ("failed", "cut_off") and turns == []
+    assert asyncio.run(checkins._busy(team.team_id)) is False       # and the team is free
+
+
+def test_one_given_up_on_meanwhile_isn_t_run(team, me, turns, handed):
+    checkin_id = asyncio.run(_start(team, me))
+    AiCheckin.update(stale_at=_now() - timedelta(seconds=1)).where(AiCheckin.id == checkin_id).execute()
+    assert asyncio.run(checkins.sweep_team(team.team_id, _now())) == [checkin_id]
+    assert asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome == "over" and turns == []
+
+
+def test_what_became_of_each_call(team, me, handed):
+    checkin_id = asyncio.run(_start(team, me))
+    row = AiCheckin.get_by_id(checkin_id)
+
+    def decide(summary, state=None, outcome=None, message=""):
+        chip = None
+        if state is not None:
+            chip = AiProposal.create(user_id=me.user_id, conversation_id=row.conversation_id_id, team_id=team.team_id,
+                                     kind="lineup", day=1, scoring_period_id=20, nba_date=row.nba_date, reason="r",
+                                     summary=summary, state=state, moves=[{"player_id": 1}],
+                                     expires_at=_now() + timedelta(hours=8))
+        AiDecision.create(checkin_id=checkin_id, user_id=me.user_id, team_id=team.team_id, area="lineup",
+                          call="hold" if state is None else "change", summary=summary, reason="r", proposal_id=chip)
+        if outcome is not None:
+            AutopilotAction.create(team_id=team.team_id, user_id=me.user_id, checkin_id=checkin_id, proposal_id=chip,
+                                   capability="lineup", kind="lineup", nba_date=row.nba_date, outcome=outcome,
+                                   message=message)
+    decide("Keep the fill")
+    decide("Start Wemby", "sent", "sent", "Sent to ESPN")
+    decide("Add Herb Jones", "proposed", "refused", "ESPN said the roster is full")
+    decide("Drop Kris Dunn", "shadow")
+    decide("Bench Luke Kornet", "proposed")
+    assert asyncio.run(checkins._calls_so_far(checkin_id)) == [
+        "- hold: Keep the fill",
+        "- change: Start Wemby (sent)",
+        "- change: Add Herb Jones (not sent, refused: ESPN said the roster is full)",
+        "- change: Drop Kris Dunn (logged, not sent)",
+        "- change: Bench Luke Kornet (no record that it was sent: check the roster)",
+    ]

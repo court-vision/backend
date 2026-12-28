@@ -86,6 +86,9 @@ class AiCheckin(BaseModel):
     finished_at = DateTimeField(null=True)
     # When a running one counts as dead and is failed as stale (migration 0070: its checkin.stale event)
     stale_at = DateTimeField(null=True)
+    # How many times it has been begun (migration 0097): 0 while it waits for its flow, 2 when it was cut off
+    # and runs again. Null on those from before, which no flow runs
+    runs = SmallIntegerField(null=True)
 
     class Meta:
         table_name = "ai_checkins"

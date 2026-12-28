@@ -132,6 +132,14 @@ def claim(conversation_id: int, user_id: int, hold: timedelta,
     return taken
 
 
+@db_operation("ai.keep_conversation")
+def keep(conversation_id: int, hold: timedelta) -> None:
+    """Hold a check-in's conversation for the run that begins now, whoever's claim is on it: its start's, or
+    that of a run that was cut off. A turn of the user's own in it (it shows as `pending`) keeps its claim."""
+    (AiConversation.update(busy_until=_now() + hold)
+     .where(AiConversation.id == conversation_id, AiConversation.pending.is_null()).execute())
+
+
 @db_operation("ai.release_conversation")
 def release(conversation_id: int) -> None:
     AiConversation.update(busy_until=None, pending=None).where(AiConversation.id == conversation_id).execute()

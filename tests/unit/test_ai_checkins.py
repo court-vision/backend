@@ -16,8 +16,19 @@ from pydantic import ValidationError
 from cv_core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
-from services import ask_flow, team_flow
-from services.ai import agent, automations, checkin_graph_runs, checkins, conversations, decisions, proposals, spend
+from services import ask_flow, checkin_flow, team_flow
+from services.ai import (
+    agent,
+    asks,
+    automations,
+    checkin_graph_runs,
+    checkins,
+    conversations,
+    decisions,
+    events,
+    proposals,
+    spend,
+)
 from services.ai.checkin_board import CheckinBoardInput
 from services.scheduled_pickup_service import et_at
 
@@ -500,7 +511,8 @@ class TestNamedLook:
 def starting(monkeypatch):
     monkeypatch.setattr(settings, "autopilot_checkin_timeout_seconds", 60.0)
     state = SimpleNamespace(reservation=55, claim=7, cancelled=[], released=[], settled=[], claims=[],
-                            created=[], launched=[], header_error=None, autopilot=None, holds=[])
+                            created=[], launched=[], header_error=None, autopilot=None, holds=[], kept=[],
+                            create_error=None, row=None, given_back=[], calls=[], ask=None, events=[], handed=[])
 
     async def autopilot_row(team_id):
         return state.autopilot
@@ -513,11 +525,15 @@ def starting(monkeypatch):
 
     async def claim(team_id, user_id, kind, nba_date, due_at, *, manual, now, state="running", reason=None):
         state_.claims.append((kind, state, reason, manual))
+        state_.row = SimpleNamespace(id=7, team_id_id=team_id, user_id_id=user_id, kind=kind, nba_date=nba_date,
+                                     manual=manual, conversation_id_id=None, runs=0)
         return state_.claim if state == "running" else None
 
     state_ = state
 
     async def create(user_id, team_id, *, kind="chat", title=None):
+        if state.create_error:
+            raise state.create_error
         state.created.append((user_id, team_id, kind, title))
         return SimpleNamespace(id=31)
 
@@ -528,8 +544,29 @@ def starting(monkeypatch):
     async def release(conversation_id):
         state.released.append(conversation_id)
 
+    async def keep(conversation_id, hold):
+        state.kept.append((conversation_id, hold))
+
     async def attach(checkin_id, conversation_id):
-        pass
+        state.row.conversation_id_id = conversation_id
+
+    async def give_back(checkin_id):
+        state.given_back.append(checkin_id)
+
+    async def events_of(checkin_id):
+        return state.events
+
+    async def ask_of(checkin_ids):
+        return {i: state.ask for i in checkin_ids if state.ask is not None}
+
+    async def calls_so_far(checkin_id):
+        return state.calls
+
+    async def hand_over(checkin_id, reservation_id):
+        """What the flow does with it: its step begins the check-in and runs it."""
+        state.handed.append((checkin_id, reservation_id))
+        state.row.runs += 1
+        await checkins._go(state.row, reservation_id, retried=True)
 
     async def header(user_id, pinned, now=None, *, conversation_id=None):
         if state.header_error:
@@ -539,8 +576,9 @@ def starting(monkeypatch):
     async def settle(checkin_id, st, reason, turn_id, cost, now):
         state.settled.append((checkin_id, st, reason, turn_id, cost))
 
-    async def fake_run(turn, header_line, checkin_id, team_id, kind):
+    async def fake_run(turn, header_line, checkin_id, team_id, kind, *, retried):
         state.launched.append((turn, header_line, checkin_id))
+        return "done"
 
     monkeypatch.setattr(spend, "reserve_autopilot", reserve)
     monkeypatch.setattr(spend, "cancel", cancel)
@@ -553,15 +591,17 @@ def starting(monkeypatch):
     monkeypatch.setattr(checkins, "_settle", settle)
     monkeypatch.setattr(checkins, "_run", fake_run)
     monkeypatch.setattr(checkins, "_autopilot_row", autopilot_row)
+    monkeypatch.setattr(conversations, "keep", keep)
+    monkeypatch.setattr(events, "release", give_back)
+    monkeypatch.setattr(checkins, "_events_of", events_of)
+    monkeypatch.setattr(checkins, "_calls_so_far", calls_so_far)
+    monkeypatch.setattr(asks, "_of_checkins", ask_of)
+    monkeypatch.setattr(checkin_flow, "hand_over", hand_over)
     return state
 
 
 def _start(manual=False):
-    async def go():
-        out = await checkins._start(23, 42, "morning", TUE, et(TUE, 9), manual=manual, now=et(TUE, 9, 5))
-        await asyncio.sleep(0)  # let the launched task run
-        return out
-    return run(go())
+    return run(checkins._start(23, 42, "morning", TUE, et(TUE, 9), manual=manual, now=et(TUE, 9, 5)))
 
 
 class TestStart:
@@ -623,20 +663,117 @@ class TestStart:
         assert starting.cancelled == [55] and starting.released == [31]
         assert starting.settled == [(7, "failed", "start_failed", None, 0)] and starting.launched == []
 
-    def test_the_team_s_asks_hear_of_a_start_that_failed(self, starting, freed):
+    def test_what_waits_for_the_team_hears_of_a_run_that_couldn_t_start(self, starting, freed, looks):
         starting.header_error = RuntimeError("teams unavailable")
         _start()
-        assert freed == [(23, 7)]
+        assert freed == looks == [(23, 7)]
+
+    def test_the_team_s_asks_hear_of_a_start_that_failed(self, starting, freed):
+        starting.create_error = RuntimeError("no conversation")
+        _start()
+        assert freed == [(23, 7)] and starting.handed == []
+        assert starting.settled == [(7, "failed", "start_failed", None, 0)] and starting.cancelled == [55]
 
     def test_the_team_is_looked_at_again_only_after_a_start_from_outside_its_look_failed(self, starting, looks):
         """A scheduled one starts inside the look at the team, which times the next itself: told as well,
         a team whose starts keep failing would be looked at again and again."""
-        starting.header_error = RuntimeError("teams unavailable")
+        starting.create_error = RuntimeError("no conversation")
         _start()
         assert looks == []
         with pytest.raises(RuntimeError):
             _start(manual=True)
         assert looks == [(23, 7)]
+
+
+def _row(**has):
+    return SimpleNamespace(**{"id": 7, "team_id_id": 23, "user_id_id": 42, "kind": "morning", "nba_date": TUE,
+                              "manual": False, "conversation_id_id": 31, "runs": 1} | has)
+
+
+class TestTheStep:
+    """A claimed check-in, begun once or again after a restart cut it off (`_go`; the lock and the count are
+    the integration tests')."""
+
+    @pytest.fixture(autouse=True)
+    def open_window(self, monkeypatch):
+        self.open = True
+
+        async def still_open(row, now):
+            return self.open
+        monkeypatch.setattr(checkins, "_still_open", still_open)
+
+    def _go(self, starting, reservation_id=55, **has):
+        return run(checkins._go(_row(**has), reservation_id, retried=True)).outcome
+
+    def test_the_first_run_uses_what_its_start_put_by(self, starting):
+        starting.reservation = 56
+        assert self._go(starting) == "done"
+        turn = starting.launched[0][0]
+        assert turn.reservation_id == 55 and turn.conversation_id == 31 and starting.created == []
+        assert "cut it off" not in turn.message
+        # Its own claim on the conversation, not a second one's
+        assert [c for c, _ in starting.kept] == [31]
+
+    def test_a_second_run_is_told_what_the_first_decided_and_pays_for_itself(self, starting):
+        starting.reservation = 56
+        starting.calls = ["- change: Start Herb Jones over Embiid (sent)", "- hold: No add today"]
+        assert self._go(starting, runs=2) == "done"
+        turn = starting.launched[0][0]
+        assert turn.reservation_id == 56 and turn.message.startswith("[Morning check-in for team_id 23")
+        assert "a restart of the app cut it off" in turn.message
+        assert "- change: Start Herb Jones over Embiid (sent)\n- hold: No add today" in turn.message
+
+    def test_one_that_had_decided_nothing_does_all_of_it(self, starting):
+        self._go(starting, runs=2)
+        assert "You had logged no decision yet, so do all of it" in starting.launched[0][0].message
+
+    def test_a_third_run_isn_t_begun(self, starting, freed, looks):
+        assert self._go(starting, runs=3) == "failed"
+        assert starting.settled == [(7, "failed", "cut_off", None, 0)] and starting.launched == []
+        # Its events and its conversation are given back, and what waited goes on. The first run's budget
+        # stays charged: what that one had spent, nobody knows
+        assert (starting.cancelled, starting.given_back, starting.released) == ([], [7], [31])
+        assert freed == looks == [(23, 7)]
+
+    def test_one_cut_off_whose_window_has_closed_since_isn_t_run_again(self, starting):
+        self.open = False
+        assert self._go(starting, runs=2) == "failed"
+        assert starting.settled == [(7, "failed", "cut_off", None, 0)]
+        assert self._go(starting) == "done"             # the first run is what its start found due
+
+    def test_a_second_run_the_budget_refuses_ends_there(self, starting):
+        starting.reservation = None
+        assert self._go(starting, runs=2) == "failed"
+        assert starting.settled == [(7, "failed", "budget", None, 0)] and starting.cancelled == []
+
+    def test_an_event_check_in_whose_events_are_gone_is_skipped(self, starting):
+        assert self._go(starting, kind="event") == "skipped"
+        assert starting.settled == [(7, "skipped", "no_events", None, 0)]
+
+    def test_an_ask_runs_with_the_user_s_words_and_live_chips(self, starting):
+        starting.ask = SimpleNamespace(what="Swap out Embiid if he sits", due_at=et(TUE, 18), created_at=et(MON, 20))
+        assert self._go(starting, kind="ask", manual=True, runs=2) == "done"
+        turn = starting.launched[0][0]
+        assert "Swap out Embiid if he sits" in turn.message and "cut it off" in turn.message
+        assert turn.live_chips and turn.opening == () and turn.tools is agent.CHECKIN_TOOLS
+
+    def test_one_claimed_for_an_ask_it_never_took_leaves_it_to_the_next(self, starting, freed):
+        assert self._go(starting, kind="ask", manual=True) == "failed"
+        assert starting.settled == [(7, "failed", "cut_off", None, 0)] and freed == [(23, 7)]
+
+
+def test_a_scheduled_one_is_run_again_only_while_its_window_is_open(monkeypatch):
+    async def calendar(now, ahead=1):
+        return checkins.Calendar(today=TUE, tips={TUE: time(19), MON: time(19)}, matchup_start=MON)
+    monkeypatch.setattr(checkins, "calendar", calendar)
+
+    def still(now, **has):
+        return run(checkins._still_open(_row(**has), now))
+    assert still(et(TUE, 9, 20)) and not still(et(TUE, 14))
+    assert still(et(TUE, 9), kind="night", nba_date=MON) and not still(et(TUE, 12), kind="night", nba_date=MON)
+    assert not still(et(TUE, 9), nba_date=MON)          # yesterday's
+    # What the user or the news started has no window
+    assert still(et(TUE, 23), manual=True) and still(et(TUE, 23), kind="event")
 
 
 class TestRun:
@@ -651,8 +788,52 @@ class TestRun:
         monkeypatch.setattr(checkins, "_settle", settle)
         monkeypatch.setattr(agent, "run_turn", run_turn)
         turn = SimpleNamespace(cost=0, decisions=2, proposals=[1], user_id=42)
-        run(checkins._run(turn, "[h]", 7, 23, "morning"))
+        self.state = run(checkins._run(turn, "[h]", 7, 23, "morning"))
         return settled
+
+    @pytest.mark.parametrize("waits", [0.0, 60.0])
+    @pytest.mark.parametrize("retried", [True, False])
+    def test_cut_off_it_stays_running_only_for_a_run_that_comes_next(self, monkeypatch, freed, retried, waits):
+        settled, cancelled, given_back = [], [], []
+
+        async def settle(checkin_id, st, reason, turn_id, cost, now):
+            settled.append((st, reason))
+
+        async def prefix_wait():
+            return waits
+
+        async def run_turn(turn, emit, *, header_line):
+            await asyncio.sleep(60)
+
+        async def cancel(reservation_id):
+            cancelled.append(reservation_id)
+
+        async def give_back(checkin_id):
+            given_back.append(checkin_id)
+
+        async def release(conversation_id):
+            pass
+        monkeypatch.setattr(checkins, "_settle", settle)
+        monkeypatch.setattr(checkins, "_prefix_wait", prefix_wait)
+        monkeypatch.setattr(agent, "run_turn", run_turn)
+        monkeypatch.setattr(spend, "cancel", cancel)
+        monkeypatch.setattr(events, "release", give_back)
+        monkeypatch.setattr(conversations, "release", release)
+        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, asked=False, reservation_id=55,
+                               conversation_id=31)
+
+        async def go():
+            task = asyncio.create_task(checkins._run(turn, "[h]", 7, 23, "morning", retried=retried))
+            await asyncio.sleep(0.01)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        run(go())
+        if retried:
+            assert settled == given_back == freed == []         # the next run finds it as it was
+        else:
+            assert settled == [("failed", "start_failed")] and given_back == [7] and freed == [(23, 7)]
+        assert cancelled == ([55] if waits else [])             # a turn that began settles its own
 
     def test_a_finished_turn_settles_it_done_with_its_cost(self, monkeypatch, freed, looks):
         assert self._run(monkeypatch, agent.TurnResult(turn_id=80, outcome="ok", cost=41_000)) == \
