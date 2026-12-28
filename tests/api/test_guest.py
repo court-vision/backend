@@ -94,6 +94,7 @@ def test_the_whole_api_route_by_route(guest):
         "DELETE /v1/internal/guest",
         "GET /v1/internal/matchups/live/{team_id}",
         "GET /v1/internal/matchups/past-weeks/{team_id}",
+        "GET /v1/internal/matchups/upcoming-weeks/{team_id}",
         "GET /v1/internal/streamers/breakout",
         "GET /v1/internal/teams/",
         "GET /v1/internal/teams/overview",

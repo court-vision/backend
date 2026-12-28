@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
+from cv_core.errors import NotFoundError
 from cv_core.transformers import normalize_name
 
 from schemas.common import FantasyProvider, LeagueInfo
@@ -82,6 +83,7 @@ class FantasyProviderAdapter(Protocol):
         *,
         team_id: int | None = None,
         scoring: ResolvedScoring | None = None,
+        ahead: int | None = None,
     ) -> MatchupResp: ...
 
     async def fetch_league_settings(
@@ -141,11 +143,12 @@ class EspnAdapter:
         *,
         team_id: int | None = None,
         scoring: ResolvedScoring | None = None,
+        ahead: int | None = None,
     ):
         from services.espn_service import EspnService
 
         before = (league_info.espn_team_id, league_info.team_name)
-        resp = await EspnService.get_matchup_data(league_info, avg_window, scoring=scoring)
+        resp = await EspnService.get_matchup_data(league_info, avg_window, scoring=scoring, ahead=ahead)
         await _remember_espn_identity(team_id, before, league_info)
         return resp
 
@@ -229,9 +232,12 @@ class YahooAdapter:
         *,
         team_id: int | None = None,
         scoring: ResolvedScoring | None = None,
+        ahead: int | None = None,
     ):
         from services.yahoo_service import YahooService
 
+        if ahead is not None:
+            raise NotFoundError("UPCOMING_WEEKS_ESPN_ONLY", "Later weeks are read for ESPN teams only")
         return await YahooService.get_matchup_data(
             league_info, avg_window, team_id, scoring=scoring
         )

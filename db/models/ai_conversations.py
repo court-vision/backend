@@ -127,7 +127,8 @@ class AiProposal(BaseModel):
     `state` is proposed, sent or dismissed, or shadow (made in a check-in: logged, never
     staged or sent; migration 0042); expired is read off `expires_at`. The send route fills
     `sent_at` and the write's `audit_id` (a transaction or lineup write) or `pickup_id` (a
-    scheduled pickup). A steering chip (`kind` steer, lane or cancel_pickup; migration 0043) holds
+    scheduled pickup); on an add or drop Dime sends itself those are there before the write goes
+    out, while the chip is still proposed. A steering chip (`kind` steer, lane or cancel_pickup; migration 0043) holds
     what applying it does in `action`, and is marked sent by the Week desk route that applied it."""
 
     id = BigAutoField(primary_key=True)

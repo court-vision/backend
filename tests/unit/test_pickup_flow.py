@@ -274,6 +274,13 @@ def test_schedule_takes_an_id_first_and_returns_the_stored_row(direct_db, monkey
     assert calls == [(PICKUP_SCHEDULE, 41, write_req(), "pickup-41-schedule")]
     assert stored.id == 41 and stored.add.name == "Victor Wembanyama" and stored.status == "pending"
 
+    # What has to hear its id first can still stop it
+    async def before_send(pickup_id):
+        raise RuntimeError(f"{pickup_id} can't be named")
+    with pytest.raises(RuntimeError, match="41 can't be named"):
+        run(pickup_flow.schedule(write_req(), before_send))
+    assert len(calls) == 1
+
 
 @pytest.mark.unit
 def test_schedule_raises_the_duplicate_the_write_step_found(direct_db, monkeypatch):

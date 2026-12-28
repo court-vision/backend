@@ -69,6 +69,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
+from functools import partial
 from typing import Any, Callable, Optional
 
 import httpx
@@ -581,7 +582,12 @@ class ScheduledPickupService:
         )
         # The Pickup object stores the row and times its attempts
         from services import pickup_flow
-        stored = await pickup_flow.schedule(SchedulePickup(user_id=team.user_id, team_id=team.team_id, **fields))
+        name_pickup = None
+        if req.proposal_id is not None and by_autopilot:
+            from services.ai import proposals
+            name_pickup = partial(proposals.name_pickup, req.proposal_id)
+        stored = await pickup_flow.schedule(SchedulePickup(user_id=team.user_id, team_id=team.team_id, **fields),
+                                            name_pickup)
         log.info("scheduled_pickup_created", team_id=team.team_id, pickup_id=stored.id, add=add, drop=drop,
                  day=day, nba_date=nba_date.isoformat(), rule=window.rule,
                  not_before_at=window.not_before_at.isoformat())
@@ -594,6 +600,19 @@ class ScheduledPickupService:
             message=f"Pickup of {pool_entry.name} scheduled for ESPN day {day} — first attempt {when}",
             data=stored,
         )
+
+    @staticmethod
+    async def got_in(chip: Any) -> bool:
+        """Whether the pickup a chip of Dime's names is stored, when the process that scheduled it died before
+        it heard. If it isn't, it never will be (pickup_flow.got_in)."""
+        from services import pickup_flow
+        window = await run_db("pickup.window", _window_for, chip.nba_date)
+        return await pickup_flow.got_in(chip.pickup_id, SchedulePickup(
+            user_id=chip.user_id_id, team_id=chip.team_id_id, add_player_id=chip.add_player_id,
+            drop_player_id=chip.drop_player_id, add_name=chip.add_name or "", add_team=chip.add_team,
+            drop_name=chip.drop_name, drop_team=chip.drop_team, scoring_period_id=chip.scoring_period_id,
+            nba_date=chip.nba_date, not_before_at=window.not_before_at, deadline_at=window.deadline_at,
+            made_by_autopilot=True))
 
     @staticmethod
     async def list_for_team(team) -> ScheduledPickupListResp:

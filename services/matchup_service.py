@@ -102,14 +102,16 @@ class MatchupService(MatchupHistoryService):
         user_id: int,
         team_id: int,
         avg_window: str = "season",
+        ahead: int | None = None,
     ) -> MatchupResp:
         """
-        Get current matchup data for a saved team.
+        Get current matchup data for a saved team, or a later week's.
 
         Args:
             user_id: Not read here: the caller checks that the team is this user's
             team_id: The saved team's ID
             avg_window: Averaging window for projections
+            ahead: A matchup period after the one under way (ESPN teams)
 
         Returns:
             MatchupResp with matchup data; SUCCESS with data=None when there is no current
@@ -123,7 +125,7 @@ class MatchupService(MatchupHistoryService):
         # Pass team_id for Yahoo so tokens can be refreshed and persisted
         scoring = await run_db("matchups.resolve_scoring", resolve_scoring_for_team, team_id)
         return await get_provider_adapter(league_info.provider).get_matchup(
-            league_info, avg_window, team_id=team_id, scoring=scoring
+            league_info, avg_window, team_id=team_id, scoring=scoring, ahead=ahead
         )
 
     @staticmethod

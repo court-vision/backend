@@ -141,6 +141,14 @@ def test_only_finished_check_ins_that_opened_with_a_board_are_taken(team, jev):
     assert _beside(team) == 0 and _kept() == {}
 
 
+def test_one_that_was_run_again_is_left_out(team, jev):
+    """Its calls were made from two boards, and only the second run's is kept."""
+    once, again = _checkin(team), _checkin(team)
+    for row, runs in ((once, 1), (again, 2)):
+        AiCheckin.update(runs=runs).where(AiCheckin.id == row.id).execute()
+    assert _beside(team) == 1 and list(_kept()) == [once.id]
+
+
 def test_a_day_without_jev_is_made_up_and_new_rules_work_the_past_out_again(team, jev, monkeypatch):
     first, second = _checkin(team, ago=timedelta(hours=9)), _checkin(team)
     jev.answer = None

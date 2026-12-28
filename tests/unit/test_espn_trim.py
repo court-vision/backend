@@ -63,3 +63,16 @@ def test_a_pair_is_remembered_per_league_season_and_team():
     assert espn_trim.recall_pair(LEAGUE.model_copy(update={"espn_team_id": None})) is None
     espn_trim.remember_pair(LEAGUE, 3, 1, None)                            # nothing to remember: the old pair stays
     assert espn_trim.recall_pair(LEAGUE) == espn_trim.MatchupPair(3, 1, 2)
+
+
+def test_a_later_matchup_is_remembered_beside_the_one_under_way():
+    espn_trim.remember_pair(LEAGUE, 3, 1, 2)
+    espn_trim.remember_pair(LEAGUE, 5, 1, 4, ahead=True)
+    assert espn_trim.recall_pair(LEAGUE) == espn_trim.MatchupPair(3, 1, 2)
+    assert espn_trim.recall_pair(LEAGUE, 5) == espn_trim.MatchupPair(5, 1, 4) and espn_trim.recall_pair(LEAGUE, 6) is None
+    # ESPN is still in week 3, which is no reason to read week 5 again
+    later = _payload(rosters=(1, 4), schedule=((5, 1, 4),))
+    assert espn_trim.pair_holds(later, espn_trim.MatchupPair(5, 1, 4), ahead=True)
+    assert not espn_trim.pair_holds(later, espn_trim.MatchupPair(5, 1, 4))
+    espn_trim.forget_pair(LEAGUE, 1, 5)
+    assert espn_trim.recall_pair(LEAGUE, 5) is None and espn_trim.recall_pair(LEAGUE) is not None

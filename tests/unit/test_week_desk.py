@@ -40,7 +40,7 @@ NOW = datetime(2026, 12, 22, 20, 30, tzinfo=timezone.utc)
 
 
 def board(period, version="v1", **kw):
-    return {"nba_date": DATES[period - 63], "scoring_period_id": period, "roster_version": version,
+    return {"nba_date": DATES[min(period - 63, 2)], "scoring_period_id": period, "roster_version": version,
             "fetched_at": f"at {period}", "acquisitions": {"per": "matchup", "limit": 7, "matchup_used": 2},
             "players": [{"player_id": WEMBY}, {"player_id": BENCH}], **kw}
 
@@ -53,6 +53,15 @@ def body(score=100.0, status=1, version="v1"):
         "live": {"your_team": {"current_score": score, "roster": [row]}, "opponent_team": {"roster": [{}]},
                  "live_age_ms": 4000},
         "matchup": None, "boards": [None, board(64, version), board(65)], "today_day": 1, "verdicts": []}
+
+
+def ahead_body(version="v1"):
+    """Week 11, all of it still to come."""
+    dates = ["2026-12-24", "2026-12-25"]
+    return {"week": {"matchup_period": 11, "days": [
+                {"day_index": i, "date": d, "day_type": "future"} for i, d in enumerate(dates)]},
+            "live": None, "matchup": {"your_team": {"roster": []}, "opponent_team": {"roster": []}},
+            "boards": [board(66, version, nba_date=dates[0]), board(67, nba_date=dates[1])], "today_day": None, "verdicts": []}
 
 
 def free_agent(pid=NEW, team="MEM", **kw):
@@ -78,15 +87,23 @@ def pickup():
 def desk(monkeypatch):
     """Every read stood in for, and the service: `.asked` is what each was asked."""
     week_hold.clear()
-    asked = {"whole": 0, "live": 0, "today": 0, "history": [], "games": [], "plan": 0, "streamers": []}
+    asked = {"whole": 0, "live": 0, "today": 0, "history": [], "games": [], "plan": 0, "streamers": [], "ahead": []}
     state = SimpleNamespace(body=body(), live=lambda b: b, today=lambda b: b, history=None, plan=None, past=None,
-                            unread=False)
+                            unread=False, ahead=ahead_body())
 
     async def read_facts(team):
         asked["whole"] += 1
         if state.body is None:
             return team_week.Facts(None, ApiStatus.SUCCESS, "No current matchup found", "t")
         return team_week.Facts(state.body, ApiStatus.SUCCESS, "Week fetched", "t", unread=state.unread)
+
+    async def read_ahead(team, period):
+        asked["ahead"].append(period)
+        if isinstance(state.ahead, Exception):
+            raise state.ahead
+        if state.ahead is None:
+            return team_week.Facts(None, ApiStatus.SUCCESS, f"Week {period} has no opponent yet", "t")
+        return team_week.Facts(state.ahead, ApiStatus.SUCCESS, "Week fetched", "t")
 
     async def with_live(team, held):
         asked["live"] += 1
@@ -127,6 +144,8 @@ def desk(monkeypatch):
         return SimpleNamespace(team_name="t")
 
     async def past_week(team, period):
+        if isinstance(state.past, Exception):
+            raise state.past
         return state.past
 
     async def find_streamers(**kw):
@@ -137,6 +156,8 @@ def desk(monkeypatch):
             streamers=[free_agent(), free_agent(pid=99)]))
 
     monkeypatch.setattr(svc.team_week, "read_facts", read_facts)
+    monkeypatch.setattr(svc.team_week, "read_ahead", read_ahead)
+    monkeypatch.setattr(svc.UpcomingWeekService, "is_ahead", staticmethod(lambda team, period: period > 10))
     monkeypatch.setattr(svc.team_week, "with_live", with_live)
     monkeypatch.setattr(svc.team_week, "with_today", with_today)
     monkeypatch.setattr(svc.MatchupService, "get_score_history", staticmethod(get_score_history))
@@ -384,6 +405,75 @@ def test_a_finished_week_is_its_stored_lineups_alone(desk):
     assert sent["week"]["boards"] is None and sent["week"]["week"]["matchup_period"] == 4
     assert r.data.period == 4 and r.data.boards == [] and r.data.periods == [None]
     assert reads(desk) == (0, 0, 0)
+
+
+# ---- a later week ----
+
+
+def test_a_later_week_has_its_boards_and_nothing_made_from_today(desk):
+    r = desk.ask(period=11, act={"do": "autoslot", "days": [0, 1]})
+    path, sent = desk.sent[0]
+    assert set(sent["desk"]) == {"now", "protected", "moves"} and sent["desk"]["protected"] == [WEMBY]
+    assert sent["week"]["today_day"] is None and sent["act"] == {"do": "autoslot", "days": [0, 1], "today": None}
+    assert r.data.period == 11 and r.data.today_day is None and r.data.periods == [66, 67]
+    assert len(r.data.boards) == 2 and not r.data.playing and r.data.live_age_ms is None
+    assert desk.asked["plan"] == 0 and desk.asked["games"] == [] and reads(desk) == (0, 0, 0)
+
+
+def test_a_press_on_a_later_week_is_worked_out_on_the_one_kept(desk):
+    first = desk.ask(period=11, read="all")
+    again = desk.ask(period=11, boards=first.data.boards_id)
+    assert desk.asked["ahead"] == [11] and again.data.boards is None
+    desk.ask(period=12)                                          # another week is read for itself
+    desk.state.ahead = ahead_body("v2")
+    read = desk.ask(period=11, read="all", boards=first.data.boards_id)
+    assert desk.asked["ahead"] == [11, 12, 11] and read.data.boards[0]["roster_version"] == "v2"
+
+
+def test_a_later_week_is_read_again_after_a_write(desk):
+    desk.ask(period=11, read="all")
+
+    async def send():
+        async with provider_write():
+            pass
+    asyncio.run(send())
+    desk.ask(period=11)
+    assert desk.asked["ahead"] == [11, 11]
+
+
+def test_the_week_under_way_and_a_later_one_are_kept_apart(desk):
+    desk.ask(read="all")
+    desk.ask(period=11, read="all")
+    assert desk.ask().data.period == 10 and desk.ask(period=11).data.period == 11
+    assert desk.asked["whole"] == 1 and desk.asked["ahead"] == [11]
+
+
+def test_a_playoff_round_not_seeded_yet_has_no_desk(desk):
+    desk.state.ahead = None
+    r = desk.ask(period=20, read="all")
+    assert r.data is None and r.status == ApiStatus.SUCCESS and r.message == "Week 20 has no opponent yet"
+
+
+@pytest.mark.parametrize("refused", [NotFoundError("WEEK_NOT_STORED", "Week 9's lineups aren't stored"),
+                                     BadRequestError("WEEK_NOT_FINISHED", "Week 9 isn't over yet")])
+def test_a_week_that_has_come_is_a_later_one_until_espn_turns_to_it(desk, refused):
+    # period 9 has begun by the league's stored dates (`is_ahead` is false), and its lineups aren't kept yet
+    desk.state.past = refused
+    r = desk.ask(period=9)
+    assert desk.asked["ahead"] == [9] and r.data.today_day is None and len(r.data.boards) == 2
+    assert set(desk.sent[0][1]["desk"]) == {"now", "protected", "moves"}
+    # once ESPN is in it, what the stored weeks said stands
+    desk.state.ahead = BadRequestError("WEEK_NOT_AHEAD", "Week 9 isn't a later week of this league's season")
+    with pytest.raises(type(refused)) as said:
+        desk.ask(period=9, read="all")
+    assert said.value.error_code == refused.error_code
+
+
+def test_a_team_whose_weeks_aren_t_kept_is_not_looked_for_ahead(desk):
+    desk.state.past = NotFoundError("PAST_WEEKS_NOT_KEPT", "Past weeks are kept for ESPN teams only")
+    with pytest.raises(NotFoundError):
+        desk.ask(period=9)
+    assert desk.asked["ahead"] == []
 
 
 # ---- the market ----

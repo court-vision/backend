@@ -2,7 +2,7 @@
 The messages of the durable flows on Restate (Backboard row `restate-flows`): what the backend sends
 the flows service as commands, and what its step routes (api/v1/internal/flows.py) take and answer.
 Scheduled pickups, stream lanes, what the user asks Dime to do at a time, a user's settings, the teams Dime
-runs, and the swap a late scratch calls for.
+runs and its check-ins on them, and the swap a late scratch calls for.
 
 These models are the only place a message is described. `api/contract.py` writes them out as the
 backend's contract, the type registry generates the flows service's Go types from that, and CI
@@ -45,6 +45,8 @@ type LeagueId = Annotated[int, Field(gt=0, description="a fantasy league as Cour
                                                        "ESPN's number for it")]
 type AskId = Annotated[int, Field(gt=0, description="something a user asked Dime to do at a time (usr.ai_asks.id)")]
 type ConversationId = Annotated[int, Field(gt=0, description="a conversation with Dime (usr.ai_conversations.id)")]
+type CheckinId = Annotated[int, Field(gt=0, description="one of Dime's check-ins (usr.ai_checkins.id)")]
+type SpendId = Annotated[int, Field(gt=0, description="an entry in the AI's spend (usr.ai_spend.id)")]
 
 
 # ------------------------------- pickups ------------------------------- #
@@ -445,6 +447,41 @@ class Told(Message):
     """when it looks"""
 
 
+# ------------------------------- check-ins ------------------------------- #
+
+type CheckinOutcome = Annotated[
+    Literal["done", "failed", "skipped", "over"],
+    Field(description="How a check-in ended. An answer, never an error: only a step that was cut off is asked again."),
+    Words({
+        "done": "it ran to its end",
+        "failed": "it ended without one (the model didn't answer, the month's budget is used up, it was cut off "
+                  "twice or too late to begin again), and the row says why",
+        "skipped": "what it was for had gone to another one",
+        "over": "it had ended before this call",
+    }),
+]
+
+
+class RunCheckin(Message):
+    """A check-in the backend has claimed for a team: run it to its end."""
+
+    reservation_id: Optional[SpendId] = None
+    """the budget put by for its first run; none: that run puts it by itself"""
+
+
+class CheckinAnswer(Message):
+    """How a check-in ended."""
+
+    outcome: CheckinOutcome
+    """what happened"""
+
+
+class CheckinStepResp(BaseResponse):
+    """The envelope around a check-in's answer."""
+
+    data: Optional[CheckinAnswer] = None
+
+
 # ------------------------------- leagues ------------------------------- #
 
 
@@ -597,6 +634,9 @@ ASK_LOOK = Command("Ask", "look", Look, AskAnswer,
 
 TEAM_LOOK = Command("Team", "look", Look, Told,
                     "Look at a team Dime runs: its check-in has ended, so what came in meanwhile can be answered.")
+CHECKIN_RUN = Command("Checkin", "run", RunCheckin, CheckinAnswer,
+                      "Run a check-in the backend has claimed, and run it again if it is cut off. The key is the "
+                      "check-in's id.")
 ACCOUNT_SAVE = Command("Account", "save", SaveSettings, SettingsAnswer,
                        "Save a user's settings, and have what follows from them look again. The key is the user's id: "
                        "the account's own settings reach every team of the user's, so one save at a time.")
@@ -608,4 +648,4 @@ LEAGUE_OPEN = Command("League", "open", OpenLeague, Told,
 
 # Every command the backend sends, for the contract.
 COMMANDS: tuple[Command, ...] = (PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE, ASK_SCHEDULE, ASK_CANCEL,
-                                 ASK_LOOK, TEAM_LOOK, ACCOUNT_SAVE, CALENDAR_LOOK, LEAGUE_OPEN)
+                                 ASK_LOOK, TEAM_LOOK, CHECKIN_RUN, ACCOUNT_SAVE, CALENDAR_LOOK, LEAGUE_OPEN)

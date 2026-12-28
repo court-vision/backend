@@ -12,6 +12,8 @@ from datetime import date, timedelta
 
 import pytest
 
+from cv_core import schedule_service
+from cv_core.errors import BadRequestError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from services import espn_service
 from services.espn_service import EspnService
@@ -349,6 +351,63 @@ def test_a_week_without_a_matchup_forgets_the_pair_so_later_reads_go_straight_to
 
     assert first.data is None                                             # a bye: no matchup in period 2
     assert [params.get("rosterForTeamId") for params, _ in espn_reads] == [None, [1, 2], None, None]
+
+
+# Week 1 is under way; My Team plays Next in week 5, and week 20 is a playoff round nobody is seeded in.
+AHEAD_PAYLOAD = {
+    **MATCHUP_PAYLOAD,
+    "settings": {"scheduleSettings": {"matchupPeriods": {"1": [1], "2": [2], "5": [5], "20": [20, 21]}}},
+    "teams": [*MATCHUP_PAYLOAD["teams"],
+              {"id": 3, "name": "Next", "roster": {"entries": [_roster_entry(_espn_player(5, "Next Guy", 15.0))]}}],
+    "schedule": [*MATCHUP_PAYLOAD["schedule"],
+                 {"matchupPeriodId": 5, "home": {"teamId": 3, "totalPoints": 0.0}, "away": {"teamId": 1, "totalPoints": 0.0}}],
+}
+
+
+@pytest.mark.unit
+def test_a_later_week_is_that_week_s_opponent_and_days(espn_reads, matchup):
+    league = LEAGUE.model_copy(update={"espn_team_id": None})
+    matchup["payload"] = AHEAD_PAYLOAD
+    now = asyncio.run(EspnService.get_matchup_data(league, scoring=POINTS))
+    first = asyncio.run(EspnService.get_matchup_data(league, scoring=POINTS, ahead=5))
+    again = asyncio.run(EspnService.get_matchup_data(league, scoring=POINTS, ahead=5))
+    asyncio.run(EspnService.get_matchup_data(league, scoring=POINTS))
+
+    md = first.data
+    assert (md.matchup_period, md.opponent_team.team_name) == (5, "Next") and now.data.opponent_team.team_name == "Opp"
+    # its own days, though ESPN's today is outside them
+    start, end = schedule_service.get_dates_for_scoring_periods([5])
+    assert (md.matchup_period_start, md.matchup_period_end) == (start.isoformat(), end.isoformat())
+    assert md.your_team.current_score == 0.0 and [p.player_id for p in md.your_team.roster] == [1, 2, 3]
+    assert again.model_dump() == first.model_dump()
+    # neither week's opponent stands in for the other's
+    assert [params.get("rosterForTeamId") for params, _ in espn_reads] == [None, None, [1, 3], [1, 2]]
+
+
+@pytest.mark.unit
+def test_a_playoff_round_nobody_is_seeded_in_has_no_matchup(espn_reads, matchup):
+    matchup["payload"] = AHEAD_PAYLOAD
+    resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS, ahead=20))
+    assert resp.data is None and resp.message == "Week 20 has no opponent yet"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("period", [1, 3])          # under way; not one the league plays
+def test_a_week_that_isn_t_ahead_is_refused(espn_reads, matchup, period):
+    matchup["payload"] = AHEAD_PAYLOAD
+    with pytest.raises(BadRequestError) as refused:
+        asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS, ahead=period))
+    assert refused.value.error_code == "WEEK_NOT_AHEAD"
+
+
+@pytest.mark.unit
+def test_games_between_two_days_count_across_calendar_weeks():
+    weeks = list(schedule_service.iter_weeks())
+    two = (weeks[4]["start_date"], weeks[5]["end_date"])
+    whole = [sum(len(schedule_service.get_remaining_game_days("SAS", w["start_date"])) for w in weeks[i:i + 1]) for i in (4, 5)]
+    assert EspnService._games_between("SAS", two) == sum(whole) > 0
+    assert EspnService._games_between("SAS", (two[0], weeks[4]["end_date"])) == whole[0]
+    assert EspnService._games_between("SAS", None) == 0
 
 
 DAYS_LEFT = [date(2026, 10, 24), date(2026, 10, 25), date(2026, 10, 26)]
