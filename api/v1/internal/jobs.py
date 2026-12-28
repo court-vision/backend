@@ -21,7 +21,7 @@ from services.lineup_editor_service import LineupEditorService
 router = APIRouter(prefix="/jobs", tags=["internal jobs"], dependencies=[Security(verify_pipeline_token)])
 
 
-@router.post("/lineup/evaluate", response_model=LineupEvaluationResp)
+@router.post("/lineup/evaluate", response_model=LineupEvaluationResp, deprecated=True)
 async def evaluate_lineup(req: LineupEvaluateReq):
     """Plan today's fill-only moves for one team; apply them when `apply` is set.
 
@@ -33,7 +33,7 @@ async def evaluate_lineup(req: LineupEvaluateReq):
         return respond(await LineupEditorService.evaluate(req))
 
 
-@router.post("/daily-actions/run", response_model=DailyActionsRunResp)
+@router.post("/daily-actions/run", response_model=DailyActionsRunResp, deprecated=True)
 async def run_daily_actions(req: DailyActionsRunReq):
     """Make one team's daily actions at Act: the Week desk's IR moves and a free agent for each
     open roster spot, never a drop.
