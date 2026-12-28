@@ -13,10 +13,11 @@ from metrics_client import recording
 
 from api.v1.public import timings
 from core.rate_limit import limiter
+from core.request_timing import key_of
 from schemas.timings import MAX_ENTRIES, MAX_MS, BrowserTimings
 from services import browser_timings
 
-KEY = "00f1a2b3c4d5e6f7"
+KEY = key_of(0x00F1A2B3C4D5E6F7)
 
 
 def _entry(**changes):
@@ -111,6 +112,15 @@ def test_the_beacon_takes_plain_text_and_answers_no_content(beacon):
     assert (points[0]["metric"], points[0]["value"], points[0]["labels"]) == ("browser.trip", 61.2, {"protocol": "h2"})
     assert points[0]["detail"] == {"key": KEY, "setup": 0.0, "queued": 1.5}
     assert points[0]["id"] == points[1]["id"]   # sent twice, kept once
+
+
+@pytest.mark.unit
+def test_a_key_that_somebody_made_up_is_dropped(beacon):
+    client, saved = beacon
+    with recording() as points:
+        client.post("/v1/timings/browser", content=_body(_entry(key=f"{int(KEY, 16) ^ 1:016x}"), _entry()),
+                    headers={"Content-Type": "text/plain;charset=UTF-8"})
+    assert saved == [KEY] and [point["detail"]["key"] for point in points] == [KEY]
 
 
 @pytest.mark.unit

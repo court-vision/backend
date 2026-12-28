@@ -48,7 +48,7 @@ from cv_core.correlation_middleware import QUIET_PATHS, route_template
 from core.app_map_crawl import APP_MAP_CRAWL_HEADER
 from core.middleware import cors_allows
 from core.request_timing import (BUCKET_ATTR, CRAWL_ATTR, DESK_ATTR, REQUEST_ATTR, USER_ATTR, WHO_ATTR, RequestRollup,
-                                 RequestSink)
+                                 RequestSink, key_of)
 
 tracer = trace.get_tracer("court-vision.api")
 
@@ -262,10 +262,11 @@ class RequestSpanMiddleware:
         status: Optional[int] = None
         started = 0.0  # set as the span opens
         key = ""
+        over = False
         crawl = APP_MAP_CRAWL_HEADER in headers
 
         async def send_noting_status(message: Message) -> None:
-            nonlocal status
+            nonlocal status, over
             if message["type"] == "http.response.start":
                 status = message["status"]
                 if key:
@@ -273,6 +274,7 @@ class RequestSpanMiddleware:
                     message = {**message, "headers": timing_headers(
                         list(message.get("headers") or []), key, app_ms, headers.get("origin"))}
             await send(message)
+            over = message["type"] == "http.response.body" and not message.get("more_body")
 
         with tracer.start_as_current_span(
             method,
@@ -288,14 +290,15 @@ class RequestSpanMiddleware:
             if crawl:
                 span.set_attribute(CRAWL_ATTR, True)
             elif span.is_recording():
-                key = f"{span.get_span_context().span_id:016x}"
+                key = key_of(span.get_span_context().span_id)
             try:
                 await self.app(scope, receive, send_noting_status)
             except asyncio.CancelledError:
                 status = status or 499  # the client went away
                 raise
             except Exception:
-                status = 500  # also when it broke halfway through an answer that began well
+                if not over:
+                    status = 500  # also when it broke halfway through an answer that began well
                 raise
             finally:
                 route = route_template(Request(scope))

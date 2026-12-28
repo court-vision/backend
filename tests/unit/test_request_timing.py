@@ -21,6 +21,8 @@ from core.request_timing import (
     SERVICE_MS_ATTR,
     RequestQueue,
     RequestRollup,
+    gave_out,
+    key_of,
     set_round_trip,
     summarize,
 )
@@ -273,7 +275,14 @@ def test_each_query_and_command_is_on_the_wire_for_one_round_trip():
 
     assert row["parts"] == {"postgres": 20.0, "redis": 2.5, "app": 77.5}
     assert row["wire"] == {"postgres": 2.0, "redis": 1.3}
-    assert row["request_key"] == "0000000000000001"
+    assert row["request_key"] == key_of(1) and gave_out(row["request_key"])
+
+
+@pytest.mark.unit
+def test_a_key_that_we_never_gave_out_is_known_as_such():
+    ours = key_of(0x0F1A2B3C4D5E6F70)
+    assert ours.startswith("0f1a2b3c4d5e") and gave_out(ours)
+    assert not gave_out(f"{int(ours, 16) ^ 1:016x}") and not gave_out(f"1{ours[1:]}")
 
 
 @pytest.mark.unit

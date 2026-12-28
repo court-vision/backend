@@ -270,6 +270,7 @@ def answer[Takes, Answers](route: Route[Takes, Answers], body: Takes, context: O
     started = time.perf_counter()
     try:
         result = optimizer_client.post(route, body, TIMEOUTS.get(route, TIMEOUT))
+        rust_ms = optimizer_client.since(started)       # reading what it says is our own time
         engine = _engine(result)
         if engine is None and route in NEEDS_ENGINE:
             raise ValueError("an answer without its engine state")
@@ -291,7 +292,7 @@ def answer[Takes, Answers](route: Route[Takes, Answers], body: Takes, context: O
         if on_failure is not None:
             on_failure(exc)
         raise unavailable() from None
-    rust_ms, service_ms = optimizer_client.since(started), optimizer_client.own_ms(result)
+    service_ms = optimizer_client.own_ms(result)
     optimizer_client.answered(route.name, rust_ms, service_ms)
     log.info("optimizer_answered", endpoint=route.name, rust_ms=round(rust_ms, 1),
              service_ms=service_ms, **_size(body),

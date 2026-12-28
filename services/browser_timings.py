@@ -8,8 +8,8 @@ connection's setup, the trip there and back less the api's own time, and the
 wait before the request left. `measure` makes a point of the metric
 `browser.trip` of each, and data-platform joins those to the points of
 `api.request` by key. The endpoint is public (a beacon carries no token), so
-nothing trusts the sender: a key matches only a request the api answered, and a
-key that was sent already keeps its first timing.
+nothing trusts the sender: only a key that we gave out is taken (`ours`), and a key
+that was sent already keeps its first timing.
 
 `store` keeps them in ops.browser_timings as before, until the points have stood
 beside that table for a day.
@@ -21,12 +21,17 @@ from datetime import datetime, timezone
 
 from metrics_client import metric
 
+from core.request_timing import gave_out
 from db.base import db_operation
 from db.models.browser_timing import BrowserTiming
 from schemas import timings
 
 TRIPS = metric("browser.trip", "A request's way there and back, without the time that we took ourselves, as the browser saw it",
                unit="ms")
+
+
+def ours(sent: list[timings.BrowserTiming]) -> list[timings.BrowserTiming]:
+    return [timing for timing in sent if gave_out(timing.key)]
 
 
 def measure(sent: list[timings.BrowserTiming]) -> None:

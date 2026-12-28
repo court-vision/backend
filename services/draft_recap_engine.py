@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 from typing import TYPE_CHECKING
 
-from pydantic import ValidationError
 from typestry import features
 
 from core.compute import run_cpu
@@ -51,8 +50,6 @@ from services.scoring.category_value import rankable_categories
 if TYPE_CHECKING:  # pragma: no cover
     from api.deps import OwnedDraftSessionContext
     from services.scoring.resolver import ResolvedScoring
-
-KIND = features.DRAFT_RECAP.name
 
 
 def read_picks(session_id: int) -> list[RecapPick]:
@@ -107,18 +104,13 @@ def request_of(
     }
 
 
-def _check(answer: features.RecapAnswer, sent: int) -> None:
-    """ValueError unless the recap has one answered pick per pick sent (`response_of` reads whose
-    each is)."""
-    if len(answer["picks"]) != sent:
-        raise ValueError(f"a draft recap of {len(answer['picks'])} picks for {sent} sent")
-
-
 def response_of(
     scoring: "ResolvedScoring", session: "OwnedDraftSessionContext", facts: BoardFacts, picks: list[RecapPick],
     answer: features.RecapAnswer,
 ) -> DraftRecapResp:
-    """The service's answer laid out as the recap's rows."""
+    """The service's answer laid out as the recap's rows. Raises on one that is not of the picks sent."""
+    if len(answer["picks"]) != len(picks):
+        raise ValueError(f"a draft recap of {len(answer['picks'])} picks for {len(picks)} sent")
     rank_type = rank_type_for(scoring.is_categories)
     grade_basis, grade_basis_reason = grade_basis_for(
         scoring.league, session.espn_league_id, facts.market, rank_type, session.draft_type
@@ -231,9 +223,8 @@ async def recap(scoring: "ResolvedScoring", session: "OwnedDraftSessionContext")
     context = {"session_id": session.session_id}
     facts, picks = await db_base.run_db("draft_recap.facts", fetch, session.session_id)
     body = await run_cpu("draft_recap.request", request_of, scoring, session, facts, picks)
-    answer = await asyncio.to_thread(fantasy_client.answer, features.DRAFT_RECAP, body, context,
-                                     check=lambda found: _check(found, len(picks)))
-    try:
-        return await run_cpu("draft_recap.layout", response_of, scoring, session, facts, picks, answer)
-    except (KeyError, TypeError, ValueError, OverflowError, ValidationError) as exc:
-        raise fantasy_client.failed(KIND, exc, context) from None
+    laid: list[DraftRecapResp] = []
+    await asyncio.to_thread(
+        fantasy_client.answer, features.DRAFT_RECAP, body, context,
+        check=lambda found: laid.append(response_of(scoring, session, facts, picks, found)))
+    return laid[0]

@@ -16,6 +16,7 @@ from datetime import date
 
 import httpx
 import pytest
+from metrics_client import recording
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
@@ -376,10 +377,11 @@ def test_a_recap_the_service_cant_work_out_is_an_error(service, failure):
 ])
 def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken):
     features_standin.says(service, answer(**broken))
-    with capture_logs() as logs:
+    with capture_logs() as logs, recording() as points:
         unavailable()
 
     assert "optimizer_answer_failed" in [entry["event"] for entry in logs]
+    assert [(point["subject"], point["outcome"]) for point in points] == [("draft_recap", "failed")]    # and no success before it
     assert shadow_rows() == [("draft_recap", "failed")]
 
 
