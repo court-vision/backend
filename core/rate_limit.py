@@ -83,7 +83,7 @@ REDIS_WAIT_S = 1.0
 
 def make_limiter(storage_uri: str) -> Limiter:
     """The routes' limiter. While Redis can't be reached each worker counts for itself, so a visitor may have a worker's
-    quota from each, and the limiter looks again for Redis less and less often, up to every half minute."""
+    quota from each. The limiter looks again for Redis about six times a minute, on somebody's request."""
     return Limiter(
         key_func=get_rate_limit_key,
         storage_uri=storage_uri,

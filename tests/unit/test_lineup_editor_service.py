@@ -472,6 +472,23 @@ def test_with_no_answer_and_no_board_we_say_that_we_dont_know(harness):
 
 
 @pytest.mark.unit
+def test_a_cancel_while_an_unanswered_write_is_looked_for_still_settles_the_audit(harness, monkeypatch):
+    """The page was closed or the app stops: the log says what is known, not that the write is still on its way."""
+    from services import write_readback
+    monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (30,))
+    harness.reads = [state(board()), state(board(), version="v1")]
+    harness.writer = [FantasyWriterUnavailable("down", espn_status=504)]
+
+    async def turn():
+        async with asyncio.timeout(0.05):
+            await svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP))
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(turn())
+    assert harness.updates == [(1, "failed", 504, write_readback.MAY_BE_MADE)]
+
+
+@pytest.mark.unit
 def test_the_same_moves_again_are_a_new_write(harness):
     """The writer answers a key that it has seen from memory for ten minutes: after ESPN said no, with new cookies or a
     minute later, the second try has to reach ESPN."""

@@ -84,6 +84,7 @@ from services import notifier_client, roster_protection, steering
 from services.acquisitions import budget_block, matchup_room, season_room
 from services.ai import autonomy, proposals
 from services.scheduled_pickup_service import rollover_at
+from services.write_readback import MAY_BE_MADE
 
 log = get_logger("ai.acting")
 
@@ -96,8 +97,10 @@ R_AI_OFF, R_AUTOPILOT_OFF, R_PAUSED, R_NOT_ALLOWED = "ai_off", "autopilot_off", 
 R_WRITES_OFF, R_EXPIRED = "writes_off", "expired"
 R_CAP_DAY, R_LEAGUE = "cap_day", "league_limit"
 R_CREDENTIALS = "credentials"
-# On a sent action: the app stopped before ESPN's answer came, so ESPN may not have taken it (`settle_cut_off`)
+# On a sent action: no answer of ESPN's was seen, so ESPN may not have taken it (`settle_cut_off`)
 R_UNCONFIRMED = "unconfirmed"
+# What the move log holds of a write that may have been made, and why nobody knows
+UNCONFIRMED = {"in_flight": "the app restarted before ESPN answered", MAY_BE_MADE: "ESPN didn't answer"}
 # The user protected the drop (the roster lock, services/roster_protection.py). Dime can't propose
 # that drop, so one stopped here was proposed before the protection: not Dime's mistake either.
 R_USER_PROTECTED = "user_protected"
@@ -564,10 +567,10 @@ async def _became(row: AiProposal) -> Optional[Verdict]:
         await proposals.mark_sent(row.id, audit_id=write.id)
         unsure = "" if write.status == "applied" else ", not yet confirmed"
         return Verdict(autonomy.AI, SENT, None, f"Sent by Dime: {_moved(row)}{unsure}", write.id)
-    if write.error == "in_flight":
+    if (but := UNCONFIRMED.get(write.error or "")) is not None:
         # The chip stays as it is: if ESPN didn't take the move, the user can still send it
-        return Verdict(autonomy.AI, SENT, R_UNCONFIRMED, f"Sent by Dime: {_moved(row)}, but the app restarted before ESPN "
-                       "answered. If your roster doesn't show it, the chip is still yours to send", write.id)
+        return Verdict(autonomy.AI, SENT, R_UNCONFIRMED, f"Sent by Dime: {_moved(row)}, but {but}. If your roster "
+                       "doesn't show it, the chip is still yours to send", write.id)
     if write.status == "rejected":
         return Verdict(autonomy.AI, REFUSED, "espn_rejected",
                        f"ESPN refused it: {write.error}; left as a chip for the user", write.id)

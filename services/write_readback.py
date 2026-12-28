@@ -34,6 +34,13 @@ log = get_logger("write_readback")
 # ~0.2-0.5 s, so a write ESPN never shows answers ~6-7 s after it went out.
 READBACK_DELAYS_S: tuple[float, ...] = (0.5, 1.0, 1.5, 2.0)
 
+# The most that a look for an unanswered write may take in all. The write has waited up to 30 s by then
+# (`fantasy_writer_timeout_seconds`), and the website and auto-lineup stop waiting for us after 45.
+LOOK_S = 10.0
+
+# What the move log says of a write that nobody saw made or not made
+MAY_BE_MADE = "No answer from ESPN, and the roster couldn't be read: it may have gone through"
+
 
 async def read_until_shown(
     read: Callable[[], Awaitable[LineupState]],
@@ -79,7 +86,9 @@ async def after_no_answer(
     exc: FantasyWriterUnavailable, read: Callable[[], Awaitable[LineupState]], shows: Callable[[LineupState], bool],
 ) -> NoAnswer:
     """Ask the board, unless the write never left. ESPN can take longer than we wait for it and make the write all the
-    same: called a failure, the move log would be wrong and the user would send a move that is there already."""
+    same: called a failure, the move log would be wrong and the user would send a move that is there already.
+
+    A look that isn't over in `LOOK_S` couldn't tell. A caller cancelled during it settles its row as `MAY_BE_MADE`."""
     if never_sent(exc):
         return NoAnswer(None, True, exc.message)
     unread: list[Exception] = []
@@ -92,13 +101,15 @@ async def after_no_answer(
             raise
 
     try:
-        board, shown, _ = await read_until_shown(reading, shows)
-    except Exception:
+        async with asyncio.timeout(LOOK_S):
+            board, shown, _ = await read_until_shown(reading, shows)
+    except Exception as error:      # the first read failed, or the time is up
         board, shown = None, False
+        unread.append(error)
     log.warning("write_unanswered", made=shown or (None if unread else False), espn_status=exc.espn_status,
-                error=str(unread[0]) if unread else None)
+                error=repr(unread[0]) if unread else None)
     if shown:
         return NoAnswer(board, True, "No answer from ESPN, but the roster shows it")
     if unread:  # an old board read before that proves nothing: ESPN's reads can trail a write
-        return NoAnswer(None, False, "No answer from ESPN, and the roster couldn't be read: it may have gone through")
+        return NoAnswer(None, False, MAY_BE_MADE)
     return NoAnswer(None, True, "No answer from ESPN, and the roster doesn't show it")

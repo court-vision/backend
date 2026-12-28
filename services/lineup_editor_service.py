@@ -69,7 +69,7 @@ from services.lineup_planner import Move, Plan, PlannerPlayer, validate_moves
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
 from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
-from services.write_readback import after_no_answer, read_until_shown
+from services.write_readback import MAY_BE_MADE, after_no_answer, read_until_shown
 from utils.constants import PROVIDER_AUTH_MESSAGES
 from cv_core.espn_vocab import POSITION_MAP
 
@@ -507,7 +507,12 @@ class LineupEditorService:
                          provider_status=exc.espn_status, error="provider_auth_rejected")
             raise ProviderAuthError("espn", PROVIDER_AUTH_MESSAGES["espn"]) from exc
         except FantasyWriterUnavailable as exc:
-            found = await after_no_answer(exc, read, shows)
+            try:
+                found = await after_no_answer(exc, read, shows)
+            except asyncio.CancelledError:
+                await run_db("lineup.audit_update", _audit_update, audit_id, "failed",
+                             provider_status=exc.espn_status, error=MAY_BE_MADE)
+                raise
             await run_db("lineup.audit_update", _audit_update, audit_id, "failed" if found.board is None else "applied",
                          provider_status=exc.espn_status, error=found.says)
             if found.board is None:

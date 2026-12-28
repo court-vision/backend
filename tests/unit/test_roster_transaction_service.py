@@ -593,6 +593,23 @@ def test_an_add_drop_cancelled_while_waiting_to_show_still_settles_the_audit(har
 
 
 @pytest.mark.unit
+def test_a_cancel_while_an_unanswered_add_is_looked_for_still_settles_the_audit(harness, monkeypatch):
+    from services import write_readback
+    monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (30,))
+    harness.reads = [state(board()), state(board(), version="v1")]
+    harness.pool = {KAWHI: pool()}
+    harness.writer = [FantasyWriterUnavailable("down")]
+
+    async def turn():
+        async with asyncio.timeout(0.05):
+            await svc.RosterTransactionService.apply(TEAM, LEAGUE, req(add=KAWHI, drop=EDWARDS))
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(turn())
+    assert harness.updates == [(1, "failed", None, write_readback.MAY_BE_MADE)] and harness.moved == []
+
+
+@pytest.mark.unit
 def test_a_failed_verify_read_still_settles_the_audit(harness):
     """ESPN took the transaction; only the read-back died. The row must leave `in_flight`."""
     harness.reads = [state(board()), ProviderTimeout("espn")]

@@ -137,3 +137,24 @@ def test_when_the_board_cant_be_read_nobody_knows(slept, monkeypatch, answers):
     read, _ = reader(*answers)
     found = after(no_answer(), read)
     assert (found.board, found.known) == (None, False)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("first", [[], [board("v1")]])
+def test_a_look_that_takes_too_long_is_ended_and_nobody_knows(monkeypatch, first):
+    """The website stops waiting 45 s after the press, and the write itself may have taken 30 of them."""
+    monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (0,) * 4)
+    monkeypatch.setattr(write_readback, "LOOK_S", 0.05)
+    answers = list(first)
+
+    async def read():
+        return answers.pop(0) if answers else await asyncio.Event().wait()     # ESPN takes the call and says nothing
+
+    found = after(no_answer(), read)
+    assert (found.board, found.known, found.says) == (None, False, write_readback.MAY_BE_MADE)
+
+
+@pytest.mark.unit
+def test_an_unanswered_write_and_the_look_for_it_end_before_the_website_stops_waiting():
+    from core.settings import Settings
+    assert Settings.model_fields["fantasy_writer_timeout_seconds"].default + write_readback.LOOK_S <= 40
