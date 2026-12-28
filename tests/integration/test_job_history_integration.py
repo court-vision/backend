@@ -1,5 +1,5 @@
 """Migration 0097 copies the runs of gofer's jobs from nba.cron_job_runs to our own metrics' tables, as data-platform sent them
-beside the rows and the metrics proxy (the repo moxie) writes them, and drops the table."""
+beside the rows and the metrics proxy (the repo moxie) writes them, and drops the table. The three timing tables go with it."""
 
 import uuid
 from datetime import datetime, time, timedelta, timezone
@@ -26,7 +26,7 @@ def _run(part: str) -> None:
 def table(integration_db):
     _run(".rollback")
     yield
-    db.execute_sql("DROP TABLE IF EXISTS nba.cron_job_runs")
+    db.execute_sql("DROP TABLE IF EXISTS nba.cron_job_runs, ops.request_timings, ops.browser_timings, ops.optimizer_shadows")
     db.execute_sql("TRUNCATE ops.metric_points, ops.metric_days")
 
 
@@ -67,7 +67,8 @@ def test_a_run_becomes_a_point():
         (at, "failed", 300, {}, "no answer", None),
         (at, "failed", 400, {"status": "200"}, "answered that it failed", None),
     ]
-    assert db.execute_sql("SELECT to_regclass('nba.cron_job_runs')").fetchone() == (None,)
+    for table in ("nba.cron_job_runs", "ops.request_timings", "ops.browser_timings", "ops.optimizer_shadows"):
+        assert db.execute_sql("SELECT to_regclass(%s)", (table,)).fetchone() == (None,)
 
 
 def test_a_day_s_totals_and_how_far_back_the_points_go():
