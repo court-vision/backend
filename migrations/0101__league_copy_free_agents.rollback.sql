@@ -1,4 +1,4 @@
--- Rollback 0098: the free agents are read again if it comes back.
+-- Rollback 0101: the free agents are read again if it comes back.
 
 UPDATE usr.league_copies SET days_checked_at = checked_at WHERE days_checked_at IS NULL;
 ALTER TABLE usr.league_copies ALTER COLUMN days_checked_at SET NOT NULL;
