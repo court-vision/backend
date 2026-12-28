@@ -112,7 +112,7 @@ def starting(monkeypatch):
         return {7: _row()}
 
     async def keep(conversation_id, hold):
-        pass
+        return True
 
     async def hand_over(checkin_id, reservation_id):
         await checkins._go(state.row, reservation_id, retried=True)

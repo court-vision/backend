@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional
 
-from peewee import JOIN
+from peewee import JOIN, fn
 
 from core.settings import settings
 from cv_core.jev import Decision, JevClient
@@ -58,7 +58,8 @@ class Stored:
 
 @db_operation("ai.checkin_graph_waiting")
 def _waiting(team_id: int, since: datetime, version: int, limit: int) -> list[Stored]:
-    """The team's finished check-ins that opened with a board and have no graph under `version`, newest first."""
+    """The team's finished check-ins that opened with a board and have no graph under `version`, newest first.
+    One that was cut off and run again isn't taken: its calls were made from two boards, and only the second is kept."""
     from services.ai.checkins import ASK, DONE
     opening = AiTurn.results["r1"]           # a turn's first lookup: the server's own, before the model's
     graph = (AiCheckinGraph.checkin_id == AiCheckin.id) & (AiCheckinGraph.version == version)
@@ -67,7 +68,7 @@ def _waiting(team_id: int, since: datetime, version: int, limit: int) -> list[St
             .switch(AiCheckin).join(AiCheckinGraph, JOIN.LEFT_OUTER, on=graph)
             .where(AiCheckin.team_id == team_id, AiCheckin.state == DONE, AiCheckin.kind != ASK,
                    AiCheckin.started_at >= since, opening["tool"] == checkin_board.NAME,
-                   AiCheckinGraph.checkin_id.is_null())
+                   AiCheckinGraph.checkin_id.is_null(), fn.COALESCE(AiCheckin.runs, 1) <= 1)
             .order_by(AiCheckin.id.desc()).limit(limit).objects())
     out = []
     for row in rows:

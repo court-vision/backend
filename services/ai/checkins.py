@@ -832,8 +832,7 @@ async def _start(team_id: int, user_id: int, kind: str, nba_date: date, due_at: 
         await _freed(team_id, checkin_id)
         return None
     try:
-        title = title_of(kind, nba_date) if ask is None else conversations.title_of(f"You asked: {ask.what}")
-        await _open_conversation(checkin_id, user_id, team_id, title)
+        await _open_conversation(checkin_id, user_id, team_id, _title(kind, nba_date, ask))
     except Exception:
         get_logger().exception("ai_checkin_start_failed", checkin_id=checkin_id, team_id=team_id, kind=kind)
         await spend.cancel(reservation_id)
@@ -856,6 +855,10 @@ def _hold() -> timedelta:
     (`_stagger`), plus a margin."""
     return timedelta(seconds=settings.autopilot_checkin_timeout_seconds + settings.autopilot_checkin_stagger_seconds
                      + 30)
+
+
+def _title(kind: str, nba_date: date, ask: Optional[AiAsk]) -> str:
+    return title_of(kind, nba_date) if ask is None else conversations.title_of(f"You asked: {ask.what}")
 
 
 async def _open_conversation(checkin_id: int, user_id: int, team_id: int, title: str) -> int:
@@ -910,12 +913,13 @@ async def _go(row: AiCheckin, reservation_id: Optional[int], *, retried: bool) -
     checkin_id, team_id, user_id, kind, nba_date = row.id, row.team_id_id, row.user_id_id, row.kind, row.nba_date
     turn: Optional[agent.Turn] = None
     state, reason = FAILED, "start_failed"
+    worn_out = row.runs > _RUNS
     if row.runs > 1:
         reservation_id = None       # the first run's: what it had spent when it died is charged at the ceiling
     try:
         ask = (await asks._of_checkins([checkin_id])).get(checkin_id) if kind == ASK else None
         taken = await _events_of(checkin_id) if kind != ASK else []
-        if row.runs > _RUNS or (row.runs > 1 and not await _still_open(row, _now())) or (kind == ASK and ask is None):
+        if worn_out or (row.runs > 1 and not await _still_open(row, _now())) or (kind == ASK and ask is None):
             reason = "cut_off"      # an ask it never took is still waiting, and gets a check-in of its own
         elif kind == EVENT and not taken:
             state, reason = SKIPPED, "no_events"
@@ -933,9 +937,10 @@ async def _go(row: AiCheckin, reservation_id: Optional[int], *, retried: bool) -
         return CheckinAnswer(outcome="done" if state == DONE else "failed")
     if reservation_id is not None:
         await spend.cancel(reservation_id)
-    await _release_events(checkin_id)
+    if not worn_out:        # what it died on twice isn't given to another check-in, which would begin from nothing
+        await _release_events(checkin_id)
     if row.conversation_id_id is not None:
-        await conversations.release(row.conversation_id_id)
+        await conversations.release(row.conversation_id_id, unless_pending=True)
     await _settle(checkin_id, state, reason, None, 0, _now())
     await _freed(team_id, checkin_id)
     await _look_again(team_id, checkin_id)
@@ -959,10 +964,10 @@ async def _turn_of(row: AiCheckin, reservation_id: int, ask: Optional[AiAsk],
     autopilot = await _autopilot_row(team_id)
     await _seed_protections(team_id, user_id, autopilot)
     conversation_id = row.conversation_id_id
-    if conversation_id is None:
-        conversation_id = await _open_conversation(checkin_id, user_id, team_id, title_of(kind, nba_date))
-    else:
-        await conversations.keep(conversation_id, _hold())
+    if conversation_id is None or not await conversations.keep(conversation_id, _hold()):
+        # The user deleted it, or is in the middle of a turn in it: one conversation runs one turn at a time
+        conversation_id = await _open_conversation(checkin_id, user_id, team_id, _title(kind, nba_date, ask))
+        row.conversation_id_id = conversation_id
     header_line = await agent.header(user_id, team_id, conversation_id=conversation_id)
     acting = autonomy.acting_rows(autopilot)
     if ask is None:

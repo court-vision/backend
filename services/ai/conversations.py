@@ -133,16 +133,23 @@ def claim(conversation_id: int, user_id: int, hold: timedelta,
 
 
 @db_operation("ai.keep_conversation")
-def keep(conversation_id: int, hold: timedelta) -> None:
+def keep(conversation_id: int, hold: timedelta) -> bool:
     """Hold a check-in's conversation for the run that begins now, whoever's claim is on it: its start's, or
-    that of a run that was cut off. A turn of the user's own in it (it shows as `pending`) keeps its claim."""
-    (AiConversation.update(busy_until=_now() + hold)
-     .where(AiConversation.id == conversation_id, AiConversation.pending.is_null()).execute())
+    that of a run that was cut off. False when it is gone, or while a turn of the user's own runs in it (it
+    shows as `pending`): they wrote there after the last run was cut off."""
+    now = _now()
+    return (AiConversation.update(busy_until=now + hold, pending=None)
+            .where(AiConversation.id == conversation_id,
+                   AiConversation.pending.is_null() | AiConversation.busy_until.is_null()
+                   | (AiConversation.busy_until < now))
+            .execute()) > 0
 
 
 @db_operation("ai.release_conversation")
-def release(conversation_id: int) -> None:
-    AiConversation.update(busy_until=None, pending=None).where(AiConversation.id == conversation_id).execute()
+def release(conversation_id: int, *, unless_pending: bool = False) -> None:
+    """Free the conversation. `unless_pending`: but not from a turn of the user's own."""
+    free = AiConversation.update(busy_until=None, pending=None).where(AiConversation.id == conversation_id)
+    (free.where(AiConversation.pending.is_null()) if unless_pending else free).execute()
 
 
 def pending_turn(message: str, started_at: datetime, *, status: Optional[str] = "Thinking",

@@ -511,7 +511,7 @@ class TestNamedLook:
 def starting(monkeypatch):
     monkeypatch.setattr(settings, "autopilot_checkin_timeout_seconds", 60.0)
     state = SimpleNamespace(reservation=55, claim=7, cancelled=[], released=[], settled=[], claims=[],
-                            created=[], launched=[], header_error=None, autopilot=None, holds=[], kept=[],
+                            created=[], launched=[], header_error=None, autopilot=None, holds=[], kept=[], keeps=True,
                             create_error=None, row=None, given_back=[], calls=[], ask=None, events=[], handed=[])
 
     async def autopilot_row(team_id):
@@ -541,11 +541,12 @@ def starting(monkeypatch):
         state.holds.append(hold)
         return True
 
-    async def release(conversation_id):
-        state.released.append(conversation_id)
+    async def release(conversation_id, *, unless_pending=False):
+        state.released.append((conversation_id, unless_pending))
 
     async def keep(conversation_id, hold):
         state.kept.append((conversation_id, hold))
+        return state.keeps
 
     async def attach(checkin_id, conversation_id):
         state.row.conversation_id_id = conversation_id
@@ -660,7 +661,7 @@ class TestStart:
     def test_a_failure_before_the_turn_settles_it_failed_and_frees_everything(self, starting):
         starting.header_error = RuntimeError("teams unavailable")
         assert _start() == 7
-        assert starting.cancelled == [55] and starting.released == [31]
+        assert starting.cancelled == [55] and starting.released == [(31, True)]
         assert starting.settled == [(7, "failed", "start_failed", None, 0)] and starting.launched == []
 
     def test_what_waits_for_the_team_hears_of_a_run_that_couldn_t_start(self, starting, freed, looks):
@@ -703,7 +704,8 @@ class TestTheStep:
         monkeypatch.setattr(checkins, "_still_open", still_open)
 
     def _go(self, starting, reservation_id=55, **has):
-        return run(checkins._go(_row(**has), reservation_id, retried=True)).outcome
+        starting.row = _row(**has)
+        return run(checkins._go(starting.row, reservation_id, retried=True)).outcome
 
     def test_the_first_run_uses_what_its_start_put_by(self, starting):
         starting.reservation = 56
@@ -730,16 +732,29 @@ class TestTheStep:
     def test_a_third_run_isn_t_begun(self, starting, freed, looks):
         assert self._go(starting, runs=3) == "failed"
         assert starting.settled == [(7, "failed", "cut_off", None, 0)] and starting.launched == []
-        # Its events and its conversation are given back, and what waited goes on. The first run's budget
-        # stays charged: what that one had spent, nobody knows
-        assert (starting.cancelled, starting.given_back, starting.released) == ([], [7], [31])
+        # Its conversation is given back, and what waited goes on. Not its events: they would only start another
+        # check-in to die on. The first run's budget stays charged: what that one had spent, nobody knows
+        assert (starting.cancelled, starting.given_back, starting.released) == ([], [], [(31, True)])
         assert freed == looks == [(23, 7)]
 
     def test_one_cut_off_whose_window_has_closed_since_isn_t_run_again(self, starting):
         self.open = False
         assert self._go(starting, runs=2) == "failed"
         assert starting.settled == [(7, "failed", "cut_off", None, 0)]
+        assert starting.given_back == [7]               # the next check-in weighs what came in
         assert self._go(starting) == "done"             # the first run is what its start found due
+
+    @pytest.mark.parametrize("kind, ask, title", [
+        ("morning", None, checkins.title_of("morning", TUE)),
+        ("ask", "Swap out Embiid if he sits", "You asked: Swap out Embiid if he sits")])
+    def test_one_whose_conversation_the_user_is_using_gets_another(self, starting, kind, ask, title):
+        starting.keeps = False
+        if ask is not None:
+            starting.ask = SimpleNamespace(what=ask, due_at=et(TUE, 18), created_at=et(MON, 20))
+        assert self._go(starting, kind=kind, runs=2, conversation_id_id=30) == "done"
+        assert [c for c, _ in starting.kept] == [30] and starting.released == []
+        assert starting.created == [(42, 23, conversations.CHECKIN, title)]
+        assert starting.launched[0][0].conversation_id == starting.row.conversation_id_id == 31
 
     def test_a_second_run_the_budget_refuses_ends_there(self, starting):
         starting.reservation = None

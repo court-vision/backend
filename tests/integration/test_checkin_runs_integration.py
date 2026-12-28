@@ -197,13 +197,46 @@ def test_one_whose_process_is_killed_is_run_again_and_told_what_it_had_done(team
     assert sorted(s.cost_micros for s in AiSpend.select()) == [1000, 1_000_000]
 
 
+def _the_user_writes_in(conversation_id, me):
+    """A turn of the user's own, begun once the claim of the run that died had lapsed."""
+    AiConversation.update(busy_until=_now() - timedelta(seconds=1)).where(AiConversation.id == conversation_id).execute()
+    pending = conversations.pending_turn("What happened?", _now())
+    assert asyncio.run(conversations.claim(conversation_id, me.user_id, timedelta(minutes=5), pending))
+    return AiConversation.get_by_id(conversation_id)
+
+
+def test_one_run_again_while_the_user_writes_in_its_conversation_gets_its_own(team, me, turns, handed):
+    checkin_id = asyncio.run(_start(team, me))
+    AiCheckin.update(runs=1).where(AiCheckin.id == checkin_id).execute()
+    first = AiCheckin.get_by_id(checkin_id).conversation_id_id
+    theirs = _the_user_writes_in(first, me)
+    assert asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome == "done"
+    now = AiCheckin.get_by_id(checkin_id).conversation_id_id
+    assert now != first and turns[0].conversation_id == now
+    still = AiConversation.get_by_id(first)
+    assert (still.pending, still.busy_until) == (theirs.pending, theirs.busy_until)
+
+
+def test_a_turn_of_the_user_s_that_died_too_leaves_the_conversation_to_the_check_in(team, me, turns, handed):
+    checkin_id = asyncio.run(_start(team, me))
+    AiCheckin.update(runs=1).where(AiCheckin.id == checkin_id).execute()
+    first = AiCheckin.get_by_id(checkin_id).conversation_id_id
+    _the_user_writes_in(first, me)
+    AiConversation.update(busy_until=_now() - timedelta(seconds=1)).where(AiConversation.id == first).execute()
+    assert asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome == "done"
+    assert AiCheckin.get_by_id(checkin_id).conversation_id_id == first == turns[0].conversation_id
+
+
 def test_a_check_in_that_takes_its_process_down_every_time_ends(team, me, turns, handed):
     checkin_id = asyncio.run(_start(team, me))
     AiCheckin.update(runs=2).where(AiCheckin.id == checkin_id).execute()
+    conversation_id = AiCheckin.get_by_id(checkin_id).conversation_id_id
+    theirs = _the_user_writes_in(conversation_id, me)
     assert asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome == "failed"
     row = AiCheckin.get_by_id(checkin_id)
     assert (row.state, row.reason) == ("failed", "cut_off") and turns == []
     assert asyncio.run(checkins._busy(team.team_id)) is False       # and the team is free
+    assert AiConversation.get_by_id(conversation_id).busy_until == theirs.busy_until        # the user's turn goes on
 
 
 def test_one_given_up_on_meanwhile_isn_t_run(team, me, turns, handed):

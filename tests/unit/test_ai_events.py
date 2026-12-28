@@ -517,7 +517,7 @@ def starting(on, monkeypatch):
         return list(state.taken)
 
     async def keep(conversation_id, hold):
-        pass
+        return True
 
     async def hand_over(checkin_id, reservation_id):
         await checkins._go(state.row, reservation_id, retried=True)
@@ -536,7 +536,7 @@ def starting(on, monkeypatch):
     async def conv_claim(conversation_id, user_id, hold):
         return True
 
-    async def conv_release(conversation_id):
+    async def conv_release(conversation_id, *, unless_pending=False):
         pass
 
     async def attach(checkin_id, conversation_id):
