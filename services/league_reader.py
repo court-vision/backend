@@ -33,7 +33,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from metrics_client import in_a_row, metric
 
-from core.inflight import write_epoch
+from core.inflight import last_write, write_epoch
 from cv_core.db import league_copy
 from cv_core.logging import get_logger
 from db.base import run_db
@@ -47,6 +47,7 @@ if TYPE_CHECKING:       # it imports the routes' dependencies
 log = get_logger("league_reader")
 
 FRESH = timedelta(seconds=15)       # an open league is asked about every ten, and the look itself takes a moment
+APART = timedelta(seconds=1)        # how far our services' clocks may be apart, when a look is held against a write
 PATIENCE = 2.0                      # how long a page waits for a look: a third of a second as a rule
 REST = 30.0                         # and how long none waits again after a look that didn't come
 
@@ -95,8 +96,6 @@ NO_ANSWER = "espn gave no answer"           # it is down, or takes no sign-in: t
 OFF = "the copy is switched off"            # or gofer doesn't serve it yet
 ORDINARY = (OTHERS, NO_ANSWER, OFF)
 
-# {league: (the write epoch, a check made in it)}: that check and any after it are later than the epoch's last write
-_checked: dict[int, tuple[int, datetime]] = {}
 # {league: until when nobody waits for a look at it (monotonic seconds), and why}
 _resting: dict[int, tuple[float, str]] = {}
 
@@ -129,8 +128,7 @@ async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow
     if last is not None and last.user_id != user_id:
         league_open.opened(league)
         return None, OTHERS
-    known = _checked.get(league.id)
-    stands = last is not None and known is not None and known[0] == epoch and last.at >= max(known[1], now - FRESH)
+    stands = last is not None and last.at >= max(last_write() + APART, now - FRESH)
     if stands:
         league_open.opened(league)
     else:
@@ -143,7 +141,6 @@ async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow
             return None, NO_ANSWER if last == before else "the look was older than the page"
         if last.user_id != user_id:
             return None, OTHERS
-        _checked[league.id] = (epoch, last.at)
     copy = await run_db("league_reader.read", league_copy.read, league.id)
     if copy is None:
         return None, "no roster for the day"
@@ -174,5 +171,4 @@ async def _refresh(league_id: int, now: datetime) -> Optional[str]:
 
 def clear() -> None:
     """Forget what is known of every league (tests)."""
-    _checked.clear()
     _resting.clear()

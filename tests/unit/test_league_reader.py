@@ -75,6 +75,7 @@ def flows(monkeypatch):
     for outcome in ("ok", "refused", "failed"):
         monkeypatch.setattr(league_reader.READ, outcome,
                             lambda why=None, outcome=outcome, **labels: it.points.append((outcome, why or labels["asked_by"])))
+    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(hours=1))
     league_reader.clear()
     yield it
     league_reader.clear()
@@ -97,31 +98,31 @@ def test_a_page_has_espn_asked_and_draws_what_the_copy_says_then(flows):
 
 
 def test_while_the_league_is_open_no_page_waits_for_a_look(flows):
-    read()
-    flows.look(ago=0)               # the beat's own, a few seconds later
+    """Not even the first one that this process draws: the beat has looked."""
+    flows.look(ago=9)
+
+    assert read() is not None and flows.asked == []
+    assert flows.opened == [7] and flows.points == [("ok", "the beat")]         # it is still open, and that is said
+
+
+def test_a_check_too_long_ago_is_asked_for_again(flows):
+    flows.look(ago=16)
 
     assert read() is not None and len(flows.asked) == 1
-    assert flows.opened == [7] and flows.points[-1] == ("ok", "the beat")       # it is still open, and that is said
 
 
-def test_a_check_too_long_ago_is_asked_for_again(flows, monkeypatch):
-    read()
-    monkeypatch.setattr(league_reader, "FRESH", timedelta(0))
-
-    read()
-
-    assert len(flows.asked) == 2
-
-
-def test_a_write_since_the_last_look_has_espn_asked_again(flows):
-    """Whatever the beat has seen: its look may have begun before the write did."""
-    read()
-    inflight._bump_write_epoch()
-    flows.look()
+@pytest.mark.parametrize("wrote, asked", [
+    (5, 0),         # the beat has looked since
+    (3.5, 1),       # it did by its own clock, which may be ahead of ours
+    (1, 1),
+])
+def test_a_look_counts_only_when_it_began_after_the_last_write(flows, wrote, asked, monkeypatch):
+    flows.look(ago=3)
+    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(seconds=wrote))
 
     found = read()
 
-    assert len(flows.asked) == 2 and found.epoch == inflight.write_epoch()
+    assert len(flows.asked) == asked and found.epoch == inflight.write_epoch()
 
 
 def test_a_write_while_it_is_read_leaves_the_league_marked_as_from_before_it(flows, monkeypatch):
