@@ -192,6 +192,10 @@ def unanswered(endpoint: str, exc: Exception, context: Mapping[str, Any], ms: Op
 def answer_failed(endpoint: str, exc: Exception, context: dict[str, Any], ms: Optional[float] = None) -> None:
     """Record a question that got no answer, and log it with its message."""
     unanswered(endpoint, exc, context, ms)
+    _note(endpoint, exc, context)
+
+
+def _note(endpoint: str, exc: Exception, context: dict[str, Any]) -> None:
     log.warning("optimizer_answer_failed", endpoint=endpoint, error=type(exc).__name__,
                 detail=str(exc)[:200], **context)
     shadows.record(endpoint, error=type(exc).__name__, context=context, detail={"message": str(exc)[:200]})
@@ -209,6 +213,13 @@ def failed(endpoint: str, exc: Exception, context: Optional[Mapping[str, Any]] =
            ms: Optional[float] = None) -> ServiceUnavailableError:
     """Record a question the service couldn't answer (`answer_failed`) and give the error to raise."""
     answer_failed(endpoint, exc, dict(context or {}), ms)
+    return unavailable()
+
+
+def failed_here(endpoint: str, exc: Exception, context: Optional[Mapping[str, Any]] = None) -> ServiceUnavailableError:
+    """`failed` for a slip on our own side: our read of what the question needs, or our use of a good answer. It is no
+    point of `features.answer`: our database being down must not say that the features service is."""
+    _note(endpoint, exc, dict(context or {}))
     return unavailable()
 
 

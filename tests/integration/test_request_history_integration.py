@@ -57,8 +57,12 @@ def test_a_request_becomes_a_point(integration_db):
 
 
 def test_a_browser_s_timing_becomes_a_point(integration_db):
+    for key in ("0f1a2b3c4d5e6f70", "1f1a2b3c4d5e6f70"):
+        _took(80, request_key=key)
+    _took(80)                   # from before there was a key
     db.execute_sql("INSERT INTO ops.browser_timings (request_key, received_at, setup_ms, transit_ms, queued_ms, protocol) VALUES "
-                   "('0f1a2b3c4d5e6f70', %s, 0, 61, 1.5, 'h2'), ('1f1a2b3c4d5e6f70', %s, 30, 90, 0, NULL)", (NOON, NOON))
+                   "('0f1a2b3c4d5e6f70', %s, 0, 61, 1.5, 'h2'), ('1f1a2b3c4d5e6f70', %s, 30, 90, 0, NULL), "
+                   "('a made-up key', %s, 0, 5, 0, NULL)", (NOON, NOON, NOON))
     _copy()
     assert _points("browser.trip") == [
         (TODAY, NOON, "", "ok", 61, 1, {"protocol": "h2"}, None, {"key": "0f1a2b3c4d5e6f70", "setup": 0, "queued": 1.5}),

@@ -252,7 +252,7 @@ async def _scoring(league_info: Any, team_id: int, ctx: Mapping[str, Any]) -> fa
     try:
         return await run_db("matchup_whatif.scoring", fantasy_client.board_scoring, league_info, team_id)
     except Exception as exc:
-        raise fantasy_client.failed(KIND, exc, ctx) from None
+        raise fantasy_client.failed_here(KIND, exc, ctx) from None
 
 
 async def _ask(body: features.MatchupRequest, ctx: Mapping[str, Any]) -> WhatIf:
@@ -275,7 +275,7 @@ async def what_if(league_info: Any, team_id: int, *, start: date, today: date, l
     if scoring is None:
         scoring = await _scoring(league_info, team_id, ctx)
     if scoring.get("categories") is not None and base is None:
-        raise fantasy_client.failed(KIND, ValueError("a category what-if without the totals so far"), ctx)
+        raise fantasy_client.failed_here(KIND, ValueError("a category what-if without the totals so far"), ctx)
     body = request(start=start, today=today, last_day=last_day, scoring=scoring, current=current,
                    you=you, opponent=opponent, moves=moves, base=base)
     return await _ask(body, ctx)

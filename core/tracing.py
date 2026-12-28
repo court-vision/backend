@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import os
 import time
+from collections.abc import Iterable
 from typing import Any, Optional
 
 from opentelemetry import propagate, trace
@@ -204,14 +205,17 @@ def _trace_redis() -> None:
     redis.Redis.execute_command = traced_execute_command
 
 
+def is_event_stream(headers: Iterable[tuple[bytes, bytes]]) -> bool:
+    return any(name.lower() == b"content-type" and value.lower().startswith(b"text/event-stream") for name, value in headers)
+
+
 def timing_headers(headers: list, key: str, app_ms: float, origin: Optional[str]) -> list:
     """`headers` plus `Server-Timing` with the request's key and our own time so far, and
     `Timing-Allow-Origin` for an origin CORS allows, so its page can read both (the
     browser's half of the request, services/browser_timings.py). A stream's answer gets
     neither: its time to the first byte is not its time."""
-    for name, value in headers:
-        if name.lower() == b"content-type" and value.lower().startswith(b"text/event-stream"):
-            return headers
+    if is_event_stream(headers):
+        return headers
     out = [*headers, (b"server-timing", f'cv;desc="{key}", app;dur={app_ms:.1f}'.encode("latin-1"))]
     if origin and cors_allows(origin):
         out.append((b"timing-allow-origin", origin.encode("latin-1")))
@@ -262,13 +266,14 @@ class RequestSpanMiddleware:
         status: Optional[int] = None
         started = 0.0  # set as the span opens
         key = ""
-        over = False
+        over = streams = False
         crawl = APP_MAP_CRAWL_HEADER in headers
 
         async def send_noting_status(message: Message) -> None:
-            nonlocal status, over
+            nonlocal status, over, streams
             if message["type"] == "http.response.start":
                 status = message["status"]
+                streams = is_event_stream(message.get("headers") or [])
                 if key:
                     app_ms = (time.perf_counter() - started) * 1000
                     message = {**message, "headers": timing_headers(
@@ -297,8 +302,10 @@ class RequestSpanMiddleware:
                 status = status or 499  # the client went away
                 raise
             except Exception:
-                if not over:
-                    status = 500  # also when it broke halfway through an answer that began well
+                # Also when it broke halfway through an answer that began well. A stream always broke there: the
+                # middlewares between here and the route end its answer properly, and only then raise.
+                if not over or streams:
+                    status = 500
                 raise
             finally:
                 route = route_template(Request(scope))

@@ -108,4 +108,5 @@ def _seen(at: Any, who: str, user: str, desk: Optional[str]) -> None:
         PEOPLE.ok(at=at, who=who, user=user, once=user)
     if desk and (user, desk) not in _said:
         _said.add((user, desk))
-        DESKS.ok(at=at, desk=desk, who=who, user=user, once=f"{user} {desk}")
+        # The daily totals know the desk and not who, so a guest's is a desk of its own: "week guest"
+        DESKS.ok(at=at, desk=f"{desk} guest" if who == "guest" else desk, user=user, once=f"{user} {desk}")

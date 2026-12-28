@@ -6,6 +6,7 @@
 -- doesn't start empty, this copies the 30 days that ops.request_timings and ops.browser_timings hold, as points and as
 -- daily totals. Both are as the proxy would have written them (its internal/store/days.go cuts the buckets).
 --
+-- A browser's timing comes over if it names a request of ours. Anybody could send one with a key of their own making.
 -- What nobody noted back then stays out: who asked, and from which desk. So does ops.optimizer_shadows, which kept only
 -- the questions that the features service failed to answer and never how many it did.
 -- The api goes on writing the two old tables until the points have stood beside them for a day. A later migration drops them.
@@ -32,6 +33,7 @@ SELECT (received_at AT TIME ZONE 'UTC')::date, md5('browser.trip ' || request_ke
        jsonb_build_object('key', request_key, 'setup', setup_ms, 'queued', queued_ms)
 FROM ops.browser_timings
 WHERE received_at >= (current_date - 29)::timestamp AT TIME ZONE 'UTC'
+    AND request_key IN (SELECT request_key FROM ops.request_timings)
 ON CONFLICT DO NOTHING;
 
 INSERT INTO ops.metric_days (day, service, metric, subject, points, ok, refused, failed, "values", total, longest, buckets)

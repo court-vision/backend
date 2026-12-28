@@ -451,9 +451,10 @@ def test_a_scoring_read_that_fails_is_an_error(service):
 
     service.setattr(fc, "board_scoring", broken)
     stand_in(service, {})
-    with unavailable():
+    with unavailable(), recording() as points:
         run(day_plan.plan(wemby_board(), None, fill="espn"))
     assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
+    assert not points       # the features service was never asked, so it didn't fail
 
 
 # ---- the callers ------------------------------------------------------------------------------

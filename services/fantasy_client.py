@@ -253,6 +253,7 @@ def word(text: Optional[str]) -> Any:
 
 unavailable = optimizer_client.unavailable
 failed = optimizer_client.failed
+failed_here = optimizer_client.failed_here
 Paused = optimizer_client.Paused
 
 

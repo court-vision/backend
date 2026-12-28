@@ -12,6 +12,7 @@ from metrics_client import recording
 
 from core import tracing
 from core.tracing import RequestSpanMiddleware, timed
+from cv_core.correlation_middleware import RequestContextMiddleware
 from db.base import db
 from services import request_metrics, request_timings
 
@@ -30,6 +31,7 @@ def who_asks(request: Request) -> None:
 
 def app() -> FastAPI:
     app = FastAPI(dependencies=[Depends(who_asks)])
+    app.add_middleware(RequestContextMiddleware)     # as in the app: it ends a stream that broke as if it were whole
     app.add_middleware(RequestSpanMiddleware)
 
     @app.get("/v1/players/{player_id}")
@@ -88,7 +90,7 @@ def test_a_person_counts_once_a_day_and_once_for_each_desk(ask):
     request, person, desk = first
     assert request["labels"] == {"status": "200", "who": "user", "user": "25", "desk": "week"}
     assert (person["subject"], person["labels"]) == ("user", {"user": "25"})
-    assert (desk["subject"], desk["labels"]) == ("week", {"user": "25", "who": "user"})
+    assert (desk["subject"], desk["labels"]) == ("week", {"user": "25"})
 
     assert [p["metric"] for p in ask("/v1/players/8", x_user="25", x_desk="week")] == ["api.request"]
     assert [p["subject"] for p in ask("/v1/players/8", x_user="25", x_desk="scout")][1:] == ["scout"]
@@ -108,7 +110,7 @@ def test_the_next_day_counts_them_again(ask):
 
 def test_a_guest_and_the_command_line(ask):
     guest = ask("/v1/players/7", x_user="40", x_guest="1", x_desk="home")
-    assert [p["subject"] for p in guest[1:]] == ["guest", "home"]
+    assert [p["subject"] for p in guest[1:]] == ["guest", "home guest"]      # the daily totals hold no label
     terminal = ask("/v1/players/7", x_user="25", x_cv="1", x_desk="week")
     assert [p["subject"] for p in terminal[1:]] == ["user", "cv"]
 
