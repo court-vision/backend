@@ -1,5 +1,6 @@
 """Migration 0097 copies the runs of gofer's jobs from nba.cron_job_runs to our own metrics' tables, as data-platform sent them
-beside the rows and the metrics proxy (the repo moxie) writes them, and drops the table. The three timing tables go with it."""
+beside the rows and the metrics proxy (the repo moxie) writes them, and drops the table. The
+three timing tables and the two of the data checks go with it."""
 
 import uuid
 from datetime import datetime, time, timedelta, timezone
@@ -15,6 +16,8 @@ pytestmark = pytest.mark.integration
 TODAY = datetime.now(timezone.utc).date()
 NOON = datetime.combine(TODAY, time(12))        # as the table has it: UTC, and no zone
 DAY = timedelta(days=1)
+GONE = ("nba.cron_job_runs", "ops.request_timings", "ops.browser_timings", "ops.optimizer_shadows", "nba.data_quality_checks",
+        "nba.data_quality_runs")
 
 
 def _run(part: str) -> None:
@@ -26,7 +29,7 @@ def _run(part: str) -> None:
 def table(integration_db):
     _run(".rollback")
     yield
-    db.execute_sql("DROP TABLE IF EXISTS nba.cron_job_runs, ops.request_timings, ops.browser_timings, ops.optimizer_shadows")
+    db.execute_sql(f"DROP TABLE IF EXISTS {', '.join(GONE)}")
     db.execute_sql("TRUNCATE ops.metric_points, ops.metric_days")
 
 
@@ -67,7 +70,7 @@ def test_a_run_becomes_a_point():
         (at, "failed", 300, {}, "no answer", None),
         (at, "failed", 400, {"status": "200"}, "answered that it failed", None),
     ]
-    for table in ("nba.cron_job_runs", "ops.request_timings", "ops.browser_timings", "ops.optimizer_shadows"):
+    for table in GONE:
         assert db.execute_sql("SELECT to_regclass(%s)", (table,)).fetchone() == (None,)
 
 

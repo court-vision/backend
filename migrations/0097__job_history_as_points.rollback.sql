@@ -1,5 +1,5 @@
 -- Puts the tables back, empty: nba.cron_job_runs for the build of data-platform from before step 3, which writes a row for
--- each run and can't take gofer's reports without it, and the three timing tables for the api that still wrote them. The rows are gone. Their points and daily totals stay: the ones that data-platform sent
+-- each run and can't take gofer's reports without it, and the timing and data check tables for the builds that still wrote them. The rows are gone. Their points and daily totals stay: the ones that data-platform sent
 -- itself carry the same service and metric.
 
 CREATE TABLE nba.cron_job_runs (
@@ -69,3 +69,39 @@ CREATE TABLE ops.optimizer_shadows (
 );
 CREATE INDEX optimizer_shadows_at_idx ON ops.optimizer_shadows (at);
 CREATE INDEX optimizer_shadows_endpoint_at_idx ON ops.optimizer_shadows (endpoint, at);
+
+CREATE TABLE nba.data_quality_runs (
+    id uuid NOT NULL,
+    status character varying(20) NOT NULL,
+    triggered_by character varying(20) NOT NULL,
+    started_at timestamp without time zone NOT NULL,
+    completed_at timestamp without time zone,
+    total_checks integer NOT NULL,
+    passed_checks integer NOT NULL,
+    failed_checks integer NOT NULL,
+    error_message text,
+    created_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    CONSTRAINT data_quality_runs_pkey PRIMARY KEY (id)
+);
+CREATE INDEX dataqualityrun_started_at ON nba.data_quality_runs USING btree (started_at);
+CREATE INDEX dataqualityrun_status ON nba.data_quality_runs USING btree (status);
+
+CREATE TABLE nba.data_quality_checks (
+    id serial NOT NULL,
+    run_id uuid NOT NULL,
+    check_name character varying(100) NOT NULL,
+    status character varying(20) NOT NULL,
+    severity character varying(20) NOT NULL,
+    failures integer NOT NULL,
+    message text,
+    details_json text,
+    duration_ms integer,
+    created_at timestamp without time zone NOT NULL,
+    CONSTRAINT data_quality_checks_pkey PRIMARY KEY (id),
+    CONSTRAINT data_quality_checks_run_id_fkey FOREIGN KEY (run_id) REFERENCES nba.data_quality_runs(id) ON DELETE CASCADE
+);
+CREATE INDEX dataqualitycheck_check_name ON nba.data_quality_checks USING btree (check_name);
+CREATE INDEX dataqualitycheck_run_id ON nba.data_quality_checks USING btree (run_id);
+CREATE INDEX dataqualitycheck_run_id_check_name ON nba.data_quality_checks USING btree (run_id, check_name);
+CREATE INDEX dataqualitycheck_status ON nba.data_quality_checks USING btree (status);

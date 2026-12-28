@@ -10,8 +10,9 @@
 -- counted from the rows, which have all of it.
 -- What a run was answered and the words of its error stay behind: a point holds fixed words.
 --
--- The three timing tables go with it. Their history went over in 0096, the api stopped writing them one release ago, and
--- nothing prunes them any more.
+-- Five more tables go with it. The three of request timings: their history went over in 0096, the api stopped writing them
+-- one release ago, and nothing prunes them any more. The two of the data checks: 0094 copied them, and data-platform
+-- stopped writing them.
 
 SET LOCAL lock_timeout = '5s';
 
@@ -58,3 +59,4 @@ SET points = excluded.points, ok = excluded.ok, refused = excluded.refused, fail
 
 DROP TABLE nba.cron_job_runs;
 DROP TABLE ops.request_timings, ops.browser_timings, ops.optimizer_shadows;
+DROP TABLE nba.data_quality_checks, nba.data_quality_runs;
