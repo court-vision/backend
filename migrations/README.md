@@ -34,6 +34,11 @@ Only the schema version table lives in `public` (`_yoyo_migration`, `_yoyo_log`,
   migration so revisions are a new numbered file rather than an edit to the dump.
 - A migration needing `CREATE INDEX CONCURRENTLY` must start with
   `-- transactional: false`.
+- **A migration waits 5 s for a lock, then gives up** (`LOCK_TIMEOUT` in `db/migrate.py`). It runs while
+  the previous build still serves, games included, and a statement that waits for a busy table makes
+  every query after it wait too. The new build then doesn't start and Railway keeps the previous one:
+  deploy again. `SET LOCAL lock_timeout` in the file overrides it. What the limit doesn't cover is how
+  long a statement works once it has its lock, so a rewrite of a big table still wants a quiet hour.
 - **Dropping a column takes two releases.** Both services write the `nba.*` tables
   from their own copy of the Peewee models, and only the backend applies
   migrations — at startup. A drop shipped alongside the code that stopped writing

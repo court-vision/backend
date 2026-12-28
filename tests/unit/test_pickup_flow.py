@@ -83,6 +83,7 @@ def restate(monkeypatch):
 
     monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080/")
     monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+    monkeypatch.setattr(flows_client, "PAUSES", (0, 0))
     return seen
 
 
@@ -170,11 +171,56 @@ def test_a_flow_that_gave_up_is_503_and_not_sent_again(restate):
 
 
 @pytest.mark.unit
-def test_restate_out_of_reach_is_503_after_three_sends(restate):
+def test_restate_out_of_reach_is_503_after_the_last_send(restate):
     restate.answers = [httpx.ConnectError("refused")] * 3
     with pytest.raises(flows_client.FlowsUnavailable):
         run(flows_client.call(PICKUP_CANCEL, 9, CancelPickup(team_id=21), idempotency_key="k"))
     assert len(restate.requests) == 3
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """The client's clock, which only its own pauses move. `waited` is each of them."""
+    state = SimpleNamespace(now=100.0, waited=[])
+
+    async def sleep(seconds):
+        state.waited.append(seconds)
+        state.now += seconds
+    monkeypatch.setattr(flows_client.time, "monotonic", lambda: state.now)
+    monkeypatch.setattr(flows_client.asyncio, "sleep", sleep)
+    return state
+
+
+PAUSES = flows_client.PAUSES
+
+
+@pytest.mark.unit
+def test_a_command_sent_while_restate_restarts_waits_for_it(restate, clock, monkeypatch):
+    """Seen Dec 22: 5 seconds without a connection, then 2 of a server that isn't ready."""
+    monkeypatch.setattr(flows_client, "PAUSES", PAUSES)
+    began = clock.now
+
+    def answer(request):
+        restate.requests.append(request)
+        if clock.now < began + 5:
+            raise httpx.ConnectError("refused")
+        return httpx.Response(503 if clock.now < began + 7 else 200, json={"outcome": "stored"})
+    monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    got = run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
+    assert got.outcome == "stored" and clock.now - began <= 10
+    # A later send is given only what is left of the command's time
+    allowed = [request.extensions["timeout"]["read"] for request in restate.requests]
+    assert allowed[0] == 15 and allowed[-1] == pytest.approx(15 - (clock.now - began))
+
+
+@pytest.mark.unit
+def test_nothing_is_sent_that_its_step_would_find_too_late(restate, clock, monkeypatch):
+    monkeypatch.setattr(flows_client, "PAUSES", (6, 6, 6))
+    restate.answers = [httpx.ConnectError("refused")] * 4
+    with pytest.raises(flows_client.FlowsUnavailable) as exc:
+        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
+    assert len(restate.requests) == 3 and clock.waited == [0.0, 6, 6, 6]
+    assert exc.value.maybe_taken is False
 
 
 @pytest.mark.unit

@@ -8,6 +8,7 @@ backend/migrations/ is the single source of truth for the shared database
 from pathlib import Path
 
 from yoyo import get_backend, read_migrations
+from yoyo.connections import parse_uri
 
 from cv_core.logging import get_logger
 
@@ -22,14 +23,29 @@ MIGRATED_ENV = "COURTVISION_MIGRATIONS_APPLIED"
 # substance, so they are recorded as applied rather than executed.
 ADOPTION_IDS = {"0001__baseline", "0002__create_nba_rankings_view"}
 
+# How long a statement of a migration waits for a lock before the migration gives up. A new build's
+# migrations run while the old build still serves, and an ALTER that waits behind a long transaction
+# makes everybody who comes after it wait too: live stats, pages, roster moves. With this it lets go,
+# nothing of that migration is applied, the new build doesn't start, and the old one goes on serving
+# until the next try. A migration that knows better sets its own (SET LOCAL lock_timeout).
+LOCK_TIMEOUT = "5s"
+
 log = get_logger()
+
+
+def _with_lock_timeout(database_url: str) -> str:
+    """The URL of the same database, whose sessions give up on a lock after LOCK_TIMEOUT. In the URL,
+    because yoyo opens a connection of its own for each migration."""
+    uri = parse_uri(database_url)
+    options = f"{uri.args.get('options', '')} -c lock_timeout={LOCK_TIMEOUT}".strip()
+    return uri._replace(args={**uri.args, "options": options}).uri
 
 
 def apply_migrations(database_url: str) -> list[str]:
     """Bring the database schema up to date. Returns the ids applied this call."""
     migrations = read_migrations(str(MIGRATIONS_DIR))
 
-    with get_backend(database_url) as backend:
+    with get_backend(_with_lock_timeout(database_url)) as backend:
         with backend.lock():
             if _predates_migrations(backend):
                 adopted = [m for m in migrations if m.id in ADOPTION_IDS]
