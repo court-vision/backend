@@ -10,9 +10,11 @@ import signal
 import subprocess
 import sys
 import textwrap
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import psycopg2
 import pytest
 
 from core import locks
@@ -287,7 +289,7 @@ class _FirstRun:
         audit_id = _audit_insert(self.me.user_id, self.team.team_id, self.row.nba_date, 20, source, moves, "k",
                                  kind="transaction")
         if chip is not None:
-            asyncio.run(proposals.name_write(chip.id, audit_id))
+            asyncio.run(proposals.name_write(chip.id, self.id, self.row.runs, audit_id))
         if status is not None:
             _audit_update(audit_id, status, error=error)
         return audit_id
@@ -298,7 +300,7 @@ class _FirstRun:
                              add_name="Victor Wembanyama", drop_player_id=chip.drop_player_id, scoring_period_id=20,
                              nba_date=self.row.nba_date, not_before_at=_now(), made_by_autopilot=by_dime)
         pickup_id = pickup_flow._next_id()
-        asyncio.run(proposals.name_pickup(chip.id, pickup_id))
+        asyncio.run(proposals.name_pickup(chip.id, self.id, self.row.runs, pickup_id))
         return pickup_id, req
 
     def run_again(self, handed):
@@ -426,6 +428,36 @@ def test_a_run_that_lives_on_after_another_took_over_decides_nothing_more(team, 
     asyncio.run(decisions.log_decision(me.user_id, checkin_id, call, run=2))
     asyncio.run(checkins._settle(checkin_id, "done", None, None, 1000, _now(), run=2))
     assert AiCheckin.get_by_id(checkin_id).state == "done" and AiDecision.select().count() == 1
+
+
+def test_a_run_that_lives_on_after_another_took_over_sends_nothing_more(first_run):
+    """It had logged the move and was reading ESPN's board, with nothing named yet for the second run to find."""
+    add, pickup = first_run.decided(), first_run.decided(kind="scheduled")
+    assert asyncio.run(checkins._begin(first_run.id, _now())).runs == 2
+    for chip, send in ((add, first_run.wrote), (pickup, first_run.scheduling)):
+        with pytest.raises(proposals.TakenOver):
+            send(chip)
+        chip = AiProposal.get_by_id(chip.id)
+        assert (chip.audit_id, chip.pickup_id) == (None, None)
+
+
+def test_a_run_that_takes_over_waits_for_a_move_being_named(first_run):
+    """So it reads the name, whichever of the two came first by a hair."""
+    chip = first_run.decided()
+    other = psycopg2.connect(os.environ["DATABASE_URL"])
+    try:
+        with other.cursor() as cursor:          # the first run, halfway through naming its write
+            cursor.execute("SELECT id FROM usr.ai_checkins WHERE id = %s FOR UPDATE", (first_run.id,))
+            cursor.execute("UPDATE usr.ai_proposals SET audit_id = 88 WHERE id = %s", (chip.id,))
+            with ThreadPoolExecutor(1) as pool:
+                begun = pool.submit(lambda: asyncio.run(checkins._begin(first_run.id, _now())))
+                with pytest.raises(TimeoutError):
+                    begun.result(timeout=0.5)
+                other.commit()
+                assert begun.result(timeout=5).runs == 2
+    finally:
+        other.close()
+    assert AiProposal.get_by_id(chip.id).audit_id == 88
 
 
 def test_what_became_of_each_call(team, me, handed):

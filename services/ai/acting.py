@@ -67,6 +67,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from functools import partial
 from typing import Any, Optional
 
 from peewee import JOIN, IntegrityError, fn
@@ -378,9 +379,10 @@ async def pickup_block(team_id: int, user_id: int, pickup_id: Optional[int] = No
 # ------------------------------- the send ------------------------------- #
 
 
-async def _send(team: Any, league_info: Any, row: Any) -> tuple[str, Optional[int]]:
+async def _send(team: Any, league_info: Any, row: Any, checkin: AiCheckin) -> tuple[str, Optional[int]]:
     """Send the chip through its route, as the user's tray or the Week desk would; returns the route's
-    message and the usr.roster_moves row of an ESPN write. Raises what the route raises."""
+    message and the usr.roster_moves row of an ESPN write. Raises what the route raises, and TakenOver
+    for an add or a drop when a later run than `checkin`'s has begun."""
     from schemas.lineup_editor import ApplyLineupMovesReq, LineupMoveReq
     from schemas.roster_transaction import RosterTransactionReq
     from schemas.scheduled_pickup import SchedulePickupReq
@@ -392,17 +394,20 @@ async def _send(team: Any, league_info: Any, row: Any) -> tuple[str, Optional[in
     from services.stream_lane_service import StreamLaneService
 
     action = row.action or {}
+    this_run = (row.id, checkin.id, checkin.runs or 0)
     if row.kind == proposals.TRANSACTION:
         board = await proposals._board(team, league_info)
         req = RosterTransactionReq(add_player_id=row.add_player_id, drop_player_id=row.drop_player_id,
                                    expected_scoring_period_id=board.scoring_period_id,
                                    roster_version=board.roster_version, proposal_id=row.id)
-        resp = await RosterTransactionService.apply(team, league_info, req, source=AUTOPILOT)
+        resp = await RosterTransactionService.apply(team, league_info, req, source=AUTOPILOT,
+                                                   before_send=partial(proposals.name_write, *this_run))
         return resp.message, resp.data.audit_id if resp.data else None
     if row.kind == proposals.SCHEDULED:
         req = SchedulePickupReq(add_player_id=row.add_player_id, drop_player_id=row.drop_player_id,
                                 scoring_period_id=row.scoring_period_id, proposal_id=row.id)
-        resp = await ScheduledPickupService.schedule(team, league_info, req, by_autopilot=True)
+        resp = await ScheduledPickupService.schedule(team, league_info, req, by_autopilot=True,
+                                                     before_send=partial(proposals.name_pickup, *this_run))
         return resp.message, None
     if row.kind == proposals.LINEUP:
         board = await proposals._board(team, league_info)
@@ -643,8 +648,11 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
             verdict = Verdict(ai, BLOCKED, block[0], f"{block[1]}; left as a chip for the user")
     if verdict is None:
         try:
-            message, audit_id = await _send(team, league_info, row)
+            message, audit_id = await _send(team, league_info, row, checkin)
             verdict = Verdict(ai, SENT, None, f"Sent by Dime: {message}", audit_id)
+        except proposals.TakenOver:       # the move is that run's to make, and to record
+            log.warning("autopilot_run_taken_over", team_id=team_id, proposal_id=row.id, checkin_id=checkin.id)
+            return Verdict(ai, message="This check-in was started again, so nothing was sent")
         except Exception as exc:
             outcome, rule, message = _classify(exc)
             if outcome == FAILED and rule == "error":
