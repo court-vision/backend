@@ -25,7 +25,9 @@ The matchup read needs the opponent's id before it can name two rosters, so
 the last matchup each team was read in is remembered here (`remember_pair`),
 per process. It is only a hint: a read made with it is checked (`pair_holds`)
 and read again in full when the period has moved on or the pairing is not the
-one remembered, which is once a week per team.
+one remembered, which is once a week per team. A later matchup of the season
+(`ahead`) is remembered beside the one under way, by its period, and never
+stands in for it.
 """
 
 from __future__ import annotations
@@ -77,32 +79,36 @@ class MatchupPair:
     opponent: int
 
 
-_pairs: dict[tuple[str, str, int], MatchupPair] = {}
+# season, league, team, and the period of a later matchup (None: the one under way)
+_pairs: dict[tuple[str, str, int, Optional[int]], MatchupPair] = {}
 
 
-def _key(league_info, ours: int) -> tuple[str, str, int]:
-    return (str(league_info.year), str(league_info.league_id), int(ours))
+def _key(league_info, ours: int, ahead: Optional[int]) -> tuple[str, str, int, Optional[int]]:
+    return (str(league_info.year), str(league_info.league_id), int(ours), ahead)
 
 
-def recall_pair(league_info) -> Optional[MatchupPair]:
-    """The matchup this team was last read in, when its ESPN team id is known."""
+def recall_pair(league_info, ahead: Optional[int] = None) -> Optional[MatchupPair]:
+    """The matchup this team was last read in, or its later one of period `ahead`, when its ESPN
+    team id is known."""
     ours = getattr(league_info, "espn_team_id", None)
-    return _pairs.get(_key(league_info, ours)) if ours is not None else None
+    return _pairs.get(_key(league_info, ours, ahead)) if ours is not None else None
 
 
-def remember_pair(league_info, matchup_period_id: Optional[int], ours: Optional[int], opponent: Optional[int]) -> None:
+def remember_pair(league_info, matchup_period_id: Optional[int], ours: Optional[int], opponent: Optional[int],
+                  *, ahead: bool = False) -> None:
     if matchup_period_id is None or ours is None or opponent is None:
         return
     if len(_pairs) >= _MAX_PAIRS:
         _pairs.clear()
-    _pairs[_key(league_info, ours)] = MatchupPair(int(matchup_period_id), int(ours), int(opponent))
+    period = int(matchup_period_id)
+    _pairs[_key(league_info, ours, period if ahead else None)] = MatchupPair(period, int(ours), int(opponent))
 
 
-def forget_pair(league_info, ours: Optional[int]) -> None:
+def forget_pair(league_info, ours: Optional[int], ahead: Optional[int] = None) -> None:
     """No matchup this period (a bye, eliminated, the offseason): the next read asks in full
     once rather than trying the old pair first every time."""
     if ours is not None:
-        _pairs.pop(_key(league_info, ours), None)
+        _pairs.pop(_key(league_info, ours, ahead), None)
 
 
 def forget_pairs() -> None:
@@ -110,11 +116,12 @@ def forget_pairs() -> None:
     _pairs.clear()
 
 
-def pair_holds(payload: Mapping[str, Any], pair: MatchupPair) -> bool:
+def pair_holds(payload: Mapping[str, Any], pair: MatchupPair, *, ahead: bool = False) -> bool:
     """Whether a read made with `pair` is the whole answer: ESPN is still in that matchup
-    period, both rosters came back, and the period's schedule pairs the same two teams."""
+    period (a later one, `ahead`, is read whatever period ESPN is in), both rosters came back,
+    and the period's schedule pairs the same two teams."""
     status = payload.get("status") or {}
-    if status.get("currentMatchupPeriod") != pair.matchup_period_id:
+    if not ahead and status.get("currentMatchupPeriod") != pair.matchup_period_id:
         return False
     if not rosters_included(payload, (pair.ours, pair.opponent)):
         return False
