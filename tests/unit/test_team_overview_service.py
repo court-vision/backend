@@ -11,7 +11,7 @@ kept and for how long, and that a league projection is never waited on for long.
 
 import asyncio
 from dataclasses import replace
-from datetime import date, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -24,6 +24,7 @@ from schemas.lineup_editor import LineupMoveResult, LineupPlayer, LineupSlotDef,
 from services import team_overview_service as svc
 from services.ai import autonomy
 from services.league_projection_service import LeagueProjectionUnavailable
+from services.league_reader import LeagueNow
 from services.scheduled_pickup_service import et_at
 
 pytestmark = pytest.mark.unit
@@ -643,6 +644,7 @@ class Harness:
 
     def __init__(self, monkeypatch, teams, acct):
         self.boards, self.matchups, self.plans, self.seasons = {}, {}, {}, {}
+        self.leagues, self.drawn_from = {}, []          # our copy of each team's league, and what read it
         self.rulings = []
         self.builds = 0
 
@@ -656,13 +658,18 @@ class Harness:
         async def creds(team):
             return ESPN.model_copy(update={"provider": FantasyProvider(team_provider(team))})
 
-        async def read(team, league_info):
+        async def the_league(team):
+            return self.leagues.get(team.team_id)
+
+        async def read(team, league_info, league_now=None):
+            self.drawn_from.append(("board", team.team_id, league_now))
             got = self.boards[team.team_id]
             if isinstance(got, Exception):
                 raise got
             return got
 
-        async def matchup(team):
+        async def matchup(team, league_now=None):
+            self.drawn_from.append(("matchup", team.team_id, league_now))
             got = self.matchups.get(team.team_id)
             if isinstance(got, Exception):
                 raise got
@@ -674,7 +681,8 @@ class Harness:
                 raise got
             return got
 
-        async def season(team, league_info):
+        async def season(team, league_info, league_now=None):
+            self.drawn_from.append(("season", team.team_id, league_now))
             return self.seasons.get(team.team_id, ("unavailable", None))
 
         async def rulings(ids, day):
@@ -684,6 +692,7 @@ class Harness:
         monkeypatch.setattr(svc, "_owned_teams", lambda user_id: list(teams))
         monkeypatch.setattr(svc, "_account", the_account)
         monkeypatch.setattr(svc, "load_owned_league_info", creds)
+        monkeypatch.setattr(svc.league_reader, "read", the_league)
         monkeypatch.setattr(svc.DailyActionsService, "read", staticmethod(read))
         monkeypatch.setattr(svc, "_matchup", matchup)
         monkeypatch.setattr(svc, "_plan", plan)
@@ -902,6 +911,17 @@ def test_the_answer_is_kept_briefly_and_never_across_a_write(monkeypatch):
     assert h.builds == 3
 
 
+def test_a_team_is_drawn_from_our_copy_of_its_league_and_one_without_from_the_provider(monkeypatch):
+    h = Harness(monkeypatch, [team_ctx(23), team_ctx(24)], account())
+    h.boards = {23: _actions(), 24: _actions()}
+    h.leagues = {23: "our copy"}
+
+    h.overview()
+
+    assert sorted(h.drawn_from, key=str) == [
+        (what, team, copy) for what in ("board", "matchup", "season") for team, copy in ((23, "our copy"), (24, None))]
+
+
 def test_two_reads_at_once_share_one_build(monkeypatch):
     h = Harness(monkeypatch, [team_ctx(23)], account())
     h.boards = {23: _actions()}
@@ -920,7 +940,7 @@ def test_the_matchup_is_read_from_the_provider_once_and_its_week_is_kept(monkeyp
     calls = {"provider": 0, "weekly": 0, "reuse": []}
     md = SimpleNamespace(matchup_period=5)
 
-    async def provider(user_id, team_id, avg_window="season"):
+    async def provider(user_id, team_id, avg_window="season", league_now=None):
         calls["provider"] += 1
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=md)
 
@@ -955,7 +975,7 @@ def test_a_week_is_not_laid_beside_another_matchup_periods_score(monkeypatch):
     """A write between the two reads sends the live score back to the provider, which may have moved on."""
     built = []
 
-    async def provider(user_id, team_id, avg_window="season"):
+    async def provider(user_id, team_id, avg_window="season", league_now=None):
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=SimpleNamespace(matchup_period=4))
 
     async def live(user_id, team_id, reuse_from=None):
@@ -972,14 +992,39 @@ def test_a_week_is_not_laid_beside_another_matchup_periods_score(monkeypatch):
     assert read.live.matchup_period == 5 and read.days is None and built == []
 
 
+def test_a_matchup_from_our_copy_is_kept_as_of_when_espn_was_asked(monkeypatch):
+    """So that no desk takes it for a newer read than it is, or for one from after a write that it is not."""
+    checked = datetime.now(timezone.utc) - timedelta(seconds=9)
+    league_now = LeagueNow(1, {}, None, version=3, checked_at=checked, epoch=inflight.write_epoch())
+    seen = {}
+
+    async def ours(user_id, team_id, avg_window="season", league_now=None):
+        seen["from"] = league_now
+        return SimpleNamespace(status=ApiStatus.SUCCESS, data=SimpleNamespace(matchup_period=5))
+
+    async def live(user_id, team_id, reuse_from=None):
+        seen["stamp"], seen["held"] = reuse_from, svc.matchup_hold.reusable(user_id, team_id, reuse_from)
+        return SimpleNamespace(status=ApiStatus.SUCCESS, data=None)
+
+    monkeypatch.setattr(svc.MatchupService, "get_matchup_by_team_id", staticmethod(ours))
+    monkeypatch.setattr(svc.MatchupService, "get_live_matchup_by_team_id", staticmethod(live))
+    asyncio.run(svc._matchup(team_ctx(23), league_now))
+    assert seen["from"] is league_now and seen["held"] is not None
+    assert seen["stamp"] == int(checked.timestamp() * 1000)
+
+    inflight._bump_write_epoch()            # a write since the copy was read: what comes of it isn't handed back
+    asyncio.run(svc._matchup(team_ctx(23), league_now))
+    assert seen["held"] is None
+
+
 def test_no_matchup_is_no_block_and_a_week_that_fails_leaves_the_score(monkeypatch):
-    async def none(user_id, team_id, avg_window="season"):
+    async def none(user_id, team_id, avg_window="season", league_now=None):
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=None)
 
     monkeypatch.setattr(svc.MatchupService, "get_matchup_by_team_id", staticmethod(none))
     assert asyncio.run(svc._matchup(team_ctx(23))) is None
 
-    async def some(user_id, team_id, avg_window="season"):
+    async def some(user_id, team_id, avg_window="season", league_now=None):
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=SimpleNamespace(matchup_period=5))
 
     async def live(user_id, team_id, reuse_from=None):
@@ -1001,7 +1046,7 @@ def test_no_matchup_is_no_block_and_a_week_that_fails_leaves_the_score(monkeypat
 def test_a_league_without_projections_is_never_asked(monkeypatch):
     asked = []
 
-    async def never(league_info):
+    async def never(league_info, league_now=None):
         asked.append(league_info)        # recorded, since a raise here would only read as unavailable too
         raise LeagueProjectionUnavailable("NOT_ASKED", "not asked")
 
@@ -1015,7 +1060,7 @@ def test_a_league_without_projections_is_never_asked(monkeypatch):
 def test_a_projection_is_kept_and_one_that_cannot_be_made_is_not_asked_again(monkeypatch):
     calls = []
 
-    async def project(league_info):
+    async def project(league_info, league_now=None):
         calls.append(league_info.league_id)
         if league_info.league_id == 2:
             raise LeagueProjectionUnavailable("LEAGUE_PROJECTION_POINTS_ONLY", "points only")
@@ -1037,7 +1082,7 @@ def test_a_read_does_not_wait_long_for_a_projection_and_the_next_one_has_it(monk
     monkeypatch.setattr(svc, "SEASON_BUDGET", 0.01)
     release = None
 
-    async def slow(league_info):
+    async def slow(league_info, league_now=None):
         await release.wait()
         return PROJECTION
 
@@ -1058,7 +1103,7 @@ def test_a_read_does_not_wait_long_for_a_projection_and_the_next_one_has_it(monk
 def test_a_refresh_that_fails_keeps_the_projection_it_was_replacing(monkeypatch):
     outcomes = [PROJECTION, RuntimeError("espn fell over")]
 
-    async def project(league_info):
+    async def project(league_info, league_now=None):
         got = outcomes.pop(0)
         if isinstance(got, Exception):
             raise got
@@ -1077,7 +1122,7 @@ def test_a_refresh_that_fails_keeps_the_projection_it_was_replacing(monkeypatch)
 
 
 def test_a_first_projection_that_fails_is_unavailable_until_the_retry(monkeypatch):
-    async def project(league_info):
+    async def project(league_info, league_now=None):
         raise RuntimeError("espn fell over")
 
     monkeypatch.setattr(svc, "league_projection", project)
@@ -1090,7 +1135,7 @@ def test_projections_of_several_leagues_are_made_side_by_side(monkeypatch):
     loads); the CPU pool and the ESPN slots bound them now."""
     running, peak = 0, 0
 
-    async def project(league_info):
+    async def project(league_info, league_now=None):
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
@@ -1137,7 +1182,7 @@ def _another_process():
 def test_a_projection_one_process_made_answers_another(monkeypatch, shared_redis):
     calls = []
 
-    async def project(league_info):
+    async def project(league_info, league_now=None):
         calls.append(league_info.league_id)
         return PROJECTION
 
@@ -1159,7 +1204,7 @@ def test_a_projection_one_process_made_answers_another(monkeypatch, shared_redis
 def test_a_shared_projection_is_kept_no_longer_than_the_one_it_was(monkeypatch, shared_redis):
     calls = []
 
-    async def project(league_info):
+    async def project(league_info, league_now=None):
         calls.append(league_info.league_id)
         return PROJECTION
 
@@ -1184,10 +1229,10 @@ def test_a_shared_projection_is_kept_no_longer_than_the_one_it_was(monkeypatch, 
 
 
 def test_a_league_without_a_projection_is_shared_but_a_failed_read_is_not(monkeypatch, shared_redis):
-    async def unavailable(league_info):
+    async def unavailable(league_info, league_now=None):
         raise LeagueProjectionUnavailable("LEAGUE_PROJECTION_POINTS_ONLY", "points only")
 
-    async def broken(league_info):
+    async def broken(league_info, league_now=None):
         raise RuntimeError("espn fell over")
 
     monkeypatch.setattr(svc, "league_projection", unavailable)
@@ -1199,7 +1244,7 @@ def test_a_league_without_a_projection_is_shared_but_a_failed_read_is_not(monkey
     _another_process()
     asked = []
 
-    async def project(league_info):
+    async def project(league_info, league_now=None):
         asked.append(1)
         return PROJECTION
 
@@ -1211,7 +1256,7 @@ def test_a_league_without_a_projection_is_shared_but_a_failed_read_is_not(monkey
 def test_without_redis_each_process_makes_its_own(monkeypatch, shared_redis):
     calls = []
 
-    async def project(league_info):
+    async def project(league_info, league_now=None):
         calls.append(league_info.league_id)
         return PROJECTION
 
@@ -1234,7 +1279,7 @@ def test_numpy_numbers_in_a_projection_are_shared_as_numbers(monkeypatch, shared
                   "teams": [{"mine": True, "wins": np.int64(3), "losses": 2, "ties": 0, "standing": np.int64(4),
                              "playoff_odds": np.float64(0.81)}]}
 
-    async def project(league_info):
+    async def project(league_info, league_now=None):
         return projection
 
     monkeypatch.setattr(svc, "league_projection", project)
@@ -1253,7 +1298,7 @@ def test_numpy_numbers_in_a_projection_are_shared_as_numbers(monkeypatch, shared
 def test_an_unreadable_shared_projection_is_made_again(monkeypatch, shared_redis):
     calls = []
 
-    async def project(league_info):
+    async def project(league_info, league_now=None):
         calls.append(1)
         return PROJECTION
 

@@ -40,7 +40,7 @@ nba_api==1.9.0
 curl_cffi==0.7.4
 
 # Auth / Security
-cv-core @ https://github.com/court-vision/cv-core/archive/f6b83cbfabe009a4dfbfe900b8d0b1e188198ec0.tar.gz
+cv-core @ https://github.com/court-vision/cv-core/archive/5934e2b0c44e6aa0c0e18b85440bc9bde4e41ec5.tar.gz
 # The shape of every message that crosses a service: the features service's, generated from the
 # contract its CI publishes (services/fantasy_client.py). A field changes in features, never here;
 # this pin moves to read it

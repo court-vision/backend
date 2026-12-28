@@ -15,7 +15,8 @@ from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services.player_lines_service import _team_lines, lines
+from services import player_lines_service
+from services.player_lines_service import _team_lines, averages, lines
 from services.player_service import PlayerService
 from services.scoring.models import StatLine
 from services.scoring.points import DEFAULT_POINTS, PointsScoring
@@ -125,3 +126,19 @@ def test_a_team_s_league_decides_the_fantasy_points():
     assert _team_lines(points, [WEMBY], "l5").lines[0].fpts == 50.0
     line = _team_lines(cats, [WEMBY], "l5").lines[0]
     assert line.fpts is None and line.pts == 30.0
+
+
+def test_a_projection_s_averages_are_whole_lines_over_the_season_or_its_last_days(monkeypatch):
+    today = OPENING + timedelta(days=20)
+    monkeypatch.setattr(player_lines_service, "get_nba_today", lambda: today)
+    game(WEMBY, date(2025, 3, 1), pts=99)                                 # last season's
+    game(WEMBY, OPENING, pts=10, reb=4, ast=2, oreb=1, dreb=3, pf=2)
+    game(WEMBY, today - timedelta(days=3), pts=30, reb=14, ast=11, oreb=4, dreb=10, pf=4)
+
+    season = averages([WEMBY, HURT])
+    assert set(season) == {WEMBY}
+    line = season[WEMBY]
+    assert (line.pts, line.reb, line.ast, line.fgm, line.fga, line.min) == (20.0, 9.0, 6.5, 4.0, 9.0, 30.0)
+    assert (line.dd, line.td, line.gp) == (0.5, 0.5, 1.0)                 # a double-double in one of the two games
+    assert (line.oreb, line.dreb, line.pf) == (2.5, 6.5, 3.0)
+    assert averages([WEMBY], 7)[WEMBY].pts == 30.0 and averages([]) == {}

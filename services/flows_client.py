@@ -37,6 +37,9 @@ command settles what happened itself:
 A 404 is Restate saying it knows no such handler (a flows service that doesn't serve it yet, or no
 longer): nothing was taken.
 
+`ask` is a command whose caller waits a moment for the answer and can do without it (a page that wants our
+copy of a league brought up to date before it draws, and otherwise reads ESPN itself).
+
 `send` is a command nobody waits on: a hint that something an object waits for has changed. One that
 is lost costs time, never the work: the object's own timer comes round later.
 
@@ -48,6 +51,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, Optional
 
@@ -155,6 +159,27 @@ async def send(command: Command, key: str | int, message: Message, *, idempotenc
             break
     log.warning("flows_send_failed", obj=command.object, key=str(key), handler=command.handler, error=last)
     return False
+
+
+async def ask[In: Message, Out: Message](command: Command[In, Out], key: str | int, message: In, *,
+                                         seconds: float) -> Optional[Out]:
+    """Send `command` once and wait `seconds` for its answer, for a caller who can do without it: None when it
+    didn't come, for whatever reason. Restate may still run it."""
+    if not settings.restate_ingress_url:
+        return None
+    sent = _request(command, key, message, str(uuid.uuid4()))
+    try:
+        resp = await _http().post(sent.url, content=sent.body, headers=sent.headers,
+                                  timeout=httpx.Timeout(seconds, connect=min(CONNECT_SECONDS, seconds)))
+        if resp.status_code < 300:
+            return command.answers.model_validate_json(resp.content)
+        last = f"{resp.status_code}: {resp.text[:300]}"
+    except httpx.HTTPError as exc:
+        last = f"{type(exc).__name__}: {exc}"
+    except ValidationError as exc:
+        last = f"not a {command.answers.__name__}: {exc.errors(include_url=False)}"[:600]
+    log.warning("flows_ask_unanswered", obj=command.object, key=str(key), handler=command.handler, error=last)
+    return None
 
 
 async def call[In: Message, Out: Message](command: Command[In, Out], key: str | int, message: In, *,

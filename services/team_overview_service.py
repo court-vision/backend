@@ -3,7 +3,9 @@ Every team in the account in one read (the all-teams home desk, step 1).
 
     GET /teams/overview  ->  overview(user_id)
 
-For each of the user's teams, side by side:
+For each of the user's teams, side by side, the league is read once, from our own copy of it
+(services/league_reader.py), and the board, the free agents, the matchup and the league's projection are drawn
+from that, with no read of ESPN. A Yahoo team, and a league the copy can't answer for, is read from the provider:
 
 - the Week desk's daily actions (`DailyActionsService.read`: one board read and the
   free-agent pool), each judged against the team's automation levels (`judge`), which
@@ -46,7 +48,7 @@ What keeps it honest and cheap:
   the board's.
 - **Bounded.** TEAMS_AT_ONCE teams are read at a time, so an account with more teams than
   that waits for a seat. League projections are made side by side, each team's own: the
-  process's ESPN slots bound their reads and its CPU pool (two workers) their simulations.
+  process's ESPN slots bound what they read there and its CPU pool (two workers) their simulations.
   A read waits SEASON_BUDGET for one before answering without it (`season_state:
   pending`), leaving it to finish for the next read. Each build logs how long it and each
   team took (`teams_overview_built`).
@@ -97,12 +99,13 @@ from schemas.team_overview import (
     TeamOverview,
     TeamsOverviewData,
 )
-from services import league_open, matchup_hold, matchup_whatif
+from services import league_reader, matchup_hold, matchup_whatif
 from services.ai import autonomy, checkins, levels
 from services.ai.automations import FILL_WINDOW_CLOSES, _pending_pickups, _todays_writes, fill_setting
 from services.availability_service import AvailabilityService
 from services.daily_actions_service import DailyActionsService
 from services.league_projection_service import LeagueProjectionUnavailable, league_projection
+from services.league_reader import LeagueNow
 from services.lineup_planner import IR_SLOT_ID, OUT_STATUSES
 from services.matchup_days import BENCH_SLOT_ID, counts_for_the_day, matchup_today
 from services.matchup_odds import closeness, decided
@@ -115,8 +118,8 @@ from cv_core.espn_vocab import MAY_SIT_STATUSES
 log = get_logger("team_overview")
 
 # Teams read side by side, so an account of up to six reads its teams in one wave rather than
-# waiting on the first teams' league projections. A team is three ESPN reads at once (board,
-# free-agent pool, matchup) and each worker process holds eight in flight for every user, a read
+# waiting on the first teams' league projections. A team our copy can't answer for is three ESPN reads at
+# once (board, free-agent pool, matchup) and each worker process holds eight in flight for every user, a read
 # failing after five seconds in the queue: six teams ask for eighteen, a few rounds of reads, so
 # another desk on the same process waits a moment at most (the other processes aren't touched)
 TEAMS_AT_ONCE = 6
@@ -722,15 +725,15 @@ class _MatchupRead:
     days: Optional[Sequence[Any]]                # the weekly matchup's days; None when they couldn't be built
 
 
-async def _matchup(team: OwnedTeamContext) -> Optional[_MatchupRead]:
+async def _matchup(team: OwnedTeamContext, league_now: Optional[LeagueNow] = None) -> Optional[_MatchupRead]:
     """One provider read of the matchup, under tonight's box scores and the week's days. None when
     the team has no matchup now (a bye, the offseason)."""
     user_id, team_id = team.user_id, team.team_id
-    epoch = matchup_hold.reading()
-    matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season")
+    epoch = matchup_hold.reading() if league_now is None else league_now.epoch
+    matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season", league_now=league_now)
     if matchup.status != ApiStatus.SUCCESS or not matchup.data:
         return None
-    kept = matchup_hold.keep(user_id, team_id, matchup, epoch)
+    kept = matchup_hold.keep(user_id, team_id, matchup, epoch, as_of=league_now.checked_at if league_now else None)
     live = await MatchupService.get_live_matchup_by_team_id(user_id, team_id, reuse_from=kept.read_ms)
     if live.status != ApiStatus.SUCCESS or live.data is None:
         return None
@@ -810,12 +813,12 @@ async def _shared_season(team_id: int) -> Optional[tuple[_Season, float]]:
     return (season, left) if left > 0 else None
 
 
-async def _project(team_id: int, league_info: LeagueInfo) -> None:
+async def _project(team_id: int, league_info: LeagueInfo, league_now: Optional[LeagueNow] = None) -> None:
     now = datetime.now(timezone.utc)
     made: Optional[_Season] = None
     try:
         try:
-            made = _Season(await league_projection(league_info), datetime.now(timezone.utc))
+            made = _Season(await league_projection(league_info, league_now=league_now), datetime.now(timezone.utc))
         except LeagueProjectionUnavailable:
             made = _Season(None, now)
         _seasons.put(team_id, made, SEASON_TTL)
@@ -831,7 +834,8 @@ async def _project(team_id: int, league_info: LeagueInfo) -> None:
         await _share_season(team_id, made)
 
 
-async def _season(team: OwnedTeamContext, league_info: LeagueInfo) -> tuple[str, Optional[_Season]]:
+async def _season(team: OwnedTeamContext, league_info: LeagueInfo,
+                  league_now: Optional[LeagueNow] = None) -> tuple[str, Optional[_Season]]:
     """The league's projection for the team: ("ready", it), ("pending", None) while the first one is
     still being made, ("unavailable", None) for a league that has none. An old one stands in
     while its replacement is made."""
@@ -848,7 +852,7 @@ async def _season(team: OwnedTeamContext, league_info: LeagueInfo) -> tuple[str,
     if fresh is None:
         task = _projecting.get(team_id)
         if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
-            task = _projecting[team_id] = asyncio.create_task(_project(team_id, league_info))
+            task = _projecting[team_id] = asyncio.create_task(_project(team_id, league_info, league_now))
         await asyncio.wait({task}, timeout=SEASON_BUDGET)
         fresh = _seasons.get(team_id)
     held = fresh or _seasons.get(team_id, stale=True)      # an old one stands in for one still being made
@@ -912,20 +916,24 @@ async def team_overview(team: OwnedTeamContext, acct: Account) -> TeamOverview:
         log.warning("teams_overview_credentials_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
         return TeamOverview(**_names(team), state="cant_read", error=_error_of(exc))
 
-    async def board() -> Any:
+    async def board(league_now: Optional[LeagueNow]) -> Any:
         """The day's actions, or the reason the board couldn't be read (the team's `cant_read`)."""
         try:
-            return (await DailyActionsService.read(team, league_info)).data
+            return (await DailyActionsService.read(team, league_info, league_now=league_now)).data
         except Exception as exc:
             log.warning("teams_overview_board_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
             return exc
 
-    actions, (matchup, matchup_ok), (plan, plan_ok), (season, _) = await asyncio.gather(
-        board(),
-        _soft("matchup", team_id, lambda: _matchup(team)),
-        _soft("next", team_id, lambda: _plan(team, acct)),
-        _soft("season", team_id, lambda: _season(team, league_info)),
-    )
+    async def of_the_league() -> tuple[Any, tuple[Any, bool], tuple[Any, bool]]:
+        league_now = await league_reader.read(team)
+        return await asyncio.gather(
+            board(league_now),
+            _soft("matchup", team_id, lambda: _matchup(team, league_now)),
+            _soft("season", team_id, lambda: _season(team, league_info, league_now)),
+        )
+
+    (actions, (matchup, matchup_ok), (season, _)), (plan, plan_ok) = await asyncio.gather(
+        of_the_league(), _soft("next", team_id, lambda: _plan(team, acct)))
     missing: list[str] = []
 
     view, row = None, acct.autopilot.get(team_id)
@@ -1063,8 +1071,6 @@ def summarize(teams: list[TeamOverview], now: datetime) -> TeamsOverviewData:
 async def _build(user_id: int, now: datetime) -> TeamsOverviewData:
     started = clock.perf_counter()         # the account's own reads count toward the build's time
     teams = await run_db("teams_overview.teams", _owned_teams, user_id)
-    for team in teams:
-        league_open.opened(team.league)
     if not teams:
         return summarize([], now)
     acct = await _account(user_id, [t.team_id for t in teams], now)

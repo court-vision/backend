@@ -104,6 +104,27 @@ def test_todays_read_asks_espn_for_no_period_and_is_writable(espn):
 
 
 @pytest.mark.unit
+def test_todays_board_and_tomorrows_come_from_our_copy_when_the_caller_has_read_it(espn):
+    """And are the ones ESPN gives. A day our copy doesn't vouch for is asked of ESPN."""
+    class Ours:
+        payload, checked_at = _payload(None), NOW - timedelta(seconds=9)
+
+        async def next_day(self, period):
+            return _payload(period) if period == TODAY + 1 else None
+
+    def board(period, league_now=None):
+        return asyncio.run(svc.LineupReadService.read(1, LEAGUE, now=NOW, scoring_period_id=period, league_now=league_now))
+
+    from_espn = [board(p) for p in (None, TODAY + 1, TODAY + 2)]
+    espn.calls.clear()
+    ours = [board(p, Ours()) for p in (None, TODAY + 1, TODAY + 2)]
+
+    assert espn.calls == [TODAY + 2]
+    assert [b.fetched_at for b in ours] == ["2026-10-31T19:59:51-04:00"] * 2 + ["2026-10-31T20:00:00-04:00"]
+    assert [b.model_copy(update={"fetched_at": ""}) for b in ours] == [b.model_copy(update={"fetched_at": ""}) for b in from_espn]
+
+
+@pytest.mark.unit
 def test_a_team_whose_espn_id_is_known_reads_only_its_own_roster(espn):
     state = read()
     assert espn.roster_for == [[4]]                                 # rosterForTeamId=4 (services.espn_trim)

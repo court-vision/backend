@@ -81,7 +81,7 @@ def stubbed(monkeypatch):
 
 
 def _espn_fas(monkeypatch, fas):
-    async def fake_fas(li, count):
+    async def fake_fas(li, count, league_now=None):
         return TeamDataResp(status=ApiStatus.SUCCESS, message="ok", data=fas)
     monkeypatch.setattr(EspnService, "get_free_agents", staticmethod(fake_fas))
 
@@ -186,7 +186,7 @@ def test_no_matchup_on_the_calendar_is_an_empty_success(stubbed, monkeypatch):
 def test_yahoo_accented_names_resolve_their_average(stubbed, monkeypatch):
     fas = [_fa(1, "Nikola Jokić", "DEN", 55.0)]
 
-    async def fake_fas(li, count, team_id):
+    async def fake_fas(li, count, team_id, league_now=None):
         return TeamDataResp(status=ApiStatus.SUCCESS, message="ok", data=fas)
 
     monkeypatch.setattr(YahooService, "get_free_agents", staticmethod(fake_fas))

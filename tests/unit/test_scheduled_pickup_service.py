@@ -105,7 +105,7 @@ def h(monkeypatch):
                         held=True, settle_crashes=False, lane_holders=set(), lane_status="active")
 
     async def fake_read(team_id, league_info, *, fallback_slot_counts=None, now=None, scoring_period_id=None,
-                        with_values=True):
+                        with_values=True, league_now=None):
         h.reads.append(scoring_period_id)
         board = h.boards.get(scoring_period_id)
         if board is None:
