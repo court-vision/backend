@@ -58,8 +58,9 @@ def espn(monkeypatch):
 
     class Adapter:
         async def read_lineup(self, team_id, league_info, *, fallback_slot_counts=None, now=None,
-                              scoring_period_id=None, with_values=True):
+                              scoring_period_id=None, with_values=True, league_now=None):
             h.reads.append(scoring_period_id)
+            h.league_now = league_now
             h.asked_for = league_info.espn_team_id
             if h.fails:
                 raise RuntimeError("ESPN said no")
@@ -97,6 +98,13 @@ def test_a_tomorrow_that_cant_be_read_holds_nobody(espn):
     espn.fails = True
     assert run(flagged_drops.read(21, LEAGUE, today(), now=AFTER_TIP)) == frozenset()
     assert flagged_drops.held(today(), frozenset()) == today()
+
+
+@pytest.mark.unit
+def test_tomorrow_is_read_from_the_league_the_caller_has_read(espn):
+    league_now = object()
+    board_ = run(flagged_drops.held_board(21, LEAGUE, today(), now=AFTER_TIP, league_now=league_now))
+    assert espn.league_now is league_now and [p.locked for p in board_.players] == [False, True, False]
 
 
 @pytest.mark.unit

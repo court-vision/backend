@@ -47,15 +47,12 @@ class MatchupPlayerResp(ApiModel):
     position: str                          # Primary position (PG, SG, etc.)
     lineup_slot: str                       # Current lineup slot (PG, SG, BE, IR, etc.)
     avg_points: float                      # Average points based on selected window
-    projected_points: float                # ESPN's projected points
+    projected_points: float                # What he is expected to score in the games he has left in it
     games_remaining: int                   # Games left in matchup period
     injured: bool
     injury_status: Optional[str] = None
-    # The projection's own inputs for this player, kept off the wire for the what-if
-    # projection (services.matchup_projection): the per-game StatLine his category
-    # projection was made from, and where avg_points came from (rolling | recent |
-    # baseline | provider | None when nothing is known). Set by the provider builds.
-    _avg_line: Optional[Any] = PrivateAttr(default=None)
+    # Where avg_points came from ("engine", or None when it doesn't price him), kept off the wire. Set by the
+    # provider builds.
     _value_source: Optional[str] = PrivateAttr(default=None)
 
 

@@ -12,15 +12,19 @@ shown, never prices: what a free agent is worth to the week is the pricing engin
 
 Before the season's first game every line is last season's, and `season` says so. Once it is on, a
 player who hasn't played yet has no line.
+
+`averages` is the same season's games for a calculation: a category league's projected comparison
+(`EspnService.get_matchup_data`), which needs whole lines, not a table's rounded ones.
 """
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Mapping, Optional, Sequence
 
 from peewee import Case, fn
 
+from cv_core.schedule_service import get_nba_today
 from cv_core.season import previous_season, start_year
 from core.settings import settings
 from db.base import run_db
@@ -35,7 +39,7 @@ from services.scoring.resolver import resolve_scoring_for_team
 # How many players one read may name: a market lists 150 free agents
 MAX_PLAYERS = 200
 
-_SUMMED = ("fpts", *StatLine.ROW_KEYS)
+_SUMMED = ("fpts", *StatLine.ROW_KEYS, "oreb", "dreb", "pf")
 
 
 def _season_start(season: str) -> date:
@@ -101,6 +105,19 @@ def lines(nba_ids: Sequence[int], window: str, scoring: Optional[PointsScoring])
             (PlayerGameStats.game_date >= opening) & PlayerGameStats.for_fantasy()).exists():
         season, rows = last, _totals(ids, games, _season_start(last), opening)
     return PlayerLinesData(window=window, season=season, lines=[_line(r, scoring) for r in rows])
+
+
+def averages(nba_ids: Sequence[int], days: Optional[int] = None) -> dict[int, StatLine]:
+    """Blocking: each player's average line this season, or over its last `days` days, by NBA id. One who hasn't
+    played in them is absent."""
+    ids = sorted({int(i) for i in nba_ids if int(i) > 0})
+    if not ids:
+        return {}
+    start = _season_opening_night() or _season_start(settings.nba_season)
+    if days is not None:
+        start = max(start, get_nba_today() - timedelta(days=days))
+    return {int(row["nba_id"]): StatLine.from_dict({k: v for k, v in row.items() if k != "nba_id"}).scaled(1 / row["gp"])
+            for row in _totals(ids, None, start, None)}
 
 
 def _team_lines(team_id: int, nba_ids: Sequence[int], window: str) -> PlayerLinesData:

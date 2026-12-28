@@ -7,7 +7,7 @@ Category-league fields are parsed defensively: unknown stat ids are reported in
 
 from typing import Any
 
-from services.scoring.models import CategoryDef, CategoryTeamScoreData, LeagueSettings, StatLine
+from services.scoring.models import CategoryDef, CategoryTeamScoreData, LeagueSettings
 from cv_core.scoring_vocab import ESPN_ID_TO_KEY, RATE_KEYS, STATS
 from cv_core.espn_vocab import ESPN_SCORING_TYPES, POSITION_MAP, STATS_MAP
 
@@ -157,22 +157,3 @@ def parse_espn_category_score(team_matchup: dict[str, Any]) -> CategoryTeamScore
         losses=int(cumulative.get("losses") or 0),
         ties=int(cumulative.get("ties") or 0),
     )
-
-
-def statline_from_espn_stats(stats: dict[str, Any] | None) -> StatLine:
-    """Build a StatLine from an ESPN `stats` / `averageStats` dict keyed by stat id."""
-    line = StatLine()
-    if not stats:
-        return line
-    names = set(StatLine.field_names())
-    for stat_id, value in stats.items():
-        try:
-            key = ESPN_ID_TO_KEY.get(int(stat_id))
-        except (TypeError, ValueError):
-            key = None
-        if key and key in names:
-            try:
-                setattr(line, key, float(value or 0))
-            except (TypeError, ValueError):
-                pass
-    return line

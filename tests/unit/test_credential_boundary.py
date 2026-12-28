@@ -209,7 +209,7 @@ class TestProviderCallsGetCredentials:
         monkeypatch.setattr(ms, "run_db", lambda name, fn, *a, **k: _async(None))
 
         seen = {}
-        async def fake_espn(league_info, avg_window, scoring=None, ahead=None):
+        async def fake_espn(league_info, avg_window, scoring=None, ahead=None, league_now=None):
             seen["info"] = league_info
             return "ok"
         monkeypatch.setattr(EspnService, "get_matchup_data", fake_espn)
