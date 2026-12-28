@@ -97,7 +97,7 @@ R_AI_OFF, R_AUTOPILOT_OFF, R_PAUSED, R_NOT_ALLOWED = "ai_off", "autopilot_off", 
 R_WRITES_OFF, R_EXPIRED = "writes_off", "expired"
 R_CAP_DAY, R_LEAGUE = "cap_day", "league_limit"
 R_CREDENTIALS = "credentials"
-# On a sent action: no answer of ESPN's was seen, so ESPN may not have taken it (`settle_cut_off`)
+# On a sent action: no answer of ESPN's was seen, so ESPN may not have taken it (`_became`)
 R_UNCONFIRMED = "unconfirmed"
 # What the move log holds of a write that may have been made, and why nobody knows
 UNCONFIRMED = {"in_flight": "the app restarted before ESPN answered", MAY_BE_MADE: "ESPN didn't answer"}
@@ -552,8 +552,8 @@ def _moved(row: AiProposal) -> str:
 
 
 async def _became(row: AiProposal) -> Optional[Verdict]:
-    """What a send that was cut off came to, from the write or the pickup the chip names; None when none
-    went out, so the move can be made again."""
+    """What a send that was cut off, or that ESPN never answered, came to, from the write or the pickup the chip
+    names; None when none went out, so the move can be made again."""
     if row.kind == proposals.SCHEDULED:
         from services.scheduled_pickup_service import ScheduledPickupService
         if row.pickup_id is None or not await ScheduledPickupService.got_in(row):
@@ -643,10 +643,15 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
             log.warning("autopilot_run_taken_over", team_id=team_id, proposal_id=row.id, checkin_id=checkin.id)
             return Verdict(ai, message="This check-in was started again, so nothing was sent")
         except Exception as exc:
-            outcome, rule, message = _classify(exc)
-            if outcome == FAILED and rule == "error":
-                log.exception("autopilot_send_failed", team_id=team_id, proposal_id=row.id)
-            verdict = Verdict(ai, outcome, rule, f"{message}; left as a chip for the user")
+            from services.lineup_editor_service import RosterWriteUnknown
+            # An add ESPN may have made counts as made, here as after a restart
+            named = await _proposal(row.id) if isinstance(exc, RosterWriteUnknown) else None
+            verdict = await _became(named) if named is not None else None
+            if verdict is None:
+                outcome, rule, message = _classify(exc)
+                if outcome == FAILED and rule == "error":
+                    log.exception("autopilot_send_failed", team_id=team_id, proposal_id=row.id)
+                verdict = Verdict(ai, outcome, rule, f"{message}; left as a chip for the user")
 
     recorded = await _record(**base, outcome=verdict.outcome, rule=verdict.rule,
                              message=verdict.message[:MESSAGE_MAX], audit_id=verdict.audit_id)

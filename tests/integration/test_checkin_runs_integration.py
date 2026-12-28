@@ -24,12 +24,12 @@ from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from cv_core.nba_calendar import fantasy_day
 from db.models.ai_conversations import AiConversation, AiProposal, AiSpend
-from db.models.autopilot import AiCheckin, AiDecision, AutopilotAction
+from db.models.autopilot import AiCheckin, AiDecision, Autopilot, AutopilotAction
 from db.models.scheduled_pickups import ScheduledPickup
 from schemas.flows import RunCheckin, SchedulePickup
 from services import checkin_flow, flows_client, pickup_flow
 from services.ai import acting, agent, checkins, conversations, decisions, proposals, spend
-from services.lineup_editor_service import _audit_insert, _audit_update
+from services.lineup_editor_service import RosterWriteUnknown, _audit_insert, _audit_update
 from services.write_readback import MAY_BE_MADE
 
 pytestmark = [pytest.mark.integration]
@@ -342,6 +342,28 @@ def test_an_add_still_on_its_way_to_espn_counts_as_made_and_stays_the_user_s_to_
     action = AutopilotAction.get()
     assert (action.outcome, action.rule) == ("sent", "unconfirmed") and why in action.message
     assert AiProposal.get_by_id(chip.id).state == "proposed" and first_run.adds() == 1
+
+
+def test_an_add_espn_never_answered_counts_as_made_at_once(first_run, monkeypatch):
+    """With no restart in between, so that the caps are right for the check-in's next move already."""
+    chip = first_run.decided()
+    Autopilot.create(team_id=first_run.team.team_id, user_id=first_run.me.user_id, autopilot=True)
+
+    async def allowed(*_):
+        return None
+
+    async def send(*_):
+        await asyncio.to_thread(first_run.wrote, chip, status="failed", error=MAY_BE_MADE)
+        raise RosterWriteUnknown()
+
+    monkeypatch.setattr(acting, "blocked_by", allowed)
+    monkeypatch.setattr(acting, "_send", send)
+    decision = AiDecision.get(AiDecision.proposal_id == chip.id)
+    verdict = asyncio.run(acting.commit(first_run.me.user_id, first_run.row, decision.id, chip.id))
+    chip = AiProposal.get_by_id(chip.id)
+    assert (verdict.outcome, verdict.rule) == ("sent", "unconfirmed") and "ESPN didn't answer" in verdict.message
+    assert verdict.audit_id == chip.audit_id == AutopilotAction.get().audit_id is not None
+    assert chip.state == "proposed" and first_run.adds() == 1
 
 
 def test_an_add_espn_refused_isn_t_tried_again(first_run, turns, handed):
