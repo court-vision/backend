@@ -1309,3 +1309,14 @@ def test_schedule_refuses_to_drop_a_protected_player(scheduling, protect):
         schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3))
     assert exc.value.data["reason"] == "drop_protected" and scheduling.flow_writes == []
     assert exc.value.message == "Anthony Edwards is protected: unprotect him in the Week desk to drop him"
+
+
+@pytest.mark.unit
+def test_a_result_carries_its_lane_even_when_the_lanes_details_could_not_be_read():
+    row = SimpleNamespace(id=1, team_id=7, user_id=42, add_player_id=5104157, add_name="Victor Wembanyama",
+                          add_team="SAS", drop_player_id=None, drop_name=None, drop_team=None,
+                          nba_date=date(2026, 12, 19), scoring_period_id=60, lane_id=3)
+    result = svc.ScheduledPickupService._result(row, "executed", None, lane=None)
+    assert result.lane_id == 3 and result.lane is None
+    row.lane_id = None
+    assert svc.ScheduledPickupService._result(row, "executed", None).lane_id is None

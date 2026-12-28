@@ -23,6 +23,7 @@ from schemas.lineup_editor import AcquisitionState
 from services.ai import acting, autonomy, decisions, levels, proposals
 from services.lineup_editor_service import RosterWriteRejected
 from tests.ai_events import as_said
+from tests.notifier_standin import stand_in
 from tests.unit.test_ai_proposals import (
     BE, EDWARDS, JOKIC, KAWHI, LEAGUE, NBA_EDWARDS, NBA_JOKIC, NOW, TEAM, TODAY, WEEK, player, state,
 )
@@ -291,7 +292,7 @@ def h(monkeypatch):
                      autopilot_pause_same_block=2, frontend_url="https://courtvision.dev/").items():
         monkeypatch.setattr(settings, k, v)
     h = SimpleNamespace(rows={31: prop(state="shadow", summary="... Logged in shadow, not sent.")},
-                        autopilot=pilot(ai_rows=["daily_actions"]), actions={}, recorded=[], promoted=[], paused=[], emails=[],
+                        autopilot=pilot(ai_rows=["daily_actions"]), actions={}, recorded=[], promoted=[], paused=[],
                         pending=[], board=roster(), sends=[], raises=None, reads=[],
                         earlier=[])
 
@@ -341,9 +342,6 @@ def h(monkeypatch):
         h.paused.append(reason)
         return True
 
-    async def recipient(user_id):
-        return "owner@example.com"
-
     async def board(team, league_info, scoring_period_id=None):
         h.reads.append("board")
         return h.board
@@ -355,9 +353,6 @@ def h(monkeypatch):
             raise h.raises
         return "Added Kawhi Leonard, dropped Anthony Edwards", 88
 
-    def email(self, to, subject, body):
-        h.emails.append((to, subject, body))
-
     monkeypatch.setattr(acting, "_proposal", proposal)
     monkeypatch.setattr(acting, "_autopilot_row", autopilot_row)
     monkeypatch.setattr(acting, "_promote", promote)
@@ -368,13 +363,11 @@ def h(monkeypatch):
     monkeypatch.setattr(acting, "_pending_days", pending_days)
     monkeypatch.setattr(acting, "_team", team)
     monkeypatch.setattr(acting, "_pause", pause)
-    monkeypatch.setattr(acting, "_recipient", recipient)
     monkeypatch.setattr(acting, "_send", send)
     monkeypatch.setattr(proposals, "_board", board)
     monkeypatch.setattr(acting.schedule_service, "get_nba_today", lambda: TODAY)
     monkeypatch.setattr(acting.schedule_service, "get_current_matchup", lambda today: dict(WEEK))
-    from services.notification_service import NotificationService
-    monkeypatch.setattr(NotificationService, "_send_email", email)
+    h.notifier = stand_in(monkeypatch)
     return h
 
 
@@ -644,9 +637,11 @@ class TestAutoPause:
         second = commit(32)
         assert second.paused == "2 of its moves were refused today" and second.view()["paused"] == second.paused
         assert h.autopilot.paused_by == "system"
-        (to, subject, body), = h.emails
-        assert to == "owner@example.com" and subject == "Dime paused itself on GloatingSoap369"
-        assert "https://courtvision.dev/account?v=automation" in body and "ESPN refused it" in body
+        told, = h.notifier.sent
+        assert (told["user_id"], told["team_id"], told["kind"], told["by"]) == (11, 21, "dime_paused", "pick")
+        assert told["key"] == f"backend/dime-paused/21/{NOW.isoformat()}" and told["url"] == "/account?v=automation"
+        assert told["title"] == "Dime paused itself on GloatingSoap369"
+        assert "https://courtvision.dev/account?v=automation" in told["body"] and "ESPN refused it" in told["body"]
         # Paused, the next change stays logged
         h.rows[33] = prop(id=33, state="shadow")
         assert commit(33) == acting.Verdict("review") and h.sends == [31, 32]
@@ -661,7 +656,7 @@ class TestAutoPause:
         h.raises = ProviderAuthError("espn")
         v = commit()
         assert (v.outcome, v.rule) == ("failed", "credentials") and v.paused == "ESPN refused the team's credentials"
-        assert len(h.emails) == 1
+        assert len(h.notifier.sent) == 1
 
     def test_the_same_rule_stopping_it_twice_pauses_it(self, h):
         h.earlier = [sent(TODAY), sent(TODAY)]
@@ -670,12 +665,9 @@ class TestAutoPause:
         v = commit(32)
         assert v.rule == "cap_day" and v.paused.startswith("the policy stopped the same kind of move 2 times today")
 
-    def test_a_failed_email_never_undoes_the_pause(self, h, monkeypatch):
-        from services.notification_service import NotificationService
-
-        def boom(self, to, subject, body):
-            raise RuntimeError("smtp down")
-        monkeypatch.setattr(NotificationService, "_send_email", boom)
+    @pytest.mark.parametrize("failure", [500, RuntimeError("a bug of ours")])
+    def test_an_alert_that_fails_never_undoes_the_pause(self, h, failure):
+        h.notifier.failures = [failure]
         h.raises = ProviderAuthError("espn")
         assert commit().paused is not None and h.autopilot.paused_at is not None
 
