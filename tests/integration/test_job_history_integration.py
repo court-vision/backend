@@ -1,4 +1,4 @@
-"""Migration 0097 copies the runs of gofer's jobs from nba.cron_job_runs to our own metrics' tables, as data-platform sent them
+"""Migration 0098 copies the runs of gofer's jobs from nba.cron_job_runs to our own metrics' tables, as data-platform sent them
 beside the rows and the metrics proxy (the repo moxie) writes them, and drops the table. The
 three timing tables and the two of the data checks go with it."""
 
@@ -22,7 +22,7 @@ GONE = ("nba.cron_job_runs", "ops.request_timings", "ops.browser_timings", "ops.
 
 def _run(part: str) -> None:
     with db.atomic():
-        db.execute_sql((Path(MIGRATIONS_DIR) / f"0097__job_history_as_points{part}.sql").read_text().replace("%", "%%"))
+        db.execute_sql((Path(MIGRATIONS_DIR) / f"0098__job_history_as_points{part}.sql").read_text().replace("%", "%%"))
 
 
 @pytest.fixture(autouse=True)

@@ -6,10 +6,11 @@ call these, and each reads ESPN, so a visitor gets a few a minute and enough a d
 from fastapi import APIRouter, Path, Request, Response
 
 from core import guests as guest_key
+from core import visitors
 from core.rate_limit import limiter
 from schemas.common import ApiStatus
 from schemas.guest import GuestLeagueResp, GuestStartReq, GuestStartResp
-from services import guests
+from services import guests, signup_steps
 
 router = APIRouter(prefix="/guest", tags=["guest"])
 
@@ -37,5 +38,6 @@ async def start_guest(request: Request, response: Response, req: GuestStartReq) 
     """The team, readable on Home, Week and Team with the key this answers with."""
     guest_key.mark()
     data = await guests.start(req.league_id, req.espn_team_id)
+    signup_steps.guest_started(visitors.code_of(request))
     response.headers["Cache-Control"] = "no-store"
     return GuestStartResp(status=ApiStatus.SUCCESS, message="Your team is ready", data=data)

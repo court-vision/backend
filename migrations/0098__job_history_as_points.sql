@@ -1,4 +1,4 @@
--- Migration 0097: the runs of gofer's jobs so far, as our own metrics have them, and their old table goes (the Backboard
+-- Migration 0098: the runs of gofer's jobs so far, as our own metrics have them, and their old table goes (the Backboard
 -- row "Our own metrics system", step 3).
 --
 -- gofer sends each run of a job straight to the metrics proxy, as a point of the metric job.run, and data-platform reads

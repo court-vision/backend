@@ -334,6 +334,24 @@ class PastWeeksResp(BaseResponse):
     data: Optional[PastWeeksData] = None
 
 
+class UpcomingWeek(ApiModel):
+    """One later week of the team's season, for the Week desk's week picker."""
+    matchup_period: int
+    start_date: str                            # YYYY-MM-DD
+    end_date: str
+    opponent_team_name: Optional[str] = None   # None until the league has one: a playoff round not seeded yet
+    playoffs: bool = False
+
+
+class UpcomingWeeksData(ApiModel):
+    team_id: int
+    weeks: list[UpcomingWeek]                  # soonest first; weeks after the one under way
+
+
+class UpcomingWeeksResp(BaseResponse):
+    data: Optional[UpcomingWeeksData] = None
+
+
 # ------------------------------- Season Summary Models ------------------------------- #
 
 class WeekResult(ApiModel):

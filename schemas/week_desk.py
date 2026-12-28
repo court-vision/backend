@@ -186,7 +186,7 @@ class WeekDeskReq(WeekDeskBase):
                                                    "box scores (live), today's lineup too, or everything")
     boards: Optional[str] = Field(default=None, max_length=40,
                                   description="The `boards_id` the browser holds: the same boards aren't sent again")
-    period: Optional[int] = Field(default=None, ge=1, description="A finished matchup period, read-only")
+    period: Optional[int] = Field(default=None, ge=1, description="Another matchup period than the one under way: a finished one, read-only, or a later one")
 
 
 class WeekDeskMarketReq(WeekDeskBase):

@@ -15,10 +15,11 @@ actions (services/daily_actions_service.py) and the late-scratch swap
 
 from __future__ import annotations
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
 
 from cv_core.logging import get_logger
+from cv_core.schedule_service import get_nba_today
 from db.base import run_db
 from schemas.availability import TeamAvailabilityData, TeamAvailabilityResp, Verdict
 from schemas.common import ApiStatus
@@ -60,6 +61,49 @@ def rows(nba_ids: Sequence[int], start: date, end: date) -> list[Verdict]:
     ]
 
 
+# How far back ESPN's injury list is looked for: it is stored again on every date
+_LIST_WITHIN = timedelta(days=2)
+
+
+def espn_list(nba_ids: Sequence[int], today: date) -> dict[int, tuple[Optional[str], Optional[date]]]:
+    """Blocking: what ESPN's injury list last said of each of these players: the injury and the day it
+    has him back. Read from the report log, since a verdict keeps only the words of the source that
+    decided it, and the NBA's report, which decides most, gives no day."""
+    from cv_core.db.models.nba.availability import AvailabilityReport as Report
+    ids = sorted({int(i) for i in nba_ids})
+    if not ids:
+        return {}
+    found = (Report.select(Report.player, Report.reason, Report.expected_return)
+             .where(Report.player.in_(ids) & (Report.source == "espn_injuries")
+                    & (Report.game_date >= today - _LIST_WITHIN) & (Report.game_date <= today + timedelta(days=1)))
+             .distinct([Report.player])
+             .order_by(Report.player, Report.observed_at.desc(), Report.id.desc()))
+    return {int(r.player_id): (r.reason, r.expected_return) for r in found}
+
+
+def returns(nba_ids: Sequence[int], start: date, end: date, today: date) -> list[Verdict]:
+    """Blocking: what being out now says about each of these players on the days from `start` to `end`.
+    The pipeline rules on the games at hand, so a week further ahead has no verdict of its own. From
+    the day ESPN's injury list has him back he is "day_to_day", as the pipeline reads that day too;
+    before it nothing is said, so he stays out. With no such day, or one that has passed, nobody
+    knows: he is "questionable" all along. Either way his price carries the chance that he is back."""
+    listed = espn_list(nba_ids, today)
+    out: list[Verdict] = []
+    for pid in sorted({int(i) for i in nba_ids}):
+        injury, back = listed.get(pid, (None, None))
+        if back is not None and back >= today:
+            first = max(start, back)
+            said = Verdict(nba_player_id=pid, game_date=first.isoformat(), verdict="day_to_day",
+                           decided_by="espn_injuries", reason=injury, expected_return=back.isoformat())
+        else:
+            first = start
+            said = Verdict(nba_player_id=pid, game_date=first.isoformat(), verdict="questionable",
+                           reason=f"{injury}, no return date yet" if injury else "no return date yet")
+        out.extend(said.model_copy(update={"game_date": (first + timedelta(days=i)).isoformat()})
+                   for i in range((end - first).days + 1))
+    return out
+
+
 def planner_verdicts(found: Sequence[Verdict], game_date: date) -> dict[int, tuple[str, Optional[str]]]:
     """NBA id -> (verdict, the one before it) on that day, as `planner_players` takes them."""
     day = game_date.isoformat()
@@ -94,6 +138,11 @@ class AvailabilityService:
             message=f"{len(found)} verdict(s)",
             data=TeamAvailabilityData(start=start.isoformat(), end=end.isoformat(), verdicts=found),
         )
+
+    @staticmethod
+    async def returns(nba_ids: Sequence[int], start: date, end: date) -> list[Verdict]:
+        """These players, all out now, on the days of a later week."""
+        return await run_db("availability.returns", returns, list(nba_ids), start, end, get_nba_today())
 
     @staticmethod
     async def today(nba_ids: Sequence[int], game_date: date) -> list[Verdict]:

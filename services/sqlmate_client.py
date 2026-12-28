@@ -21,6 +21,11 @@ from core.tracing import timed, trace_headers, waiting
 
 UNAVAILABLE_MESSAGE = "Query builder service unavailable — try again in a minute"
 
+# Railway stops sqlmate when nobody has asked it anything for a while. The request that wakes it is refused, because its
+# server listens some seconds later (ten at the most, in a day of logs), so a refused one is sent again after each of
+# these many seconds.
+WAKING_S = (1.0, 2.0, 3.0, 4.0)
+
 _client: Optional[httpx.AsyncClient] = None
 _capacity: Optional[asyncio.Semaphore] = None
 
@@ -67,6 +72,17 @@ def _ensure_runtime() -> tuple[httpx.AsyncClient, asyncio.Semaphore]:
     return _client, _capacity
 
 
+async def _asked(client: httpx.AsyncClient, method: str, path: str, **sent: Any) -> httpx.Response:
+    """sqlmate's answer, waiting for it to wake up. Only a connection that never opened is tried again: it carried
+    nothing, so nothing can run twice."""
+    for pause in WAKING_S:
+        try:
+            return await client.request(method, path, **sent)
+        except httpx.ConnectError:
+            await asyncio.sleep(pause)
+    return await client.request(method, path, **sent)
+
+
 async def proxy_request(
     method: str,
     path: str,
@@ -75,7 +91,7 @@ async def proxy_request(
     params: Optional[dict[str, str]] = None,
     authorization: Optional[str] = None,
 ) -> httpx.Response:
-    """Send one allow-listed proxy request without retrying mutations."""
+    """Send one allow-listed proxy request. What reached sqlmate is never sent twice."""
     client, capacity = _ensure_runtime()
     try:
         with waiting("sqlmate slot"):
@@ -98,8 +114,8 @@ async def proxy_request(
     started = time.perf_counter()
     try:
         with timed("sqlmate", f"{method} sqlmate"):
-            response = await client.request(method, path, json=json, params=params,
-                                            headers=trace_headers(headers))
+            response = await _asked(client, method, path, json=json, params=params,
+                                    headers=trace_headers(headers))
     except httpx.RequestError as exc:
         get_logger("sqlmate").error(
             "sqlmate_request_failed",

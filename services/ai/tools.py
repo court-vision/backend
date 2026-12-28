@@ -189,6 +189,8 @@ class ToolContext:
     # The check-in this turn is (services/ai/checkins.py): its proposals are stored in shadow,
     # and only it may log decisions
     checkin_id: Optional[int] = None
+    # Which run of the check-in: one that a later run has taken over logs nothing more
+    checkin_run: int = 0
     # The draft note this turn writes (services/ai/draft.py): only it may set the room's plan or
     # make the user's pick in a mock seat
     draft_note_id: Optional[int] = None
@@ -1418,7 +1420,7 @@ async def _get_decisions(args: decisions.GetDecisionsInput, ctx: ToolContext | N
 async def _log_decision(args: decisions.LogDecisionInput, ctx: ToolContext | None) -> dict[str, Any]:
     if ctx is None:
         raise AppError("AI_NO_CALLER", "This lookup needs a signed-in user")
-    return await decisions.log_decision(ctx.user_id, ctx.checkin_id, args)
+    return await decisions.log_decision(ctx.user_id, ctx.checkin_id, args, run=ctx.checkin_run)
 
 
 # Dime's steering (the Dime autopilot plan, step 4): holds, lanes and pickups, each a chip the

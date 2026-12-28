@@ -58,7 +58,7 @@ from schemas.lineup_editor import (
     LineupUnfilled,
     MoveErrorResp,
 )
-from services import fantasy_writer_client, steering
+from services import fantasy_writer_client, signup_steps, steering
 from services.fantasy_writer_client import (
     FantasyWriterAuthRejected,
     FantasyWriterRejected,
@@ -208,6 +208,8 @@ def _audit_update(audit_id: int, status: str, *, provider_status: Optional[int] 
     from db.models.roster_moves import RosterMove
     (RosterMove.update(status=status, provider_status=provider_status, error=error)
      .where(RosterMove.id == audit_id).execute())
+    if status in signup_steps.SENT:
+        signup_steps.move_sent(audit_id)
 
 
 def _auto_counted_today(team_id: int, nba_date: date) -> bool:

@@ -27,7 +27,7 @@ from db.models.autopilot import AiAsk, AiCheckin
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.flows import CancelAsk, ScheduleAsk
-from services import ask_flow, flows_client
+from services import ask_flow, checkin_flow, flows_client
 from services.ai import agent, asks, checkins, conversations, spend, timeline, tools
 
 pytestmark = [pytest.mark.integration]
@@ -110,8 +110,9 @@ def _counts(out):
 
 
 async def _drain():
-    while checkins._RUNNING:
-        await asyncio.gather(*list(checkins._RUNNING))
+    """With no Restate here, a check-in is run by this process (services/checkin_flow.py)."""
+    while checkin_flow._RUNNING:
+        await asyncio.gather(*list(checkin_flow._RUNNING))
 
 
 class TestSaving:
@@ -374,6 +375,8 @@ class TestSteps:
         told = []
 
         async def send(command, key, message, *, idempotency_key):
+            if command.object == "Checkin":     # not served: it runs here
+                return False
             told.append((command.object, command.handler, key))
             return True
         monkeypatch.setattr(flows_client, "send", send)
