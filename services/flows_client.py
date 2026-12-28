@@ -18,10 +18,13 @@ holds for its step calls), of "{Object}/{key}/{handler}", a newline and the body
 (cv_core.flows, which the data platform sends with too; gofer's internal/flows/command.go checks it).
 
 The same idempotency key sent again returns the first answer (or waits on the first call while it
-runs), so a call that lost its connection is sent once more with it. A call that times out isn't
-sent again (Restate has it and is still running it). When Restate can't be reached, answers an
-error or a body that isn't the command's answer, or doesn't answer in time, the call raises
-FlowsUnavailable (503 FLOWS_UNAVAILABLE), and the command settles what happened itself:
+runs), so a call that lost its connection is sent again with it. Restate takes 5 to 7 seconds to
+restart, so the sends are spread over about ten (`PAUSES`): a command sent while it is down waits
+for it instead of failing. All of them together take no longer than one command may
+(`restate_timeout_seconds`). A call that times out isn't sent again (Restate has it and is still
+running it). When Restate can't be reached, answers an error or a body that isn't the command's
+answer, or doesn't answer in time, the call raises FlowsUnavailable (503 FLOWS_UNAVAILABLE), and the
+command settles what happened itself:
 
 - A pickup (services/pickup_flow.py) leaves a cancelled row under its id, which a late write finds.
 - A lane or an ask (services/lane_flow.py, services/ask_flow.py) carries `good_until`, the moment its
@@ -44,6 +47,7 @@ With no RESTATE_INGRESS_URL the command's step runs right here, in a development
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, Optional
 
@@ -58,7 +62,9 @@ from core.settings import settings
 
 log = get_logger("flows_client")
 
-SENDS = 3                              # the first send, and two more with the same idempotency key
+PAUSES = (0.5, 1.0, 2.0, 3.0, 3.0)     # before each send of a call after the first, all with its idempotency key
+HINT_SENDS = 3                         # of a `send`, one after the other: a hint isn't worth waiting for
+CONNECT_SECONDS = 3.0
 STEP_MARGIN = timedelta(seconds=2)     # a step checks `good_until` this long before its caller gives up
 
 _client: Optional[httpx.AsyncClient] = None
@@ -103,7 +109,7 @@ async def wait_out(until: datetime) -> None:
 def _http() -> httpx.AsyncClient:
     global _client
     if _client is None:
-        _client = httpx.AsyncClient(timeout=httpx.Timeout(settings.restate_timeout_seconds, connect=3.0))
+        _client = httpx.AsyncClient(timeout=httpx.Timeout(settings.restate_timeout_seconds, connect=CONNECT_SECONDS))
     return _client
 
 
@@ -132,7 +138,7 @@ async def send(command: Command, key: str | int, message: Message, *, idempotenc
         return False
     sent = _request(command, key, message, idempotency_key, wait=False)
     last = ""
-    for _ in range(SENDS):
+    for _ in range(HINT_SENDS):
         try:
             resp = await _http().post(sent.url, content=sent.body, headers=sent.headers)
         except httpx.HTTPError as exc:
@@ -157,9 +163,15 @@ async def call[In: Message, Out: Message](command: Command[In, Out], key: str | 
     obj, handler = command.object, command.handler
     sent = _request(command, key, message, idempotency_key)
     last, maybe_taken = "", False
-    for n in range(1, SENDS + 1):
+    gives_up = time.monotonic() + settings.restate_timeout_seconds
+    for n, pause in enumerate((0.0, *PAUSES), start=1):
+        if gives_up - time.monotonic() - pause <= STEP_MARGIN.total_seconds():
+            break       # its step would find it too late, so nobody waits out the pause for it
+        await asyncio.sleep(pause)
+        left = gives_up - time.monotonic()
         try:
-            resp = await _http().post(sent.url, content=sent.body, headers=sent.headers)
+            resp = await _http().post(sent.url, content=sent.body, headers=sent.headers,
+                                      timeout=httpx.Timeout(left, connect=min(CONNECT_SECONDS, left)))
         except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
             last = f"{type(exc).__name__}: {exc}"      # no connection: this send never left
             log.warning("flows_call_unanswered", obj=obj, key=str(key), handler=handler, send=n, error=last)
