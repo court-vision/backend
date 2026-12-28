@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from metrics_client import recording
 
 from api.v1.public import timings
+from core.beacon import MAX_BYTES
 from core.rate_limit import limiter
 from core.request_timing import key_of
 from schemas.timings import MAX_ENTRIES, MAX_MS, BrowserTimings
@@ -126,7 +127,7 @@ def test_a_key_that_somebody_made_up_is_dropped(beacon):
 @pytest.mark.unit
 def test_the_beacon_refuses_a_body_over_its_size_before_reading_it(beacon):
     client, saved = beacon
-    response = client.post("/v1/timings/browser", content=b"x" * (timings.MAX_BYTES + 1),
+    response = client.post("/v1/timings/browser", content=b"x" * (MAX_BYTES + 1),
                            headers={"Content-Type": "text/plain"})
 
     assert response.status_code == 413 and saved == []

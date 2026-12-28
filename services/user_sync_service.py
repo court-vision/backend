@@ -14,6 +14,7 @@ from db.base import db
 from cv_core.db.models.users import User
 
 from core import clerk_auth
+from services import signup_steps
 from cv_core.errors import ServiceUnavailableError
 from cv_core.logging import get_logger
 
@@ -98,12 +99,14 @@ class UserSyncService:
         # so the failed insert does not abort it.
         try:
             with db.atomic():
-                return User.create(
+                user = User.create(
                     clerk_user_id=clerk_user_id,
                     email=email,
                     password=None,  # Clerk handles authentication, no local password needed
                     created_at=datetime.now()
                 )
+            signup_steps.account_made(user.user_id)
+            return user
         except IntegrityError:
             user = User.select().where(User.clerk_user_id == clerk_user_id).first()
             if user is None:

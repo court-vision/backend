@@ -52,6 +52,7 @@ class FakeUser:
     saves = 0
 
     def __init__(self, clerk_user_id=None, email=None, **kwargs):
+        self.user_id = len(self.rows) + 1
         self.clerk_user_id = clerk_user_id
         self.email = email
 
