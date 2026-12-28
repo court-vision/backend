@@ -150,7 +150,7 @@ def test_the_beacon_stops_reading_a_chunked_body_once_it_passes_the_size(beacon)
 
 @pytest.mark.unit
 @pytest.mark.parametrize("label", ["text/plain;charset=UTF-8", "application/json"])
-@pytest.mark.parametrize("body", [b"", b"not json", b"\xff\xfe", _body(), _body(_entry(key="x"))])
+@pytest.mark.parametrize("body", [b"", b"not json", b"\xff", b"\xff\xfe", _body(), _body(_entry(key="x"))])
 def test_a_beacon_with_nothing_to_keep_is_answered_like_any_other(beacon, body, label):
     client, saved = beacon
     response = client.post("/v1/timings/browser", content=body, headers={"Content-Type": label})
