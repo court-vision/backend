@@ -20,6 +20,7 @@ import pytest
 from cv_core.errors import AppError, ProviderAuthError
 from core.settings import settings
 from schemas.lineup_editor import AcquisitionState
+from services import automation_settings
 from services.ai import acting, autonomy, decisions, levels, proposals
 from services.lineup_editor_service import RosterWriteRejected
 from tests.ai_events import as_said
@@ -216,15 +217,10 @@ class TestTheTable:
 
 class TestLineupBelowAi:
     def test_lineup_s_level_is_the_tip_off_email_and_auto_lineup(self):
-        assert levels.lineup_below_ai(None, None) == "off"                       # no preferences row: nothing runs
-        # The team's own email runs while the account's is off, and its auto-lineup falls back to the account's
-        assert levels.lineup_below_ai(prefs(alerts=False, auto=True), team_pref(alerts=True)) == "act"
-        assert levels.lineup_below_ai(prefs(alerts=False), None) == "off"
-        assert levels.lineup_below_ai(None, team_pref(alerts=True)) == "notify"           # no account row
-        assert levels.lineup_below_ai(prefs(), None) == "notify"
-        assert levels.lineup_below_ai(prefs(auto=True), None) == "act"
-        assert levels.lineup_below_ai(prefs(auto=True), team_pref(auto=False)) == "notify"   # the team's wins
-        assert levels.lineup_below_ai(prefs(auto=True), team_pref(alerts=False)) == "off"
+        assert levels.lineup_below_ai(automation_settings.of(None, None)) == "off"
+        assert levels.lineup_below_ai(automation_settings.of(prefs(), None)) == "notify"
+        assert levels.lineup_below_ai(automation_settings.of(prefs(auto=True), None)) == "act"
+        assert levels.lineup_below_ai(automation_settings.of(prefs(auto=True), team_pref(alerts=False))) == "off"
 
     def test_each_level_writes_the_team_s_override(self):
         assert levels.lineup_prefs_for("off") == {"lineup_alerts_enabled": False, "auto_lineup_enabled": False}
@@ -232,8 +228,8 @@ class TestLineupBelowAi:
         assert levels.lineup_prefs_for("act") == levels.lineup_prefs_for("ai") == \
             {"lineup_alerts_enabled": True, "auto_lineup_enabled": True}
         for level in ("off", "notify", "act"):
-            assert levels.lineup_below_ai(prefs(), team_pref(**dict(zip(
-                ("alerts", "auto"), levels.lineup_prefs_for(level).values())))) == level
+            assert levels.lineup_below_ai(automation_settings.of(prefs(), team_pref(**dict(zip(
+                ("alerts", "auto"), levels.lineup_prefs_for(level).values()))))) == level
 
 
 class TestTheCheck:
@@ -840,28 +836,3 @@ class TestTheDecisionCarriesTheAction:
         out = run(decisions.log_decision(11, 7, self.args(), run=1))
         assert out["action"]["level"] == "ai" and out["action"]["outcome"] is None
         assert out[decisions.DECISION_KEY]["action"] is None
-
-
-class TestLateScratchBelowAi:
-    """Late scratches' level below AI: the team's override, else the account's, else off."""
-
-    def test_the_override_wins_then_the_account(self):
-        account = SimpleNamespace(late_scratch_level="notify")
-        assert levels.late_scratch_below_ai(None, None) == "off"
-        assert levels.late_scratch_below_ai(account, None) == "notify"
-        assert levels.late_scratch_below_ai(account, SimpleNamespace(late_scratch_level=None)) == "notify"
-        assert levels.late_scratch_below_ai(account, SimpleNamespace(late_scratch_level="act")) == "act"
-        assert levels.late_scratch_below_ai(account, SimpleNamespace(late_scratch_level="off")) == "off"
-
-
-class TestDailyActionsBelowAi:
-    """Daily actions' level below AI: the team's override, else the account's, else off (notify isn't
-    built, so a stored one reads as off)."""
-
-    def test_the_override_wins_then_the_account(self):
-        account = SimpleNamespace(daily_actions_level="act")
-        assert levels.daily_actions_below_ai(None, None) == "off"
-        assert levels.daily_actions_below_ai(account, None) == "act"
-        assert levels.daily_actions_below_ai(account, SimpleNamespace(daily_actions_level=None)) == "act"
-        assert levels.daily_actions_below_ai(account, SimpleNamespace(daily_actions_level="off")) == "off"
-        assert levels.daily_actions_below_ai(SimpleNamespace(daily_actions_level="notify"), None) == "off"

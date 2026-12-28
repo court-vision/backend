@@ -4,7 +4,7 @@ before they act (the Dime autopilot plan, step 3, "Looking before they act").
 
 Three automations run a Court Vision team without the user:
 
-- **Auto-lineup** (data-platform's lineup alerts, the backend's fill planner):
+- **Auto-lineup** (services/pre_game.py, with the fill planner):
   once a day, in the team's window before the first tip, the server's fill is
   written to ESPN (auto-lineup on) or emailed (alerts only). The tool says
   whether it runs for the team, when its window opens today, and what it wrote
@@ -26,7 +26,6 @@ DB reads only, no ESPN call. NBA player ids only, as every tool result.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
@@ -41,7 +40,7 @@ from cv_core.db.models.notifications import NotificationPreference, Notification
 from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
 from cv_core import schedule_service
-from services import roster_protection, steering
+from services import automation_settings, pre_game, roster_protection, steering
 from services.ai import steering as ai_steering
 from services.lineup_editor_service import _slot_name
 from services.scheduled_pickup_service import et_at
@@ -50,8 +49,6 @@ from services.stream_lane_service import StreamLaneService
 log = get_logger("ai.automations")
 
 GET_AUTOMATIONS_NAME = "get_automations"
-# The fill's window closes this long before the first tip (data-platform's lineup alerts)
-FILL_WINDOW_CLOSES = timedelta(minutes=15)
 
 
 class GetAutomationsInput(BaseModel):
@@ -80,34 +77,6 @@ GET_AUTOMATIONS: dict[str, Any] = {
         "additionalProperties": False,
     },
 }
-
-
-@dataclass(frozen=True)
-class FillSetting:
-    """Auto-lineup for one team: `runs` (the fill is planned for it each game day), `applies` (and
-    written to ESPN), `minutes_before` (the window opens this long before the first tip)."""
-
-    runs: bool
-    applies: bool
-    minutes_before: int
-
-
-# The account row's defaults (cv_core/db/models/notifications.py) for a user who never saved one, except that
-# the email stays off: without a row only a team's own setting runs.
-_UNSAVED = {"lineup_alerts_enabled": False, "auto_lineup_enabled": False, "alert_minutes_before": 90}
-
-
-def fill_setting(prefs: Any, team_pref: Any) -> FillSetting:
-    """The data-platform pipeline's rule, read the same way: a team override wins where it is set,
-    both ways, else the account's setting. So a team that switched its own lineup email on runs while
-    the account's is off, and a user with no account row runs only such a team."""
-    def pick(field: str) -> Any:
-        value = getattr(team_pref, field, None) if team_pref is not None else None
-        if value is not None:
-            return value
-        return getattr(prefs, field) if prefs is not None else _UNSAVED[field]
-    runs = bool(pick("lineup_alerts_enabled"))
-    return FillSetting(runs, runs and bool(pick("auto_lineup_enabled")), int(pick("alert_minutes_before") or 0))
 
 
 def _prefs(user_id: int, team_id: int) -> tuple[Any, Any]:
@@ -207,7 +176,7 @@ async def get_automations(team: Any, user_id: int, now: Optional[datetime] = Non
     now = now or datetime.now(timezone.utc)
     today = schedule_service.get_nba_today()
     prefs, team_pref = await run_db("ai.automations_prefs", _prefs, user_id, team.team_id)
-    setting = fill_setting(prefs, team_pref)
+    on = automation_settings.of(prefs, team_pref)
     tip = await run_db("ai.automations_first_tip", _first_tip, today)
     writes = await run_db("ai.automations_writes", _todays_writes, team.team_id, today)
     pickups = await run_db("ai.automations_pickups", _pending_pickups, team.team_id)
@@ -225,15 +194,12 @@ async def get_automations(team: Any, user_id: int, now: Optional[datetime] = Non
             espn_ids |= {d.player.player_id for d in lane.projection.days}
     names = await run_db("ai.automations_names", _names, sorted(espn_ids))
 
-    fill_at = None
-    if tip is not None and setting.runs:
-        tip_at = et_at(today, tip)
-        fill_at = {"opens_et": _hhmm(tip_at - timedelta(minutes=setting.minutes_before)),
-                   "closes_et": _hhmm(tip_at - FILL_WINDOW_CLOSES)}
+    window = pre_game.windows(on, et_at(today, tip)).get(pre_game.LINEUP) if tip is not None else None
+    fill_at = {"opens_et": _hhmm(window.opens), "closes_et": _hhmm(window.closes)} if window is not None else None
     auto = [w for w in writes if w.source == "auto"]
     late = [w for w in writes if w.source == "availability"]
     notes = []
-    if not setting.runs:
+    if not on.alerts:
         notes.append("Auto-lineup doesn't run for this team: its lineup alerts are off.")
     elif tip is None:
         notes.append("No games today, so auto-lineup has nothing to fill.")
@@ -242,8 +208,8 @@ async def get_automations(team: Any, user_id: int, now: Optional[datetime] = Non
         "today": today.isoformat(),
         "first_tip_et": tip.strftime("%H:%M") if tip is not None else None,
         "auto_lineup": {
-            "runs": setting.runs,
-            "applies": setting.applies,
+            "runs": on.alerts,
+            "applies": on.auto_lineup,
             "window": fill_at,
             "today": [_write_view(w, names) for w in auto] or None,
         },

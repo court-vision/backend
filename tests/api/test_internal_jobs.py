@@ -3,6 +3,7 @@
 missing or wrong bearer is refused, the right one reaches the (stubbed) service.
 """
 
+from contextlib import asynccontextmanager
 from datetime import date, timedelta
 
 import pytest
@@ -10,6 +11,7 @@ import pytest
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupEvaluationData, LineupEvaluationResp
 from services import lineup_editor_service as svc
+from services import pre_game
 
 BODY = {"team_id": 21, "user_id": 11, "nba_date": "2026-10-20", "apply": False}
 
@@ -32,17 +34,25 @@ def test_wrong_bearer_is_401(client, token):
 
 @pytest.mark.api
 def test_right_bearer_reaches_the_service(client, token, monkeypatch):
+    """With the team to itself: the team's own look may be doing the same."""
     seen = []
+
+    @asynccontextmanager
+    async def alone_on(team_id):
+        seen.append(team_id)
+        yield
 
     async def fake(req):
         seen.append(req)
         return LineupEvaluationResp(status=ApiStatus.SUCCESS, message="Lineup planned",
                                     data=LineupEvaluationData(outcome="planned", team_name="T"))
 
+    monkeypatch.setattr(pre_game, "alone_on", alone_on)
     monkeypatch.setattr(svc.LineupEditorService, "evaluate", staticmethod(fake))
     r = client.post("/v1/internal/jobs/lineup/evaluate", json=BODY, headers={"Authorization": "Bearer pipe-token"})
     assert r.status_code == 200 and r.json()["data"]["outcome"] == "planned"
-    assert seen[0].team_id == 21 and seen[0].apply is False and str(seen[0].nba_date) == "2026-10-20"
+    held, req = seen
+    assert held == req.team_id == 21 and req.apply is False and str(req.nba_date) == "2026-10-20"
 
 
 @pytest.mark.api

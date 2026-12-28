@@ -1,6 +1,6 @@
 """
 /v1/internal/flows: the steps of the durable flows on Restate (scheduled pickups, stream lanes, asks, late
-scratches, the teams Dime runs, its check-ins, settings) and the list of timers the rows call for. The flows
+scratches, a team's looks, what has come in from outside, Dime's check-ins, settings) and the list of timers the rows call for. The flows
 service calls them with the pipeline token; a missing or wrong bearer is refused, the right one reaches the (stubbed) step,
 and the routes stay out of the OpenAPI schema.
 """
@@ -10,10 +10,10 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from schemas.flows import (
-    AskAnswer, CheckinAnswer, LaneAnswer, PickupAnswer, ScratchAnswer, SettingsAnswer, TeamAnswer, Timer, Timers,
+    AskAnswer, CheckinAnswer, FactsAnswer, LaneAnswer, PickupAnswer, ScratchAnswer, SettingsAnswer, TeamAnswer, Timer, Timers,
 )
 from services import (
-    ask_flow, checkin_flow, flow_timers, lane_flow, late_scratch_flow, pickup_flow, settings_flow, team_flow,
+    ask_flow, checkin_flow, facts_flow, flow_timers, lane_flow, late_scratch_flow, pickup_flow, settings_flow, team_flow,
 )
 
 WEMBY = 5104157
@@ -45,7 +45,7 @@ SAVE = {"kind": "team", "team_id": 21, "values": {"lineup_alerts_enabled": True}
 STEPS = [("pickups/41/write", WRITE), ("pickups/41/cancel", {"team_id": 21}), ("pickups/41/attempt", {}),
          ("lanes/21/start", START), ("lanes/21/change", CHANGE), ("lanes/21/decide", {}),
          ("asks/21/store", ASK), ("asks/21/cancel", {"ask_id": 5}), ("asks/21/run", {}), ("questions/redact", {}),
-         ("checkins/7/run", {"reservation_id": 55}),
+         ("checkins/7/run", {"reservation_id": 55}), ("facts", {**HEARD, "schedule_moved": True}),
          ("timers", {}), ("late-scratches/answer", SCRATCH), ("teams/21/look", HEARD), ("accounts/11/save", SAVE)]
 
 
@@ -129,7 +129,7 @@ def test_the_scratch_team_and_account_steps_reach_theirs_and_answer(client, toke
 
     async def save_step(user_id, req):
         seen.append((user_id, req.kind, req.team_id, req.values))
-        return SettingsAnswer(outcome="saved", timed=[Timer(object="Calendar", key="pre-game", due_at=DUE)])
+        return SettingsAnswer(outcome="saved", timed=[Timer(object="Team", key="21", due_at=DUE)])
     monkeypatch.setattr(late_scratch_flow, "answer", answer)
     monkeypatch.setattr(team_flow, "look", look)
     monkeypatch.setattr(settings_flow, "save_step", save_step)
@@ -139,7 +139,23 @@ def test_the_scratch_team_and_account_steps_reach_theirs_and_answer(client, toke
                     (11, "team", 21, {"lineup_alerts_enabled": True})]
     assert (scratch.json()["data"]["outcome"], scratch.json()["data"]["applied"]) == ("again", 1)
     assert team.json()["data"]["due_at"].startswith("2026-12-22T22:00:00")
-    assert save.json()["data"]["timed"][0]["key"] == "pre-game"
+    assert save.json()["data"]["timed"][0]["key"] == "21"
+
+
+@pytest.mark.api
+def test_what_came_in_is_answered_with_the_teams_that_hear_it(client, token, monkeypatch):
+    seen = []
+
+    async def take(req):
+        seen.append((req.verdicts[0].player_id, req.news, req.schedule_moved))
+        return FactsAnswer(did="told one", heard=[{"team_id": 21, "heard": HEARD}],
+                           timed=[Timer(object="Team", key="22", due_at=DUE)])
+    monkeypatch.setattr(facts_flow, "take", take)
+    r = client.post(f"{FLOWS}/facts", json={**HEARD, "schedule_moved": True}, headers=AUTH)
+    assert r.status_code == 200 and seen == [(1641705, [40], True)]
+    data = r.json()["data"]
+    assert data["heard"] == [{"team_id": 21, "heard": HEARD}] and data["timed"][0]["key"] == "22"
+    assert client.post(f"{FLOWS}/facts", json={"news": ["40; DROP"]}, headers=AUTH).status_code == 422
 
 
 @pytest.mark.api

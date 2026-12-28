@@ -268,9 +268,9 @@ def add_push_device(req: PushDeviceReq, user: UserContext = Depends(get_db_user)
                   .order_by(PushSubscription.id.desc()).limit(MAX_PUSH_DEVICES - 1))
         PushSubscription.delete().where(others & PushSubscription.id.not_in(newest)).execute()
 
-        # Both for an account that never picked: no row reads as lineup alerts off (data-platform's
-        # lineup alerts and the GET above), so the row made here says so and turning push on changes
-        # nothing but the delivery. Conditional writes, so a choice saved meanwhile stands.
+        # Both for an account that never picked: no row reads as lineup alerts off
+        # (services/automation_settings.py and the GET above), so the row made here says so and turning push
+        # on changes nothing but the delivery. Conditional writes, so a choice saved meanwhile stands.
         NotificationPreference.insert(
             user=user_id, lineup_alerts_enabled=False, delivery="both", created_at=now, updated_at=now,
         ).on_conflict_ignore().execute()

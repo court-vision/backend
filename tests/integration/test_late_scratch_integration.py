@@ -80,13 +80,14 @@ def test_a_team_at_ai_is_left_to_dime(team):
 
 
 def test_the_level_is_written_and_read_through_the_settings_table(team):
+    from services import automation_settings
     from services.ai import autonomy, levels
     now = datetime.now(timezone.utc)
     NotificationPreference.create(user=team.user_id_id, email="scratch@courtvision.dev", lineup_alerts_enabled=True)
     levels.apply.__wrapped__(team.team_id, team.user_id_id, levels.Change(levels={"late_scratch": "act"}), now)
     prefs, overrides = levels.prefs_of.__wrapped__(team.user_id_id, [team.team_id])
     assert overrides[team.team_id].late_scratch_level == "act"
-    assert levels.late_scratch_below_ai(prefs, overrides[team.team_id]) == "act"
+    assert automation_settings.of(prefs, overrides[team.team_id]).late_scratch == "act"
     assert late._teams() == [(team.team_id, team.user_id_id, "act")]
 
     # At AI nothing is written to the override, so coming back down finds what the user had

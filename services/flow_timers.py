@@ -6,17 +6,22 @@ other side: which rows are waiting, and for when. The flows service asks for it 
 whichever timer is missing or late, so what a flow holds always follows from the database: after
 Restate's own storage was lost, after a hand-made change to a row, and once at the switch from due
 events to flows, for the rows stored before it. The calendar's timer (the daily sweep of old question texts) has no
-row: its time is worked out.
+row: its time is worked out, as a team's before the first tip is, from its settings and the schedule
+(services/pre_game.py).
+
+It asks each morning too, which is when last night is looked back on.
 """
 
 from __future__ import annotations
 
-from datetime import timezone
+from datetime import datetime, timezone
 
+from cv_core.logging import get_logger
 from db.base import db, run_db
 from schemas.flows import Timer, Timers
-from services import retention_flow
-from services.team_flow import TEAM_TIMES_SQL
+from services import pre_game, retention_flow, team_flow
+
+log = get_logger("flow_timers")
 
 # One row per object: which kind, its key, and when its next step is due. A row that is already due says so.
 TIMERS_SQL = """
@@ -28,16 +33,22 @@ FROM usr.stream_lanes WHERE status = 'active' AND next_decision_at IS NOT NULL G
 UNION ALL
 SELECT 'Ask', team_id::text, MIN(due_at)
 FROM usr.ai_asks WHERE state = 'pending' GROUP BY team_id
-UNION ALL
-SELECT 'Team', team_id::text, at FROM (""" + TEAM_TIMES_SQL + """) teams
 ORDER BY 1, 2
 """
 
 
-def _read() -> list[Timer]:
-    return [Timer(object=obj, key=key, due_at=at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc))
+def _read(now: datetime) -> list[Timer]:
+    rows = [Timer(object=obj, key=key, due_at=at if at.tzinfo is not None else at.replace(tzinfo=timezone.utc))
             for obj, key, at in db.execute_sql(TIMERS_SQL).fetchall()]
+    teams = [Timer(object="Team", key=str(team_id), due_at=at) for team_id, at in sorted(team_flow.times(now).items())]
+    return [*rows, *teams]
 
 
 async def timers() -> Timers:
-    return Timers(timers=[*await run_db("flow_timers.read", _read), retention_flow.timer()])
+    now = datetime.now(timezone.utc)
+    found = await run_db("flow_timers.read", _read, now)
+    try:
+        await run_db("flow_timers.last_night", pre_game.check_last_night, now)
+    except Exception:       # the timers are what was asked for
+        log.exception("last_night_not_checked")
+    return Timers(timers=[*found, retention_flow.timer()])

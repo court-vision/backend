@@ -5,15 +5,13 @@ services/ai/autonomy.py).
 
 The table's AI part is usr.autopilot (`ai_rows`, the `autopilot` switch, `restore`);
 check-ins are on while the row has no `paused_at`. Lineup's levels below AI are the
-team's notification preferences, which data-platform's auto-lineup already reads:
+team's notification preferences (services/automation_settings.py reads them):
 
     off      the tip-off email off (and auto-lineup with it)
     notify   the email on, auto-lineup off
     act, ai  both on (at AI, auto-lineup's fill is the plan Dime reviews)
 
-so a lineup change writes the team's override and `ai_rows` in one transaction. The
-account's own email gates every team (the pipeline skips a user whose account-level
-email is off), so lineup's notify, act and AI are refused while it is off.
+so a lineup change writes the team's override and `ai_rows` in one transaction.
 
 Late scratches' levels below AI are `late_scratch_level` (migration 0047): the team's
 override, else the account's, else off. The late-scratch swap (services/late_scratch_service.py)
@@ -45,6 +43,7 @@ from db.base import db, db_operation
 from db.models.autopilot import AiSettings, Autopilot
 from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from services.ai import autonomy
+from services.automation_settings import AutomationSettings
 
 
 class LevelUnavailable(ConflictError):
@@ -64,37 +63,11 @@ class Change:
 # ------------------------------- lineup's levels below AI ------------------------------- #
 
 
-def lineup_below_ai(prefs: Any, team_pref: Any) -> str:
-    """off, notify or act, from the preferences as data-platform reads them."""
-    from services.ai.automations import fill_setting
-    setting = fill_setting(prefs, team_pref)
-    if not setting.runs:
+def lineup_below_ai(on: AutomationSettings) -> str:
+    """off, notify or act."""
+    if not on.alerts:
         return autonomy.OFF
-    return autonomy.ACT if setting.applies else autonomy.NOTIFY
-
-
-LATE_SCRATCH_LEVELS = (autonomy.OFF, autonomy.NOTIFY, autonomy.ACT)
-
-
-def late_scratch_below_ai(prefs: Any, team_pref: Any) -> str:
-    """off, notify or act: the team's override, else the account's level, else off."""
-    for source in (team_pref, prefs):
-        level = getattr(source, "late_scratch_level", None) if source is not None else None
-        if level in LATE_SCRATCH_LEVELS:
-            return level
-    return autonomy.OFF
-
-
-DAILY_ACTIONS_LEVELS = (autonomy.OFF, autonomy.ACT)
-
-
-def daily_actions_below_ai(prefs: Any, team_pref: Any) -> str:
-    """off or act: the team's override, else the account's level, else off."""
-    for source in (team_pref, prefs):
-        level = getattr(source, "daily_actions_level", None) if source is not None else None
-        if level in DAILY_ACTIONS_LEVELS:
-            return level
-    return autonomy.OFF
+    return autonomy.ACT if on.auto_lineup else autonomy.NOTIFY
 
 
 def lineup_prefs_for(level: str) -> dict[str, bool]:

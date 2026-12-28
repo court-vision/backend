@@ -74,6 +74,16 @@ def _is_stored(team_id: int) -> bool:
         "SELECT EXISTS (SELECT 1 FROM usr.autopilot_rosters WHERE team_id = %s)", (team_id,)).fetchone()[0])
 
 
+def having(player_ids: Iterable[int], team_ids: Iterable[int]) -> dict[int, set[int]]:
+    """Which of these players each of these teams has, by its stored roster: {team: players}. Blocking DB."""
+    out: dict[int, set[int]] = {}
+    for team_id, player_id in db.execute_sql(
+            "SELECT team_id, player_id FROM usr.autopilot_rosters WHERE team_id = ANY (%s) AND player_id = ANY (%s)",
+            (sorted(team_ids), sorted(player_ids))).fetchall():
+        out.setdefault(team_id, set()).add(player_id)
+    return out
+
+
 def _moved(team_id: int, added_espn: Optional[int], dropped_espn: Optional[int]) -> None:
     """An add or drop sent for the team (ESPN ids), on a team whose roster is stored here."""
     with db.atomic():

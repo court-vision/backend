@@ -11,10 +11,8 @@ import pytest
 
 from cv_core.errors import AppError
 from schemas.common import ApiStatus
-from schemas.flows import (
-    ACCOUNT_SAVE, CALENDAR_LOOK, TEAM_LOOK, SaveSettings, SettingsAnswer, SettingsRefusal, Timer,
-)
-from services import flows_client, settings_flow
+from schemas.flows import ACCOUNT_SAVE, TEAM_LOOK, SaveSettings, SettingsAnswer, SettingsRefusal, Timer
+from services import flows_client, pre_game, settings_flow
 from services.ai import levels
 
 pytestmark = [pytest.mark.unit]
@@ -47,7 +45,7 @@ def flow(monkeypatch):
         f.waited.append(until)
 
     async def run_db(name, fn, *args):
-        if fn is settings_flow._pre_game_on:
+        if fn is pre_game.on_team:
             if isinstance(f.on, Exception):
                 raise f.on
             return f.on
@@ -90,14 +88,13 @@ def test_a_save_is_written_here_when_the_flows_did_not(flow, answer, waits):
     can't write over what the user saves next."""
     flow.answer = answer
     flow.written = SettingsAnswer(outcome="saved", timed=[
-        Timer(object="Calendar", key="pre-game", due_at=NOW), Timer(object="Team", key="21", due_at=NOW),
-        Timer(object="Team", key="22", due_at=NOW + timedelta(hours=2))])
+        Timer(object="Team", key="21", due_at=NOW), Timer(object="Team", key="22", due_at=NOW + timedelta(hours=2))])
     run(settings_flow.put(11, "dime", {"checkins": True}, 21))
     ((user_id, req),) = flow.writes                          # with no `good_until`: nobody else is waiting
     assert (user_id, req.kind, req.values) == (11, "dime", {"checkins": True})
     assert flow.waited == ([req.good_until] if waits else [])
     # What the flow would have told is told by hand; a time still ahead is in the rows
-    assert [(c, k) for c, k, _ in flow.sent] == [(CALENDAR_LOOK, "pre-game"), (TEAM_LOOK, "21")]
+    assert [(c, k) for c, k, _ in flow.sent] == [(TEAM_LOOK, "21")]
 
 
 def test_a_refusal_of_the_write_made_here_is_raised_too(flow):
@@ -114,9 +111,9 @@ def test_the_step_writes_nothing_once_its_caller_has_stopped_waiting(flow):
     assert run(settings_flow.save_step(11, req)).outcome == "late"
 
 
-def test_pre_game_looks_when_a_team_is_added_to_an_account_with_something_on(flow):
+def test_a_team_added_to_an_account_with_something_on_is_looked_at(flow):
     run(settings_flow.team_added(11, 21))
-    assert flow.sent == [(CALENDAR_LOOK, "pre-game", "look-pre-game-team-21")]
+    assert flow.sent == [(TEAM_LOOK, 21, "team-added-21")]
     flow.on = False
     run(settings_flow.team_added(11, 22))
     flow.on = RuntimeError("no database")        # the team is added all the same

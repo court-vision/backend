@@ -118,6 +118,9 @@ class _Rows:
     def where(self, *a):
         return self
 
+    def __iter__(self):
+        return iter([self.row])
+
     def get(self, *a):
         return self.row
 

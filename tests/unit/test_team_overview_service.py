@@ -531,13 +531,13 @@ def test_the_fill_counts_only_on_a_day_it_can_still_run():
     assert _rules(account(prefs=_prefs(), tip=None), svc._Plan()).fill_closes_at is None
 
 
-def test_the_daily_actions_pass_is_due_as_the_pre_game_window_opens(monkeypatch):
-    monkeypatch.setattr(svc.settings, "lineup_alert_window_minutes", 150)
-    acct = account(prefs=_prefs())
+def test_the_daily_actions_pass_is_due_150_minutes_before_the_first_tip():
+    acct = account(prefs=_prefs(daily_actions_level="act"))
     assert _rules(acct, svc._Plan()).actions_due_at == et(16, 30)             # the first tip is 19:00
     assert _rules(acct, None).actions_due_at == et(16, 30)                    # the clock needs no plan rows
-    assert _rules(account(prefs=_prefs(), tip=None), svc._Plan()).actions_due_at is None
+    assert _rules(account(prefs=_prefs(daily_actions_level="act"), tip=None), svc._Plan()).actions_due_at is None
     assert _rules(acct, svc._Plan(), board_date="2026-11-18").actions_due_at is None
+    assert _rules(account(prefs=_prefs()), svc._Plan()).actions_due_at is None                  # it isn't on
 
 
 def test_a_swap_that_failed_is_remembered_by_player_until_one_lands():
@@ -614,13 +614,13 @@ def test_dime_acts_only_with_access_and_its_check_ins_on(monkeypatch):
 
 def test_the_auto_lineup_is_next_only_while_it_is_still_to_run():
     acct = account(prefs=_prefs())
-    assert svc._fill_at(acct, _rules(acct, svc._Plan()), 23) == et(18, 0)          # an hour before the first tip
-    assert svc._fill_at(acct, _rules(acct, svc._Plan(writes=[_write("auto", "applied")])), 23) is None
+    assert svc._fill_at(acct, _rules(acct, svc._Plan())) == et(18, 0)          # an hour before the first tip
+    assert svc._fill_at(acct, _rules(acct, svc._Plan(writes=[_write("auto", "applied")]))) is None
     late = account(prefs=_prefs(), now=et(18, 50))
-    assert svc._fill_at(late, _rules(late, svc._Plan()), 23) is None
+    assert svc._fill_at(late, _rules(late, svc._Plan())) is None
     # a fill that failed today is retried, but it isn't counted on for the items, so it isn't promised as next
-    assert svc._fill_at(acct, _rules(acct, svc._Plan(writes=[_write("auto", "failed")])), 23) is None
-    assert svc._fill_at(acct, _rules(acct, svc._Plan(), can_write=False), 23) is None
+    assert svc._fill_at(acct, _rules(acct, svc._Plan(writes=[_write("auto", "failed")]))) is None
+    assert svc._fill_at(acct, _rules(acct, svc._Plan(), can_write=False)) is None
 
 
 # ------------------------------- the whole read ------------------------------- #

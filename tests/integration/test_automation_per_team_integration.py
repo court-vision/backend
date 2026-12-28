@@ -21,6 +21,7 @@ from db.models.autopilot import Autopilot
 from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
+from services import automation_settings
 from services.ai import levels
 
 pytestmark = [pytest.mark.integration]
@@ -50,8 +51,8 @@ def _team_pref(user, team):
 def _levels(user, teams):
     """Each team's lineup and late-scratch level below AI, as the pipelines read them."""
     prefs = NotificationPreference.get_or_none(NotificationPreference.user == user.user_id)
-    return {t.team_id: (levels.lineup_below_ai(prefs, _team_pref(user, t)),
-                        levels.late_scratch_below_ai(prefs, _team_pref(user, t))) for t in teams}
+    on = {t.team_id: automation_settings.of(prefs, _team_pref(user, t)) for t in teams}
+    return {team_id: (levels.lineup_below_ai(s), s.late_scratch) for team_id, s in on.items()}
 
 
 @pytest.fixture

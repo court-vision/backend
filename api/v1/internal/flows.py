@@ -12,7 +12,8 @@ service with the shared pipeline bearer token.
     POST /v1/internal/flows/asks/{team}/cancel      call one off
     POST /v1/internal/flows/asks/{team}/run         start the team's asks that are due
     POST /v1/internal/flows/late-scratches/answer   the swap a verdict change calls for, on every team
-    POST /v1/internal/flows/teams/{team}/look       a look at a team Dime runs: a check-in that is due
+    POST /v1/internal/flows/facts                   whose teams what came in from outside is about
+    POST /v1/internal/flows/teams/{team}/look       a look at a team: its daily actions and lineup, a check-in
     POST /v1/internal/flows/checkins/{id}/run       run one of Dime's check-ins to its end
     POST /v1/internal/flows/accounts/{user}/save    store settings a user saved
     POST /v1/internal/flows/questions/redact        the daily sweep of old question texts
@@ -35,9 +36,11 @@ from schemas.flows import (
     AskAnswer,
     AskStepResp,
     CancelAsk,
+    CameIn,
     CancelPickup,
     ChangeLane,
     CheckinStepResp,
+    FactsStepResp,
     LaneAnswer,
     LaneStepResp,
     LookAtTeam,
@@ -58,6 +61,7 @@ from schemas.flows import (
 from services import (
     ask_flow,
     checkin_flow,
+    facts_flow,
     flow_timers,
     lane_flow,
     late_scratch_flow,
@@ -143,10 +147,17 @@ async def answer_late_scratch(req: ScratchedPlayer):
     return ScratchStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
 
 
+@router.post("/facts", response_model=FactsStepResp)
+async def take_facts(req: CameIn):
+    """Say whose teams the verdicts, the news and a change to the schedule are about. Run again, it says the same."""
+    got = await facts_flow.take(req)
+    return FactsStepResp(status=ApiStatus.SUCCESS, message=got.did, data=got)
+
+
 @router.post("/teams/{team_id}/look", response_model=TeamStepResp)
 async def look_at_team(team_id: int, req: LookAtTeam):
-    """Look at a team Dime runs: record what came in about its players, start a check-in that is due, and say
-    when to look next."""
+    """Look at a team: make its daily actions and set or suggest its lineup when they are due, record what came
+    in about its players, start a check-in that is due, and say when to look next."""
     got = await team_flow.look(team_id, req)
     return TeamStepResp(status=ApiStatus.SUCCESS, message=got.did, data=got)
 

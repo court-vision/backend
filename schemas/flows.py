@@ -403,7 +403,33 @@ class ScratchStepResp(BaseResponse):
     data: Optional[ScratchAnswer] = None
 
 
-# ------------------------------- the teams Dime runs ------------------------------- #
+# ------------------------------- objects and their times ------------------------------- #
+
+type TimedObject = Annotated[
+    Literal["Pickup", "Lane", "Ask", "Calendar", "Team"],
+    Field(description="An object of the flows service that holds a timer for rows in the database."),
+    Words({
+        "Pickup": "one scheduled pickup, by its id",
+        "Lane": "a team's stream lanes, by the team's id",
+        "Ask": "a team's asks, by the team's id",
+        "Calendar": "a job of the calendar, by its name (question-retention)",
+        "Team": "a team somebody saved, by its id: its daily actions, its lineup and Dime's check-ins",
+    }),
+]
+
+
+class Timer(Message):
+    """When an object has to look next, as the database has it."""
+
+    object: TimedObject
+    """which kind of object"""
+    key: str
+    """which one"""
+    due_at: AwareDatetime
+    """when it is due"""
+
+
+# ------------------------------- teams ------------------------------- #
 
 
 class VerdictKey(Message):
@@ -413,6 +439,17 @@ class VerdictKey(Message):
     """who"""
     game_date: date
     """the night, an Eastern date"""
+
+
+class CameIn(Message):
+    """What a look at the outside sources found, before anybody has said whose team it is about."""
+
+    verdicts: list[VerdictKey]
+    """the players whose verdict changed before a game of theirs"""
+    news: list[NewsItemId]
+    """the news items that were stored"""
+    schedule_moved: bool = False
+    """a game was added, dropped or moved to another day or time"""
 
 
 class LookAtTeam(Message):
@@ -425,19 +462,45 @@ class LookAtTeam(Message):
 
 
 class TeamAnswer(Message):
-    """What a look at a team Dime runs did: started a check-in, or didn't."""
+    """What a look at a team did: what was due before the day's first tip, and one of Dime's check-ins."""
 
     did: str
     """what it did or found, in words, for the logs"""
     due_at: Optional[AwareDatetime] = None
-    """when the team is looked at next: its next check-in, or when the one now running is given up on. None:
-    Dime doesn't run it, and nothing is running on it"""
+    """when the team is looked at next: for its daily actions, its lineup or its next check-in, or when the
+    check-in now running is given up on. None: nothing is switched on for it, and nothing is running on it"""
 
 
 class TeamStepResp(BaseResponse):
     """The envelope around a team look's answer."""
 
     data: Optional[TeamAnswer] = None
+
+
+class HeardByTeam(Message):
+    """What came in that is about one team's players."""
+
+    team_id: TeamId
+    """which team"""
+    heard: LookAtTeam
+    """what it hears"""
+
+
+class FactsAnswer(Message):
+    """Whose teams what came in is about."""
+
+    did: str
+    """in words, for the logs"""
+    heard: list[HeardByTeam]
+    """each team Dime listens on that has a player it is about"""
+    timed: list[Timer]
+    """the teams whose times rest on the schedule, when it has moved: each looks again now"""
+
+
+class FactsStepResp(BaseResponse):
+    """The envelope around the facts' answer."""
+
+    data: Optional[FactsAnswer] = None
 
 
 class Told(Message):
@@ -520,30 +583,6 @@ class RetentionStepResp(BaseResponse):
 
 
 # ------------------------------- timers ------------------------------- #
-
-type TimedObject = Annotated[
-    Literal["Pickup", "Lane", "Ask", "Calendar", "Team"],
-    Field(description="An object of the flows service that holds a timer for rows in the database."),
-    Words({
-        "Pickup": "one scheduled pickup, by its id",
-        "Lane": "a team's stream lanes, by the team's id",
-        "Ask": "a team's asks, by the team's id",
-        "Calendar": "a job of the calendar, by its name (question-retention; the data platform's pre-game, which a "
-                    "save of settings has look again)",
-        "Team": "a team Dime runs, by its id: its check-ins",
-    }),
-]
-
-
-class Timer(Message):
-    """When an object has to look next, as the database has it."""
-
-    object: TimedObject
-    """which kind of object"""
-    key: str
-    """which one"""
-    due_at: AwareDatetime
-    """when it is due"""
 
 
 class Timers(Message):
@@ -642,15 +681,15 @@ ASK_LOOK = Command("Ask", "look", Look, AskAnswer,
                    "Run the team's asks that are due: its check-in has ended, so the ones that waited for it can go.")
 
 TEAM_LOOK = Command("Team", "look", Look, Told,
-                    "Look at a team Dime runs: its check-in has ended, so what came in meanwhile can be answered.")
+                    "Look at a team now: its settings were saved while the flows couldn't be reached, say, or its "
+                    "check-in has ended, so that what came in meanwhile can be answered.")
 CHECKIN_RUN = Command("Checkin", "run", RunCheckin, CheckinAnswer,
                       "Run a check-in the backend has claimed, and run it again if it is cut off. The key is the "
                       "check-in's id.")
 ACCOUNT_SAVE = Command("Account", "save", SaveSettings, SettingsAnswer,
                        "Save a user's settings, and have what follows from them look again. The key is the user's id: "
                        "the account's own settings reach every team of the user's, so one save at a time.")
-CALENDAR_LOOK = Command("Calendar", "look", Look, Told,
-                        "Have a job of the calendar look now: a team was added, say, which pre-game doesn't know yet.")
+CALENDAR_LOOK = Command("Calendar", "look", Look, Told, "Have a job of the calendar look now.")
 LEAGUE_OPEN = Command("League", "open", OpenLeague, Told,
                       "Somebody has the league open: ask ESPN whether it has changed every few seconds until then. The "
                       "key is the league's id.")

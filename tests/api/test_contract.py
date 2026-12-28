@@ -50,7 +50,7 @@ def test_every_operation_has_a_name_of_its_own(doc):
         "calendar_look", "cancel_ask", "cancel_pickup", "change_lane", "checkin_run", "decide_lanes",
         "lane_change", "lane_start", "league_open", "league_refresh", "look_at_team", "pickup_cancel",
         "pickup_schedule", "read_timers", "redact_old_questions", "run_asks", "run_checkin", "save_settings", "start_lane",
-        "store_ask", "team_look", "write_pickup"]
+        "store_ask", "take_facts", "team_look", "write_pickup"]
 
 
 @pytest.mark.api
