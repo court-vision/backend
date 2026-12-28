@@ -28,7 +28,6 @@ import hashlib
 import json
 import secrets
 from datetime import date, datetime
-from functools import partial
 from typing import Any, Awaitable, Mapping, Optional
 
 from cv_core.errors import (
@@ -509,7 +508,7 @@ class LineupEditorService:
             try:
                 # Today too is asked for by its number: once ESPN's day has turned that read is refused, while the plain
                 # one would be the next day's lineup, which says nothing about this write
-                found = await after_no_answer(exc, partial(read, state.scoring_period_id), shows)
+                found = await after_no_answer(exc, lambda: read(state.scoring_period_id), shows)
             except asyncio.CancelledError:
                 await run_db("lineup.audit_update", _audit_update, audit_id, "failed",
                              provider_status=exc.espn_status, error=MAY_BE_MADE)

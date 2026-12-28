@@ -43,7 +43,6 @@ def fresh(integration_db, monkeypatch):
     # Another test takes migration 0073 back and lays it down again, over this one's function
     db.execute_sql(FORWARD)
     db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")
-    monkeypatch.setattr(rate_limit, "guest_counts", rate_limit.GuestCounts("memory://"))
     limiter.reset()
 
     async def fetch_league(info, views, **_):
@@ -54,6 +53,7 @@ def fresh(integration_db, monkeypatch):
 
     monkeypatch.setattr(EspnService, "fetch_league", fetch_league)
     monkeypatch.setattr(settings_flow, "team_added", told)
+    monkeypatch.setattr(rate_limit, "guest_counts", rate_limit.GuestCounts("memory://"))
     yield
     limiter.reset()
 
