@@ -11,15 +11,19 @@ from typing import Optional
 
 from fastapi import Request, Response
 from limits import parse
+from limits.storage import MemoryStorage
+from limits.strategies import FixedWindowRateLimiter
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 
 from cv_core.errors import RATE_LIMITED_CODE, AppError
+from cv_core.logging import get_logger
 from core.middleware import error_json_response
 from core.settings import settings
 from schemas.common import ApiStatus
 
+log = get_logger("rate_limit")
 
 # Railway's edge puts the visitor's address here and overwrites whatever the caller sent.
 VISITOR_ADDRESS_HEADER = "X-Real-IP"
@@ -73,19 +77,25 @@ def get_rate_limit_key(request: Request) -> str:
     return visitor_address(request)
 
 
+# How long a count may wait for Redis. It is made on the event loop, so every other request waits with it.
+REDIS_WAIT_S = 1.0
+
+
+def make_limiter(storage_uri: str) -> Limiter:
+    """The routes' limiter. While Redis can't be reached each worker counts for itself, so a visitor may have a worker's
+    quota from each, and the limiter looks again for Redis less and less often, up to every half minute."""
+    return Limiter(
+        key_func=get_rate_limit_key,
+        storage_uri=storage_uri,
+        storage_options={"socket_connect_timeout": REDIS_WAIT_S, "socket_timeout": REDIS_WAIT_S},
+        in_memory_fallback_enabled=True,
+        key_prefix="courtvision",
+    )
+
+
 # Redis is mandatory in deployed Railway environments (validated by Settings).
 # The memory backend remains convenient for local development and isolated tests.
-_storage_uri = (
-    settings.rate_limit_storage_uri.get_secret_value()
-    if settings.rate_limit_storage_uri
-    else "memory://"
-)
-limiter = Limiter(
-    key_func=get_rate_limit_key,
-    storage_uri=_storage_uri,
-    in_memory_fallback_enabled=False,
-    key_prefix="courtvision",
-)
+limiter = make_limiter(settings.rate_limit_storage_uri.get_secret_value() if settings.rate_limit_storage_uri else "memory://")
 
 
 async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) -> Response:
@@ -109,12 +119,19 @@ API_KEY_RATE_LIMIT = "1000/minute"
 # have another key. A press on the Week desk is one or two calls, and an open desk makes a dozen at once.
 _GUEST = parse("300/minute")
 _GUEST_LANE_PLAN = parse("30/minute")
+_counted_here = FixedWindowRateLimiter(MemoryStorage())     # while Redis can't be reached, as the routes' limiter does
 
 
 def count_guest_call(request: Request, *, lane_plan: bool) -> None:
     """Count one, and refuse it (429) once the visitor has had the minute's. Blocking (Redis)."""
     visitor = visitor_address(request)
     for limit, name in ((_GUEST, "guest"), *(((_GUEST_LANE_PLAN, "guest-lane-plan"),) if lane_plan else ())):
-        if not limiter.limiter.hit(limit, "courtvision", name, visitor):
+        counted = (limit, "courtvision", name, visitor)
+        try:
+            within = limiter.limiter.hit(*counted)
+        except Exception as exc:
+            log.warning("guest_call_counted_here", error=type(exc).__name__)
+            within = _counted_here.hit(*counted)
+        if not within:
             raise AppError(RATE_LIMITED_CODE, "Too many requests. Try again in a minute.", status_code=429,
                            api_status=ApiStatus.RATE_LIMITED, log_level="info")

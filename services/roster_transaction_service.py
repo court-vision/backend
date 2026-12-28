@@ -58,14 +58,16 @@ from services.lineup_editor_service import (
     RosterWriteDisabled,
     RosterWriteRejected,
     RosterWriteUnavailable,
+    RosterWriteUnknown,
     _audit_insert,
     _audit_update,
     _roster_slots,
+    attempt_key,
 )
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
 from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
-from services.write_readback import read_until_shown
+from services.write_readback import after_no_answer, read_until_shown
 
 log = get_logger("roster_transaction")
 
@@ -136,7 +138,7 @@ def next_day_period(state: LineupState, now: datetime) -> Optional[int]:
 
 
 def idempotency_key(team_id: int, state: LineupState, add: Optional[int], drop: Optional[int]) -> str:
-    return f"{team_id}:txn:{state.scoring_period_id}:{state.roster_version}:{add or 0}:{drop or 0}"
+    return attempt_key(team_id, "txn", state.scoring_period_id, state.roster_version, add or 0, drop or 0)
 
 
 async def _dime_roster_follows(team_id: int, add: Optional[int], drop: Optional[int], later_day: bool) -> None:
@@ -372,6 +374,19 @@ class RosterTransactionService:
         except Exception as exc:
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed", error=f"not_sent: {exc}")
             raise
+
+        later_day = verify_scoring_period_id is not None and verify_scoring_period_id != state.scoring_period_id
+
+        def read() -> Awaitable[LineupState]:
+            return get_provider_adapter(league_info.provider).read_lineup(
+                team_id, league_info, fallback_slot_counts=fallback_slot_counts,
+                scoring_period_id=verify_scoring_period_id,
+            )
+
+        def shows(board: LineupState) -> bool:
+            ids = {p.player_id for p in board.players}
+            return (add is None or add in ids) and (drop is None or drop not in ids)
+
         try:
             with recorded(source=source, team_id=team_id, kind="transaction"):
                 result = await get_roster_writer(league_info.provider).apply_transaction(league_info, state, add, drop, key)
@@ -385,25 +400,20 @@ class RosterTransactionService:
                          provider_status=exc.espn_status, error="provider_auth_rejected")
             raise ProviderAuthError("espn", PROVIDER_AUTH_MESSAGES["espn"]) from exc
         except FantasyWriterUnavailable as exc:
-            await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed",
-                         provider_status=exc.espn_status, error=exc.message)
-            raise RosterWriteUnavailable() from exc
+            found = await after_no_answer(exc, read, shows)
+            await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed" if found.board is None else "applied",
+                         provider_status=exc.espn_status, error=found.says)
+            if found.board is None:
+                from services.ai import events as ai_events
+                ai_events.forget_roster(team_id)    # ESPN may still have made it
+                raise (RosterWriteUnavailable() if found.known else RosterWriteUnknown()) from exc
+            await _dime_roster_follows(team_id, add, drop, later_day)
+            return found.board, True, audit_id
 
         # ESPN took it: Dime's cached read of the team expires at once (the roster its events are
         # recorded for follows once the audit row is settled, `_dime_roster_follows`)
         from services.ai import events as ai_events
         ai_events.forget_roster(team_id)
-        later_day = verify_scoring_period_id is not None and verify_scoring_period_id != state.scoring_period_id
-
-        def read() -> Awaitable[LineupState]:
-            return get_provider_adapter(league_info.provider).read_lineup(
-                team_id, league_info, fallback_slot_counts=fallback_slot_counts,
-                scoring_period_id=verify_scoring_period_id,
-            )
-
-        def shows(board: LineupState) -> bool:
-            ids = {p.player_id for p in board.players}
-            return (add is None or add in ids) and (drop is None or drop not in ids)
 
         try:
             # ESPN's reads can trail the write: read again a little later while it doesn't show yet.

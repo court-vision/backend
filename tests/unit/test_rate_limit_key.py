@@ -1,10 +1,11 @@
-"""Each visitor has a quota of their own, and only an authenticated identity can replace it."""
+"""Each visitor has a quota of their own, only an authenticated identity can replace it, and it holds without Redis."""
 
 import pytest
 from starlette.requests import Request
 
 from core import rate_limit
 from core.rate_limit import get_rate_limit_key
+from cv_core.errors import AppError
 
 pytestmark = pytest.mark.unit
 
@@ -83,3 +84,40 @@ def test_one_ipv6_network_is_one_visitor(on_railway):
 
 def test_an_ipv4_address_written_as_ipv6_is_the_same_visitor(on_railway):
     assert get_rate_limit_key(request(x_real_ip="::ffff:198.51.100.7")) == "198.51.100.7"
+
+
+# ------------------------------- while Redis can't be reached ------------------------------- #
+
+NO_REDIS = "redis://127.0.0.1:1/0"
+
+
+def test_a_public_route_answers_and_still_counts():
+    from fastapi import FastAPI, Request as Asked
+    from fastapi.testclient import TestClient
+    from slowapi.errors import RateLimitExceeded
+
+    app = FastAPI()
+    app.state.limiter = limiter = rate_limit.make_limiter(NO_REDIS)
+    app.add_exception_handler(RateLimitExceeded, rate_limit.rate_limit_exceeded_handler)
+
+    @app.get("/players")
+    @limiter.limit("3/minute")
+    def players(request: Asked):
+        return {}
+
+    client = TestClient(app, raise_server_exceptions=False)
+    assert [client.get("/players").status_code for _ in range(4)] == [200, 200, 200, 429]
+
+
+def test_a_guest_is_served_and_still_counted(monkeypatch):
+    from limits import parse
+
+    monkeypatch.setattr(rate_limit, "limiter", rate_limit.make_limiter(NO_REDIS))
+    monkeypatch.setattr(rate_limit, "_GUEST", parse("2/minute"))
+    asked = request(socket="203.0.113.77")
+    rate_limit.count_guest_call(asked, lane_plan=False)
+    rate_limit.count_guest_call(asked, lane_plan=True)
+    with pytest.raises(AppError) as refused:
+        rate_limit.count_guest_call(asked, lane_plan=False)
+    assert refused.value.status_code == 429
+    rate_limit.count_guest_call(request(socket="203.0.113.78"), lane_plan=False)    # somebody else's quota is their own

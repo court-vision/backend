@@ -5,10 +5,12 @@ time, while ESPN's read still shows the board from before the write.
 
 import asyncio
 
+import httpx
 import pytest
 
 from cv_core.errors import ProviderTimeout
 from services import write_readback
+from services.fantasy_writer_client import FantasyWriterUnavailable
 
 
 def board(version):
@@ -86,3 +88,47 @@ def test_the_default_wait_is_five_seconds_at_most(slept, monkeypatch):
     read, seen = reader(*[board("v1")] * 5)
     assert run(read, lambda b: False)[1:] == (False, 5)
     assert sum(slept) == 5.0
+
+
+def no_answer(cause=None):
+    exc = FantasyWriterUnavailable("The roster writer is down", espn_status=502)
+    exc.__cause__ = cause
+    return exc
+
+
+def after(exc, read):
+    return asyncio.run(write_readback.after_no_answer(exc, read, lambda b: b["version"] == "v2"))
+
+
+@pytest.mark.unit
+def test_a_write_that_never_left_is_not_looked_for(slept):
+    read, seen = reader()
+    found = after(no_answer(httpx.ConnectError("refused")), read)
+    assert (found.board, found.known, found.says) == (None, True, "The roster writer is down")
+    assert seen == [] and slept == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("cause", [None, httpx.ReadTimeout("no answer")])
+def test_a_write_with_no_answer_is_looked_for_on_the_board(slept, monkeypatch, cause):
+    monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (0.5,))
+    read, seen = reader(board("v1"), board("v2"))
+    found = after(no_answer(cause), read)
+    assert (found.board, found.known) == (board("v2"), True)
+    assert seen == [1, 2]
+
+
+@pytest.mark.unit
+def test_a_write_the_board_never_shows_was_not_made(slept, monkeypatch):
+    monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (0.5,))
+    read, seen = reader(board("v1"), board("v1"))
+    found = after(no_answer(), read)
+    assert (found.board, found.known) == (None, True)
+    assert seen == [1, 2]
+
+
+@pytest.mark.unit
+def test_with_no_board_to_read_nobody_knows(slept):
+    read, _ = reader(ProviderTimeout("espn"))
+    found = after(no_answer(), read)
+    assert (found.board, found.known) == (None, False)

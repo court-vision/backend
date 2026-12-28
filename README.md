@@ -210,7 +210,7 @@ refused.
 | `YAHOO_CLIENT_ID` | No | — | Yahoo OAuth app client ID |
 | `YAHOO_CLIENT_SECRET` | No | — | Yahoo OAuth app client secret |
 | `YAHOO_REDIRECT_URI` | No | `http://localhost:8000/v1/internal/yahoo/callback` | Yahoo OAuth redirect URI |
-| `REDIS_URL` | On Railway | — | Shared Redis storage for rate-limit counters (local development falls back to memory) |
+| `REDIS_URL` | On Railway | — | Shared Redis storage for rate-limit counters (local development counts in memory, and so does each worker while Redis can't be reached) |
 | `FRONTEND_URL` | No | `http://localhost:3000` | Frontend URL (used for OAuth redirects) |
 | `NOTIFIER_URL`, `NOTIFIER_TOKEN` | No | — | The notification service ([gofer](https://github.com/court-vision/gofer)'s `notifier`), over private networking on Railway, and the token it takes. It sends every email and push (`services/notifier_client.py`) and has the key that browsers subscribe to pushes with. Unset, nothing is sent and push can't be turned on |
 | `LOG_LEVEL` | No | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |

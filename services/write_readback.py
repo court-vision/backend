@@ -13,15 +13,20 @@ So the write chain (`LineupEditorService._write`, `RosterTransactionService._wri
 reads again, a little later each time, while the board doesn't show the write
 yet, and only then calls it unconfirmed. A write that shows on the first read
 costs nothing extra; the wait is spent only while ESPN is behind.
+
+The board is also what says whether a write that got no answer was made after
+all (`after_no_answer`).
 """
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional, Sequence
 
 from cv_core.logging import get_logger
 from schemas.lineup_editor import LineupState
+from services.fantasy_writer_client import FantasyWriterUnavailable, never_sent
 
 log = get_logger("write_readback")
 
@@ -59,3 +64,30 @@ async def read_until_shown(
         if shows(board):
             return board, True, reads
     return board, False, reads
+
+
+@dataclass(frozen=True)
+class NoAnswer:
+    """What came of a write that got no usable answer: made, not made, or not known."""
+
+    board: Optional[LineupState]    # the board that shows the write: it was made
+    known: bool                     # False: it may have been made, and ESPN couldn't be read to see
+    says: str                       # for the audit row
+
+
+async def after_no_answer(
+    exc: FantasyWriterUnavailable, read: Callable[[], Awaitable[LineupState]], shows: Callable[[LineupState], bool],
+) -> NoAnswer:
+    """Ask the board, unless the write never left. ESPN can take longer than we wait for it and make the write all the
+    same: called a failure, the move log would be wrong and the user would send a move that is there already."""
+    if never_sent(exc):
+        return NoAnswer(None, True, exc.message)
+    try:
+        board, shown, reads = await read_until_shown(read, shows)
+    except Exception as unread:
+        log.warning("write_unanswered", made=None, espn_status=exc.espn_status, error=str(unread))
+        return NoAnswer(None, False, "No answer from ESPN, and the roster couldn't be read: it may have gone through")
+    log.warning("write_unanswered", made=shown, espn_status=exc.espn_status, reads=reads)
+    if shown:
+        return NoAnswer(board, True, "No answer from ESPN, but the roster shows it")
+    return NoAnswer(None, True, "No answer from ESPN, and the roster doesn't show it")

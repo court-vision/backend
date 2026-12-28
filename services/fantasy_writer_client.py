@@ -6,7 +6,7 @@ token. Its messages are its own contract's (`typestry.fantasy_writer`). Two
 routes, slot moves and add/drop, are both POSTs that ESPN executes immediately,
 so the client **never retries**: an ambiguous timeout, or an answer that isn't
 the writer's, is reported as unavailable and the caller re-reads the roster to
-learn what happened.
+learn what happened (`never_sent` tells the ones that need no look).
 
 `client_factory` exists for tests (an `httpx.AsyncClient` over a MockTransport).
 """
@@ -55,6 +55,13 @@ class FantasyWriterAuthRejected(FantasyWriterError):
 
 class FantasyWriterUnavailable(FantasyWriterError):
     """No usable answer: writer down, timeout, ESPN 5xx, bad token, or an unparseable body."""
+
+
+def never_sent(exc: Optional[BaseException]) -> bool:
+    """A writer outage that provably happened before the request left this process: no free writer slot, no
+    connection to the writer. Anything else (a timeout, a writer 5xx) may have reached ESPN."""
+    return (isinstance(exc, FantasyWriterUnavailable)
+            and isinstance(exc.__cause__, (TimeoutError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)))
 
 
 @dataclass(frozen=True)

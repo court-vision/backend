@@ -16,6 +16,7 @@ import asyncio
 from datetime import date
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from cv_core.errors import BadRequestError, ProviderAuthError, ProviderTimeout, ServiceUnavailableError
@@ -36,6 +37,13 @@ COUNTS = {"11": 1, "12": 1}
 LEAGUE = LeagueInfo(provider=FantasyProvider.ESPN, league_id=426893737, team_name="Lvl. 3 Goblins", year=2027,
                     espn_s2="s2", swid="{SWID}", espn_team_id=4)
 TEAM = SimpleNamespace(team_id=21, user_id=11, league_info_json="{}", league_id=None, league=None)
+
+
+def unreachable():
+    """The writer couldn't be connected to, as its client raises it."""
+    down = FantasyWriterUnavailable("down")
+    down.__cause__ = httpx.ConnectError("refused")
+    return down
 
 
 def player(pid, slot, eligible, *, game=True, status=None, locked=False, value=10.0):
@@ -421,12 +429,60 @@ def test_dead_cookies_become_provider_auth_expired(harness):
 
 
 @pytest.mark.unit
-def test_writer_down_is_503_and_audited_failed(harness):
-    harness.reads = [state(board())]
-    harness.writer = [FantasyWriterUnavailable("down")]
-    with pytest.raises(svc.RosterWriteUnavailable):
+def test_a_writer_that_cant_be_reached_is_503_and_audited_failed(harness):
+    harness.reads = [state(board())]        # and no other: nothing was sent, so there is nothing to look for
+    harness.writer = [unreachable()]
+    with pytest.raises(svc.RosterWriteUnavailable) as exc:
         asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
-    assert harness.updates[-1][1] == "failed"
+    assert exc.value.error_code == "ROSTER_WRITE_UNAVAILABLE"
+    assert harness.updates == [(1, "failed", None, "down")]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("silence", [FantasyWriterUnavailable("down"), FantasyWriterUnavailable("down", espn_status=503)])
+def test_a_write_with_no_answer_that_the_board_shows_was_made(harness, silence):
+    harness.reads = [state(board()), state(after_swap(), version="v2")]
+    harness.writer = [silence]
+    resp = asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
+    assert resp.data.verified is True and resp.data.lineup.roster_version == "v2" and resp.data.audit_id == 1
+    assert harness.updates == [(1, "applied", silence.espn_status, "No answer from ESPN, but the roster shows it")]
+    assert len(harness.writer_calls) == 1
+
+
+@pytest.mark.unit
+def test_a_write_with_no_answer_that_the_board_never_shows_failed(harness):
+    harness.reads = [state(board())] * 6
+    harness.writer = [FantasyWriterUnavailable("down")]
+    with pytest.raises(svc.RosterWriteUnavailable) as exc:
+        asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
+    assert exc.value.error_code == "ROSTER_WRITE_UNAVAILABLE"
+    assert harness.updates == [(1, "failed", None, "No answer from ESPN, and the roster doesn't show it")]
+
+
+@pytest.mark.unit
+def test_with_no_answer_and_no_board_we_say_that_we_dont_know(harness):
+    harness.reads = [state(board()), ProviderTimeout("espn")]
+    harness.writer = [FantasyWriterUnavailable("down")]
+    with pytest.raises(svc.RosterWriteUnknown) as exc:
+        asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
+    assert (exc.value.error_code, exc.value.status_code) == ("ROSTER_WRITE_UNKNOWN", 503)
+    assert "we don't know yet" in exc.value.message
+    [(_, status, _, error)] = harness.updates
+    assert status == "failed" and "may have gone through" in error
+
+
+@pytest.mark.unit
+def test_the_same_moves_again_are_a_new_write(harness):
+    """The writer answers a key that it has seen from memory for ten minutes: after ESPN said no, with new cookies or a
+    minute later, the second try has to reach ESPN."""
+    harness.reads = [state(board()), state(board()), state(after_swap(), version="v2")]
+    harness.writer = [FantasyWriterAuthRejected("nope", espn_status=401)]
+    with pytest.raises(ProviderAuthError):
+        asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
+    asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
+    first, second = (call["idempotency_key"] for call in harness.writer_calls)
+    assert first != second and first.rsplit(":", 1)[0] == second.rsplit(":", 1)[0]
+    assert [audit["key"] for audit in harness.audits] == [first, second]
 
 
 # ---- evaluate ---------------------------------------------------------------------------
@@ -522,8 +578,21 @@ def test_evaluate_reports_rejection_and_failure_instead_of_raising(harness):
     assert evaluate(apply=True).data.reason.startswith("PROVIDER_AUTH_EXPIRED")
 
     harness.reads = [state(board())]
-    harness.writer = [FantasyWriterUnavailable("down")]
+    harness.writer = [unreachable()]
     assert evaluate(apply=True).data.outcome == "failed"
+
+    harness.reads = [state(board()), ProviderTimeout("espn")]
+    harness.writer = [FantasyWriterUnavailable("down")]
+    d = evaluate(apply=True).data
+    assert d.outcome == "failed" and "we don't know yet" in d.reason
+
+
+@pytest.mark.unit
+def test_auto_lineup_that_landed_without_an_answer_counts_for_the_day(harness):
+    harness.reads = [state(board()), state(after_swap(), version="v2")]
+    harness.writer = [FantasyWriterUnavailable("down")]
+    d = evaluate(apply=True).data
+    assert d.outcome == "applied" and d.verified is True and harness.updates[-1][1] == "applied"
 
 
 @pytest.mark.unit
