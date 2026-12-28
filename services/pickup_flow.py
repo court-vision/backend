@@ -40,7 +40,7 @@ from __future__ import annotations
 import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 from peewee import IntegrityError
 from pydantic import ValidationError
@@ -247,11 +247,15 @@ def _read(command: Command, pickup_id: int, got: PickupAnswer, *outcomes: str) -
     raise flows_client.FlowsUnavailable(data={"handler": f"{command.object}.{command.handler}"})
 
 
-async def schedule(req: SchedulePickup) -> ScheduledPickup:
+async def schedule(req: SchedulePickup, before_send: Optional[Callable[[int], Awaitable[None]]] = None
+                   ) -> ScheduledPickup:
     """Store a checked pickup through the Pickup object and return the stored row. Raises
     ScheduledPickupDuplicate and ScheduledPickupInvalid as the insert would, and FlowsUnavailable when
-    no usable answer came and the pickup isn't stored (it never will be: `_settle`)."""
+    no usable answer came and the pickup isn't stored (it never will be: `_settle`).
+    `before_send(pickup_id)` runs before the command goes out; when it raises, nothing is sent."""
     pickup_id = await run_db("pickup_flow.next_id", _next_id)
+    if before_send is not None:
+        await before_send(pickup_id)
     try:
         got = await flows_client.run(PICKUP_SCHEDULE, pickup_id, req, step=lambda: write(pickup_id, req),
                                      idempotency_key=f"pickup-{pickup_id}-schedule")
@@ -271,6 +275,15 @@ async def schedule(req: SchedulePickup) -> ScheduledPickup:
         # write that lands later finds the cancelled row, or the row it stored stays timed.
         await asyncio.shield(_settle_soon(pickup_id, req, "abandoned"))
         raise
+
+
+async def got_in(pickup_id: int, req: SchedulePickup) -> bool:
+    """Whether a command whose process died before its answer came stored its pickup. If it didn't, it never
+    will (`_settle`), so the pickup can be made again."""
+    row = await run_db("pickup_flow.settle", _settle, pickup_id, req, datetime.now(timezone.utc))
+    kept = _kept(row, req)
+    log.warning("scheduled_pickup_cut_off", pickup_id=pickup_id, team_id=req.team_id, kept=kept, status=row.status)
+    return kept
 
 
 async def cancel(team_id: int, pickup_id: int) -> tuple[PickupOutcome, Optional[ScheduledPickup]]:

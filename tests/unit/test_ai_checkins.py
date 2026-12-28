@@ -29,6 +29,7 @@ from services.ai import (
     events,
     proposals,
     spend,
+    tools,
 )
 from services.ai.checkin_board import CheckinBoardInput
 from services.scheduled_pickup_service import et_at
@@ -580,7 +581,7 @@ def starting(monkeypatch):
             raise state.header_error
         return f"[header {pinned} {conversation_id}]"
 
-    async def settle(checkin_id, st, reason, turn_id, cost, now):
+    async def settle(checkin_id, st, reason, turn_id, cost, now, *, run=0):
         state.settled.append((checkin_id, st, reason, turn_id, cost))
 
     async def fake_run(turn, header_line, checkin_id, team_id, kind, *, retried):
@@ -718,7 +719,7 @@ class TestTheStep:
         starting.reservation = 56
         assert self._go(starting) == "done"
         turn = starting.launched[0][0]
-        assert turn.reservation_id == 55 and turn.conversation_id == 31 and starting.created == []
+        assert (turn.reservation_id, turn.conversation_id, turn.checkin_run) == (55, 31, 1) and starting.created == []
         assert "cut it off" not in turn.message
         # Its own claim on the conversation, not a second one's
         assert [c for c, _ in starting.kept] == [31]
@@ -729,7 +730,8 @@ class TestTheStep:
         starting.calls = ["- change: Start Herb Jones over Embiid (sent)", "- hold: No add today"]
         assert self._go(starting, runs=2) == "done"
         turn = starting.launched[0][0]
-        assert turn.reservation_id == 56 and turn.message.startswith("[Morning check-in for team_id 23")
+        assert (turn.reservation_id, turn.checkin_run) == (56, 2)
+        assert turn.message.startswith("[Morning check-in for team_id 23")
         assert "a restart of the app cut it off" in turn.message
         assert "- change: Start Herb Jones over Embiid (sent)\n- hold: No add today" in turn.message
 
@@ -804,14 +806,15 @@ class TestRun:
     def _run(self, monkeypatch, result):
         settled = []
 
-        async def settle(checkin_id, st, reason, turn_id, cost, now):
+        async def settle(checkin_id, st, reason, turn_id, cost, now, *, run=0):
+            assert run == 1
             settled.append((checkin_id, st, reason, turn_id, cost))
 
         async def run_turn(turn, emit, *, header_line):
             return result
         monkeypatch.setattr(checkins, "_settle", settle)
         monkeypatch.setattr(agent, "run_turn", run_turn)
-        turn = SimpleNamespace(cost=0, decisions=2, proposals=[1], user_id=42)
+        turn = SimpleNamespace(checkin_run=1, cost=0, decisions=2, proposals=[1], user_id=42)
         self.state = run(checkins._run(turn, "[h]", 7, 23, "morning"))
         return settled
 
@@ -820,7 +823,7 @@ class TestRun:
     def test_cut_off_it_stays_running_only_for_a_run_that_comes_next(self, monkeypatch, freed, retried, waits):
         settled, cancelled, given_back = [], [], []
 
-        async def settle(checkin_id, st, reason, turn_id, cost, now):
+        async def settle(checkin_id, st, reason, turn_id, cost, now, *, run=0):
             settled.append((st, reason))
 
         async def prefix_wait():
@@ -843,8 +846,8 @@ class TestRun:
         monkeypatch.setattr(spend, "cancel", cancel)
         monkeypatch.setattr(events, "release", give_back)
         monkeypatch.setattr(conversations, "release", release)
-        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, asked=False, reservation_id=55,
-                               conversation_id=31)
+        turn = SimpleNamespace(checkin_run=1, cost=0, decisions=0, proposals=[], user_id=42, asked=False,
+                               reservation_id=55, conversation_id=31)
 
         async def go():
             task = asyncio.create_task(checkins._run(turn, "[h]", 7, 23, "morning", retried=retried))
@@ -923,7 +926,7 @@ class TestStagger:
             events.append(("turn", header_line))
             return agent.TurnResult(turn_id=80, outcome="ok", cost=41_000)
 
-        async def settle(*args):
+        async def settle(*args, run=0):
             pass
 
         async def after(team_id, user_id):
@@ -938,7 +941,7 @@ class TestStagger:
         monkeypatch.setattr(checkins, "get_logger",
                             lambda: SimpleNamespace(info=lambda event, **kw: logged.append((event, kw)),
                                                     exception=lambda *a, **k: None))
-        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42)
+        turn = SimpleNamespace(checkin_run=1, cost=0, decisions=0, proposals=[], user_id=42)
         run(checkins._run(turn, "[a]", 7, 23, "morning"))
         run(checkins._run(turn, "[b]", 8, 24, "morning"))
         assert events == [("turn", "[a]"), ("sleep", 12.0), ("turn", "[b]")]
@@ -967,7 +970,7 @@ class TestStagger:
         async def release(conversation_id):
             handed.append(("conversation", conversation_id))
 
-        async def settle(checkin_id, st, reason, turn_id, cost, now):
+        async def settle(checkin_id, st, reason, turn_id, cost, now, *, run=0):
             settled.append((checkin_id, st, reason, turn_id, cost))
 
         async def after(team_id, user_id):
@@ -981,8 +984,9 @@ class TestStagger:
         monkeypatch.setattr(conversations, "release", release)
         monkeypatch.setattr(checkins, "_settle", settle)
         monkeypatch.setattr(checkins, "_after", after)
-        leader, follower = (SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=r,
-                                            conversation_id=c, asked=False) for r, c in ((55, 31), (56, 32)))
+        leader, follower = (SimpleNamespace(checkin_run=1, cost=0, decisions=0, proposals=[], user_id=42,
+                                            reservation_id=r, conversation_id=c, asked=False)
+                            for r, c in ((55, 31), (56, 32)))
         run(checkins._run(leader, "[a]", 7, 23, "morning"))
         with pytest.raises(asyncio.CancelledError):
             run(checkins._run(follower, "[b]", 8, 24, "morning"))
@@ -1008,7 +1012,7 @@ class TestStagger:
         async def never(*args):
             raise AssertionError("the turn's own to settle")
 
-        async def settle(checkin_id, st, reason, turn_id, cost, now):
+        async def settle(checkin_id, st, reason, turn_id, cost, now, *, run=0):
             settled.append((checkin_id, st, reason))
 
         async def after(team_id, user_id):
@@ -1019,8 +1023,8 @@ class TestStagger:
         monkeypatch.setattr(events, "release", release_events)
         monkeypatch.setattr(checkins, "_settle", settle)
         monkeypatch.setattr(checkins, "_after", after)
-        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32,
-                               asked=False)
+        turn = SimpleNamespace(checkin_run=1, cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56,
+                               conversation_id=32, asked=False)
         with pytest.raises(asyncio.CancelledError):
             run(checkins._run(turn, "[b]", 7, 23, "event"))
         assert given == handed and settled == [(7, "failed", reason)]
@@ -1037,7 +1041,7 @@ class TestStagger:
         async def handed_back(*args):
             pass
 
-        async def settle(checkin_id, st, reason, turn_id, cost, now):
+        async def settle(checkin_id, st, reason, turn_id, cost, now, *, run=0):
             settled.append((checkin_id, st, reason))
 
         monkeypatch.setattr(checkins, "_prefix_wait", prefix_wait)
@@ -1045,8 +1049,8 @@ class TestStagger:
         monkeypatch.setattr(events, "release", handed_back)
         monkeypatch.setattr(conversations, "release", handed_back)
         monkeypatch.setattr(checkins, "_settle", settle)
-        turn = SimpleNamespace(cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56, conversation_id=32,
-                               asked=False)
+        turn = SimpleNamespace(checkin_run=1, cost=0, decisions=0, proposals=[], user_id=42, reservation_id=56,
+                               conversation_id=32, asked=False)
         with pytest.raises(asyncio.CancelledError):
             run(checkins._run(turn, "[b]", 8, 24, "morning"))
         assert settled == [(8, "failed", "start_failed")]
@@ -1191,7 +1195,8 @@ class TestLogDecisionInput:
 
 @pytest.fixture
 def logging_stubs(monkeypatch):
-    state = SimpleNamespace(checkin=SimpleNamespace(id=7, state="running", team_id_id=23, conversation_id_id=31),
+    state = SimpleNamespace(checkin=SimpleNamespace(id=7, state="running", team_id_id=23, conversation_id_id=31,
+                                                    runs=None),
                             count=0, proposal=None, inserted=[])
 
     async def checkin(checkin_id, user_id):
@@ -1226,6 +1231,15 @@ class TestLogDecision:
         assert "action" not in out          # a hold commits nothing
         assert logging_stubs.inserted[0]["team_id"] == 23 and logging_stubs.inserted[0]["checkin_id"] == 7
 
+    def test_the_tool_logs_for_the_run_its_turn_is(self, logging_stubs):
+        logging_stubs.checkin.runs = 2
+
+        def call(checkin_run):
+            ctx = tools.ToolContext(user_id=42, conversation_id=31, checkin_id=7, checkin_run=checkin_run)
+            return run(tools.run_tool("log_decision", _args().model_dump(exclude_none=True), ctx=ctx,
+                                      allowed=agent.CHECKIN_RUN_ALLOWED))
+        assert call(2).is_error is False and call(1).is_error is True and len(logging_stubs.inserted) == 1
+
     def test_only_a_running_check_in_on_its_own_team_logs(self, logging_stubs):
         with pytest.raises(AppError, match="Only a check-in logs decisions"):
             run(decisions.log_decision(42, None, _args()))
@@ -1234,7 +1248,10 @@ class TestLogDecision:
         logging_stubs.count = decisions.PER_CHECKIN
         with pytest.raises(AppError, match="as many decisions"):
             run(decisions.log_decision(42, 7, _args()))
-        logging_stubs.count, logging_stubs.checkin.state = 0, "done"
+        logging_stubs.count, logging_stubs.checkin.runs = 0, 2
+        with pytest.raises(AppError, match="no longer running"):        # a later run has taken it over
+            run(decisions.log_decision(42, 7, _args(), run=1))
+        logging_stubs.checkin.state = "done"
         with pytest.raises(AppError, match="no longer running"):
             run(decisions.log_decision(42, 7, _args()))
         assert logging_stubs.inserted == []

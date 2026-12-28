@@ -547,7 +547,7 @@ def starting(on, monkeypatch):
             raise state.header_error
         return "[header]"
 
-    async def settle(checkin_id, st, reason, turn_id, cost, now):
+    async def settle(checkin_id, st, reason, turn_id, cost, now, *, run=0):
         state.settled.append((checkin_id, st, reason))
 
     async def autopilot_row(team_id):

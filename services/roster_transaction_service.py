@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, datetime, time, timedelta, timezone
+from functools import partial
 from typing import Any, Awaitable, Callable, Collection, Optional
 
 from cv_core.nba_calendar import EASTERN
@@ -227,13 +228,18 @@ class RosterTransactionService:
             await proposals.for_send(req.proposal_id, team.user_id, team.team_id, kind=proposals.TRANSACTION,
                                      add=add, drop=drop)
 
+        name_write = None
+        if req.proposal_id is not None and source == "autopilot":
+            from services.ai import proposals
+            name_write = partial(proposals.name_write, req.proposal_id)
+
         names = {p.player_id: p.name for p in [*state.players, *roster.players]}
         if pool_entry is not None:
             names[pool_entry.player_id] = pool_entry.name
         fresh, verified, audit_id = await RosterTransactionService._write(
             user_id=team.user_id, team_id=team.team_id, league_info=league_info, state=state,
             add=add, drop=drop, moves=_moves_json(add, drop, names), fallback_slot_counts=slots,
-            source=source, verify_scoring_period_id=next_day,
+            source=source, before_send=name_write, verify_scoring_period_id=next_day,
         )
         if req.proposal_id is not None:
             from services.ai import proposals

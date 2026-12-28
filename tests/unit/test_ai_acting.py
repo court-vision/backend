@@ -456,22 +456,6 @@ class TestCommit:
         assert first.outcome == "sent" and second.outcome == "blocked" and second.rule == "cap_day"
         assert h.sends == [31]
 
-    def test_run_again_it_first_counts_what_the_run_before_it_had_sent(self, h, monkeypatch):
-        monkeypatch.setattr(settings, "autopilot_adds_per_day", 1)
-
-        async def settle(checkin, now):     # a pickup the first run was scheduling, stored since
-            h.recorded.append(sent(TODAY))
-        monkeypatch.setattr(acting, "settle_cut_off", settle)
-        v = run(acting.commit(11, SimpleNamespace(**{**vars(CHECKIN), "runs": 2}), 60, 31, now=NOW))
-        assert (v.outcome, v.rule) == ("blocked", "cap_day") and h.sends == []
-
-    def test_what_it_can_t_count_stops_it(self, h, monkeypatch):
-        async def settle(checkin, now):
-            raise RuntimeError("the database is gone")
-        monkeypatch.setattr(acting, "settle_cut_off", settle)
-        v = run(acting.commit(11, SimpleNamespace(**{**vars(CHECKIN), "runs": 2}), 60, 31, now=NOW))
-        assert v.outcome == "failed" and h.sends == []
-
 
 class TestPolicy:
     def test_the_day_s_cap_counts_dime_s_own_adds_on_the_move_s_day(self, h):
@@ -801,7 +785,7 @@ class TestWords:
 class TestTheDecisionCarriesTheAction:
     @pytest.fixture
     def logging(self, monkeypatch):
-        h = SimpleNamespace(checkin=SimpleNamespace(id=7, state="running", team_id_id=21, conversation_id_id=7),
+        h = SimpleNamespace(checkin=SimpleNamespace(id=7, state="running", team_id_id=21, conversation_id_id=7, runs=1),
                             proposal=prop(state="shadow"), commits=[], verdict=acting.Verdict("review"))
 
         async def checkin(checkin_id, user_id):
@@ -835,14 +819,14 @@ class TestTheDecisionCarriesTheAction:
                                           summary="Add Kawhi for Edwards", reason="4 games left", proposal_id=31)
 
     def test_a_review_is_step_3_s_decision(self, logging):
-        out = run(decisions.log_decision(11, 7, self.args()))
+        out = run(decisions.log_decision(11, 7, self.args(), run=1))
         assert logging.commits == [(11, 7, 60, 31)]
         assert "action" not in out and out[decisions.DECISION_KEY]["action"] is None
         assert out["move"]["state"] == "shadow"
 
     def test_a_move_dime_sent_is_in_the_result_and_on_the_block(self, logging):
         logging.verdict = acting.Verdict("ai", "sent", None, "Sent by Dime: Added Kawhi Leonard", 88, 70)
-        out = run(decisions.log_decision(11, 7, self.args()))
+        out = run(decisions.log_decision(11, 7, self.args(), run=1))
         assert out["action"] == {"level": "ai", "outcome": "sent", "message": "Sent by Dime: Added Kawhi Leonard"}
         block = out[decisions.DECISION_KEY]["action"]
         assert block["outcome"] == "sent" and block["message"].startswith("Sent by Dime") and block["at"]
@@ -851,7 +835,7 @@ class TestTheDecisionCarriesTheAction:
 
     def test_a_chip_dime_left_alone_has_no_outcome(self, logging):
         logging.verdict = acting.Verdict("ai", message="The chip is dismissed, so Dime left it")
-        out = run(decisions.log_decision(11, 7, self.args()))
+        out = run(decisions.log_decision(11, 7, self.args(), run=1))
         assert out["action"]["level"] == "ai" and out["action"]["outcome"] is None
         assert out[decisions.DECISION_KEY]["action"] is None
 

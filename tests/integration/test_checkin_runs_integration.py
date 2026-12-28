@@ -17,15 +17,16 @@ import pytest
 
 from core import locks
 from core.settings import settings
+from cv_core.errors import AppError
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from cv_core.nba_calendar import fantasy_day
 from db.models.ai_conversations import AiConversation, AiProposal, AiSpend
 from db.models.autopilot import AiCheckin, AiDecision, AutopilotAction
 from db.models.scheduled_pickups import ScheduledPickup
-from schemas.flows import RunCheckin
-from services import checkin_flow, flows_client
-from services.ai import acting, agent, checkins, conversations, spend
+from schemas.flows import RunCheckin, SchedulePickup
+from services import checkin_flow, flows_client, pickup_flow
+from services.ai import acting, agent, checkins, conversations, decisions, proposals, spend
 from services.lineup_editor_service import _audit_insert, _audit_update
 
 pytestmark = [pytest.mark.integration]
@@ -279,20 +280,26 @@ class _FirstRun:
                           call="change", summary="Add Wemby", reason="Plays", proposal_id=chip)
         return chip
 
-    def wrote(self, *, add=WEMBY, drop=KORNET, source="autopilot", status=None, error=None):
-        """The write's own record, as the write chain leaves it: in flight, until it is settled."""
+    def wrote(self, chip=None, *, add=WEMBY, drop=KORNET, source="autopilot", status=None, error=None):
+        """The write's own record, as the write chain leaves it: named on its chip, and in flight until it is
+        settled."""
         moves = [{"player_id": add, "action": "add", "name": "Wemby"}, {"player_id": drop, "action": "drop", "name": "Kornet"}]
         audit_id = _audit_insert(self.me.user_id, self.team.team_id, self.row.nba_date, 20, source, moves, "k",
                                  kind="transaction")
+        if chip is not None:
+            asyncio.run(proposals.name_write(chip.id, audit_id))
         if status is not None:
             _audit_update(audit_id, status, error=error)
         return audit_id
 
-    def scheduled(self, status="pending", by_dime=True):
-        return ScheduledPickup.create(user=self.me.user_id, team=self.team.team_id, add_player_id=WEMBY,
-                                      add_name="Victor Wembanyama", drop_player_id=KORNET, scoring_period_id=20,
-                                      nba_date=self.row.nba_date, not_before_at=_now(), status=status,
-                                      made_by_autopilot=by_dime)
+    def scheduling(self, chip, by_dime=True):
+        """A pickup's command as it goes out: an id taken, named on its chip, and nothing stored yet."""
+        req = SchedulePickup(user_id=self.me.user_id, team_id=self.team.team_id, add_player_id=WEMBY,
+                             add_name="Victor Wembanyama", drop_player_id=chip.drop_player_id, scoring_period_id=20,
+                             nba_date=self.row.nba_date, not_before_at=_now(), made_by_autopilot=by_dime)
+        pickup_id = pickup_flow._next_id()
+        asyncio.run(proposals.name_pickup(chip.id, pickup_id))
+        return pickup_id, req
 
     def run_again(self, handed):
         assert asyncio.run(checkin_flow.run(self.id, _of(handed))).outcome == "done"
@@ -310,11 +317,11 @@ def first_run(team, me, turns, handed):
 @pytest.mark.parametrize("status, words", [("applied", ""), ("applied_unverified", ", not yet confirmed")])
 def test_an_add_espn_took_before_the_run_died_is_sent_and_counted(first_run, turns, handed, status, words, state):
     chip = first_run.decided(state=state)       # sent: it died after the chip was marked, before the log was written
-    audit_id = first_run.wrote(status=status)
+    audit_id = first_run.wrote(chip, status=status)
     first_run.run_again(handed)
     assert "- change: Add Wemby (sent)" in turns[0].message
     chip = AiProposal.get_by_id(chip.id)
-    assert chip.state == "sent" and (state == "sent" or chip.audit_id == audit_id)
+    assert (chip.state, chip.audit_id) == ("sent", audit_id)
     action = AutopilotAction.get()
     assert (action.proposal_id_id, action.checkin_id_id, action.outcome, action.rule, action.audit_id, action.adds,
             action.capability) == (chip.id, first_run.id, "sent", None, audit_id, 1, "daily_actions")
@@ -324,7 +331,7 @@ def test_an_add_espn_took_before_the_run_died_is_sent_and_counted(first_run, tur
 
 def test_an_add_still_on_its_way_to_espn_counts_as_made_and_stays_the_user_s_to_send(first_run, turns, handed):
     chip = first_run.decided()
-    first_run.wrote()
+    first_run.wrote(chip)
     first_run.run_again(handed)
     assert "- change: Add Wemby (went to ESPN, whose answer never came: it counts as made)" in turns[0].message
     action = AutopilotAction.get()
@@ -333,55 +340,92 @@ def test_an_add_still_on_its_way_to_espn_counts_as_made_and_stays_the_user_s_to_
 
 
 def test_an_add_espn_refused_isn_t_tried_again(first_run, turns, handed):
-    first_run.decided()
-    first_run.wrote(status="rejected", error="Your roster is full")
+    first_run.wrote(first_run.decided(), status="rejected", error="Your roster is full")
     first_run.run_again(handed)
     assert "(not sent, refused: ESPN refused it: Your roster is full; left as a chip for the user)" in turns[0].message
     assert first_run.adds() == 0
 
 
 def test_an_add_that_never_went_out_can_still_be_made(first_run, turns, handed):
-    first_run.wrote(status="applied")                           # an earlier one of the same players
     first_run.decided()
-    first_run.wrote(source="manual", status="applied")          # the user's own
-    first_run.wrote(add=DUNN, status="applied")                 # another move of Dime's
+    first_run.wrote(status="applied")                           # the same move, sent for another chip
     first_run.run_again(handed)
     assert "- change: Add Wemby (no record that it was sent: check the roster)" in turns[0].message
     assert AutopilotAction.select().count() == 0
 
 
+def test_an_add_the_second_run_makes_in_place_of_one_that_never_went_out_counts_once(first_run, turns, handed):
+    first_run.decided()                                         # died before it was sent
+    again = first_run.decided()                                 # the second run's chip for the same move
+    audit_id = first_run.wrote(again, status="applied")
+    first_run.run_again(handed)                                 # what a run after that one makes of both
+    assert first_run.adds() == 1
+    assert [(a.proposal_id_id, a.audit_id) for a in AutopilotAction.select()] == [(again.id, audit_id)]
+
+
+def test_a_chip_the_user_sent_themselves_isn_t_dime_s(first_run, turns, handed):
+    first_run.wrote(first_run.decided(state="sent"), source="manual", status="applied")
+    theirs = first_run.decided(kind="scheduled", state="sent")
+    pickup_flow._store(*first_run.scheduling(theirs, by_dime=False), _now())
+    first_run.run_again(handed)
+    assert AutopilotAction.select().count() == 0 and ScheduledPickup.get().status == "pending"
+
+
 def test_a_pickup_dime_scheduled_before_the_run_died_is_sent_and_counted(first_run, turns, handed):
     chip = first_run.decided(kind="scheduled")
-    pickup = first_run.scheduled()
+    other = first_run.decided(kind="scheduled", drop=DUNN)      # the same add for another drop, never sent
+    pickup_id, req = first_run.scheduling(chip)
+    pickup_flow._store(pickup_id, req, _now())
     first_run.run_again(handed)
     assert "- change: Add Wemby (sent)" in turns[0].message
-    chip = AiProposal.get_by_id(chip.id)
-    assert (chip.state, chip.pickup_id) == ("sent", pickup.id) and first_run.adds() == 1
-    assert asyncio.run(acting._pickup_committed_under(pickup.id)) == "daily_actions"
+    chip, other = AiProposal.get_by_id(chip.id), AiProposal.get_by_id(other.id)
+    assert (chip.state, chip.pickup_id) == ("sent", pickup_id) and first_run.adds() == 1
+    assert (other.state, other.pickup_id) == ("proposed", None)
+    assert asyncio.run(acting._pickup_committed_under(pickup_id)) == "daily_actions"
 
 
-@pytest.mark.parametrize("left", [dict(status="cancelled"), dict(by_dime=False)])
-def test_a_pickup_called_off_as_it_was_made_or_made_by_the_user_isn_t_dime_s(first_run, turns, handed, left):
-    first_run.decided(kind="scheduled")
-    first_run.scheduled(**left)
+def test_a_pickup_still_on_its_way_to_be_stored_never_is(first_run, turns, handed):
+    """Gofer has taken the command and nothing is stored yet: the second run may make another add in its place,
+    so this one must not turn up after."""
+    chip = first_run.decided(kind="scheduled")
+    pickup_id, req = first_run.scheduling(chip)
     first_run.run_again(handed)
     assert "(no record that it was sent: check the roster)" in turns[0].message and first_run.adds() == 0
+    answer = asyncio.run(pickup_flow.write(pickup_id, req))     # the command's step, after all
+    assert answer.due_at is None and ScheduledPickup.get_by_id(pickup_id).status == "cancelled"
+    assert AiProposal.get_by_id(chip.id).state == "proposed"
 
 
 def test_what_the_first_run_sent_is_counted_when_there_is_no_second(first_run, turns, handed):
-    first_run.decided()
-    first_run.wrote(status="applied")
+    first_run.wrote(first_run.decided(), status="applied")
     AiCheckin.update(runs=2).where(AiCheckin.id == first_run.id).execute()
     assert asyncio.run(checkin_flow.run(first_run.id, _of(handed))).outcome == "failed" and turns == []
     assert first_run.adds() == 1
 
 
 def test_a_check_in_doesn_t_go_on_when_it_can_t_tell_what_was_sent(first_run, turns, handed, monkeypatch):
-    async def unread(row):
+    async def unread(audit_id):
         raise RuntimeError("the database is gone")
-    first_run.decided()
+    first_run.wrote(first_run.decided())
     monkeypatch.setattr(acting, "_write_of", unread)
     assert asyncio.run(checkin_flow.run(first_run.id, _of(handed))).outcome == "failed" and turns == []
+
+
+def test_a_run_that_lives_on_after_another_took_over_decides_nothing_more(team, me, turns, handed):
+    """Its lock went with its database session, and its caller with the network: it isn't dead, but a second
+    run has begun."""
+    checkin_id = asyncio.run(_start(team, me))
+    for run in (1, 2):
+        assert asyncio.run(checkins._begin(checkin_id, _now())).runs == run
+    call = decisions.LogDecisionInput(team_id=team.team_id, area="lineup", automation="auto_lineup", call="hold",
+                                      summary="Keep the fill", reason="Everyone plays")
+    with pytest.raises(AppError, match="no longer running"):
+        asyncio.run(decisions.log_decision(me.user_id, checkin_id, call, run=1))
+    asyncio.run(checkins._settle(checkin_id, "done", None, None, 1000, _now(), run=1))
+    assert AiCheckin.get_by_id(checkin_id).state == "running"       # the second run's to close
+    asyncio.run(decisions.log_decision(me.user_id, checkin_id, call, run=2))
+    asyncio.run(checkins._settle(checkin_id, "done", None, None, 1000, _now(), run=2))
+    assert AiCheckin.get_by_id(checkin_id).state == "done" and AiDecision.select().count() == 1
 
 
 def test_what_became_of_each_call(team, me, handed):

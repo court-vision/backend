@@ -385,11 +385,12 @@ def _drop(checkin_id: int) -> None:
 
 @db_operation("ai.checkin_settle")
 def _settle(checkin_id: int, state: str, reason: Optional[str], turn_id: Optional[int], cost: int,
-            now: datetime) -> None:
+            now: datetime, *, run: int = 0) -> None:
     """Close a check-in with its turn. One the sweep already called stale is closed all the same:
-    the turn finished after all."""
+    the turn finished after all. One that a later run than `run` has taken over is that run's to close."""
     (AiCheckin.update(state=state, reason=reason, turn_id=turn_id, cost_micros=cost, finished_at=now)
-     .where(AiCheckin.id == checkin_id, AiCheckin.state.in_([RUNNING, FAILED]))
+     .where(AiCheckin.id == checkin_id, AiCheckin.state.in_([RUNNING, FAILED]),
+            fn.COALESCE(AiCheckin.runs, 0) <= run)
      .execute())
 
 
@@ -950,7 +951,7 @@ async def _go(row: AiCheckin, reservation_id: Optional[int], *, retried: bool) -
         await _release_events(checkin_id)
     if row.conversation_id_id is not None:
         await conversations.release(row.conversation_id_id, unless_pending=True)
-    await _settle(checkin_id, state, reason, None, 0, _now())
+    await _settle(checkin_id, state, reason, None, 0, _now(), run=row.runs)
     await _freed(team_id, checkin_id)
     await _look_again(team_id, checkin_id)
     return CheckinAnswer(outcome="skipped" if state == SKIPPED else "failed")
@@ -991,7 +992,7 @@ async def _turn_of(row: AiCheckin, reservation_id: int, ask: Optional[AiAsk],
                       allowed=agent.CHECKIN_ALLOWED if ask is not None else agent.CHECKIN_RUN_ALLOWED,
                       # An ask is the user's errand and may need none of the board
                       opening=() if ask is not None else (board_call(kind, team_id, nba_date, taken),),
-                      checkin_id=checkin_id,
+                      checkin_id=checkin_id, checkin_run=row.runs,
                       live_chips=ask is not None, limits=agent.Limits.checkin()), header_line
 
 
@@ -1042,7 +1043,8 @@ async def _end(turn: agent.Turn, result: Optional[agent.TurnResult], checkin_id:
                      (FAILED, result.outcome if result is not None else "crashed" if turn.asked else "start_failed"))
     cost = result.cost if result is not None else turn.cost
     try:
-        await _settle(checkin_id, state, reason, result.turn_id if result is not None else None, cost, _now())
+        await _settle(checkin_id, state, reason, result.turn_id if result is not None else None, cost, _now(),
+                      run=turn.checkin_run)
     except Exception:
         get_logger().exception("ai_checkin_settle_failed", checkin_id=checkin_id)
     get_logger().info("ai_checkin", checkin_id=checkin_id, team_id=team_id, kind=kind, state=state,
