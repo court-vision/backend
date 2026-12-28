@@ -165,10 +165,10 @@ async def call[In: Message, Out: Message](command: Command[In, Out], key: str | 
     last, maybe_taken = "", False
     gives_up = time.monotonic() + settings.restate_timeout_seconds
     for n, pause in enumerate((0.0, *PAUSES), start=1):
+        if gives_up - time.monotonic() - pause <= STEP_MARGIN.total_seconds():
+            break       # its step would find it too late, so nobody waits out the pause for it
         await asyncio.sleep(pause)
         left = gives_up - time.monotonic()
-        if left <= STEP_MARGIN.total_seconds():
-            break       # its step would find it too late
         try:
             resp = await _http().post(sent.url, content=sent.body, headers=sent.headers,
                                       timeout=httpx.Timeout(left, connect=min(CONNECT_SECONDS, left)))

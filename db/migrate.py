@@ -27,7 +27,8 @@ ADOPTION_IDS = {"0001__baseline", "0002__create_nba_rankings_view"}
 # migrations run while the old build still serves, and an ALTER that waits behind a long transaction
 # makes everybody who comes after it wait too: live stats, pages, roster moves. With this it lets go,
 # nothing of that migration is applied, the new build doesn't start, and the old one goes on serving
-# until the next try. A migration that knows better sets its own (SET LOCAL lock_timeout).
+# until the next try. A migration that knows better sets its own (SET LOCAL lock_timeout). One that isn't
+# transactional has to: what it did before it gave up stays (migrations/README.md).
 LOCK_TIMEOUT = "5s"
 
 log = get_logger()

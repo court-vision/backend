@@ -219,8 +219,24 @@ def test_nothing_is_sent_that_its_step_would_find_too_late(restate, clock, monke
     restate.answers = [httpx.ConnectError("refused")] * 4
     with pytest.raises(flows_client.FlowsUnavailable) as exc:
         run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
-    assert len(restate.requests) == 3 and clock.waited == [0.0, 6, 6, 6]
+    # Nor is a pause waited out for it: the web app stops waiting for us after the same 15 seconds
+    assert len(restate.requests) == 3 and clock.waited == [0.0, 6, 6]
     assert exc.value.maybe_taken is False
+
+
+@pytest.mark.unit
+def test_connections_that_hang_dont_take_longer_than_the_command_has(restate, clock, monkeypatch):
+    monkeypatch.setattr(flows_client, "PAUSES", PAUSES)
+    began = clock.now
+
+    def answer(request):
+        restate.requests.append(request)
+        clock.now += request.extensions["timeout"]["connect"]
+        raise httpx.ConnectTimeout("no answer")
+    monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(answer)))
+    with pytest.raises(flows_client.FlowsUnavailable):
+        run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
+    assert len(restate.requests) == 4 and clock.now - began <= 15
 
 
 @pytest.mark.unit
