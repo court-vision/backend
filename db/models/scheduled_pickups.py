@@ -1,8 +1,9 @@
 """
 usr.scheduled_pickups — a free-agent add (optionally with a drop) a user asked
-Court Vision to make for a later ESPN day. The executor job claims the rows
-that are due and settles them (on the pilot teams of the durable flows, the
-flows service's Pickup object says when: `timed_by`, migration 0077). The
+Court Vision to make for a later ESPN day. The flows service's Pickup object
+says when each is tried, and the backend's step claims the row and settles it
+(services/pickup_flow.py). The table's `timed_by` (migration 0077, 'restate' on
+every row) is read and written by nothing and goes in a later migration. The
 writes themselves are audited in usr.roster_moves under source 'scheduled'
 (the two audit ids and the lane id are plain columns here; the FKs live in
 the schema, migrations 0028 and 0030). A stream lane's pickups carry its
@@ -57,7 +58,6 @@ class ScheduledPickup(BaseModel):
     executed_at = DateTimeField(null=True)
     lane_id = IntegerField(null=True)              # usr.stream_lanes row when a lane made it
     made_by_autopilot = BooleanField(default=False)  # Dime scheduled it on its own: its writes are source autopilot
-    timed_by = CharField(max_length=8, default="events")  # events (its due events) | restate (the Pickup flow, 0077)
 
     class Meta:
         table_name = "scheduled_pickups"

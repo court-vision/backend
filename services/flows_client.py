@@ -142,7 +142,7 @@ async def send(command: Command, key: str | int, message: Message, *, idempotenc
             return True
         last = f"{resp.status_code}: {resp.text[:300]}"
         if resp.status_code == 404:
-            # The flows service doesn't serve this one (yet): the bus still does its work
+            # The flows service doesn't serve this one yet (a deploy in progress)
             log.info("flows_send_not_served", obj=command.object, key=str(key), handler=command.handler)
             return False
         if resp.status_code not in (502, 503, 504):

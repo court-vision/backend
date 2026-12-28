@@ -52,8 +52,6 @@ ORDER BY 1, 2;
 -- migration 0089). Run this part by itself where ask_reader is already there. The migration grants the same when it finds
 -- the role, so either may come first.
 --   - it reads and writes the four metrics tables, and no other table in the database;
---   - like every role, it can call the event bus's own functions (ops.emit_event and four more, on purpose since
---     migration 0067). They go when the bus does, with the last step of the Restate move;
 --   - it can add points and never change or delete one. The table for a new day is made by a function that runs as the
 --     owner, so it needs no right to create anything. Another (migration 0093) drops the days that are more than 30 days
 --     ago, and refuses any other;

@@ -122,11 +122,10 @@ log = get_logger("team_overview")
 TEAMS_AT_ONCE = 6
 # An automation that hasn't made its lineup move this close to the lock isn't counted on
 ESCALATE_BEFORE_LOCK = timedelta(minutes=10)
-# A ruling is answered once, when our verdict changes (data-platform posts the change in the tick
-# that stored it, one change at a time, each read against every team that reacts). The swap is a
-# board read and a write after that, so even behind an injury report's worth of changes it lands in
-# minutes; a scratch still on the board this long after the change is one it did not make, and
-# nothing posts the change again
+# A ruling is answered once, when our verdict changes (a flow per change, services/late_scratch_flow.py,
+# read against every team that reacts). The swap is a board read and a write after that, so even
+# behind an injury report's worth of changes it lands in minutes; a scratch still on the board this
+# long after the change is one it did not make
 SWAP_ANSWERS_WITHIN = timedelta(minutes=5)
 # Dime's event check-in starts at the change, after a check-in already running, or is folded into a
 # scheduled one opening within AUTOPILOT_EVENT_FOLD_MINUTES (20), and then has to run

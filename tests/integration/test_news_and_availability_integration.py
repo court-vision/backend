@@ -131,7 +131,7 @@ def test_the_source_check_refuses_an_unknown_source(team):
         _reaction(team, "applied", trigger=1, source="news")
 
 
-def test_0035_rollback_applies_and_the_forward_file_restores_it(integration_db):
+def test_0035_rollback_applies_and_the_forward_file_restores_it(event_bus):
     forward = (Path(MIGRATIONS_DIR) / "0035__news_and_availability.sql").read_text()
     rollback = (Path(MIGRATIONS_DIR) / "0035__news_and_availability.rollback.sql").read_text()
     acting_forward = (Path(MIGRATIONS_DIR) / "0044__dime_acting.sql").read_text()

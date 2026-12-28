@@ -154,5 +154,5 @@ def test_timers_answers_every_row_that_waits(client, token, monkeypatch):
 def test_the_steps_are_not_in_the_published_schema():
     from main import app
     paths = app.openapi()["paths"]
-    assert "/v1/internal/jobs/checkins/run" in paths           # the real app's schema
+    assert "/v1/internal/jobs/lineup/evaluate" in paths         # the real app's schema
     assert not any(p.startswith("/v1/internal/flows") for p in paths)

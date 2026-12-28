@@ -32,7 +32,7 @@ def row(**kw):
                 add_team="SA", drop_name=None, drop_team=None, scoring_period_id=62, nba_date=DAY,
                 not_before_at=NOW + timedelta(hours=2), deadline_at=None, next_attempt_at=None, attempts=0,
                 status="pending", reason=None, detail=None, audit_id=None, lineup_audit_id=None, seated_slot_id=None,
-                created_at=NOW, updated_at=NOW, executed_at=None, timed_by="restate", made_by_autopilot=False)
+                created_at=NOW, updated_at=NOW, executed_at=None, made_by_autopilot=False)
     base.update(kw)
     return SimpleNamespace(**base)
 

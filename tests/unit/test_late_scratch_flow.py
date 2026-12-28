@@ -1,7 +1,6 @@
 """
 services/late_scratch_flow.py: one pass over a verdict change, as a step of the late scratch's flow. The swap,
-the ledger's queries and the emails are stubbed here (the queries themselves: the integration tests; what
-gofer's old event job makes of a pass: test_event_jobs.py).
+the ledger's queries and the emails are stubbed here (the queries themselves: the integration tests).
 """
 
 import asyncio
@@ -47,6 +46,7 @@ def passes(monkeypatch):
 
     async def react(req, skip=frozenset()):
         state["calls"].append(("react", req.verdict))
+        state["swap"] = req
         if isinstance(state["teams"], Exception):
             raise state["teams"]
         state["now"] = state.get("then", state["now"])
@@ -80,6 +80,9 @@ def test_every_team_is_recorded_before_its_email_and_the_change_is_closed(passes
     assert (got.outcome, got.teams, got.applied, got.emailed, got.due_at) == ("answered", 3, 1, 2, None)
     assert passes["calls"] == [("react", "out"), ("answered", 21), ("mail", 21), ("answered", 22), ("mail", 22),
                                ("answered", 23), "close"]
+    swap = passes["swap"]
+    assert (swap.player_id, swap.game_date, swap.previous_verdict, swap.reason, swap.source, swap.changed_at) == (
+        WEMBY, NIGHT, "available", "Left Ankle; Sprain", "nba_report", CHANGED)
 
 
 def test_a_change_answered_before_is_known_and_one_being_answered_is_asked_again(passes):
