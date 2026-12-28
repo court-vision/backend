@@ -1044,11 +1044,10 @@ def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(sched
     async def mark_sent(proposal_id, *, audit_id=None, pickup_id=None, now=None):
         seen.sent.append((proposal_id, audit_id, pickup_id))
 
-    async def name_pickup(proposal_id, pickup_id):
-        seen.named.append((proposal_id, pickup_id, len(h.flow_writes)))
+    async def name(pickup_id):
+        seen.named.append((pickup_id, len(h.flow_writes)))
     monkeypatch.setattr(proposals, "for_send", for_send)
     monkeypatch.setattr(proposals, "mark_sent", mark_sent)
-    monkeypatch.setattr(proposals, "name_pickup", name_pickup)
 
     resp = schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, proposal_id=31))
 
@@ -1062,13 +1061,13 @@ def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(sched
     assert len(h.flow_writes) == 1 and len(seen.sent) == 1
 
     schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3))
-    assert len(seen.for_send) == 2 and len(seen.sent) == 1 and len(h.flow_writes) == 2 and seen.named == []
+    assert len(seen.for_send) == 2 and len(seen.sent) == 1 and len(h.flow_writes) == 2
 
     # One Dime sends itself is named on its chip before the command goes out
     seen.refuse = None
     schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, proposal_id=32),
-             by_autopilot=True)
-    assert seen.named == [(32, 7, 2)] and len(h.flow_writes) == 3
+             by_autopilot=True, before_send=name)
+    assert seen.named == [(7, 2)] and len(h.flow_writes) == 3
 
 
 @pytest.mark.unit
@@ -1310,3 +1309,14 @@ def test_schedule_refuses_to_drop_a_protected_player(scheduling, protect):
         schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3))
     assert exc.value.data["reason"] == "drop_protected" and scheduling.flow_writes == []
     assert exc.value.message == "Anthony Edwards is protected: unprotect him in the Week desk to drop him"
+
+
+@pytest.mark.unit
+def test_a_result_carries_its_lane_even_when_the_lanes_details_could_not_be_read():
+    row = SimpleNamespace(id=1, team_id=7, user_id=42, add_player_id=5104157, add_name="Victor Wembanyama",
+                          add_team="SAS", drop_player_id=None, drop_name=None, drop_team=None,
+                          nba_date=date(2026, 12, 19), scoring_period_id=60, lane_id=3)
+    result = svc.ScheduledPickupService._result(row, "executed", None, lane=None)
+    assert result.lane_id == 3 and result.lane is None
+    row.lane_id = None
+    assert svc.ScheduledPickupService._result(row, "executed", None).lane_id is None

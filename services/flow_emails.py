@@ -1,5 +1,5 @@
 """
-What a team's owner is emailed about its pickups and stream lanes, once a flow's step has settled
+What a team's owner is told about its pickups and stream lanes, once a flow's step has settled
 something (services/pickup_flow.py, services/lane_flow.py):
 
 - a pickup that settled (executed, skipped, failed, expired), unless its lane is desk-only. A
@@ -7,83 +7,67 @@ something (services/pickup_flow.py, services/lane_flow.py):
 - a stream lane that paused, or missed a day, unless the lane is desk-only. A switch is told by its
   pickup's result.
 
-Never raises: the pickup or the lane decision has happened whatever happens here, so a failure costs
-that one its email and nothing else. A late scratch's email is its own step's (services/late_scratch_flow.py),
-to the same `recipient`.
+By email or push, as they picked for that kind of alert (services/notifier_client.py). Never raises: the
+pickup or the lane decision has happened whatever happens here, so a failure costs that one its alert
+and nothing else. A late scratch's is told by its own step (services/late_scratch_flow.py), through the
+same `tell`.
 """
 
 from __future__ import annotations
 
-import asyncio
-from typing import Any, Callable
+from typing import Any, Callable, Optional
+from uuid import uuid4
 
-from cv_core.logging import get_logger
-from db.base import run_db
-from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
+from cv_core import notifications
 from cv_core.db.models.teams import Team
-from cv_core.db.models.users import User
+from cv_core.logging import get_logger
+from cv_core.notifications import Alert
+from db.base import run_db
 from schemas.scheduled_pickup import LaneNotice, PickupResult
-from services.notification_service import NotificationService
+from services import notifier_client
 
 log = get_logger("flow_emails")
 
-# Outcomes that end a pickup, and get an email
+# Outcomes that end a pickup, and are told
 SETTLED_OUTCOMES = frozenset({"executed", "skipped", "failed", "expired"})
 
 
-def recipient(user_id: int, team_id: int):
-    """(user, team, prefs) for the email, or None when the row's owner is gone.
+def _team(team_id: int) -> Optional[Team]:
+    return Team.get_or_none(Team.team_id == team_id)
 
-    The address is the one lineup alerts use for the team: the team's override email where it sets
-    one, else the account preference's, else (NotificationService._recipient) the account's."""
-    user = User.get_or_none(User.user_id == user_id)
-    team = Team.get_or_none(Team.team_id == team_id)
-    if user is None or team is None:
-        return None
-    prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)
-    team_pref = NotificationTeamPreference.get_or_none(
-        (NotificationTeamPreference.user == user_id) & (NotificationTeamPreference.team_id == team_id)
-    )
-    if team_pref is not None and team_pref.email is not None:
-        prefs = team_pref  # the notification service reads only prefs.email
-    return user, team, prefs
+
+async def tell(what: str, user_id: int, team_id: int, key: str, words: Callable[[Team], Alert], **ids: Any) -> bool:
+    """Tell a team's owner one thing, in the `words` for the team. True when an email or a push went. `what` starts the
+    names of its log lines and `ids` go in them; `key` is the alert's own (notifier_client.alert)."""
+    try:
+        team = await run_db("flow_emails.team", _team, team_id)
+        if team is None:
+            log.warning(f"{what}_email_no_recipient", user_id=user_id, team_id=team_id, **ids)
+            return False
+        sent = await notifier_client.alert(user_id, key, words(team))
+    except Exception as exc:  # the team's query, or the words
+        log.warning(f"{what}_email_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}", **ids)
+        return False
+    if not sent.success:
+        log.warning(f"{what}_email_failed", team_id=team_id, error=sent.error, **ids)
+    # Picked Off for this kind of alert: nothing was sent, and nothing failed
+    return sent.success and not sent.muted
 
 
 async def pickup_result(result: PickupResult) -> bool:
-    """Tell the owner what became of a pickup. True when an email (or push) went."""
+    """Tell the owner what became of a pickup. True when an email or a push went."""
     desk_only = result.lane is not None and result.lane.notify == "desk"
     if result.outcome not in SETTLED_OUTCOMES or desk_only:
         return False
-    return await _email("scheduled_pickup", result.team_id, result.user_id,
-                        NotificationService().send_scheduled_pickup_result, result.model_dump(mode="json"),
-                        pickup_id=result.pickup_id)
+    return await tell("scheduled_pickup", result.user_id, result.team_id, f"pickup/{result.pickup_id}/{result.outcome}",
+                      lambda team: notifications.scheduled_pickup(team, result.model_dump(mode="json")),
+                      pickup_id=result.pickup_id)
 
 
 async def lane_notice(notice: LaneNotice) -> bool:
-    """Tell the owner what a lane's decision came to. True when an email (or push) went."""
+    """Tell the owner what a lane's decision came to. True when an email or a push went."""
     if notice.notify == "desk":
         return False
-    return await _email("stream_lane", notice.team_id, notice.user_id,
-                        NotificationService().send_stream_lane_notice, notice.model_dump(mode="json"),
-                        lane_id=notice.lane_id)
-
-
-async def _email(what: str, team_id: int, user_id: int, send: Callable[..., Any], body: dict[str, Any],
-                 **ids: Any) -> bool:
-    """The recipient's queries run on a pooled connection (run_db); the send itself is an outside call,
-    off the loop."""
-    try:
-        found = await run_db("flow_emails.recipient", recipient, user_id, team_id)
-        if found is None:
-            log.warning(f"{what}_email_no_recipient", user_id=user_id, team_id=team_id, **ids)
-            return False
-        user, team, prefs = found
-        sent = await asyncio.to_thread(send, user, team, body, prefs=prefs)
-    except Exception as exc:  # the recipient's queries, or rendering the email
-        log.warning(f"{what}_email_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}", **ids)
-        return False
-    if sent.muted:
-        return False  # the owner picked Off for this kind of alert: nothing was sent, and nothing failed
-    if not sent.success:
-        log.warning(f"{what}_email_failed", team_id=team_id, error=sent.error, **ids)
-    return sent.success
+    # A name of its own each time: a lane that was resumed may pause again the same day, for the same reason
+    return await tell("stream_lane", notice.user_id, notice.team_id, f"lane/{notice.lane_id}/{uuid4()}",
+                      lambda team: notifications.stream_lane(team, notice.model_dump(mode="json")), lane_id=notice.lane_id)

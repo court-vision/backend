@@ -69,8 +69,7 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from functools import partial
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import httpx
 import pytz
@@ -527,9 +526,11 @@ class ScheduledPickupService:
 
     @staticmethod
     async def schedule(team, league_info: LeagueInfo, req: SchedulePickupReq, *,
-                       by_autopilot: bool = False) -> ScheduledPickupResp:
+                       by_autopilot: bool = False, before_send: Optional[Callable[[int], Awaitable[None]]] = None
+                       ) -> ScheduledPickupResp:
         """`by_autopilot`: Dime schedules its own chip (services/ai/acting.py), through every check
-        made here; the pickup is marked so, and the executor's writes for it are source autopilot."""
+        made here; the pickup is marked so, and the executor's writes for it are source autopilot.
+        `before_send(pickup_id)` runs before the pickup's command goes out."""
         if not settings.roster_writes_enabled:
             raise RosterWriteDisabled()
         adapter = get_provider_adapter(league_info.provider)
@@ -582,12 +583,8 @@ class ScheduledPickupService:
         )
         # The Pickup object stores the row and times its attempts
         from services import pickup_flow
-        name_pickup = None
-        if req.proposal_id is not None and by_autopilot:
-            from services.ai import proposals
-            name_pickup = partial(proposals.name_pickup, req.proposal_id)
         stored = await pickup_flow.schedule(SchedulePickup(user_id=team.user_id, team_id=team.team_id, **fields),
-                                            name_pickup)
+                                            before_send)
         log.info("scheduled_pickup_created", team_id=team.team_id, pickup_id=stored.id, add=add, drop=drop,
                  day=day, nba_date=nba_date.isoformat(), rule=window.rule,
                  not_before_at=window.not_before_at.isoformat())
