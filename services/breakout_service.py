@@ -26,6 +26,7 @@ Until 2026-12 it read nba.breakout_candidates, which the data platform's
 breakout detection still writes; nothing here reads that table any more.
 """
 
+import time
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Iterable, Mapping, Optional
@@ -197,6 +198,7 @@ def _ask_engine(reads: Reads) -> Optional[dict[int, features.ProjectedNight]]:
         # the split of each night's minutes by absent teammate (the engine's step 4a)
         "owed": True,
     }
+    started = time.perf_counter()
     try:
         if not optimizer_client.enabled():
             raise RuntimeError("the features service is not set up")
@@ -210,8 +212,9 @@ def _ask_engine(reads: Reads) -> Optional[dict[int, features.ProjectedNight]]:
         out = {row["player_id"]: row["nights"][0] for row in answer["players"]
                if row["nights"] and not row.get("absent")}
     except Exception as exc:
-        optimizer_client.answer_failed(ENDPOINT, exc, ctx)
+        optimizer_client.answer_failed(ENDPOINT, exc, ctx, optimizer_client.since(started))
         return None
+    optimizer_client.answered(ENDPOINT, optimizer_client.since(started), optimizer_client.own_ms(answer))
     # `basis` says whether the engine has rerun since the morning ("rerun") or not ("morning")
     log.info("breakout_engine_read", players=len(out), engine_version=state["version"],
              basis=state["basis"], as_of=as_of.isoformat())

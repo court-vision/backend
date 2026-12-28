@@ -98,7 +98,6 @@ if TYPE_CHECKING:  # pragma: no cover
     from services.draft_board_engine import BoardFacts
     from services.scoring.resolver import ResolvedScoring
 
-KIND = features.DRAFT_MOCK.name
 # How many times an advance reads the room, decides and tries to write before it gives up: the
 # write is refused when the room changed between the read and the lock.
 ATTEMPTS = 3
@@ -387,12 +386,10 @@ class DraftMockService:
         pool = plan.pool
         context = {"session_id": plan.session_id}
         body = await run_cpu("draft_mock.request", request_of, plan, until)
-        answer = await asyncio.to_thread(fantasy_client.answer, features.DRAFT_MOCK, body, context)
-        try:
-            result = result_of(plan, until, body, answer)
-        except ValueError as exc:
-            raise fantasy_client.failed(KIND, exc, context) from None
-        return MockDecision(result=result, fallback=pool.fallback, market_as_of=pool.market_as_of)
+        run: list[MockResult] = []
+        await asyncio.to_thread(fantasy_client.answer, features.DRAFT_MOCK, body, context,
+                                check=lambda found: run.append(result_of(plan, until, body, found)))
+        return MockDecision(result=run[0], fallback=pool.fallback, market_as_of=pool.market_as_of)
 
     @staticmethod
     def _write(

@@ -14,6 +14,7 @@ and the sheet shows none: the backend never works one out itself.
 from __future__ import annotations
 
 import asyncio
+import time
 from datetime import date
 from typing import Optional
 
@@ -105,8 +106,14 @@ async def with_chances(history: list[GameScoreSnapshot], *, game_id: str, game_d
     try:
         sides = await run_db("games.chance_records", records, season, game_date, home, away)
         body: features.ChanceRequest = {"home": sides[home], "away": sides[away], "moments": moments(history)}
-        answer = await asyncio.to_thread(optimizer_client.post, features.GAMES_CHANCE, body, TIMEOUT)
-        chances = _chances(answer, len(history))
+        started = time.perf_counter()
+        try:
+            answer = await asyncio.to_thread(optimizer_client.post, features.GAMES_CHANCE, body, TIMEOUT)
+            chances = _chances(answer, len(history))
+        except Exception as exc:
+            optimizer_client.unanswered(features.GAMES_CHANCE.name, exc, {"game": game_id}, optimizer_client.since(started))
+            raise
+        optimizer_client.answered(features.GAMES_CHANCE.name, optimizer_client.since(started), optimizer_client.own_ms(answer))
     except DB_RUNTIME_ERRORS:
         raise
     except Exception as exc:

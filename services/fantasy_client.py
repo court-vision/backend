@@ -16,8 +16,8 @@ matchup's lanes, with your players' points per game beside them).
 - `answer(route, body)` asks one of the service's routes (`typestry.features`: the route's constant
   carries its path, its body's type and its answer's, off the service's own contract). When the
   service isn't set up (`optimizer_client.enabled`), has no engine state (503) or the call fails, it
-  raises `unavailable()` (503, `PRICING_UNAVAILABLE`): logged `optimizer_answer_failed` and a
-  `failed` row in ops.optimizer_shadows, both under the route's name. An answer that isn't the
+  raises `unavailable()` (503, `PRICING_UNAVAILABLE`): logged `optimizer_answer_failed` and a failed
+  point of the metric `features.answer`, both under the route's name. An answer that isn't the
   contract's is a failed call. Nothing works it out in Python any more (step 7c): a desk shows the
   error, Dime says it couldn't price, a job skips the team. A move the league can't take comes back
   422 with the league's own code and message, raised as the same `BadRequestError`. A caller's
@@ -253,6 +253,7 @@ def word(text: Optional[str]) -> Any:
 
 unavailable = optimizer_client.unavailable
 failed = optimizer_client.failed
+failed_here = optimizer_client.failed_here
 Paused = optimizer_client.Paused
 
 
@@ -270,6 +271,7 @@ def answer[Takes, Answers](route: Route[Takes, Answers], body: Takes, context: O
     started = time.perf_counter()
     try:
         result = optimizer_client.post(route, body, TIMEOUTS.get(route, TIMEOUT))
+        rust_ms = optimizer_client.since(started)       # reading what it says is our own time
         engine = _engine(result)
         if engine is None and route in NEEDS_ENGINE:
             raise ValueError("an answer without its engine state")
@@ -280,19 +282,21 @@ def answer[Takes, Answers](route: Route[Takes, Answers], body: Takes, context: O
     except httpx.HTTPStatusError as exc:
         refused = _refused(exc.response)
         if refused is not None:
+            optimizer_client.answered(route.name, optimizer_client.since(started))
             raise BadRequestError(*refused) from None
-        optimizer_client.answer_failed(route.name, exc, ctx)
+        optimizer_client.answer_failed(route.name, exc, ctx, optimizer_client.since(started))
         if on_failure is not None:
             on_failure(exc)
         raise unavailable() from None
     except Exception as exc:
-        optimizer_client.answer_failed(route.name, exc, ctx)
+        optimizer_client.answer_failed(route.name, exc, ctx, optimizer_client.since(started))
         if on_failure is not None:
             on_failure(exc)
         raise unavailable() from None
-    rust_ms = (time.perf_counter() - started) * 1000
+    service_ms = optimizer_client.own_ms(result)
+    optimizer_client.answered(route.name, rust_ms, service_ms)
     log.info("optimizer_answered", endpoint=route.name, rust_ms=round(rust_ms, 1),
-             service_ms=optimizer_client.own_ms(result), **_size(body),
+             service_ms=service_ms, **_size(body),
              engine_as_of=engine["as_of"] if engine else None, engine_version=engine["version"] if engine else None,
              **ctx)
     return result
