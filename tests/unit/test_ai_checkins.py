@@ -18,6 +18,7 @@ from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from services import ask_flow, checkin_flow, team_flow
 from services.ai import (
+    acting,
     agent,
     asks,
     automations,
@@ -512,7 +513,8 @@ def starting(monkeypatch):
     monkeypatch.setattr(settings, "autopilot_checkin_timeout_seconds", 60.0)
     state = SimpleNamespace(reservation=55, claim=7, cancelled=[], released=[], settled=[], claims=[],
                             created=[], launched=[], header_error=None, autopilot=None, holds=[], kept=[], keeps=True,
-                            create_error=None, row=None, given_back=[], calls=[], ask=None, events=[], handed=[])
+                            create_error=None, row=None, given_back=[], calls=[], ask=None, events=[], handed=[],
+                            looked_up=[])
 
     async def autopilot_row(team_id):
         return state.autopilot
@@ -560,7 +562,11 @@ def starting(monkeypatch):
     async def ask_of(checkin_ids):
         return {i: state.ask for i in checkin_ids if state.ask is not None}
 
+    async def settle_cut_off(checkin):
+        state.looked_up.append((checkin.id, checkin.runs))
+
     async def calls_so_far(checkin_id):
+        assert state.looked_up, "what became of the first run's moves is looked up before the second is told of them"
         return state.calls
 
     async def hand_over(checkin_id, reservation_id):
@@ -595,6 +601,7 @@ def starting(monkeypatch):
     monkeypatch.setattr(conversations, "keep", keep)
     monkeypatch.setattr(events, "release", give_back)
     monkeypatch.setattr(checkins, "_events_of", events_of)
+    monkeypatch.setattr(acting, "settle_cut_off", settle_cut_off)
     monkeypatch.setattr(checkins, "_calls_so_far", calls_so_far)
     monkeypatch.setattr(asks, "_of_checkins", ask_of)
     monkeypatch.setattr(checkin_flow, "hand_over", hand_over)
@@ -715,6 +722,7 @@ class TestTheStep:
         assert "cut it off" not in turn.message
         # Its own claim on the conversation, not a second one's
         assert [c for c, _ in starting.kept] == [31]
+        assert starting.looked_up == []         # nothing was sent before it
 
     def test_a_second_run_is_told_what_the_first_decided_and_pays_for_itself(self, starting):
         starting.reservation = 56
@@ -732,6 +740,7 @@ class TestTheStep:
     def test_a_third_run_isn_t_begun(self, starting, freed, looks):
         assert self._go(starting, runs=3) == "failed"
         assert starting.settled == [(7, "failed", "cut_off", None, 0)] and starting.launched == []
+        assert starting.looked_up == [(7, 3)]           # what the second run sent still counts as a move
         # Its conversation is given back, and what waited goes on. Not its events: they would only start another
         # check-in to die on. The first run's budget stays charged: what that one had spent, nobody knows
         assert (starting.cancelled, starting.given_back, starting.released) == ([], [], [(31, True)])
