@@ -5,8 +5,8 @@ Each step is counted here by the code that does it and not by a page, so an ad b
 up. A person counts at a step the first time only: when what they just made is the only one they have. Somebody who
 removes their only team and adds another counts twice, which is rare enough.
 
-The daily totals say how many took a step that day. How many went on from one to the next is read by putting the totals of
-two steps side by side: a guest who signs up gets a new user, so the two are never tied to each other.
+No point says who it was, as the privacy page promises, so how many went on from one step to the next is read by putting
+their totals side by side.
 """
 
 from __future__ import annotations
@@ -45,13 +45,12 @@ def guest_started(visitor: str) -> None:
     STEPS.ok(step=GUEST, once=visitor)
 
 
-def guest_signed_in(user_id: int) -> None:
-    """`user_id` is the guest's."""
-    STEPS.ok(step=SIGNED_IN, once=str(user_id))
+def guest_signed_in() -> None:
+    STEPS.ok(step=SIGNED_IN)
 
 
-def account_made(user_id: int) -> None:
-    STEPS.ok(step=ACCOUNT, user=user_id)
+def account_made() -> None:
+    STEPS.ok(step=ACCOUNT)
 
 
 def _on_the_side(count: Callable[P, None]) -> Callable[P, None]:
@@ -70,14 +69,14 @@ def _on_the_side(count: Callable[P, None]) -> Callable[P, None]:
 @_on_the_side
 def team_made(user_id: int) -> None:
     if _only_one(Team.select(Team.team_id).where((Team.user_id == user_id) & of_an_account())):
-        STEPS.ok(step=TEAM, user=user_id)
+        STEPS.ok(step=TEAM)
 
 
 @_on_the_side
 def connection_made(user_id: int, provider: str) -> None:
     if provider == "espn" and _only_one(ProviderConnection.select(ProviderConnection.id).where(
             (ProviderConnection.user == user_id) & (ProviderConnection.provider == provider))):
-        STEPS.ok(step=ESPN, user=user_id)
+        STEPS.ok(step=ESPN)
 
 
 @_on_the_side
@@ -90,7 +89,7 @@ def move_sent(audit_id: int) -> None:
     theirs = Team.select(Team.team_id).where(Team.user_id == move.user_id)
     if _only_one(RosterMove.select(RosterMove.id).where(
             RosterMove.team.in_(theirs) & RosterMove.source.in_(BY_HAND) & RosterMove.status.in_(SENT))):
-        STEPS.ok(step=MOVE, user=move.user_id)
+        STEPS.ok(step=MOVE)
 
 
 def _only_one(rows) -> bool:

@@ -39,7 +39,9 @@ def steps():
     def of(do, *args, **kwargs) -> list[str]:
         with recording() as points:
             do(*args, **kwargs)
-        return [p["subject"] for p in points if p["metric"] == "signup.step"]
+        counted = [p for p in points if p["metric"] == "signup.step"]
+        assert all("labels" not in p for p in counted)       # never who
+        return [p["subject"] for p in counted]
     return of
 
 
@@ -108,5 +110,5 @@ def test_a_guest_counts_once_a_day_and_when_they_sign_in_and_never_as_somebody_w
     limiter.reset()
     counted = [p for p in points if p["metric"] == "signup.step"]
     assert [p["subject"] for p in counted] == [signup_steps.GUEST, signup_steps.GUEST, signup_steps.SIGNED_IN]
-    assert counted[0]["id"] == counted[1]["id"] and "labels" not in counted[0]
+    assert counted[0]["id"] == counted[1]["id"] and not any("labels" in p for p in counted)
     assert Guest.select().count() == 0

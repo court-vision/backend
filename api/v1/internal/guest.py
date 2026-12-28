@@ -24,5 +24,5 @@ async def forget_guest(
     if not await run_db("guests.forget", guests.forget, user.user_id):
         raise NotFoundError("GUEST_NOT_FOUND", "There is no guest to forget")
     if signed_in:
-        signup_steps.guest_signed_in(user.user_id)
+        signup_steps.guest_signed_in()
     return GuestForgetResp(status=ApiStatus.SUCCESS, message="Forgotten", data=True)

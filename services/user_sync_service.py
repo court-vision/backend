@@ -105,7 +105,7 @@ class UserSyncService:
                     password=None,  # Clerk handles authentication, no local password needed
                     created_at=datetime.now()
                 )
-            signup_steps.account_made(user.user_id)
+            signup_steps.account_made()
             return user
         except IntegrityError:
             user = User.select().where(User.clerk_user_id == clerk_user_id).first()
