@@ -9,6 +9,7 @@ closes. FastAPI hands a body of that kind over unread, and the beacon's model re
 from typing import Any, AsyncGenerator, Callable, Coroutine
 
 from fastapi import HTTPException, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
 # Bytes per beacon. The longest that a page of ours sends, a hundred timings, is about 10 KB.
@@ -37,6 +38,10 @@ class BeaconRoute(APIRoute):
         handle = super().get_route_handler()
 
         async def handle_beacon(request: Request) -> Response:
-            return await handle(_Beacon(request.scope, request.receive))
+            try:
+                return await handle(_Beacon(request.scope, request.receive))
+            except RequestValidationError:
+                # No body at all, or one labelled JSON that isn't: FastAPI turns it away before the model can
+                return Response(status_code=204)
 
         return handle_beacon

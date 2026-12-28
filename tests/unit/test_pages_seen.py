@@ -106,7 +106,7 @@ def test_what_somebody_makes_up_gets_no_place_of_its_own(post):
 
 
 @pytest.mark.parametrize("body", [
-    b"not json", b"\xff\xfe", b"[]", b"{}", json.dumps(_seen(who="admin")).encode(),
+    b"", b"not json", b"\xff\xfe", b"[]", b"{}", json.dumps(_seen(who="admin")).encode(),
     json.dumps(_seen(device="fridge")).encode(), json.dumps(_seen(speeds={})).encode(), b"[" * 15_000 + b"]" * 15_000,
 ])
 def test_a_body_that_is_no_beacon_keeps_nothing(post, body):

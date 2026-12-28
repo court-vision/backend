@@ -2,8 +2,11 @@
 How far people get, from a look at their league to a move on their own team (Backboard row `website-analytics`).
 
 Each step is counted here by the code that does it and not by a page, so an ad blocker hides none and nobody can make one
-up. A person counts at a step the first time only: when what they just made is the only one they have. Somebody who
-removes their only team and adds another counts twice, which is rare enough.
+up, but for `guest_signed_in`: that a guest ended by signing in is their page's word, once for each guest.
+
+A person counts at a step the first time only: when what they just made is the only one they have. That is a look and no
+lock, since nobody's move should wait for a count. So somebody who removes their only team and adds another counts twice,
+and of two first times in the same instant both may count, or neither.
 
 No point says who it was, as the privacy page promises, so how many went on from one step to the next is read by putting
 their totals side by side.
