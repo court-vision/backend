@@ -278,7 +278,7 @@ def roster(*, edwards_value=20.0, edwards_status=None):
     return state([jokic, edwards])
 
 
-CHECKIN = SimpleNamespace(id=9, team_id_id=21)
+CHECKIN = SimpleNamespace(id=9, team_id_id=21, runs=1)
 
 
 @pytest.fixture
@@ -348,7 +348,7 @@ def h(monkeypatch):
         h.reads.append("board")
         return h.board
 
-    async def send(team, league_info, r):
+    async def send(team, league_info, r, checkin):
         h.sends.append(r.id)
         await asyncio.sleep(0)            # let anything running alongside go first
         if h.raises is not None:
@@ -651,6 +651,12 @@ class TestAutoPause:
         h.rows[33] = prop(id=33, state="shadow")
         assert commit(33) == acting.Verdict("review") and h.sends == [31, 32]
 
+    def test_a_run_that_was_taken_over_sends_and_records_nothing(self, h):
+        h.raises = proposals.TakenOver("check-in 9 has had a run since 1")
+        v = commit()
+        assert (v.level, v.outcome, v.paused) == ("ai", None, None) and "nothing was sent" in v.message
+        assert h.recorded == [] and h.emails == [] and h.autopilot.paused_at is None
+
     def test_a_credential_error_pauses_at_once(self, h):
         h.raises = ProviderAuthError("espn")
         v = commit()
@@ -701,12 +707,12 @@ def routes(monkeypatch):
     async def board(team, league_info, scoring_period_id=None):
         return roster()
 
-    async def apply(team, league_info, req, *, source="manual"):
-        calls.append(("apply", req, source))
+    async def apply(team, league_info, req, *, source="manual", before_send=None):
+        calls.append(("apply", req, source, before_send))
         return SimpleNamespace(message="Added Kawhi Leonard", data=SimpleNamespace(audit_id=88))
 
-    async def schedule(team, league_info, req, *, by_autopilot=False):
-        calls.append(("schedule", req, by_autopilot))
+    async def schedule(team, league_info, req, *, by_autopilot=False, before_send=None):
+        calls.append(("schedule", req, by_autopilot, before_send))
         return SimpleNamespace(message="Scheduled", data=None)
 
     async def holds(team, proposal_id, now=None, *, by="user"):
@@ -727,21 +733,25 @@ def routes(monkeypatch):
 
 class TestSend:
     def test_a_transaction_goes_through_the_user_s_route_on_the_fresh_board_as_dime_s(self, routes):
-        message, audit_id = run(acting._send(TEAM, LEAGUE, prop(state="proposed")))
+        message, audit_id = run(acting._send(TEAM, LEAGUE, prop(state="proposed"), CHECKIN))
         assert (message, audit_id) == ("Added Kawhi Leonard", 88)
-        (_, req, source), = routes
+        (_, req, source, before_send), = routes
         assert (req.add_player_id, req.drop_player_id, req.proposal_id, req.roster_version) == (KAWHI, EDWARDS, 31, "v1")
         assert source == "autopilot"
+        # Named on its chip before it goes out, by this run of the check-in
+        assert (before_send.func, before_send.args) == (proposals.name_write, (31, 9, 1))
 
     def test_a_scheduled_pickup_is_marked_as_dime_s(self, routes):
-        run(acting._send(TEAM, LEAGUE, prop(state="proposed", kind="scheduled", nba_date=TOMORROW, scoring_period_id=3)))
-        (_, req, by_autopilot), = routes
+        run(acting._send(TEAM, LEAGUE, prop(state="proposed", kind="scheduled", nba_date=TOMORROW, scoring_period_id=3),
+                         CHECKIN))
+        (_, req, by_autopilot, before_send), = routes
         assert req.scoring_period_id == 3 and req.proposal_id == 31 and by_autopilot is True
+        assert (before_send.func, before_send.args) == (proposals.name_pickup, (31, 9, 1))
 
     def test_steering_chips_are_applied_as_dime(self, routes):
-        msg, _ = run(acting._send(TEAM, LEAGUE, prop(kind="steer", action={"holds": [{}], "clear": [{}, {}]})))
+        msg, _ = run(acting._send(TEAM, LEAGUE, prop(kind="steer", action={"holds": [{}], "clear": [{}, {}]}), CHECKIN))
         assert msg == "Set 1 hold(s), cleared 2" and routes[-1] == ("holds", 31, "dime")
-        run(acting._send(TEAM, LEAGUE, prop(kind="lane", action={"op": "stop", "lane_id": 5})))
+        run(acting._send(TEAM, LEAGUE, prop(kind="lane", action={"op": "stop", "lane_id": 5}), CHECKIN))
         assert routes[-1] == ("stop", 5, 31, "dime")
 
     def test_a_lineup_already_set_on_espn_is_sent_and_still_pins_its_bench_as_dime_s(self, routes, monkeypatch):
@@ -757,7 +767,7 @@ class TestSend:
         monkeypatch.setattr(proposals, "live_moves", lambda board, row: [])
         monkeypatch.setattr(proposals, "mark_sent", mark_sent)
         monkeypatch.setattr(steering, "pin_benched", pin)
-        msg, audit_id = run(acting._send(TEAM, LEAGUE, prop(kind="lineup", scoring_period_id=1)))
+        msg, audit_id = run(acting._send(TEAM, LEAGUE, prop(kind="lineup", scoring_period_id=1), CHECKIN))
         assert (msg, audit_id) == ("The lineup was already set this way on ESPN", None)
         assert done == [("sent", 31), ("pinned", 31, "dime")]
         assert not routes                                             # nothing went to ESPN

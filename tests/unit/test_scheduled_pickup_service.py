@@ -1044,11 +1044,10 @@ def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(sched
     async def mark_sent(proposal_id, *, audit_id=None, pickup_id=None, now=None):
         seen.sent.append((proposal_id, audit_id, pickup_id))
 
-    async def name_pickup(proposal_id, pickup_id):
-        seen.named.append((proposal_id, pickup_id, len(h.flow_writes)))
+    async def name(pickup_id):
+        seen.named.append((pickup_id, len(h.flow_writes)))
     monkeypatch.setattr(proposals, "for_send", for_send)
     monkeypatch.setattr(proposals, "mark_sent", mark_sent)
-    monkeypatch.setattr(proposals, "name_pickup", name_pickup)
 
     resp = schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, proposal_id=31))
 
@@ -1062,13 +1061,13 @@ def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(sched
     assert len(h.flow_writes) == 1 and len(seen.sent) == 1
 
     schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3))
-    assert len(seen.for_send) == 2 and len(seen.sent) == 1 and len(h.flow_writes) == 2 and seen.named == []
+    assert len(seen.for_send) == 2 and len(seen.sent) == 1 and len(h.flow_writes) == 2
 
     # One Dime sends itself is named on its chip before the command goes out
     seen.refuse = None
     schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, proposal_id=32),
-             by_autopilot=True)
-    assert seen.named == [(32, 7, 2)] and len(h.flow_writes) == 3
+             by_autopilot=True, before_send=name)
+    assert seen.named == [(7, 2)] and len(h.flow_writes) == 3
 
 
 @pytest.mark.unit
