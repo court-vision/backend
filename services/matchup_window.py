@@ -3,7 +3,7 @@ Which day of live stats belongs on top of the stored matchup baseline.
 
 The live matchup score is `baseline + overlay`, where the baseline is the
 provider's materialized `totalPoints` snapshotted into
-`stats_s2.daily_matchup_scores` and the overlay is one day of
+`league.daily_matchup_scores` and the overlay is one day of
 `nba.live_player_stats`.
 
 The whole decision rests on one invariant:

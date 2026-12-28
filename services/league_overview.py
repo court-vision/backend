@@ -11,7 +11,7 @@ mRoster only when rosters are asked for), plain rows out. `read_league` makes th
 values rostered players the way every Court Vision surface does (the league's
 own scoring, from our stored stats).
 
-League activity makes no ESPN call at all. usr.move_outcomes already holds
+League activity makes no ESPN call at all. league.move_outcomes already holds
 every team's adds and drops, read off the nightly roster snapshots
 (services/move_ledger.py), so `read_activity` only regroups them: who moved,
 how often, at which positions, and whether the player is still there. It runs

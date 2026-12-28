@@ -480,7 +480,7 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
                                               │  reads
                                    ┌──────────▼──────────┐
                                    │     PostgreSQL        │
-                                   │  nba.* + stats_s2.*  │
+                                   │ nba league usr ops   │
                                    └──────────▲──────────┘
                                               │  writes
                                    ┌──────────┴──────────┐

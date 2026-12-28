@@ -2,7 +2,7 @@
 Lineup snapshots, read side: a team's roster and slots as they stood on a
 finished ESPN day.
 
-usr.lineup_snapshots is written nightly by data-platform (one capture per
+league.lineup_snapshots is written nightly by data-platform (one capture per
 league, every team in it); this module reads it and, when a day has no row yet
 — last night before the pipeline ran, a league added mid-season — reads the
 same day live from ESPN's own per-day history (`?scoringPeriodId=N`, which
