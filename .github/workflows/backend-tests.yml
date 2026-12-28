@@ -64,8 +64,8 @@ jobs:
       - name: Nothing waits, and only a client goes outside
         run: |
           ruff check --output-format=github .
-          if git grep -nE 'noqa: TID251[[:space:]]*$' -- '*.py'; then
-            echo "::error::Say why, after noqa: TID251"
+          if git grep -n -e TID251 --and --not -e '# noqa: TID251 [A-Za-z]' -- '*.py'; then
+            echo "::error::Say why, after # noqa: TID251"
             exit 1
           fi
 
@@ -74,9 +74,9 @@ jobs:
       - name: Check the messages against the features service's contract
         run: pyright
 
-      - name: Run unit and API tests
+      - name: Run everything that needs no database
         run: |
-          python -m pytest -m "unit or api" -n auto --dist loadfile --cov=. --cov-report=term-missing --cov-report=xml
+          python -m pytest -m "not integration" -n auto --dist loadfile --cov=. --cov-report=term-missing --cov-report=xml
 
       - name: Upload coverage artifact
         if: always()

@@ -104,7 +104,7 @@ async def lifespan(app: FastAPI):
         if settings.request_timings_enabled:
             timings = asyncio.create_task(request_timings.keep_writing())  # noqa: TID251 goes with the old timing tables
             # Each worker's round trip to Postgres and Redis, for the timings' wire estimate.
-            trips = asyncio.create_task(round_trips.keep_measuring())  # noqa: TID251 goes with the old timing tables
+            trips = asyncio.create_task(round_trips.keep_measuring())  # noqa: TID251 a loop that nothing ends yet (services/round_trips.py)
         # Failed calls to the features service, for the same page (services/optimizer_shadows.py).
         shadows = asyncio.create_task(optimizer_shadows.keep_writing())  # noqa: TID251 goes with the old timing tables
         # Each worker process sends its own points to the metrics proxy.

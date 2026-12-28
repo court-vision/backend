@@ -25,6 +25,7 @@ external = ["E", "F", "BLE"] # the older notes, for linters that don't run here
 # What goes on after the answer
 "asyncio.create_task".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
 "asyncio.ensure_future".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
+"fastapi.background".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
 "fastapi.BackgroundTasks".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
 "starlette.background".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
 "threading.Thread".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
