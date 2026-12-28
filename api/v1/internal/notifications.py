@@ -12,12 +12,10 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from cv_core.alert_channels import check_channels, parse_channels
-from cv_core.web_push import is_push_endpoint, vapid_public_key
 from fastapi import APIRouter, Depends
 
 from api.deps import UserContext, get_db_user
 from cv_core.errors import BadRequestError, NotFoundError
-from core.settings import settings
 from db.base import db, db_operation, run_db
 from cv_core.db.models.teams import Team
 from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference, PushSubscription
@@ -40,8 +38,8 @@ from schemas.notifications import (
     PushTestResponse,
 )
 from services import settings_flow
-from cv_core.notifications import PUSH_URL_TEAM
-from services.notification_service import NotificationService
+from services.notifier_client import push_key, try_device
+from services.push_endpoints import is_push_endpoint
 
 # Devices an account keeps; turning push on in one more drops the oldest
 MAX_PUSH_DEVICES = 10
@@ -198,18 +196,8 @@ async def delete_team_preference(
 
 
 # ------------------------------- push devices ------------------------------- #
-
-
-def _public_key() -> Optional[str]:
-    """The browser's applicationServerKey, derived from the server's VAPID key; None without one (or
-    with one that can't be read: push stays off rather than failing the Account desk)."""
-    key = settings.vapid_private_key
-    if key is None:
-        return None
-    try:
-        return vapid_public_key(key.get_secret_value())
-    except Exception:
-        return None
+# `public_key` is what a browser subscribes with, None while push is off. It is a dependency, so it is read before the
+# route opens its database connection.
 
 
 def _device(row: PushSubscription) -> PushDeviceResp:
@@ -221,9 +209,8 @@ def _devices(user_id: int) -> list[PushSubscription]:
     return list(PushSubscription.select().where(PushSubscription.user == user_id).order_by(PushSubscription.id))
 
 
-def _state(user_id: int) -> PushStateResp:
+def _state(user_id: int, public_key: Optional[str]) -> PushStateResp:
     prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)
-    public_key = _public_key()
     return PushStateResp(
         enabled=public_key is not None,
         public_key=public_key,
@@ -234,21 +221,22 @@ def _state(user_id: int) -> PushStateResp:
 
 @router.get("/push", response_model=PushStateResponse)
 @db_operation("notifications.push_state")
-def get_push(user: UserContext = Depends(get_db_user)):
+def get_push(user: UserContext = Depends(get_db_user), public_key: Optional[str] = Depends(push_key)):
     """The account's push: whether the server can send it, the key a browser subscribes with, how its
     alerts go out (Email, Push or Both) and the devices that turned push on."""
-    return PushStateResponse(status=ApiStatus.SUCCESS, message="Push state", data=_state(user.user_id))
+    return PushStateResponse(status=ApiStatus.SUCCESS, message="Push state", data=_state(user.user_id, public_key))
 
 
 @router.post("/push/devices", response_model=PushStateResponse)
 @db_operation("notifications.push_add_device")
-def add_push_device(req: PushDeviceReq, user: UserContext = Depends(get_db_user)):
+def add_push_device(req: PushDeviceReq, user: UserContext = Depends(get_db_user),
+                    public_key: Optional[str] = Depends(push_key)):
     """Turn push on in this browser: store its subscription. The endpoint is the device, so the same
     browser subscribing again replaces its row (another account's included: the browser is now this
     one's, and starts afresh). The first device of an account that never picked a delivery sets Both,
     so nothing it got by email stops; the account keeps this device and its newest others, up to
     MAX_PUSH_DEVICES."""
-    if _public_key() is None:
+    if public_key is None:
         raise BadRequestError("PUSH_OFF", "Push alerts aren't switched on for Court Vision yet")
     if not is_push_endpoint(req.endpoint):
         raise BadRequestError("PUSH_ENDPOINT", "That isn't a browser push service's address")
@@ -290,19 +278,20 @@ def add_push_device(req: PushDeviceReq, user: UserContext = Depends(get_db_user)
             (NotificationPreference.user == user_id) & NotificationPreference.delivery.is_null()
         ).execute()
     return PushStateResponse(status=ApiStatus.SUCCESS, message="Push alerts on for this device",
-                             data=_state(user_id))
+                             data=_state(user_id, public_key))
 
 
 @router.post("/push/devices/remove", response_model=PushStateResponse)
 @db_operation("notifications.push_remove_device")
-def remove_push_device(req: PushEndpointReq, user: UserContext = Depends(get_db_user)):
+def remove_push_device(req: PushEndpointReq, user: UserContext = Depends(get_db_user),
+                       public_key: Optional[str] = Depends(push_key)):
     """Turn push off for one of the account's devices (the browser unsubscribes itself). The delivery
     stays as chosen: Push with no device left emails."""
     PushSubscription.delete().where(
         (PushSubscription.user == user.user_id) & (PushSubscription.endpoint == req.endpoint)
     ).execute()
     return PushStateResponse(status=ApiStatus.SUCCESS, message="Push alerts off for that device",
-                             data=_state(user.user_id))
+                             data=_state(user.user_id, public_key))
 
 
 def _test_targets(user_id: int, endpoint: Optional[str]) -> list[PushSubscription]:
@@ -313,23 +302,25 @@ def _test_targets(user_id: int, endpoint: Optional[str]) -> list[PushSubscriptio
 
 
 @router.post("/push/test", response_model=PushTestResponse)
-async def test_push(req: PushTestReq, user: UserContext = Depends(get_db_user)):
+async def test_push(req: PushTestReq, user: UserContext = Depends(get_db_user),
+                    public_key: Optional[str] = Depends(push_key)):
     """Send a test notification to one device (its endpoint) or every device of the account. A device
     its push service reports gone is dropped, as an alert's would be."""
-    if _public_key() is None:
+    if public_key is None:
         raise BadRequestError("PUSH_OFF", "Push alerts aren't switched on for Court Vision yet")
     devices = await run_db("notifications.push_test_targets", _test_targets, user.user_id, req.endpoint)
     if not devices:
         raise NotFoundError("PUSH_NO_DEVICE", "No device has push alerts on" if req.endpoint is None
                             else "Push alerts aren't on for this device")
-    service = NotificationService()
-    payload = service.test_payload(url=PUSH_URL_TEAM)
-    outcomes = await asyncio.to_thread(service.push_to, devices, payload)
+    took = await asyncio.gather(*(try_device(user.user_id, device.id) for device in devices))
     rows = await run_db("notifications.push_test_rows", _devices, user.user_id)
+    # One that didn't take it and whose row went with it is gone; the rest failed
+    left = {row.id for row in rows}
+    missed = [device.id for device, ok in zip(devices, took) if not ok]
     data = PushTestResp(
-        sent=sum(1 for o in outcomes if o.ok),
-        failed=sum(1 for o in outcomes if not o.ok and not o.gone),
-        gone=sum(1 for o in outcomes if o.gone),
+        sent=sum(took),
+        failed=sum(1 for device_id in missed if device_id in left),
+        gone=sum(1 for device_id in missed if device_id not in left),
         devices=[_device(row) for row in rows],
     )
     message = (f"Sent to {data.sent} device(s)" if data.sent

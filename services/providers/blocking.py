@@ -22,22 +22,16 @@ _executors: dict[str, ThreadPoolExecutor] = {}
 _capacity: dict[str, asyncio.Semaphore] = {}
 
 
-# Request-timing bucket per provider (core/request_timing.py); email is Resend.
+# Request-timing bucket per provider (core/request_timing.py)
 _BUCKETS = {"nba": "nba"}
 
 
 def _limit(provider: str) -> int:
-    return {
-        "nba": settings.nba_max_in_flight,
-        "email": settings.email_max_in_flight,
-    }.get(provider, settings.nba_max_in_flight)
+    return {"nba": settings.nba_max_in_flight}[provider]
 
 
 def start_blocking_provider_runtime() -> None:
-    # Email delivery remains synchronous, but has its own executor and its own
-    # limit so it can never consume the workers reserved for live NBA traffic.
-    for provider in ("nba", "email"):
-        _ensure_provider(provider)
+    _ensure_provider("nba")
 
 
 def _ensure_provider(provider: str) -> tuple[ThreadPoolExecutor, asyncio.Semaphore]:
