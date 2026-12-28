@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from core import inflight
 from cv_core.db.models.league_copies import LeagueCopy, LeagueCopyDay
 from cv_core.db.models.leagues import League
 from cv_core.db.models.teams import Team
@@ -40,6 +41,7 @@ def test_a_team_s_league_is_read_from_the_copy_once_a_look_has_stored_it(clean_t
 
     monkeypatch.setattr(league_reader.flows_client, "ask", a_look)
     monkeypatch.setattr(league_open.settings, "espn_year", 2027)
+    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(hours=1))   # no write a moment ago
     league_reader.clear()
     owned = SimpleNamespace(user_id=user.user_id, team_id=team.team_id,
                             league=SimpleNamespace(id=league.id, provider="espn", season=2027))

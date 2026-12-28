@@ -108,7 +108,7 @@ from schemas.week_desk import (
     WeekDeskReq,
     WeekDeskResp,
 )
-from services import fantasy_client, roster_protection, team_week, week_hold
+from services import fantasy_client, league_reader, roster_protection, team_week, week_hold
 from services.ai import proposals
 from services.fantasy_client import dumped
 from services.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
@@ -433,7 +433,7 @@ async def _today_plan(team: OwnedTeamContext, week: Week
     for; or why it couldn't be."""
     try:
         found = await LineupEditorService.plan_today(team, await load_owned_league_info(team),
-                                                     league_now=await team_week.read_league(team))
+                                                     league_now=await league_reader.read(team))
     except AppError as exc:
         return week, None, exc.message
     plan = found.data
@@ -481,7 +481,7 @@ async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
     found = await StreamerService.find_streamers(
         league_info=await load_owned_league_info(team), fa_count=POOL_SIZE, exclude_injured=True,
         mode=StreamerMode.WEEK if day is None else StreamerMode.DAILY, target_day=day, team_id=team.team_id,
-        league_now=await team_week.read_league(team))
+        league_now=await league_reader.read(team))
     rows = [dumped(f) for f in (found.data.streamers if found.data else [])]
     pool = pool_of(rows)
     if found.status == ApiStatus.SUCCESS:

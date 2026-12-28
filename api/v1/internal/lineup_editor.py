@@ -23,7 +23,7 @@ from schemas.lineup_editor import (
     LineupPlanResp,
     LineupStateResp,
 )
-from services import team_week
+from services import league_reader
 from services.daily_actions_service import DailyActionsService
 from services.lineup_editor_service import LineupEditorService
 
@@ -65,7 +65,7 @@ async def apply_lineup_moves(req: ApplyLineupMovesReq, team: OwnedTeamContext = 
 async def get_daily_actions(team: OwnedTeamContext = Depends(get_owned_team)):
     """Today's recommended roster actions (start / IR / pickup), each ready to stage. Never writes."""
     league_info = await load_owned_league_info(team)
-    return respond(await DailyActionsService.read(team, league_info, league_now=await team_week.read_league(team)))
+    return respond(await DailyActionsService.read(team, league_info, league_now=await league_reader.read(team)))
 
 
 @router.get("/{team_id}/availability", response_model=TeamAvailabilityResp)

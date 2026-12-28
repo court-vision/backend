@@ -120,8 +120,7 @@ def reads(monkeypatch):
     async def league_info(team):
         return SimpleNamespace(provider=state.provider, team_name="James's Finest Team", espn_team_id=1)
 
-    async def read_league(team, *, unless_just_moved=False):
-        assert unless_just_moved is True                    # the desk shows what a move just sent did
+    async def read_league(team):
         asked["league"] += 1
         return state.league
 

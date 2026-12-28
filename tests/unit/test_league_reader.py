@@ -94,6 +94,11 @@ def flows(monkeypatch):
     league_reader.clear()
 
 
+def a_write(monkeypatch, ago: float):
+    """The last write to a provider that this process knows of."""
+    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(seconds=ago))
+
+
 def read(team=None):
     return asyncio.run(league_reader.read(team or a_team()))
 
@@ -130,18 +135,27 @@ def test_a_check_too_long_ago_is_asked_for_again(flows):
     assert read() is not None and len(flows.asked) == 1
 
 
-@pytest.mark.parametrize("wrote, asked", [
-    (5, 0),         # the beat has looked since
-    (3.5, 1),       # it did by its own clock, which may be ahead of ours
-    (1, 1),
+@pytest.mark.parametrize("looked, asked", [
+    (3, 0),         # the beat has looked since
+    (10.5, 1),      # it did by its own clock, which may be ahead of ours
+    (12, 1),
 ])
-def test_a_look_counts_only_when_it_began_after_the_last_write(flows, wrote, asked, monkeypatch):
-    flows.look(ago=3)
-    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(seconds=wrote))
+def test_a_look_counts_only_when_it_began_after_the_last_write(flows, looked, asked, monkeypatch):
+    flows.look(ago=looked)
+    a_write(monkeypatch, ago=11)
 
     found = read()
 
     assert len(flows.asked) == asked and found.epoch == inflight.write_epoch()
+
+
+def test_for_a_few_seconds_after_a_write_every_page_reads_espn_itself(flows, monkeypatch):
+    """ESPN's answers can trail it, and a look that did would be kept for the pages after this one."""
+    flows.look()
+    a_write(monkeypatch, ago=9)
+
+    assert read() is None and flows.asked == []
+    assert flows.points == [("refused", league_reader.MOVED)] and flows.opened == [7]      # so the beat looks meanwhile
 
 
 def test_a_write_while_it_is_read_leaves_the_league_marked_as_from_before_it(flows, monkeypatch):
@@ -174,16 +188,11 @@ def test_when_espn_gives_no_answer_the_copy_isnt_passed_off_as_new(flows):
 
 
 def test_a_look_that_was_under_way_when_the_page_asked_isnt_taken_for_its_own(flows):
-    """It may have asked ESPN before the user's own move. Then the page's look gets no answer: the copy is newer than
-    the page found it, and still not new enough."""
-    inflight._bump_write_epoch()
+    """It may have asked ESPN before a move the user just made there. Then the page's look gets no answer: the copy is
+    newer than the page found it, and still not new enough."""
     flows.under_way, flows.espn_answers = datetime.now(timezone.utc) - timedelta(milliseconds=200), False
 
     assert read() is None and flows.points == [("failed", "the look was older than the page")]
-    assert read() is None and len(flows.asked) == 2         # nor does it stand for the next page
-
-    flows.espn_answers = True
-    assert read() is not None
 
 
 def test_a_copy_that_is_switched_off_is_no_failure(flows):
@@ -199,7 +208,6 @@ def test_a_league_without_a_copy_yet_gets_one_from_the_first_look(flows):
     assert read().payload["id"] == 7
 
     flows.exists = flows.espn_answers = False
-    inflight._bump_write_epoch()
     assert read() is None
 
 
@@ -255,28 +263,6 @@ def test_days_that_cant_be_read_are_read_from_espn(flows, monkeypatch):
 
     monkeypatch.setattr(league_reader.league_copy, "ahead", down)
     assert asyncio.run(read_now().day(TODAY + 1, OURS)) is None
-
-
-def test_a_desk_that_shows_its_own_move_reads_espn_for_a_few_seconds_after_it(flows, monkeypatch):
-    flows.look()
-    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(seconds=8))
-
-    assert asyncio.run(league_reader.read(a_team(), unless_just_moved=True)) is None
-    assert flows.points == [("refused", league_reader.MOVED)] and flows.asked == []
-    assert read() is not None                                       # the other pages have their own rule
-
-    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(seconds=11))
-    assert asyncio.run(league_reader.read(a_team(), unless_just_moved=True)) is not None
-
-
-def test_the_look_a_page_waited_for_after_a_write_stands_for_the_next_page_too(flows, monkeypatch):
-    """By the clocks alone it wouldn't yet: they may be a second apart."""
-    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc))
-
-    assert read() is not None and read() is not None and len(flows.asked) == 1
-
-    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc))        # another write
-    assert read() is not None and len(flows.asked) == 2
 
 
 def test_a_league_without_the_day_s_rosters_is_read_from_espn(flows, monkeypatch):

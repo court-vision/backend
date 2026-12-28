@@ -19,8 +19,9 @@ comes in the way of that, the answer is None and the caller reads ESPN, as it di
 turning the copy off (LEAGUES_IN_FLOWS on the flows service). A later day that is owed a look, since somebody in the
 league has made a move, is read from ESPN too.
 
-ESPN's own answers can trail a move by a second or so. A desk that shows what a move did right after it was sent says
-`unless_just_moved`, and reads ESPN itself for a few seconds, as services/write_readback.py does to confirm the move.
+ESPN's own answers can trail a move by a second or so. So for a few seconds after a write (JUST_MOVED) every page
+reads ESPN itself, as services/write_readback.py does to confirm the move: a look made then could keep the league as it
+was before the move, and what is kept of it (services/matchup_hold.py) is shown on several desks.
 
 Who gets it: an account's own team in the league, when the copy was last read with a sign-in of that same user, so
 nobody sees a league that their own sign-in no longer opens. Anyone else in the league reads ESPN with their own.
@@ -54,7 +55,7 @@ log = get_logger("league_reader")
 
 FRESH = timedelta(seconds=15)       # an open league is asked about every ten, and the look itself takes a moment
 APART = timedelta(seconds=1)        # how far our services' clocks may be apart, when a look is held against a write
-JUST_MOVED = timedelta(seconds=10)  # how long a desk that shows a move it sent reads ESPN itself
+JUST_MOVED = timedelta(seconds=10)  # how long every page reads ESPN itself after a write
 PATIENCE = 2.0                      # how long a page waits for a look: a third of a second as a rule
 REST = 30.0                         # and how long none waits again after a look that didn't come
 
@@ -119,19 +120,17 @@ ORDINARY = (OTHERS, NO_ANSWER, OFF, MOVED)
 
 # {league: until when nobody waits for a look at it (monotonic seconds), and why}
 _resting: dict[int, tuple[float, str]] = {}
-# {league: when this process last had it asked about, and the look that came}
-_looked: dict[int, tuple[datetime, datetime]] = {}
 
 
-async def read(team: OwnedTeamContext, *, unless_just_moved: bool = False) -> Optional[LeagueNow]:
-    """The team's league from our copy, as ESPN has it now; None when that can't be said, and, `unless_just_moved`,
-    for a few seconds after a move was sent from here (the module's docstring). Never raises."""
+async def read(team: OwnedTeamContext) -> Optional[LeagueNow]:
+    """The team's league from our copy, as ESPN has it now; None when that can't be said, and for a few seconds after a
+    write to a provider. Never raises."""
     league = team.league
     if not league_open.has_copy(league):
         return None
     started = time.perf_counter()
     try:
-        found, how = (None, MOVED) if unless_just_moved and _just_moved() else await _read(league, team.user_id)
+        found, how = await _read(league, team.user_id)
     except Exception as exc:
         log.warning("league_read_failed", league_id=league.id, error=f"{type(exc).__name__}: {exc}")
         found, how = None, type(exc).__name__
@@ -145,18 +144,17 @@ async def read(team: OwnedTeamContext, *, unless_just_moved: bool = False) -> Op
     return found
 
 
-def _just_moved() -> bool:
-    return datetime.now(timezone.utc) - last_write() < JUST_MOVED
-
-
 async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow], str]:
     """The league, and who had asked ESPN about it; or None, and why."""
     epoch, now = write_epoch(), datetime.now(timezone.utc)
+    if now - last_write() < JUST_MOVED:
+        league_open.opened(league)
+        return None, MOVED
     last = await run_db("league_reader.last_check", league_copy.last_check, league.id)
     if last is not None and last.user_id != user_id:
         league_open.opened(league)
         return None, OTHERS
-    stands = last is not None and last.at >= now - FRESH and _began_after_the_last_write(league.id, last.at)
+    stands = last is not None and last.at >= max(now - FRESH, last_write() + APART)
     if stands:
         league_open.opened(league)
     else:
@@ -167,7 +165,6 @@ async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow
         before, last = last, await run_db("league_reader.last_check", league_copy.last_check, league.id)
         if last is None or last.at < now:
             return None, NO_ANSWER if last == before else "the look was older than the page"
-        _looked[league.id] = (now, last.at)
         if last.user_id != user_id:
             return None, OTHERS
     copy = await run_db("league_reader.read", league_copy.read, league.id)
@@ -177,15 +174,6 @@ async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow
         return None, OTHERS
     return (LeagueNow(league.id, user_id, copy.answer, copy.free_agents, copy.version, copy.checked_at, epoch),
             "the beat" if stands else "the page")
-
-
-def _began_after_the_last_write(league_id: int, looked_at: datetime) -> bool:
-    """By the two services' clocks; or it is the look that a page here waited for, which had it begun after the write,
-    or a later one."""
-    written_at, waited = last_write(), _looked.get(league_id)
-    if waited is not None and waited[0] >= written_at and looked_at >= waited[1]:
-        return True
-    return looked_at >= written_at + APART
 
 
 async def _refresh(league_id: int, now: datetime) -> Optional[str]:
@@ -210,4 +198,3 @@ async def _refresh(league_id: int, now: datetime) -> Optional[str]:
 def clear() -> None:
     """Forget what is known of every league (tests)."""
     _resting.clear()
-    _looked.clear()

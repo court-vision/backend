@@ -373,7 +373,7 @@ def test_today_s_fill_and_the_market_are_read_from_our_copy_of_the_league(desk, 
     async def read_league(team):
         return f"the league of team {team.team_id}"
 
-    monkeypatch.setattr(svc.team_week, "read_league", read_league)
+    monkeypatch.setattr(svc.league_reader, "read", read_league)
     desk.state.plan = plan()
     desk.ask(read="all", act={"do": "autoslot", "days": [1]})
     desk.search()

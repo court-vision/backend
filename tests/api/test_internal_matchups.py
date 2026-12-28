@@ -63,8 +63,7 @@ def test_the_live_matchup_hands_the_callers_stamp_to_the_service(authed_client, 
     from services import league_reader, matchup_service
     asked = []
 
-    async def ours(team, *, unless_just_moved=False):
-        assert unless_just_moved is True            # what is kept of a read right after a move is shown for a while
+    async def ours(team):
         return f"the league of team {team.team_id}"
 
     async def fake(user_id, team_id, reuse_from=None, read_league=None):
