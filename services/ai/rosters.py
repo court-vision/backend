@@ -4,9 +4,8 @@ Each team's roster as Dime last read it (usr.autopilot_rosters, migration 0075).
 Dime reads a team's roster from ESPN (services/ai/events.roster_ids), so without these rows the
 database couldn't tell whether a news item or a verdict change is about a player Dime cares for, and
 every team would be asked about every one of them (125 calls on 2026-12-17, none of which recorded
-anything). The data platform reads them at each look at the news and the availability: the functions
-usr.dime_teams_of_players and usr.dime_teams_of_news (migration 0083) name the teams that listen
-(unpaused, still its owner's, Late scratches at AI) and have the player on the roster stored here,
+anything). When verdicts or news come in, the teams that listen (unpaused, still its owner's, Late
+scratches at AI) and have the player on the roster stored here hear of it (services/facts_flow.py),
 and only those are looked at (services/team_flow.py).
 
 The rows follow the roster three ways:
