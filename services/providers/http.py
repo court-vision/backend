@@ -46,11 +46,12 @@ READS = metric(
         often(10, of=50, level="warning", title="ESPN, Yahoo or the NBA often doesn't answer",
               do="PROVIDER_TIMEOUT and PROVIDER_UNAVAILABLE are most likely theirs, and pass. PROVIDER_BAD_RESPONSE: it answers "
                  "something else than it used to, so our reader of it needs a change. The log line provider_call_failed has "
-                 "the address and the start of the answer."),
+                 "the address and the start of the answer. The NBA's reads give the error's name for a reason."),
         # A read of ESPN takes 0.1 to 0.6 s
         over(2000, count=25, of=50, level="warning", title="ESPN, Yahoo or the NBA is slow",
              do="Every desk waits for it. If their own app is as slow, there is nothing to do. If not, look for "
-                "provider_queue_slow in the api's log: then our own reads wait for each other."),
+                "provider_queue_slow (the NBA: blocking_provider_operation_slow) in the api's log: then our own reads wait "
+                "for each other."),
     ])
 
 
