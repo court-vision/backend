@@ -995,7 +995,7 @@ def test_a_week_is_not_laid_beside_another_matchup_periods_score(monkeypatch):
 def test_a_matchup_from_our_copy_is_kept_as_of_when_espn_was_asked(monkeypatch):
     """So that no desk takes it for a newer read than it is, or for one from after a write that it is not."""
     checked = datetime.now(timezone.utc) - timedelta(seconds=9)
-    league_now = LeagueNow(1, {}, None, version=3, checked_at=checked, epoch=inflight.write_epoch())
+    league_now = LeagueNow(1, 11, {}, None, version=3, checked_at=checked, epoch=inflight.write_epoch())
     seen = {}
 
     async def ours(user_id, team_id, avg_window="season", league_now=None):

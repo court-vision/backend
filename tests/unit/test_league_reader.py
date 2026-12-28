@@ -15,6 +15,7 @@ from services import flows_client, league_open, league_reader
 pytestmark = [pytest.mark.unit]
 
 JAMES, SOMEBODY_ELSE = 11, 36
+TODAY = 70
 
 
 def a_team(league_id: int = 7, provider: str = "espn", season: int = 2027):
@@ -46,8 +47,11 @@ class Flows:
     def last_check(self, league_id):
         return Check(self.checked_at, self.read_as) if self.exists else None
 
-    def read(self, league_id):
-        return Copy(4, self.checked_at, {"id": league_id}, [{"id": n} for n in range(100)]) if self.exists else None
+    def read(self, league_id, period=TODAY):
+        if not self.exists:
+            return None
+        return Copy(4, self.checked_at, {"id": league_id, "scoringPeriodId": period}, [{"id": n} for n in range(100)],
+                    self.read_as)
 
 
 @pytest.fixture
@@ -83,7 +87,7 @@ def test_a_page_has_espn_asked_and_draws_what_the_copy_says_then(flows):
     [(command, key, message)] = flows.asked
     assert (command, key) == (LEAGUE_REFRESH, 7) and before <= message.asked_at <= found.checked_at
     assert message.until == message.asked_at + league_open.OPEN_FOR             # and it counts as open
-    assert found.payload == {"id": 7} and found.version == 4 and len(found.most_owned(100)) == 100
+    assert found.payload == {"id": 7, "scoringPeriodId": TODAY} and found.version == 4 and len(found.most_owned(100)) == 100
     assert found.epoch == inflight.write_epoch() and flows.points == [("ok", "the page")]
 
 
@@ -146,7 +150,7 @@ def test_when_espn_gives_no_answer_the_copy_isnt_passed_off_as_new(flows):
 
 def test_a_league_without_a_copy_yet_gets_one_from_the_first_look(flows):
     flows.exists = False
-    assert read().payload == {"id": 7}
+    assert read().payload["id"] == 7
 
     flows.exists = flows.espn_answers = False
     inflight._bump_write_epoch()
@@ -158,6 +162,27 @@ def test_a_league_read_with_somebody_else_s_sign_in_is_read_from_espn_with_ones_
 
     assert read() is None and flows.asked == [] and flows.opened == [7]
     assert flows.points == [("refused", league_reader.OTHERS)]
+
+
+def test_a_copy_read_with_somebody_else_s_sign_in_while_the_page_reads_it_is_not_drawn(flows, monkeypatch):
+    def another_look_meanwhile(name, fn, *args):
+        if fn == flows.read:
+            flows.read_as = SOMEBODY_ELSE
+        return run_db(name, fn, *args)
+
+    run_db = league_reader.run_db
+    monkeypatch.setattr(league_reader, "run_db", another_look_meanwhile)
+
+    assert read() is None and flows.points == [("refused", league_reader.OTHERS)]
+
+
+def test_the_next_day_comes_from_the_copy_as_long_as_it_is_read_with_ones_own_sign_in(flows):
+    found = read()
+    assert asyncio.run(found.next_day(TODAY + 1)) == {"id": 7, "scoringPeriodId": TODAY + 1}
+    assert asyncio.run(found.next_day(TODAY + 2)) is None
+
+    flows.read_as = SOMEBODY_ELSE
+    assert asyncio.run(found.next_day(TODAY + 1)) is None
 
 
 def test_a_league_without_the_day_s_rosters_is_read_from_espn(flows, monkeypatch):

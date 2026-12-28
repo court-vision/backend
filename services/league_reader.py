@@ -62,6 +62,7 @@ class LeagueNow:
     """A league as ESPN had it at `checked_at`. Shared by the reads of one page, so nothing changes it."""
 
     league_id: int
+    user_id: int            # whose page it is, and whose sign-in it was read with
     payload: dict[str, Any]
     free_agents: Optional[list[dict[str, Any]]]
     version: int
@@ -74,7 +75,7 @@ class LeagueNow:
         if period != self.payload["scoringPeriodId"] + 1:
             return None
         copy = await run_db("league_reader.read", league_copy.read, self.league_id, period)
-        return copy.answer if copy is not None else None
+        return copy.answer if copy is not None and copy.user_id == self.user_id else None
 
     def most_owned(self, count: int) -> Optional[list[dict[str, Any]]]:
         """The free agents most owned at ESPN, or None when the copy keeps fewer than asked for."""
@@ -137,7 +138,9 @@ async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow
     copy = await run_db("league_reader.read", league_copy.read, league.id)
     if copy is None:
         return None, "no roster for the day"
-    return (LeagueNow(league.id, copy.answer, copy.free_agents, copy.version, copy.checked_at, epoch),
+    if copy.user_id != user_id:         # a look with another member's sign-in came in between
+        return None, OTHERS
+    return (LeagueNow(league.id, user_id, copy.answer, copy.free_agents, copy.version, copy.checked_at, epoch),
             "the beat" if stands else "the page")
 
 
