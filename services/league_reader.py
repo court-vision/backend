@@ -12,9 +12,10 @@ doesn't wait for one either.
 
 Nothing stale is served. The copy is used when ESPN was asked about the league in the last few seconds (FRESH), and
 since the last write to a provider that this process knows of (core/inflight.py, which hears of every process's).
-Otherwise the page has it asked now, through the league's flow, and waits a moment (PATIENCE). Whatever comes in the
-way of that, the answer is None and the caller reads ESPN, as it did before there was a copy. So does turning the
-copy off (LEAGUES_IN_FLOWS on the flows service).
+Otherwise the page has it asked now, through the league's flow, and waits a moment (PATIENCE), and then it takes only
+a look that began after the page did: one that was under way may have asked ESPN before the user's own move. Whatever
+comes in the way of that, the answer is None and the caller reads ESPN, as it did before there was a copy. So does
+turning the copy off (LEAGUES_IN_FLOWS on the flows service).
 
 Who gets it: an account's own team in the league, when the copy was last read with a sign-in of that same user, so
 nobody sees a league that their own sign-in no longer opens. Anyone else in the league reads ESPN with their own.
@@ -53,8 +54,8 @@ READ = metric(
     "league.read", "A page that read a league from our copy, and how long it took", subject="league", unit="ms",
     alert=in_a_row(5, level="warning", title="Pages read ESPN instead of our copy of a league",
                    do="Home works, only slower. The point's reason says what stood in the way. If no look came, see the "
-                      "flows service's log and the data platform's for the league. If LEAGUES_IN_FLOWS was switched off "
-                      "on purpose, there is nothing to do."))
+                      "flows service's log and the data platform's for the league. If the look was older than the page "
+                      "each time, the data platform's clock runs behind the backend's."))
 
 
 @dataclass(frozen=True)
@@ -71,10 +72,14 @@ class LeagueNow:
 
     async def next_day(self, period: int) -> Optional[dict[str, Any]]:
         """The league with the rosters it has in `period`, the one after today's; None for a period after that, since a
-        look that a page waits for leaves those to the next one."""
+        look that a page waits for leaves those to the next one. None too when it can't be read: never raises."""
         if period != self.payload["scoringPeriodId"] + 1:
             return None
-        copy = await run_db("league_reader.read", league_copy.read, self.league_id, period)
+        try:
+            copy = await run_db("league_reader.read", league_copy.read, self.league_id, period)
+        except Exception as exc:
+            log.warning("league_next_day_failed", league_id=self.league_id, error=f"{type(exc).__name__}: {exc}")
+            return None
         return copy.answer if copy is not None and copy.user_id == self.user_id else None
 
     def most_owned(self, count: int) -> Optional[list[dict[str, Any]]]:
@@ -87,10 +92,13 @@ class LeagueNow:
 # The ordinary reasons for a page to read ESPN itself. Any other is the copy's fault, and alerts
 OTHERS = "read with another member's sign-in"
 NO_ANSWER = "espn gave no answer"           # it is down, or takes no sign-in: the page's own read will say which
+OFF = "the copy is switched off"            # or gofer doesn't serve it yet
+ORDINARY = (OTHERS, NO_ANSWER, OFF)
 
 # {league: (the write epoch, a check made in it)}: that check and any after it are later than the epoch's last write
 _checked: dict[int, tuple[int, datetime]] = {}
-_resting: dict[int, float] = {}         # league: until when nobody waits for a look at it (monotonic seconds)
+# {league: until when nobody waits for a look at it (monotonic seconds), and why}
+_resting: dict[int, tuple[float, str]] = {}
 
 
 async def read(team: OwnedTeamContext) -> Optional[LeagueNow]:
@@ -107,7 +115,7 @@ async def read(team: OwnedTeamContext) -> Optional[LeagueNow]:
     labels = {"league": league.id, "value": round((time.perf_counter() - started) * 1000)}
     if found is not None:
         READ.ok(**labels, asked_by=how)
-    elif how in (OTHERS, NO_ANSWER):
+    elif how in ORDINARY:
         READ.refused(how, **labels)
     else:
         READ.failed(how, **labels)
@@ -126,12 +134,13 @@ async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow
     if stands:
         league_open.opened(league)
     else:
-        if not await _refresh(league.id, now):
+        why_not = await _refresh(league.id, now)
+        if why_not:
             league_open.opened(league)
-            return None, "no look came"
+            return None, why_not
         before, last = last, await run_db("league_reader.last_check", league_copy.last_check, league.id)
-        if last is None or (before is not None and last.at <= before.at):
-            return None, NO_ANSWER
+        if last is None or last.at < now:
+            return None, NO_ANSWER if last == before else "the look was older than the page"
         if last.user_id != user_id:
             return None, OTHERS
         _checked[league.id] = (epoch, last.at)
@@ -144,17 +153,23 @@ async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow
             "the beat" if stands else "the page")
 
 
-async def _refresh(league_id: int, now: datetime) -> bool:
-    """Have ESPN asked about the league now, and wait for it. The league counts as open from then (`league_open`)."""
-    if time.monotonic() < _resting.get(league_id, 0.0):
-        return False
-    told = await flows_client.ask(LEAGUE_REFRESH, league_id, RefreshLeague(asked_at=now, until=now + league_open.OPEN_FOR),
-                                  seconds=PATIENCE)
+async def _refresh(league_id: int, now: datetime) -> Optional[str]:
+    """Have ESPN asked about the league now, and wait for it: None, or why no look came. The league counts as open from
+    then (`league_open`)."""
+    until, why_not = _resting.get(league_id, (0.0, ""))
+    if time.monotonic() < until:
+        return why_not
+    try:
+        told = await flows_client.ask(LEAGUE_REFRESH, league_id,
+                                      RefreshLeague(asked_at=now, until=now + league_open.OPEN_FOR), seconds=PATIENCE)
+        why_not = "no look came"
+    except flows_client.NotServed:
+        told, why_not = None, OFF
     if told is None:
-        _resting[league_id] = time.monotonic() + REST
-        return False
+        _resting[league_id] = (time.monotonic() + REST, why_not)
+        return why_not
     league_open.said(league_id)
-    return True
+    return None
 
 
 def clear() -> None:

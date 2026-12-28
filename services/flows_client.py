@@ -38,7 +38,8 @@ A 404 is Restate saying it knows no such handler (a flows service that doesn't s
 longer): nothing was taken.
 
 `ask` is a command whose caller waits a moment for the answer and can do without it (a page that wants our
-copy of a league brought up to date before it draws, and otherwise reads ESPN itself).
+copy of a league brought up to date before it draws, and otherwise reads ESPN itself). Its 404 is NotServed,
+which is no fault of anybody's.
 
 `send` is a command nobody waits on: a hint that something an object waits for has changed. One that
 is lost costs time, never the work: the object's own timer comes round later.
@@ -79,6 +80,10 @@ class FlowsUnavailable(ServiceUnavailableError):
     default_message = "The scheduler didn't answer. Reload to see whether it was saved, then try again."
     log_level = "error"
     maybe_taken = True     # Restate may have the command, and may still run it (`_untaken` says when not)
+
+
+class NotServed(Exception):
+    """Restate knows no such handler: the flows service doesn't serve it yet, or no longer. Nothing was taken."""
 
 
 class TooLate(Exception):
@@ -163,18 +168,22 @@ async def send(command: Command, key: str | int, message: Message, *, idempotenc
 
 async def ask[In: Message, Out: Message](command: Command[In, Out], key: str | int, message: In, *,
                                          seconds: float) -> Optional[Out]:
-    """Send `command` once and wait `seconds` for its answer, for a caller who can do without it: None when it
-    didn't come, for whatever reason. Restate may still run it."""
+    """Send `command` once and wait `seconds` at most for its answer, for a caller who can do without it: None when it
+    didn't come, for whatever reason. Restate may still run it. Raises NotServed when it can't."""
     if not settings.restate_ingress_url:
         return None
     sent = _request(command, key, message, str(uuid.uuid4()))
     try:
-        resp = await _http().post(sent.url, content=sent.body, headers=sent.headers,
-                                  timeout=httpx.Timeout(seconds, connect=min(CONNECT_SECONDS, seconds)))
+        async with asyncio.timeout(seconds):        # httpx's own is for each read of the answer, not for all of it
+            resp = await _http().post(sent.url, content=sent.body, headers=sent.headers,
+                                      timeout=httpx.Timeout(seconds, connect=min(CONNECT_SECONDS, seconds)))
         if resp.status_code < 300:
             return command.answers.model_validate_json(resp.content)
+        if resp.status_code == 404:
+            log.info("flows_ask_not_served", obj=command.object, key=str(key), handler=command.handler)
+            raise NotServed()
         last = f"{resp.status_code}: {resp.text[:300]}"
-    except httpx.HTTPError as exc:
+    except (httpx.HTTPError, TimeoutError) as exc:
         last = f"{type(exc).__name__}: {exc}"
     except ValidationError as exc:
         last = f"not a {command.answers.__name__}: {exc.errors(include_url=False)}"[:600]

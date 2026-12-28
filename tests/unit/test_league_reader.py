@@ -28,7 +28,8 @@ class Flows:
 
     def __init__(self):
         self.checked_at = datetime.now(timezone.utc) - timedelta(minutes=9)
-        self.exists = self.answers = self.espn_answers = True
+        self.exists = self.answers = self.espn_answers = self.served = True
+        self.under_way = None           # when a look began that is stored while the page waits
         self.read_as = JAMES
         self.asked, self.opened, self.points = [], [], []
 
@@ -37,6 +38,10 @@ class Flows:
 
     async def ask(self, command, key, message, *, seconds):
         self.asked.append((command, key, message))
+        if not self.served:
+            raise flows_client.NotServed()
+        if self.under_way:
+            self.checked_at = self.under_way
         if not self.answers:
             return None
         if self.espn_answers:
@@ -148,6 +153,27 @@ def test_when_espn_gives_no_answer_the_copy_isnt_passed_off_as_new(flows):
     assert read() is None and flows.points == [("refused", league_reader.NO_ANSWER)]
 
 
+def test_a_look_that_was_under_way_when_the_page_asked_isnt_taken_for_its_own(flows):
+    """It may have asked ESPN before the user's own move. Then the page's look gets no answer: the copy is newer than
+    the page found it, and still not new enough."""
+    inflight._bump_write_epoch()
+    flows.under_way, flows.espn_answers = datetime.now(timezone.utc) - timedelta(milliseconds=200), False
+
+    assert read() is None and flows.points == [("failed", "the look was older than the page")]
+    assert read() is None and len(flows.asked) == 2         # nor does it stand for the next page
+
+    flows.espn_answers = True
+    assert read() is not None
+
+
+def test_a_copy_that_is_switched_off_is_no_failure(flows):
+    flows.served = False
+
+    assert read() is None and read() is None
+
+    assert len(flows.asked) == 1 and flows.points == [("refused", league_reader.OFF)] * 2
+
+
 def test_a_league_without_a_copy_yet_gets_one_from_the_first_look(flows):
     flows.exists = False
     assert read().payload["id"] == 7
@@ -182,6 +208,16 @@ def test_the_next_day_comes_from_the_copy_as_long_as_it_is_read_with_ones_own_si
     assert asyncio.run(found.next_day(TODAY + 2)) is None
 
     flows.read_as = SOMEBODY_ELSE
+    assert asyncio.run(found.next_day(TODAY + 1)) is None
+
+
+def test_a_next_day_that_cant_be_read_is_read_from_espn(flows, monkeypatch):
+    found = read()
+
+    def down(league_id, period):
+        raise ConnectionError("no database")
+
+    monkeypatch.setattr(league_reader.league_copy, "read", down)
     assert asyncio.run(found.next_day(TODAY + 1)) is None
 
 
@@ -243,11 +279,35 @@ def test_an_ask_waits_for_the_answer(monkeypatch):
 
 
 @pytest.mark.parametrize("answer", [
-    httpx.ReadTimeout("too long"), httpx.ConnectError("refused"), (404, {"message": "service 'League' not found"}),
-    (500, {"message": "gave up"}), (200, {"due_at": "soon"})])
+    httpx.ReadTimeout("too long"), httpx.ConnectError("refused"), (500, {"message": "gave up"}), (200, {"due_at": "soon"})])
 def test_an_ask_without_its_answer_is_none_and_is_sent_once(monkeypatch, answer):
     got, requests = an_ask(monkeypatch, answer)
     assert got is None and len(requests) == 1
+
+
+def test_an_ask_waits_no_longer_than_it_was_told_to_for_an_answer_that_drips_in(monkeypatch):
+    class Dripping(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for byte in b'{"due_at": null}':
+                await asyncio.sleep(0.02)
+                yield bytes([byte])
+
+    async def handle(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=Dripping())
+
+    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
+    monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(handle)))
+    now = datetime.now(timezone.utc)
+
+    def ask(seconds):
+        return asyncio.run(flows_client.ask(LEAGUE_REFRESH, 7, RefreshLeague(asked_at=now, until=now), seconds=seconds))
+
+    assert ask(0.1) is None and ask(5.0) == Told()
+
+
+def test_an_ask_that_restate_knows_no_handler_for_says_so(monkeypatch):
+    with pytest.raises(flows_client.NotServed):
+        an_ask(monkeypatch, (404, {"message": "service 'League' not found"}))
 
 
 def test_an_ask_with_no_restate_is_none(monkeypatch):
