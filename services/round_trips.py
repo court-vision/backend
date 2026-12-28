@@ -66,4 +66,4 @@ async def keep_measuring() -> None:
     """Measure now and every EVERY_S, until cancelled."""
     while True:
         await measure()
-        await asyncio.sleep(EVERY_S)
+        await asyncio.sleep(EVERY_S)  # noqa: TID251 goes with the old timing tables

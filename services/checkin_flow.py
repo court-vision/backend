@@ -30,7 +30,7 @@ _RUNNING: set[asyncio.Task[CheckinAnswer]] = set()
 
 def _begin(checkin_id: int, req: RunCheckin, *, retried: bool) -> asyncio.Task[CheckinAnswer]:
     """The run in a task of its own: a caller that hangs up doesn't stop it."""
-    task = asyncio.create_task(checkins.run(checkin_id, req.reservation_id, retried=retried))
+    task = asyncio.create_task(checkins.run(checkin_id, req.reservation_id, retried=retried))  # noqa: TID251 a step's caller may hang up. Restate asks for a run again that a deploy cut
     _RUNNING.add(task)
     task.add_done_callback(_RUNNING.discard)
     return task
