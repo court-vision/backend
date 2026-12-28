@@ -589,8 +589,8 @@ async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args
         out.update(points)
     else:
         if priced.categories is None:   # the scoring sent wasn't the league's categories
-            raise fantasy_client.failed(matchup_whatif.KIND, ValueError("a category what-if priced without them"),
-                                        {"team_id": team.team_id, "caller": caller})
+            raise fantasy_client.failed_here(matchup_whatif.KIND, ValueError("a category what-if priced without them"),
+                                             {"team_id": team.team_id, "caller": caller})
         # the service's totals, both sides priced alike; the league's own rule names each leader
         rows_priced = priced.categories["rows"]
         opp_totals = {r["key"]: r["opponent"] for r in rows_priced}

@@ -43,13 +43,15 @@ is counted as wire by the mean fraction of its innermost spans:
   (`set_round_trip`, measured by services/round_trips.py), at most all of it.
   An estimate: neither server says when its packets arrived, and a large
   result's transfer beyond the first round trip is not counted.
-`wire` is a share of `parts`, never added to it. `request_key` (the server
-span's id) is what the api sends the browser in `Server-Timing`, and what the
-browser's own timing of the call comes back with (ops.browser_timings).
+`wire` is a share of `parts`, never added to it. `request_key` (`key_of`) is what
+the api sends the browser in `Server-Timing`, and what the browser's own timing of
+the call comes back with (ops.browser_timings).
 """
 
 from __future__ import annotations
 
+import hashlib
+import os
 import threading
 from collections import deque
 from datetime import datetime, timezone
@@ -64,10 +66,30 @@ BUCKET_ATTR = "cv.bucket"
 REQUEST_ATTR = "cv.request"
 # Set beside it on a request the app map's crawl sent (core/app_map_crawl.py).
 CRAWL_ATTR = "cv.crawl"
+# Set beside it once a dependency knows who asked (services/request_metrics.py): their user's id, what they are
+# (`user`, `guest`), and the desk they were on, by the page's own word (core/tracing.DESKS).
+USER_ATTR = "cv.user"
+WHO_ATTR = "cv.who"
+DESK_ATTR = "cv.desk"
 # A span's phase of an outside HTTP call (core/http_phases.py lists them).
 PHASE_ATTR = "cv.phase"
 # The phase of a GET that joined an identical one already in flight.
 SHARED = "shared"
+
+# Made as the app loads, so before the workers are forked (serve.py): each knows the keys the others gave out. A new
+# process doesn't know the last one's, which loses the browser's half of the few requests around a deploy.
+_MARK = os.urandom(16)
+
+
+def key_of(span_id: int) -> str:
+    """The key the browser knows a request by: the start of its server span's id, and a mark that only we can make."""
+    start = f"{span_id:016x}"[:12]
+    return start + hashlib.blake2b(start.encode(), key=_MARK, digest_size=2).hexdigest()
+
+
+def gave_out(key: str) -> bool:
+    """Whether a key that came back is one of ours. Anyone can post one."""
+    return key == key_of(int(key, 16))
 CONNECT = "connect"
 # A bucket's time in none of its phases.
 OTHER = "other"
@@ -255,7 +277,7 @@ def summarize(
         "network": {key: round(ns / 1e6, 1) for key, ns in network.items() if ns > 0},
         "new_connections": new_connections,
         "wire": {bucket: round(ns / 1e6, 1) for bucket, ns in wire.items() if ns > 0},
-        "request_key": f"{context.span_id:016x}",
+        "request_key": key_of(context.span_id),
         "trace_id": f"{context.trace_id:032x}" if keep_trace_id and context.trace_flags.sampled else None,
         "version": version,
     }

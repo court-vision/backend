@@ -285,7 +285,7 @@ async def plan(state: Any, league_info: Any, *, day: Optional[date] = None,
     try:
         scoring = await run_db("day_plan.scoring", _scoring, league_info, state)
     except Exception as exc:  # the scoring orders the plan
-        raise fantasy_client.failed(KIND, exc, ctx) from None
+        raise fantasy_client.failed_here(KIND, exc, ctx) from None
     # A pin binds by the statuses the fill plans with (our verdicts where it asks for them)
     pinned, sitting = held(holds, verdict if fill == "verdicts" else espn, day)
     body = request(state, espn, verdict, day=day, weights=scoring["weights"] if scoring else None,
