@@ -11,15 +11,17 @@ What counts as what:
   has expired: refused. A normal no, about one team, which no rule counts.
 - Any other no from ESPN, one that our own writer wouldn't send, or nothing usable back: failed. Three of those in a row,
   each from another team with no success between, is an alert: one team can have a league with odd settings, three can't.
+- Called off, by a caller who left: refused. It may have gone through or not.
+
+Moves that fail now and then, and moves that ESPN takes slowly, are a warning in the morning's email.
 """
 
 from __future__ import annotations
 
-import time
 from contextlib import contextmanager
 from typing import Iterator, Literal
 
-from metrics_client import check, in_a_row, metric
+from metrics_client import check, in_a_row, metric, often, over
 
 from services.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterError, FantasyWriterRejected
 from services.providers.capabilities import ProviderCapabilityMissing
@@ -29,8 +31,17 @@ ESPN_RULE_CODE = "TRAN_"      # how the codes start that ESPN gives for a move i
 
 MOVES = metric(
     "espn.move", "A lineup change or an add / drop that we sent to ESPN", subject="source", unit="ms",
-    alert=in_a_row(3, across="team", level="critical", title="ESPN isn't taking our moves",
-                   do="ESPN may have changed its write API. Check one move by hand."))
+    alert=[
+        in_a_row(3, across="team", level="critical", title="ESPN isn't taking our moves",
+                 do="ESPN may have changed its write API. Check one move by hand."),
+        often(5, of=20, level="warning", title="Moves often don't reach ESPN",
+              do="The reasons are on the metric's page. One code again and again is a kind of move that ESPN no longer takes "
+                 "the way we send it. No usable answer: the writer's log on Railway."),
+        # A move takes 0.1 to 0.3 s
+        over(2000, count=5, of=10, level="warning", title="Moves to ESPN are slow",
+             do="Look whether ESPN's own app is slow too, and then at the writer's log on Railway. A slow move can miss the "
+                "tip-off it was made for."),
+    ])
 
 MOVE_SHOWN = check(
     "espn.move_shown", "A move that ESPN took shows on the team's board", subject="source", level="warning",
@@ -43,31 +54,24 @@ UNREAD = "the board couldn't be read"         # said with MOVE_SHOWN.refused: co
 def recorded(*, source: str, team_id: int, kind: Kind) -> Iterator[None]:
     """Around the call to the writer, and nothing else: records how the move went, and lets whatever is raised go on.
     Never the words of an answer, which can name a player or a team: `usr.roster_moves` has them."""
-    started = time.perf_counter()
-
-    def labels() -> dict:
-        return {"value": round((time.perf_counter() - started) * 1000), "source": source, "team": team_id, "kind": kind}
-
-    try:
-        yield
-    except ProviderCapabilityMissing:
-        raise                                   # nothing was sent, and nothing is wrong
-    except FantasyWriterRejected as exc:
-        code = exc.espn_error_code or ""
-        if code.startswith(ESPN_RULE_CODE):
-            MOVES.refused(code, **labels())
-        elif exc.espn_status is None:
-            MOVES.failed("no answer from ESPN: our writer said no", **labels())
-        else:
-            MOVES.failed(f"ESPN answered {exc.espn_status} {code or 'without a code'}", **labels())
-        raise
-    except FantasyWriterAuthRejected:
-        MOVES.refused("sign-in expired", **labels())
-        raise
-    except FantasyWriterError as exc:
-        MOVES.failed("no usable answer" if exc.espn_status is None else f"ESPN answered {exc.espn_status}", **labels())
-        raise
-    except Exception as exc:                    # not a cancellation, which says nothing about the move
-        MOVES.failed(type(exc).__name__, **labels())
-        raise
-    MOVES.ok(**labels())
+    with MOVES.timed(source=source, team=team_id, kind=kind) as move:
+        try:
+            yield
+        except ProviderCapabilityMissing:
+            move.leave_out()                        # nothing was sent, and nothing is wrong
+            raise
+        except FantasyWriterRejected as exc:
+            code = exc.espn_error_code or ""
+            if code.startswith(ESPN_RULE_CODE):
+                move.refused(code)
+            elif exc.espn_status is None:
+                move.failed("no answer from ESPN: our writer said no")
+            else:
+                move.failed(f"ESPN answered {exc.espn_status} {code or 'without a code'}")
+            raise
+        except FantasyWriterAuthRejected:
+            move.refused("sign-in expired")
+            raise
+        except FantasyWriterError as exc:
+            move.failed("no usable answer" if exc.espn_status is None else f"ESPN answered {exc.espn_status}")
+            raise
