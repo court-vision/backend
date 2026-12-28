@@ -10,6 +10,7 @@ from datetime import date
 
 import httpx
 import pytest
+from metrics_client import recording
 from typestry import features
 
 from schemas.teams import GameScoreSnapshot
@@ -65,7 +66,10 @@ def chances(history=HISTORY, game_id=GAME):
 
 def test_every_snapshot_gets_the_service_s_chance(service):
     sent, _ = service
-    got, out = chances()
+    with recording() as points:
+        got, out = chances()
+    [point] = points
+    assert (point["metric"], point["subject"], point["outcome"]) == ("features.answer", features.GAMES_CHANCE.name, "ok")
     assert got == [0.62, 0.9, 1.0]
     # the snapshots are otherwise as they came
     assert [(s.period, s.game_clock, s.home_score, s.away_score) for s in out] == \
@@ -97,7 +101,10 @@ def test_a_snapshot_the_service_could_not_read_has_none(service):
 def test_a_service_that_can_t_answer_leaves_no_chance(service, answer):
     _, state = service
     state["answer"] = answer
-    assert chances()[0] == [None, None, None]
+    with recording() as points:
+        assert chances()[0] == [None, None, None]
+    [point] = points
+    assert (point["subject"], point["outcome"], point["detail"]) == (features.GAMES_CHANCE.name, "failed", {"game": GAME})
 
 
 def test_nothing_is_asked_without_snapshots_the_service_or_a_season(service, monkeypatch):

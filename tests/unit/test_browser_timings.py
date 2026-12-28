@@ -9,6 +9,7 @@ import json
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from metrics_client import recording
 
 from api.v1.public import timings
 from core.rate_limit import limiter
@@ -100,11 +101,16 @@ def beacon(monkeypatch):
 @pytest.mark.unit
 def test_the_beacon_takes_plain_text_and_answers_no_content(beacon):
     client, saved = beacon
-    response = client.post("/v1/timings/browser", content=_body(_entry(), _entry(key="x")),
-                           headers={"Content-Type": "text/plain;charset=UTF-8"})
+    with recording() as points:
+        for _ in range(2):
+            response = client.post("/v1/timings/browser", content=_body(_entry(), _entry(key="x")),
+                                   headers={"Content-Type": "text/plain;charset=UTF-8"})
+            assert response.status_code == 204
 
-    assert response.status_code == 204
-    assert saved == [KEY]
+    assert saved == [KEY, KEY]
+    assert (points[0]["metric"], points[0]["value"], points[0]["labels"]) == ("browser.trip", 61.2, {"protocol": "h2"})
+    assert points[0]["detail"] == {"key": KEY, "setup": 0.0, "queued": 1.5}
+    assert points[0]["id"] == points[1]["id"]   # sent twice, kept once
 
 
 @pytest.mark.unit

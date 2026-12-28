@@ -13,10 +13,11 @@ finder" plan; "Facts in Python, processing in Rust" step 7c deleted the Python t
   be or of another type is a failed call here, and the code that reads an answer checks only what
   the contract can't say (that it is about the players sent). No shape of the service's is typed
   again in this repo: a message changes in the features repo, and a new typestry brings it here.
-- A call that fails, or an answer that isn't the contract's, is logged `optimizer_answer_failed`,
-  recorded as a `failed` row in ops.optimizer_shadows (`services.optimizer_shadows`, the
-  data-platform dashboard's Latency page), and raised as `unavailable()` (503,
-  `PRICING_UNAVAILABLE`): nothing works the answer out in Python.
+- A call that fails, or an answer that isn't the contract's, is logged `optimizer_answer_failed` and
+  raised as `unavailable()` (503, `PRICING_UNAVAILABLE`): nothing works the answer out in Python.
+- Every question is a point of the metric `features.answer` (`answered`, `unanswered`), which the
+  data-platform dashboard's Latency page shows. A failed one is also still a row in
+  ops.optimizer_shadows (`services.optimizer_shadows`), until the two have stood side by side for a day.
 - Nothing is sent unless the service's address (`FEATURES_SERVER_ENDPOINT`) and the shared token
   (`FEATURES_TOKEN`) are both set; without them every question is `unavailable()`.
 
@@ -31,6 +32,7 @@ import time
 from typing import Any, Mapping, Optional, Sequence
 
 import httpx
+from metrics_client import in_a_row, metric
 from typestry import Route, features
 
 from cv_core.errors import ServiceUnavailableError
@@ -54,6 +56,11 @@ PLAN_MARGIN_S = 5.0
 TIMEOUT = httpx.Timeout(20.0, connect=0.5)
 # A question the service couldn't answer (`unavailable`)
 PRICING_UNAVAILABLE = "PRICING_UNAVAILABLE"
+
+QUESTIONS = metric(
+    "features.answer", "A question that we asked the features service", subject="question", unit="ms",
+    alert=in_a_row(5, across="question", level="critical", title="The features service answers nothing",
+                   do="No desk can price a player until it does. Look at its logs on Railway, and restart it if it hangs."))
 
 
 class Paused(RuntimeError):
@@ -167,7 +174,24 @@ def own_ms(answer: object) -> Optional[float]:
 # ------------------------------- Rust answers ------------------------------- #
 
 
-def answer_failed(endpoint: str, exc: Exception, context: dict[str, Any]) -> None:
+def answered(endpoint: str, ms: float, service_ms: Optional[float] = None) -> None:
+    """A question that got an answer we can use, and how long that took as we saw it. `service_ms` is the
+    service's own part of it."""
+    QUESTIONS.ok(value=round(ms, 1), question=endpoint, detail=None if service_ms is None else {"service_ms": service_ms})
+
+
+def unanswered(endpoint: str, exc: Exception, context: Mapping[str, Any], ms: Optional[float] = None) -> None:
+    """A question that got none. Only what kind of failure it was: a message can quote an answer."""
+    if isinstance(exc, Paused):
+        QUESTIONS.refused("not asked again so soon after it was slow", question=endpoint, detail=context)
+        return
+    why = f"answered {exc.response.status_code}" if isinstance(exc, httpx.HTTPStatusError) else type(exc).__name__
+    QUESTIONS.failed(why, value=None if ms is None else round(ms, 1), question=endpoint, detail=context)
+
+
+def answer_failed(endpoint: str, exc: Exception, context: dict[str, Any], ms: Optional[float] = None) -> None:
+    """Record a question that got no answer, and log it with its message."""
+    unanswered(endpoint, exc, context, ms)
     log.warning("optimizer_answer_failed", endpoint=endpoint, error=type(exc).__name__,
                 detail=str(exc)[:200], **context)
     shadows.record(endpoint, error=type(exc).__name__, context=context, detail={"message": str(exc)[:200]})
@@ -181,10 +205,16 @@ def unavailable() -> ServiceUnavailableError:
                                    "Try again in a minute.")
 
 
-def failed(endpoint: str, exc: Exception, context: Optional[Mapping[str, Any]] = None) -> ServiceUnavailableError:
+def failed(endpoint: str, exc: Exception, context: Optional[Mapping[str, Any]] = None,
+           ms: Optional[float] = None) -> ServiceUnavailableError:
     """Record a question the service couldn't answer (`answer_failed`) and give the error to raise."""
-    answer_failed(endpoint, exc, dict(context or {}))
+    answer_failed(endpoint, exc, dict(context or {}), ms)
     return unavailable()
+
+
+def since(started: float) -> float:
+    """Milliseconds from `started`, a time.perf_counter()."""
+    return (time.perf_counter() - started) * 1000
 
 
 # ------------------------------- the stream planner ------------------------------- #
@@ -203,12 +233,12 @@ def answer_plan(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Stream
     ctx = dict(context or {})
     if not enabled():
         raise failed(PLAN, RuntimeError("the features service isn't set up"), ctx)
+    started = time.perf_counter()
     try:
         body = plan_request(holders, candidates, rest_by_day, slot_counts, adds=adds, day_limits=day_limits,
                             rehold_after=rehold_after, position_room=position_room, time_limit=time_limit)
-        started = time.perf_counter()
         answer = post(features.STREAM_PLAN, body, httpx.Timeout(time_limit + PLAN_MARGIN_S, connect=0.5))
-        rust_ms = (time.perf_counter() - started) * 1000
+        rust_ms = since(started)
         plan = plan_of(answer)
         # what the contract can't say: a row for each spot sent, over every day sent
         if len(plan.spots) != len(holders):
@@ -216,7 +246,8 @@ def answer_plan(holders: Sequence[msp.Streamer], candidates: Sequence[msp.Stream
         if any(len(row) != len(rest_by_day) for row in plan.spots):
             raise ValueError(f"spot rows do not cover {len(rest_by_day)} days")
     except Exception as exc:
-        raise failed(PLAN, exc, ctx) from None
+        raise failed(PLAN, exc, ctx, since(started)) from None
+    answered(PLAN, rust_ms)
     log.info("optimizer_answered", endpoint=PLAN, rust_ms=round(rust_ms, 1), spots=len(holders),
              candidates=len(candidates), days=len(rest_by_day), optimal=plan.optimal, adds=plan.adds, **ctx)
     return plan

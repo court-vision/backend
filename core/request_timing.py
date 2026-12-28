@@ -64,6 +64,11 @@ BUCKET_ATTR = "cv.bucket"
 REQUEST_ATTR = "cv.request"
 # Set beside it on a request the app map's crawl sent (core/app_map_crawl.py).
 CRAWL_ATTR = "cv.crawl"
+# Set beside it once a dependency knows who asked (services/request_metrics.py): their user's id, what they are
+# (`user`, `guest`), and the desk they were on, by the page's own word (core/tracing.DESKS).
+USER_ATTR = "cv.user"
+WHO_ATTR = "cv.who"
+DESK_ATTR = "cv.desk"
 # A span's phase of an outside HTTP call (core/http_phases.py lists them).
 PHASE_ATTR = "cv.phase"
 # The phase of a GET that joined an identical one already in flight.

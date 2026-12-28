@@ -6,9 +6,10 @@ the request waits on something, and where those spans go.
 two destinations:
 
 - always, `RequestRollup` (core/request_timing.py), which collects each
-  request's spans and passes the finished request to `sink`, from which
-  services/request_timings.py writes one row per request to
-  ops.request_timings for the data-platform dashboard's Latency page;
+  request's spans and passes the finished request to `sink`: a point of the
+  metric `api.request` (services/request_metrics.py), and one row in
+  ops.request_timings (services/request_timings.py) until the data-platform
+  dashboard's Latency page has read the points for a day;
 - when Railway tracing is on for the service (Railway then sets
   OTEL_EXPORTER_OTLP_ENDPOINT on the next deploy), a batch exporter to
   Railway's collector, for each traced request's waterfall on its Traces page.
@@ -46,7 +47,8 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from cv_core.correlation_middleware import QUIET_PATHS, route_template
 from core.app_map_crawl import APP_MAP_CRAWL_HEADER
 from core.middleware import cors_allows
-from core.request_timing import BUCKET_ATTR, CRAWL_ATTR, REQUEST_ATTR, RequestRollup, RequestSink
+from core.request_timing import (BUCKET_ATTR, CRAWL_ATTR, DESK_ATTR, REQUEST_ATTR, USER_ATTR, WHO_ATTR, RequestRollup,
+                                 RequestSink)
 
 tracer = trace.get_tracer("court-vision.api")
 
@@ -54,6 +56,12 @@ _installed = False
 _exporting = False
 
 _STATEMENT_MAX = 2000
+
+# A page says which desk it is on in this header, on the calls that need a sign-in (the frontend's src/lib/http.ts).
+# Anybody can send one, so only a desk's own word is taken.
+DESK_HEADER = "x-desk"
+DESKS = frozenset({"home", "week", "draft", "scout", "team", "ai", "developer", "account"})
+COMMAND_LINE = "cv"     # where a call with cv's own token comes from
 
 
 def timed(bucket: str, name: str, *, call: bool = True, **attributes: Any):
@@ -210,13 +218,27 @@ def timing_headers(headers: list, key: str, app_ms: float, origin: Optional[str]
     return out
 
 
+def person(scope: Scope, headers: dict[str, str]) -> dict[str, Any]:
+    """Who asked and from which desk, as span attributes; nothing when no dependency found out who it is
+    (api/deps.get_db_user)."""
+    state = scope.get("state") or {}
+    user = state.get("user_id")
+    if user is None:
+        return {}
+    said = {USER_ATTR: user, WHO_ATTR: "guest" if state.get("guest") else "user"}
+    desk = COMMAND_LINE if state.get("cv_token_id") is not None else headers.get(DESK_HEADER)
+    if desk == COMMAND_LINE or desk in DESKS:
+        said[DESK_ATTR] = desk
+    return said
+
+
 class RequestSpanMiddleware:
     """Opens each request's server span; the outermost of the app's middlewares.
 
     Continues the trace Railway's edge started when the request carries a
     `traceparent`. The route template (`/v1/players/{player_id}/stats`) and the
-    status are set when the response is done. Liveness and health polls and
-    CORS preflights get no span. Each answer says its key and our time to its
+    status are set when the response is done, and so is who asked (`person`).
+    Liveness and health polls and CORS preflights get no span. Each answer says its key and our time to its
     first byte in `Server-Timing` (`timing_headers`). A request from the app
     map's crawl is traced but not timed: its span says so (`CRAWL_ATTR`), which
     leaves it out of ops.request_timings, and its answer has no key for a
@@ -272,9 +294,13 @@ class RequestSpanMiddleware:
             except asyncio.CancelledError:
                 status = status or 499  # the client went away
                 raise
+            except Exception:
+                status = 500  # also when it broke halfway through an answer that began well
+                raise
             finally:
                 route = route_template(Request(scope))
                 if route:
                     span.set_attribute("http.route", route)
                     span.update_name(f"{method} {route}")
                 span.set_attribute("http.response.status_code", status or 500)
+                span.set_attributes(person(scope, headers))

@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from metrics_client import recording
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
@@ -400,12 +401,14 @@ def test_a_coded_refusal_is_the_league_s_own_error(service):
 def test_a_timeout_pauses_the_asks_for_a_while(service):
     service.setattr(day_plan, "_paused_until", 0.0)
     asked = stand_in(service, {features.DAY_PLAN: httpx.ReadTimeout("slow")})
-    with capture_logs() as logs:
+    with capture_logs() as logs, recording() as points:
         for _ in range(3):
             with unavailable():
                 run(day_plan.plan(wemby_board(), None, fill="espn"))
     assert len(asked) == 1                                                 # only the first waited
-    # the ones turned away unasked are recorded like the timeout
+    # the ones turned away unasked are no sign that the service is down
+    assert [p["outcome"] for p in points if p["metric"] == "features.answer"] == ["failed", "refused", "refused"]
+    # and are logged like the timeout
     assert [e["error"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["ReadTimeout", "Paused", "Paused"]
     failed = [(r["endpoint"], r["outcome"], r["error"]) for r in optimizer_shadows._take(10)]
     assert failed == [("day_plan", "failed", "ReadTimeout")] + [("day_plan", "failed", "Paused")] * 2

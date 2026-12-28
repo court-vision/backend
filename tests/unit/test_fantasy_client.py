@@ -18,6 +18,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from metrics_client import recording
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
@@ -164,8 +165,9 @@ def test_a_move_the_league_can_t_take_is_refused_with_the_league_s_code(service)
         raise _status(422, {"code": "LEAGUE_MOVE_NOT_YOURS", "error": "You don't have that player"})
 
     service.setattr(oc, "post", post)
-    with pytest.raises(BadRequestError) as refused:
+    with recording() as points, pytest.raises(BadRequestError) as refused:
         fc.answer(features.LEAGUE_MOVE, whole(features.MoveRequest))
+    assert [(p["subject"], p["outcome"]) for p in points] == [("league_move", "ok")]     # a no is an answer
     assert refused.value.error_code == "LEAGUE_MOVE_NOT_YOURS"
     assert rows() == []
 
@@ -188,8 +190,10 @@ def test_a_question_the_service_can_t_answer_is_an_error(service, failure, error
         return route.read(json.dumps(failure))
 
     service.setattr(oc, "post", post)
-    with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
+    with capture_logs() as logs, recording() as points, pytest.raises(ServiceUnavailableError) as raised:
         fc.answer(features.LEAGUE_VALUES, whole(features.ValuesRequest), {"league_id": 7})
+    why = f"answered {failure.response.status_code}" if isinstance(failure, httpx.HTTPStatusError) else error
+    assert [(p["outcome"], p["why"], p["detail"]) for p in points] == [("failed", why, {"league_id": 7})]
     assert raised.value.error_code == "PRICING_UNAVAILABLE" and raised.value.status_code == 503
     [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
     assert (failed["endpoint"], failed["error"], failed["league_id"]) == ("league_values", error, 7)
