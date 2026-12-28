@@ -128,7 +128,12 @@ def test_a_write_the_board_never_shows_was_not_made(slept, monkeypatch):
 
 
 @pytest.mark.unit
-def test_with_no_board_to_read_nobody_knows(slept):
-    read, _ = reader(ProviderTimeout("espn"))
+@pytest.mark.parametrize("answers", [
+    [ProviderTimeout("espn")],
+    [board("v1"), ProviderTimeout("espn")],     # the first read may have been too early to show it
+])
+def test_when_the_board_cant_be_read_nobody_knows(slept, monkeypatch, answers):
+    monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (0.5, 1.0))
+    read, _ = reader(*answers)
     found = after(no_answer(), read)
     assert (found.board, found.known) == (None, False)

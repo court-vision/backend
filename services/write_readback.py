@@ -82,12 +82,23 @@ async def after_no_answer(
     same: called a failure, the move log would be wrong and the user would send a move that is there already."""
     if never_sent(exc):
         return NoAnswer(None, True, exc.message)
+    unread: list[Exception] = []
+
+    async def reading() -> LineupState:
+        try:
+            return await read()
+        except Exception as error:
+            unread.append(error)
+            raise
+
     try:
-        board, shown, reads = await read_until_shown(read, shows)
-    except Exception as unread:
-        log.warning("write_unanswered", made=None, espn_status=exc.espn_status, error=str(unread))
-        return NoAnswer(None, False, "No answer from ESPN, and the roster couldn't be read: it may have gone through")
-    log.warning("write_unanswered", made=shown, espn_status=exc.espn_status, reads=reads)
+        board, shown, _ = await read_until_shown(reading, shows)
+    except Exception:
+        board, shown = None, False
+    log.warning("write_unanswered", made=shown or (None if unread else False), espn_status=exc.espn_status,
+                error=str(unread[0]) if unread else None)
     if shown:
         return NoAnswer(board, True, "No answer from ESPN, but the roster shows it")
+    if unread:  # an old board read before that proves nothing: ESPN's reads can trail a write
+        return NoAnswer(None, False, "No answer from ESPN, and the roster couldn't be read: it may have gone through")
     return NoAnswer(None, True, "No answer from ESPN, and the roster doesn't show it")
