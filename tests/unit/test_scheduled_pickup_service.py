@@ -920,7 +920,9 @@ def scheduling(h, monkeypatch):
         h.windows.append(nba_date)
         return svc.AttemptWindow(not_before_at=NOW, deadline_at=DEADLINE, rule="first_tip_prev")
 
-    async def flow_schedule(req):
+    async def flow_schedule(req, before_send=None):
+        if before_send is not None:
+            await before_send(7)
         h.flow_writes.append(req)
         return svc.to_schema(row(id=7, attempts=0, next_attempt_at=None, scoring_period_id=req.scoring_period_id,
                                  not_before_at=req.not_before_at, add_player_id=req.add_player_id,
@@ -938,8 +940,8 @@ def scheduling(h, monkeypatch):
     return h
 
 
-def schedule(req):
-    return run(svc.ScheduledPickupService.schedule(TEAM, LEAGUE, req))
+def schedule(req, **kw):
+    return run(svc.ScheduledPickupService.schedule(TEAM, LEAGUE, req, **kw))
 
 
 @pytest.mark.unit
@@ -1032,7 +1034,7 @@ def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(sched
     from cv_core.errors import AppError
     from services.ai import proposals
     h = scheduling
-    seen = SimpleNamespace(for_send=[], sent=[], refuse=None)
+    seen = SimpleNamespace(for_send=[], sent=[], named=[], refuse=None)
 
     async def for_send(proposal_id, user_id, team_id, *, kind, add, drop, scoring_period_id=None, now=None):
         seen.for_send.append((proposal_id, user_id, team_id, kind, add, drop, scoring_period_id, len(h.flow_writes)))
@@ -1041,6 +1043,9 @@ def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(sched
 
     async def mark_sent(proposal_id, *, audit_id=None, pickup_id=None, now=None):
         seen.sent.append((proposal_id, audit_id, pickup_id))
+
+    async def name(pickup_id):
+        seen.named.append((pickup_id, len(h.flow_writes)))
     monkeypatch.setattr(proposals, "for_send", for_send)
     monkeypatch.setattr(proposals, "mark_sent", mark_sent)
 
@@ -1058,10 +1063,16 @@ def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(sched
     schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3))
     assert len(seen.for_send) == 2 and len(seen.sent) == 1 and len(h.flow_writes) == 2
 
+    # One Dime sends itself is named on its chip before the command goes out
+    seen.refuse = None
+    schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, proposal_id=32),
+             by_autopilot=True, before_send=name)
+    assert seen.named == [(7, 2)] and len(h.flow_writes) == 3
+
 
 @pytest.mark.unit
 def test_schedule_surfaces_a_duplicate_as_409(scheduling, monkeypatch):
-    async def dup(req):
+    async def dup(req, before_send=None):
         raise svc.ScheduledPickupDuplicate()
     monkeypatch.setattr(pickup_flow, "schedule", dup)
     with pytest.raises(svc.ScheduledPickupDuplicate):

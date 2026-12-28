@@ -146,8 +146,8 @@ def req(add=None, drop=None, *, version="v1", period=1):
                                 roster_version=version)
 
 
-def apply(r):
-    return asyncio.run(svc.RosterTransactionService.apply(TEAM, LEAGUE, r))
+def apply(r, **kw):
+    return asyncio.run(svc.RosterTransactionService.apply(TEAM, LEAGUE, r, **kw))
 
 
 # ---- gates ---------------------------------------------------------------------------
@@ -423,6 +423,35 @@ def test_an_ai_chip_is_checked_before_the_write_and_marked_sent_after_it(harness
     harness.reads = [state(board()), state(after, version="v2")]
     apply(req(add=KAWHI, drop=EDWARDS))
     assert len(seen.for_send) == 2 and len(seen.sent) == 1
+
+
+@pytest.mark.unit
+def test_a_move_dime_sends_is_named_on_its_chip_before_espn_is_asked(harness, monkeypatch):
+    from services.ai import proposals
+    named = []
+
+    async def nothing(*args, **kwargs):
+        pass
+
+    async def name(audit_id):
+        named.append((audit_id, len(harness.writer_calls)))
+        if len(named) > 1:
+            raise RuntimeError("the database is gone")
+    monkeypatch.setattr(proposals, "for_send", nothing)
+    monkeypatch.setattr(proposals, "mark_sent", nothing)
+    after = state([player(JOKIC, "Nikola Jokic"), player(KAWHI, "Kawhi Leonard", BE, team="LAC")], version="v2")
+    harness.pool = {KAWHI: pool()}
+    chip = RosterTransactionReq(add_player_id=KAWHI, drop_player_id=EDWARDS, expected_scoring_period_id=1,
+                                roster_version="v1", proposal_id=31)
+
+    harness.reads = [state(board()), after]
+    apply(chip, source="autopilot", before_send=name)
+    assert named == [(1, 0)] and len(harness.writer_calls) == 1
+
+    harness.reads = [state(board())]                # it can't be named: nothing goes out
+    with pytest.raises(RuntimeError):
+        apply(chip, source="autopilot", before_send=name)
+    assert len(harness.writer_calls) == 1 and harness.updates[-1] == (2, "failed", None, "not_sent: the database is gone")
 
 
 @pytest.mark.unit

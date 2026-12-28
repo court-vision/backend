@@ -11,6 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.v1.public import timings
+from core.beacon import MAX_BYTES
 from core.rate_limit import limiter
 from core.request_timing import key_of
 from schemas.timings import MAX_ENTRIES, MAX_MS, BrowserTimings
@@ -113,7 +114,7 @@ def test_a_key_that_somebody_made_up_is_dropped(beacon, measured):
 
 @pytest.mark.unit
 def test_the_beacon_refuses_a_body_over_its_size_before_reading_it(beacon, measured):
-    response = beacon.post("/v1/timings/browser", content=b"x" * (timings.MAX_BYTES + 1),
+    response = beacon.post("/v1/timings/browser", content=b"x" * (MAX_BYTES + 1),
                            headers={"Content-Type": "text/plain"})
 
     assert response.status_code == 413 and measured == []
@@ -134,9 +135,10 @@ def test_the_beacon_stops_reading_a_chunked_body_once_it_passes_the_size(beacon,
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("body", [b"not json", b"\xff\xfe", _body(), _body(_entry(key="x"))])
-def test_a_beacon_with_nothing_to_keep_is_answered_like_any_other(beacon, body, measured):
-    response = beacon.post("/v1/timings/browser", content=body, headers={"Content-Type": "text/plain;charset=UTF-8"})
+@pytest.mark.parametrize("label", ["text/plain;charset=UTF-8", "application/json"])
+@pytest.mark.parametrize("body", [b"", b"not json", b"\xff", b"\xff\xfe", _body(), _body(_entry(key="x"))])
+def test_a_beacon_with_nothing_to_keep_is_answered_like_any_other(beacon, body, label, measured):
+    response = beacon.post("/v1/timings/browser", content=body, headers={"Content-Type": label})
 
     assert response.status_code == 204 and measured == []
 

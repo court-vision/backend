@@ -48,6 +48,11 @@ move that is blocked or refused stays a chip the user can still send.
 
 Commits run one at a time per team (`_lock`), so the caps count every send before them.
 
+A check-in whose process died may have been in the middle of a send: ESPN has the add, the log doesn't say so, and
+ESPN's own board can trail it. A chip names its write (usr.roster_moves) or its pickup before that goes out, so
+`settle_cut_off` reads there what became of it before the check-in is run again. One ESPN may have taken counts as
+sent, as rule `unconfirmed`.
+
 Auto-pause (`_after`): the team pauses itself (paused_by `system`, the Pause the
 user lifts) and emails the user after AUTOPILOT_PAUSE_REFUSED refused writes in a
 day, AUTOPILOT_PAUSE_SAME_BLOCK blocks by the same rule in a day, or any ESPN
@@ -62,16 +67,17 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
+from functools import partial
 from typing import Any, Optional
 
-from peewee import IntegrityError, fn
+from peewee import JOIN, IntegrityError, fn
 
 from cv_core.errors import AppError, ProviderAuthError
 from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import db_operation, run_db
 from db.models.ai_conversations import AiProposal
-from db.models.autopilot import AiCheckin, Autopilot, AutopilotAction
+from db.models.autopilot import AiCheckin, AiDecision, Autopilot, AutopilotAction
 from cv_core import schedule_service
 from services import roster_protection, steering
 from services.acquisitions import budget_block, matchup_room, season_room
@@ -89,6 +95,8 @@ R_AI_OFF, R_AUTOPILOT_OFF, R_PAUSED, R_NOT_ALLOWED = "ai_off", "autopilot_off", 
 R_WRITES_OFF, R_EXPIRED = "writes_off", "expired"
 R_CAP_DAY, R_LEAGUE = "cap_day", "league_limit"
 R_CREDENTIALS = "credentials"
+# On a sent action: the app stopped before ESPN's answer came, so ESPN may not have taken it (`settle_cut_off`)
+R_UNCONFIRMED = "unconfirmed"
 # The user protected the drop (the roster lock, services/roster_protection.py). Dime can't propose
 # that drop, so one stopped here was proposed before the protection: not Dime's mistake either.
 R_USER_PROTECTED = "user_protected"
@@ -185,6 +193,28 @@ def _adds_sent(team_id: int, start: date, end: date) -> int:
                     & (AutopilotAction.nba_date.between(start, end)))
              .scalar())
     return int(total or 0)
+
+
+@db_operation("acting.unrecorded")
+def _unrecorded(checkin_id: int) -> list[tuple[int, AiProposal]]:
+    """The adds and drops a check-in logged as changes that no action tells of, each with its decision's id.
+    Its other moves are safe to make twice, and what they changed is read back at once."""
+    rows = (AiDecision.select(AiDecision, AiProposal)
+            .join(AiProposal, on=(AiDecision.proposal_id == AiProposal.id), attr="chip")
+            .join(AutopilotAction, JOIN.LEFT_OUTER, on=(AutopilotAction.proposal_id == AiProposal.id))
+            .where(AiDecision.checkin_id == checkin_id, AiDecision.call == "change",
+                   AiProposal.kind.in_([proposals.TRANSACTION, proposals.SCHEDULED]),
+                   AiProposal.state != proposals.SHADOW, AutopilotAction.id.is_null())
+            .order_by(AiDecision.id))
+    return [(row.id, row.chip) for row in rows]
+
+
+@db_operation("acting.write_of")
+def _write_of(audit_id: int) -> Any:
+    """The write of an add or drop Dime was sending, by its usr.roster_moves row. None when the user has sent
+    the chip since: it names theirs."""
+    from db.models.roster_moves import RosterMove
+    return RosterMove.get_or_none((RosterMove.id == audit_id) & (RosterMove.source == AUTOPILOT))
 
 
 @db_operation("acting.pending_days")
@@ -349,9 +379,10 @@ async def pickup_block(team_id: int, user_id: int, pickup_id: Optional[int] = No
 # ------------------------------- the send ------------------------------- #
 
 
-async def _send(team: Any, league_info: Any, row: Any) -> tuple[str, Optional[int]]:
+async def _send(team: Any, league_info: Any, row: Any, checkin: AiCheckin) -> tuple[str, Optional[int]]:
     """Send the chip through its route, as the user's tray or the Week desk would; returns the route's
-    message and the usr.roster_moves row of an ESPN write. Raises what the route raises."""
+    message and the usr.roster_moves row of an ESPN write. Raises what the route raises, and TakenOver
+    for an add or a drop when a later run than `checkin`'s has begun."""
     from schemas.lineup_editor import ApplyLineupMovesReq, LineupMoveReq
     from schemas.roster_transaction import RosterTransactionReq
     from schemas.scheduled_pickup import SchedulePickupReq
@@ -363,17 +394,20 @@ async def _send(team: Any, league_info: Any, row: Any) -> tuple[str, Optional[in
     from services.stream_lane_service import StreamLaneService
 
     action = row.action or {}
+    this_run = (row.id, checkin.id, checkin.runs or 0)
     if row.kind == proposals.TRANSACTION:
         board = await proposals._board(team, league_info)
         req = RosterTransactionReq(add_player_id=row.add_player_id, drop_player_id=row.drop_player_id,
                                    expected_scoring_period_id=board.scoring_period_id,
                                    roster_version=board.roster_version, proposal_id=row.id)
-        resp = await RosterTransactionService.apply(team, league_info, req, source=AUTOPILOT)
+        resp = await RosterTransactionService.apply(team, league_info, req, source=AUTOPILOT,
+                                                   before_send=partial(proposals.name_write, *this_run))
         return resp.message, resp.data.audit_id if resp.data else None
     if row.kind == proposals.SCHEDULED:
         req = SchedulePickupReq(add_player_id=row.add_player_id, drop_player_id=row.drop_player_id,
                                 scoring_period_id=row.scoring_period_id, proposal_id=row.id)
-        resp = await ScheduledPickupService.schedule(team, league_info, req, by_autopilot=True)
+        resp = await ScheduledPickupService.schedule(team, league_info, req, by_autopilot=True,
+                                                     before_send=partial(proposals.name_pickup, *this_run))
         return resp.message, None
     if row.kind == proposals.LINEUP:
         board = await proposals._board(team, league_info)
@@ -514,6 +548,59 @@ def _lock(team_id: int) -> asyncio.Lock:
     return _locks.setdefault(team_id, asyncio.Lock())
 
 
+def _entry(checkin: AiCheckin, user_id: int, decision_id: int, row: AiProposal, now: datetime) -> dict[str, Any]:
+    """An action's row, without what became of the move."""
+    event = autonomy.is_event(getattr(checkin, "kind", None))
+    return dict(team_id=checkin.team_id_id, user_id=user_id, checkin_id=checkin.id, decision_id=decision_id,
+                proposal_id=row.id, capability=autonomy.primary(autonomy.rows_of(row, event=event)), kind=row.kind,
+                nba_date=row.nba_date, adds=autonomy.adds_of(row), created_at=now)
+
+
+def _moved(row: AiProposal) -> str:
+    """The move as its route says it was made."""
+    parts = [f"Added {row.add_name}"] if row.add_player_id is not None else []
+    return ", ".join(parts + ([f"Dropped {row.drop_name}"] if row.drop_player_id is not None else []))
+
+
+async def _became(row: AiProposal) -> Optional[Verdict]:
+    """What a send that was cut off came to, from the write or the pickup the chip names; None when none
+    went out, so the move can be made again."""
+    if row.kind == proposals.SCHEDULED:
+        from services.scheduled_pickup_service import ScheduledPickupService
+        if row.pickup_id is None or not await ScheduledPickupService.got_in(row):
+            return None
+        await proposals.mark_sent(row.id, pickup_id=row.pickup_id)
+        return Verdict(autonomy.AI, SENT, None, f"Sent by Dime: Pickup of {row.add_name} scheduled")
+    write = await _write_of(row.audit_id) if row.audit_id is not None else None
+    if write is None:
+        return None
+    if write.status in ("applied", "applied_unverified"):
+        await proposals.mark_sent(row.id, audit_id=write.id)
+        unsure = "" if write.status == "applied" else ", not yet confirmed"
+        return Verdict(autonomy.AI, SENT, None, f"Sent by Dime: {_moved(row)}{unsure}", write.id)
+    if write.error == "in_flight":
+        # The chip stays as it is: if ESPN didn't take the move, the user can still send it
+        return Verdict(autonomy.AI, SENT, R_UNCONFIRMED, f"Sent by Dime: {_moved(row)}, but the app restarted before ESPN "
+                       "answered. If your roster doesn't show it, the chip is still yours to send", write.id)
+    if write.status == "rejected":
+        return Verdict(autonomy.AI, REFUSED, "espn_rejected",
+                       f"ESPN refused it: {write.error}; left as a chip for the user", write.id)
+    return Verdict(autonomy.AI, FAILED, "error", "Something went wrong sending it; left as a chip for the user", write.id)
+
+
+async def settle_cut_off(checkin: AiCheckin) -> None:
+    """Record the adds and drops a check-in's cut-off run was sending, so that the caps count them and
+    its next run doesn't make them again. Raises when it can't tell: the check-in must not go on then."""
+    for decision_id, row in await _unrecorded(checkin.id):
+        verdict = await _became(row)
+        if verdict is None or verdict.outcome is None:
+            continue
+        await _record(**_entry(checkin, checkin.user_id_id, decision_id, row, _now()), outcome=verdict.outcome,
+                      rule=verdict.rule, message=verdict.message[:MESSAGE_MAX], audit_id=verdict.audit_id)
+        log.warning("autopilot_action_cut_off", team_id=checkin.team_id_id, proposal_id=row.id, kind=row.kind,
+                    outcome=verdict.outcome, rule=verdict.rule, audit_id=verdict.audit_id, checkin_id=checkin.id)
+
+
 async def commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_id: int,
                  now: Optional[datetime] = None) -> Verdict:
     """What a check-in's change does under the team's levels: a review (nothing sent) unless every
@@ -548,9 +635,7 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
     team, league_info = await _team(team_id, user_id)
     if team is None:
         return Verdict(autonomy.REVIEW, message="The team is no longer the user's")
-    base = dict(team_id=team_id, user_id=user_id, checkin_id=checkin.id, decision_id=decision_id, proposal_id=row.id,
-                capability=autonomy.primary(autonomy.rows_of(row, event=event)), kind=row.kind,
-                nba_date=row.nba_date, adds=autonomy.adds_of(row), created_at=now)
+    base = _entry(checkin, user_id, decision_id, row, now)
 
     verdict: Optional[Verdict] = None
     try:
@@ -563,8 +648,11 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
             verdict = Verdict(ai, BLOCKED, block[0], f"{block[1]}; left as a chip for the user")
     if verdict is None:
         try:
-            message, audit_id = await _send(team, league_info, row)
+            message, audit_id = await _send(team, league_info, row, checkin)
             verdict = Verdict(ai, SENT, None, f"Sent by Dime: {message}", audit_id)
+        except proposals.TakenOver:       # the move is that run's to make, and to record
+            log.warning("autopilot_run_taken_over", team_id=team_id, proposal_id=row.id, checkin_id=checkin.id)
+            return Verdict(ai, message="This check-in was started again, so nothing was sent")
         except Exception as exc:
             outcome, rule, message = _classify(exc)
             if outcome == FAILED and rule == "error":

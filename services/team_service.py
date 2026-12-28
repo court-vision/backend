@@ -21,7 +21,7 @@ from db.base import db_operation, db, run_db
 from schemas.common import ApiStatus, LeagueInfo, LeagueInfoPublic, FantasyProvider
 from schemas.espn import ValidateLeagueResp
 from schemas.team import TeamGetResp, TeamAddResp, TeamRemoveResp, TeamUpdateResp, TeamResponse
-from services import credential_service, settings_flow
+from services import credential_service, settings_flow, signup_steps
 from cv_core.espn_vocab import find_espn_team
 from services.league_service import LeagueService
 from services.providers import get_provider_adapter
@@ -181,6 +181,7 @@ class TeamService:
             serialized = TeamService.serialize_league_info(league_info)
             team = Team.create(user_id=user_id, team_identifier=team_identifier, league_info=serialized)
             credential_service.persist(user_id, team, json.loads(serialized))
+            signup_steps.team_made(user_id)
             return SavedTeam(team.team_id, created=True, has_league=False)
 
     @staticmethod
