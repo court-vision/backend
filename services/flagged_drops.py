@@ -16,11 +16,14 @@ same thing off the week's boards in the features service (`roster_rules::gone_af
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from cv_core.logging import get_logger
 from schemas.common import FantasyProvider
 from schemas.lineup_editor import LineupState
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 log = get_logger("flagged_drops")
 
@@ -37,7 +40,8 @@ def gone(today: LineupState, tomorrow: LineupState) -> frozenset[int]:
 
 
 async def read(team_id: int, league_info: Any, state: LineupState, *,
-               slots: Optional[Mapping[str, int]] = None, now: Optional[datetime] = None) -> frozenset[int]:
+               slots: Optional[Mapping[str, int]] = None, now: Optional[datetime] = None,
+               league_now: Optional[LeagueNow] = None) -> frozenset[int]:
     """The players a move made after today's first tip drops, when `state` is today's ESPN board and
     the tip has passed: tomorrow's board is read to find them. None otherwise (before the tip, a later
     day's board, the season's last day, another provider), and none when tomorrow's board can't be
@@ -59,7 +63,8 @@ async def read(team_id: int, league_info: Any, state: LineupState, *,
     bound = league_info.model_copy(update={"espn_team_id": state.espn_team_id})
     try:
         later = await get_provider_adapter(league_info.provider).read_lineup(
-            team_id, bound, fallback_slot_counts=slots, scoring_period_id=tomorrow, with_values=False)
+            team_id, bound, fallback_slot_counts=slots, scoring_period_id=tomorrow, with_values=False,
+            league_now=league_now)
     except Exception as exc:
         log.warning("flagged_drops_tomorrow_read_failed", team_id=team_id, error=str(exc))
         return frozenset()
@@ -79,6 +84,7 @@ def held(state: LineupState, ids: frozenset[int]) -> LineupState:
 
 
 async def held_board(team_id: int, league_info: Any, state: LineupState, *,
-                     slots: Optional[Mapping[str, int]] = None, now: Optional[datetime] = None) -> LineupState:
+                     slots: Optional[Mapping[str, int]] = None, now: Optional[datetime] = None,
+                     league_now: Optional[LeagueNow] = None) -> LineupState:
     """Today's board with the players a move already made drops held (`read`, `held`)."""
-    return held(state, await read(team_id, league_info, state, slots=slots, now=now))
+    return held(state, await read(team_id, league_info, state, slots=slots, now=now, league_now=league_now))

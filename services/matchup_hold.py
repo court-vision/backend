@@ -40,6 +40,7 @@ from __future__ import annotations
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
+from datetime import datetime
 
 from core.inflight import write_epoch
 from schemas.matchup import MatchupResp
@@ -71,9 +72,12 @@ def reading() -> int:
     return write_epoch()
 
 
-def keep(user_id: int, team_id: int, matchup: MatchupResp, epoch: int) -> Kept:
-    """Keep a provider read that began in `epoch` (`reading()`), and hand it back stamped."""
-    kept = Kept(user_id=user_id, matchup=matchup, read_ms=int(time.time() * 1000), at=time.monotonic(), epoch=epoch)
+def keep(user_id: int, team_id: int, matchup: MatchupResp, epoch: int, *, as_of: datetime | None = None) -> Kept:
+    """Keep a provider read that began in `epoch` (`reading()`), and hand it back stamped. `as_of`: when the
+    provider had it so, for a matchup drawn from our own copy of the league (services/league_reader.py)."""
+    wall = time.time()
+    read = wall if as_of is None else min(wall, as_of.timestamp())
+    kept = Kept(user_id=user_id, matchup=matchup, read_ms=int(read * 1000), at=time.monotonic() - (wall - read), epoch=epoch)
     _kept[team_id] = kept
     _kept.move_to_end(team_id)
     while len(_kept) > MAX_TEAMS:

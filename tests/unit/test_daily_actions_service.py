@@ -222,7 +222,8 @@ def test_the_pool_is_the_daily_search_for_this_team(harness):
     harness.board = state(full_board())
     read()
     assert harness.find_calls == [{"fa_count": 100, "exclude_injured": True, "b2b_only": False,
-                                   "mode": StreamerMode.DAILY, "target_day": None, "avg_days": 7, "team_id": 21}]
+                                   "mode": StreamerMode.DAILY, "target_day": None, "avg_days": 7, "team_id": 21,
+                                   "league_now": None}]
 
 
 @pytest.mark.unit

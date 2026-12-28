@@ -650,7 +650,7 @@ class TestAutoPause:
         h.raises = proposals.TakenOver("check-in 9 has had a run since 1")
         v = commit()
         assert (v.level, v.outcome, v.paused) == ("ai", None, None) and "nothing was sent" in v.message
-        assert h.recorded == [] and h.emails == [] and h.autopilot.paused_at is None
+        assert h.recorded == [] and h.notifier.sent == [] and h.autopilot.paused_at is None
 
     def test_a_credential_error_pauses_at_once(self, h):
         h.raises = ProviderAuthError("espn")

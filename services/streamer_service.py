@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 from datetime import date, timedelta
 
 from schemas.streamer import (
@@ -21,6 +21,9 @@ from cv_core.schedule_service import (
     get_b2b_game_count,
     get_teams_with_b2b
 )
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 
 class StreamerService:
@@ -75,7 +78,8 @@ class StreamerService:
         mode: StreamerMode = StreamerMode.WEEK,
         target_day: Optional[int] = None,
         avg_days: int = 7,
-        team_id: Optional[int] = None
+        team_id: Optional[int] = None,
+        league_now: Optional["LeagueNow"] = None,
     ) -> StreamerResp:
         """
         Find and rank the best streaming candidates from free agents. The order and each
@@ -96,6 +100,7 @@ class StreamerService:
             mode: Scoring mode - 'week' or 'daily'.
             target_day: Day index for daily mode (0-indexed). If None, uses current day.
             avg_days: Number of days for rolling average calculation (default 7).
+            league_now: The league from our own copy (services/league_reader.py): its free agents, not ESPN's.
 
         Returns:
             StreamerResp with ranked list of streaming candidates; SUCCESS with data=None
@@ -159,7 +164,7 @@ class StreamerService:
             teams_with_b2b = get_teams_with_b2b(effective_date)
 
         adapter = get_provider_adapter(league_info.provider)
-        fa_response = await adapter.get_free_agents(league_info, fa_count, team_id=team_id)
+        fa_response = await adapter.get_free_agents(league_info, fa_count, team_id=team_id, league_now=league_now)
 
         # Provider failures raise (403/400/502/504) before we get here; a non-success envelope is a
         # league configuration problem, and an empty free-agent pool is simply zero candidates.
