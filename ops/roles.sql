@@ -53,7 +53,8 @@ ORDER BY 1, 2;
 -- the role, so either may come first.
 --   - it reads and writes the four metrics tables, and no other table in the database;
 --   - it can add points and never change or delete one. The table for a new day is made by a function that runs as the
---     owner, so it needs no right to create anything;
+--     owner, so it needs no right to create anything. Another (migration 0093) drops the days that are more than 30 days
+--     ago, and refuses any other;
 --   - during a deploy two builds of the proxy run for a moment, with a pool of 4 each.
 --
 -- Its DATABASE_URL on the proxy is postgresql://metrics_writer:<password>@<host>:<port>/<database>, over private networking.
@@ -69,6 +70,8 @@ GRANT USAGE ON SCHEMA ops TO metrics_writer;
 GRANT SELECT, INSERT, UPDATE ON ops.metrics, ops.metric_days, ops.alerts TO metrics_writer;
 GRANT SELECT, INSERT ON ops.metric_points TO metrics_writer;
 GRANT EXECUTE ON FUNCTION ops.metric_points_day(date) TO metrics_writer;
+-- By itself, because it fails on a database that doesn't have migration 0093 yet. That one grants it when it runs.
+GRANT EXECUTE ON FUNCTION ops.metric_points_drop(date) TO metrics_writer;
 
 -- Expect the four tables, and no DELETE.
 SELECT table_schema, table_name, string_agg(privilege_type, ', ' ORDER BY privilege_type)

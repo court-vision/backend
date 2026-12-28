@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal, Optional, Sequence, get_args
 
 from metrics_client import in_a_row, metric
@@ -33,7 +33,7 @@ from peewee import fn
 
 from cv_core.errors import ProviderAuthError
 from cv_core.logging import get_logger
-from cv_core.nba_calendar import nba_date_et
+from cv_core.nba_calendar import DAY_ROLLOVER_HOUR_ET, nba_date_et
 from db.base import db, run_db
 from db.models.late_scratches import LateScratch, LateScratchTeam
 from cv_core.db.models.nba.availability import PlayerAvailability
@@ -62,7 +62,8 @@ CLAIM_LEASE = timedelta(minutes=15)
 RETRY_FIRST, RETRY_MOST = timedelta(minutes=1), timedelta(minutes=10)
 
 ANSWERS = metric(
-    "late_scratch.answer", "A late scratch answered on the teams that start him, or could: from the news to our answer",
+    "late_scratch.answer", "A late scratch answered on the teams that start him, or could: from the news, or from 6 AM ET on "
+    "the day of his game, to our answer",
     unit="s", alert=in_a_row(
         1, level="warning", title="A late scratch went unanswered on a team",
         do="The teams are in the point's detail; check their lineups before the next tip. read_failed: the team's board "
@@ -257,7 +258,10 @@ def _record(req: ScratchedPlayer, settled: Sequence[LineupReactTeam]) -> None:
     """One pass's answer: failed if one of its teams was left as it was by a failure, else ok if one got an answer (a
     swap, a suggestion, or that no swap is better). A no from ESPN, or an ended sign-in, is a normal one. Nothing when
     no team had a lineup to change."""
-    late: dict[str, Any] = {"value": round((_now() - _aware(req.changed_at)).total_seconds())}
+    # A verdict on a later day's game is asked about when that day begins, and no answer is late before then: one that is
+    # given earlier took no time
+    asked = max(_aware(req.changed_at), et_at(req.game_date, time(DAY_ROLLOVER_HOUR_ET)))
+    late: dict[str, Any] = {"value": max(0, round((_now() - asked).total_seconds()))}
     about: dict[str, Any] = {"player": req.player_id, "game_date": req.game_date.isoformat()}
     failed = [t for t in settled if t.outcome == "failed" or (t.outcome, t.reason) in RETRIED]
     if failed:

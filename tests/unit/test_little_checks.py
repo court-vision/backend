@@ -7,7 +7,7 @@ and that nothing recorded carries a person's words or a provider's. The harnesse
 """
 
 import asyncio
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import anthropic
@@ -320,6 +320,19 @@ def test_a_late_scratch_answered(passes, teams, expected):
     assert said(point) == expected and point["value"] == 60 and "Wembanyama" not in str(point)
     if expected[0] == "failed":
         assert point["detail"]["teams"] == [20 + len(teams)]
+
+
+@pytest.mark.parametrize("now, seconds", [
+    (datetime(2026, 12, 10, 11, 0, 40, tzinfo=timezone.utc), 40),       # 6:00:40 AM ET
+    (datetime(2026, 12, 9, 23, 11, tzinfo=timezone.utc), 0),            # answered the evening before
+])
+def test_a_verdict_from_the_day_before_waits_from_the_morning_of_his_game(passes, now, seconds):
+    passes["teams"] = [scratch.team(21, "applied")]
+    passes["now"] = now
+    known = datetime(2026, 12, 9, 23, 10, tzinfo=timezone.utc)
+    passes["stands"] = flow.Standing("out", known, scratch.TIP)
+    (point,) = answered(changed_at=known)
+    assert point["value"] == seconds
 
 
 def test_a_late_scratch_no_team_had_a_lineup_for(passes):
