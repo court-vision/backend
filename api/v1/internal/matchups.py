@@ -58,7 +58,7 @@ async def get_live_matchup(
     (active and bench) so the frontend can render the full matchup layout.
     """
     return respond(await MatchupService.get_live_matchup_by_team_id(
-        team.user_id, team.team_id, reuse_from, read_league=partial(league_reader.read, team)))
+        team.user_id, team.team_id, reuse_from, read_league=partial(league_reader.read, team, unless_just_moved=True)))
 
 
 @router.get('/history/{team_id}', response_model=MatchupScoreHistoryResp)
