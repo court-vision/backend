@@ -44,7 +44,7 @@ from schemas.stream_lane import (
     StreamLanePlanOther,
     StreamLanePlanResp,
 )
-from schemas.terminal_reads import SampleRead, SampleReadReq, TerminalReadResp
+from schemas.terminal_reads import SampleRead, SampleReadReq, SampleReadResp, TerminalMatchup
 from schemas.week_desk import WeekDeskBase, WeekDeskMarketResp
 from services import day_plan, fantasy_client, team_week, terminal_reads, week_desk
 from services.acquisitions import budget_block
@@ -254,14 +254,14 @@ async def lane_plan(ask: SampleLaneReq) -> StreamLanePlanResp:
                                      for o, p in zip(together, shared)]))
 
 
-async def terminal(what: SampleRead, ask: SampleReadReq) -> TerminalReadResp:
+async def terminal(what: SampleRead, ask: SampleReadReq) -> SampleReadResp:
     """What the terminal reads of the sample team. No chance to win: the sample's prices are its own."""
     team_week.check_tz(ask.tz)
     if what == "today":
         found = (await actions(ask)).data
         assert found is not None                # the sample always has a today
         moves = terminal_reads.todays_moves(found, ask.tz)
-        return TerminalReadResp(status=ApiStatus.SUCCESS, message="Sample team", data=moves.model_dump(mode="json"))
+        return SampleReadResp(status=ApiStatus.SUCCESS, message="Sample team", data=moves)
     state = sample.after(ask.sent)
     week = _week(state)
     pool = _pool(state, None) if what == "fa" else []
@@ -282,9 +282,8 @@ async def terminal(what: SampleRead, ask: SampleReadReq) -> TerminalReadResp:
         pickups = terminal_reads.pickup_rows(ScheduledPickupListData(pending=list(state.pickups)))
     answer = await week_desk.read_out(week, _facts(state, week, WeekDeskBase(), pool), read, CONTEXT, tz=ask.tz,
                                       pool=pool, games=slate, pickups=pickups)
-    if what == "matchup":
-        answer = {**answer, "chance": None, "age": 0}
-    return TerminalReadResp(status=ApiStatus.SUCCESS, message="Sample team", data=answer)
+    data = TerminalMatchup(**answer, chance=None, age=0) if what == "matchup" else answer
+    return SampleReadResp.model_validate({"status": ApiStatus.SUCCESS, "message": "Sample team", "data": data})
 
 
 def about() -> SampleWeekResp:

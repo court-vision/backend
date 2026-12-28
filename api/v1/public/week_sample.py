@@ -22,7 +22,7 @@ from schemas.sample_week import (
 )
 from schemas.stream_lane import StreamLanePlanResp
 from schemas.team_week import MacroName, TerminalMacroResp, TerminalWeekResp
-from schemas.terminal_reads import SampleRead, SampleReadReq, TerminalReadResp
+from schemas.terminal_reads import SampleRead, SampleReadReq, SampleReadResp
 from schemas.week_desk import WeekDeskMarketResp
 from services.sample_week import desk as sample_desk
 from services.sample_week import terminal as sample_terminal
@@ -121,11 +121,11 @@ async def post_sample_terminal_plan(request: Request, ask: SampleTerminalPlanReq
 
 
 # After the routes above: `/terminal/{what}` would otherwise take `/terminal/week` and `/terminal/plans`.
-@router.post("/terminal/{what}", response_model=TerminalReadResp)
+@router.post("/terminal/{what}", response_model=SampleReadResp)
 @limiter.limit(SAMPLE_RATE_LIMIT)
 async def post_sample_terminal_read(
     request: Request, what: SampleRead, ask: SampleReadReq = Body(default_factory=SampleReadReq),
-) -> TerminalReadResp:
+) -> SampleReadResp:
     """What the terminal's `today`, `matchup`, `fa`, `roster`, `games` and `pickups` read of the sample
     team, as `GET /terminal/{team_id}/{what}` answers a real team's."""
     return respond(await sample_desk.terminal(what, ask))

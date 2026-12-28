@@ -1,17 +1,18 @@
 """What the terminal reads to manage a team day to day (services/terminal_reads.py).
 
-The answers over a team's week are the features service's own shapes (`typestry.features.TerminalRead`),
-passed on as they come: the Rust crate (`fantasy::terminal::read`) is where they are defined and tested,
-and the shell reads them with the same crate's words. The news and today's moves are read here.
+The answers over a team's week are the features service's (`typestry.features.TerminalRead`), handed on
+as they come but for how long they took. The news and today's moves are read here.
 """
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Literal, Optional, Union
 
 from pydantic import Field
+from typestry import features
 
 from schemas.common import ApiModel, BaseResponse
 from schemas.daily_actions import DailyActionKind
+from schemas.handed_on import HandedOn, beside
 from schemas.sample_week import SampleBase
 from schemas.team_activity import ActivityMoveAction
 from schemas.team_week import MAX_DAYS
@@ -30,9 +31,37 @@ MoveCommand = Literal["start", "bench", "swap", "add", "ir", "auto"]
 SampleRead = Literal["today", "matchup", "fa", "roster", "games", "pickups"]
 
 
-class TerminalReadResp(BaseResponse):
-    """`data`: what the command prints, as `typestry.features.TerminalRead` has it."""
-    data: Optional[dict[str, Any]] = None
+FreeAgentsRead = Annotated[features.TerminalReadFreeAgents, HandedOn("ms")]
+RosterRead = Annotated[features.TerminalReadRoster, HandedOn("ms")]
+GamesRead = Annotated[features.TerminalReadGames, HandedOn("ms")]
+PickupsRead = Annotated[features.TerminalReadPickups, HandedOn("ms")]
+
+
+class TerminalMatchup(ApiModel):
+    """The matchup, and what the service isn't told of it."""
+    model_config = beside(features.TerminalReadMatchup, "ms")
+    chance: Optional[float] = Field(description="The chance you win the week, 0 to 1; none when it can't be told")
+    age: int = Field(description="How many seconds ago its scores were read")
+
+
+class TerminalMatchupResp(BaseResponse):
+    data: Optional[TerminalMatchup] = None
+
+
+class TerminalFreeAgentsResp(BaseResponse):
+    data: Optional[FreeAgentsRead] = None
+
+
+class TerminalRosterResp(BaseResponse):
+    data: Optional[RosterRead] = None
+
+
+class TerminalGamesResp(BaseResponse):
+    data: Optional[GamesRead] = None
+
+
+class TerminalPickupsResp(BaseResponse):
+    data: Optional[PickupsRead] = None
 
 
 class TerminalVerdict(ApiModel):
@@ -158,3 +187,10 @@ class SampleReadReq(SampleBase):
     them: bool = False
     when: Optional[str] = Field(default=None, max_length=20)
     tz: Optional[str] = Field(default=None, max_length=64)
+
+
+class SampleReadResp(BaseResponse):
+    """`data`: what the command's own route answers."""
+    # In this order: a model would take any dict for its own.
+    data: Union[FreeAgentsRead, RosterRead, GamesRead, PickupsRead, TerminalMatchup, TerminalToday] = Field(
+        union_mode="left_to_right")

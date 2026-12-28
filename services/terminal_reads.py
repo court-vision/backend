@@ -47,17 +47,22 @@ from schemas.team_activity import ActivityEntry, ActivityMove, TeamActivityData
 from schemas.terminal_reads import (
     FaStatus,
     MoveCommand,
+    TerminalFreeAgentsResp,
+    TerminalGamesResp,
     TerminalLog,
     TerminalLogEntry,
     TerminalLogMove,
     TerminalLogResp,
+    TerminalMatchup,
+    TerminalMatchupResp,
     TerminalMove,
     TerminalMovePlayer,
     TerminalNews,
     TerminalNewsItem,
     TerminalNewsPlayer,
     TerminalNewsResp,
-    TerminalReadResp,
+    TerminalPickupsResp,
+    TerminalRosterResp,
     TerminalToday,
     TerminalTodayResp,
     TerminalVerdict,
@@ -86,18 +91,15 @@ NEWS_DEFAULT = 10
 WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
 
 
-def _done(data: Optional[Mapping[str, Any]], message: str) -> TerminalReadResp:
-    return TerminalReadResp(status=ApiStatus.SUCCESS, message=message, data=None if data is None else dict(data))
-
-
-async def _read(team: OwnedTeamContext, ask: features.ReadAsk, tz: Optional[str], *, strict: bool = True,
-                pool: bool = False, pickups: Sequence[features.StoredPickup] = ()) -> TerminalReadResp:
+async def _read[Resp: (TerminalFreeAgentsResp, TerminalRosterResp, TerminalPickupsResp)](
+        resp: type[Resp], team: OwnedTeamContext, ask: features.ReadAsk, tz: Optional[str], *, strict: bool = True,
+        pool: bool = False, pickups: Sequence[features.StoredPickup] = ()) -> Resp:
     """One read of the week, today's lineup as it is now; without `strict`, the one held will do."""
     team_week.check_tz(tz)
     found = await week_desk.terminal_read(team, ask, strict=strict, tz=tz, pool=pool, pickups=pickups)
     if isinstance(found, week_desk.NoWeek):
-        return TerminalReadResp(status=found.status, message=found.message, data=None)
-    return _done(found[1], "Read")
+        return resp(status=found.status, message=found.message, data=None)
+    return resp.model_validate({"status": ApiStatus.SUCCESS, "message": "Read", "data": found[1]})
 
 
 # ------------------------------- today's moves ------------------------------- #
@@ -179,24 +181,24 @@ async def _chance(team: OwnedTeamContext, week: week_desk.Week) -> Optional[floa
     return None if found is None or found.chance_before is None else round(found.chance_before, 3)
 
 
-async def matchup(team: OwnedTeamContext, day: Optional[int], tz: Optional[str]) -> TerminalReadResp:
-    """The matchup, with `chance` and how many seconds ago its scores were read (`age`)."""
+async def matchup(team: OwnedTeamContext, day: Optional[int], tz: Optional[str]) -> TerminalMatchupResp:
     team_week.check_tz(tz)
     found = await week_desk.terminal_read(team, {"what": "matchup", "day": day}, strict=True, tz=tz)
     if isinstance(found, week_desk.NoWeek):
-        return TerminalReadResp(status=found.status, message=found.message, data=None)
+        return TerminalMatchupResp(status=found.status, message=found.message, data=None)
     week, answer = found
-    return _done({**answer, "chance": await _chance(team, week), "age": max(0, round(time.time() - week.read_at / 1000))},
-                 "Matchup")
+    data = TerminalMatchup(**answer, chance=await _chance(team, week), age=max(0, round(time.time() - week.read_at / 1000)))
+    return TerminalMatchupResp(status=ApiStatus.SUCCESS, message="Matchup", data=data)
 
 
 async def free_agents(team: OwnedTeamContext, *, day: Optional[int], pos: Optional[str], n: Optional[int],
-                      status: Optional[FaStatus], tz: Optional[str]) -> TerminalReadResp:
-    return await _read(team, {"what": "free_agents", "day": day, "pos": pos, "n": n, "status": status}, tz, pool=True)
+                      status: Optional[FaStatus], tz: Optional[str]) -> TerminalFreeAgentsResp:
+    return await _read(TerminalFreeAgentsResp, team,
+                       {"what": "free_agents", "day": day, "pos": pos, "n": n, "status": status}, tz, pool=True)
 
 
-async def roster(team: OwnedTeamContext, them: bool, tz: Optional[str]) -> TerminalReadResp:
-    return await _read(team, {"what": "roster", "them": them}, tz)
+async def roster(team: OwnedTeamContext, them: bool, tz: Optional[str]) -> TerminalRosterResp:
+    return await _read(TerminalRosterResp, team, {"what": "roster", "them": them}, tz)
 
 
 def pickup_rows(found: Optional[ScheduledPickupListData]) -> list[features.StoredPickup]:
@@ -204,9 +206,9 @@ def pickup_rows(found: Optional[ScheduledPickupListData]) -> list[features.Store
     return [dumped(p) for p in (*found.pending, *found.recent)] if found is not None else []
 
 
-async def pickups(team: OwnedTeamContext, tz: Optional[str]) -> TerminalReadResp:
+async def pickups(team: OwnedTeamContext, tz: Optional[str]) -> TerminalPickupsResp:
     listed = await ScheduledPickupService.list_for_team(team)
-    return await _read(team, {"what": "pickups"}, tz, strict=False, pickups=pickup_rows(listed.data))
+    return await _read(TerminalPickupsResp, team, {"what": "pickups"}, tz, strict=False, pickups=pickup_rows(listed.data))
 
 
 # ------------------------------- a night's games ------------------------------- #
@@ -248,13 +250,14 @@ async def _slate(on: date) -> list[features.NbaGame]:
     return [dumped(g) for g in found.data.games]
 
 
-async def games(team: Optional[OwnedTeamContext], when: Optional[str], tz: Optional[str]) -> TerminalReadResp:
+async def games(team: Optional[OwnedTeamContext], when: Optional[str], tz: Optional[str]) -> TerminalGamesResp:
     """A night's games; in a team, with who of its matchup plays in each when the night is one of the
     week's. A week that can't be read leaves the games alone."""
     team_week.check_tz(tz)
     on = night(when, nba_date_et())
     slate = await _slate(on)
     ask: features.ReadAskGames = {"what": "games", "date": on.isoformat()}
+    answer = None
     if team is not None:
         try:
             found = await week_desk.terminal_read(team, ask, read="live", tz=tz, games=slate)
@@ -262,8 +265,10 @@ async def games(team: Optional[OwnedTeamContext], when: Optional[str], tz: Optio
             log.warning("terminal_games_team_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
         else:
             if not isinstance(found, week_desk.NoWeek):
-                return _done(found[1], f"{len(slate)} games")
-    return _done(await week_desk.read_out(None, {}, ask, {}, tz=tz, games=slate), f"{len(slate)} games")
+                answer = found[1]
+    if answer is None:
+        answer = await week_desk.read_out(None, {}, ask, {}, tz=tz, games=slate)
+    return TerminalGamesResp.model_validate({"status": ApiStatus.SUCCESS, "message": f"{len(slate)} games", "data": answer})
 
 
 # ------------------------------- the news ------------------------------- #
