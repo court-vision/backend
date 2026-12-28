@@ -99,6 +99,8 @@ def desk(monkeypatch):
 
     async def read_ahead(team, period):
         asked["ahead"].append(period)
+        if isinstance(state.ahead, Exception):
+            raise state.ahead
         if state.ahead is None:
             return team_week.Facts(None, ApiStatus.SUCCESS, f"Week {period} has no opponent yet", "t")
         return team_week.Facts(state.ahead, ApiStatus.SUCCESS, "Week fetched", "t")
@@ -142,6 +144,8 @@ def desk(monkeypatch):
         return SimpleNamespace(team_name="t")
 
     async def past_week(team, period):
+        if isinstance(state.past, Exception):
+            raise state.past
         return state.past
 
     async def find_streamers(**kw):
@@ -448,6 +452,28 @@ def test_a_playoff_round_not_seeded_yet_has_no_desk(desk):
     desk.state.ahead = None
     r = desk.ask(period=20, read="all")
     assert r.data is None and r.status == ApiStatus.SUCCESS and r.message == "Week 20 has no opponent yet"
+
+
+@pytest.mark.parametrize("refused", [NotFoundError("WEEK_NOT_STORED", "Week 9's lineups aren't stored"),
+                                     BadRequestError("WEEK_NOT_FINISHED", "Week 9 isn't over yet")])
+def test_a_week_that_has_come_is_a_later_one_until_espn_turns_to_it(desk, refused):
+    # period 9 has begun by the league's stored dates (`is_ahead` is false), and its lineups aren't kept yet
+    desk.state.past = refused
+    r = desk.ask(period=9)
+    assert desk.asked["ahead"] == [9] and r.data.today_day is None and len(r.data.boards) == 2
+    assert set(desk.sent[0][1]["desk"]) == {"now", "protected", "moves"}
+    # once ESPN is in it, what the stored weeks said stands
+    desk.state.ahead = BadRequestError("WEEK_NOT_AHEAD", "Week 9 isn't a later week of this league's season")
+    with pytest.raises(type(refused)) as said:
+        desk.ask(period=9, read="all")
+    assert said.value.error_code == refused.error_code
+
+
+def test_a_team_whose_weeks_aren_t_kept_is_not_looked_for_ahead(desk):
+    desk.state.past = NotFoundError("PAST_WEEKS_NOT_KEPT", "Past weeks are kept for ESPN teams only")
+    with pytest.raises(NotFoundError):
+        desk.ask(period=9)
+    assert desk.asked["ahead"] == []
 
 
 # ---- the market ----

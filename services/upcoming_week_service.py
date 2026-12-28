@@ -60,7 +60,8 @@ class UpcomingWeekService:
     @staticmethod
     def is_ahead(team: OwnedTeamContext, period: int) -> bool:
         """Whether a matchup period of the team's league starts after today, by the league's stored
-        settings: no provider read."""
+        settings: no provider read. ESPN may still call a week later on its first day
+        (`week_desk._other`)."""
         stored: Mapping[str, Any] = (team.league.matchup_periods or {}) if team.league is not None else {}
         try:
             span = schedule_service.get_dates_for_scoring_periods(

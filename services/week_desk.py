@@ -111,7 +111,7 @@ from services.ai import proposals
 from services.fantasy_client import dumped
 from services.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
 from services.matchup_service import MatchupService
-from services.past_week_service import PastWeekService
+from services.past_week_service import NOT_FINISHED, NOT_STORED, PastWeekService
 from services.roster_protection import RosterProtectionService
 from services.roster_transaction_service import RosterTransactionService
 from services.scheduled_pickup_service import ScheduledPickupService
@@ -274,6 +274,23 @@ async def _ahead(team: OwnedTeamContext, period: int, read: Read) -> Union[Week,
     return week
 
 
+async def _other(team: OwnedTeamContext, period: int, read: Read) -> tuple[Union[Week, NoWeek], bool]:
+    """Another week than the one under way, and whether it is a later one. The dates say which, by the
+    league's settings as we stored them, and ESPN has the last word: a week whose first day has come is
+    still a later one until ESPN turns to it, and so is one the stored settings have the dates of wrong."""
+    if UpcomingWeekService.is_ahead(team, period):
+        return await _ahead(team, period, read), True
+    try:
+        return await _finished(team, period), False
+    except AppError as unread:
+        if unread.error_code not in (NOT_STORED, NOT_FINISHED):
+            raise
+        try:
+            return await _ahead(team, period, read), True
+        except AppError as exc:
+            raise (unread if exc.error_code == "WEEK_NOT_AHEAD" else exc) from None
+
+
 def _board_today(week: Week) -> Optional[dict[str, Any]]:
     today = week.body["today_day"]
     return week.body["boards"][today] if today is not None else None
@@ -432,12 +449,11 @@ async def _today_plan(team: OwnedTeamContext, week: Week
 async def desk(team: OwnedTeamContext, ask: WeekDeskReq) -> WeekDeskResp:
     """The desk after a press: the choices it leaves and everything to draw. An ask that names a day
     the week doesn't have is refused 400 WEEK_BAD_ASK; a team with no matchup now has no data."""
-    period = ask.period
-    ahead = period is not None and UpcomingWeekService.is_ahead(team, period)
+    period, ahead = ask.period, False
     if period is None:
         week = await _week(team, ask.read)
     else:
-        week = await (_ahead(team, period, ask.read) if ahead else _finished(team, period))
+        week, ahead = await _other(team, period, ask.read)
     today, plan_error = None, None
     if isinstance(week, Week) and plans_today(ask, week):
         week, today, plan_error = await _today_plan(team, week)

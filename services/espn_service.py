@@ -391,16 +391,6 @@ class EspnService:
         )
 
     @staticmethod
-    def _past_reach(span: Optional[tuple[date, date]], today: date) -> Optional[tuple[date, date]]:
-        """The part of `span` the pricing engine doesn't price night by night: too far from today."""
-        from services.stream_rank import REACH_DAYS
-
-        if span is None:
-            return None
-        first = max(span[0], today + timedelta(days=REACH_DAYS + 1))
-        return (first, span[1]) if first <= span[1] else None
-
-    @staticmethod
     async def get_matchup_data(
         league_info: LeagueInfo,
         avg_window: str = "season",
@@ -414,7 +404,8 @@ class EspnService:
             league_info: League credentials and team info
             avg_window: Averaging window for projections (season, last_7, last_14, last_30)
             ahead: A matchup period after the one under way: that week's opponent and days, with
-                both rosters as they are now
+                both rosters as they are now. Its `projected_score` is no forecast: it lacks who is
+                hurt now and the nights past the engine's reach. The features service projects a week
 
         Returns:
             MatchupResp with the matchup's data including both teams and projections;
@@ -571,9 +562,6 @@ class EspnService:
             caller="matchup", days=days_left, scoring=scoring,
         )
 
-        # A later week's days past the engine's reach, whose games have no price of their own
-        unpriced = EspnService._past_reach(matchup_dates, today) if ahead is not None else None
-
         def build_roster(team_data: dict) -> tuple[list[MatchupPlayerResp], float, list]:
             """Build roster list and calculate projected score."""
             roster_entries = team_data.get('roster', {}).get('entries', [])
@@ -620,18 +608,13 @@ class EspnService:
                 left = prices.left(player_id) if prices is not None else 0.0
 
                 # Calculate games remaining for this player using schedule service
-                if ahead is None:
-                    games_remaining = get_remaining_games(team_abbrev)
-                else:
-                    games_remaining = EspnService._games_between(team_abbrev, matchup_dates)
-                    # his per-game figure stands in for each of those
-                    left += avg_points * EspnService._games_between(team_abbrev, unpriced)
+                games_remaining = get_remaining_games(team_abbrev) if ahead is None \
+                    else EspnService._games_between(team_abbrev, matchup_dates)
 
                 # Only add to projection if not on IR and not injured: each game left at what
                 # the engine expects him to score that night
                 counts_toward_projection = lineup_slot not in ('IR', '') and not injured
-                # A player hurt now may be back by a later week, and his price carries the chance
-                if counts_toward_projection or (ahead is not None and lineup_slot not in ('IR', '')):
+                if counts_toward_projection:
                     projected_total += left
                 proj_inputs.append((avg_line, games_remaining, counts_toward_projection))
 

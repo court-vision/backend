@@ -385,21 +385,6 @@ def test_a_later_week_is_that_week_s_opponent_and_days(espn_reads, matchup):
 
 
 @pytest.mark.unit
-def test_a_player_hurt_now_counts_in_a_later_week_at_his_price(espn_reads, matchup, monkeypatch):
-    week1, _ = schedule_service.get_dates_for_scoring_periods([1])        # so week 5 is past the engine's reach
-    monkeypatch.setattr(espn_service, "get_nba_today", lambda: week1)
-    hurt = {**_espn_player(9, "Hurt Guy", 30.0), "injured": True, "injuryStatus": "OUT"}
-    ours = {**AHEAD_PAYLOAD["teams"][0], "roster": {"entries": [_roster_entry(hurt)]}}
-    matchup["payload"] = {**AHEAD_PAYLOAD, "teams": [ours, *AHEAD_PAYLOAD["teams"][1:]]}
-    matchup["values"] = {9: 10.0}
-
-    later = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS, ahead=5)).data.your_team
-    now = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS)).data.your_team
-    assert later.projected_score == 10.0 * later.roster[0].games_remaining > 0
-    assert now.projected_score == now.current_score                       # nothing more this week
-
-
-@pytest.mark.unit
 def test_a_playoff_round_nobody_is_seeded_in_has_no_matchup(espn_reads, matchup):
     matchup["payload"] = AHEAD_PAYLOAD
     resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS, ahead=20))
@@ -423,16 +408,6 @@ def test_games_between_two_days_count_across_calendar_weeks():
     assert EspnService._games_between("SAS", two) == sum(whole) > 0
     assert EspnService._games_between("SAS", (two[0], weeks[4]["end_date"])) == whole[0]
     assert EspnService._games_between("SAS", None) == 0
-
-
-@pytest.mark.unit
-def test_the_days_past_the_engine_s_reach():
-    today = date(2026, 12, 1)
-    reach = today + timedelta(days=21)
-    assert EspnService._past_reach((today, reach), today) is None
-    assert EspnService._past_reach((reach, reach + timedelta(days=6)), today) == (
-        reach + timedelta(days=1), reach + timedelta(days=6))
-    assert EspnService._past_reach(None, today) is None
 
 
 DAYS_LEFT = [date(2026, 10, 24), date(2026, 10, 25), date(2026, 10, 26)]
