@@ -125,6 +125,12 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt -r requirements-dev.txt
 
+      # It lives for one run, so nothing in it has to survive a crash
+      - name: A Postgres that doesn't wait for the disk
+        run: >-
+          psql "$DATABASE_URL" -c "ALTER SYSTEM SET fsync = off" -c "ALTER SYSTEM SET synchronous_commit = off"
+          -c "ALTER SYSTEM SET full_page_writes = off" -c "SELECT pg_reload_conf()"
+
       - name: Run integration tests
         run: python -m pytest -m "integration"
 
