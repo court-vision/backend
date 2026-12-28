@@ -14,12 +14,10 @@ are checked in the features repo (`fantasy/tests/mock.rs`, `fantasy/src/mock.rs`
 
 import asyncio
 import json
-from collections import deque
 from datetime import date
 
 import httpx
 import pytest
-from metrics_client import recording
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
@@ -31,7 +29,6 @@ from schemas.draft import MockAdvanceRequest
 from services import draft_board_engine as board_engine
 from services import draft_mock_service as mock
 from services import optimizer_client as oc
-from services import optimizer_shadows
 from services.draft_board_service import BoardSession
 from services.draft_mock_service import (
     DraftMockService,
@@ -46,6 +43,7 @@ from services.draft_mock_service import (
 from services.scoring.resolver import resolve_scoring
 
 from tests import features_standin
+from tests.features_standin import unanswered
 from tests.unit.test_draft_board_engine import GUARD, ROOKIE, STRANGER, WEMBY, WING, facts, league
 
 pytestmark = pytest.mark.unit
@@ -285,20 +283,15 @@ def test_an_answer_that_is_not_a_run_of_the_turns_sent_is_refused(unusable):
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and the database stood in for."""
+    """The service set up, and the database stood in for."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
 
     async def run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
     monkeypatch.setattr(db_base, "run_db", run_db)
     return monkeypatch
-
-
-def shadow_rows():
-    return [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)]
 
 
 def unavailable(coro):
@@ -308,7 +301,7 @@ def unavailable(coro):
     assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
 
 
-def test_the_picks_are_the_services(service):
+def test_the_picks_are_the_services(service, measured):
     asked = features_standin.stand_in(service, {features.DRAFT_MOCK: picked((1, 4), (2, 3))})
     with capture_logs() as logs:
         decision = run(DraftMockService._decide(plan(), "my_turn"))
@@ -318,7 +311,7 @@ def test_the_picks_are_the_services(service):
     assert [(p.overall_pick, p.candidate.player_id) for p in decision.result.picks] == [(1, 4), (2, 3)]
     assert (decision.fallback, decision.market_as_of) == (False, date(2026, 9, 1))
     assert "optimizer_answered" in [entry["event"] for entry in logs]
-    assert shadow_rows() == []
+    assert unanswered(measured) == []
 
 
 def test_with_no_market_the_service_ranks_the_board_and_the_advance_says_so(service):
@@ -345,7 +338,7 @@ def test_with_no_market_the_service_ranks_the_board_and_the_advance_says_so(serv
     httpx.HTTPStatusError("400", request=httpx.Request("POST", "http://features.test/v1/draft/mock"),
                           response=httpx.Response(400, json={"error": "no", "code": "DRAFT_BAD_REQUEST"})),
 ])
-def test_an_advance_the_service_cant_decide_is_an_error(service, failure):
+def test_an_advance_the_service_cant_decide_is_an_error(service, failure, measured):
     """Nobody else plays the seats."""
     features_standin.stand_in(service, {features.DRAFT_MOCK: failure})
     with capture_logs() as logs:
@@ -353,7 +346,7 @@ def test_an_advance_the_service_cant_decide_is_an_error(service, failure):
 
     [failed] = [entry for entry in logs if entry["event"] == "optimizer_answer_failed"]
     assert (failed["endpoint"], failed["session_id"]) == ("draft_mock", 7)
-    assert shadow_rows() == [("draft_mock", "failed")]
+    assert unanswered(measured) == [("draft_mock", "failed")]
 
 
 @pytest.mark.parametrize("unusable", [
@@ -361,14 +354,13 @@ def test_an_advance_the_service_cant_decide_is_an_error(service, failure):
     picked((1, 2)),                                 # a turn left unplayed and no word why
     {"picks": None, "stopped": None},
 ])
-def test_an_answer_that_is_not_a_run_of_the_turns_is_an_error(service, unusable):
+def test_an_answer_that_is_not_a_run_of_the_turns_is_an_error(service, unusable, measured):
     features_standin.says(service, unusable)
-    with capture_logs() as logs, recording() as points:
+    with capture_logs() as logs:
         unavailable(DraftMockService._decide(plan(), "my_turn"))
 
     assert "optimizer_answer_failed" in [entry["event"] for entry in logs]
-    assert [(point["subject"], point["outcome"]) for point in points] == [("draft_mock", "failed")]     # and no success before it
-    assert shadow_rows() == [("draft_mock", "failed")]
+    assert [(point["subject"], point["outcome"]) for point in measured] == [("draft_mock", "failed")]   # and no success before it
 
 
 def test_with_no_market_a_board_the_service_cant_rank_is_an_error(service):
@@ -377,12 +369,12 @@ def test_with_no_market_a_board_the_service_cant_rank_is_an_error(service):
     unavailable(DraftMockService._decide(plan(scoring=resolve_scoring(league()), pool=waiting), "my_turn"))
 
 
-def test_without_the_service_set_up_an_advance_is_an_error_and_nobody_is_asked(service):
+def test_without_the_service_set_up_an_advance_is_an_error_and_nobody_is_asked(service, measured):
     service.setattr(settings, "features_token", None)
     features_standin.stand_in(service, {})
 
     unavailable(DraftMockService._decide(plan(), "my_turn"))
-    assert shadow_rows() == [("draft_mock", "failed")]      # counted on the dashboard like any failed call
+    assert unanswered(measured) == [("draft_mock", "failed")]      # counted on the dashboard like any failed call
 
 
 # ---- a room that moves under an advance ---------------------------------------------------------

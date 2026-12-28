@@ -433,30 +433,25 @@ def test_a_move_dime_sends_is_named_on_its_chip_before_espn_is_asked(harness, mo
     async def nothing(*args, **kwargs):
         pass
 
-    async def name_write(proposal_id, audit_id):
-        named.append((proposal_id, audit_id, len(harness.writer_calls)))
+    async def name(audit_id):
+        named.append((audit_id, len(harness.writer_calls)))
         if len(named) > 1:
             raise RuntimeError("the database is gone")
     monkeypatch.setattr(proposals, "for_send", nothing)
     monkeypatch.setattr(proposals, "mark_sent", nothing)
-    monkeypatch.setattr(proposals, "name_write", name_write)
     after = state([player(JOKIC, "Nikola Jokic"), player(KAWHI, "Kawhi Leonard", BE, team="LAC")], version="v2")
     harness.pool = {KAWHI: pool()}
     chip = RosterTransactionReq(add_player_id=KAWHI, drop_player_id=EDWARDS, expected_scoring_period_id=1,
                                 roster_version="v1", proposal_id=31)
 
     harness.reads = [state(board()), after]
-    apply(chip)                                     # the user's own send of it
-    assert named == [] and len(harness.writer_calls) == 1
-
-    harness.reads = [state(board()), after]
-    apply(chip, source="autopilot")
-    assert named == [(31, 2, 1)] and len(harness.writer_calls) == 2
+    apply(chip, source="autopilot", before_send=name)
+    assert named == [(1, 0)] and len(harness.writer_calls) == 1
 
     harness.reads = [state(board())]                # it can't be named: nothing goes out
     with pytest.raises(RuntimeError):
-        apply(chip, source="autopilot")
-    assert len(harness.writer_calls) == 2 and harness.updates[-1] == (3, "failed", None, "not_sent: the database is gone")
+        apply(chip, source="autopilot", before_send=name)
+    assert len(harness.writer_calls) == 1 and harness.updates[-1] == (2, "failed", None, "not_sent: the database is gone")
 
 
 @pytest.mark.unit

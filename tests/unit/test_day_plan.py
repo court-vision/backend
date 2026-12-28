@@ -11,14 +11,12 @@ board sends no weights, so its players keep their category values.
 """
 
 import asyncio
-from collections import deque
 from dataclasses import replace
 from datetime import date
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from metrics_client import recording
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
@@ -29,9 +27,9 @@ from schemas.lineup_editor import LineupPlayer, LineupState
 from services import day_plan
 from services import fantasy_client as fc
 from services import optimizer_client as oc
-from services import optimizer_shadows, steering
+from services import steering
 from services.lineup_planner import BENCH_SLOT_ID, IR_SLOT_ID, IrAction, Move, Plan
-from tests.features_standin import says, stand_in, whole
+from tests.features_standin import says, stand_in, unanswered, whole
 
 pytestmark = pytest.mark.unit
 
@@ -70,10 +68,9 @@ def wemby_board():
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and the board's scoring read without a database."""
+    """The service set up, and the board's scoring read without a database."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     monkeypatch.setattr(fc, "board_scoring", lambda info: {"weights": {"pts": 1.0, "reb": 1.2}})
 
     async def run_db(name, fn, *args, **kwargs):
@@ -91,12 +88,12 @@ def unavailable():
 # ---- no service: an error ----------------------------------------------------------------------
 
 
-def test_without_the_service_the_day_is_an_error(service):
+def test_without_the_service_the_day_is_an_error(service, measured):
     service.setattr(settings, "features_token", None)
     stand_in(service, {})
     with unavailable():
         run(day_plan.plan(wemby_board(), None, fill="espn", ir="espn"))
-    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
+    assert unanswered(measured) == [("day_plan", "failed")]
 
 
 def test_a_board_without_a_day_is_refused(service):
@@ -271,13 +268,13 @@ def _status(code):
     # Wemby starts in C, but its holder stays: two in one slot
     rust_answer(fill={**BENCH_THE_STARTER, "moves": BENCH_THE_STARTER["moves"][:1]}),
 ])
-def test_an_answer_that_can_t_be_used_is_an_error(service, failure):
+def test_an_answer_that_can_t_be_used_is_an_error(service, failure, measured):
     asked = says(service, failure)
     with capture_logs() as logs, unavailable():
         run(day_plan.plan(wemby_board(), None, fill="espn"))
     assert [route for route, _ in asked] == [features.DAY_PLAN]
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["day_plan"]
-    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
+    assert unanswered(measured) == [("day_plan", "failed")]
 
 
 @pytest.mark.parametrize("ir", [
@@ -398,20 +395,18 @@ def test_a_coded_refusal_is_the_league_s_own_error(service):
     assert raised.value.error_code == "DAY_REFUSED"
 
 
-def test_a_timeout_pauses_the_asks_for_a_while(service):
+def test_a_timeout_pauses_the_asks_for_a_while(service, measured):
     service.setattr(day_plan, "_paused_until", 0.0)
     asked = stand_in(service, {features.DAY_PLAN: httpx.ReadTimeout("slow")})
-    with capture_logs() as logs, recording() as points:
+    with capture_logs() as logs:
         for _ in range(3):
             with unavailable():
                 run(day_plan.plan(wemby_board(), None, fill="espn"))
     assert len(asked) == 1                                                 # only the first waited
     # the ones turned away unasked are no sign that the service is down
-    assert [p["outcome"] for p in points if p["metric"] == "features.answer"] == ["failed", "refused", "refused"]
+    assert unanswered(measured) == [("day_plan", "failed")] + [("day_plan", "refused")] * 2
     # and are logged like the timeout
     assert [e["error"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["ReadTimeout", "Paused", "Paused"]
-    failed = [(r["endpoint"], r["outcome"], r["error"]) for r in optimizer_shadows._take(10)]
-    assert failed == [("day_plan", "failed", "ReadTimeout")] + [("day_plan", "failed", "Paused")] * 2
     service.setattr(day_plan, "_paused_until", 0.0)
     stand_in(service, {features.DAY_PLAN: _status(400)})
     for _ in range(2):
@@ -431,30 +426,30 @@ def test_with_no_engine_state_the_service_still_plans(service):
     assert planned.engine_as_of is None and len(planned.fill.moves) == 2
 
 
-def test_a_plan_on_a_board_with_no_prices_and_no_engine_state_is_an_error(service):
+def test_a_plan_on_a_board_with_no_prices_and_no_engine_state_is_an_error(service, measured):
     """A board whose prices couldn't be read carries none, and with no engine state either the plan
     would order its players by nothing and could bench a star: nothing is written from it, and a
     job leaves the team for its next run. With engine state the service prices the board itself."""
     stand_in(service, {features.DAY_PLAN: rust_answer(engine=None, fill=BENCH_THE_STARTER)})
     with unavailable():
         run(day_plan.plan(wemby_board(), None, fill="espn"))
-    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
+    assert unanswered(measured) == [("day_plan", "failed")]
     assert day_plan._paused_until == 0.0                                   # not a timeout: no pause
 
     stand_in(service, {features.DAY_PLAN: rust_answer(fill=BENCH_THE_STARTER)})
     assert len(run(day_plan.plan(wemby_board(), None, fill="espn")).fill.moves) == 2
 
 
-def test_a_scoring_read_that_fails_is_an_error(service):
+def test_a_scoring_read_that_fails_is_an_error(service, measured):
     def broken(info):
         raise RuntimeError("no database")
 
     service.setattr(fc, "board_scoring", broken)
     stand_in(service, {})
-    with unavailable(), recording() as points:
+    with capture_logs() as logs, unavailable():
         run(day_plan.plan(wemby_board(), None, fill="espn"))
-    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("day_plan", "failed")]
-    assert not points       # the features service was never asked, so it didn't fail
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["day_plan"]
+    assert not measured     # the features service was never asked, so it didn't fail
 
 
 # ---- the callers ------------------------------------------------------------------------------

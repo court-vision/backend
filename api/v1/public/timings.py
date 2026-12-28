@@ -20,6 +20,4 @@ router = APIRouter(prefix="/timings", tags=["Timings"], route_class=BeaconRoute)
 @limiter.limit(BEACON_RATE_LIMIT)
 async def save_browser_timings(request: Request, beacon: BrowserTimings) -> None:
     """Keep the browser's timing of earlier requests. An entry that isn't one is dropped."""
-    if sent := browser_timings.ours(beacon.timings):
-        browser_timings.measure(sent)
-        await browser_timings.store(sent)
+    browser_timings.measure(browser_timings.ours(beacon.timings))

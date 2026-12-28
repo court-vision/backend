@@ -29,7 +29,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date, datetime, time, timedelta, timezone
-from functools import partial
 from typing import Any, Awaitable, Callable, Collection, Optional
 
 from cv_core.nba_calendar import EASTERN
@@ -176,9 +175,10 @@ class RosterTransactionService:
 
     @staticmethod
     async def apply(team, league_info: LeagueInfo, req: RosterTransactionReq, *,
-                    source: str = "manual") -> RosterTransactionResp:
+                    source: str = "manual", before_send: Optional[Callable[[int], Awaitable[None]]] = None
+                    ) -> RosterTransactionResp:
         """`source` is the audit row's: 'manual' for the route, 'autopilot' when Dime sends its own
-        chip (services/ai/acting.py), through every check the route makes."""
+        chip (services/ai/acting.py), through every check the route makes. `before_send` is `_write`'s."""
         if not settings.roster_writes_enabled:
             raise RosterWriteDisabled()
         adapter = get_provider_adapter(league_info.provider)
@@ -228,18 +228,13 @@ class RosterTransactionService:
             await proposals.for_send(req.proposal_id, team.user_id, team.team_id, kind=proposals.TRANSACTION,
                                      add=add, drop=drop)
 
-        name_write = None
-        if req.proposal_id is not None and source == "autopilot":
-            from services.ai import proposals
-            name_write = partial(proposals.name_write, req.proposal_id)
-
         names = {p.player_id: p.name for p in [*state.players, *roster.players]}
         if pool_entry is not None:
             names[pool_entry.player_id] = pool_entry.name
         fresh, verified, audit_id = await RosterTransactionService._write(
             user_id=team.user_id, team_id=team.team_id, league_info=league_info, state=state,
             add=add, drop=drop, moves=_moves_json(add, drop, names), fallback_slot_counts=slots,
-            source=source, before_send=name_write, verify_scoring_period_id=next_day,
+            source=source, before_send=before_send, verify_scoring_period_id=next_day,
         )
         if req.proposal_id is not None:
             from services.ai import proposals

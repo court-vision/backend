@@ -10,11 +10,9 @@ from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 from metrics_client import recording
 
-from core import tracing
 from core.tracing import RequestSpanMiddleware, timed
 from cv_core.correlation_middleware import RequestContextMiddleware
-from db.base import db
-from services import request_metrics, request_timings
+from services import request_metrics
 
 pytestmark = pytest.mark.unit
 
@@ -51,22 +49,20 @@ def app() -> FastAPI:
 
 
 @pytest.fixture
-def ask():
+def ask(finished_requests):
     """Asks the app, and gives back the points that came of it. What was said about today starts empty."""
-    tracing.init_tracing(request_timings.queue, service_name="api", version="test", database=db)
-    request_timings.queue.take(10**6)
     request_metrics._said_on = None
     client = TestClient(app(), raise_server_exceptions=False)
 
     def asked(path: str, **headers: str) -> list[dict]:
         client.get(path, headers={name.replace("_", "-"): value for name, value in headers.items()})
         with recording() as points:
-            for server, spans in request_timings.queue.take(10**6):
+            for server, spans in finished_requests:
                 request_metrics.measure(server, spans)
+        finished_requests.clear()
         return points
 
-    yield asked
-    request_timings.queue.take(10**6)
+    return asked
 
 
 def test_a_request_says_how_long_it_took_and_where_the_time_went(ask):
@@ -125,11 +121,9 @@ def test_the_crawl_and_an_unknown_path_say_nothing(ask):
     assert ask("/v1/players/7", x_app_map_crawl="1", x_user="25") == [] and ask("/wp-login.php") == []
 
 
-def test_it_is_measured_on_a_thread_of_its_own_while_the_service_runs():
-    tracing.init_tracing(request_timings.queue, service_name="api", version="test", database=db)
-    request_timings.queue.take(10**6)
+def test_it_is_measured_on_a_thread_of_its_own_while_the_service_runs(finished_requests):
     TestClient(app()).get("/v1/players/7")
-    [(server, spans)] = request_timings.queue.take(10**6)
+    [(server, spans)] = finished_requests
     with recording() as points:
         request_metrics.finished(server, spans)     # before the start and after the stop, nothing is kept
         assert points == []

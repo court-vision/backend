@@ -60,12 +60,14 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Collection, Optional, Sequence
 
+from peewee import fn
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from cv_core.errors import AppError, ConflictError, NotFoundError
 from cv_core.logging import get_logger
-from db.base import db_operation, run_db
+from db.base import db, db_operation, run_db
 from db.models.ai_conversations import AiProposal
+from db.models.autopilot import AiCheckin
 from cv_core.db.models.nba.games import Game
 from schemas.ai import AiCancelPickupAction, AiLaneAction, AiSteerAction
 from schemas.common import ApiModel, FantasyProvider, LeagueInfo
@@ -1095,17 +1097,31 @@ async def for_send(proposal_id: int, user_id: int, team_id: int, *, kind: str, a
     return row
 
 
+class TakenOver(Exception):
+    """A later run goes on with this check-in, so this one sends nothing more."""
+
+
 # A chip Dime sends itself names its write, or its pickup, before that goes out. A process that dies before the
 # answer leaves the name there, and what became of the move is read from it (acting.settle_cut_off). Both raise
 # when they can't store it: nothing may go out then.
 @db_operation("ai.proposal_name_write")
-def name_write(proposal_id: int, audit_id: int) -> None:
-    AiProposal.update(audit_id=audit_id).where(AiProposal.id == proposal_id).execute()
+def name_write(proposal_id: int, checkin_id: int, run: int, audit_id: int) -> None:
+    _name(proposal_id, checkin_id, run, audit_id=audit_id)
 
 
 @db_operation("ai.proposal_name_pickup")
-def name_pickup(proposal_id: int, pickup_id: int) -> None:
-    AiProposal.update(pickup_id=pickup_id).where(AiProposal.id == proposal_id).execute()
+def name_pickup(proposal_id: int, checkin_id: int, run: int, pickup_id: int) -> None:
+    _name(proposal_id, checkin_id, run, pickup_id=pickup_id)
+
+
+def _name(proposal_id: int, checkin_id: int, run: int, **name: int) -> None:
+    """The check-in's row is held meanwhile. So a run that takes over either comes first, and this raises, or
+    waits for the name and reads it."""
+    with db.atomic():
+        if (AiCheckin.select(AiCheckin.id).where(AiCheckin.id == checkin_id, fn.COALESCE(AiCheckin.runs, 0) == run)
+                .for_update().first()) is None:
+            raise TakenOver(f"check-in {checkin_id} has had a run since {run}")
+        AiProposal.update(**name).where(AiProposal.id == proposal_id).execute()
 
 
 async def mark_sent(proposal_id: int, *, audit_id: Optional[int] = None, pickup_id: Optional[int] = None,
