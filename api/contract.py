@@ -14,15 +14,11 @@ here is typed again elsewhere. `scripts/export_contract.py` prints one and CI pu
 
 from typing import Any
 
-from fastapi import APIRouter, FastAPI
+from fastapi import FastAPI
 
 from api.v1.internal import flows, jobs
 from cv_core.flows import Command
 from schemas.flows import COMMANDS
-
-# What gofer's event bus calls beside the data platform's routes until the durable flows have taken it over. They
-# go with the bus (Backboard row `restate-flows`), so nothing is generated from them; this set goes then too.
-THE_BUS = {"run_checkins", "redact_questions", "dime_events", "late_scratch_events"}
 
 
 def _send(app: FastAPI, command: Command) -> None:
@@ -59,8 +55,7 @@ def contract() -> dict[str, Any]:
 def jobs_contract() -> dict[str, Any]:
     app = _app("Court Vision backend's jobs", "What the data platform asks the backend: a team's lineup and daily actions, "
                                               "an analyst's read, and what AI has spent and may.", always_there=True)
-    asked = APIRouter(routes=[route for route in jobs.router.routes if route.name not in THE_BUS])
-    app.include_router(asked, prefix="/v1/internal")
+    app.include_router(jobs.router, prefix="/v1/internal")
     return app.openapi()
 
 

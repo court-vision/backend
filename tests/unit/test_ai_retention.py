@@ -1,12 +1,11 @@
 """
-The 90-day redaction of AI question text, away from the insert it usually rides on
-(services/ai/questions.py): gofer's question-retention job calls it once a day (POST
-/v1/internal/jobs/ai/questions/redact), so the policy holds when nobody is asking anything. Until the
-trigger runner's step 3 each API worker ran it at startup and then in a daily loop of its own.
+The 90-day redaction of AI question text (services/ai/questions.py): the calendar's flow has it swept
+once a day (services/retention_flow.py), so the policy holds when nobody is asking anything. Each API
+worker once ran it at startup and then in a daily loop of its own.
 
 No database: the sweep's SQL is covered in tests/integration/test_ai_questions_integration.py. What is
-pinned here is that the sweep reports what it did, that a failing one is logged and raised (so the job
-is reported failed), and that a startup no longer sweeps.
+pinned here is that the sweep reports what it did, that a failing one is logged and raised (so the
+step fails and is tried again), and that a startup no longer sweeps.
 """
 
 import asyncio
@@ -33,8 +32,8 @@ def test_the_sweep_answers_the_rows_it_redacted(logged, monkeypatch):
         return 3
     monkeypatch.setattr(questions, "_sweep", sweep)
 
-    assert asyncio.run(questions.redact_expired("clock")) == 3
-    assert logged == [("ai_questions_redacted", {"rows": 3, "trigger": "clock"})]
+    assert asyncio.run(questions.redact_expired()) == 3
+    assert logged == [("ai_questions_redacted", {"rows": 3})]
 
 
 @pytest.mark.unit
@@ -44,13 +43,13 @@ def test_a_failing_sweep_is_logged_and_raised(logged, monkeypatch):
     monkeypatch.setattr(questions, "_sweep", sweep)
 
     with pytest.raises(RuntimeError):
-        asyncio.run(questions.redact_expired("clock"))
-    assert logged == [("ai_question_retention_failed", {"trigger": "clock"})]
+        asyncio.run(questions.redact_expired())
+    assert logged == [("ai_question_retention_failed", {})]
 
 
 @pytest.mark.unit
 def test_a_startup_no_longer_sweeps(monkeypatch):
-    """Each of the four workers swept at startup and daily; the daily clock job does it once."""
+    """Each of the four workers swept at startup and daily; the calendar's daily step does it once."""
     swept = []
 
     async def sweep():

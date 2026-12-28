@@ -406,7 +406,7 @@ def test_the_days_read_the_schedule(integration_db):
     assert wed.nba_date == TUE + timedelta(days=1)
 
 
-def test_0030_rollback_and_forward(user, team):
+def test_0030_rollback_and_forward(user, team, event_bus):
     forward = (Path(MIGRATIONS_DIR) / "0030__stream_lanes.sql").read_text()
     rollback = (Path(MIGRATIONS_DIR) / "0030__stream_lanes.rollback.sql").read_text()
     lane = _lane(user, team)
