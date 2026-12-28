@@ -1,4 +1,4 @@
-"""Home's league from our own copy (services/league_reader.py), against real tables: migration 0098's columns, and what
+"""Home's league from our own copy (services/league_reader.py), against real tables: migration 0101's columns, and what
 the pieces of the copy become when they are put back together."""
 
 import asyncio
