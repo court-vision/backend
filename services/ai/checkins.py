@@ -351,6 +351,7 @@ def _events_of(checkin_id: int) -> list[Any]:
 @db_operation("ai.checkin_calls")
 def _calls_so_far(checkin_id: int) -> list[str]:
     """What a check-in that was cut off had decided, a line for each call, with what became of its move."""
+    from services.ai import acting
     done = {a.proposal_id_id: a for a in AutopilotAction.select().where(AutopilotAction.checkin_id == checkin_id)}
     rows = (AiDecision.select(AiDecision, AiProposal)
             .join(AiProposal, JOIN.LEFT_OUTER, on=(AiDecision.proposal_id == AiProposal.id), attr="chip")
@@ -360,7 +361,9 @@ def _calls_so_far(checkin_id: int) -> list[str]:
         became = ""
         if row.proposal_id_id is not None:
             action = done.get(row.proposal_id_id)
-            if row.chip.state == "sent":
+            if action is not None and action.rule == acting.R_UNCONFIRMED:
+                became = " (went to ESPN, whose answer never came: it counts as made)"
+            elif row.chip.state == "sent":
                 became = " (sent)"
             elif action is not None:
                 became = f" (not sent, {action.outcome}: {action.message})"
@@ -725,9 +728,10 @@ def again_brief(calls: Sequence[str]) -> str:
     if not calls:
         return lead + "You had logged no decision yet, so do all of it.]"
     return (lead + "These decisions are logged already, and stand:\n" + "\n".join(calls) + "\n"
-            "Don't log or send any of them again. A change with no record that it was sent may have gone through all "
-            "the same: if the roster shows it didn't and it is still right, make it now. Then do what is left of the "
-            "check-in, and let your note at the end cover all of it.]")
+            "Don't log or send any of them again. ESPN's roster can be a while behind an add or a drop: one that was sent, "
+            "or counts as made, isn't made again when the roster doesn't show it, nor another in its place. A change with "
+            "no record that it was sent: if the team shows it wasn't made and it is still right, make it now. Then do what "
+            "is left of the check-in, and let your note at the end cover all of it.]")
 
 
 # ------------------------------- running one ------------------------------- #
@@ -900,6 +904,9 @@ async def run(checkin_id: int, reservation_id: Optional[int] = None, *, retried:
     async with locks.held(locks.CHECKIN, checkin_id, wait_seconds=wait):
         row = await _begin(checkin_id, _now())
         if row is None:
+            ended = await _get(checkin_id)
+            if reservation_id is not None and ended is not None and ended.runs == 0:
+                await spend.cancel(reservation_id)      # given up on before any run of it began: nothing was spent
             return CheckinAnswer(outcome="over")
         if row.runs > 1:
             get_logger().warning("ai_checkin_again", checkin_id=checkin_id, team_id=row.team_id_id, kind=row.kind,
@@ -909,7 +916,7 @@ async def run(checkin_id: int, reservation_id: Optional[int] = None, *, retried:
 
 async def _go(row: AiCheckin, reservation_id: Optional[int], *, retried: bool) -> CheckinAnswer:
     """`run`, once the check-in is this process's: its turn, or why there is none."""
-    from services.ai import asks
+    from services.ai import acting, asks
     checkin_id, team_id, user_id, kind, nba_date = row.id, row.team_id_id, row.user_id_id, row.kind, row.nba_date
     turn: Optional[agent.Turn] = None
     state, reason = FAILED, "start_failed"
@@ -917,6 +924,8 @@ async def _go(row: AiCheckin, reservation_id: Optional[int], *, retried: bool) -
     if row.runs > 1:
         reservation_id = None       # the first run's: what it had spent when it died is charged at the ceiling
     try:
+        if row.runs > 1:
+            await acting.settle_cut_off(row)
         ask = (await asks._of_checkins([checkin_id])).get(checkin_id) if kind == ASK else None
         taken = await _events_of(checkin_id) if kind != ASK else []
         if worn_out or (row.runs > 1 and not await _still_open(row, _now())) or (kind == ASK and ask is None):

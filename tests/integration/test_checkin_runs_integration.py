@@ -22,9 +22,11 @@ from cv_core.db.models.users import User
 from cv_core.nba_calendar import fantasy_day
 from db.models.ai_conversations import AiConversation, AiProposal, AiSpend
 from db.models.autopilot import AiCheckin, AiDecision, AutopilotAction
+from db.models.scheduled_pickups import ScheduledPickup
 from schemas.flows import RunCheckin
 from services import checkin_flow, flows_client
-from services.ai import agent, checkins, conversations, spend
+from services.ai import acting, agent, checkins, conversations, spend
+from services.lineup_editor_service import _audit_insert, _audit_update
 
 pytestmark = [pytest.mark.integration]
 
@@ -244,6 +246,142 @@ def test_one_given_up_on_meanwhile_isn_t_run(team, me, turns, handed):
     AiCheckin.update(stale_at=_now() - timedelta(seconds=1)).where(AiCheckin.id == checkin_id).execute()
     assert asyncio.run(checkins.sweep_team(team.team_id, _now())) == [checkin_id]
     assert asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome == "over" and turns == []
+    assert AiSpend.select().count() == 0        # it never began, so its budget is given back
+
+
+def test_one_that_died_and_was_given_up_on_stays_charged(team, me, turns, handed):
+    checkin_id = asyncio.run(_start(team, me))
+    AiCheckin.update(stale_at=_now() - timedelta(seconds=1), runs=1).where(AiCheckin.id == checkin_id).execute()
+    assert asyncio.run(checkins.sweep_team(team.team_id, _now())) == [checkin_id]
+    assert asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome == "over"
+    assert [s.cost_micros for s in AiSpend.select()] == [1_000_000]
+
+
+WEMBY, KORNET, DUNN = 5104157, 3064560, 2990992
+
+
+class _FirstRun:
+    """A check-in whose first run was cut off, and what it left behind."""
+
+    def __init__(self, team, me):
+        self.team, self.me = team, me
+        self.id = asyncio.run(_start(team, me))
+        AiCheckin.update(runs=1).where(AiCheckin.id == self.id).execute()
+        self.row = AiCheckin.get_by_id(self.id)
+
+    def decided(self, add=WEMBY, drop=KORNET, *, kind="transaction", state="proposed"):
+        chip = AiProposal.create(user_id=self.me.user_id, conversation_id=self.row.conversation_id_id,
+                                 team_id=self.team.team_id, kind=kind, day=1, scoring_period_id=20,
+                                 nba_date=self.row.nba_date, add_player_id=add, add_name="Victor Wembanyama",
+                                 drop_player_id=drop, drop_name="Luke Kornet", reason="Plays", summary="Add Wemby",
+                                 state=state, expires_at=_now() + timedelta(hours=8))
+        AiDecision.create(checkin_id=self.id, user_id=self.me.user_id, team_id=self.team.team_id, area="adds_drops",
+                          call="change", summary="Add Wemby", reason="Plays", proposal_id=chip)
+        return chip
+
+    def wrote(self, *, add=WEMBY, drop=KORNET, source="autopilot", status=None, error=None):
+        """The write's own record, as the write chain leaves it: in flight, until it is settled."""
+        moves = [{"player_id": add, "action": "add", "name": "Wemby"}, {"player_id": drop, "action": "drop", "name": "Kornet"}]
+        audit_id = _audit_insert(self.me.user_id, self.team.team_id, self.row.nba_date, 20, source, moves, "k",
+                                 kind="transaction")
+        if status is not None:
+            _audit_update(audit_id, status, error=error)
+        return audit_id
+
+    def scheduled(self, status="pending", by_dime=True):
+        return ScheduledPickup.create(user=self.me.user_id, team=self.team.team_id, add_player_id=WEMBY,
+                                      add_name="Victor Wembanyama", drop_player_id=KORNET, scoring_period_id=20,
+                                      nba_date=self.row.nba_date, not_before_at=_now(), status=status,
+                                      made_by_autopilot=by_dime)
+
+    def run_again(self, handed):
+        assert asyncio.run(checkin_flow.run(self.id, _of(handed))).outcome == "done"
+
+    def adds(self):
+        return asyncio.run(acting._adds_sent(self.team.team_id, self.row.nba_date, self.row.nba_date))
+
+
+@pytest.fixture
+def first_run(team, me, turns, handed):
+    return _FirstRun(team, me)
+
+
+@pytest.mark.parametrize("state", ["proposed", "dismissed", "sent"])
+@pytest.mark.parametrize("status, words", [("applied", ""), ("applied_unverified", ", not yet confirmed")])
+def test_an_add_espn_took_before_the_run_died_is_sent_and_counted(first_run, turns, handed, status, words, state):
+    chip = first_run.decided(state=state)       # sent: it died after the chip was marked, before the log was written
+    audit_id = first_run.wrote(status=status)
+    first_run.run_again(handed)
+    assert "- change: Add Wemby (sent)" in turns[0].message
+    chip = AiProposal.get_by_id(chip.id)
+    assert chip.state == "sent" and (state == "sent" or chip.audit_id == audit_id)
+    action = AutopilotAction.get()
+    assert (action.proposal_id_id, action.checkin_id_id, action.outcome, action.rule, action.audit_id, action.adds,
+            action.capability) == (chip.id, first_run.id, "sent", None, audit_id, 1, "daily_actions")
+    assert action.message == f"Sent by Dime: Added Victor Wembanyama, Dropped Luke Kornet{words}"
+    assert first_run.adds() == 1
+
+
+def test_an_add_still_on_its_way_to_espn_counts_as_made_and_stays_the_user_s_to_send(first_run, turns, handed):
+    chip = first_run.decided()
+    first_run.wrote()
+    first_run.run_again(handed)
+    assert "- change: Add Wemby (went to ESPN, whose answer never came: it counts as made)" in turns[0].message
+    action = AutopilotAction.get()
+    assert (action.outcome, action.rule) == ("sent", "unconfirmed") and "restarted before ESPN answered" in action.message
+    assert AiProposal.get_by_id(chip.id).state == "proposed" and first_run.adds() == 1
+
+
+def test_an_add_espn_refused_isn_t_tried_again(first_run, turns, handed):
+    first_run.decided()
+    first_run.wrote(status="rejected", error="Your roster is full")
+    first_run.run_again(handed)
+    assert "(not sent, refused: ESPN refused it: Your roster is full; left as a chip for the user)" in turns[0].message
+    assert first_run.adds() == 0
+
+
+def test_an_add_that_never_went_out_can_still_be_made(first_run, turns, handed):
+    first_run.wrote(status="applied")                           # an earlier one of the same players
+    first_run.decided()
+    first_run.wrote(source="manual", status="applied")          # the user's own
+    first_run.wrote(add=DUNN, status="applied")                 # another move of Dime's
+    first_run.run_again(handed)
+    assert "- change: Add Wemby (no record that it was sent: check the roster)" in turns[0].message
+    assert AutopilotAction.select().count() == 0
+
+
+def test_a_pickup_dime_scheduled_before_the_run_died_is_sent_and_counted(first_run, turns, handed):
+    chip = first_run.decided(kind="scheduled")
+    pickup = first_run.scheduled()
+    first_run.run_again(handed)
+    assert "- change: Add Wemby (sent)" in turns[0].message
+    chip = AiProposal.get_by_id(chip.id)
+    assert (chip.state, chip.pickup_id) == ("sent", pickup.id) and first_run.adds() == 1
+    assert asyncio.run(acting._pickup_committed_under(pickup.id)) == "daily_actions"
+
+
+@pytest.mark.parametrize("left", [dict(status="cancelled"), dict(by_dime=False)])
+def test_a_pickup_called_off_as_it_was_made_or_made_by_the_user_isn_t_dime_s(first_run, turns, handed, left):
+    first_run.decided(kind="scheduled")
+    first_run.scheduled(**left)
+    first_run.run_again(handed)
+    assert "(no record that it was sent: check the roster)" in turns[0].message and first_run.adds() == 0
+
+
+def test_what_the_first_run_sent_is_counted_when_there_is_no_second(first_run, turns, handed):
+    first_run.decided()
+    first_run.wrote(status="applied")
+    AiCheckin.update(runs=2).where(AiCheckin.id == first_run.id).execute()
+    assert asyncio.run(checkin_flow.run(first_run.id, _of(handed))).outcome == "failed" and turns == []
+    assert first_run.adds() == 1
+
+
+def test_a_check_in_doesn_t_go_on_when_it_can_t_tell_what_was_sent(first_run, turns, handed, monkeypatch):
+    async def unread(row):
+        raise RuntimeError("the database is gone")
+    first_run.decided()
+    monkeypatch.setattr(acting, "_write_of", unread)
+    assert asyncio.run(checkin_flow.run(first_run.id, _of(handed))).outcome == "failed" and turns == []
 
 
 def test_what_became_of_each_call(team, me, handed):

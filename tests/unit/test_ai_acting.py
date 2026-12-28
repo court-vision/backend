@@ -456,6 +456,22 @@ class TestCommit:
         assert first.outcome == "sent" and second.outcome == "blocked" and second.rule == "cap_day"
         assert h.sends == [31]
 
+    def test_run_again_it_first_counts_what_the_run_before_it_had_sent(self, h, monkeypatch):
+        monkeypatch.setattr(settings, "autopilot_adds_per_day", 1)
+
+        async def settle(checkin, now):     # a pickup the first run was scheduling, stored since
+            h.recorded.append(sent(TODAY))
+        monkeypatch.setattr(acting, "settle_cut_off", settle)
+        v = run(acting.commit(11, SimpleNamespace(**{**vars(CHECKIN), "runs": 2}), 60, 31, now=NOW))
+        assert (v.outcome, v.rule) == ("blocked", "cap_day") and h.sends == []
+
+    def test_what_it_can_t_count_stops_it(self, h, monkeypatch):
+        async def settle(checkin, now):
+            raise RuntimeError("the database is gone")
+        monkeypatch.setattr(acting, "settle_cut_off", settle)
+        v = run(acting.commit(11, SimpleNamespace(**{**vars(CHECKIN), "runs": 2}), 60, 31, now=NOW))
+        assert v.outcome == "failed" and h.sends == []
+
 
 class TestPolicy:
     def test_the_day_s_cap_counts_dime_s_own_adds_on_the_move_s_day(self, h):

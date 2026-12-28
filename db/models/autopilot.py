@@ -149,7 +149,8 @@ class AutopilotAction(BaseModel):
     """A change a check-in committed on an automation at AI: `capability` the automation it counts
     under (lineup | daily_actions | lanes | late_scratch), the proposal's `kind`, the day it is for, how many players it adds,
     and what became of it: `outcome` sent | blocked (a rule; `rule` names it) | refused (the route
-    or ESPN) | failed. `audit_id` is the usr.roster_moves row of an ESPN write."""
+    or ESPN) | failed. A sent one with the rule `unconfirmed` went to ESPN as the app stopped, and nobody
+    heard whether it was taken. `audit_id` is the usr.roster_moves row of an ESPN write."""
 
     id = BigAutoField(primary_key=True)
     team_id = ForeignKeyField(Team, column_name="team_id", on_delete="CASCADE")
