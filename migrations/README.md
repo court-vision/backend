@@ -50,6 +50,8 @@ Only the schema version table lives in `public` (`_yoyo_migration`, `_yoyo_log`,
 - The event bus of 0066 to 0083 (`ops.events`, its triggers and functions) went in 0095.
   Its rollback puts back only what older builds of gofer and data-platform name; the test
   fixture `event_bus` uses it where a test rolls back a migration from the bus's days.
+- Never roll back 0096 (nor 0094) past 0098. Their rollbacks delete points and totals because the old tables still
+  had them; since 0098 those tables are gone, and the points are the only record.
 - **Dropping a column takes two releases.** Both services write the `nba.*` tables
   from their own copy of the Peewee models, and only the backend applies
   migrations — at startup. A drop shipped alongside the code that stopped writing
