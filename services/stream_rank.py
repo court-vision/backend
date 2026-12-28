@@ -167,9 +167,9 @@ async def _league_scoring(league_info: Any, team_id: Optional[int], ctx: Mapping
     try:
         scoring = await run_db("stream_rank.scoring", _scoring, league_info, team_id)
     except Exception as exc:
-        raise fantasy_client.failed(kind, exc, ctx) from None
+        raise fantasy_client.failed_here(kind, exc, ctx) from None
     if value_kind is not None and not _fits(scoring, value_kind):
-        raise fantasy_client.failed(kind, ValueError("the league's scoring changed between two reads"), ctx)
+        raise fantasy_client.failed_here(kind, ValueError("the league's scoring changed between two reads"), ctx)
     return scoring
 
 
@@ -412,7 +412,7 @@ async def roster_prices(league_info: Any, espn_ids: Iterable[int], *, team_id: O
     try:
         nba_ids, scoring = await run_db("prices.ids", _ids_and_scoring, league_info, team_id, ids, resolved)
     except Exception as exc:
-        raise fantasy_client.failed(SEASON_KIND, exc, ctx) from None
+        raise fantasy_client.failed_here(SEASON_KIND, exc, ctx) from None
     found = await player_prices(league_info, nba_ids.values(), team_id=team_id, days=days, today=today,
                                 context=context, scoring=scoring)
     value_kind = "cat_value" if "categories" in scoring else "fpts"
@@ -446,7 +446,7 @@ async def name_prices(players: Iterable[tuple[str, Optional[str]]], resolved: An
         nba_ids, scoring = await run_db("prices.name_ids", _name_ids_and_scoring,
                                         [(k, teams[k]) for k in keys], resolved)
     except Exception as exc:
-        raise fantasy_client.failed(SEASON_KIND, exc, ctx) from None
+        raise fantasy_client.failed_here(SEASON_KIND, exc, ctx) from None
     found = await player_prices(None, nba_ids.values(), days=days, today=today, context=context,
                                 scoring=scoring)
     value_kind = "cat_value" if "categories" in scoring else "fpts"

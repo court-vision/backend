@@ -18,6 +18,7 @@ import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from metrics_client import recording
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
@@ -128,8 +129,11 @@ def test_rust_answers_the_plan(shadow):
         return answered(route, PLAN)
 
     shadow.setattr(oc, "post", service)
-    with capture_logs() as logs:
+    with capture_logs() as logs, recording() as points:
         plan = oc.answer_plan(HOLDERS, CANDIDATES, REST, SLOTS, **KW, context={"caller": "test"})
+    [point] = points
+    assert (point["metric"], point["subject"], point["outcome"]) == ("features.answer", "stream_plan", "ok")
+    assert point["value"] >= 0 and "detail" not in point    # a plan is the one answer without the service's own time
     assert plan == oc.plan_of(answered(features.STREAM_PLAN, PLAN))
     [(payload, timeout)] = asked
     assert payload == oc.plan_request(HOLDERS, CANDIDATES, REST, SLOTS, **KW)
@@ -165,8 +169,11 @@ def test_a_plan_the_service_cannot_give_is_an_error(shadow, answer, error):
         return route.read(json.dumps(answer(PLAN)))
 
     shadow.setattr(oc, "post", service)
-    with capture_logs() as logs, pytest.raises(ServiceUnavailableError):
+    with capture_logs() as logs, recording() as points, pytest.raises(ServiceUnavailableError):
         oc.answer_plan(HOLDERS, CANDIDATES, REST, SLOTS, **KW, context={"caller": "test"})
+    [point] = points
+    assert (point["subject"], point["outcome"], point["why"]) == ("stream_plan", "failed", error)
+    assert point["detail"] == {"caller": "test"}      # and not the message, which can quote an answer
     [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
     assert (failed["endpoint"], failed["error"], failed["caller"], failed["log_level"]) == \
         ("stream_plan", error, "test", "warning")

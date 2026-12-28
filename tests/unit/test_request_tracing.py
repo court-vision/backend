@@ -13,7 +13,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from fastapi import FastAPI
+from fastapi import BackgroundTasks, FastAPI
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
@@ -63,6 +63,10 @@ def _app() -> FastAPI:
     @app.get("/v1/boom")
     async def boom():
         raise RuntimeError("unhandled")
+
+    @app.get("/v1/late-boom")
+    async def late_boom(tasks: BackgroundTasks):
+        tasks.add_task(boom)
 
     @app.get("/health")
     async def health():
@@ -169,6 +173,14 @@ def test_an_unhandled_error_is_a_500_row(finished):
     assert response.status_code == 500
     [row] = _rows(finished())
     assert (row["route"], row["status_code"]) == ("/v1/boom", 500)
+
+
+@pytest.mark.unit
+def test_what_breaks_after_the_answer_isnt_the_answers(finished):
+    TestClient(_app(), raise_server_exceptions=False).get("/v1/late-boom")
+
+    [row] = _rows(finished())
+    assert (row["route"], row["status_code"]) == ("/v1/late-boom", 200)
 
 
 @pytest.mark.unit

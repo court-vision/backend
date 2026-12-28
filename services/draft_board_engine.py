@@ -587,4 +587,4 @@ async def board(
                 answer = await asyncio.to_thread(fantasy_client.answer, features.DRAFT_BOARD, body, context)
         return await run_cpu("draft_board.layout", response_of, scoring, picked, mine, facts, session, answer)
     except (KeyError, TypeError, ValueError, OverflowError, ValidationError) as exc:
-        raise fantasy_client.failed(KIND, exc, context) from None
+        raise fantasy_client.failed_here(KIND, exc, context) from None
