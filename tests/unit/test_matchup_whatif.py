@@ -12,7 +12,6 @@ and each player's stored line, and reads back each category's totals and the rec
 """
 
 import asyncio
-from collections import deque
 from datetime import date
 from types import SimpleNamespace
 
@@ -27,11 +26,10 @@ from schemas.common import FantasyProvider
 from services import fantasy_client as fc
 from services import matchup_whatif as mw
 from services import optimizer_client as oc
-from services import optimizer_shadows
 from cv_core.errors import BadRequestError, ServiceUnavailableError
 from services.matchup_projection import Move, SidePlayer
 from services.scoring.models import StatLine
-from tests.features_standin import says, stand_in, whole
+from tests.features_standin import says, stand_in, unanswered, whole
 
 pytestmark = pytest.mark.unit
 
@@ -54,10 +52,9 @@ def run(coro):
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and the league's scoring read without a database."""
+    """The service set up, and the league's scoring read without a database."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     monkeypatch.setattr(fc, "board_scoring", lambda info, team_id=None: {"weights": {"pts": 1.0, "reb": 1.2}})
 
     async def run_db(name, fn, *args, **kwargs):
@@ -196,12 +193,13 @@ def test_the_service_s_category_figures_are_the_what_if(service):
     assert (found.chance_before, found.chance_after) == (0.41, 0.63)
 
 
-def test_a_category_what_if_without_its_totals_so_far_is_an_error(service):
+def test_a_category_what_if_without_its_totals_so_far_is_an_error(service, measured):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     stand_in(service, {})
-    with unavailable():
+    with capture_logs() as logs, unavailable():
         ask_categories(base=None)
-    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("matchup_whatif", "failed")]
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["matchup_whatif"]
+    assert not measured     # the features service was never asked, so it didn't fail
 
 
 @pytest.mark.parametrize("figures", [
@@ -232,13 +230,13 @@ def test_category_figures_the_backend_can_t_use_are_an_error(service, figures):
     rust_answer(players=4),                                                       # other players than sent
     rust_answer(priced=6),                                                        # more priced than sent
 ])
-def test_a_what_if_the_backend_can_t_use_is_an_error(service, failure):
+def test_a_what_if_the_backend_can_t_use_is_an_error(service, failure, measured):
     asked = says(service, failure)
     with capture_logs() as logs, unavailable():
         ask()
     assert [route for route, _ in asked] == [features.MATCHUP_WHATIF]
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["matchup_whatif"]
-    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("matchup_whatif", "failed")]
+    assert unanswered(measured) == [("matchup_whatif", "failed")]
 
 
 def test_a_coded_refusal_is_a_bad_request_with_the_league_s_code(service):
@@ -249,7 +247,7 @@ def test_a_coded_refusal_is_a_bad_request_with_the_league_s_code(service):
     assert not [e for e in logs if e["event"] == "optimizer_answer_failed"]
 
 
-def test_a_timeout_pauses_the_asks_for_a_minute(service):
+def test_a_timeout_pauses_the_asks_for_a_minute(service, measured):
     asked = stand_in(service, {features.MATCHUP_WHATIF: httpx.ReadTimeout("slow")})
     with capture_logs() as logs:
         for _ in range(2):
@@ -257,10 +255,9 @@ def test_a_timeout_pauses_the_asks_for_a_minute(service):
                 ask()
     assert len(asked) == 1
     assert mw._paused_until > 0
-    # the one turned away unasked is recorded like the timeout
+    # the one turned away unasked is logged like the timeout, and is no sign that the service is down
     assert [e["error"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["ReadTimeout", "Paused"]
-    failed = [(r["endpoint"], r["outcome"], r["error"]) for r in optimizer_shadows._take(10)]
-    assert failed == [("matchup_whatif", "failed", "ReadTimeout"), ("matchup_whatif", "failed", "Paused")]
+    assert unanswered(measured) == [("matchup_whatif", "failed"), ("matchup_whatif", "refused")]
 
 
 # ---- the matchup with no moves (get_matchup, Home) ----------------------------------------------

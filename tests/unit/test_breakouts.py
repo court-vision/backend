@@ -7,7 +7,6 @@ The data platform writes the snapshot rows and the engine answers the nights; th
 shapes, built by hand.
 """
 
-from collections import deque
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -16,7 +15,7 @@ from typestry import features
 
 from cv_core.errors import ServiceUnavailableError
 from services import breakout_service as service
-from services import breakouts, optimizer_shadows
+from services import breakouts
 from services import live_projection as live
 from tests import features_standin
 
@@ -166,7 +165,6 @@ def wired(monkeypatch):
     monkeypatch.setattr(service, "reads", reads)
     monkeypatch.setattr(service.optimizer_client, "enabled", lambda: state.engine is not None)
     state.asked = features_standin.says(monkeypatch, engine)
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     monkeypatch.setattr(service, "_season_rows", lambda ids: {3: (21.5, "C"), 4: (11.0, "F")})
     monkeypatch.setattr(service, "get_remaining_games", lambda team: 3)
     monkeypatch.setattr(service, "has_remaining_b2b", lambda team: True)

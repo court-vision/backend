@@ -9,11 +9,10 @@ services (features, sqlmate, fantasy-writer), a Postgres query, a Redis
 command, Clerk, or a queue for a free DB, CPU or provider slot ("wait").
 
 `RequestRollup` holds each request's spans until its server span ends, then
-hands the request to a sink (`RequestQueue`, drained by
-services/request_timings.py). `summarize` turns one request into its
-ops.request_timings row: the total, the total split into buckets, and each
-outside HTTP call's share split again into phases on the wire
-(core/http_phases.py).
+hands the request to a sink (services/request_metrics.py). `summarize` turns
+one request into the numbers of its point: the total, the total split into
+buckets, and each outside HTTP call's share split again into phases on the
+wire (core/http_phases.py).
 
 Splitting the total: calls overlap (one route reads the lineup and the free
 agents at once), so each moment of the request is shared equally among the
@@ -45,7 +44,7 @@ is counted as wire by the mean fraction of its innermost spans:
   result's transfer beyond the first round trip is not counted.
 `wire` is a share of `parts`, never added to it. `request_key` (`key_of`) is what
 the api sends the browser in `Server-Timing`, and what the browser's own timing of
-the call comes back with (ops.browser_timings).
+the call comes back with (services/browser_timings.py).
 """
 
 from __future__ import annotations
@@ -53,7 +52,6 @@ from __future__ import annotations
 import hashlib
 import os
 import threading
-from collections import deque
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Optional, Sequence
 
@@ -181,50 +179,15 @@ class RequestRollup(SpanProcessor):
         return True
 
 
-class RequestQueue:
-    """Finished requests waiting to be written, oldest first.
-
-    Bounded: when the writer falls behind, new requests are dropped and
-    counted, so a database outage costs dashboard rows, never memory.
-    """
-
-    def __init__(self, maxlen: int) -> None:
-        self._items: deque[tuple[ReadableSpan, list[ReadableSpan]]] = deque()
-        self._maxlen = maxlen
-        self._lock = threading.Lock()
-        self.dropped = 0
-
-    def __call__(self, server: ReadableSpan, spans: list[ReadableSpan]) -> None:
-        with self._lock:
-            if len(self._items) >= self._maxlen:
-                self.dropped += 1
-                return
-            self._items.append((server, spans))
-
-    def __len__(self) -> int:
-        return len(self._items)
-
-    def take(self, limit: int) -> list[tuple[ReadableSpan, list[ReadableSpan]]]:
-        with self._lock:
-            count = min(limit, len(self._items))
-            return [self._items.popleft() for _ in range(count)]
-
-    def take_dropped(self) -> int:
-        with self._lock:
-            dropped, self.dropped = self.dropped, 0
-            return dropped
-
-
 def summarize(
     server: ReadableSpan,
     spans: Sequence[ReadableSpan],
     *,
-    service: str,
     version: Optional[str],
     keep_trace_id: bool,
     trips: Optional[Mapping[str, float]] = None,
 ) -> Optional[dict]:
-    """The ops.request_timings row for one request, or None for a request no
+    """What there is to say of one request, or None for a request no
     route matched (scanners' 404s would only bury the real routes) and for one
     the app map's crawl sent (it opens the desks in bursts nobody waits for,
     which would stand in the numbers for how long people wait). `trips` is the
@@ -267,7 +230,6 @@ def summarize(
     context = server.get_span_context()
     return {
         "started_at": datetime.fromtimestamp(start / 1e9, tz=timezone.utc),
-        "service": service,
         "method": attributes.get("http.request.method") or "GET",
         "route": route,
         "status_code": int(attributes.get("http.response.status_code") or 500),

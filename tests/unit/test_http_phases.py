@@ -1,7 +1,7 @@
 """
 core/http_phases.py end to end: real calls to a local HTTP server, through
 httpx (async and blocking) and httpx2 (the Anthropic SDK's client), inside a
-request, come out of the writer with their phases on the wire.
+request, come out with their phases on the wire.
 
 Uses the process-wide tracer provider, as test_request_tracing.py does.
 """
@@ -16,12 +16,9 @@ from anthropic import DefaultAsyncHttpxClient
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from core import tracing
 from core.http_phases import PHASES, phase_hooks, sync_phase_hooks
 from core.request_timing import summarize
 from core.tracing import RequestSpanMiddleware, timed
-from db.base import db
-from services import request_timings
 
 
 class _Answer(BaseHTTPRequestHandler):
@@ -58,17 +55,14 @@ def server():
 
 
 @pytest.fixture
-def rows():
-    """The rows of the requests finished during the test."""
-    tracing.init_tracing(request_timings.queue, service_name="api", version="test", database=db)
-    request_timings.queue.take(10**6)
-
+def rows(finished_requests):
+    """What there is to say of the requests finished since the last look."""
     def take():
-        return [summarize(server, spans, service="api", version="test", keep_trace_id=False)
-                for server, spans in request_timings.queue.take(10**6)]
+        taken = finished_requests[:]
+        finished_requests.clear()
+        return [summarize(server, spans, version="test", keep_trace_id=False) for server, spans in taken]
 
-    yield take
-    request_timings.queue.take(10**6)
+    return take
 
 
 def _app(url: str) -> FastAPI:
