@@ -1095,6 +1095,19 @@ async def for_send(proposal_id: int, user_id: int, team_id: int, *, kind: str, a
     return row
 
 
+# A chip Dime sends itself names its write, or its pickup, before that goes out. A process that dies before the
+# answer leaves the name there, and what became of the move is read from it (acting.settle_cut_off). Both raise
+# when they can't store it: nothing may go out then.
+@db_operation("ai.proposal_name_write")
+def name_write(proposal_id: int, audit_id: int) -> None:
+    AiProposal.update(audit_id=audit_id).where(AiProposal.id == proposal_id).execute()
+
+
+@db_operation("ai.proposal_name_pickup")
+def name_pickup(proposal_id: int, pickup_id: int) -> None:
+    AiProposal.update(pickup_id=pickup_id).where(AiProposal.id == proposal_id).execute()
+
+
 async def mark_sent(proposal_id: int, *, audit_id: Optional[int] = None, pickup_id: Optional[int] = None,
                     now: Optional[datetime] = None) -> None:
     """Record that the Week desk's write of this proposal went through. Never raises: the write

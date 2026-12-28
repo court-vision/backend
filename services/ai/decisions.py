@@ -254,7 +254,8 @@ def _of_conversation(conversation_id: int, user_id: int) -> list[AiDecision]:
 # ------------------------------- the tools ------------------------------- #
 
 
-async def log_decision(user_id: int, checkin_id: Optional[int], args: LogDecisionInput) -> dict[str, Any]:
+async def log_decision(user_id: int, checkin_id: Optional[int], args: LogDecisionInput, *, run: int = 0
+                       ) -> dict[str, Any]:
     """Store one of the check-in's calls; returns the model's view with the frontend's block under
     `DECISION_KEY`. Refuses outside a check-in's own turn, a team that isn't the check-in's, a
     proposal from anywhere else, and a check-in past its decision cap."""
@@ -262,7 +263,7 @@ async def log_decision(user_id: int, checkin_id: Optional[int], args: LogDecisio
         raise AppError("AI_NOT_A_CHECKIN", "Only a check-in logs decisions; this turn isn't one, so answer the "
                                            "user directly")
     checkin = await _checkin(checkin_id, user_id)
-    if checkin is None or checkin.state != "running":
+    if checkin is None or checkin.state != "running" or (checkin.runs or 0) > run:     # a later run has it
         raise AppError("AI_NOT_A_CHECKIN", "This check-in is no longer running")
     if args.team_id != checkin.team_id_id:
         raise AppError("AI_DECISION_INVALID", f"This check-in is about team_id {checkin.team_id_id}")

@@ -388,9 +388,9 @@ class TestTurn:
         monkeypatch.setattr(agent, "run_tool", fake)
         _client(monkeypatch, [msg("tool_use", tool_use("tu1", "get_lineup", {"team_id": 22})), msg("end_turn")])
         turn = _turn()
-        turn.checkin_id, turn.live_chips = 9, True
+        turn.checkin_id, turn.checkin_run, turn.live_chips = 9, 2, True
         _run(turn)
-        assert seen[0].checkin_id == 9 and seen[0].live_chips is True and seen[0].shadow is False
+        assert (seen[0].checkin_id, seen[0].checkin_run) == (9, 2) and seen[0].live_chips is True and seen[0].shadow is False
 
     def test_a_chip_alone_is_an_answer(self, agent_on, recorded, monkeypatch):
         chip = {"proposal_id": 5, "state": "proposed"}

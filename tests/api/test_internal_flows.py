@@ -1,7 +1,7 @@
 """
 /v1/internal/flows: the steps of the durable flows on Restate (scheduled pickups, stream lanes, asks, late
-scratches, the teams Dime runs, settings) and the list of timers the rows call for. The flows service calls
-them with the pipeline token; a missing or wrong bearer is refused, the right one reaches the (stubbed) step,
+scratches, the teams Dime runs, its check-ins, settings) and the list of timers the rows call for. The flows
+service calls them with the pipeline token; a missing or wrong bearer is refused, the right one reaches the (stubbed) step,
 and the routes stay out of the OpenAPI schema.
 """
 
@@ -10,9 +10,11 @@ from datetime import date, datetime, timedelta, timezone
 import pytest
 
 from schemas.flows import (
-    AskAnswer, LaneAnswer, PickupAnswer, ScratchAnswer, SettingsAnswer, TeamAnswer, Timer, Timers,
+    AskAnswer, CheckinAnswer, LaneAnswer, PickupAnswer, ScratchAnswer, SettingsAnswer, TeamAnswer, Timer, Timers,
 )
-from services import ask_flow, flow_timers, lane_flow, late_scratch_flow, pickup_flow, settings_flow, team_flow
+from services import (
+    ask_flow, checkin_flow, flow_timers, lane_flow, late_scratch_flow, pickup_flow, settings_flow, team_flow,
+)
 
 WEMBY = 5104157
 BASE = "/v1/internal/flows/pickups/41"
@@ -43,6 +45,7 @@ SAVE = {"kind": "team", "team_id": 21, "values": {"lineup_alerts_enabled": True}
 STEPS = [("pickups/41/write", WRITE), ("pickups/41/cancel", {"team_id": 21}), ("pickups/41/attempt", {}),
          ("lanes/21/start", START), ("lanes/21/change", CHANGE), ("lanes/21/decide", {}),
          ("asks/21/store", ASK), ("asks/21/cancel", {"ask_id": 5}), ("asks/21/run", {}), ("questions/redact", {}),
+         ("checkins/7/run", {"reservation_id": 55}),
          ("timers", {}), ("late-scratches/answer", SCRATCH), ("teams/21/look", HEARD), ("accounts/11/save", SAVE)]
 
 
@@ -156,3 +159,17 @@ def test_the_steps_are_not_in_the_published_schema():
     paths = app.openapi()["paths"]
     assert "/v1/internal/jobs/checkins/run" in paths           # the real app's schema
     assert not any(p.startswith("/v1/internal/flows") for p in paths)
+
+
+@pytest.mark.api
+def test_a_check_in_is_run_to_its_end_with_the_budget_its_start_put_by(client, token, monkeypatch):
+    seen = []
+
+    async def run(checkin_id, req):
+        seen.append((checkin_id, req.reservation_id))
+        return CheckinAnswer(outcome="done")
+    monkeypatch.setattr(checkin_flow, "run", run)
+    resp = client.post(f"{FLOWS}/checkins/7/run", json={"reservation_id": 55}, headers=AUTH)
+    assert resp.status_code == 200 and resp.json()["data"] == {"outcome": "done"}
+    assert client.post(f"{FLOWS}/checkins/7/run", json={}, headers=AUTH).status_code == 200
+    assert seen == [(7, 55), (7, None)]

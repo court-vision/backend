@@ -86,6 +86,9 @@ class AiCheckin(BaseModel):
     finished_at = DateTimeField(null=True)
     # When a running one counts as dead and is failed as stale (migration 0070: its checkin.stale event)
     stale_at = DateTimeField(null=True)
+    # How many times it has been begun (migration 0097): 0 while it waits for its flow, 2 when it was cut off
+    # and runs again. Null on those from before, which no flow runs
+    runs = SmallIntegerField(null=True)
 
     class Meta:
         table_name = "ai_checkins"
@@ -146,7 +149,8 @@ class AutopilotAction(BaseModel):
     """A change a check-in committed on an automation at AI: `capability` the automation it counts
     under (lineup | daily_actions | lanes | late_scratch), the proposal's `kind`, the day it is for, how many players it adds,
     and what became of it: `outcome` sent | blocked (a rule; `rule` names it) | refused (the route
-    or ESPN) | failed. `audit_id` is the usr.roster_moves row of an ESPN write."""
+    or ESPN) | failed. A sent one with the rule `unconfirmed` went to ESPN as the app stopped, and nobody
+    heard whether it was taken. `audit_id` is the usr.roster_moves row of an ESPN write."""
 
     id = BigAutoField(primary_key=True)
     team_id = ForeignKeyField(Team, column_name="team_id", on_delete="CASCADE")

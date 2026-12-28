@@ -254,6 +254,8 @@ class Turn:
     allowed: frozenset[str] = ALLOWED
     # The check-in this turn is (usr.ai_checkins): its proposals are shadow, and it logs decisions
     checkin_id: Optional[int] = None
+    # Which run of it (usr.ai_checkins.runs): once a later one has begun, this one decides nothing more
+    checkin_run: int = 0
     # A check-in whose proposals are live chips the user can send (one running the user's ask)
     live_chips: bool = False
     # The draft note this turn writes (usr.ai_draft_notes): only it may set the room's plan or pick
@@ -480,6 +482,7 @@ async def _run_one(turn: Turn, block: Any, emit: Emitter) -> dict[str, Any]:
 
     outcome = await run_tool(name, raw, ctx=ToolContext(user_id=turn.user_id, conversation_id=turn.conversation_id,
                                                         build=turn.build, checkin_id=turn.checkin_id,
+                                                        checkin_run=turn.checkin_run,
                                                         draft_note_id=turn.draft_note_id,
                                                         live_chips=turn.live_chips),
                              allowed=turn.allowed)
