@@ -112,7 +112,7 @@ def test_a_public_route_answers_and_still_counts():
 def test_a_guest_is_served_and_still_counted(monkeypatch):
     from limits import parse
 
-    monkeypatch.setattr(rate_limit, "limiter", rate_limit.make_limiter(NO_REDIS))
+    monkeypatch.setattr(rate_limit, "guest_counts", rate_limit.GuestCounts(NO_REDIS))
     monkeypatch.setattr(rate_limit, "_GUEST", parse("2/minute"))
     asked = request(socket="203.0.113.77")
     rate_limit.count_guest_call(asked, lane_plan=False)
@@ -121,3 +121,29 @@ def test_a_guest_is_served_and_still_counted(monkeypatch):
         rate_limit.count_guest_call(asked, lane_plan=False)
     assert refused.value.status_code == 429
     rate_limit.count_guest_call(request(socket="203.0.113.78"), lane_plan=False)    # somebody else's quota is their own
+
+
+def test_redis_is_asked_again_by_a_guests_own_call_and_not_by_every_one(monkeypatch):
+    """Each ask of a silent Redis is a second's wait. No other route has to notice that it is back."""
+    from types import SimpleNamespace
+
+    from limits import parse
+
+    clock, asked = [100.0], []
+    monkeypatch.setattr(rate_limit, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    counts = rate_limit.GuestCounts("memory://")
+    redis_is = {"back": False}
+
+    def redis_hit(*_):
+        asked.append(clock[0])
+        if not redis_is["back"]:
+            raise ConnectionError
+        return True
+
+    monkeypatch.setattr(counts, "_redis", SimpleNamespace(hit=redis_hit))
+    one = (parse("2/minute"), "guest", "203.0.113.77")
+    assert [counts.hit(*one) for _ in range(3)] == [True, True, False]      # one count all through the outage
+    assert asked == [100.0]
+    redis_is["back"] = True
+    clock[0] += counts.REST_S
+    assert counts.hit(*one) is True and asked == [100.0, 110.0]

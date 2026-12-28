@@ -28,6 +28,7 @@ import hashlib
 import json
 import secrets
 from datetime import date, datetime
+from functools import partial
 from typing import Any, Awaitable, Mapping, Optional
 
 from cv_core.errors import (
@@ -484,11 +485,9 @@ class LineupEditorService:
                                 _moves_json(moves), key, **trigger)
         writer = get_roster_writer(league_info.provider)
 
-        def read() -> Awaitable[LineupState]:
+        def read(day: Optional[int] = state.scoring_period_id if state.future else None) -> Awaitable[LineupState]:
             return get_provider_adapter(league_info.provider).read_lineup(
-                team_id, league_info, fallback_slot_counts=fallback_slot_counts,
-                scoring_period_id=state.scoring_period_id if state.future else None,
-            )
+                team_id, league_info, fallback_slot_counts=fallback_slot_counts, scoring_period_id=day)
 
         def shows(board: LineupState) -> bool:
             after = {p.player_id: p.lineup_slot_id for p in board.players}
@@ -508,7 +507,9 @@ class LineupEditorService:
             raise ProviderAuthError("espn", PROVIDER_AUTH_MESSAGES["espn"]) from exc
         except FantasyWriterUnavailable as exc:
             try:
-                found = await after_no_answer(exc, read, shows)
+                # Today too is asked for by its number: once ESPN's day has turned that read is refused, while the plain
+                # one would be the next day's lineup, which says nothing about this write
+                found = await after_no_answer(exc, partial(read, state.scoring_period_id), shows)
             except asyncio.CancelledError:
                 await run_db("lineup.audit_update", _audit_update, audit_id, "failed",
                              provider_status=exc.espn_status, error=MAY_BE_MADE)

@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from peewee import OperationalError
 
 from core.guests import asking
+from core import rate_limit
 from core.rate_limit import limiter
 from core.settings import settings
 from cv_core.errors import ProviderAuthError, ProviderTimeout
@@ -42,6 +43,7 @@ def fresh(integration_db, monkeypatch):
     # Another test takes migration 0073 back and lays it down again, over this one's function
     db.execute_sql(FORWARD)
     db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")
+    monkeypatch.setattr(rate_limit, "guest_counts", rate_limit.GuestCounts("memory://"))
     limiter.reset()
 
     async def fetch_league(info, views, **_):

@@ -6,12 +6,13 @@ Uses slowapi to enforce request limits:
 - API Key endpoints: 1000 requests/minute
 """
 
+import time
 from ipaddress import IPv6Address, IPv6Network, ip_address
 from typing import Optional
 
 from fastapi import Request, Response
-from limits import parse
-from limits.storage import MemoryStorage
+from limits import RateLimitItem, parse
+from limits.storage import MemoryStorage, storage_from_string
 from limits.strategies import FixedWindowRateLimiter
 from slowapi import Limiter
 from slowapi.util import get_remote_address
@@ -77,8 +78,9 @@ def get_rate_limit_key(request: Request) -> str:
     return visitor_address(request)
 
 
-# How long a count may wait for Redis. It is made on the event loop, so every other request waits with it.
+# How long a count may wait for Redis. The routes' limiter counts on the event loop, so every other request waits with it.
 REDIS_WAIT_S = 1.0
+_WAITS: dict[str, float | str | bool] = {"socket_connect_timeout": REDIS_WAIT_S, "socket_timeout": REDIS_WAIT_S}
 
 
 def make_limiter(storage_uri: str) -> Limiter:
@@ -87,7 +89,7 @@ def make_limiter(storage_uri: str) -> Limiter:
     return Limiter(
         key_func=get_rate_limit_key,
         storage_uri=storage_uri,
-        storage_options={"socket_connect_timeout": REDIS_WAIT_S, "socket_timeout": REDIS_WAIT_S},
+        storage_options=_WAITS,
         in_memory_fallback_enabled=True,
         key_prefix="courtvision",
     )
@@ -95,7 +97,8 @@ def make_limiter(storage_uri: str) -> Limiter:
 
 # Redis is mandatory in deployed Railway environments (validated by Settings).
 # The memory backend remains convenient for local development and isolated tests.
-limiter = make_limiter(settings.rate_limit_storage_uri.get_secret_value() if settings.rate_limit_storage_uri else "memory://")
+_STORAGE = settings.rate_limit_storage_uri.get_secret_value() if settings.rate_limit_storage_uri else "memory://"
+limiter = make_limiter(_STORAGE)
 
 
 async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded) -> Response:
@@ -119,19 +122,38 @@ API_KEY_RATE_LIMIT = "1000/minute"
 # have another key. A press on the Week desk is one or two calls, and an open desk makes a dozen at once.
 _GUEST = parse("300/minute")
 _GUEST_LANE_PLAN = parse("30/minute")
-_counted_here = FixedWindowRateLimiter(MemoryStorage())     # while Redis can't be reached, as the routes' limiter does
+
+
+class GuestCounts:
+    """What each visitor has had. While Redis can't be reached this worker counts for itself, as the routes' limiter does,
+    and a guest's call asks Redis again once `REST_S` is over. That limiter looks for Redis only on its own routes."""
+
+    REST_S = 10.0
+
+    def __init__(self, storage_uri: str) -> None:
+        self._redis = FixedWindowRateLimiter(storage_from_string(storage_uri, **_WAITS))
+        self._here = FixedWindowRateLimiter(MemoryStorage())
+        self._redis_from = 0.0      # by the monotonic clock
+
+    def hit(self, limit: RateLimitItem, name: str, visitor: str) -> bool:
+        """Count one; False once the limit is reached. Blocking."""
+        counted = (limit, "courtvision", name, visitor)
+        if time.monotonic() >= self._redis_from:
+            try:
+                return self._redis.hit(*counted)
+            except Exception as exc:
+                self._redis_from = time.monotonic() + self.REST_S
+                log.warning("guest_calls_counted_here", error=type(exc).__name__)
+        return self._here.hit(*counted)
+
+
+guest_counts = GuestCounts(_STORAGE)
 
 
 def count_guest_call(request: Request, *, lane_plan: bool) -> None:
     """Count one, and refuse it (429) once the visitor has had the minute's. Blocking (Redis)."""
     visitor = visitor_address(request)
     for limit, name in ((_GUEST, "guest"), *(((_GUEST_LANE_PLAN, "guest-lane-plan"),) if lane_plan else ())):
-        counted = (limit, "courtvision", name, visitor)
-        try:
-            within = limiter.limiter.hit(*counted)
-        except Exception as exc:
-            log.warning("guest_call_counted_here", error=type(exc).__name__)
-            within = _counted_here.hit(*counted)
-        if not within:
+        if not guest_counts.hit(limit, name, visitor):
             raise AppError(RATE_LIMITED_CODE, "Too many requests. Try again in a minute.", status_code=429,
                            api_status=ApiStatus.RATE_LIMITED, log_level="info")

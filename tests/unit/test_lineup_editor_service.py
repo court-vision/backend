@@ -446,6 +446,8 @@ def test_a_write_with_no_answer_that_the_board_shows_was_made(harness, silence):
     resp = asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
     assert resp.data.verified is True and resp.data.lineup.roster_version == "v2" and resp.data.audit_id == 1
     assert harness.updates == [(1, "applied", silence.espn_status, "No answer from ESPN, but the roster shows it")]
+    # By its number: were ESPN on the next day by now, its plain board would be that day's
+    assert harness.read_periods[-1] == resp.data.lineup.scoring_period_id == 12
     assert len(harness.writer_calls) == 1
 
 
