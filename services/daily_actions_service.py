@@ -54,7 +54,6 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING, Collection, Mapping, NamedTuple, Optional, Sequence
 
-from cv_core.db.league_copy import FREE_AGENTS
 from cv_core.nba_calendar import EASTERN
 from cv_core.notifications import VERDICT_SOURCES
 
@@ -98,8 +97,7 @@ log = get_logger("daily_actions")
 # Why no pickup is offered once the day's first game has started, as `budget_block` says its own
 TIPPED_ADDS = "Today's games have started, so an add made now counts from tomorrow"
 STREAMABLE_RATIO = 0.85
-# As many as our copy of the league keeps, so a pickup is picked without asking ESPN
-DEFAULT_FA_COUNT = FREE_AGENTS
+DEFAULT_FA_COUNT = 100
 # The features service's swap still takes a sample floor (`SwapAsk.min_games`); with no samples
 # sent it never applies (step 7e).
 MIN_SAMPLE_GAMES = 3
