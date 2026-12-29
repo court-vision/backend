@@ -1,6 +1,6 @@
 """
 Lineup snapshots: a team's roster and lineup slots as they stood on one finished
-ESPN day (usr.lineup_snapshots, written nightly by data-platform), or the same
+ESPN day (league.lineup_snapshots, written nightly by data-platform), or the same
 shape read live from ESPN's per-day history when the row is not there yet.
 """
 

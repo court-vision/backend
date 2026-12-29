@@ -3,7 +3,7 @@ Points left on the bench: for every finished day the stored lineups hold, what t
 team's starters scored, what its best lineup would have scored with the same roster
 in hindsight, and who sat while scoring more.
 
-Read from usr.lineup_snapshots (data-platform `lineup_snapshots`, every finished
+Read from league.lineup_snapshots (data-platform `lineup_snapshots`, every finished
 ESPN day of every team in a saved team's league): each player's slot that day, the
 slots he could fill, and ESPN's own points for him that day under the league's
 scoring (`applied_total`, None when he had no game). So nothing is re-scored here:

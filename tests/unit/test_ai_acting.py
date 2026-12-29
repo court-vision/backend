@@ -22,7 +22,7 @@ from core.settings import settings
 from schemas.lineup_editor import AcquisitionState
 from services import league_reader
 from services.ai import acting, autonomy, decisions, levels, proposals
-from services.lineup_editor_service import RosterWriteRejected
+from services.lineup_editor_service import RosterWriteRejected, RosterWriteUnknown
 from tests.ai_events import as_said
 from tests.notifier_standin import stand_in
 from tests.unit.test_ai_proposals import (
@@ -655,6 +655,13 @@ class TestAutoPause:
         v = commit()
         assert (v.level, v.outcome, v.paused) == ("ai", None, None) and "nothing was sent" in v.message
         assert h.recorded == [] and h.notifier.sent == [] and h.autopilot.paused_at is None
+
+    def test_a_lineup_nobody_can_say_was_set_is_left_as_a_chip(self, h):
+        h.autopilot = pilot(autopilot=True)
+        h.rows[31] = prop(id=31, kind="lineup", state="shadow", audit_id=None)
+        h.raises = RosterWriteUnknown()
+        v = commit()
+        assert (v.outcome, v.rule) == ("failed", "ROSTER_WRITE_UNKNOWN") and v.message.endswith("a chip for the user")
 
     def test_a_credential_error_pauses_at_once(self, h):
         h.raises = ProviderAuthError("espn")

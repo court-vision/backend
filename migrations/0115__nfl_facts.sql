@@ -91,22 +91,11 @@ CREATE TABLE IF NOT EXISTS nfl.week_reports (
 );
 CREATE INDEX IF NOT EXISTS week_reports_season_week ON nfl.week_reports (season, week);
 
--- The data platform writes the schema, and the backend and features read it, a table made later included. The three
--- roles are 0102's: made here too, so that it doesn't matter which of the two runs first.
+-- The data platform writes the schema, and the backend and features read it, a table made later included (0102).
 COMMENT ON SCHEMA nfl IS 'The NFL''s facts. The data platform writes it.';
-DO $$
-DECLARE service text;
-BEGIN
-    FOREACH service IN ARRAY ARRAY['backend', 'data_platform', 'features'] LOOP
-        BEGIN
-            EXECUTE format('CREATE ROLE %I NOLOGIN', service);
-        EXCEPTION WHEN duplicate_object OR unique_violation THEN
-            NULL;
-        END;
-    END LOOP;
-END $$;
 GRANT USAGE ON SCHEMA nfl TO backend, data_platform, features;
 GRANT SELECT ON ALL TABLES IN SCHEMA nfl TO backend, data_platform, features;
 GRANT INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA nfl TO data_platform;
 ALTER DEFAULT PRIVILEGES IN SCHEMA nfl GRANT SELECT ON TABLES TO backend, data_platform, features;
 ALTER DEFAULT PRIVILEGES IN SCHEMA nfl GRANT INSERT, UPDATE, DELETE ON TABLES TO data_platform;
+ALTER DEFAULT PRIVILEGES IN SCHEMA nfl GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO data_platform;

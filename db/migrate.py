@@ -2,7 +2,7 @@
 Schema migrations, applied at application startup with yoyo-migrations.
 
 backend/migrations/ is the single source of truth for the shared database
-(usr.*, nba.*, stats_s2.*, ops.*). See migrations/README.md for the conventions.
+(nba, league, usr and ops). See migrations/README.md for the conventions, and for who may write which.
 """
 
 from pathlib import Path
