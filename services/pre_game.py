@@ -26,7 +26,7 @@ import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, AsyncIterator, Iterable, Mapping, Optional, Sequence
+from typing import Any, AsyncIterator, Container, Iterable, Mapping, Optional, Sequence
 
 from metrics_client import check, in_a_row, metric
 
@@ -82,6 +82,9 @@ BROKEN_AGAIN = timedelta(minutes=5)
 # The rows of usr.notification_log that say what became of each, and when that is the end of it for the day
 LOG_TYPES: dict[str, tuple[str, ...]] = {DAILY_ACTIONS: ("daily_actions",), LINEUP: ("lineup_alert", "auto_lineup")}
 SETTLED = ("sent", "skipped")
+# Whose the rows of usr.roster_moves are, by their source, and how one that ESPN took reads
+SOURCES = {"daily_actions": DAILY_ACTIONS, "auto": LINEUP}
+TAKEN = ("applied", "applied_unverified")
 
 # How a refused sign-in comes back: this, then a sentence that says what to check and where
 AUTH_EXPIRED = f"{ProviderAuthError.error_code}: "
@@ -145,13 +148,18 @@ class Due:
 
 
 def due(on: AutomationSettings, now: datetime, game_days: Sequence[GameDay], settled: set[tuple[str, date]],
-        held: Mapping[str, datetime] = {}) -> Due:
-    """`settled`: the days each automation is done for. `held`: one that has just failed, and when it is tried again."""
+        held: Mapping[str, datetime] = {}, untold: Container[tuple[str, date]] = ()) -> Due:
+    """`settled`: the days each automation is done for. `held`: one that has just failed, and when it is tried again.
+    `untold`: the days one has made moves on that its owner hasn't been told of, which is due after its window too."""
     for game_day in game_days:
         run: list[str] = []
         ahead: list[datetime] = []
         for kind, window in windows(on, game_day.tip_at).items():
-            if (kind, game_day.day) in settled or now > window.closes:
+            if (kind, game_day.day) in settled:
+                continue
+            if now > window.closes:
+                if (kind, game_day.day) in untold:
+                    run.append(kind)
                 continue
             opens = max(window.opens, held.get(kind, window.opens))
             if now + CLOCK_SLACK >= opens:
@@ -216,6 +224,16 @@ def _settled(team_ids: Iterable[int], days: Iterable[date], statuses: Optional[S
     return out
 
 
+def _made(team_ids: Iterable[int], day: date) -> dict[int, set[tuple[str, date]]]:
+    """What has made moves on each team on a day that ESPN took."""
+    out: dict[int, set[tuple[str, date]]] = {}
+    for team_id, source in (RosterMove.select(RosterMove.team, RosterMove.source).distinct().where(
+            RosterMove.team.in_(list(team_ids)), RosterMove.nba_date == day, RosterMove.source.in_(list(SOURCES)),
+            RosterMove.status.in_(TAKEN)).tuples()):
+        out.setdefault(int(team_id), set()).add((SOURCES[source], day))
+    return out
+
+
 def _on_espn(team: Team) -> bool:
     try:
         return json.loads(team.league_info).get("provider", "espn") == FantasyProvider.ESPN.value
@@ -243,11 +261,12 @@ def read(now: datetime, team_ids: Optional[Iterable[int]] = None,
         return {}
     days = _game_days(now)
     done = _settled([team.team_id for team, _ in teams], [d.day for d in days])
+    untold = _made([team.team_id for team, _ in teams], now.astimezone(EASTERN).date())
     out: dict[int, TeamDue] = {}
     for team, on in teams:
         team_id, user_id = int(team.team_id), int(team.user_id_id)
         account, own = rows.accounts.get(user_id), rows.teams.get((user_id, team_id))
-        out[team_id] = TeamDue(team, on, due(on, now, days, done.get(team_id, set()), held), channels={
+        out[team_id] = TeamDue(team, on, due(on, now, days, done.get(team_id, set()), held, untold.get(team_id, ())), channels={
             "team": getattr(own, "channels", None), "account": getattr(account, "channels", None),
             "delivery": getattr(account, "delivery", None)})
     return out
@@ -384,7 +403,7 @@ async def _lineup(found: TeamDue) -> Came:
         await _keep(found, "lineup_alert", "skipped", {"reason": "muted"}, None)
         return _came(found, LINEUP, "muted", None, "skipped")
 
-    got = await run_db("pre_game.lineup_sent", _lineup_sent, team.team_id, day) if auto else None
+    got = await run_db("pre_game.lineup_sent", _lineup_sent, team.team_id, day)
     if got is None:
         got = await _evaluate(found)
     moves = [move.model_dump(mode="json") for move in got.moves]
@@ -473,7 +492,7 @@ def _sent(team_id: int, day: date, source: str) -> list[RosterMove]:
     """What ESPN took from one of these on a day, oldest first."""
     return list(RosterMove.select().where(
         RosterMove.team == team_id, RosterMove.nba_date == day, RosterMove.source == source,
-        RosterMove.status.in_(["applied", "applied_unverified"])).order_by(RosterMove.id))
+        RosterMove.status.in_(TAKEN)).order_by(RosterMove.id))
 
 
 def _as_results(moves: list[dict[str, Any]]) -> list[dict[str, Any]]:

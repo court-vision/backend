@@ -199,6 +199,17 @@ def test_a_lineup_the_writer_took_before_its_process_died_is_told_once(clock, se
     assert data["verified"] is False and [m["to_slot"] for m in data["moves"]] == ["UT"]
 
 
+def test_a_lineup_taken_right_before_the_window_closed_makes_the_team_due_until_it_is_told(clock, sends):
+    me = _user(1, lineup_alerts_enabled=True, auto_lineup_enabled=True)
+    team, other, clock.at = _team(me), _team(me, "Nothing sent"), et(DAY, 18, 50)
+    _took(me, team, "auto")
+    _took(me, other, "auto", "failed")
+    _took(me, other, "manual")
+    assert pre_game.next_times(clock.at) == {team.team_id: clock.at, other.team_id: et(NEXT, 18)}
+    assert run(pre_game.look(team.team_id)) == pre_game.Looked(["lineup: applied"], et(NEXT, 18))
+    assert len(sends.alerts) == 1 and sends.asked == [] and pre_game.next_times(clock.at)[team.team_id] == et(NEXT, 18)
+
+
 def test_daily_actions_sent_before_their_process_died_are_told_with_the_rest(clock, sends):
     me = _user(1, lineup_alerts_enabled=False, daily_actions_level="act")
     team, clock.at = _team(me), et(DAY, 17)

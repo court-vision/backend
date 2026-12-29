@@ -169,6 +169,7 @@ def h(monkeypatch):
         monkeypatch.setattr(module, "run_db", direct_run_db)
     for module in (txn, editor):
         monkeypatch.setattr(module, "_audit_insert", audit_insert)
+        monkeypatch.setattr(module, "_audit_taken", lambda audit_id, provider_status: None)
         monkeypatch.setattr(module, "_audit_update", audit_update)
     monkeypatch.setattr(svc, "_load_team_for_job", lambda team_id, user_id: h.team)
     monkeypatch.setattr(svc, "_settle_row", settle_row)

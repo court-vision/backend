@@ -103,6 +103,13 @@ def test_a_day_that_is_done_or_over_looks_to_the_next_game_day():
     assert due(on(), et(DAY, 19, 5), DAYS, set()) == Due(next_at=et(NEXT, 17))        # nothing looked for hours: not late
 
 
+def test_moves_nobody_was_told_of_are_due_after_the_window_too():
+    now, made = et(DAY, 18, 46), {(LINEUP, DAY)}
+    assert due(on(), now, DAYS, {(DAILY_ACTIONS, DAY)}, untold=made) == Due(run=(LINEUP,), game_day=TODAY)
+    assert due(on(), et(DAY, 22), DAYS, set(), untold=made).run == (LINEUP,)
+    assert due(on(), et(DAY, 22), DAYS, made, untold=made) == Due(next_at=et(NEXT, 17))        # told since
+
+
 def test_a_window_a_few_seconds_off_counts_as_open():
     assert due(on(), et(DAY, 16, 29, 58), DAYS, set()).run == (DAILY_ACTIONS,)
 
@@ -215,6 +222,8 @@ def world(monkeypatch):
     monkeypatch.setattr(pre_game, "_switched_on", switched_on)
     monkeypatch.setattr(pre_game, "_game_days", lambda now: DAYS)
     monkeypatch.setattr(pre_game, "_settled", settled)
+    monkeypatch.setattr(pre_game, "_made", lambda team_ids, day: {24: {
+        ({"lineup": LINEUP, "actions": DAILY_ACTIONS}[made], day) for made in w.sent_before}})
     monkeypatch.setattr(pre_game, "_keep_row", keep)
     monkeypatch.setattr(pre_game, "_lineup_sent", lambda team_id, day: w.sent_before.get("lineup"))
     monkeypatch.setattr(pre_game, "_actions_sent", lambda team_id, day: w.sent_before.get("actions"))
@@ -420,6 +429,15 @@ def test_a_lineup_set_by_a_process_that_died_is_told_and_not_set_again(world):
     assert not world.asked and world.alerts[0][0] == f"lineup/24/{DAY}/applied" and world.row("auto_lineup")[0] == "sent"
 
 
+def test_a_lineup_set_right_before_its_window_closed_is_still_told(world):
+    world.account.auto_lineup_enabled = True
+    world.sent_before["lineup"], world.now = lineup("applied"), et(DAY, 18, 46)
+    got = look()
+    assert not world.asked and len(world.alerts) == 1 and got == pre_game.Looked(["lineup: applied"], et(NEXT, 18))
+    look()
+    assert len(world.alerts) == 1
+
+
 # ---- daily actions ----
 
 
@@ -470,3 +488,10 @@ def test_moves_made_by_a_process_that_died_are_told_with_the_rest(daily):
     daily.actions = [actions("noop")]
     look()
     assert "Moved Hurt Man to IR" in daily.alerts[1][1]["body"] and daily.row("daily_actions")[0] == "sent"
+
+
+def test_moves_made_right_before_the_tip_are_still_told(daily):
+    daily.sent_before["actions"], daily.now = {"ir_moves": [IR_MOVE.model_dump()], "adds": []}, et(DAY, 19, 1)
+    daily.actions = [actions("skipped", reason="after_first_tip")]
+    look()
+    assert "Moved Hurt Man to IR" in daily.alerts[0][1]["body"] and daily.row("daily_actions")[0] == "sent"

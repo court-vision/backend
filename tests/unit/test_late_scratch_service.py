@@ -105,6 +105,7 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(late, "run_db", direct_run_db)
     monkeypatch.setattr(svc, "_audit_insert", audit_insert)
+    monkeypatch.setattr(svc, "_audit_taken", lambda audit_id, provider_status: None)
     monkeypatch.setattr(svc, "_audit_update", lambda audit_id, status, **kw: h.updates.append((audit_id, status)))
     monkeypatch.setattr(late, "_load_team_for_job", lambda team_id, user_id: (LEAGUE, {}))
     monkeypatch.setattr(late, "_teams", lambda: list(h.teams))

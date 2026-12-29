@@ -73,6 +73,11 @@ def test_repository_functions_round_trip(user, team):
     assert row.moves[0]["role"] == "start"
     assert svc._auto_counted_today(team.team_id, DAY) is False   # in flight does not count
 
+    svc._audit_taken(audit_id, 200)                              # ESPN has it, and nobody has read it back yet
+    row = RosterMove.get_by_id(audit_id)
+    assert (row.status, row.provider_status, row.error) == ("applied_unverified", 200, "not_read_back")
+    assert svc._auto_counted_today(team.team_id, DAY) is True
+
     svc._audit_update(audit_id, "applied", provider_status=200)
     row = RosterMove.get_by_id(audit_id)
     assert row.status == "applied" and row.provider_status == 200 and row.error is None

@@ -215,6 +215,14 @@ def _audit_update(audit_id: int, status: str, *, provider_status: Optional[int] 
         signup_steps.move_sent(audit_id)
 
 
+def _audit_taken(audit_id: int, provider_status: Optional[int]) -> None:
+    """ESPN took it. Noted before the roster is read back, which can take seconds: if this process dies
+    meanwhile, the row doesn't say that nothing went. `_audit_update` settles it after the read."""
+    from db.models.roster_moves import RosterMove
+    (RosterMove.update(status="applied_unverified", provider_status=provider_status, error="not_read_back")
+     .where(RosterMove.id == audit_id).execute())
+
+
 def _auto_counted_today(team_id: int, nba_date: date) -> bool:
     from db.models.roster_moves import COUNTED_AUTO_STATUSES, RosterMove
     return (RosterMove.select()
@@ -503,6 +511,7 @@ class LineupEditorService:
             return all(after.get(m.player_id) == m.to_slot_id for m in moves)
 
         try:
+            await run_db("lineup.audit_taken", _audit_taken, audit_id, result.espn_status)
             # ESPN's reads can trail the write: read again a little later while it doesn't show yet.
             fresh, verified, reads = await read_until_shown(read, shows)
         except asyncio.CancelledError:
@@ -512,9 +521,8 @@ class LineupEditorService:
                          provider_status=result.espn_status, error="verify_read_cancelled")
             raise
         except Exception as exc:
-            # ESPN took the write and only the read-back failed. Leaving the row at its in_flight
-            # `failed` seed would drop it out of the counted statuses, and the next auto run would
-            # send the same moves a second time — so settle it as applied, just unverified.
+            # ESPN took the write and only the read-back failed: the row stays applied, just unverified,
+            # and says why.
             await run_db("lineup.audit_update", _audit_update, audit_id, "applied_unverified",
                          provider_status=result.espn_status, error=f"verify_read_failed: {exc}")
             MOVE_SHOWN.refused(UNREAD, source=source, team=team_id, kind="lineup")
