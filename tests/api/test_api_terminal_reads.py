@@ -130,7 +130,7 @@ def actions(monkeypatch):
     async def league(team):
         return SimpleNamespace(team_name="Paint Beasts")
 
-    async def read(team, league_info):
+    async def read(team, league_info, *, league_now=None):
         return DailyActionsResp(status=ApiStatus.SUCCESS, message="Not on Yahoo", data=found.data)
     monkeypatch.setattr(terminal_reads, "load_owned_league_info", league)
     monkeypatch.setattr(terminal_reads.DailyActionsService, "read", staticmethod(read))

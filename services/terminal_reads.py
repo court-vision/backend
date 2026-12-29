@@ -69,7 +69,7 @@ from schemas.terminal_reads import (
     TerminalWhere,
     TerminalWhereResp,
 )
-from services import matchup_whatif, news_service, team_week, week_desk
+from services import league_reader, matchup_whatif, news_service, team_week, week_desk
 from services.daily_actions_service import DailyActionsService
 from services.espn_service import EspnService
 from services.fantasy_client import dumped
@@ -160,7 +160,8 @@ def todays_moves(found: DailyActionsData, tz: Optional[str]) -> TerminalToday:
 
 async def today(team: OwnedTeamContext, tz: Optional[str]) -> TerminalTodayResp:
     team_week.check_tz(tz)
-    found = await DailyActionsService.read(team, await load_owned_league_info(team))
+    found = await DailyActionsService.read(team, await load_owned_league_info(team),
+                                           league_now=await league_reader.read(team))
     if found.data is None or found.data.lineup is None:         # a provider whose lineups aren't read
         return TerminalTodayResp(status=found.status, message=found.message, data=None)
     data = todays_moves(found.data, tz)

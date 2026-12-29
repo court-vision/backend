@@ -71,7 +71,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Optional
 
-import httpx
 import pytz
 from metrics_client import in_a_row, metric
 from peewee import fn
@@ -97,7 +96,7 @@ from schemas.scheduled_pickup import (
 from services import roster_protection
 from services.acquisitions import budget_block, in_current_matchup, is_limit_refusal
 from services.daily_actions_service import has_open_seat
-from services.fantasy_writer_client import FantasyWriterUnavailable
+from services.fantasy_writer_client import never_sent
 from services.lineup_editor_service import (
     LineupEditorService,
     RosterWriteBlocked,
@@ -173,16 +172,6 @@ class ClaimLost(Exception):
 
 def _invalid(reason: str, message: str, player_id: Optional[int] = None) -> ScheduledPickupInvalid:
     return ScheduledPickupInvalid(message=message, data={"reason": reason, "player_id": player_id})
-
-
-def _never_sent(exc: BaseException) -> bool:
-    """A writer outage that provably happened before the request left this process — no free
-    writer slot, no connection to the writer — as fantasy_writer_client raises it (`from` its
-    cause). Anything else (a timeout, a writer 5xx) may have reached ESPN."""
-    writer_error = exc.__cause__
-    return (isinstance(writer_error, FantasyWriterUnavailable)
-            and isinstance(writer_error.__cause__, (TimeoutError, httpx.ConnectError, httpx.ConnectTimeout,
-                                                     httpx.PoolTimeout)))
 
 
 # ------------------------------- rules (pure) ------------------------------- #
@@ -868,7 +857,7 @@ class ScheduledPickupService:
         except ProviderAuthError:
             return await settle(row, now, FAILED, "auth_expired", team_name=team_name)
         except RosterWriteUnavailable as exc:
-            if _never_sent(exc):
+            if never_sent(exc.__cause__):
                 row.audit_id = None     # the writer was never reached: the retry may send
             # Otherwise the write may have reached ESPN: it keeps its mark, and the retry only reads the board.
             return await defer(row, now, "writer_unavailable", after=WRITER_RETRY, detail=exc.message,

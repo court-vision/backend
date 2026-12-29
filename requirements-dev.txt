@@ -6,3 +6,5 @@ httpx==0.28.1
 pytest-xdist==3.8.0
 # Holds the modules that call the features service to its contract (pyrightconfig.json)
 pyright==1.1.414
+# Holds the code to what this service may do (ruff.toml)
+ruff==0.17.8

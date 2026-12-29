@@ -465,7 +465,7 @@ class TestAgentTeamTools:
 
     def test_limits_are_validated(self, owns_22):
         assert _agent("get_free_agents", {"team_id": 22, "limit": 500}).is_error
-        assert _agent("get_game_log", {"player_id": 1, "games": 50}).is_error
+        assert _agent("get_game_log", {"player_id": 1, "games": 83}).is_error
 
 
 def _movement_resp(metric):

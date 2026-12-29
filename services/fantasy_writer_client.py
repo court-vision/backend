@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-import httpx
+import httpx  # noqa: TID251 fantasy-writer's client
 from typestry import Route, fantasy_writer
 
 from core.inflight import provider_write
@@ -55,6 +55,13 @@ class FantasyWriterAuthRejected(FantasyWriterError):
 
 class FantasyWriterUnavailable(FantasyWriterError):
     """No usable answer: writer down, timeout, ESPN 5xx, bad token, or an unparseable body."""
+
+
+def never_sent(exc: Optional[BaseException]) -> bool:
+    """A writer outage that provably happened before the request left this process: no free writer slot, no
+    connection to the writer. Anything else (a timeout, a writer 5xx) may have reached ESPN."""
+    return (isinstance(exc, FantasyWriterUnavailable)
+            and isinstance(exc.__cause__, (TimeoutError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout)))
 
 
 @dataclass(frozen=True)

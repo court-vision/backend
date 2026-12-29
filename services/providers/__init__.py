@@ -9,7 +9,7 @@ from services.providers.capabilities import (
     unavailable_message,
 )
 from services.providers.http import provider_get, provider_label, provider_post
-from services.providers.writers import RosterWriter, get_roster_writer
+from services.providers.writers import RosterWriter, get_roster_writer  # noqa: TID251 the providers' own package
 
 __all__ = [
     "FantasyProviderAdapter",

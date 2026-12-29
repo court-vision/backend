@@ -15,12 +15,13 @@ from __future__ import annotations
 
 import asyncio
 from calendar import timegm
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 from freezegun import freeze_time
 
+from core import inflight
 from core.inflight import provider_write
 from schemas.common import ApiStatus
 from schemas.matchup import MatchupData, MatchupPlayerResp, MatchupResp, MatchupTeamResp
@@ -66,8 +67,10 @@ class Desk:
         self.slots = {GUARD: "PG", WING: "BE"}                 # your lineup, as ESPN has it
         self.lines: dict[int, SimpleNamespace] = {}
 
-        async def provider(user_id, team_id, avg_window="season"):
+        async def provider(user_id, team_id, avg_window="season", league_now=None):
             assert (user_id, team_id) == (USER, TEAM)
+            if league_now is not None:
+                return MatchupResp(status=ApiStatus.SUCCESS, message="ours", data=self._matchup())
             self.provider_reads += 1
             if self.provider_status != ApiStatus.SUCCESS:
                 return MatchupResp(status=self.provider_status, message="ESPN is down", data=None)
@@ -100,12 +103,12 @@ class Desk:
             projected_winner="You", projected_margin=0,
         )
 
-    def read(self, reuse_from: int | None = None, at: datetime = NOW):
+    def read(self, reuse_from: int | None = None, at: datetime = NOW, read_league=None):
         with freeze_time(at):
-            return asyncio.run(MatchupService.get_live_matchup_by_team_id(USER, TEAM, reuse_from))
+            return asyncio.run(MatchupService.get_live_matchup_by_team_id(USER, TEAM, reuse_from, read_league))
 
-    def data(self, reuse_from: int | None = None, at: datetime = NOW):
-        resp = self.read(reuse_from, at)
+    def data(self, reuse_from: int | None = None, at: datetime = NOW, read_league=None):
+        resp = self.read(reuse_from, at, read_league)
         assert resp.status == ApiStatus.SUCCESS
         return resp.data
 
@@ -169,6 +172,43 @@ def test_a_move_sent_from_here_is_never_answered_from_a_read_before_it(desk) -> 
     assert desk.provider_reads == 2
     assert {p.player_id: p.lineup_slot for p in after.your_team.roster} == {GUARD: "BE", WING: "PG"}
     assert after.provider_read_ms >= first.provider_read_ms
+
+
+def ours(checked_at: datetime = NOW):
+    """`read_league` answering from our own copy of the league, as ESPN had it at `checked_at`; and its asks."""
+    asked = []
+
+    async def read_league():
+        asked.append(True)
+        return SimpleNamespace(epoch=inflight.write_epoch(), checked_at=checked_at.replace(tzinfo=timezone.utc))
+
+    return read_league, asked
+
+
+def test_the_provider_isnt_read_when_our_own_copy_has_the_league(desk) -> None:
+    read_league, asked = ours(checked_at=NOW - timedelta(seconds=4))
+    first = desk.data(read_league=read_league)
+    assert desk.provider_reads == 0 and first.your_team.team_name == "You"
+    assert first.provider_read_ms == timegm((NOW - timedelta(seconds=4)).timetuple()) * 1000     # as old as ESPN's answer
+
+    desk.data(first.provider_read_ms, at=NOW + timedelta(seconds=10), read_league=read_league)
+    assert len(asked) == 1                              # a kept read is handed back before the copy is asked
+
+
+def test_what_was_kept_of_our_copy_is_never_handed_back_after_a_move(desk) -> None:
+    read_league, asked = ours()
+    first = desk.data(read_league=read_league)
+    write()
+    desk.data(first.provider_read_ms, read_league=read_league)
+    assert len(asked) == 2
+
+
+def test_with_no_answer_from_our_copy_the_provider_is_read(desk) -> None:
+    async def none_now():
+        return None
+
+    assert desk.data(read_league=none_now).provider_read_ms == timegm(NOW.timetuple()) * 1000
+    assert desk.provider_reads == 1
 
 
 def test_a_provider_read_that_failed_is_not_kept(desk) -> None:

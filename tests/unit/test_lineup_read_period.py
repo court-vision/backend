@@ -104,12 +104,13 @@ def test_todays_read_asks_espn_for_no_period_and_is_writable(espn):
 
 
 @pytest.mark.unit
-def test_todays_board_and_tomorrows_come_from_our_copy_when_the_caller_has_read_it(espn):
+def test_a_board_comes_from_our_copy_when_the_caller_has_read_it(espn):
     """And are the ones ESPN gives. A day our copy doesn't vouch for is asked of ESPN."""
     class Ours:
         payload, checked_at = _payload(None), NOW - timedelta(seconds=9)
 
-        async def next_day(self, period):
+        async def day(self, period, espn_team_id):
+            assert espn_team_id == 4
             return _payload(period) if period == TODAY + 1 else None
 
     def board(period, league_now=None):
