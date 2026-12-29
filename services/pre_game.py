@@ -3,7 +3,7 @@ What Court Vision does on a team before a game day's first tip, at the team's ow
 
 - its daily actions, for a team at Act (services/daily_actions_job.py): from 150 minutes before the tip until it;
 - then its lineup alert, or auto-lineup (services/lineup_editor_service.py): from the team's own minutes before the
-  tip until 15 before it. A pickup is on the roster by the time the lineup is filled.
+  tip until 15 before it, and for five minutes at the least. A pickup is on the roster by the time the lineup is filled.
 
 Both are part of the look at the team that the flows service has made when one falls due (services/team_flow.py), and
 its owner is told what was done, by email or push, as they picked for that kind of alert.
@@ -11,7 +11,8 @@ its owner is told what was done, by email or push, as they picked for that kind 
 Each is done for the day once usr.notification_log says so (sent or skipped), so a look made again does nothing twice.
 One that couldn't be done (ESPN or the writer didn't answer, or a suggestion that couldn't be sent) is a `failed` row, and
 is tried again 15 minutes on, or at the team's next look if that is sooner, while its time lasts. The owner is told of a
-lineup that couldn't be set on the last try, or as soon as ESPN refuses it, which no later try would change.
+lineup that couldn't be set on the last try, or as soon as ESPN refuses it or the league's sign-in, which no later try
+would change.
 
 One process at a time does this on a team. What ESPN took is in usr.roster_moves before anybody is told, so a process that
 died between the two loses nothing: the next look tells the owner from there rather than sending it again.
@@ -31,7 +32,7 @@ from metrics_client import check, in_a_row, metric
 
 from core import locks
 from cv_core import notifications
-from cv_core.alert_channels import AUTO_LINEUP, LINEUP_ALERT, OFF, channel_for
+from cv_core.alert_channels import AUTO_LINEUP, LINEUP_ALERT, OFF, Kind, channel_for
 from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.notifications import NotificationLog
@@ -61,8 +62,10 @@ AUTOMATIONS = (DAILY_ACTIONS, LINEUP)
 
 # Nothing runs earlier than this before the first tip (the most minutes a user can pick for the lineup alert)
 EARLIEST = timedelta(minutes=150)
-# The lineup alert and auto-lineup stop this long before it
+# The lineup alert and auto-lineup stop this long before it, which is also the latest that a user can have them begin
 LAST_CALL = timedelta(minutes=15)
+# and have this long at the least, for a team that has them begin that late: the look that a timer brings is never on the dot
+SHORTEST = timedelta(minutes=5)
 RETRY_AFTER = timedelta(minutes=15)
 # A window this close to opening is open: the timer that brings a look runs on another machine's clock
 CLOCK_SLACK = timedelta(seconds=5)
@@ -120,9 +123,9 @@ def windows(on: AutomationSettings, tip_at: datetime) -> dict[str, Window]:
         # A move sent after the first tip is the next day's on ESPN
         out[DAILY_ACTIONS] = Window(tip_at - EARLIEST, tip_at)
     if on.alerts:
-        opens, closes = tip_at - min(timedelta(minutes=on.minutes_before), EARLIEST), tip_at - LAST_CALL
-        if opens <= closes:
-            out[LINEUP] = Window(opens, closes)
+        before = min(timedelta(minutes=on.minutes_before), EARLIEST)
+        if before >= LAST_CALL:
+            out[LINEUP] = Window(tip_at - before, tip_at - min(LAST_CALL, before - SHORTEST))
     return out
 
 
@@ -404,9 +407,11 @@ async def _lineup(found: TeamDue) -> Came:
     elif got.outcome == "planned" or got.outcome == "rejected" or (
             got.outcome == "failed" and moves and _last_try(found, LINEUP)):
         # Asked to set the lineup, it is `planned` only while roster writes are off everywhere: auto-lineup's alert all the same
+        kind = AUTO_LINEUP if auto else LINEUP_ALERT
         sent = await _tell(found, key, notifications.lineup_alert(
-            team, moves, unfilled, tip, kind=AUTO_LINEUP if auto else LINEUP_ALERT,
-            extra_lines=None if got.outcome == "planned" else _why_not(got.reason or got.outcome)))
+            team, moves, unfilled, tip, kind=kind,
+            extra_lines=None if got.outcome == "planned" else _why_not(got.reason or got.outcome),
+        ) if moves else _unread_alert(team, kind, got.reason or got.outcome))
         status, error = "skipped" if sent.muted else "sent" if sent.success else "failed", sent.error
     elif got.outcome == "failed":
         status, error = "failed", got.reason or got.outcome
@@ -419,6 +424,8 @@ async def _evaluate(found: TeamDue) -> LineupEvaluationData:
         resp = await LineupEditorService.evaluate(LineupEvaluateReq(
             team_id=found.team.team_id, user_id=found.user_id, nba_date=found.at.day, apply=found.on.auto_lineup))
         return resp.data or LineupEvaluationData(outcome="failed", reason="no answer")
+    except ProviderAuthError as exc:        # ESPN refused the sign-in before there was a board to plan on
+        return LineupEvaluationData(outcome="rejected", reason=f"{AUTH_EXPIRED}{exc.message}")
     except AppError as exc:         # the board couldn't be read, or priced
         log.warning("lineup_evaluate_failed", team_id=found.team.team_id, error=f"{exc.error_code}: {exc.message}")
         return LineupEvaluationData(outcome="failed", reason=_name(exc))
@@ -433,6 +440,19 @@ def _why_not(reason: str) -> list[str]:
     if not reason.startswith(AUTH_EXPIRED) and any(word in reason.lower() for word in AUTH_WORDS):
         lines.append(AUTH_HINT)
     return lines
+
+
+def _unread_alert(team: Team, kind: Kind, reason: str) -> Alert:
+    """That there is no lineup for today, because the league's sign-in no longer opens it."""
+    name = json.loads(team.league_info).get("team_name") or "your team"
+    why = f"{reason.removeprefix(AUTH_EXPIRED).rstrip('.')}."
+    missing = "Auto-lineup couldn't set today's lineup" if kind == AUTO_LINEUP else "There are no lineup suggestions for today"
+    return {
+        "kind": kind, "team_id": int(team.team_id), "title": f"Court Vision couldn't read {name}'s lineup",
+        "line": f"{why} {missing}.",
+        "body": "\n".join([f"Team: {name}", "", f"{missing}, because ESPN refused the league's sign-in.", "", why, "",
+                           notifications.SIGNATURE]),
+        "url": "/account", "tag": f"lineup:{team.team_id}"}
 
 
 def _lineup_sent(team_id: int, day: date) -> Optional[LineupEvaluationData]:

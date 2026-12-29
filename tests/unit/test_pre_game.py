@@ -14,7 +14,7 @@ import pytest
 from core import locks
 from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from cv_core.db.models.teams import Team
-from cv_core.errors import ServiceUnavailableError
+from cv_core.errors import ProviderAuthError, ServiceUnavailableError
 from cv_core.nba_calendar import EASTERN
 from cv_core.notifications import NotificationResult
 from schemas.daily_actions import DailyActionPlayer, DailyActionsAdd, DailyActionsRunData, DailyActionsRunResp
@@ -55,6 +55,15 @@ def test_a_lineup_opens_150_minutes_before_at_most_and_needs_15_minutes_to_exist
     assert windows(on(minutes=240), TIP)[LINEUP].opens == et(DAY, 16, 30)
     assert windows(on(minutes=15), TIP)[LINEUP].opens == et(DAY, 18, 45)
     assert LINEUP not in windows(on(minutes=10), TIP)
+
+
+def test_the_latest_a_lineup_can_open_leaves_a_look_five_minutes_to_come():
+    assert [windows(on(minutes=m), TIP)[LINEUP].closes for m in (15, 18, 20, 21)] == [
+        et(DAY, 18, 50), et(DAY, 18, 47), et(DAY, 18, 45), et(DAY, 18, 45)]
+    # The timer's look comes a second late, or a minute, after a retry
+    late = {(DAILY_ACTIONS, DAY)}
+    assert due(on(minutes=15), et(DAY, 18, 45, 1), DAYS, late).run == due(on(minutes=15), et(DAY, 18, 46), DAYS, late).run == (LINEUP,)
+    assert due(on(minutes=15), et(DAY, 18, 51), DAYS, late) == Due(next_at=et(NEXT, 17))
 
 
 def test_only_what_is_on_has_a_window():
@@ -334,6 +343,23 @@ def test_an_ended_sign_in_is_told_in_its_own_words_and_one_that_sounds_like_it_w
     world.rows.clear()
     look()
     assert "ESPN may no longer accept this league's credentials" in world.alerts[1][1]["body"]
+
+
+@pytest.mark.parametrize("auto,kind,missing", [
+    (True, "auto_lineup", "Auto-lineup couldn't set today's lineup"),
+    (False, "lineup_alert", "There are no lineup suggestions for today")])
+def test_a_sign_in_that_doesnt_open_the_board_is_told_at_once_without_a_plan(world, auto, kind, missing):
+    world.account.auto_lineup_enabled = auto
+    world.lineups = [ProviderAuthError("espn", "ESPN rejected this league's credentials — check espn_s2")]
+    got = look()
+    [(key, about)] = world.alerts
+    assert key == f"lineup/24/{DAY}/rejected" and (about["kind"], about["team_id"]) == (kind, 24)
+    assert about["title"] == "Court Vision couldn't read Minomjep's lineup"
+    assert about["line"] == f"ESPN rejected this league's credentials — check espn_s2. {missing}."
+    assert missing in about["body"] and "check espn_s2." in about["body"]
+    assert not any(word in about["body"] for word in ("PROVIDER_AUTH", "Suggested", "(0)"))
+    assert world.row("lineup_alert")[0] == "sent" and world.points == [("refused", LINEUP, "sign-in expired")]
+    assert got.due_at == et(NEXT, 18)
 
 
 def test_a_lineup_that_couldnt_be_sent_is_tried_until_its_time_is_over_and_told_on_the_last_try(world):
