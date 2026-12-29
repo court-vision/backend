@@ -6,22 +6,18 @@
 -- back as the timeline on the ops dashboard looks, and all of it as daily totals, which are kept for good. Both are as
 -- the proxy would have written them (its internal/store/days.go cuts the buckets).
 --
--- data-platform sent a point beside each row from step 2 on. So the points end where its own begin. That one day is
--- counted from the rows, which have all of it.
+-- data-platform sent a point beside each row from step 2 on, at the very moment that the row has. So a row gets a point here
+-- only where there is none: before that, and where one was lost on its way. The totals are counted from the rows, which
+-- have every run.
 -- What a run was answered and the words of its error stay behind: a point holds fixed words.
 --
--- Five more tables go with it. The three of request timings: their history went over in 0096, the api stopped writing them
--- one release ago, and nothing prunes them any more. The two of the data checks: 0094 copied them, and data-platform
--- stopped writing them.
+-- Five more tables go with it, which nothing writes any more. The history of two of the three timing tables went over in
+-- 0096, which leaves out ops.optimizer_shadows, and that of the data checks in 0094, which leaves out the rows that a
+-- failed check found. Both of these end here.
 
 SET LOCAL lock_timeout = '5s';
 
 SELECT ops.metric_points_day(current_date - back) FROM generate_series(0, 7) AS back;
-
-CREATE TEMP TABLE measured ON COMMIT DROP AS
-SELECT coalesce(min(at) AT TIME ZONE 'UTC', 'infinity'::timestamp) AS since
-FROM ops.metric_points
-WHERE metric = 'job.run' AND service = 'data-platform';
 
 INSERT INTO ops.metric_points (day, id, at, service, metric, subject, outcome, value, labels, why, detail)
 SELECT triggered_at::date, md5('job.run ' || id)::uuid, triggered_at AT TIME ZONE 'UTC', 'data-platform', 'job.run', job_name,
@@ -33,8 +29,12 @@ SELECT triggered_at::date, md5('job.run ' || id)::uuid, triggered_at AT TIME ZON
             ELSE 'answered that it failed'
        END,
        CASE WHEN attempts > 1 THEN jsonb_build_object('tries', attempts) END
-FROM nba.cron_job_runs, measured
-WHERE triggered_at >= current_date - 7 AND triggered_at < since
+FROM nba.cron_job_runs AS run
+WHERE triggered_at >= current_date - 7 AND NOT EXISTS (
+    SELECT FROM ops.metric_points AS point
+    WHERE point.day = run.triggered_at::date AND point.service = 'data-platform' AND point.metric = 'job.run'
+      AND point.subject = run.job_name AND point.at = run.triggered_at AT TIME ZONE 'UTC'
+)
 ON CONFLICT DO NOTHING;
 
 INSERT INTO ops.metric_days (day, service, metric, subject, points, ok, refused, failed, "values", total, longest, buckets)
@@ -46,8 +46,7 @@ FROM (
     FROM (
         -- Each length once, so that the slow logarithm is asked a few thousand times and not a million
         SELECT triggered_at::date AS day, job_name, duration_ms, count(*) AS n, count(*) FILTER (WHERE result = 'success') AS ok
-        FROM nba.cron_job_runs, measured
-        WHERE triggered_at::date <= since
+        FROM nba.cron_job_runs
         GROUP BY 1, 2, 3
     ) AS by_length
     GROUP BY day, job_name, bucket

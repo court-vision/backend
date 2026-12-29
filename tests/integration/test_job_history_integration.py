@@ -91,16 +91,20 @@ def test_a_day_s_totals_and_how_far_back_the_points_go():
     ]
 
 
-def test_what_data_platform_sent_itself_is_not_counted_twice():
-    """From one noon on it sent a point beside each row. That day's total had only what came after."""
-    began = NOON - 2 * DAY
-    _ran(began - timedelta(hours=1), 8)
+def test_a_run_that_has_a_point_is_not_counted_twice_and_one_that_has_none_is_not_lost():
+    """From one noon on data-platform sent a point beside each row. That day's total had only what came after, and now and
+    then a point got lost on its way: here an hour after the first, and all of the last day."""
+    began, hour = NOON - 2 * DAY + timedelta(microseconds=123456), timedelta(hours=1)
     for at in (began, began + DAY):
         _ran(at)
         _sent(at)
+    for at in (began - hour, began + hour, began + 2 * DAY):
+        _ran(at, 8)
     _run("")
-    assert [point[0].replace(tzinfo=None) for point in _points()] == [began - timedelta(hours=1), began, began + DAY]
+    assert [(point[0].replace(tzinfo=None), point[2]) for point in _points()] == [
+        (began - hour, 8), (began, 300), (began + hour, 8), (began + DAY, 300), (began + 2 * DAY, 8)]
     assert [day[:3] + day[7:9] for day in _days()] == [
-        (began.date(), "news", 2, 308, 300),
+        (began.date(), "news", 3, 316, 300),
         ((began + DAY).date(), "news", 1, 300, 300),
+        ((began + 2 * DAY).date(), "news", 1, 8, 8),
     ]
