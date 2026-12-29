@@ -9,15 +9,17 @@
 -- 1. Six tables move to `league`: our copies of the leagues, each night's lineups, what a team's moves earned and the
 --    matchups' scores by day. The data platform wrote them, and they stood in `usr` and `stats_s2`. Under each old name
 --    stays a view that reads and writes the table, for the builds that still use it. The views go in a later migration.
---    Until then a new column on one of the six needs its view made again.
+--    Until then a new column on one of the six needs its view made again (README.md says how).
 -- 2. A role for each service, that nobody can sign in with. A service signs in as it always has and takes its role as its
 --    connection opens (`-c role=backend`, cv_core/service_role.py). So there is no new password, and every database that
 --    these migrations make has the roles. Nobody asks for a role yet: until a service does, nothing changes for it.
 -- 3. What a table made later allows, so that a new one needs no thought.
 --
 -- One statement at a time, each committed by itself (the first line), so that no lock is held while the next is waited for.
--- A move takes its lock for a moment: nothing in the table is touched. One that can't get it in 5 s fails the startup, and
--- the next start goes on from there: every statement is safe to run again.
+-- A move takes its lock for a moment: nothing in the table is touched. One that can't get it in 5 s fails the startup, and yoyo
+-- undoes the statements before it, each with its pair in the rollback file, counted from that file's end. So its last eight
+-- mirror the first eight here, one for one. The next start begins again. Every statement is safe to run twice, for a start that
+-- is killed before it could undo anything.
 --
 -- A database restored from a dump has no roles, because a dump leaves them out, and it says that this has run. Make the
 -- three by hand first (the first statement under 2), then restore.
@@ -48,13 +50,16 @@ COMMENT ON SCHEMA league IS 'Facts about fantasy leagues, as ESPN and Yahoo say 
 COMMENT ON SCHEMA usr IS 'People, their teams, and what was done for them. The backend writes it.';
 COMMENT ON SCHEMA ops IS 'What we measure. moxie writes it.';
 
--- The Developer desk's query tool needs no sign-in, and the scores hold the names of people's teams. It reads `nba` and
--- `stats_s2`, never `league`.
+-- The Developer desk's query tool is for the NBA's facts. Its two logins read `nba` and `stats_s2`, never `league`, and get
+-- each new table there without being asked: the view too.
 DO $$
+DECLARE login text;
 BEGIN
-    IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'sqlmate_query') THEN
-        REVOKE ALL ON stats_s2.daily_matchup_scores FROM sqlmate_query;
-    END IF;
+    FOREACH login IN ARRAY ARRAY['sqlmate_query', 'sqlmate_app'] LOOP
+        IF EXISTS (SELECT FROM pg_roles WHERE rolname = login) THEN
+            EXECUTE format('REVOKE ALL ON stats_s2.daily_matchup_scores FROM %I', login);
+        END IF;
+    END LOOP;
 END $$;
 
 -- ---- 2. the roles, and what each may do ---------------------------------------------------------------------------------

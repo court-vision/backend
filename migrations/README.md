@@ -28,7 +28,8 @@ The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_on
 - The roles belong to the database server, and a dump leaves them out: before one is restored on another server, run
   `CREATE ROLE backend NOLOGIN; CREATE ROLE data_platform NOLOGIN; CREATE ROLE features NOLOGIN;`.
 - `stats_s2`, and the views in `usr` that carry the name of a table in `league`, are left from before 0102 for builds that
-  still use them, and go in a later migration. Until then, a column added to one of those tables needs its view made again.
+  still use them, and go in a later migration. Until then, a column added to one of those tables needs its view made again,
+  with `CREATE OR REPLACE VIEW`: that keeps the view's rights, where `DROP` and `CREATE` would give it those of a table in `usr`.
 
 Migrations are plain SQL run by [yoyo-migrations](https://ollycope.com/software/yoyo/).
 They are applied automatically at backend startup (`db.migrate.apply_migrations`, called
@@ -67,8 +68,10 @@ psql. gofer's and features' CI do.
   `DROP INDEX CONCURRENTLY IF EXISTS`, then creates it.
 - One that locks several tables both services write all day starts with `-- transactional: false` too: each
   statement then commits by itself, so it never holds one table while it waits for the next. When it gives up on
-  a lock, the next start goes on from there, so every statement has to be safe to run again.
-  `0095__delete_the_event_bus.sql` is the worked example.
+  a lock, yoyo undoes the statements before it, and pairs them with the rollback file's by counting from that file's end:
+  write the rollback as the mirror of the migration, one statement for one, or leave it out. A start that is killed undoes
+  nothing and the next one goes on from there, so every statement has to be safe to run again.
+  `0102__a_schema_has_one_writer.sql` is the worked example.
 - **A migration waits 5 s for a lock, then gives up** (`LOCK_TIMEOUT` in `db/migrate.py`). It runs while
   the previous build still serves, games included, and a statement that waits for a busy table makes
   every query after it wait too. The new build then doesn't start and Railway keeps the previous one:
