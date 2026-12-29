@@ -32,14 +32,14 @@ from datetime import date
 from typing import Any, Iterable, Mapping, Optional
 
 from cv_core.logging import get_logger
+from cv_core.sports import NBA, Sport
 from schemas.lineup_editor import AcquisitionState
 
 log = get_logger("acquisitions")
 
-PRO_SCHEDULE_ENDPOINT = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/fba/seasons/{}"
 PRO_SCHEDULE_TTL_S = 6 * 3600        # ESPN adds games as the NBA publishes them (the Cup's December week)
 PRO_SCHEDULE_RETRY_S = 15 * 60       # after a failed read, the calendar stands in for this long
-_pro_schedule: dict[int, tuple[float, Optional[frozenset[int]]]] = {}
+_pro_schedule: dict[tuple[str, int], tuple[float, Optional[frozenset[int]]]] = {}
 
 
 def _limit(value: Any) -> Optional[int]:
@@ -84,7 +84,7 @@ def with_game_days(acq: AcquisitionState, game_days: Optional[int]) -> Acquisiti
 
 
 def parse_pro_schedule(payload: Mapping[str, Any]) -> frozenset[int]:
-    """ESPN's scoring periods (days) with at least one NBA game, from `proTeamSchedules_wl`."""
+    """ESPN's scoring periods with at least one game, from `proTeamSchedules_wl`."""
     days: set[int] = set()
     for team in (payload.get("settings") or {}).get("proTeams") or []:
         for period, games in (team.get("proGamesByScoringPeriod") or {}).items():
@@ -96,34 +96,37 @@ def parse_pro_schedule(payload: Mapping[str, Any]) -> frozenset[int]:
     return frozenset(days)
 
 
-async def espn_game_days(year: int) -> Optional[frozenset[int]]:
+async def espn_game_days(year: int, sport: Sport = NBA) -> Optional[frozenset[int]]:
     """The season's ESPN days with games, from ESPN's public pro schedule, kept for a few hours;
     None when it can't be read (or came back empty)."""
     now = time.monotonic()
-    cached = _pro_schedule.get(year)
+    cached = _pro_schedule.get((sport.key, year))
     if cached is not None and now < cached[0]:
         return cached[1]
     from services.providers.http import provider_get   # the parse above stays import-light
 
     try:
-        payload = await provider_get("espn", PRO_SCHEDULE_ENDPOINT.format(year),
+        payload = await provider_get("espn", sport.espn_season_url(year),
                                      params={"view": ["proTeamSchedules_wl"]}, expect_key="settings")
         days: Optional[frozenset[int]] = parse_pro_schedule(payload) or None
     except Exception as exc:
         log.warning("acquisitions_pro_schedule_unavailable", year=year, error=str(exc))
         days = None
-    _pro_schedule[year] = (now + (PRO_SCHEDULE_TTL_S if days else PRO_SCHEDULE_RETRY_S), days)
+    _pro_schedule[(sport.key, year)] = (now + (PRO_SCHEDULE_TTL_S if days else PRO_SCHEDULE_RETRY_S), days)
     return days
 
 
-async def matchup_game_days(year: int, start: date, end: date) -> Optional[int]:
-    """How many days from `start` through `end` have at least one NBA game on ESPN's own schedule;
-    None when it can't be read (no total then, so nothing is refused over one)."""
-    from cv_core import schedule_service
-
-    espn = await espn_game_days(year)
+async def matchup_game_days(year: int, start: date, end: date, sport: Sport = NBA) -> Optional[int]:
+    """How many of ESPN's scoring periods from `start` through `end` have at least one game on its own
+    schedule; None when it can't be read (no total then, so nothing is refused over one)."""
+    espn = await espn_game_days(year, sport)
     if espn is None:
         return None
+    if sport is not NBA:
+        calendar = sport.calendar()
+        return sum(1 for day in calendar.lineup_days(start, end) if calendar.scoring_period(day) in espn)
+    from cv_core import schedule_service
+
     opening = schedule_service.get_season_bounds().opening_night
     first, last = (start - opening).days + 1, (end - opening).days + 1
     return sum(1 for period in range(first, last + 1) if period in espn)

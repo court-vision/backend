@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from cv_core.errors import NotFoundError
+from cv_core.sports import get_sport
 from cv_core.transformers import normalize_name
 
 from schemas.common import FantasyProvider, LeagueInfo
@@ -29,6 +30,7 @@ from schemas.lineup_editor import LineupState
 from schemas.matchup import MatchupResp
 from services.providers.capabilities import (
     ESPN_CAPABILITIES,
+    ESPN_FOOTBALL_CAPABILITIES,
     YAHOO_CAPABILITIES,
     ProviderCapabilities,
     ProviderCapabilityMissing,
@@ -131,7 +133,7 @@ class EspnAdapter:
     identity_kind = "espn_id"
 
     def capabilities(self, league_info: Optional[LeagueInfo] = None) -> ProviderCapabilities:
-        return ESPN_CAPABILITIES
+        return ESPN_CAPABILITIES if league_info is None or league_info.sport == "nba" else ESPN_FOOTBALL_CAPABILITIES
 
     async def validate_league(self, league_info: LeagueInfo, team_id: int | None = None):
         from services.espn_service import EspnService
@@ -166,17 +168,17 @@ class EspnAdapter:
     async def fetch_league_settings(self, league_info, *, team_id=None, payload=None):
         from services.providers.http import provider_get
         from services.scoring.providers.espn_settings import parse_espn_settings
-        from utils.constants import ESPN_FANTASY_ENDPOINT
+        from utils.constants import espn_league_url
 
         if payload is None:
             payload = await provider_get(
                 "espn",
-                ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id),
+                espn_league_url(league_info),
                 params={"view": "mSettings"},
                 cookies={"espn_s2": league_info.espn_s2, "SWID": league_info.swid},
                 expect_key="settings",
             )
-        parsed = parse_espn_settings(payload)
+        parsed = parse_espn_settings(payload, get_sport(league_info.sport))
         if not parsed.provider_league_id:
             parsed.provider_league_id = str(league_info.league_id)
         if not parsed.season:

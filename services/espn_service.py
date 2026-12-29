@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 from cv_core.nba_calendar import EASTERN
 from cv_core.errors import BadRequestError
 from cv_core.logging import get_logger
+from cv_core.sports import NBA, Sport, get_sport
 from db.base import run_db
 from services import espn_trim, player_lines_service
 from cv_core.espn_vocab import find_espn_team
@@ -19,7 +20,7 @@ from schemas.matchup import CategoryTeamScore
 import json
 from schemas.espn import ValidateLeagueResp, PlayerResp, LeagueInfo, TeamDataResp
 from schemas.matchup import MatchupResp, MatchupData, MatchupTeamResp, MatchupPlayerResp
-from utils.constants import ESPN_FANTASY_ENDPOINT
+from utils.constants import espn_league_url
 from cv_core.espn_vocab import TEAM_ABBREV_CORRECTIONS, POSITION_MAP, PRO_TEAM_MAP, first_values
 from schemas.common import ApiStatus
 from cv_core.schedule_service import (
@@ -130,7 +131,7 @@ class EspnService:
         league_info.espn_s2 = (league_info.espn_s2 or "").strip(" \t\n\r")
         league_info.swid = (league_info.swid or "").strip(" \t\n\r")
 
-        endpoint = ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id)
+        endpoint = espn_league_url(league_info)
 
         # Rejected cookies (403 PROVIDER_AUTH_EXPIRED), an unknown league (400 LEAGUE_NOT_FOUND) and an
         # ESPN outage (502/504) raise from provider_get; only "this team isn't in the league" is valid=False.
@@ -193,7 +194,7 @@ class EspnService:
             params.update(espn_trim.roster_params(roster_for))
         return await provider_get(
             "espn",
-            ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id),
+            espn_league_url(league_info),
             params=params,
             cookies=EspnService._cookies(league_info),
             expect_key=expect_key,
@@ -220,7 +221,7 @@ class EspnService:
         )
 
     @staticmethod
-    async def fetch_league_settings(espn_s2: str, swid: str, season: int, league_id: int) -> dict:
+    async def fetch_league_settings(espn_s2: str, swid: str, season: int, league_id: int, sport: Sport = NBA) -> dict:
         """One league's settings (mSettings), read with these cookies.
 
         Its `isPublic` says whether the read proved anything about them: ESPN
@@ -229,7 +230,7 @@ class EspnService:
         """
         data = await provider_get(
             "espn",
-            ESPN_FANTASY_ENDPOINT.format(season, league_id),
+            sport.espn_league_url(season, league_id),
             params={"view": ["mSettings"]},
             cookies={"espn_s2": espn_s2, "SWID": swid},
             expect_key="settings",
@@ -336,7 +337,7 @@ class EspnService:
         players_filter = {**filters["players"], **espn_trim.season_totals(league_info.year)}
         headers = {'x-fantasy-filter': json.dumps({**filters, "players": players_filter})}
 
-        endpoint = ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id)
+        endpoint = espn_league_url(league_info)
         data = await provider_get("espn", endpoint, params=params, headers=headers,
                             cookies=EspnService._cookies(league_info), expect_key="players")
         return await EspnService._priced(league_info, data['players'])
@@ -373,7 +374,7 @@ class EspnService:
                                "sortPercOwned": {"sortPriority": 1, "sortAsc": False}}}
         headers = {'x-fantasy-filter': json.dumps(filters)}
 
-        endpoint = ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id)
+        endpoint = espn_league_url(league_info)
         data = await provider_get("espn", endpoint, params=params, headers=headers,
                                   cookies=EspnService._cookies(league_info), expect_key="players")
 
@@ -442,7 +443,7 @@ class EspnService:
             'espn_s2': league_info.espn_s2,
             'SWID': league_info.swid
         }
-        endpoint = ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id)
+        endpoint = espn_league_url(league_info)
 
         async def ask(pair: Optional[espn_trim.MatchupPair]) -> dict:
             # With the matchup this team was last read in: only its two rosters and that

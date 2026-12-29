@@ -1,7 +1,8 @@
 import os
 
+from cv_core.sports import get_sport
+
 # ------------------------------- Routes ------------------------------- #
-ESPN_FANTASY_ENDPOINT = 'https://lm-api-reads.fantasy.espn.com/apis/v3/games/fba/seasons/{}/segments/0/leagues/{}'
 FEATURES_SERVER_ENDPOINT = os.getenv('FEATURES_SERVER_ENDPOINT', 'http://localhost:8080')
 
 # ----------------------------- Provider credentials ----------------------------- #
@@ -23,3 +24,8 @@ PROVIDER_AUTH_MISSING_MESSAGES = {
 	'espn': 'This ESPN league is private and no credentials were sent — add espn_s2 and SWID in Account',
 	'yahoo': 'No Yahoo credentials were sent — reconnect Yahoo in Account',
 }
+
+
+def espn_league_url(league_info) -> str:
+	"""ESPN's address of a team's league (a `LeagueInfo`), in the game its sport is."""
+	return get_sport(league_info.sport).espn_league_url(league_info.year, league_info.league_id)

@@ -68,6 +68,7 @@ from typestry import Route, features
 
 from cv_core.errors import BadRequestError
 from cv_core.logging import get_logger
+from cv_core.sports import NBA
 from services import league_projection as lp
 from services import optimizer_client
 from cv_core.espn_vocab import normalize_nba_abbrev
@@ -128,9 +129,12 @@ ENGINE_STATS = ("pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", 
 
 
 def points_weights(scoring: Any) -> dict[str, float]:
-    """A points scoring's weights, kept to what the service prices: a weight on any other stat
-    (offensive rebounds, fouls) scores nothing."""
-    return {k: float(w) for k, w in scoring.points.weights.items() if k in ENGINE_STATS and w}
+    """A points scoring's weights, kept to what the service prices: a weight on any other basketball
+    stat (offensive rebounds, fouls) scores nothing. Every football stat is priced."""
+    kept = scoring.points.weights.items()
+    if scoring.points.sport is NBA:
+        return {k: float(w) for k, w in kept if k in ENGINE_STATS and w}
+    return {k: float(w) for k, w in kept if w}
 
 
 def league_weights(league_info: Any) -> dict[str, float]:
@@ -141,12 +145,28 @@ def league_weights(league_info: Any) -> dict[str, float]:
     return points_weights(PlayerValueService.scoring_for(league_info.model_copy(update={"scoring_preview": None})))
 
 
-class Scoring(TypedDict):
+class SportScoring(TypedDict):
+    """The sport a question is about and, where it pays by position, what each is paid instead. Neither
+    is sent for basketball, which the service takes a question that names none to be."""
+
+    sport: NotRequired[str]
+    position_weights: NotRequired[dict[str, dict[str, float]]]
+
+
+class Scoring(SportScoring):
     """A scoring as the service's requests carry it: a points league's `weights`, or a category
     league's `categories` with no weights."""
 
     weights: dict[str, float]
     categories: NotRequired[list[features.Category]]
+
+
+def sport_scoring(scoring: Any) -> SportScoring:
+    """`SportScoring` of a resolved scoring."""
+    points = scoring.points
+    if points.sport is NBA:
+        return {}
+    return {"sport": points.sport.key, "position_weights": {p: dict(w) for p, w in points.position_weights.items()}}
 
 
 def category_of(key: str, higher_is_better: bool) -> features.Category:
@@ -173,7 +193,7 @@ def scoring_body(scoring: Any) -> Scoring:
     """A scoring as the service's requests carry it (`Scoring`)."""
     if scoring.is_categories:
         return {"weights": {}, "categories": categories_of(scoring)}
-    return {"weights": points_weights(scoring)}
+    return {"weights": points_weights(scoring), **sport_scoring(scoring)}
 
 
 def board_scoring(league_info: Any, team_id: Optional[int] = None) -> Scoring:
@@ -188,27 +208,32 @@ def board_scoring(league_info: Any, team_id: Optional[int] = None) -> Scoring:
     return scoring_body(PlayerValueService.scoring_for(league_info, team_id))
 
 
-def _team(team: Optional[str]) -> Optional[str]:
-    return normalize_nba_abbrev(team) if team else None
+def _team(team: Optional[str], sport: str = NBA.key) -> Optional[str]:
+    if not team:
+        return None
+    return normalize_nba_abbrev(team) if sport == NBA.key else team
 
 
-def player_in(p: lp.ProjPlayer) -> features.PlayerIn:
+def player_in(p: lp.ProjPlayer, sport: str = NBA.key) -> features.PlayerIn:
     """A player as the league request names him: the engine prices him, or he plays no games."""
     return {
-        "name": p.name, "espn_id": p.espn_id, "player_id": p.player_id, "team": _team(p.team),
+        "name": p.name, "espn_id": p.espn_id, "player_id": p.player_id, "team": _team(p.team, sport),
         "slots": sorted(p.slots), "slot": p.slot,
     }
 
 
 def league_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date, weights: Mapping[str, float],
                    *, seed: int = 0, runs: int = lp.SIMULATIONS,
-                   free_agents: Sequence[lp.ProjPlayer] = ()) -> features.LeagueRequest:
-    """One league as the service takes it."""
+                   free_agents: Sequence[lp.ProjPlayer] = (),
+                   paid: Optional[SportScoring] = None) -> features.LeagueRequest:
+    """One league as the service takes it; `paid` (`sport_scoring`) for another sport than basketball."""
+    paid = paid or {}
+    sport = paid.get("sport") or NBA.key
     left: Optional[dict[str, float]] = None
     if league.today_left is not None:
         left = {}
         for team, share in league.today_left.items():
-            code = _team(team)
+            code = _team(team, sport)
             if code:
                 left[code] = min(left.get(code, 1.0), float(share))
     return {
@@ -230,10 +255,11 @@ def league_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today: date
         "schedule": [{"matchup": p.matchup, "home": p.home, "away": p.away, "home_score": p.home_score,
                       "away_score": p.away_score, "winner": p.winner} for p in league.schedule],
         "rosters": [{"league_team_id": r.league_team_id, "team_name": r.team_name,
-                     "players": [player_in(p) for p in r.players]} for r in league.rosters],
-        "free_agents": [player_in(p) for p in free_agents],
+                     "players": [player_in(p, sport) for p in r.players]} for r in league.rosters],
+        "free_agents": [player_in(p, sport) for p in free_agents],
         "seed": int(seed),
         "runs": int(runs),
+        **paid,
     }
 
 

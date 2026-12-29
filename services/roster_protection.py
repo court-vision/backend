@@ -415,7 +415,7 @@ async def seed(team, league_info: LeagueInfo, *, n: Optional[int] = None,
     from services.providers.http import provider_get
     from services.espn_service import EspnService
     from services.roster_transaction_service import next_day_period
-    from utils.constants import ESPN_FANTASY_ENDPOINT
+    from utils.constants import espn_league_url
 
     n = settings.autopilot_seed_protected if n is None else n
     now = now or datetime.now(timezone.utc)
@@ -424,7 +424,7 @@ async def seed(team, league_info: LeagueInfo, *, n: Optional[int] = None,
     adapter, slots = get_provider_adapter(league_info.provider), _roster_slots(team)
     board = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=slots)
     payload = await provider_get(
-        "espn", ESPN_FANTASY_ENDPOINT.format(int(league_info.year), int(league_info.league_id)),
+        "espn", espn_league_url(league_info),
         params={"view": ["mDraftDetail", "mSettings"]}, cookies=EspnService._cookies(league_info),
         expect_key="settings")
     rostered = {p.player_id: p for p in board.players}

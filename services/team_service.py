@@ -21,7 +21,7 @@ from db.base import db_operation, db, run_db
 from schemas.common import ApiStatus, LeagueInfo, LeagueInfoPublic, FantasyProvider
 from schemas.espn import ValidateLeagueResp
 from schemas.team import TeamGetResp, TeamAddResp, TeamRemoveResp, TeamUpdateResp, TeamResponse
-from services import credential_service, settings_flow, signup_steps
+from services import credential_service, espn_team_match, settings_flow, signup_steps
 from cv_core.espn_vocab import find_espn_team
 from services.league_service import LeagueService
 from services.providers import get_provider_adapter
@@ -83,6 +83,7 @@ class TeamService:
         """Serialize LeagueInfo to JSON string, preserving provider-specific fields."""
         data = {
             "provider": league_info.provider.value if hasattr(league_info.provider, 'value') else str(league_info.provider),
+            "sport": league_info.sport,
             "league_id": league_info.league_id,
             "team_name": league_info.team_name,
             "league_name": league_info.league_name if league_info.league_name else "N/A",
@@ -120,6 +121,8 @@ class TeamService:
 
         return LeagueInfo(
             provider=provider,
+            # A team saved before there was a second sport plays basketball
+            sport=league_info.get('sport') or "nba",
             league_id=league_info.get('league_id'),
             team_name=league_info.get('team_name'),
             league_name=league_info.get('league_name'),
@@ -201,7 +204,8 @@ class TeamService:
         same_league = []
         for team in Team.select().where(Team.user_id == user_id).order_by(Team.team_id):
             stored = json.loads(team.league_info)
-            if stored.get("provider", "espn") == "espn" and str(stored.get("league_id")) == str(league_info.league_id):
+            if (stored.get("provider", "espn") == "espn" and (stored.get("sport") or "nba") == league_info.sport
+                    and str(stored.get("league_id")) == str(league_info.league_id)):
                 same_league.append((team, stored))
         # The newest season first: it is the one to move or to answer with
         same_league.sort(key=lambda pair: _season_of(pair[1]) or 0, reverse=True)
@@ -265,7 +269,8 @@ class TeamService:
             team.league_info = serialized
             # The identifier follows the league and the name ESPN answered with,
             # or adding the team again would not find it
-            team.team_identifier = str(league_info.league_id) + league_info.team_name
+            team.team_identifier = espn_team_match.team_identifier(
+                league_info.sport, league_info.league_id, league_info.team_name)
             team.save(only=[Team.league_info, Team.team_identifier])
             credential_service.persist(user_id, team, json.loads(serialized))
 
@@ -361,7 +366,8 @@ class TeamService:
             validation_result = await TeamService._validate_league(league_info)
             if not validation_result.valid:
                 raise TeamService._rejected(validation_result)
-        team_identifier = str(league_info.league_id) + league_info.team_name
+        team_identifier = espn_team_match.team_identifier(
+            league_info.sport, league_info.league_id, league_info.team_name)
         saved = await run_db(
             "teams.create_or_find", TeamService._create_or_find,
             user_id, team_identifier, league_info, (validation_result.league_payload or {}).get("teams"),

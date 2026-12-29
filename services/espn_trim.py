@@ -83,8 +83,8 @@ class MatchupPair:
 _pairs: dict[tuple[str, str, int, Optional[int]], MatchupPair] = {}
 
 
-def _key(league_info, ours: int, ahead: Optional[int]) -> tuple[str, str, int, Optional[int]]:
-    return (str(league_info.year), str(league_info.league_id), int(ours), ahead)
+def _key(league_info, ours: int, ahead: Optional[int]) -> tuple[str, str, str, int, Optional[int]]:
+    return (str(getattr(league_info, "sport", "nba")), str(league_info.year), str(league_info.league_id), int(ours), ahead)
 
 
 def recall_pair(league_info, ahead: Optional[int] = None) -> Optional[MatchupPair]:

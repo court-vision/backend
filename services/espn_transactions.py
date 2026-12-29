@@ -152,7 +152,7 @@ async def read_day(league_info: LeagueInfo, period: int, *, today: int) -> tuple
     the provider read raises (a refused cookie, an outage, a full queue)."""
     from services.espn_service import EspnService
     from services.providers.http import provider_get
-    from utils.constants import ESPN_FANTASY_ENDPOINT
+    from utils.constants import espn_league_url
 
     league = _league_key(league_info)
     key, now = (*league, int(period)), time.monotonic()
@@ -160,7 +160,7 @@ async def read_day(league_info: LeagueInfo, period: int, *, today: int) -> tuple
     if kept is not None and now < kept[0]:
         return kept[1]
     payload = await provider_get(
-        "espn", ESPN_FANTASY_ENDPOINT.format(int(league_info.year), int(league_info.league_id)),
+        "espn", espn_league_url(league_info),
         params={"view": [VIEW], "scoringPeriodId": int(period)},
         cookies=EspnService._cookies(league_info), timeout=READ_TIMEOUT_S)
     found = parse(payload)

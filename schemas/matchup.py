@@ -1,5 +1,7 @@
 from pydantic import PrivateAttr
 from typing import Any, Literal, Optional
+
+from cv_core.sports import SportKey
 from .common import ApiModel, BaseResponse
 
 
@@ -41,9 +43,10 @@ class CategoryTeamScore(ApiModel):
 class MatchupPlayerResp(ApiModel):
     """Player data within a matchup context"""
     player_id: int                         # Provider ID (ESPN or Yahoo), not an NBA ID
-    nba_player_id: Optional[int] = None    # NBA (nba_api) player ID for terminal navigation
+    # Our own id for him, the key of his sport's tables: nba_api's in basketball, ESPN's in football
+    nba_player_id: Optional[int] = None
     name: str
-    team: str                              # NBA team abbreviation
+    team: str                              # his team's code
     position: str                          # Primary position (PG, SG, etc.)
     lineup_slot: str                       # Current lineup slot (PG, SG, BE, IR, etc.)
     avg_points: float                      # Average points based on selected window
@@ -54,6 +57,9 @@ class MatchupPlayerResp(ApiModel):
     # Where avg_points came from ("engine", or None when it doesn't price him), kept off the wire. Set by the
     # provider builds.
     _value_source: Optional[str] = PrivateAttr(default=None)
+    # What he did, by lineup day and our stat keys, where the provider's read of the league says it
+    # (ESPN's football leagues); kept off the wire, for the days built from this read.
+    _lines: dict[str, dict[str, float]] = PrivateAttr(default_factory=dict)
 
 
 class MatchupTeamResp(ApiModel):
@@ -64,10 +70,13 @@ class MatchupTeamResp(ApiModel):
     projected_score: float                 # Projected final score (category leagues: projected categories won)
     roster: list[MatchupPlayerResp]
     categories: Optional[CategoryTeamScore] = None   # category leagues only
+    # Its points in the matchup's lineup days before today's, where the provider says them by day
+    _settled: Optional[float] = PrivateAttr(default=None)
 
 
 class MatchupData(ApiModel):
     """Complete matchup data structure"""
+    sport: SportKey = "nba"
     matchup_period: int                    # Week/matchup period number
     matchup_period_start: str              # ISO date string
     matchup_period_end: str                # ISO date string
@@ -129,21 +138,23 @@ class MatchupScoreHistoryResp(BaseResponse):
 
 class PlayerLiveStats(ApiModel):
     """Live in-game stat overlay for a player (from live_player_stats table)."""
-    nba_player_id: int
+    nba_player_id: int                # our own id for him, as MatchupPlayerResp's
     live_fpts: float                  # scored with the league's point weights
-    live_pts: int
-    live_reb: int
-    live_ast: int
-    live_stl: int
-    live_blk: int
-    live_tov: int
-    live_min: int
+    live_pts: int = 0
+    live_reb: int = 0
+    live_ast: int = 0
+    live_stl: int = 0
+    live_blk: int = 0
+    live_tov: int = 0
+    live_min: int = 0
     live_fgm: int = 0
     live_fga: int = 0
     live_fg3m: int = 0
     live_fg3a: int = 0
     live_ftm: int = 0
     live_fta: int = 0
+    # His line by the stat keys of his sport, for every sport but basketball, whose stats are the fields above
+    stats: Optional[dict[str, float]] = None
     game_status: int               # 1=scheduled, 2=in_progress, 3=final
     period: Optional[int] = None
     game_clock: Optional[str] = None
@@ -165,6 +176,7 @@ class LiveMatchupTeam(ApiModel):
 
 
 class LiveMatchupData(ApiModel):
+    sport: SportKey = "nba"
     matchup_period: int
     matchup_period_start: str
     matchup_period_end: str
@@ -207,12 +219,14 @@ class DailyMatchupPlayerStats(ApiModel):
     """
     player_id: int                             # ESPN player ID (from roster)
     name: str
-    team: str                                  # NBA team abbreviation
+    team: str                                  # his team's code
     position: str
-    nba_player_id: Optional[int] = None        # Resolved NBA player ID
+    nba_player_id: Optional[int] = None        # our own id for him, as MatchupPlayerResp's
     had_game: bool                             # Whether their team had a game that day
     opponent: Optional[str] = None             # "vs LAL" or "@ BOS": today's entries are read before the tip too
     game_time_et: Optional[str] = None         # "19:30"
+    # The game's own date, where a lineup day holds several (a football week); None: the day itself
+    game_date: Optional[str] = None
     lineup_slot: Optional[str] = None          # e.g. "PG", "UT", "BE", "IR" — that day's slot
     lineup_slot_id: Optional[int] = None
     injury_status: Optional[str] = None        # as the provider reported it that day
@@ -230,18 +244,21 @@ class DailyMatchupPlayerStats(ApiModel):
     fg3a: Optional[int] = None
     ftm: Optional[int] = None
     fta: Optional[int] = None
+    # As PlayerLiveStats': his line in every sport but basketball
+    stats: Optional[dict[str, float]] = None
 
 
 class DailyMatchupFuturePlayer(ApiModel):
     """Player info for a future day. Shows whether they have a game."""
     player_id: int
-    nba_player_id: Optional[int] = None        # Resolved NBA player ID
+    nba_player_id: Optional[int] = None        # our own id for him, as MatchupPlayerResp's
     name: str
     team: str
     position: str
     has_game: bool
     opponent: Optional[str] = None             # e.g., "vs LAL" or "@ BOS"
     game_time_et: Optional[str] = None         # e.g., "19:30"
+    game_date: Optional[str] = None            # as DailyMatchupPlayerStats'
     injured: bool
     injury_status: Optional[str] = None
 
@@ -263,7 +280,7 @@ class DailyMatchupData(ApiModel):
     """Response data for daily matchup drill-down."""
     date: str                                  # ISO date string (YYYY-MM-DD)
     day_type: Literal["past", "today", "future"]
-    day_of_week: str                           # "Mon", "Tue", etc.
+    day_of_week: str                           # "Mon", "Tue"; "Wk 17" where a lineup covers a week
     day_index: int                             # 0-indexed from matchup start
     matchup_period: int
     matchup_period_start: str
@@ -301,7 +318,9 @@ class WeekFinal(ApiModel):
 class WeeklyMatchupData(ApiModel):
     """Every day of a matchup period: the current one (one provider read), or a
     finished one by number (stored lineups only, every day past, with `final`)."""
+    sport: SportKey = "nba"
     matchup_period: int
+    # The matchup's lineup days: a basketball week has seven, a football week one (two in a two-week round)
     days: list[DailyMatchupData]
     final: Optional[WeekFinal] = None
 
