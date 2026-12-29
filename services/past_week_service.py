@@ -1,7 +1,7 @@
 """
 Finished matchup weeks, read from the stored lineups: no provider read.
 
-usr.lineup_snapshots holds every team's lineup in each saved team's league for
+league.lineup_snapshots holds every team's lineup in each saved team's league for
 every finished ESPN day, tagged with its matchup week and that week's opponent
 (data-platform `lineup_snapshots`). With the box scores (nba.player_game_stats)
 that is all a finished week needs: its days, the opponent, both lineups as they
@@ -20,7 +20,7 @@ The final, points leagues: ESPN's own day totals (each stored day's
 day of both sides has one, else our box scores scored with the league's
 weights. Category leagues: each side's counted lines summed over the week (rates
 from makes and attempts), compared category by category.
-`stats_s2.daily_matchup_scores` is not read: its row dated D holds the score
+`league.daily_matchup_scores` is not read: its row dated D holds the score
 through D-1, so no row of a week holds its last day.
 
 A week is finished once ESPN has rolled past its last day (3 AM ET,

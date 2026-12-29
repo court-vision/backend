@@ -29,6 +29,7 @@ from schemas.flows import CameIn, LookAtTeam, VerdictKey
 from schemas.lineup_editor import LineupEvaluationData, LineupEvaluationResp, LineupMoveResult
 from core.settings import settings
 from services import facts_flow, flow_timers, lineup_editor_service, pre_game, team_flow
+from services.write_readback import MAY_BE_MADE
 
 pytestmark = [pytest.mark.integration]
 
@@ -235,9 +236,6 @@ def roster(monkeypatch):
     return r
 
 
-NO_ANSWER = "Lineup write service unavailable — try again in a minute"
-
-
 def _rows(team):
     return [(row.status, row.error) for row in RosterMove.select().where(RosterMove.team == team.team_id).order_by(RosterMove.id)]
 
@@ -245,11 +243,11 @@ def _rows(team):
 def test_a_lineup_sent_twice_without_an_answer_is_told_once_when_espn_shows_it(clock, sends, roster):
     me = _user(1, lineup_alerts_enabled=True, auto_lineup_enabled=True)
     team, clock.at, roster.slots = _team(me), et(DAY, 18, 50), {WEMBY_ESPN: 11}
-    _took(me, team, "auto", "failed", error=NO_ANSWER)
+    _took(me, team, "auto", "failed", error=MAY_BE_MADE)
     _took(me, team, "auto", "failed", error="in_flight")
     assert pre_game.next_times(clock.at) == {team.team_id: clock.at}
     assert run(pre_game.look(team.team_id)) == pre_game.Looked(["lineup: applied"], et(NEXT, 18))
-    assert _rows(team) == [("failed", NO_ANSWER), ("applied", None)] and sends.asked == []      # one lineup a day counts
+    assert _rows(team) == [("failed", MAY_BE_MADE), ("applied", None)] and sends.asked == []      # one lineup a day counts
     assert [key for _, key, _ in sends.alerts] == [f"lineup/{team.team_id}/{DAY}/applied"]
 
 
@@ -268,7 +266,8 @@ def test_a_lineup_without_an_answer_that_espn_doesnt_show_is_set_again_in_time_a
 def test_what_espn_cant_have_taken_isnt_asked_about(clock, sends, roster):
     me = _user(1, lineup_alerts_enabled=True, auto_lineup_enabled=True)
     team, clock.at, roster.slots = _team(me), et(DAY, 18, 50), {WEMBY_ESPN: 11}
-    for status, error in (("failed", f"not_sent: {NO_ANSWER}"), ("failed", "provider_auth_rejected"), ("rejected", "locked")):
+    for status, error in (("failed", "Lineup write service unavailable — try again in a minute"), ("failed", "provider_auth_rejected"),
+                          ("failed", "No answer from ESPN, and the roster doesn't show it"), ("rejected", "locked")):
         _took(me, team, "auto", status, error=error)
     assert pre_game.next_times(clock.at) == {team.team_id: et(NEXT, 18)}
     clock.at = et(DAY, 18)
@@ -280,10 +279,10 @@ def test_daily_actions_without_an_answer_are_told_by_what_espns_roster_shows(clo
     me = _user(1, lineup_alerts_enabled=False, daily_actions_level="act")
     team, clock.at, roster.slots = _team(me), et(DAY, 17), {WEMBY_ESPN: 13, IDLE_ESPN: 12}
     pickup = [{"player_id": IDLE_ESPN, "action": "add", "name": "Free Agent"}]
-    _took(me, team, "daily_actions", "failed", error=NO_ANSWER, moves=[{"player_id": WEMBY_ESPN, "from_slot_id": 12, "to_slot_id": 13}])
-    _took(me, team, "daily_actions", "failed", kind="transaction", error=NO_ANSWER, moves=[
+    _took(me, team, "daily_actions", "failed", error=MAY_BE_MADE, moves=[{"player_id": WEMBY_ESPN, "from_slot_id": 12, "to_slot_id": 13}])
+    _took(me, team, "daily_actions", "failed", kind="transaction", error=MAY_BE_MADE, moves=[
         {"player_id": 901, "action": "add", "name": "Never Came"}])
-    _took(me, team, "daily_actions", "failed", kind="transaction", error=NO_ANSWER, moves=pickup)
+    _took(me, team, "daily_actions", "failed", kind="transaction", error=MAY_BE_MADE, moves=pickup)
     _took(me, team, "daily_actions", kind="transaction", moves=pickup)          # the same one, made at the next try
     assert run(pre_game.look(team.team_id)).did == ["daily_actions: applied"]
     [(_, _, about)] = sends.alerts

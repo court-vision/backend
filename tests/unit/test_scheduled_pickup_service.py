@@ -423,7 +423,7 @@ def test_writer_outage_retries_in_five_minutes_and_audits_the_failure(h):
     h.txn = [unreachable(httpx.ConnectError("connection refused"))]
     r = execute(h)
     assert (r.outcome, r.reason, r.next_attempt_at) == ("deferred", "writer_unavailable", NOW + svc.WRITER_RETRY)
-    assert h.updates == [(1, "failed", None, "not_sent: down")] and h.lineup_calls == []
+    assert h.updates == [(1, "failed", None, "down")] and h.lineup_calls == []
 
 
 @pytest.mark.unit

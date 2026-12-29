@@ -26,6 +26,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import secrets
 from datetime import date, datetime
 from typing import TYPE_CHECKING, Any, Awaitable, Mapping, Optional
 
@@ -68,7 +69,7 @@ from services.lineup_planner import Move, Plan, PlannerPlayer, validate_moves
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
 from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message  # noqa: TID251 a lineup move, after every check
-from services.write_readback import read_until_shown
+from services.write_readback import MAY_BE_MADE, after_no_answer, read_until_shown
 from utils.constants import PROVIDER_AUTH_MESSAGES
 from cv_core.espn_vocab import POSITION_MAP
 
@@ -77,9 +78,10 @@ if TYPE_CHECKING:
 
 log = get_logger("lineup_editor")
 
-# What an audit row's error says of a write that ESPN can't have taken
-NOT_SENT = "not_sent: "
-AUTH_REJECTED = "provider_auth_rejected"
+# What an audit row's error says of a write that ESPN may have taken: it was being sent (the process died there), or it got
+# no answer and the roster couldn't be read
+IN_FLIGHT = "in_flight"
+UNANSWERED = (IN_FLIGHT, MAY_BE_MADE)
 
 
 # ------------------------------- errors ------------------------------- #
@@ -116,6 +118,13 @@ class RosterMoveInvalid(AppError):
 class RosterWriteUnavailable(ServiceUnavailableError):
     error_code = "ROSTER_WRITE_UNAVAILABLE"
     default_message = fantasy_writer_client.UNAVAILABLE_MESSAGE
+
+
+class RosterWriteUnknown(RosterWriteUnavailable):
+    """The write went out and got no answer, and the board can't be read to see whether ESPN made it."""
+    error_code = "ROSTER_WRITE_UNKNOWN"
+    default_message = ("ESPN didn't answer, so we don't know yet whether the change went through. "
+                       "Look at your roster in a minute before you send it again")
 
 
 # ------------------------------- shapes ------------------------------- #
@@ -189,9 +198,15 @@ def _moves_json(moves: list[Move]) -> list[dict[str, Any]]:
              "role": m.role, "note": m.note} for m in moves]
 
 
+def attempt_key(*says: object) -> str:
+    """A write's key at the writer, which answers a key it has seen from memory for ten minutes, without asking ESPN. So
+    each attempt has its own: a move made again after ESPN refused it, or after it was undone, is a new one."""
+    return ":".join([*map(str, says), secrets.token_hex(6)])
+
+
 def idempotency_key(team_id: int, state: LineupState, moves: list[Move]) -> str:
     digest = hashlib.sha1(json.dumps(_moves_json(moves), sort_keys=True).encode()).hexdigest()[:12]
-    return f"{team_id}:{state.scoring_period_id}:{state.roster_version}:{digest}"
+    return attempt_key(team_id, state.scoring_period_id, state.roster_version, digest)
 
 
 # ------------------------------- DB (run in the executor) ------------------------------- #
@@ -205,7 +220,7 @@ def _audit_insert(user_id: int, team_id: int, nba_date: date, period: Optional[i
     `trigger_player_id` is the NBA id whose verdict an 'availability' row answers."""
     from db.models.roster_moves import RosterMove
     row = RosterMove.create(user=user_id, team=team_id, nba_date=nba_date, scoring_period_id=period,
-                            source=source, kind=kind, status="failed", moves=moves, error="in_flight",
+                            source=source, kind=kind, status="failed", moves=moves, error=IN_FLIGHT,
                             idempotency_key=key, trigger_player_id=trigger_player_id)
     return int(row.id)
 
@@ -227,15 +242,9 @@ def _audit_taken(audit_id: int, provider_status: Optional[int]) -> None:
      .where(RosterMove.id == audit_id).execute())
 
 
-def _no_answer(exc: FantasyWriterUnavailable) -> str:
-    """What the row says of a write that the writer didn't answer: whether it surely never left us, or may have gone."""
-    return f"{NOT_SENT}{exc.message}" if fantasy_writer_client.never_sent(exc) else exc.message
-
-
 def unanswered(status: str, error: Optional[str]) -> bool:
-    """Whether a row says that its write failed, but ESPN may have taken it all the same: the writer timed out, or our
-    process died before it could note the answer."""
-    return status == "failed" and bool(error) and error != AUTH_REJECTED and not str(error).startswith(NOT_SENT)
+    """Whether a row says that its write failed, but ESPN may have taken it all the same."""
+    return status == "failed" and error in UNANSWERED
 
 
 def _moved(moves: list[dict]) -> set[tuple]:
@@ -540,6 +549,15 @@ class LineupEditorService:
                                 date.fromisoformat(state.nba_date), state.scoring_period_id, source,
                                 _moves_json(moves), key, **trigger)
         writer = get_roster_writer(league_info.provider)
+
+        def read(day: Optional[int] = state.scoring_period_id if state.future else None) -> Awaitable[LineupState]:
+            return get_provider_adapter(league_info.provider).read_lineup(
+                team_id, league_info, fallback_slot_counts=fallback_slot_counts, scoring_period_id=day)
+
+        def shows(board: LineupState) -> bool:
+            after = {p.player_id: p.lineup_slot_id for p in board.players}
+            return all(after.get(m.player_id) == m.to_slot_id for m in moves)
+
         try:
             with recorded(source=source, team_id=team_id, kind="lineup"):
                 result = await writer.apply_lineup(league_info, state, moves, key)
@@ -550,22 +568,22 @@ class LineupEditorService:
                                                                   "espn_error_code": exc.espn_error_code}) from exc
         except FantasyWriterAuthRejected as exc:
             await run_db("lineup.audit_update", _audit_update, audit_id, "failed",
-                         provider_status=exc.espn_status, error=AUTH_REJECTED)
+                         provider_status=exc.espn_status, error="provider_auth_rejected")
             raise ProviderAuthError("espn", PROVIDER_AUTH_MESSAGES["espn"]) from exc
         except FantasyWriterUnavailable as exc:
-            await run_db("lineup.audit_update", _audit_update, audit_id, "failed",
-                         provider_status=exc.espn_status, error=_no_answer(exc))
-            raise RosterWriteUnavailable() from exc
-
-        def read() -> Awaitable[LineupState]:
-            return get_provider_adapter(league_info.provider).read_lineup(
-                team_id, league_info, fallback_slot_counts=fallback_slot_counts,
-                scoring_period_id=state.scoring_period_id if state.future else None,
-            )
-
-        def shows(board: LineupState) -> bool:
-            after = {p.player_id: p.lineup_slot_id for p in board.players}
-            return all(after.get(m.player_id) == m.to_slot_id for m in moves)
+            try:
+                # Today too is asked for by its number: once ESPN's day has turned that read is refused, while the plain
+                # one would be the next day's lineup, which says nothing about this write
+                found = await after_no_answer(exc, lambda: read(state.scoring_period_id), shows)
+            except asyncio.CancelledError:
+                await run_db("lineup.audit_update", _audit_update, audit_id, "failed",
+                             provider_status=exc.espn_status, error=MAY_BE_MADE)
+                raise
+            await run_db("lineup.audit_update", _audit_update, audit_id, "failed" if found.board is None else "applied",
+                         provider_status=exc.espn_status, error=found.says)
+            if found.board is None:
+                raise (RosterWriteUnavailable() if found.known else RosterWriteUnknown()) from exc
+            return found.board, True, audit_id
 
         try:
             await run_db("lineup.audit_taken", _audit_taken, audit_id, result.espn_status)

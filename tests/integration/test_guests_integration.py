@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from peewee import OperationalError
 
 from core.guests import asking
+from core import rate_limit
 from core.rate_limit import limiter
 from core.settings import settings
 from cv_core.errors import ProviderAuthError, ProviderTimeout
@@ -47,6 +48,7 @@ def fresh(integration_db, monkeypatch):
 
     monkeypatch.setattr(EspnService, "fetch_league", fetch_league)
     monkeypatch.setattr(settings_flow, "team_added", told)
+    monkeypatch.setattr(rate_limit, "guest_counts", rate_limit.GuestCounts("memory://"))
     yield
     limiter.reset()
 
