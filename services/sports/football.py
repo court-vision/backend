@@ -77,6 +77,7 @@ class Football(SportFacts):
     sport = NFL
     score_views = ("mMatchupScore",)
     surely_over = SURELY_OVER
+    score_decimals = 2
 
     def day_name(self, day: date) -> str:
         week = self.period_of(day)
@@ -136,6 +137,13 @@ class Football(SportFacts):
 
     def player_ids(self, espn_ids: list[int]) -> dict[int, int]:
         return {i: i for i in espn_ids}
+
+    def named(self, espn_ids: Sequence[int]) -> dict[int, tuple[Optional[int], str]]:
+        from cv_core.db.models.nfl import Player
+
+        if not espn_ids:
+            return {}
+        return {r.id: (r.id, r.name) for r in Player.select(Player.id, Player.name).where(Player.id.in_(list(espn_ids)))}
 
     def box_scores(self, ids: Sequence[int], days: Sequence[date]) -> dict[tuple[int, date], Any]:
         from cv_core.db.models.nfl import PlayerWeek

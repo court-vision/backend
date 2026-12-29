@@ -126,6 +126,14 @@ class Basketball(SportFacts):
 
         return nba_ids_by_espn_id(espn_ids)
 
+    def named(self, espn_ids: Sequence[int]) -> dict[int, tuple[Optional[int], str]]:
+        from cv_core.db.models.nba.players import Player
+
+        if not espn_ids:
+            return {}
+        return {r.espn_id: (r.id, r.name)
+                for r in Player.select(Player.id, Player.espn_id, Player.name).where(Player.espn_id.in_(list(espn_ids)))}
+
     def box_scores(self, ids: Sequence[int], days: Sequence[date]) -> dict[tuple[int, date], Any]:
         """The post-game run's row first. A night it has not written yet (from ESPN's 3 AM ET rollover
         until that run, the day is past but its rows may not be there) keeps the live pipeline's rows,

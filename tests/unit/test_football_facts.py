@@ -127,6 +127,15 @@ def test_a_side_is_settled_up_to_the_week_under_way():
     assert BASKETBALL.settled(side, 17) is None                 # ours is the morning's snapshot
 
 
+def test_a_matchup_can_turn_on_a_hundredth():
+    from services import league_projection_service as projections
+
+    payload = {"status": {"currentMatchupPeriod": 15, "latestScoringPeriod": 17}, "schedule": [{
+        "matchupPeriodId": 15, "home": fl.side(1, 0, w16=62.04, w17=26.7), "away": fl.side(2, 0, w16=62.02, w17=26.7)}]}
+    assert projections.settled_scores(payload, FOOTBALL) == {1: 62.04, 2: 62.02}
+    assert FOOTBALL.score_decimals == 2 and projections.BASKETBALL.score_decimals == 1
+
+
 def test_a_week_is_worth_what_espn_counted_and_else_what_we_count():
     scoring = resolve_scoring(league())
     line = {"rec": 6, "rec_yds": 60}

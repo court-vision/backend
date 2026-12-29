@@ -175,8 +175,8 @@ def move_results(moves: list[Move], state: LineupState) -> list[LineupMoveResult
     ) for m in moves]
 
 
-def unfilled_results(plan: Plan) -> list[LineupUnfilled]:
-    return [LineupUnfilled(player_id=u.player_id, name=u.name, slot=_slot_name(u.slot_id), reason=u.reason)
+def unfilled_results(plan: Plan, sport: Sport = NBA) -> list[LineupUnfilled]:
+    return [LineupUnfilled(player_id=u.player_id, name=u.name, slot=_slot_name(u.slot_id, sport), reason=u.reason)
             for u in plan.unfilled]
 
 
@@ -265,7 +265,7 @@ class LineupEditorService:
         plan = await steering.team_fill(team.team_id, state, league_info,   # the fill, with Dime's pins and overrides
                                         caller="optimize_today")
         return LineupPlanResp(status=ApiStatus.SUCCESS, message=plan.summary, data=LineupPlanData(
-            moves=move_results(list(plan.moves), state), unfilled=unfilled_results(plan), summary=plan.summary,
+            moves=move_results(list(plan.moves), state), unfilled=unfilled_results(plan, sport_of(state)), summary=plan.summary,
             scoring_period_id=state.scoring_period_id, nba_date=state.nba_date, roster_version=state.roster_version,
         ))
 
@@ -411,7 +411,7 @@ class LineupEditorService:
             moves = move_results(list(plan.moves), state) if plan and state else []
             data = LineupEvaluationData(
                 outcome=outcome, reason=reason, moves=moves,
-                unfilled=unfilled_results(plan) if plan else [], verified=verified,
+                unfilled=unfilled_results(plan, sport_of(state)) if plan else [], verified=verified,
                 scoring_period_id=state.scoring_period_id if state else None,
                 nba_date=state.nba_date if state else None,
                 first_game_time_et=state.first_game_time_et if state else None,
@@ -546,11 +546,11 @@ def _audit_noop(user_id: int, team_id: int, nba_date: date, period: Optional[int
 
 def _describe(moves: list[Move], before: LineupState) -> list[LineupMoveResult]:
     """The applied moves with roles inferred from the board (manual moves carry none)."""
-    results = move_results(moves, before)
+    results, bench = move_results(moves, before), sport_of(before).bench_slot_id
     for r in results:
-        if r.from_slot_id == 12 and r.to_slot_id != 12:
+        if r.from_slot_id == bench and r.to_slot_id != bench:
             r.role = "start"
-        elif r.to_slot_id == 12:
+        elif r.to_slot_id == bench:
             r.role = "bench"
     return results
 

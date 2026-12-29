@@ -123,7 +123,7 @@ def settled_scores(payload: Mapping[str, Any], facts: SportFacts = BASKETBALL) -
             if points is None:
                 points = side.get("totalPoints")
             if tid is not None and isinstance(points, (int, float)):
-                out[tid] = round(float(points), 1)
+                out[tid] = round(float(points), facts.score_decimals)
     return out
 
 
@@ -461,8 +461,8 @@ async def read_league(league_info: LeagueInfo, today: date, *,
     if tonight is not None:
         settled = {s: v for p in pairings if p.matchup == current
                    for s, v in ((p.home, p.home_score), (p.away, p.away_score)) if s is not None}
-        live = with_live_scores(pairings, {t: round(v + tonight.get(t, 0.0), 1) for t, v in settled.items()
-                                           if v is not None}, current)
+        live = with_live_scores(pairings, {t: round(v + tonight.get(t, 0.0), facts.score_decimals)
+                                           for t, v in settled.items() if v is not None}, current)
     if live is not None:
         pairings = live
     else:

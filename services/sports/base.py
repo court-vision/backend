@@ -37,6 +37,8 @@ class SportFacts(ABC):
     score_views: tuple[str, ...] = ()
     #: How long after it starts a game nobody has said is over is taken to be.
     surely_over: timedelta = timedelta(hours=3)
+    #: The decimals ESPN counts a team's score to, which can decide a matchup.
+    score_decimals: int = 1
 
     # ---- lineup days ---------------------------------------------------------
 
@@ -146,6 +148,10 @@ class SportFacts(ABC):
     @abstractmethod
     def player_ids(self, espn_ids: list[int]) -> dict[int, int]:
         """ESPN's id -> ours."""
+
+    @abstractmethod
+    def named(self, espn_ids: Sequence[int]) -> dict[int, tuple[Optional[int], str]]:
+        """ESPN's id -> (ours, his name), for the players we know."""
 
     @abstractmethod
     def box_scores(self, ids: Sequence[int], days: Sequence[date]) -> dict[tuple[int, date], Any]:

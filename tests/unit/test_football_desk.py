@@ -112,6 +112,16 @@ def test_the_planner_is_told_footballs_slots():
     assert not untouchable_slot_ids(NFL) & NFL.active_slot_ids
 
 
+def test_a_sent_lineup_and_an_empty_seat_are_told_in_footballs_words():
+    from services import lineup_editor_service as editor
+
+    board = SimpleNamespace(sport="nfl", players=[SimpleNamespace(player_id=104, name="Player 104")])
+    (made,) = editor._describe([Move(104, 20, 23)], board)
+    assert (made.role, made.from_slot, made.to_slot) == ("start", "BE", "FLEX")
+    empty = SimpleNamespace(unfilled=[SimpleNamespace(player_id=103, name="Player 103", slot_id=6, reason="out")])
+    assert editor.unfilled_results(empty, NFL)[0].slot == "TE"
+
+
 # ---- a finished week --------------------------------------------------------
 
 
