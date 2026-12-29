@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 from cv_core.nba_calendar import EASTERN
@@ -604,6 +604,8 @@ class EspnService:
                 # Only add to projection if not on IR and not injured: each game left at what
                 # the engine expects him to score that night
                 counts_toward_projection = lineup_slot not in ('IR', '') and not injured
+                if sport.lineup_period == "week":       # a week's bench stays there; a day's plays the next
+                    counts_toward_projection = lineup_slot_id in sport.active_slot_ids
                 if counts_toward_projection:
                     projected_total += left
                 proj_inputs.append((avg_line, games_remaining, counts_toward_projection))

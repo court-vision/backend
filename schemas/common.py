@@ -7,7 +7,7 @@ from enum import Enum
 # The status vocabulary is shared with data-platform via cv-core; this repo
 # never emits SKIPPED (a pipeline-side status) but tolerates it in the enum.
 from cv_core.status import ApiStatus  # noqa: E402
-from cv_core.sports import SportKey, get_sport  # noqa: E402
+from cv_core.sports import SportKey  # noqa: E402
 
 class ApiModel(BaseModel):
     """Base for every schema in this package.

@@ -19,7 +19,6 @@ from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from services import stream_rank
 from services.sports import BASKETBALL
-from services.matchup_service import MatchupService
 from services.scoring.resolver import resolve_scoring
 from services.stream_rank import PlayerPrices
 from services.yahoo.rosters import YahooRosterService

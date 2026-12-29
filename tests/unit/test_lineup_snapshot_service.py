@@ -99,7 +99,7 @@ def world(monkeypatch):
     monkeypatch.setattr(svc, "_load_snapshots", load)
     monkeypatch.setattr(svc, "_team_id_by_name", by_name)
     monkeypatch.setattr(svc, "_persist_espn_team_id", lambda team_id, espn_team_id: w.persisted.append((team_id, espn_team_id)) or True)
-    monkeypatch.setattr(svc, "nba_ids_by_espn_id", lambda ids: {i: 9000 + i for i in ids})
+    monkeypatch.setattr("services.providers.identity.nba_ids_by_espn_id", lambda ids: {i: 9000 + i for i in ids})
     monkeypatch.setattr(svc.EspnService, "fetch_league", staticmethod(fetch))
     monkeypatch.setattr(svc, "load_owned_league_info", hydrate)
     monkeypatch.setattr(svc, "fantasy_today", lambda: TODAY)

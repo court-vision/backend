@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 import structlog
 from fastapi import Depends, Request
@@ -182,18 +182,19 @@ def _as_owned_team_context(team: object, user_id: int) -> OwnedTeamContext:
     )
 
 
-def sport_played(team: OwnedTeamContext) -> Sport:
+def sport_played(team: Any) -> Sport:
     """The sport a team plays: its league's, or what was saved with it while its league isn't stored."""
     league = getattr(team, "league", None)
     if league is not None:
         return sport_of(league)
     try:
-        return get_sport(json.loads(team.league_info_json).get("sport"))
+        stored = getattr(team, "league_info_json", None) or team.league_info       # a team's row calls it that
+        return get_sport(json.loads(stored).get("sport"))
     except (AttributeError, KeyError, TypeError, ValueError):        # it says nothing that can be read: an old row
         return NBA
 
 
-def refuse_other_sports(team: OwnedTeamContext) -> None:
+def refuse_other_sports(team: Any) -> None:
     """400 for a team of a sport that what was asked for doesn't know yet: basketball is all it reads."""
     sport = sport_played(team)
     if sport is not NBA:

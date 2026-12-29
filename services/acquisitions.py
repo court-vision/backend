@@ -4,7 +4,8 @@ ESPN's limits on adds (acquisitions), and what a team has used.
 The rules are in mSettings `settings.acquisitionSettings`:
 
     matchupAcquisitionLimit       adds per matchup, or per game day of the matchup when
-    matchupLimitPerScoringPeriod  is true; -1 = no limit
+    matchupLimitPerScoringPeriod  is true; -1 = no limit, and so is 0 (a public football league
+                                  that says 0 logged up to six adds in a matchup, 2026-12-29)
     acquisitionLimit              adds per season; -1 = no limit
     waiverHours                   how long a dropped player sits on waivers
 
@@ -61,7 +62,7 @@ def parse_acquisitions(payload: Mapping[str, Any], team: Mapping[str, Any]) -> O
     counter = team.get("transactionCounter") or {}
     matchup = (payload.get("status") or {}).get("currentMatchupPeriod")
     totals = counter.get("matchupAcquisitionTotals") or {}
-    limit = _limit(rules.get("matchupAcquisitionLimit", -1))
+    limit = _limit(rules.get("matchupAcquisitionLimit", -1)) or None
     per_game_day = bool(rules.get("matchupLimitPerScoringPeriod"))
     return AcquisitionState(
         per="game_day" if per_game_day else "matchup",

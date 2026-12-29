@@ -121,7 +121,10 @@ def request(state: Any, espn: Sequence[PlannerPlayer], verdict: Sequence[Planner
         "slot_counts": {str(k): int(n) for k, n in slot_counts_of(state).items()}, "players": players,
         "pinned": list(pinned), "sitting": list(sitting),
     }
-    body.update(paid or {})
+    if paid and "sport" in paid:
+        body["sport"] = paid["sport"]
+    if paid and "position_weights" in paid:
+        body["position_weights"] = paid["position_weights"]
     if categories is not None:
         body["categories"] = list(categories)
     if fill is not None:
