@@ -35,7 +35,6 @@ class Flows:
         self.look(ago=3)
         self.exists = True
         self.read_as = JAMES
-        self.held_for = timedelta(0)
         self.opened, self.points, self.days_read = [], [], []
 
     def look(self, ago: float = 0.0):
@@ -69,7 +68,6 @@ def flows(monkeypatch):
     monkeypatch.setattr(league_reader.league_copy, "ahead", it.ahead)
     monkeypatch.setattr(league_open.settings, "espn_year", 2027)
     monkeypatch.setattr(league_open, "opened", lambda league: it.opened.append(league.id))
-    monkeypatch.setattr(league_open, "held_for", lambda league_id: it.held_for)
     for outcome in ("ok", "refused", "failed"):
         monkeypatch.setattr(league_reader.READ, outcome,
                             lambda why=None, outcome=outcome, **labels: it.points.append((outcome, why)))
@@ -156,26 +154,9 @@ def test_a_write_while_it_is_read_leaves_the_league_marked_as_from_before_it(flo
     assert read().epoch != inflight.write_epoch()       # so nothing kept of it outlives this page
 
 
-@pytest.mark.parametrize("held_for, looked, outcome", [
-    (0, 9 * 60, "refused"),         # nobody had it open; or the copy is switched off, and no word of it is taken
-    (10 * 60, 70, "refused"),       # ESPN didn't answer once: it is asked again after a minute
-    (10 * 60, 4 * 60, "failed"),
-    (60, 4 * 60, "refused"),        # it was opened a minute ago
-])
-def test_a_page_without_the_copy_is_its_fault_only_when_the_looks_at_an_open_league_have_stopped(
-        flows, held_for, looked, outcome):
-    flows.held_for = timedelta(seconds=held_for)
-    flows.look(ago=looked)
-
-    assert read() is None and [found for found, _ in flows.points] == [outcome]
-
-
 def test_a_league_without_a_copy_yet_is_read_from_espn(flows):
     flows.exists = False
     assert read() is None and flows.opened == [7] and flows.points == [("refused", league_reader.NOT_LOOKED)]
-
-    flows.held_for = timedelta(minutes=10)
-    assert read() is None and flows.points[-1][0] == "failed"
 
 
 def test_a_league_read_with_somebody_else_s_sign_in_is_read_from_espn_with_ones_own(flows):

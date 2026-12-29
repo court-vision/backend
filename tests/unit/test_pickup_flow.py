@@ -131,7 +131,7 @@ def test_a_send_is_signed_waits_for_nothing_and_never_raises(restate, monkeypatc
     restate.answers = [httpx.ConnectError("refused")] * 3
     assert run(flows_client.send(ASK_LOOK, 21, Look(why="x"), idempotency_key="k")) is False
     restate.answers, before = [(404, {"message": "not found"})], len(restate.requests)
-    assert run(flows_client.send(ASK_LOOK, 21, Look(why="x"), idempotency_key="k")) is None
+    assert run(flows_client.send(ASK_LOOK, 21, Look(why="x"), idempotency_key="k")) is False
     assert len(restate.requests) == before + 1      # not served (yet): nothing to send again
     monkeypatch.setattr(flows_client.settings, "restate_ingress_url", None)
     assert run(flows_client.send(ASK_LOOK, 21, Look(why="x"), idempotency_key="k")) is False

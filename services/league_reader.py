@@ -59,14 +59,13 @@ log = get_logger("league_reader")
 FRESH = timedelta(seconds=15)       # an open league is asked about every ten, and the look itself takes a moment
 APART = timedelta(seconds=1)        # how far our services' clocks may be apart, when a look is held against a write
 JUST_MOVED = timedelta(seconds=10)  # how long every page reads ESPN itself after a write
-OVERDUE = timedelta(minutes=3)      # an open league with no look for so long: after one ESPN didn't answer, the next is in one
 
 READ = metric(
     "league.read", "A page that read a league from our copy, and how long it took", subject="league", unit="ms",
     alert=in_a_row(5, level="warning", title="Pages read ESPN instead of our copy of a league",
-                   do="The desks work, only slower. The point's reason says what stood in the way. If the looks have stopped, "
-                      "search the data platform's log for the league: it says whether ESPN answered. With nothing there, "
-                      "see the flows service's log."))
+                   do="The desks work, only slower. The point's reason says what stood in the way. An error is in "
+                      "the api's log (league_read_failed). With no roster for the day, search the data platform's log for the "
+                      "league."))
 
 
 @dataclass(frozen=True)
@@ -115,7 +114,8 @@ class LeagueNow:
 
 # The ordinary reasons for a page to read ESPN itself. Any other is the copy's fault, and alerts
 OTHERS = "read with another member's sign-in"
-NOT_LOOKED = "no look in the last seconds"   # nobody had it open, as a rule; or the copy is switched off
+# Nobody had it open, as a rule. Or ESPN doesn't answer, or the looks have stopped: the data platform, which makes them, says so
+NOT_LOOKED = "no look in the last seconds"
 MOVED = "a move was sent a moment ago"
 ORDINARY = (OTHERS, NOT_LOOKED, MOVED)
 
@@ -155,8 +155,7 @@ async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow
     if last is not None and last.user_id != user_id:
         return None, OTHERS
     if last is None or last.at < max(now - FRESH, last_write() + APART):
-        overdue = league_open.held_for(league.id) > OVERDUE and (last is None or now - last.at > OVERDUE)
-        return None, "the looks have stopped" if overdue else NOT_LOOKED
+        return None, NOT_LOOKED
     copy = await run_db("league_reader.read", league_copy.read, league.id)
     if copy is None:
         return None, "no roster for the day"
