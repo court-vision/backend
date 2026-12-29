@@ -6,11 +6,11 @@ They were read from the NBA's scoreboard file on every request, and that file
 moves about once in ten minutes (the median gap between changes was 600 s in
 every game of 2026-11-09): the slate still showed a tip time for minutes after
 the tip and held each score for ten. They are now the live pipeline's newest
-snapshot of the game, which is its live box score within the last 30 seconds.
+snapshot of the game, which is its live box score within the last few seconds.
 
-The scoreboard is still asked when the snapshots cannot answer (none yet, or
-one that has stopped moving for a game not final), and then each game takes
-whichever of the two is further along.
+The scoreboard is still asked when the snapshots cannot answer (none of a game
+that should have begun, or one that has stopped moving for a game not final),
+and then each game takes whichever of the two is further along.
 
 Nothing here touches the database or the network: the stored games, their
 snapshots and the scoreboard are handed in. The query behind the snapshots is
@@ -37,12 +37,12 @@ NOW = datetime(2026, 11, 11, 1, 30, 0)      # 8:30 PM ET, UTC and naive like `ca
 KNICKS, LAKERS, SUNS = "0022600151", "0022600152", "0022600153"
 
 
-def stored(game_id: str, home: str = "NYK", away: str = "BOS") -> dict:
+def stored(game_id: str, home: str = "NYK", away: str = "BOS", tip: str | None = "19:30") -> dict:
     """A game as nba.games has it before the post-game run: scheduled, no score."""
     return {
         "game_id": game_id, "game_date": TODAY.isoformat(), "home_team": home, "away_team": away,
         "home_score": None, "away_score": None, "status": "scheduled", "arena": "Madison Square Garden",
-        "period": None, "game_clock": None, "start_time_et": "19:30",
+        "period": None, "game_clock": None, "start_time_et": tip,
     }
 
 
@@ -65,24 +65,40 @@ def listed(game_id: str, status=2, period=1, clock="PT00M00.00S", home=28, away=
 
 def test_fresh_snapshots_of_every_game_need_no_scoreboard() -> None:
     snapshots = {KNICKS: snapshot(), LAKERS: snapshot(status=1, period=None, clock=None, home=0, away=0)}
-    assert not needs_scoreboard([KNICKS, LAKERS], snapshots, NOW)
+    assert not needs_scoreboard([stored(KNICKS), stored(LAKERS)], snapshots, NOW)
 
 
 def test_a_game_with_no_snapshot_needs_the_scoreboard() -> None:
     """Before the pipeline's window opens (15 minutes ahead of the first tip) there are none at all."""
-    assert needs_scoreboard([KNICKS, LAKERS], {KNICKS: snapshot()}, NOW)
-    assert needs_scoreboard([KNICKS], {}, NOW)
+    assert needs_scoreboard([stored(KNICKS), stored(LAKERS)], {KNICKS: snapshot()}, NOW)
+    assert needs_scoreboard([stored(KNICKS)], {}, NOW)
     assert not needs_scoreboard([], {}, NOW)
 
 
 @pytest.mark.parametrize(("status", "age", "needed"), [
     (2, SNAPSHOT_FRESH_SECONDS, False),
-    (2, SNAPSHOT_FRESH_SECONDS + 1, True),     # six polls without one: the pipeline is not running
+    (2, SNAPSHOT_FRESH_SECONDS + 1, True),     # 36 reads without one: the pipeline is not running
     (1, SNAPSHOT_FRESH_SECONDS + 1, True),
     (3, 6 * 3600, False),                       # a final does not age: the game is no longer read
 ])
 def test_a_snapshot_that_stopped_moving_needs_the_scoreboard_unless_the_game_is_final(status, age, needed) -> None:
-    assert needs_scoreboard([KNICKS], {KNICKS: snapshot(status=status, age=age)}, NOW) is needed
+    assert needs_scoreboard([stored(KNICKS)], {KNICKS: snapshot(status=status, age=age)}, NOW) is needed
+
+
+@pytest.mark.parametrize(("tip", "needed"), [
+    ("20:31", False),       # a minute from now
+    ("20:30", True),        # now
+    (None, True),           # no time set: it may have begun
+])
+def test_a_game_before_its_own_tip_needs_no_scoreboard(tip, needed) -> None:
+    """The pipeline starts on each game half an hour before it, so a late game has no fresh snapshot all evening."""
+    unread = snapshot(status=1, period=None, clock=None, home=0, away=0, age=3 * 3600)
+    assert needs_scoreboard([stored(LAKERS, tip=tip)], {LAKERS: unread}, NOW) is needed
+    assert needs_scoreboard([stored(LAKERS, tip=tip)], {}, NOW) is needed
+
+
+def test_a_game_that_began_early_is_a_game_that_is_on() -> None:
+    assert needs_scoreboard([stored(LAKERS, tip="21:00")], {LAKERS: snapshot(age=SNAPSHOT_FRESH_SECONDS + 1)}, NOW)
 
 
 # ---------------------------------------------------------------------------
@@ -226,7 +242,17 @@ def test_todays_slate_is_the_pipelines_snapshots_and_asks_the_nba_nothing(slate)
     assert (live.arena, live.start_time_et, live.home_team) == ("Madison Square Garden", "19:30", "NYK")
 
 
-def test_before_the_pipelines_window_the_scoreboard_is_read_as_it_was(slate) -> None:
+def test_before_the_first_tip_the_slate_is_as_stored_and_asks_the_nba_nothing(slate) -> None:
+    slate.games = [stored(KNICKS, tip="21:00"), stored(LAKERS, "LAL", "PHX", tip="22:30")]
+
+    games = slate.get()
+
+    assert slate.scoreboard_reads == 0
+    assert [(game.status, game.home_score, game.start_time_et) for game in games.values()] == [
+        ("scheduled", None, "21:00"), ("scheduled", None, "22:30")]
+
+
+def test_with_no_snapshot_of_a_game_that_should_be_on_the_scoreboard_is_read(slate) -> None:
     slate.games = [stored(KNICKS), stored(LAKERS, "LAL", "PHX")]
     slate.scoreboard = [listed(KNICKS, status=1, period=0, clock="", home=0, away=0)]
 
