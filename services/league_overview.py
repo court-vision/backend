@@ -296,7 +296,7 @@ def scoreboard(games: Iterable[Matchup], current: Optional[int], names: Mapping[
 
 
 # A category league's scores read 0 to 0 on a matchup's first day, whatever its games say so far
-SCOREBOARD_NOTE = "ESPN settles these scores overnight, so today's games may be missing: get_matchup has the user's live score"
+SCOREBOARD_NOTE = "ESPN settles these scores overnight, and get_matchup's too, so today's games may be missing from them"
 
 
 def parse_league(payload: Mapping[str, Any], mine: Optional[int], *, categories: bool,
@@ -314,6 +314,7 @@ def parse_league(payload: Mapping[str, Any], mine: Optional[int], *, categories:
     names = {r["league_team_id"]: r["team_name"] for r in rows}
     ranks = {r["league_team_id"]: r["rank"] for r in rows}
     games = matchups(payload, categories=categories)
+    board = scoreboard(games, current, names, ranks)
 
     season: dict[str, Any] = {
         "current_matchup": current,
@@ -336,8 +337,9 @@ def parse_league(payload: Mapping[str, Any], mine: Optional[int], *, categories:
         "season": season,
         "standings": rows,
         "playoffs": picture,
-        "scoreboard": scoreboard(games, current, names, ranks),
-        "scoreboard_note": SCOREBOARD_NOTE,
+        "scoreboard": board,
+        # ESPN's own read has no scores in a category league: our copy does
+        **({"scoreboard_note": SCOREBOARD_NOTE} if any(g["home_score"] is not None for g in board) else {}),
         "my_schedule": team_schedule(games, mine, current, names, ranks, period_dates),
     }
 

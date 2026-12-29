@@ -12,7 +12,7 @@ somebody has open has changed. So a page that draws from the copy makes no read 
 doesn't wait for one either.
 
 Nothing stale is served. The copy is used when ESPN was asked about the league in the last few seconds (FRESH), and
-since the last write to a provider that this process knows of (core/inflight.py, which hears of every process's).
+since the last write to a provider, whichever process sent it (core/inflight.py: every read asks, as every request does).
 Otherwise the page has it asked now, through the league's flow, and waits a moment (PATIENCE), and then it takes only
 a look that began after the page did: one that was under way may have asked ESPN before the user's own move. Whatever
 comes in the way of that, the answer is None and the caller reads ESPN, as it did before there was a copy. So does
@@ -42,7 +42,7 @@ from typing import TYPE_CHECKING, Any, Iterable, Mapping, Optional
 
 from metrics_client import in_a_row, metric
 
-from core.inflight import last_write, write_epoch
+from core.inflight import last_write, observe_shared_writes, write_epoch
 from cv_core.db import league_copy
 from cv_core.logging import get_logger
 from db.base import run_db
@@ -148,6 +148,9 @@ async def read(team: OwnedTeamContext) -> Optional[LeagueNow]:
 
 async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow], str]:
     """The league, and who had asked ESPN about it; or None, and why."""
+    # As the request did when it began. An answer of Dime's goes on for minutes, and a move that another process
+    # sends meanwhile has to count too
+    await observe_shared_writes()
     epoch, now = write_epoch(), datetime.now(timezone.utc)
     if now - last_write() < JUST_MOVED:
         league_open.opened(league)

@@ -158,7 +158,7 @@ def test_the_scoreboard_is_this_matchup_s_pairings():
         {"home": "Atlas", "home_rank": 3, "home_score": 40.0, "away": "Dunkers", "away_rank": 4, "away_score": 35.5},
         {"home": "Bricks", "home_rank": 1, "home_score": 50.0, "away": "Cookers", "away_rank": 2, "away_score": 51.0},
     ]
-    assert "today's games may be missing" in out["scoreboard_note"]         # ESPN settles them overnight
+    assert out["scoreboard_note"] == lo.SCOREBOARD_NOTE                      # they are settled overnight
     assert out["season"] == {"current_matchup": 3, "regular_season_matchups": 4, "in_playoffs": False,
                              "regular_season_matchups_left": 1, "current_start": "2026-11-03",
                              "current_end": "2026-11-09"}
@@ -199,6 +199,13 @@ def test_a_category_league_counts_categories_and_has_no_points():
     assert "points_for" not in out["standings"][0] and "points_ahead_of_first_out" not in out["standings"][0]
     assert out["my_schedule"][0]["result"] == "W" and out["my_schedule"][0]["score"] == 5.0
     assert out["scoreboard"][0]["home_score"] == 2.0 and out["format"] == "categories"
+
+    # As ESPN's own read has it: no scores, so nothing is said of them
+    for one in data["schedule"]:
+        for team_side in (one["home"], one["away"]):
+            team_side.pop("cumulativeScore")
+    out = lo.parse_league(data, 1, categories=True, period_dates=weeks)
+    assert out["scoreboard"][0]["home_score"] is None and "scoreboard_note" not in out
 
 
 # ---------------------------- rosters and the whole read ---------------------------- #
