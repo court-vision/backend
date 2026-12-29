@@ -94,7 +94,7 @@ def _patch(monkeypatch, lg, fas, loaded=True, protected=frozenset(), answer=None
     returned."""
     from services import fantasy_client, roster_protection
 
-    async def read(info, today):
+    async def read(info, today, league_now):
         return _read(lg), list(fas), loaded
 
     async def ids(team_id):

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-from core import guests, inflight
+from core import guests, inflight, shared_state
 from cv_core.db.league_copy import Check, Copy
 from schemas.flows import LEAGUE_REFRESH, RefreshLeague, Told
 from services import flows_client, league_open, league_reader
@@ -156,6 +156,17 @@ def test_for_a_few_seconds_after_a_write_every_page_reads_espn_itself(flows, mon
 
     assert read() is None and flows.asked == []
     assert flows.points == [("refused", league_reader.MOVED)] and flows.opened == [7]      # so the beat looks meanwhile
+
+
+def test_a_move_sent_by_another_process_since_the_request_began_counts(flows, shared_redis, monkeypatch):
+    """An answer of Dime's goes on for minutes, and it learned of the writes when it began."""
+    asyncio.run(inflight.observe_shared_writes())
+    a_write(monkeypatch, ago=300)
+    flows.look(ago=5)
+    assert read() is not None
+
+    asyncio.run(shared_state.bump_counter(inflight.SHARED_WRITES))              # what the other one's write leaves
+    assert read() is None and flows.points[-1] == ("refused", league_reader.MOVED)
 
 
 def test_a_write_while_it_is_read_leaves_the_league_marked_as_from_before_it(flows, monkeypatch):

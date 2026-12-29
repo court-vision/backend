@@ -7,9 +7,9 @@ managers have been adding and dropping, read off the move ledger.
 `parse_league` is pure: ESPN's league payload in (mTeam for the teams, their
 records and transaction counters; mSettings for the schedule's shape and the
 playoff field; mSchedule for every matchup; mStandings for the seeds;
-mRoster only when rosters are asked for), plain rows out. `read_league` makes the one read around it, and
-values rostered players the way every Court Vision surface does (the league's
-own scoring, from our stored stats).
+mRoster only when rosters are asked for), plain rows out. `read_league` makes the one read around it, or
+takes the league from our own copy (services/league_reader.py), and values rostered players the way every
+Court Vision surface does (the league's own scoring, from our stored stats).
 
 League activity makes no ESPN call at all. usr.move_outcomes already holds
 every team's adds and drops, read off the nightly roster snapshots
@@ -31,13 +31,16 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date
-from typing import Any, Callable, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
 
 from cv_core.errors import AppError, BadRequestError
 from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
 from cv_core.espn_vocab import POSITION_MAP, espn_scoring_format
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 log = get_logger("league_overview")
 
@@ -292,6 +295,10 @@ def scoreboard(games: Iterable[Matchup], current: Optional[int], names: Mapping[
 # ------------------------------- the whole read ------------------------------- #
 
 
+# A category league's scores read 0 to 0 on a matchup's first day, whatever its games say so far
+SCOREBOARD_NOTE = "ESPN settles these scores overnight, and get_matchup's too, so today's games may be missing from them"
+
+
 def parse_league(payload: Mapping[str, Any], mine: Optional[int], *, categories: bool,
                  period_dates: PeriodDates) -> dict[str, Any]:
     """The league read as Dime's get_league returns it, rosters aside."""
@@ -307,6 +314,7 @@ def parse_league(payload: Mapping[str, Any], mine: Optional[int], *, categories:
     names = {r["league_team_id"]: r["team_name"] for r in rows}
     ranks = {r["league_team_id"]: r["rank"] for r in rows}
     games = matchups(payload, categories=categories)
+    board = scoreboard(games, current, names, ranks)
 
     season: dict[str, Any] = {
         "current_matchup": current,
@@ -329,7 +337,9 @@ def parse_league(payload: Mapping[str, Any], mine: Optional[int], *, categories:
         "season": season,
         "standings": rows,
         "playoffs": picture,
-        "scoreboard": scoreboard(games, current, names, ranks),
+        "scoreboard": board,
+        # ESPN's own read has no scores in a category league: our copy does
+        **({"scoreboard_note": SCOREBOARD_NOTE} if any(g["home_score"] is not None for g in board) else {}),
         "my_schedule": team_schedule(games, mine, current, names, ranks, period_dates),
     }
 
@@ -367,10 +377,12 @@ MAX_ROSTERS = 20
 
 
 async def read_league(league_info: LeagueInfo, *, roster_ids: Iterable[int] = (), all_rosters: bool = False,
-                      day: Optional[date] = None, today: Optional[date] = None) -> dict[str, Any]:
+                      day: Optional[date] = None, today: Optional[date] = None,
+                      league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """The league for one of the user's ESPN teams: standings, playoff picture, scoreboard,
     the team's schedule, and the rosters asked for (as ESPN has them now, or as they stood
-    on a finished `day`, from the stored snapshots)."""
+    on a finished `day`, from the stored snapshots). With `league_now` the league is our own
+    copy's (services/league_reader.py), and ESPN isn't read for it."""
     from cv_core import schedule_service
     from services.espn_service import EspnService
     from services.lineup_snapshot_service import LineupSnapshotService
@@ -387,7 +399,7 @@ async def read_league(league_info: LeagueInfo, *, roster_ids: Iterable[int] = ()
     wanted = list(dict.fromkeys(int(i) for i in roster_ids))
     live_rosters = (bool(wanted) or all_rosters) and day is None
     views = [*LEAGUE_VIEWS, *([ROSTER_VIEW] if live_rosters else [])]
-    payload = await EspnService.fetch_league(league_info, views)
+    payload = league_now.payload if league_now is not None else await EspnService.fetch_league(league_info, views)
 
     me_team = EspnService.resolve_team(league_info, payload.get("teams") or [])
     mine = _int(me_team.get("id")) if me_team else None

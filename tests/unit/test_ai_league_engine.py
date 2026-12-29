@@ -162,7 +162,7 @@ def test_a_move_is_sent_to_the_tester_in_espn_ids_and_its_refusal_comes_back_in_
     _ids(monkeypatch, {1641705: 4610139, 1630178: 4278104, 1629029: 3936299})
     seen = {}
 
-    async def move_test(league_info, move):
+    async def move_test(league_info, move, league_now=None):
         seen["move"] = move
         raise BadRequestError("LEAGUE_MOVE_NOT_THEIRS", "Player 4278104 isn't on Theirs's roster")
     monkeypatch.setattr(league_moves_service, "move_test", move_test)
@@ -189,7 +189,7 @@ def test_the_finder_is_asked_for_the_user_s_team_window_and_partner(monkeypatch)
     from services import league_moves_service
     seen = {}
 
-    async def finder(team_id, league_info, *, window=None, partner=None):
+    async def finder(team_id, league_info, *, window=None, partner=None, league_now=None):
         seen.update(team_id=team_id, window=window, partner=partner)
         return {"trades": [], "notes": ["none"]}
     monkeypatch.setattr(league_moves_service, "find_trades", finder)
@@ -295,11 +295,11 @@ def test_the_matchup_carries_both_rosters_rest_of_season_prices_and_a_win_chance
                                       roster=[player(1, 7, "Other"), player(2, None, "Unmapped")]),
     )
 
-    async def matchup(user_id, team_id, window):
+    async def matchup(user_id, team_id, window, league_now=None):
         return SimpleNamespace(data=md, message="ok")
 
     async def owned(ctx, team_id):
-        return SimpleNamespace(team_id=team_id), SimpleNamespace(provider="yahoo")
+        return SimpleNamespace(team_id=team_id, league=None), SimpleNamespace(provider="yahoo")
 
     seen = {}
 

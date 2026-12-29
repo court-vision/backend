@@ -62,7 +62,7 @@ def team(integration_db, monkeypatch):
     monkeypatch.setattr(checkin_board, "_win_chance", down)
     monkeypatch.setattr(proposals, "_board", down)
 
-    async def lineup(team, league_info, args):
+    async def lineup(team, league_info, args, league_now=None):
         player = {"player_id": WEMBY, "name": "Victor Wembanyama", "team": "SAS", "slot": "C", "injury": None,
                   "eligible_slots": ["C"], "ros_per_game": 58.0}
         return {"players": [player], "fill": {"moves": [], "unfilled": []}, "to_ir": [], "can_write": True,

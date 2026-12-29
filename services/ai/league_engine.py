@@ -24,7 +24,7 @@ run is unchanged.
 from __future__ import annotations
 
 import re
-from typing import Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from typestry import features
@@ -33,6 +33,9 @@ from cv_core.errors import BadRequestError
 from db.base import run_db
 from cv_core.db.models.nba.players import Player
 from schemas.common import LeagueInfo
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 GET_LEAGUE_OUTLOOK_NAME = "get_league_outlook"
 TEST_MOVE_NAME = "test_move"
@@ -313,13 +316,15 @@ def in_nba_ids(message: str, espn_to_nba: dict[int, int]) -> str:
 
 # ---- the reads ----
 
-async def get_league_outlook(team_id: int, league_info: LeagueInfo) -> dict[str, Any]:
+async def get_league_outlook(team_id: int, league_info: LeagueInfo,
+                             league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     from services.league_projection_service import league_projection
 
-    return outlook(team_id, await league_projection(league_info))
+    return outlook(team_id, await league_projection(league_info, league_now=league_now))
 
 
-async def test_move(team_id: int, league_info: LeagueInfo, args: TestMoveInput) -> dict[str, Any]:
+async def test_move(team_id: int, league_info: LeagueInfo, args: TestMoveInput,
+                    league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     from services import league_moves as lm
     from services.league_moves_service import move_test
 
@@ -328,14 +333,16 @@ async def test_move(team_id: int, league_info: LeagueInfo, args: TestMoveInput) 
                    add=tuple(ids[n] for n in args.add), drop=tuple(ids[n] for n in args.drop),
                    partner=args.partner_league_team_id)
     try:
-        data = await move_test(league_info, move)
+        data = await move_test(league_info, move, league_now=league_now)
     except BadRequestError as e:
         raise BadRequestError(e.error_code, in_nba_ids(e.message, {v: k for k, v in ids.items()})) from None
     return tested(team_id, data)
 
 
-async def find_trades(team_id: int, league_info: LeagueInfo, args: FindTradesInput) -> dict[str, Any]:
+async def find_trades(team_id: int, league_info: LeagueInfo, args: FindTradesInput,
+                      league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     from services.league_moves_service import find_trades as finder
 
-    data = await finder(team_id, league_info, window=args.window, partner=args.partner_league_team_id)
+    data = await finder(team_id, league_info, window=args.window, partner=args.partner_league_team_id,
+                        league_now=league_now)
     return trades(team_id, data, args.limit)

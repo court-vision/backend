@@ -45,6 +45,7 @@ def _app() -> FastAPI:
         tasks.add_task(boom)
 
     @app.get("/health")
+    @app.post("/hardware")
     async def health():
         return {"ok": True}
 
@@ -163,6 +164,7 @@ def test_what_breaks_after_the_answer_isnt_the_answers(finished_requests):
 def test_health_polls_preflights_and_unmatched_paths_have_no_row(finished_requests):
     client = TestClient(_app())
     client.get("/health")
+    client.post("/hardware")
     client.options("/v1/things/7", headers={"Origin": "https://courtvision.dev",
                                             "Access-Control-Request-Method": "GET"})
     assert client.get("/wp-login.php").status_code == 404
