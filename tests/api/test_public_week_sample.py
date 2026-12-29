@@ -89,6 +89,24 @@ def test_a_finished_week_opens_from_its_record(client, asked):
     assert missing.status_code == 404 and missing.json()["error_code"] == "WEEK_NOT_FOUND"
 
 
+def test_the_football_sample_is_a_week_to_look_at(client, asked):
+    """One lineup day for the whole week, each game on a date of its own, and no send it takes."""
+    r = post(client, "/desk", sport="nfl")
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert (data["period"], data["periods"], data["today_day"]) == (10, [10], 0)
+    [board] = data["boards"]
+    assert (board["sport"], board["nba_date"], board["can_write"]) == ("nfl", "2026-11-10", False)
+    assert board["write_blocked_reason"] == "sport_not_supported"
+    [(_, sent)] = asked
+    assert sent["week"]["live"]["your_team"]["team_name"] == "Fourth and Long"
+    assert sent["desk"]["now"].startswith("2026-11-15T17:40") and "sample" not in sent["desk"]
+
+    for refused in ({"sent": [{"do": "protect", "player": KESSLER}]}, {"period": 1}):
+        assert post(client, "/desk", sport="nfl", **refused).status_code == 422
+    assert len(asked) == 1
+
+
 def test_the_market_weighs_who_is_left_and_a_day_s_own_players(client, asked):
     week = post(client, "/desk/market", sent=[{"do": "roster", "add": CAMARA, "drop": HART}]).json()["data"]
     assert len(week["pool"]) == 23 and CAMARA not in [f["player_id"] for f in week["pool"]]
