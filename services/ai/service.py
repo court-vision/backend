@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import anthropic
-from metrics_client import in_a_row, metric
+from metrics_client import in_a_row, metric, often
 
 from cv_core.errors import AppError, ProviderError, ProviderTimeout, ServiceUnavailableError
 from cv_core.nba_calendar import nba_date_et
@@ -31,13 +31,15 @@ from cv_core.schedule_service import get_season_bounds
 
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
+LOOK = ("AI_MISCONFIGURED is our key or our credit at Anthropic. AI_UNAVAILABLE, AI_BUSY and AI_TIMEOUT are most likely "
+        "Anthropic's side: look at status.claude.com. Anything else is ours: the point's detail names the turn in "
+        "usr.ai_turns, and the log has the rest.")
 CALLS = metric(
     "ai.call", "A turn of Dime's, or one read of the analyst's, from the question to the answer", subject="feature",
-    unit="ms", alert=in_a_row(
-        3, level="warning", title="Dime or the analyst isn't getting answers",
-        do="AI_MISCONFIGURED is our key or our credit at Anthropic. AI_UNAVAILABLE, AI_BUSY and AI_TIMEOUT are most "
-           "likely Anthropic's side: look at status.claude.com. Anything else is ours: the point's detail names the "
-           "turn in usr.ai_turns, and the log has the rest."))
+    unit="ms", alert=[
+        in_a_row(3, level="warning", title="Dime or the analyst isn't getting answers", do=LOOK),
+        often(5, of=20, level="warning", title="Dime or the analyst often gets no answer", do=LOOK),
+    ])
 OK, DECLINED = "ok", "AI_DECLINED"
 
 

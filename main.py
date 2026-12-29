@@ -4,6 +4,8 @@ from contextlib import asynccontextmanager
 
 import metrics_client
 from fastapi import FastAPI, APIRouter
+from metrics_client import hardware
+from metrics_client.asgi import when_asked
 from slowapi.errors import RateLimitExceeded
 
 # Apply NBA API patch early, before any nba_api imports elsewhere
@@ -223,3 +225,7 @@ async def ping():
 @app.get("/health")
 async def health():
     return await health_response()
+
+
+# How much memory and processor this container takes, all of its workers together: gofer's clock says when to look
+app.add_route("/hardware", when_asked(hardware.look), methods=["POST"], include_in_schema=False)

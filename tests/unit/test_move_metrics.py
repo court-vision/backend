@@ -81,15 +81,22 @@ def test_the_words_of_an_answer_are_not_recorded(status):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("error", [asyncio.CancelledError(), ProviderCapabilityMissing(FantasyProvider.YAHOO, "roster_changes")])
-def test_what_says_nothing_about_a_move_is_not_recorded(error):
-    assert sent(error) is None
+def test_a_move_that_was_never_sent_is_not_recorded():
+    assert sent(ProviderCapabilityMissing(FantasyProvider.YAHOO, "roster_changes")) is None
 
 
 @pytest.mark.unit
-def test_the_alert_needs_three_teams():
-    rule, = MOVES.said["rules"]
-    assert (rule["count"], rule["across"], rule["level"]) == (3, "team", "critical")
+def test_one_that_was_called_off_is_no_failure():
+    point = sent(asyncio.CancelledError())
+    assert (point["outcome"], point["why"]) == ("refused", "called off")
+
+
+@pytest.mark.unit
+def test_only_three_teams_in_a_row_are_critical():
+    in_a_row, often, slow = MOVES.said["rules"]
+    assert (in_a_row["count"], in_a_row["across"], in_a_row["level"]) == (3, "team", "critical")
+    assert (often["kind"], often["count"], often["of"], often["level"]) == ("often", 5, 20, "warning")
+    assert (slow["kind"], slow["limit"], slow["count"], slow["of"], slow["level"]) == ("over", 2000, 5, 10, "warning")
     assert MOVE_SHOWN.said["rules"][0]["level"] == "warning"
 
 
