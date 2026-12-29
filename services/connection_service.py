@@ -13,12 +13,12 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Literal, Optional
+from typing import Any, Collection, Literal, Optional
 
 from cv_core import crypto
 from cv_core.errors import BadRequestError, NotFoundError, ProviderAuthError, ServiceUnavailableError
 from cv_core.logging import get_logger
-from cv_core.sports import by_espn_game, get_sport
+from cv_core.sports import SportKey, by_espn_game, get_sport
 from db.base import run_db
 from schemas.common import ApiStatus
 from schemas.connections import (
@@ -428,8 +428,8 @@ class ConnectionService:
         return ProviderConnectionResp(status=ApiStatus.SUCCESS, message=message, data=view)
 
     @staticmethod
-    async def espn_teams(user_id: int, connection_id: int) -> EspnAccountTeamsResp:
-        """The fantasy basketball teams on a connected ESPN account, as ESPN lists
+    async def espn_teams(user_id: int, connection_id: int, sports: Collection[SportKey] = ("nba",)) -> EspnAccountTeamsResp:
+        """The fantasy teams of these sports on a connected ESPN account, as ESPN lists
         them, each marked with the Court Vision team already tracking it."""
         _require_store()
         secrets = await run_db(
@@ -441,7 +441,7 @@ class ConnectionService:
 
         fan = await EspnService.fetch_fan(secrets.get("espn_s2", ""), secrets.get("swid", ""))
         tracked = await run_db("connections.tracked_teams", _tracked_espn_teams, user_id)
-        teams = _mark_tracked(espn_fan_teams(fan), tracked)
+        teams = _mark_tracked([t for t in espn_fan_teams(fan) if t.sport in sports], tracked)
         return EspnAccountTeamsResp(
             status=ApiStatus.SUCCESS, message=f"Found {len(teams)} ESPN teams", data=teams
         )
