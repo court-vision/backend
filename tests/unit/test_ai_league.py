@@ -75,7 +75,7 @@ def test_get_league_reads_an_owned_team_s_league(owned, monkeypatch):
     assert not out.is_error, out.content
     body = json.loads(out.content)
     assert body["team_id"] == 21 and body["standings"][0]["mine"] is True
-    assert seen == {"roster_ids": [1, 4], "all_rosters": False, "day": date(2026, 11, 2)}
+    assert seen == {"roster_ids": [1, 4], "all_rosters": False, "day": date(2026, 11, 2), "league_now": None}
     assert owned == [21]
 
 

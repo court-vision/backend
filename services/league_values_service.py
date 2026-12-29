@@ -23,7 +23,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 from datetime import date
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from typestry import features
 
@@ -35,6 +35,9 @@ from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
 
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
+
 log = get_logger("league_values")
 
 # the free agents read and priced (they count in the ranks), and the most shown by default
@@ -42,13 +45,15 @@ FREE_AGENTS_READ = 150
 FREE_AGENTS_SHOWN = 50
 
 
-async def read_free_agents(league_info: LeagueInfo, count: int = FREE_AGENTS_READ) -> Optional[list]:
-    """ESPN's `count` most-owned free agents and waiver claims in the league, or None when
-    ESPN doesn't answer."""
+async def read_free_agents(league_info: LeagueInfo, count: int = FREE_AGENTS_READ, *,
+                           league_now: Optional[LeagueNow] = None) -> Optional[list]:
+    """ESPN's `count` most-owned free agents and waiver claims in the league (`league_now`'s, when
+    it is given), or None when ESPN doesn't answer."""
     from services.espn_service import EspnService
 
     try:
-        resp = await EspnService.get_free_agents(league_info.model_copy(update={"scoring_preview": None}), count)
+        resp = await EspnService.get_free_agents(league_info.model_copy(update={"scoring_preview": None}), count,
+                                                 league_now=league_now)
     except ProviderError as e:
         log.warning("league_values_free_agents_failed", league_id=league_info.league_id,
                     error_code=getattr(e, "error_code", None))
@@ -129,14 +134,16 @@ def notes_for(window: features.PricedWindow, snapshot_as_of: Optional[date], unp
 
 async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None,
                         first_matchup: Optional[int] = None, last_matchup: Optional[int] = None,
-                        free_agents: int = FREE_AGENTS_SHOWN, today: Optional[date] = None) -> dict[str, Any]:
+                        free_agents: int = FREE_AGENTS_SHOWN, today: Optional[date] = None,
+                        league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """The league's players priced over a window for one of the user's ESPN teams (see the
     module docstring)."""
     from services.espn_service import EspnService
     from services.matchup_days import fantasy_today
 
     lps.ensure_espn(league_info)
-    payload, listed = await asyncio.gather(lps.read_points_league(league_info), read_free_agents(league_info))
+    payload, listed = await asyncio.gather(lps.read_points_league(league_info, league_now=league_now),
+                                           read_free_agents(league_info, league_now=league_now))
     today = today or fantasy_today()
 
     me = EspnService.resolve_team(league_info, payload.get("teams") or [])

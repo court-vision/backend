@@ -20,6 +20,7 @@ import pytest
 from cv_core.errors import AppError, ProviderAuthError
 from core.settings import settings
 from schemas.lineup_editor import AcquisitionState
+from services import league_reader
 from services.ai import acting, autonomy, decisions, levels, proposals
 from services.lineup_editor_service import RosterWriteRejected
 from tests.ai_events import as_said
@@ -604,8 +605,8 @@ class TestLeagueLimits:
         async def autopilot_row(team_id):
             return pilot(ai_rows=["daily_actions"])
 
-        async def board(team, league_info, scoring_period_id=None):
-            reads.append(team.team_id)
+        async def board(team, league_info, scoring_period_id=None, *, league_now=None):
+            reads.append((team.team_id, league_now))
             if isinstance(h_board[0], Exception):
                 raise h_board[0]
             return h_board[0]
@@ -617,6 +618,9 @@ class TestLeagueLimits:
         h_board = [roster().model_copy(update={"acquisitions": AcquisitionState(per="matchup", limit=7, matchup_used=2)})]
         monkeypatch.setattr(acting, "_autopilot_row", autopilot_row)
         monkeypatch.setattr(acting, "policy_view", view)
+        async def ours(team):
+            return f"the league of team {team.team_id}"
+        monkeypatch.setattr(league_reader, "read", ours)
         monkeypatch.setattr(proposals, "_board", board)
         assert run(automations._autopilot(TEAM, LEAGUE)) == {"autopilot": {"policy": "..."}}
         assert seen[-1]["this_matchup"] == 7 and seen[-1]["left_this_matchup"] == 5
@@ -624,7 +628,7 @@ class TestLeagueLimits:
         assert run(automations._autopilot(TEAM, LEAGUE)) == {"autopilot": {"policy": "..."}}
         assert seen[-1] is None                        # policy_view says unread
         run(automations._autopilot(TEAM, None))
-        assert reads == [21, 21] and seen[-1] is None  # no league to read
+        assert reads == [(21, "the league of team 21")] * 2 and seen[-1] is None  # no league to read
 
 
 class TestAutoPause:

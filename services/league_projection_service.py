@@ -5,7 +5,8 @@ then the features service's league projection, priced by the pricing engine ther
 (`rust_answer`, `services.fantasy_client`). When the service can't answer, the desk shows
 the error (`fantasy_client.unavailable`).
 
-The read is the same one Dime's get_league makes with all rosters. Each rostered
+The read is the same one Dime's get_league makes with all rosters, and comes from our own
+copy of the league when the caller has it (services/league_reader.py). Each rostered
 player is priced by the engine under the league's own point weights: his line per game
 and his chance to play each game. One it doesn't carry (not on an NBA roster, no
 preseason projection) counts for no games, with no stored-stats value standing in (Rust
