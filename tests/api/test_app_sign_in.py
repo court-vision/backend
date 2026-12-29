@@ -54,6 +54,13 @@ def no_db(monkeypatch):
     monkeypatch.setattr(internal, "run_db", direct)
 
 
+@pytest.fixture
+def signed_in(authed_client, monkeypatch):
+    """A client signed in on the website, whose user is known without a table to look in."""
+    monkeypatch.setattr(deps, "_get_or_create_user_context", lambda clerk_user_id, email: deps.UserContext(user_id=11))
+    return authed_client
+
+
 def test_the_key_is_the_user_who_said_yes(phone, monkeypatch):
     from schemas.common import ApiStatus
     from schemas.team import TeamGetResp
@@ -104,16 +111,15 @@ def test_the_app_maps_crawl_writes_nothing_with_the_key_either(phone):
     assert (r.status_code, r.json()["error_code"]) == (403, "APP_MAP_READ_ONLY")
 
 
-def test_saying_yes_sends_the_page_to_the_app(authed_client, no_db, monkeypatch):
+def test_saying_yes_sends_the_page_to_the_app(signed_in, no_db, monkeypatch):
     allowed = []
 
     def allow(user_id, challenge, name):
         allowed.append((user_id, challenge, name))
         return "cvc_one+time"
 
-    monkeypatch.setattr(deps, "_get_or_create_user_context", lambda clerk_user_id, email: deps.UserContext(user_id=11))
     monkeypatch.setattr(app_sign_in, "allow", allow)
-    r = authed_client.post("/v1/internal/app/sign-ins", json={"challenge": CHALLENGE, "name": "iPhone"})
+    r = signed_in.post("/v1/internal/app/sign-ins", json={"challenge": CHALLENGE, "name": "iPhone"})
     assert r.status_code == 200
     assert r.headers["cache-control"] == "no-store"
     assert r.json()["data"] == {"return_to": "visionapp://signed-in?code=cvc_one%2Btime"}
@@ -121,8 +127,8 @@ def test_saying_yes_sends_the_page_to_the_app(authed_client, no_db, monkeypatch)
 
 
 @pytest.mark.parametrize("challenge", ["", CHALLENGE[:-1], CHALLENGE + "A", CHALLENGE[:-1] + "=", CHALLENGE + "\n"])
-def test_a_challenge_is_a_hash_and_nothing_else(authed_client, no_db, challenge):
-    r = authed_client.post("/v1/internal/app/sign-ins", json={"challenge": challenge})
+def test_a_challenge_is_a_hash_and_nothing_else(signed_in, no_db, challenge):
+    r = signed_in.post("/v1/internal/app/sign-ins", json={"challenge": challenge})
     assert r.status_code == 422
 
 
