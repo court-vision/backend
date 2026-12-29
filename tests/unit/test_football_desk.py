@@ -11,11 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 from freezegun import freeze_time
+from structlog.testing import capture_logs
 
 from cv_core.errors import BadRequestError
 from cv_core.sports import NFL
 from schemas.common import FantasyProvider, LeagueInfo
-from services import day_plan, lineup_read_service, lineup_snapshot_service, team_overview_service
+from services import availability_service, day_plan, lineup_read_service, lineup_snapshot_service, team_overview_service
 from services.ai import tools
 from services.espn_service import EspnService
 from services.lineup_planner import Move, PlannerPlayer, untouchable_slot_ids, validate_moves
@@ -112,6 +113,16 @@ def test_the_planner_is_told_footballs_slots():
     assert not untouchable_slot_ids(NFL) & NFL.active_slot_ids
 
 
+def test_a_sent_lineup_and_an_empty_seat_are_told_in_footballs_words():
+    from services import lineup_editor_service as editor
+
+    board = SimpleNamespace(sport="nfl", players=[SimpleNamespace(player_id=104, name="Player 104")])
+    (made,) = editor._describe([Move(104, 20, 23)], board)
+    assert (made.role, made.from_slot, made.to_slot) == ("start", "BE", "FLEX")
+    empty = SimpleNamespace(unfilled=[SimpleNamespace(player_id=103, name="Player 103", slot_id=6, reason="out")])
+    assert editor.unfilled_results(empty, NFL)[0].slot == "TE"
+
+
 # ---- a finished week --------------------------------------------------------
 
 
@@ -128,6 +139,17 @@ def test_the_week_under_way_is_no_history(espn):
 
 
 # ---- Dime -------------------------------------------------------------------
+
+
+def test_our_verdicts_are_never_asked_about_football_players(board, monkeypatch):
+    """They go by the NBA's ids, and a football player's could be somebody's there."""
+    async def today(ids, _day):
+        raise AssertionError(f"asked about {ids}")
+
+    monkeypatch.setattr(availability_service.AvailabilityService, "today", staticmethod(today))
+    with capture_logs() as logs:
+        assert asyncio.run(availability_service.board_verdicts(board, fl.WEEK_17)) is None
+    assert logs == []
 
 
 def test_dime_says_it_doesnt_know_football_yet(monkeypatch):

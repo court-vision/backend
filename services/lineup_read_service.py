@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional
 from cv_core.nba_calendar import EASTERN
 from cv_core.errors import BadRequestError
 from services.providers.capabilities import ProviderCapabilityMissing, espn_capabilities
+from services.providers.vocab import espn_injury_status
 from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
@@ -155,7 +156,7 @@ def parse_espn_lineup(
             lineup_slot_id=int(entry.get("lineupSlotId", 0)),
             eligible_slot_ids=tuple(int(s) for s in player.get("eligibleSlots") or []),
             injured=bool(player.get("injured", False)),
-            injury_status=player.get("injuryStatus") or entry.get("injuryStatus"),
+            injury_status=espn_injury_status(player, entry),
             lineup_locked=bool(pool.get("lineupLocked", False)),
             default_position_id=int(player["defaultPositionId"]) if player.get("defaultPositionId") is not None else None,
         ))

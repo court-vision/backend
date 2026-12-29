@@ -8,6 +8,7 @@ import pytest
 from fastapi.routing import APIRoute, iter_route_contexts
 
 from api import deps
+from cv_core.sports import NBA, NFL
 from tests.api.test_auth import _dependency_calls
 
 pytestmark = pytest.mark.api
@@ -64,10 +65,26 @@ def test_a_football_teams_page_is_told_so_in_words(authed_client, football_team)
     assert (body["error_code"], body["message"]) == ("SPORT_NOT_SUPPORTED", "This isn't there for football yet.")
 
 
-def test_the_sports_table_is_public(authed_client):
+def test_nobody_can_add_a_football_team_yet(authed_client, football_team, monkeypatch):
+    from services.team_service import TeamService
+
+    async def asked(*args, **kwargs):
+        raise AssertionError("ESPN was asked about a league that can't be added")
+    monkeypatch.setattr(TeamService, "_validate_league", staticmethod(asked))
+    league = {"provider": "espn", "sport": "nfl", "league_id": 77, "team_name": "Mine", "year": 2026}
+    for res in (authed_client.post("/v1/internal/teams/add", json={"league_info": league}),
+                authed_client.put("/v1/internal/teams/update", json={"team_id": 7, "league_info": league})):
+        assert (res.status_code, res.json()["error_code"], res.json()["message"]) == (
+            400, "SPORT_NOT_SUPPORTED", "Court Vision doesn't take football teams yet.")
+
+
+def test_the_sports_table_lists_what_is_on_offer(authed_client, monkeypatch):
     res = authed_client.get("/v1/sports")
     assert res.status_code == 200 and "max-age" in res.headers["cache-control"]
-    nba, nfl = res.json()["data"]
+    assert [s["key"] for s in res.json()["data"]] == ["nba"]
+
+    monkeypatch.setattr("services.sports.ON_OFFER", (NBA, NFL))
+    nba, nfl = authed_client.get("/v1/sports").json()["data"]
     assert (nba["key"], nba["lineup_period"], nba["flex_slot"]) == ("nba", "day", "UT")
     assert (nfl["key"], nfl["name"], nfl["league"], nfl["lineup_period"], nfl["flex_slot"]) == (
         "nfl", "Football", "NFL", "week", "FLEX")

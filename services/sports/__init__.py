@@ -14,6 +14,9 @@ ESPN's scoring period opens on. What differs between the sports is answered here
 
 `basketball` and `football` are the two. Nothing else in the services reads one sport's tables on behalf
 of code that serves both.
+
+`ON_OFFER` says which of them people can have a team of. A sport that isn't in it is built and tested, and
+nobody using the app meets it: its teams can't be added, and no list names it.
 """
 
 from __future__ import annotations
@@ -29,7 +32,15 @@ BASKETBALL = Basketball()
 FOOTBALL = Football()
 _FACTS: dict[str, SportFacts] = {NBA.key: BASKETBALL, NFL.key: FOOTBALL}
 
-__all__ = ["BASKETBALL", "FOOTBALL", "GameOn", "SportFacts", "facts_for", "facts_of"]
+#: The sports people can add a team of. Football waits for a season to be tried in (James, 2026-12-29).
+ON_OFFER: tuple[Sport, ...] = (NBA,)
+
+__all__ = ["BASKETBALL", "FOOTBALL", "ON_OFFER", "GameOn", "SportFacts", "facts_for", "facts_of", "on_offer"]
+
+
+def on_offer(sport: Sport | str | None) -> bool:
+    """Whether people can add a team of this sport."""
+    return (sport if isinstance(sport, Sport) else get_sport(sport)) in ON_OFFER
 
 
 def facts_for(sport: Sport | str | None) -> SportFacts:

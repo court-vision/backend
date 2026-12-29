@@ -30,6 +30,7 @@ from typing import Iterable, Mapping, Optional
 
 from peewee import JOIN, IntegrityError
 
+from api.deps import refuse_other_sports
 from cv_core.errors import BadRequestError, ConflictError, NotFoundError
 from db.base import db, db_operation
 from db.models.drafts import DraftPick, DraftSession
@@ -701,6 +702,7 @@ class DraftService:
             team = Team.get_or_none((Team.team_id == req.team_id) & (Team.user_id == user_id))
             if team is None:
                 raise NotFoundError("TEAM_NOT_FOUND", "Team not found")
+            refuse_other_sports(team)       # the board and the market are the NBA's, and so is an ESPN draft's number
             league = team.league if team.league_id is not None else None
 
         prefill = league_prefill(league)

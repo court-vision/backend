@@ -6,7 +6,7 @@ token. Its messages are its own contract's (`typestry.fantasy_writer`). Two
 routes, slot moves and add/drop, are both POSTs that ESPN executes immediately,
 so the client **never retries**: an ambiguous timeout, or an answer that isn't
 the writer's, is reported as unavailable and the caller re-reads the roster to
-learn what happened.
+learn what happened (`never_sent` tells the ones that need no look).
 
 `client_factory` exists for tests (an `httpx.AsyncClient` over a MockTransport).
 """

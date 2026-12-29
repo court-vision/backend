@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Optional
 
 from cv_core.logging import get_logger
+from cv_core.sports import sport_of
 from schemas.common import LeagueInfo
 
 log = get_logger(__name__)
@@ -128,7 +129,7 @@ def _league_key(league_info: LeagueInfo) -> tuple:
     """A league as one set of cookies reads it. The cookies are in the key, hashed, so what one
     account read is never handed to another."""
     who = hashlib.sha256(f"{league_info.swid or ''}|{league_info.espn_s2 or ''}".encode()).hexdigest()
-    return (int(league_info.year), int(league_info.league_id), who)
+    return (sport_of(league_info).key, int(league_info.year), int(league_info.league_id), who)
 
 
 def _ttl(period: int, today: int) -> float:

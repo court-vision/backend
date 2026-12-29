@@ -446,7 +446,7 @@ class DailyActionsService:
                 lineup=state, roster_version=state.roster_version, scoring_period_id=state.scoring_period_id,
                 nba_date=state.nba_date, can_write=state.can_write, write_blocked_reason=state.write_blocked_reason,
                 value_kind=state.players[0].value_kind if state.players else "fpts",
-                unfilled=unfilled_results(fill), actions=actions))
+                unfilled=unfilled_results(fill, sport_of(state)), actions=actions))
 
     @staticmethod
     async def read(team, league_info: LeagueInfo, *, fa_count: int = DEFAULT_FA_COUNT,
@@ -562,6 +562,6 @@ class DailyActionsService:
         return DailyActionsResp(status=ApiStatus.SUCCESS, message=message, data=DailyActionsData(
             lineup=state, roster_version=state.roster_version, scoring_period_id=state.scoring_period_id,
             nba_date=state.nba_date, can_write=state.can_write, write_blocked_reason=state.write_blocked_reason,
-            value_kind=value_kind, unfilled=unfilled_results(fill), actions=actions,
+            value_kind=value_kind, unfilled=unfilled_results(fill, sport_of(state)), actions=actions,
             streamers_error=streamers_error, adds_blocked=adds_blocked,
         ))

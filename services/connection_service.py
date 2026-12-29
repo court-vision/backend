@@ -35,6 +35,7 @@ from services import credential_service
 from services.espn_service import ESPN_ACCOUNT_NOT_FOUND, EspnService
 from services.team_service import _season_of
 from services.providers.http import LEAGUE_NOT_FOUND_CODE
+from services.sports import on_offer
 
 log = get_logger("connections")
 
@@ -430,7 +431,8 @@ class ConnectionService:
     @staticmethod
     async def espn_teams(user_id: int, connection_id: int, sports: Collection[SportKey] = ("nba",)) -> EspnAccountTeamsResp:
         """The fantasy teams of these sports on a connected ESPN account, as ESPN lists
-        them, each marked with the Court Vision team already tracking it."""
+        them, each marked with the Court Vision team already tracking it. A sport that
+        isn't on offer yet is left out, so nobody picks a team that can't be added."""
         _require_store()
         secrets = await run_db(
             "connections.load", credential_service.load_provider_tokens,
@@ -441,7 +443,7 @@ class ConnectionService:
 
         fan = await EspnService.fetch_fan(secrets.get("espn_s2", ""), secrets.get("swid", ""))
         tracked = await run_db("connections.tracked_teams", _tracked_espn_teams, user_id)
-        teams = _mark_tracked([t for t in espn_fan_teams(fan) if t.sport in sports], tracked)
+        teams = _mark_tracked([t for t in espn_fan_teams(fan) if t.sport in sports and on_offer(t.sport)], tracked)
         return EspnAccountTeamsResp(
             status=ApiStatus.SUCCESS, message=f"Found {len(teams)} ESPN teams", data=teams
         )

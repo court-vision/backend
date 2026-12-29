@@ -12,10 +12,13 @@ from freezegun import freeze_time
 
 from cv_core.sports import NBA, NFL
 from schemas.common import FantasyProvider, LeagueInfo
+from schemas.matchup import MatchupData, MatchupTeamResp
 from services import matchup_service, past_week_service, stream_rank, upcoming_week_service, week_desk
 from services.espn_service import EspnService
 from services.lineup_read_service import parse_espn_lineup, slot_rows
+from services.matchup_days import build_day
 from services.matchup_service import MatchupService
+from services.providers.vocab import espn_injury_status
 from services.scoring.providers.espn_settings import parse_espn_settings
 from services.scoring.resolver import resolve_scoring
 from services.sports import BASKETBALL, FOOTBALL, facts_for, facts_of
@@ -125,6 +128,15 @@ def test_a_side_is_settled_up_to_the_week_under_way():
     assert (FOOTBALL.settled(side, 17), FOOTBALL.scored(side, 17)) == (62.0, 26.0)
     assert FOOTBALL.settled(side, 16) == 0.0 and FOOTBALL.settled(side, None) is None
     assert BASKETBALL.settled(side, 17) is None                 # ours is the morning's snapshot
+
+
+def test_a_matchup_can_turn_on_a_hundredth():
+    from services import league_projection_service as projections
+
+    payload = {"status": {"currentMatchupPeriod": 15, "latestScoringPeriod": 17}, "schedule": [{
+        "matchupPeriodId": 15, "home": fl.side(1, 0, w16=62.04, w17=26.7), "away": fl.side(2, 0, w16=62.02, w17=26.7)}]}
+    assert projections.settled_scores(payload, FOOTBALL) == {1: 62.04, 2: 62.02}
+    assert FOOTBALL.score_decimals == 2 and projections.BASKETBALL.score_decimals == 1
 
 
 def test_a_week_is_worth_what_espn_counted_and_else_what_we_count():
@@ -249,9 +261,29 @@ def test_a_list_of_free_agents_is_counted_from_the_rounds_first_week():
 
     def a_week(sport):
         body = {"week": {"sport": sport, "matchup_period_start": "2026-12-22", "days": [
-            {"date": "2026-12-22", "day_index": 0}, {"date": "2026-12-29", "day_index": 7}]},
+            {"date": "2026-12-22", "day_index": 0}, {"date": "2026-12-29", "day_index": 1}]},
                 "boards": [], "live": None, "matchup": None}
         return SimpleNamespace(body=body)
 
     assert week_desk.in_week(a_week("nfl"), pool)["rows"][0]["game_days"] == [1]
     assert week_desk.in_week(a_week("nba"), pool) is pool
+
+
+def test_the_second_week_of_a_round_is_its_second_day():
+    """What indexes a matchup's days counts lineup days: seven days on is one step in football, seven in basketball."""
+    side = MatchupTeamResp(team_name="Ours", team_id=1, current_score=0, projected_score=0, roster=[])
+    md = MatchupData(sport="nfl", matchup_period=15, matchup_period_start="2026-12-22", matchup_period_end="2026-12-29",
+                     your_team=side, opponent_team=side, projected_winner="Ours", projected_margin=0)
+    first, second = dt.date(2026, 12, 22), dt.date(2026, 12, 29)
+
+    def index(sport):
+        scoring = SimpleNamespace(sport=sport, is_categories=False, format="points", strategy=None)
+        return build_day(md, second, first, first, {}, [], lambda p: None, scoring).day_index
+    assert (index(NFL), index(NBA)) == (1, 7)
+
+
+def test_a_defense_has_no_injury():
+    """ESPN keeps no status for a defense: his roster entry says NORMAL, which is no injury."""
+    assert espn_injury_status({}, {"injuryStatus": "NORMAL"}) is None
+    assert espn_injury_status({"injuryStatus": "OUT"}, {"injuryStatus": "NORMAL"}) == "OUT"
+    assert espn_injury_status({}, {"injuryStatus": "OUT"}) == "OUT"
