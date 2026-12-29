@@ -12,7 +12,6 @@ set up, can't answer, or answers something that can't be laid out, the board is 
 
 import asyncio
 import json
-from collections import deque
 from datetime import date, datetime
 from types import SimpleNamespace
 
@@ -29,7 +28,6 @@ from cv_core.db.models.nba.daily_rankings import BOARD_CATEGORIES, BOARD_POINTS
 from services import draft_board_engine as engine
 from services import draft_live
 from services import optimizer_client as oc
-from services import optimizer_shadows
 from services.draft_board_service import BoardSession, DraftBoardService, _Picks, _Priors, _SeasonReads
 from services.draft_in_season import DatedWeek
 from services.fantasy_weeks import SampleWeek
@@ -38,6 +36,7 @@ from services.scoring.models import StatLine
 from services.scoring.resolver import resolve_scoring
 
 from tests import features_standin
+from tests.features_standin import unanswered
 
 pytestmark = pytest.mark.unit
 
@@ -425,10 +424,9 @@ def test_a_category_board_carries_its_needs_and_punts():
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and the reads stubbed."""
+    """The service set up, and the reads stubbed."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
 
     async def run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
@@ -444,11 +442,7 @@ def board(**kwargs):
                                            **kwargs))
 
 
-def shadow_rows():
-    return [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)]
-
-
-def test_the_board_is_the_services_answer(service):
+def test_the_board_is_the_services_answer(service, measured):
     asked = features_standin.stand_in(service, {features.DRAFT_BOARD: answer()})
     resp = board()
 
@@ -457,7 +451,7 @@ def test_the_board_is_the_services_answer(service):
     # where the draft has got to is worked out from the room's picks before the service is asked
     assert (payload["room"]["front"], payload["room"]["my_next_pick"]) == (3, 8)
     assert [r.player_id for r in resp.data] == [ROOKIE, WEMBY, GUARD]
-    assert resp.meta.session_id == 7 and shadow_rows() == []
+    assert resp.meta.session_id == 7 and unanswered(measured) == []
 
 
 def test_a_player_only_the_engine_carries_is_read_and_asked_about_again(service):
@@ -494,17 +488,17 @@ def test_a_player_nobody_can_name_is_left_off_without_a_second_ask(service):
     assert NEWCOMER not in {r.player_id for r in resp.data}
 
 
-def no_board(logs):
+def no_board(logs, measured):
     """What a board nobody could work out leaves behind: one logged failure, with the room it was
-    for, and one failed row for the dashboard."""
+    for, and one failed question for the dashboard."""
     [failure] = [entry for entry in logs if entry["event"] == "optimizer_answer_failed"]
     assert (failure["endpoint"], failure["session_id"]) == ("draft_board", 7)
-    assert shadow_rows() == [("draft_board", "failed")]
+    assert unanswered(measured) == [("draft_board", "failed")]
     return failure
 
 
 @pytest.mark.parametrize("bad_id", ["9", None, True, 9.5])
-def test_a_second_answer_is_checked_like_the_first(service, bad_id):
+def test_a_second_answer_is_checked_like_the_first(service, bad_id, measured):
     """The second ask's answer is held to the contract like the first: a row whose id is no whole
     number fails the board, where a name lookup would have dropped the row without a word."""
     first = answer()
@@ -522,7 +516,7 @@ def test_a_second_answer_is_checked_like_the_first(service, bad_id):
 
     assert answers == []
     assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
-    no_board(logs)
+    no_board(logs, measured)
 
 
 @pytest.mark.parametrize("failure", [
@@ -534,13 +528,13 @@ def test_a_second_answer_is_checked_like_the_first(service, bad_id):
     httpx.HTTPStatusError("400", request=httpx.Request("POST", "http://features.test/v1/draft/board"),
                           response=httpx.Response(400, json={"error": "no", "code": "DRAFT_BAD_REQUEST"})),
 ])
-def test_a_board_the_service_cant_answer_is_an_error(service, failure):
+def test_a_board_the_service_cant_answer_is_an_error(service, failure, measured):
     features_standin.stand_in(service, {features.DRAFT_BOARD: failure})
     with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
         board()
 
     assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
-    no_board(logs)
+    no_board(logs, measured)
 
 
 @pytest.mark.parametrize("broken", [
@@ -552,16 +546,16 @@ def test_a_board_the_service_cant_answer_is_an_error(service, failure):
     {"players": [{"cv_rank": 1, "value": 55.2}]},       # a row that names nobody
     {"players": ["Victor Wembanyama"]},                 # a row that is no row
 ])
-def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken):
+def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken, measured):
     features_standin.says(service, answer(**broken))
     with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
         board()
 
     assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
-    no_board(logs)
+    no_board(logs, measured)
 
 
-def test_without_the_service_the_board_is_an_error_and_nothing_is_asked(service):
+def test_without_the_service_the_board_is_an_error_and_nothing_is_asked(service, measured):
     service.setattr(oc, "FEATURES_SERVER_ENDPOINT", "")
     features_standin.stand_in(service, {})
 
@@ -569,7 +563,7 @@ def test_without_the_service_the_board_is_an_error_and_nothing_is_asked(service)
         board()
 
     assert (raised.value.error_code, raised.value.status_code) == ("PRICING_UNAVAILABLE", 503)
-    assert "isn't set up" in no_board(logs)["detail"]
+    assert "isn't set up" in no_board(logs, measured)["detail"]
 
 
 # ---- the stand-in the room tests read a board from, by hand -------------------------------------

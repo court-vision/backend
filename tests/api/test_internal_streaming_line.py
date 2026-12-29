@@ -54,7 +54,8 @@ def test_the_line_answers_for_an_owned_team_over_the_window_asked(authed_client,
     assert res.status_code == 200
     body = res.json()
     assert body["status"] == "success" and body["data"]["matchups"][0]["lanes"][0]["gain"] == 60.0
-    assert seen == {"window": "playoffs", "first_matchup": None, "last_matchup": None, "team_id": 7, "league_id": 1}
+    assert seen == {"window": "playoffs", "first_matchup": None, "last_matchup": None, "league_now": None,
+                    "team_id": 7, "league_id": 1}
     assert authed_client.get("/v1/internal/teams/7/league/streaming-line?window=someday").status_code == 422
 
 

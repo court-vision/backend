@@ -62,7 +62,7 @@ def test_values_answer_for_an_owned_team_over_the_window_asked(authed_client, as
     body = res.json()
     assert body["status"] == "success"
     assert seen == {"window": "playoffs", "first_matchup": None, "last_matchup": None, "free_agents": 25,
-                    "league_id": 1}
+                    "league_now": None, "league_id": 1}
     assert body["data"]["players"][0]["started"] == 781.0 and body["data"]["tiers"][0]["average"] == 640.0
     assert body["data"]["edge"]["total"] == 141.0 and body["data"]["tracks"][0]["id"] == "bench"
 

@@ -1,13 +1,13 @@
 """
 Dime's read of the league's add limit (James, 2026-11-15): how many adds the team's league
-allows this matchup and how many the team has made, straight from ESPN.
+allows this matchup and how many the team has made, as ESPN counts them.
 
 ESPN's counter (`transactionCounter.matchupAcquisitionTotals`) counts every add the team
 makes, wherever it is made: ESPN's own app and site, the Week desk, a stream lane, a
 scheduled pickup or Dime. ESPN sends no total: a per-game-day limit's total is counted on
-ESPN's own schedule (services/acquisitions.py), so this is the board's read, made fresh for
-every call. Pickups still waiting to be made take adds the counter doesn't show yet, so they
-are counted beside it.
+ESPN's own schedule (services/acquisitions.py), so this is the board's read, as ESPN has it
+at every call (services/league_reader.py). Pickups still waiting to be made take adds the
+counter doesn't show yet, so they are counted beside it.
 
 The tool definition is appended to `AGENT_TOOLS` after the draft recap's and never
 reordered: the list is a cached prefix.
@@ -57,7 +57,8 @@ GET_ADD_LIMITS: dict[str, Any] = {
 
 
 async def get_add_limits(team: Any, league_info: LeagueInfo) -> dict[str, Any]:
-    """The league's add limit and the team's use of it this matchup, off a fresh ESPN board."""
+    """The league's add limit and the team's use of it this matchup, off the board as ESPN has it now."""
+    from services import league_reader
     from services.ai import acting
     from services.lineup_editor_service import _roster_slots
     from services.providers import get_provider_adapter
@@ -69,7 +70,7 @@ async def get_add_limits(team: Any, league_info: LeagueInfo) -> dict[str, Any]:
     # is then counted twice (too few left), never missed (too many)
     pending = await acting._pending_days(team.team_id)
     board = await get_provider_adapter(league_info.provider).read_lineup(
-        team.team_id, league_info, fallback_slot_counts=_roster_slots(team))
+        team.team_id, league_info, fallback_slot_counts=_roster_slots(team), league_now=await league_reader.read(team))
     acq = board.acquisitions
     if acq is None:
         return {"team_id": team.team_id, **acting.LIMITS_UNREAD}

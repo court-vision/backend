@@ -25,7 +25,7 @@ features service). `add_values` gives such a board the prices a full read would 
 carried, for when it is handed back to the client after all.
 
 A caller that has read the league from our own copy (services/league_reader.py) passes it as
-`league_now`: today's board and tomorrow's are parsed from it, and ESPN isn't read.
+`league_now`: today's board is parsed from it, and a later day's when the copy can tell it, and ESPN isn't read.
 """
 
 from __future__ import annotations
@@ -318,7 +318,8 @@ class LineupReadService:
 
         payload = None
         if league_now is not None:
-            payload = league_now.payload if scoring_period_id is None else await league_now.next_day(scoring_period_id)
+            payload = (league_now.payload if scoring_period_id is None
+                       else await league_now.day(scoring_period_id, league_info.espn_team_id))
         if payload is None:
             league_now = None
             payload = await _ask_espn(team_id, league_info, scoring_period_id)

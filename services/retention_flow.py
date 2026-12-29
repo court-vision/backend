@@ -27,7 +27,7 @@ def next_sweep(now: datetime) -> datetime:
 
 
 async def sweep() -> RetentionAnswer:
-    rows = await questions.redact_expired("flow")
+    rows = await questions.redact_expired()
     await run_db("guests.drop_idle", guests.drop_idle)
     return RetentionAnswer(redacted=rows, due_at=next_sweep(datetime.now(timezone.utc)))
 

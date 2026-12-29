@@ -642,7 +642,7 @@ def auto(monkeypatch, planner):
 
     planner.asked = serve(monkeypatch, {features.TERMINAL_PLAN: answer})
 
-    async def plan_today(team, league_info):
+    async def plan_today(team, league_info, *, league_now=None):
         seen.fills += 1
         if isinstance(seen.fill, Exception):
             raise seen.fill

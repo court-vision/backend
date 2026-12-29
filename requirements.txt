@@ -40,14 +40,14 @@ nba_api==1.9.0
 curl_cffi==0.7.4
 
 # Auth / Security
-cv-core @ https://github.com/court-vision/cv-core/archive/816a96c2c07174e2cdc5cf66bea929694058e25e.tar.gz
+cv-core @ https://github.com/court-vision/cv-core/archive/31f2caec7293ead00232c13a0c44b1a26a9d6885.tar.gz
 # The shape of every message that crosses a service: the features service's, generated from the
 # contract its CI publishes (services/fantasy_client.py). A field changes in features, never here;
 # this pin moves to read it
-typestry @ https://github.com/court-vision/typestry/archive/a25d25db563e1106c25a1daa18c8d84221b2a814.tar.gz
+typestry @ https://github.com/court-vision/typestry/archive/d534c9d20a7063d60bbdf0167428373ec87911f8.tar.gz
 # What we measure, sent to the metrics proxy (services/move_metrics.py). It takes its messages from
 # typestry too, so the pin above has to be a commit that has the `metrics` contract
-metrics-client @ https://github.com/court-vision/moxie/archive/724de984d5d5463c269f745acefaa980a09a0db9.tar.gz#subdirectory=clients/python
+metrics-client @ https://github.com/court-vision/moxie/archive/d0f2c1b80a06f6db3b97efaa47d05749551f4828.tar.gz#subdirectory=clients/python
 cryptography==50.0.0
 PyJWT==2.15.1
 cffi==2.0.0

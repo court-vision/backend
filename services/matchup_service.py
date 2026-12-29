@@ -1,6 +1,6 @@
 from datetime import date as date_type, datetime
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from core.live_age import live_age_ms
 from cv_core.logging import get_logger
@@ -196,6 +196,7 @@ class MatchupService(MatchupHistoryService):
         user_id: int,
         team_id: int,
         reuse_from: int | None = None,
+        read_league: "Callable[[], Awaitable[Optional[LeagueNow]]] | None" = None,
     ) -> LiveMatchupResp:
         """
         Get the current matchup augmented with live in-game stats per player.
@@ -206,18 +207,21 @@ class MatchupService(MatchupHistoryService):
         `reuse_from` is the `provider_read_ms` of the answer the caller already
         holds: given, the provider read behind this answer may be one made in
         the last few seconds (services/matchup_hold.py). The box scores on top
-        are read now either way.
+        are read now either way. `read_league` reads the league from our own copy
+        (services/league_reader.py): asked when no read is kept, and ESPN is read
+        only when it has none.
         """
         # Step 1: Fetch the provider — always the default (current) scoring
         # period. We trust whatever it returns as the current roster and lineup.
         kept = matchup_hold.reusable(user_id, team_id, reuse_from)
         if kept is None:
-            epoch = matchup_hold.reading()
-            matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season")
+            league_now = await read_league() if read_league is not None else None
+            epoch = matchup_hold.reading() if league_now is None else league_now.epoch
+            matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season", league_now=league_now)
 
             if matchup.status != ApiStatus.SUCCESS or not matchup.data:
                 return LiveMatchupResp(status=matchup.status, message=matchup.message, data=None)
-            kept = matchup_hold.keep(user_id, team_id, matchup, epoch)
+            kept = matchup_hold.keep(user_id, team_id, matchup, epoch, as_of=league_now.checked_at if league_now else None)
         matchup = kept.matchup
 
         espn_matchup_period = matchup.data.matchup_period

@@ -16,7 +16,7 @@ from services.league_moves import Move
 from services.league_moves_service import find_trades, move_test
 from services.league_values_service import FREE_AGENTS_READ, FREE_AGENTS_SHOWN, league_values
 from services.streaming_line_service import streaming_line
-from services import team_overview_service
+from services import league_reader, team_overview_service
 from api.deps import UserContext, OwnedTeamContext, get_db_user, get_owned_team, load_owned_league_info
 from core.responses import respond
 
@@ -67,7 +67,7 @@ async def get_team_league_projections(team: OwnedTeamContext = Depends(get_owned
     """Every roster in the team's league projected under the league's scoring, the league's
     projections as the team's benchmark, and playoff odds (ESPN points leagues)."""
     league_info = await load_owned_league_info(team)
-    data = await league_projection(league_info)
+    data = await league_projection(league_info, league_now=await league_reader.read(team))
     return respond(LeagueProjectionResp(status=ApiStatus.SUCCESS, message="League projected", data=data))
 
 
@@ -85,7 +85,8 @@ async def get_team_league_values(
     roster's tiers against the league's (ESPN points leagues)."""
     league_info = await load_owned_league_info(team)
     data = await league_values(league_info, window=window, first_matchup=first_matchup,
-                               last_matchup=last_matchup, free_agents=free_agents)
+                               last_matchup=last_matchup, free_agents=free_agents,
+                               league_now=await league_reader.read(team))
     return respond(LeagueValuesResp(status=ApiStatus.SUCCESS, message="League priced", data=data))
 
 
@@ -101,7 +102,7 @@ async def get_team_streaming_line(
     to four matchups (ESPN points leagues)."""
     league_info = await load_owned_league_info(team)
     data = await streaming_line(team.team_id, league_info, window=window, first_matchup=first_matchup,
-                                last_matchup=last_matchup)
+                                last_matchup=last_matchup, league_now=await league_reader.read(team))
     return respond(StreamingLineResp(status=ApiStatus.SUCCESS, message="Streaming line worked out", data=data))
 
 
@@ -113,7 +114,7 @@ async def test_team_league_move(req: LeagueMoveReq, team: OwnedTeamContext = Dep
     league_info = await load_owned_league_info(team)
     move = Move(give=tuple(req.give), get=tuple(req.get), add=tuple(req.add), drop=tuple(req.drop),
                 partner=req.partner_league_team_id)
-    data = await move_test(league_info, move)
+    data = await move_test(league_info, move, league_now=await league_reader.read(team))
     return respond(LeagueMoveTestResp(status=ApiStatus.SUCCESS, message="Move tested", data=data))
 
 
@@ -130,7 +131,7 @@ async def get_team_league_trades(
     leagues). Never sends a trade."""
     league_info = await load_owned_league_info(team)
     data = await find_trades(team.team_id, league_info, window=window, first_matchup=first_matchup,
-                             last_matchup=last_matchup, partner=partner)
+                             last_matchup=last_matchup, partner=partner, league_now=await league_reader.read(team))
     return respond(LeagueTradesResp(status=ApiStatus.SUCCESS, message=f"{len(data['trades'])} trade(s) found",
                                     data=data))
 

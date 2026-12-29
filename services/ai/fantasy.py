@@ -27,7 +27,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Iterable, Literal, Mapping, Optional, Sequence
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -87,6 +87,9 @@ from services.stream_value import (
     category_rate,
 )
 from cv_core.espn_vocab import normalize_nba_abbrev
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 log = get_logger("ai.fantasy")
 
@@ -340,14 +343,15 @@ async def _add_prices(league_info: LeagueInfo, team_id: int, adds: Sequence[_Ide
 
 
 async def project_matchup(user_id: int, team: Any, league_info: LeagueInfo, args: ProjectMatchupInput,
-                          now: Optional[datetime] = None, *, caller: str = "project_matchup") -> dict[str, Any]:
+                          now: Optional[datetime] = None, *, caller: str = "project_matchup",
+                          league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """Each game is priced by the features service (`services.matchup_whatif`, both sides alike): in a
     points league at the pricing engine's expected points, in a category league as the night's line
     times the chance he plays it (each category's totals, the records and the races' win chance).
     Nothing works the figures out in Python: without the service the what-if is an error. The adds'
     per-game figures are the engine's too (`_add_prices`), 0 for one it doesn't price."""
     now = now or datetime.now(timezone.utc)
-    resp = await MatchupService.get_matchup_by_team_id(user_id, team.team_id, args.window)
+    resp = await MatchupService.get_matchup_by_team_id(user_id, team.team_id, args.window, league_now=league_now)
     md = resp.data
     if md is None:
         return {"team_id": team.team_id, "projection": None, "note": resp.message or "No current matchup"}
@@ -748,13 +752,15 @@ def _category_values(key: str, espn_ids: list[int]) -> _Valued:
 
 
 async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: PlanStreamsInput,
-                       now: Optional[datetime] = None) -> dict[str, Any]:
+                       now: Optional[datetime] = None, *,
+                       league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     now = now or datetime.now(timezone.utc)
     adapter = get_provider_adapter(league_info.provider)
     if not adapter.capabilities(league_info).transactions:
         raise AppError("AI_PROVIDER_UNSUPPORTED",
                        "Stream plans need an ESPN league: Court Vision can't plan adds and drops for this provider yet")
-    board = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team))
+    board = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team),
+                                      league_now=league_now)
     period, base_date = StreamLaneService._board_today(board)
     end_period, end_date = StreamLaneService._end_period(board)
     today = (await run_db("ai.lane_today", _days, period, period, period, base_date))[0]
@@ -807,7 +813,7 @@ async def plan_streams(user_id: int, team: Any, league_info: LeagueInfo, args: P
         if not scoring.is_categories:
             valued = _Valued(None, LEAGUE, [], ["'matchup' is a categories-league value; this is a points league, so players are valued as 'league'."])
         else:
-            md = (await MatchupService.get_matchup_by_team_id(user_id, team.team_id)).data
+            md = (await MatchupService.get_matchup_by_team_id(user_id, team.team_id, league_now=league_now)).data
             items = md.projected_category_comparison.items if md and md.projected_category_comparison else []
             margins = {c.key: (c.you, c.opp, c.higher_is_better) for c in items}
             games = sum(len(d.teams) for d in days) / NBA_TEAMS

@@ -11,7 +11,8 @@ The backend only reads and lays out, the way the board does since step 5a:
 - The service values the pool on the board's ladder and answers every pick, seat and standing
   (`typestry.features.RecapAnswer`): each pick's value against the board and against ESPN's, the seats'
   grades and the projected standings.
-- `response_of` lays the answer out: the picks' own columns, names and ESPN ids, the meta.
+- `check` holds the answer to the picks sent, and `response_of` lays it out: the picks' own columns, names and ESPN
+  ids, the meta.
 
 `recap` is the whole trip. No Python works a recap out since step 5d: when the service isn't set
 up, can't answer, or answers something that can't be laid out, `recap` raises
@@ -104,13 +105,32 @@ def request_of(
     }
 
 
+def check(session: "OwnedDraftSessionContext", picks: list[RecapPick], answer: features.RecapAnswer) -> None:
+    """Raises ValueError on an answer that is not of the picks sent, or of the seats that made them."""
+    if len(answer["picks"]) != len(picks):
+        raise ValueError(f"a draft recap of {len(answer['picks'])} picks for {len(picks)} sent")
+    for pick, found in zip(ordered(picks), answer["picks"]):
+        if found["overall_pick"] != pick.overall_pick or found["player_id"] != pick.player_id:
+            raise ValueError(f"the recap answered pick {found['overall_pick']} where pick {pick.overall_pick} was sent")
+    # Who sat where is the room's own fact: the seats are the seats that picked, each once, and the
+    # user's is the one the room says is theirs (their slot, or with none the seat whose picks are theirs)
+    slots = sorted({pick.slot for pick in picks if pick.slot is not None})
+    if sorted(seat["slot"] for seat in answer["seats"]) != slots:
+        raise ValueError("a recap whose seats are not the seats that picked")
+    for seat in answer["seats"]:
+        mine = (seat["slot"] == session.my_slot if session.my_slot is not None
+                else any(pick.by_me for pick in picks if pick.slot == seat["slot"]))
+        if seat["is_me"] != mine:
+            raise ValueError(f"a recap that takes seat {seat['slot']} for the wrong side")
+    if sorted(standing["slot"] for standing in answer["standings"]) != slots:
+        raise ValueError("a recap whose standings are not of the seats that picked")
+
+
 def response_of(
     scoring: "ResolvedScoring", session: "OwnedDraftSessionContext", facts: BoardFacts, picks: list[RecapPick],
     answer: features.RecapAnswer,
 ) -> DraftRecapResp:
-    """The service's answer laid out as the recap's rows. Raises on one that is not of the picks sent."""
-    if len(answer["picks"]) != len(picks):
-        raise ValueError(f"a draft recap of {len(answer['picks'])} picks for {len(picks)} sent")
+    """The service's answer, which `check` has passed, laid out as the recap's rows."""
     rank_type = rank_type_for(scoring.is_categories)
     grade_basis, grade_basis_reason = grade_basis_for(
         scoring.league, session.espn_league_id, facts.market, rank_type, session.draft_type
@@ -119,8 +139,6 @@ def response_of(
 
     rows = []
     for pick, found in zip(ordered(picks), answer["picks"]):
-        if found["overall_pick"] != pick.overall_pick or found["player_id"] != pick.player_id:
-            raise ValueError(f"the recap answered pick {found['overall_pick']} where pick {pick.overall_pick} was sent")
         # A player the pool values is named as the board names him; anyone else by the pick itself
         named = facts.names.get(pick.player_id) if pick.player_id is not None and found["value"] is not None else None
         name, espn_id = named or (None, None)
@@ -149,16 +167,6 @@ def response_of(
         ))
 
     seats = [RecapSeatResp.model_validate(seat) for seat in answer["seats"]]
-    # Who sat where is the room's own fact: the seats are the seats that picked, each once, and the
-    # user's is the one the room says is theirs (their slot, or with none the seat whose picks are theirs)
-    slots = sorted({pick.slot for pick in picks if pick.slot is not None})
-    if sorted(seat.slot for seat in seats) != slots:
-        raise ValueError("a recap whose seats are not the seats that picked")
-    for seat in seats:
-        mine = (seat.slot == session.my_slot if session.my_slot is not None
-                else any(pick.by_me for pick in picks if pick.slot == seat.slot))
-        if seat.is_me != mine:
-            raise ValueError(f"a recap that takes seat {seat.slot} for the wrong side")
     standings = [
         RecapStandingResp(
             slot=standing["slot"],
@@ -172,8 +180,6 @@ def response_of(
         )
         for standing in answer["standings"]
     ]
-    if sorted(standing.slot for standing in standings) != slots:
-        raise ValueError("a recap whose standings are not of the seats that picked")
 
     league_size = session.league_size
     total_picks = league_size * session.rounds if league_size and session.rounds else None
@@ -223,8 +229,9 @@ async def recap(scoring: "ResolvedScoring", session: "OwnedDraftSessionContext")
     context = {"session_id": session.session_id}
     facts, picks = await db_base.run_db("draft_recap.facts", fetch, session.session_id)
     body = await run_cpu("draft_recap.request", request_of, scoring, session, facts, picks)
-    laid: list[DraftRecapResp] = []
-    await asyncio.to_thread(
-        fantasy_client.answer, features.DRAFT_RECAP, body, context,
-        check=lambda found: laid.append(response_of(scoring, session, facts, picks, found)))
-    return laid[0]
+    answer = await asyncio.to_thread(fantasy_client.answer, features.DRAFT_RECAP, body, context,
+                                     check=lambda found: check(session, picks, found))
+    try:
+        return await run_cpu("draft_recap.layout", response_of, scoring, session, facts, picks, answer)
+    except (KeyError, TypeError, ValueError, OverflowError) as exc:
+        raise fantasy_client.failed_here(features.DRAFT_RECAP.name, exc, context) from None

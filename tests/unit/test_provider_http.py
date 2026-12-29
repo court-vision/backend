@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 import pytest_asyncio
+from metrics_client import recording
 from structlog.testing import capture_logs
 
 from core import guests
@@ -204,6 +205,36 @@ async def test_exhausted_retries_map_to_typed_errors(http):
     with pytest.raises(ProviderTimeout) as excinfo:
         await provider_http.provider_get("espn", URL)
     assert excinfo.value.status_code == 504 and len(http.calls) == 2
+
+
+async def read(http, *answers, cookies=None):
+    """The one point of a read that got these answers, and nothing of what they said."""
+    http.queue = list(answers)
+    with recording() as points:
+        try:
+            await provider_http.provider_get("espn", URL, expect_key="teams", cookies=cookies)
+        except (BadRequestError, ProviderAuthError, ProviderError):
+            pass
+    (point,) = points
+    assert (point["metric"], point["subject"]) == ("provider.read", "espn") and point["value"] >= 0
+    assert "labels" not in point and "detail" not in point
+    return point["outcome"], point.get("why")
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_how_a_read_ends_is_measured(http):
+    assert await read(http, response(200, {"teams": []})) == ("ok", None)
+    assert await read(http, response(503), response(200, {"teams": []})) == ("ok", None)     # one read, tried twice
+    # A normal no: an ended sign-in, a league that isn't there
+    assert await read(http, response(401, "nope"), cookies={"espn_s2": "s", "SWID": "w"}) == ("refused", "SignInRefused")
+    assert await read(http, response(404)) == ("refused", "BadRequestError")
+    assert await read(http, response(500), response(502)) == ("failed", "PROVIDER_UNAVAILABLE")
+    assert await read(http, response(429)) == ("failed", "PROVIDER_UNAVAILABLE")
+    assert await read(http, httpx.ReadTimeout("slow"), httpx.ReadTimeout("slow")) == ("failed", "PROVIDER_TIMEOUT")
+    # It answers, and not what we read it for: the sign that a provider changed something
+    assert await read(http, response(200, {"details": "Wembanyama"})) == ("failed", "PROVIDER_BAD_RESPONSE")
+    assert await read(http, response(200, "<html>")) == ("failed", "PROVIDER_BAD_RESPONSE")
 
 
 @pytest.mark.unit

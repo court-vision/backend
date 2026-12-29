@@ -58,7 +58,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Collection, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Collection, Optional, Sequence
 
 from peewee import fn
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -96,6 +96,9 @@ from services.roster_transaction_service import (
 )
 from services.scheduled_pickup_service import et_at, rollover_at
 from cv_core.espn_vocab import POSITION_MAP
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 log = get_logger("ai.proposals")
 
@@ -659,14 +662,16 @@ async def _problems(team: Any, league_info: LeagueInfo, state: LineupState, kind
     return problems
 
 
-async def _board(team: Any, league_info: LeagueInfo, scoring_period_id: Optional[int] = None) -> LineupState:
-    """Today's board, or a later ESPN day's when `scoring_period_id` names one."""
+async def _board(team: Any, league_info: LeagueInfo, scoring_period_id: Optional[int] = None, *,
+                 league_now: Optional[LeagueNow] = None) -> LineupState:
+    """Today's board, or a later ESPN day's when `scoring_period_id` names one: from our copy of the league
+    when `league_now` is given, which only a caller that shows it does. What checks or sends a move reads ESPN."""
     adapter = get_provider_adapter(league_info.provider)
     if league_info.provider != FantasyProvider.ESPN or not adapter.capabilities(league_info).transactions:
         raise AppError("AI_PROVIDER_UNSUPPORTED",
                        "Chips need an ESPN team: Court Vision can't make roster changes for this provider yet")
     state = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team),
-                                      scoring_period_id=scoring_period_id)
+                                      scoring_period_id=scoring_period_id, league_now=league_now)
     if state.scoring_period_id is None or not state.nba_date:
         raise AppError("AI_PROPOSAL_INVALID", "ESPN reports no current day for this league")
     return state
@@ -784,11 +789,12 @@ class _DayBoard:
     dropped: frozenset[int] = frozenset()
 
 
-async def _day_board(team: Any, league_info: LeagueInfo, day: Optional[int]) -> _DayBoard:
+async def _day_board(team: Any, league_info: LeagueInfo, day: Optional[int], *,
+                     league_now: Optional[LeagueNow] = None) -> _DayBoard:
     """The board a lineup read or proposal is for: today's, or a later matchup day's (ESPN keeps one
     lineup per day, and a later day's is set now). Today's board is read first, for ESPN's day; a
     later day's period is counted from it, as the Week desk's day tabs do."""
-    state = await _board(team, league_info)
+    state = await _board(team, league_info, league_now=league_now)
     today = schedule_service.get_nba_today()
     week = schedule_service.get_current_matchup(today)
     if week is None:
@@ -806,9 +812,10 @@ async def _day_board(team: Any, league_info: LeagueInfo, day: Optional[int]) -> 
     board_date = date.fromisoformat(state.nba_date)
     period = state.scoring_period_id + (nba_date - board_date).days
     if nba_date != board_date:
-        state = await _board(team, league_info, scoring_period_id=period)
+        state = await _board(team, league_info, scoring_period_id=period, league_now=league_now)
         return _DayBoard(index, today_index, nba_date, period, state)
-    dropped = await flagged_drops.read(team.team_id, league_info, state, slots=_roster_slots(team))
+    dropped = await flagged_drops.read(team.team_id, league_info, state, slots=_roster_slots(team),
+                                       league_now=league_now)
     return _DayBoard(index, today_index, nba_date, period, flagged_drops.held(state, dropped), dropped)
 
 
@@ -905,8 +912,9 @@ async def verdicts_on(board: _DayBoard) -> Optional[dict[int, tuple[str, Optiona
     return await board_verdicts(board.state, board.nba_date, context={"caller": "dime_lineup"})
 
 
-async def get_lineup(team: Any, league_info: LeagueInfo, args: GetLineupInput) -> dict[str, Any]:
-    board = await _day_board(team, league_info, args.day)
+async def get_lineup(team: Any, league_info: LeagueInfo, args: GetLineupInput,
+                     league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
+    board = await _day_board(team, league_info, args.day, league_now=league_now)
     prices = await ai_prices.roster_prices(league_info, team.team_id,
                                            [p.nba_player_id for p in board.state.players], days=[board.nba_date])
     holds = await steering.holds_for(team.team_id)
