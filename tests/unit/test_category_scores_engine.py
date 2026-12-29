@@ -14,7 +14,6 @@ stand-in (`answer`, and `tests.features_standin.stats_categories`).
 
 import asyncio
 import json
-from collections import deque
 from dataclasses import replace
 from datetime import date, datetime
 from types import SimpleNamespace
@@ -31,7 +30,6 @@ from db import base as db_base
 from schemas.common import ApiStatus
 from services import category_scores_engine as engine
 from services import optimizer_client as oc
-from services import optimizer_shadows
 from services import player_value_service as pvs
 from services.ai import fantasy
 from services.player_value_service import PlayerValueService, ValueResult
@@ -43,6 +41,7 @@ from services import streamer_service
 from services.streamer_service import StreamerService
 
 from tests import features_standin
+from tests.features_standin import unanswered
 
 
 pytestmark = pytest.mark.unit
@@ -200,10 +199,9 @@ def test_a_whole_answer_passes_the_check():
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and reads that run in place."""
+    """The service set up, and reads that run in place."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
 
     async def run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
@@ -225,10 +223,6 @@ def answering(monkeypatch):
     return features_standin.stand_in(monkeypatch, {features.STATS_CATEGORIES: scored})
 
 
-def shadow_rows():
-    return [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)]
-
-
 def events(logs) -> list[str]:
     return [entry["event"] for entry in logs]
 
@@ -243,7 +237,7 @@ FAILURES = [
 ]
 
 
-def test_the_scores_are_the_services_answer(service):
+def test_the_scores_are_the_services_answer(service, measured):
     asked = answering(service)
     people, defs = pool(), cats("pts", "reb")
     with capture_logs() as logs:
@@ -255,7 +249,7 @@ def test_the_scores_are_the_services_answer(service):
     assert [s.row.id for s in scored] == [WING, GUARD, WEMBY] and [s.score for s in scored] == [9.0, 8.0, 7.0]
     [said] = [entry for entry in logs if entry["event"] == "optimizer_answered"]
     assert said["endpoint"] == "stats_categories" and said["caller"] == "rankings" and said["players"] == 3
-    assert shadow_rows() == []
+    assert unanswered(measured) == []
 
 
 TOTALS = {"pts": (1.0, 2.0), "reb": (3.0, 1.0)}
@@ -283,32 +277,32 @@ def _unavailable(trip, caller):
 
 @pytest.mark.parametrize("failure", FAILURES)
 @pytest.mark.parametrize("caller", ["rankings", "streamers", "matchup_values"])
-def test_a_pool_the_service_cant_score_is_an_error(service, failure, caller):
+def test_a_pool_the_service_cant_score_is_an_error(service, failure, caller, measured):
     """No route, a slow answer, a service still starting, a request it refuses: none is scored here."""
     features_standin.stand_in(service, {features.STATS_CATEGORIES: failure})
 
     _unavailable(_every_trip(pool(), cats("pts", "reb"))[caller], caller)
 
-    assert shadow_rows() == [("stats_categories", "failed")]
+    assert unanswered(measured) == [("stats_categories", "failed")]
 
 
 @pytest.mark.parametrize("caller", ["rankings", "streamers", "matchup_values"])
-def test_an_answer_that_cant_be_used_is_an_error(service, caller):
+def test_an_answer_that_cant_be_used_is_an_error(service, caller, measured):
     features_standin.stand_in(service, {features.STATS_CATEGORIES: {"rows": [], "weights": None, "ms": 0.1}})
 
     _unavailable(_every_trip(pool(), cats("pts", "reb"))[caller], caller)
 
-    assert shadow_rows() == [("stats_categories", "failed")]
+    assert unanswered(measured) == [("stats_categories", "failed")]
 
 
 @pytest.mark.parametrize("name", sorted(NOT_THE_CONTRACTS))
-def test_an_answer_that_isnt_the_contracts_is_an_error(service, name):
+def test_an_answer_that_isnt_the_contracts_is_an_error(service, name, measured):
     people = pool()
     features_standin.says(service, _broken(NOT_THE_CONTRACTS[name])(people, ["pts", "reb"], False))
 
     _unavailable(_every_trip(people, cats("pts", "reb"))["rankings"], "rankings")
 
-    assert shadow_rows() == [("stats_categories", "failed")]
+    assert unanswered(measured) == [("stats_categories", "failed")]
 
 
 @pytest.mark.parametrize("caller", ["rankings", "streamers", "matchup_values"])
@@ -374,7 +368,7 @@ def test_a_matchups_values_and_weights_are_the_services(service):
     assert [w["key"] for w in weighed.weights] == ["pts", "reb"]
 
 
-def test_the_request_carries_what_the_scores_are_made_of(service):
+def test_the_request_carries_what_the_scores_are_made_of(service, measured):
     """Scored from the request alone, a pool comes back with every figure the stored lines hold: a
     rate from its makes and attempts, turnovers counted against, equal scores in the order of the
     fantasy points, and the matchup's margins."""
@@ -399,7 +393,7 @@ def test_the_request_carries_what_the_scores_are_made_of(service):
     # a point behind weighs 1/2; three turnovers fewer is a lead of three and weighs 1/4
     assert weighed.weights == [{"key": "pts", "margin": -1.0, "weight": 0.5}, {"key": "tov", "margin": 3.0, "weight": 0.25}]
     assert weighed.values[WEMBY] == round(25.0 + 5.0 * (0.5 * 6.25 + 0.25 * -0.75), 1) == 39.7
-    assert shadow_rows() == []
+    assert unanswered(measured) == []
 
 
 # ---- the stats rankings ------------------------------------------------------------------------

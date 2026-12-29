@@ -16,8 +16,7 @@ finder" plan; "Facts in Python, processing in Rust" step 7c deleted the Python t
 - A call that fails, or an answer that isn't the contract's, is logged `optimizer_answer_failed` and
   raised as `unavailable()` (503, `PRICING_UNAVAILABLE`): nothing works the answer out in Python.
 - Every question is a point of the metric `features.answer` (`answered`, `unanswered`), which the
-  data-platform dashboard's Latency page shows. A failed one is also still a row in
-  ops.optimizer_shadows (`services.optimizer_shadows`), until the two have stood side by side for a day.
+  data-platform dashboard's Latency page shows.
 - Nothing is sent unless the service's address (`FEATURES_SERVER_ENDPOINT`) and the shared token
   (`FEATURES_TOKEN`) are both set; without them every question is `unavailable()`.
 
@@ -42,7 +41,6 @@ from core.request_timing import SERVICE_MS_ATTR
 from core.settings import settings
 from core.tracing import timed
 from services import multi_stream_planner as msp
-from services import optimizer_shadows as shadows
 from services.stream_planner import DayPlayer, Stretch
 from utils.constants import FEATURES_SERVER_ENDPOINT
 
@@ -201,7 +199,6 @@ def answer_failed(endpoint: str, exc: Exception, context: dict[str, Any], ms: Op
 def _note(endpoint: str, exc: Exception, context: dict[str, Any]) -> None:
     log.warning("optimizer_answer_failed", endpoint=endpoint, error=type(exc).__name__,
                 detail=str(exc)[:200], **context)
-    shadows.record(endpoint, error=type(exc).__name__, context=context, detail={"message": str(exc)[:200]})
 
 
 def unavailable() -> ServiceUnavailableError:
