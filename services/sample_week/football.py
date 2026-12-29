@@ -55,17 +55,22 @@ def _games() -> dict[str, dict[str, Any]]:
 GAMES = _games()
 
 
+def _when(p: Player) -> dict[str, Any]:
+    """Whom he plays, and when: nothing in his bye week."""
+    game = GAMES.get(p["team"]) or {}
+    return {k: game.get(k) for k in ("opponent", "game_time_et", "game_date")}
+
+
 def _lineup_player(p: Player) -> LineupPlayer:
-    game, out = GAMES.get(p["team"]), p.get("injury") in OUT_STATUSES
+    game, out = GAMES.get(p["team"]) or {}, p.get("injury") in OUT_STATUSES
     eligible = [NFL.slot_ids[name] for name in (*ELIGIBLE[p["position"]], "BE", "IR")]
-    started = game is not None and game["game_status"] > 1
-    playable = game is not None and not out
+    started = game.get("game_status", 1) > 1
+    playable = bool(game) and not out
     return LineupPlayer(
         player_id=p["id"], nba_player_id=p["id"], name=p["name"], team=p["team"], lineup_slot_id=p["slot"],
         lineup_slot=NFL.slot_names[p["slot"]], eligible_slot_ids=eligible,
         eligible_slots=[NFL.slot_names[s] for s in eligible], injured=out, injury_status=p.get("injury"),
-        has_game_today=game is not None, opponent=game and game["opponent"], game_time_et=game and game["game_time_et"],
-        game_date=game and game["game_date"], game_started=started, locked=started, playable=playable,
+        has_game_today=bool(game), **_when(p), game_started=started, locked=started, playable=playable,
         avg_points=p["avg"], value_source="engine", live_season=p["avg"], live_night=p["avg"] if playable else None)
 
 
@@ -103,14 +108,12 @@ def _who(p: Player) -> dict[str, Any]:
 def _live_side(name: str, players: Sequence[Player]) -> dict[str, Any]:
     counted = sum(_points(p) for p in players if p["slot"] in NFL.active_slot_ids)
     return {"team_name": name, "current_score": round(counted, 2), "roster": [
-        {**_who(p), "lineup_slot": NFL.slot_names[p["slot"]], "avg_points": p["avg"], "live": _live(p)} for p in players]}
+        {**_who(p), **_when(p), "lineup_slot": NFL.slot_names[p["slot"]], "avg_points": p["avg"], "live": _live(p)}
+        for p in players]}
 
 
 def _coming_side(name: str, players: Sequence[Player]) -> dict[str, Any]:
-    rows = []
-    for p in players:
-        game = GAMES.get(p["team"]) or {}
-        rows.append({**_who(p), "has_game": bool(game), **{k: game.get(k) for k in ("opponent", "game_time_et", "game_date")}})
+    rows = [{**_who(p), **_when(p), "has_game": p["team"] in GAMES} for p in players]
     return {"team_name": name, "total_fpts": None, "roster": rows, "roster_source": "current"}
 
 
