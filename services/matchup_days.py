@@ -273,11 +273,12 @@ def build_day(md: MatchupData, target_date: date, today: date, period_start: dat
         opponent_team = DailyMatchupTeam(team_name=md.opponent_team.team_name, team_id=md.opponent_team.team_id,
                                          total_fpts=None, roster=build_future_roster(md.opponent_team.roster, team_game_map, resolve, target_date))
 
+    facts = facts_for(scoring.sport)
     return DailyMatchupData(
         date=target_date.isoformat(),
         day_type=day_type,
-        day_of_week=facts_for(scoring.sport).day_name(target_date),
-        day_index=(target_date - period_start).days,
+        day_of_week=facts.day_name(target_date),
+        day_index=facts.steps(period_start, target_date),
         matchup_period=md.matchup_period,
         matchup_period_start=md.matchup_period_start,
         matchup_period_end=md.matchup_period_end,

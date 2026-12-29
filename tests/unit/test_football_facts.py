@@ -12,9 +12,11 @@ from freezegun import freeze_time
 
 from cv_core.sports import NBA, NFL
 from schemas.common import FantasyProvider, LeagueInfo
+from schemas.matchup import MatchupData, MatchupTeamResp
 from services import matchup_service, past_week_service, stream_rank, upcoming_week_service, week_desk
 from services.espn_service import EspnService
 from services.lineup_read_service import parse_espn_lineup, slot_rows
+from services.matchup_days import build_day
 from services.matchup_service import MatchupService
 from services.scoring.providers.espn_settings import parse_espn_settings
 from services.scoring.resolver import resolve_scoring
@@ -258,9 +260,22 @@ def test_a_list_of_free_agents_is_counted_from_the_rounds_first_week():
 
     def a_week(sport):
         body = {"week": {"sport": sport, "matchup_period_start": "2026-12-22", "days": [
-            {"date": "2026-12-22", "day_index": 0}, {"date": "2026-12-29", "day_index": 7}]},
+            {"date": "2026-12-22", "day_index": 0}, {"date": "2026-12-29", "day_index": 1}]},
                 "boards": [], "live": None, "matchup": None}
         return SimpleNamespace(body=body)
 
     assert week_desk.in_week(a_week("nfl"), pool)["rows"][0]["game_days"] == [1]
     assert week_desk.in_week(a_week("nba"), pool) is pool
+
+
+def test_the_second_week_of_a_round_is_its_second_day():
+    """What indexes a matchup's days counts lineup days: seven days on is one step in football, seven in basketball."""
+    side = MatchupTeamResp(team_name="Ours", team_id=1, current_score=0, projected_score=0, roster=[])
+    md = MatchupData(sport="nfl", matchup_period=15, matchup_period_start="2026-12-22", matchup_period_end="2026-12-29",
+                     your_team=side, opponent_team=side, projected_winner="Ours", projected_margin=0)
+    first, second = dt.date(2026, 12, 22), dt.date(2026, 12, 29)
+
+    def index(sport):
+        scoring = SimpleNamespace(sport=sport, is_categories=False, format="points", strategy=None)
+        return build_day(md, second, first, first, {}, [], lambda p: None, scoring).day_index
+    assert (index(NFL), index(NBA)) == (1, 7)

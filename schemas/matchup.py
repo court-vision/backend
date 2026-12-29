@@ -288,7 +288,7 @@ class DailyMatchupData(ApiModel):
     date: str                                  # ISO date string (YYYY-MM-DD)
     day_type: Literal["past", "today", "future"]
     day_of_week: str                           # "Mon", "Tue"; "Wk 17" where a lineup covers a week
-    day_index: int                             # 0-indexed from matchup start
+    day_index: int                             # which lineup day of the matchup, from 0
     matchup_period: int
     matchup_period_start: str
     matchup_period_end: str
