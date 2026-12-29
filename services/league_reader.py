@@ -27,8 +27,10 @@ Who gets it: an account's own team in the league, when the copy was last read wi
 nobody sees a league that their own sign-in no longer opens. Anyone else in the league reads ESPN with their own.
 A guest's team has no copy.
 
-Home (services/team_overview_service.py) and the Week desk (services/team_week.py) read this way, and with Week the
-terminal's commands and Dime's check-ins that read the week. The other desks follow one at a time.
+Home, the Week desk and the Team desk read this way, and so do the terminal's commands that read the week and what Dime
+looks up (services/ai/tools.py). What the copy doesn't keep is still ESPN's to say: whether one player named can be had,
+and free agents beyond the ones it has. So is anything that is about to be written: a move is checked against ESPN itself,
+in a page, in one of Dime's proposals and in what runs on its own.
 """
 
 from __future__ import annotations
@@ -62,7 +64,7 @@ REST = 30.0                         # and how long none waits again after a look
 READ = metric(
     "league.read", "A page that read a league from our copy, and how long it took", subject="league", unit="ms",
     alert=in_a_row(5, level="warning", title="Pages read ESPN instead of our copy of a league",
-                   do="Home and Week work, only slower. The point's reason says what stood in the way. If no look came, see the "
+                   do="The desks work, only slower. The point's reason says what stood in the way. If no look came, see the "
                       "flows service's log and the data platform's for the league. If the look was older than the page "
                       "each time, the data platform's clock runs behind the backend's."))
 

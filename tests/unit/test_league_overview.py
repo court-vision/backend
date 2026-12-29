@@ -158,6 +158,7 @@ def test_the_scoreboard_is_this_matchup_s_pairings():
         {"home": "Atlas", "home_rank": 3, "home_score": 40.0, "away": "Dunkers", "away_rank": 4, "away_score": 35.5},
         {"home": "Bricks", "home_rank": 1, "home_score": 50.0, "away": "Cookers", "away_rank": 2, "away_score": 51.0},
     ]
+    assert "today's games may be missing" in out["scoreboard_note"]         # ESPN settles them overnight
     assert out["season"] == {"current_matchup": 3, "regular_season_matchups": 4, "in_playoffs": False,
                              "regular_season_matchups_left": 1, "current_start": "2026-11-03",
                              "current_end": "2026-11-09"}
@@ -275,6 +276,17 @@ def test_read_league_values_the_rosters_asked_for(espn):
                                 "slot": "PG", "injury": None, "avg_value": 31.3}]
     assert theirs["team_name"] == "Dunkers" and theirs["players"][0]["injury"] == "OUT"
     assert theirs["players"][0]["avg_value"] is None and out["value_kind"] == "fpts"
+
+
+def test_read_league_from_our_copy_is_the_one_espn_s_answer_gives(espn, monkeypatch):
+    from services.espn_service import EspnService
+
+    asked = dict(roster_ids=[1, 4], today=date(2026, 11, 5))
+    from_espn = asyncio.run(lo.read_league(_info(), **asked))
+    payload = asyncio.run(EspnService.fetch_league(_info(), []))
+    espn.clear()
+    ours = asyncio.run(lo.read_league(_info(), **asked, league_now=SimpleNamespace(payload=payload)))
+    assert ours == from_espn and len(ours["rosters"]) == 2 and espn == []
 
 
 def test_read_league_refuses_a_team_not_in_the_league_and_a_day_not_finished(espn):

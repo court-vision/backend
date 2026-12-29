@@ -18,7 +18,7 @@ from tests.features_standin import whole
 
 pytestmark = pytest.mark.unit
 
-TEAM: Any = SimpleNamespace(team_id=23, user_id=42)
+TEAM: Any = SimpleNamespace(team_id=23, user_id=42, league=None)
 NOW = datetime(2026, 12, 22, 15, 0, tzinfo=timezone.utc)
 # ESPN id -> NBA id: the service speaks the first, the model the second
 WEMBY, STAR, SCRUB, OUT = 11, 12, 13, 14
@@ -238,6 +238,26 @@ class TestRead:
                              "news", "players", "decisions", "notes"]
         assert out["matchup"]["win_chance"] == 0.8 and out["pickups"]["rows"][0][1] == "Free Guy"
         assert reads.since == [None] and reads.carded == [[104, 201, 103]]
+
+    def test_the_lineup_and_the_win_chance_are_drawn_from_one_read_of_our_copy(self, reads, monkeypatch):
+        ours, given = object(), []
+
+        async def read(team):
+            given.append(team)
+            return ours
+
+        async def lineup(team, league_info, args, league_now=None):
+            given.append(league_now)
+            return LINEUP
+
+        async def chance(team, user_id, league_info, league_now):
+            given.append(league_now)
+            return {}
+        monkeypatch.setattr(board.league_reader, "read", read)
+        monkeypatch.setattr(board.proposals, "get_lineup", lineup)
+        monkeypatch.setattr(board, "_win_chance", chance)
+        reads.read()
+        assert given == [TEAM, ours, ours]
 
     def test_a_night_adds_the_day_it_follows_up_on(self, reads):
         out = reads.read(night=date(2026, 12, 21), calls_since=date(2026, 12, 21), players=[102])
