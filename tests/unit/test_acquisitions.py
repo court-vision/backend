@@ -79,6 +79,14 @@ def test_minus_one_is_no_limit_and_no_settings_is_none():
 
 
 @pytest.mark.unit
+def test_a_matchup_limit_of_zero_is_no_limit():
+    """A public football league that says 0 logged up to six adds in a matchup."""
+    a = parse_acquisitions(league({"matchupAcquisitionLimit": 0.0, "matchupLimitPerScoringPeriod": False}),
+                           team(totals={"5": 3}))
+    assert (a.limit, a.matchup_used, matchup_room(a)) == (None, 3, None)
+
+
+@pytest.mark.unit
 def test_no_adds_yet_this_matchup_counts_zero():
     """Pre-season, or a matchup with no adds: the totals have no key for it."""
     a = parse_acquisitions(league({"matchupAcquisitionLimit": 1.0, "matchupLimitPerScoringPeriod": True}, matchup=1),

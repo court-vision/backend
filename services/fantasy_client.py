@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import time
 from datetime import date
-from typing import Any, Callable, Mapping, NotRequired, Optional, Sequence, TypedDict
+from typing import Any, Callable, Mapping, NotRequired, Optional, Sequence, TypedDict, cast
 
 import httpx  # noqa: TID251 features' client, its league half
 from pydantic import BaseModel
@@ -156,7 +156,7 @@ class SportScoring(TypedDict):
     """The sport a question is about and, where it pays by position, what each is paid instead. Neither
     is sent for basketball, which the service takes a question that names none to be."""
 
-    sport: NotRequired[str]
+    sport: NotRequired[features.Sport]
     position_weights: NotRequired[dict[str, dict[str, float]]]
 
 
@@ -173,7 +173,7 @@ def sport_scoring(scoring: Any) -> SportScoring:
     points = scoring.points
     if points.sport is NBA:
         return {}
-    return {"sport": points.sport.key, "position_weights": {p: dict(w) for p, w in points.position_weights.items()}}
+    return {"sport": cast(features.Sport, points.sport.key), "position_weights": {p: dict(w) for p, w in points.position_weights.items()}}
 
 
 def paid_part(scoring: Optional[Mapping[str, Any]], sport: Sport) -> SportScoring:
@@ -181,7 +181,7 @@ def paid_part(scoring: Optional[Mapping[str, Any]], sport: Sport) -> SportScorin
     None: a board whose values aren't on the league's."""
     if sport is NBA:
         return {}
-    return {"sport": sport.key, "position_weights": dict((scoring or {}).get("position_weights") or {})}
+    return {"sport": cast(features.Sport, sport.key), "position_weights": dict((scoring or {}).get("position_weights") or {})}
 
 
 def category_of(key: str, higher_is_better: bool) -> features.Category:

@@ -91,6 +91,7 @@ def make_test_app() -> FastAPI:
         teams as public_teams,
         ownership, analytics, schedule,
         live as live_public,
+        sports,
         sqlmate as public_sqlmate,
         week_sample,
         terminal_reads as public_terminal_reads,
@@ -119,6 +120,7 @@ def make_test_app() -> FastAPI:
     api_v1_public.include_router(rankings.router)
     api_v1_public.include_router(players.router)
     api_v1_public.include_router(games.router)
+    api_v1_public.include_router(sports.router)
     api_v1_public.include_router(public_teams.router)
     api_v1_public.include_router(ownership.router)
     api_v1_public.include_router(analytics.router)

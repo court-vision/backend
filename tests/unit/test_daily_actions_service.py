@@ -180,7 +180,7 @@ def harness(monkeypatch):
         return svc.TransactionSuggestion(pickup, drop, value)
 
     monkeypatch.setattr(svc, "_now", lambda: h.now)
-    monkeypatch.setattr(svc.LineupReadService, "read", staticmethod(fake_read))
+    monkeypatch.setattr("services.lineup_read_service.LineupReadService.read", staticmethod(fake_read))
     monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(fake_find))
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(BASKETBALL, "games_on", lambda nba_date: h.games)

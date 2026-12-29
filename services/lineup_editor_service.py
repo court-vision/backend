@@ -71,7 +71,6 @@ from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message  # noqa: TID251 a lineup move, after every check
 from services.write_readback import read_until_shown
 from utils.constants import PROVIDER_AUTH_MESSAGES
-from cv_core.espn_vocab import POSITION_MAP
 
 if TYPE_CHECKING:
     from services.league_reader import LeagueNow

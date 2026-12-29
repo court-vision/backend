@@ -85,7 +85,6 @@ from services.lineup_editor_service import (
     unfilled_results,
 )
 from services.lineup_planner import IR_SLOT_ID, IrAction, Move, Plan
-from services.lineup_read_service import LineupReadService
 from services.sports import BASKETBALL, facts_of
 from services.matchup_days import index_games
 from services.providers import get_provider_adapter, unavailable_message
