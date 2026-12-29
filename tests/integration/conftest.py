@@ -9,12 +9,13 @@ chain once, then truncates mutable tables between each test for isolation.
 """
 
 import os
+from pathlib import Path
 
 import pytest
 from peewee import OperationalError
 
 from db.base import db
-from db.migrate import apply_migrations
+from db.migrate import MIGRATIONS_DIR, apply_migrations
 
 
 @pytest.fixture(scope="session")
@@ -77,3 +78,12 @@ def clean_tables(integration_db):
         RESTART IDENTITY CASCADE
     """)
     yield
+
+
+@pytest.fixture
+def event_bus(integration_db):
+    """The event bus as migration 0095's rollback leaves it, and gone again after the test. A test that rolls
+    back a migration from before 0095 needs it where that file, or one it runs again after, records events."""
+    db.execute_sql((Path(MIGRATIONS_DIR) / "0095__delete_the_event_bus.rollback.sql").read_text())
+    yield
+    db.execute_sql((Path(MIGRATIONS_DIR) / "0095__delete_the_event_bus.sql").read_text())

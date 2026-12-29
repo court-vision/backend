@@ -45,14 +45,14 @@ class TestQuestionLog:
         old = AiQuestion.insert(**_row(user, created_at=now - timedelta(days=91))).execute()
         recent = AiQuestion.insert(**_row(user, created_at=now - timedelta(days=89))).execute()
 
-        assert asyncio.run(questions.redact_expired("clock")) == 1
+        assert asyncio.run(questions.redact_expired()) == 1
 
         old_row, recent_row = AiQuestion.get_by_id(old), AiQuestion.get_by_id(recent)
         assert (old_row.question, old_row.context, old_row.kind) == (None, None, "show")
         assert (recent_row.question, recent_row.context) == ("sengun last 15", {"mode": "player"})
         assert AiQuestion.select().count() == 2
         # A second sweep finds nothing left to redact
-        assert asyncio.run(questions.redact_expired("clock")) == 0
+        assert asyncio.run(questions.redact_expired()) == 0
 
     def test_deleting_a_user_deletes_their_questions(self, integration_db):
         user = _user(6)

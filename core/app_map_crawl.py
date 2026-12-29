@@ -3,7 +3,7 @@ The mark of the app map's crawl: the frontend's workflow that opens every desk
 after each deploy, signed in as the app map's account, to draw the map CV AI reads.
 
 Two places ask for it: `core.clerk_auth` refuses any write that carries it, and
-`core.tracing` leaves its requests out of ops.request_timings, because a crawl
+`core.tracing` leaves its requests out of what is measured, because a crawl
 opens a desk many times over in seconds, which is no page anybody waited for.
 """
 

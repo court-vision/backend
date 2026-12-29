@@ -130,7 +130,6 @@ from services.scheduled_pickup_service import (
     EXECUTED,
     IN_PROGRESS,
     PENDING,
-    RESTATE,
     _cancel_pickup,
     _window_for,
     et_at,
@@ -1418,7 +1417,7 @@ class StreamLaneService:
                               drop_name=holder.name, drop_team=holder.team, scoring_period_id=period,
                               nba_date=day.nba_date, not_before_at=window.not_before_at,
                               deadline_at=window.deadline_at, status=PENDING, created_at=now, updated_at=now,
-                              lane_id=lane.id, timed_by=RESTATE)
+                              lane_id=lane.id)
                 events.append(dict(action="switch", add_player_id=incoming.player_id, add_name=incoming.name,
                                    drop_player_id=holder.player_id, drop_name=holder.name, **base_event))
             else:

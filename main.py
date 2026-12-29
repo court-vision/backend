@@ -26,7 +26,7 @@ from core.watchdog import start_loop_watchdog
 from core.warmup import warm_request_path
 from core.rate_limit import limiter, rate_limit_exceeded_handler
 from db.base import db, init_db, close_db, start_db_runtime, stop_db_runtime
-from services import optimizer_shadows, request_metrics, request_timings, round_trips
+from services import request_metrics, round_trips
 from services.sqlmate_client import start_sqlmate_runtime, stop_sqlmate_runtime
 from services.fantasy_writer_client import start_fantasy_writer_runtime, stop_fantasy_writer_runtime
 from services.providers.http import start_provider_runtime, stop_provider_runtime
@@ -37,7 +37,7 @@ from api.v1.internal import (teams, yahoo, matchups, streamers, notifications,
                              drafts, dime_draft, lineup_editor, jobs, team_streamers, roster_transactions,
                              scheduled_pickups, stream_lanes, holds, protections,
                              connections, ai, lineup_snapshots, app_map, move_outcomes, team_activity,
-                             flows, team_week, terminal_reads, week_desk, cv, guest)
+                             flows, team_week, terminal_reads, week_desk, cv, guest, retired_jobs)
 from api.v1.public import (rankings, players, games, teams as public_teams, ownership, analytics,
                            schedule, live as live_public, sqlmate as public_sqlmate, timings as public_timings,
                            pages as public_pages, week_sample, terminal_reads as public_terminal_reads, cv as public_cv,
@@ -47,15 +47,10 @@ from api.v1.public import (rankings, players, games, teams as public_teams, owne
 # No SENTRY_DSN (dev, tests) -> nothing happens.
 init_sentry(settings, ignore_errors=[RateLimitExceeded])
 
-def _request_finished(server, spans) -> None:
-    request_metrics.finished(server, spans)
-    request_timings.queue(server, spans)    # the table from before our own metrics, until they agree for a day
-
-
 # Every request's time, split into where it went, for the data-platform
 # dashboard's Latency page (and Railway's Traces page when tracing is on there).
 if settings.request_timings_enabled:
-    init_tracing(_request_finished, service_name=settings.service_name,
+    init_tracing(request_metrics.finished, service_name=settings.service_name,
                  version=settings.version, database=db)
 
 
@@ -74,9 +69,7 @@ async def lifespan(app: FastAPI):
              environment=settings.environment, api_workers=settings.api_workers, pid=os.getpid())
 
     watchdog = None
-    timings = None
     trips = None
-    shadows = None
     try:
         # Startup migrations are deliberately synchronous before the server
         # accepts traffic; init_db closes their connection when complete.
@@ -104,11 +97,8 @@ async def lifespan(app: FastAPI):
         watchdog = start_loop_watchdog(asyncio.get_running_loop(), settings.loop_watchdog_stall_s)
 
         if settings.request_timings_enabled:
-            timings = asyncio.create_task(request_timings.keep_writing())  # noqa: TID251 goes with the old timing tables
-            # Each worker's round trip to Postgres and Redis, for the timings' wire estimate.
+            # Each worker's round trip to Postgres and Redis, for the requests' wire estimate.
             trips = asyncio.create_task(round_trips.keep_measuring())  # noqa: TID251 a loop that nothing ends yet (services/round_trips.py)
-        # Failed calls to the features service, for the same page (services/optimizer_shadows.py).
-        shadows = asyncio.create_task(optimizer_shadows.keep_writing())  # noqa: TID251 goes with the old timing tables
         # Each worker process sends its own points to the metrics proxy.
         request_metrics.start()
         metrics_client.start("backend", url=settings.metrics_url,
@@ -117,18 +107,6 @@ async def lifespan(app: FastAPI):
     finally:
         if trips is not None:
             trips.cancel()
-        if timings is not None:
-            timings.cancel()
-            try:  # the last few seconds of requests, while the DB runtime is still up
-                await asyncio.wait_for(request_timings.flush(), 5)
-            except Exception as exc:
-                log.warning("request_timings_final_flush_failed", error=type(exc).__name__)
-        if shadows is not None:
-            shadows.cancel()
-            try:
-                await asyncio.wait_for(optimizer_shadows.flush(), 5)
-            except Exception as exc:
-                log.warning("optimizer_shadows_final_flush_failed", error=type(exc).__name__)
         await asyncio.to_thread(request_metrics.stop)
         await asyncio.to_thread(metrics_client.stop, 5)  # what is still queued goes out now
         if watchdog is not None:
@@ -213,6 +191,7 @@ api_v1_internal.include_router(lineup_snapshots.router)
 api_v1_internal.include_router(move_outcomes.router)
 api_v1_internal.include_router(team_activity.router)
 api_v1_internal.include_router(jobs.router)
+api_v1_internal.include_router(retired_jobs.router)
 api_v1_internal.include_router(team_streamers.router)
 api_v1_internal.include_router(roster_transactions.router)
 api_v1_internal.include_router(scheduled_pickups.router)

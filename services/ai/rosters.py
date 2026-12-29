@@ -1,12 +1,13 @@
 """
 Each team's roster as Dime last read it (usr.autopilot_rosters, migration 0075).
 
-Dime reads a team's roster from ESPN (services/ai/events.roster_ids), so the database could not
-tell whether a news item or a verdict change was about a player Dime cares for, and the dime-events
-job was started for every one of them (125 calls on 2026-12-17, none of which recorded anything).
-The rows here are what the bus reads instead: `ops.dime_hears(player)` is true when a team that
-listens (unpaused, still its owner's, Late scratches at AI) has him on the roster stored here, and
-dime.news and dime.verdicts are recorded only for such players.
+Dime reads a team's roster from ESPN (services/ai/events.roster_ids), so without these rows the
+database couldn't tell whether a news item or a verdict change is about a player Dime cares for, and
+every team would be asked about every one of them (125 calls on 2026-12-17, none of which recorded
+anything). The data platform reads them at each look at the news and the availability: the functions
+usr.dime_teams_of_players and usr.dime_teams_of_news (migration 0083) name the teams that listen
+(unpaused, still its owner's, Late scratches at AI) and have the player on the roster stored here,
+and only those are looked at (services/team_flow.py).
 
 The rows follow the roster three ways:
 - every fresh ESPN read of a team's board in `events.roster_ids` writes the whole roster
@@ -16,7 +17,7 @@ The rows follow the roster three ways:
 - a team that starts to listen is looked at at once (services/ai/levels.py), and the look reads it.
 A move made on ESPN itself shows at the team's next look, three or more a day.
 
-The endpoint stays the judge: services/ai/events.receive reads the live roster again before it
+The look stays the judge: services/ai/events.receive reads the live roster again before it
 records anything, and goes by the one stored here when ESPN can't be read (`last_read`). A team the
 server would not run (its owner without CV AI access, or the kill switches off) has its rows dropped
 there (`drop`, `drop_all`), so its players start nothing.
