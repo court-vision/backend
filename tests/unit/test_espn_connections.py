@@ -577,7 +577,12 @@ class TestEspnTeams:
         resp = await cs.ConnectionService.espn_teams(10, 21)
         assert service.espn.fan_calls == [("AEB-STORED", SWID)]
         assert [(t.team_name, t.tracked_team_id) for t in resp.data] == [
-            ("Charlie", None), ("Alpha", 7), ("Bravo", None), ("Echo", None), ("Delta", None)]
+            ("Charlie", None), ("Alpha", 7), ("Bravo", None), ("Delta", None)]
+
+    @pytest.mark.asyncio
+    async def test_another_sports_teams_are_listed_when_it_is_asked_for(self, service):
+        both = await cs.ConnectionService.espn_teams(10, 21, ["nba", "nfl"])
+        assert [t.team_name for t in both.data if t.sport == "nfl"] == ["Echo"] and len(both.data) == 5
 
     @pytest.mark.asyncio
     async def test_someone_elses_connection_is_not_found(self, service):
