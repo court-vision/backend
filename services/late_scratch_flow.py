@@ -12,8 +12,7 @@ player, the night and when the verdict changed) is claimed in usr.late_scratches
 marked answered after its emails, and each team's answer has a row of its own in usr.late_scratch_teams,
 recorded before its email, so a change brought twice neither swaps nor emails twice. An email gets one try for
 that: one that couldn't be sent, or whose process died first, is not sent later, and `answered` says that every
-team had its turn, not that every email went (`emailed` counts those that did). gofer's old event job
-(services/event_jobs.py) goes through `run` too, so it doesn't matter which of the two brings it.
+team had its turn, not that every email went (`emailed` counts those that did).
 
 - A team that may do better on a later pass (RETRIED: its board could not be read, say) is left for that
   pass, and the change is let go of: `again`, a minute on, then further out each time, until his game tips.
@@ -26,7 +25,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Literal, NamedTuple, Optional, Sequence, get_args
+from typing import Any, Literal, Optional, Sequence, get_args
 
 from metrics_client import in_a_row, metric, over
 from peewee import fn
@@ -234,13 +233,6 @@ async def _send(req: ScratchedPlayer, team: LineupReactTeam) -> bool:
 # ------------------------------- the step ------------------------------- #
 
 
-class Pass(NamedTuple):
-    """One pass over a change: its answer, and whether it found another pass at it."""
-
-    answer: ScratchAnswer
-    busy: bool = False
-
-
 def retries(team: LineupReactTeam) -> bool:
     return (team.outcome, team.reason) in RETRIED
 
@@ -281,17 +273,17 @@ async def _let_go(req: ScratchedPlayer, held: Claim) -> None:
         log.warning("late_scratch_release_failed", player_id=req.player_id, error=f"{type(exc).__name__}: {exc}")
 
 
-async def run(req: ScratchedPlayer) -> Pass:
+async def _pass(req: ScratchedPlayer) -> ScratchAnswer:
     """One pass over the change: every team that wants it answered, once."""
     from services.late_scratch_service import LateScratchService
 
     if req.verdict not in ANSWERED_VERDICTS:
-        return Pass(ScratchAnswer(outcome="superseded"))
+        return ScratchAnswer(outcome="superseded")
     held = await run_db("late_scratch.claim", claim, req)
     if held.state == "done":
-        return Pass(ScratchAnswer(outcome="known"))
+        return ScratchAnswer(outcome="known")
     if held.state == "busy":
-        return Pass(ScratchAnswer(outcome="again", due_at=_now() + RETRY_FIRST), busy=True)
+        return ScratchAnswer(outcome="again", due_at=_now() + RETRY_FIRST)
     stands: Optional[Standing] = None
     told: list[LineupReactTeam] = []        # the teams whose answer is kept, so no later pass has them
     try:
@@ -304,7 +296,7 @@ async def run(req: ScratchedPlayer) -> Pass:
             if outcome == "known" and held.unfinished:
                 ANSWERS.failed("his game started first", detail={
                     "player": req.player_id, "game_date": req.game_date.isoformat(), "tries": held.tries})
-            return Pass(ScratchAnswer(outcome=outcome))
+            return ScratchAnswer(outcome=outcome)
         done = await run_db("late_scratch.answered_teams", answered_teams, req)
         resp = await LateScratchService.react(_swap(req), skip=done)
         teams = resp.data.teams if resp.data else []
@@ -321,8 +313,8 @@ async def run(req: ScratchedPlayer) -> Pass:
         _record(req, told)
         await _let_go(req, held)
         log.error("late_scratch_change_failed", player_id=req.player_id, error=f"{type(exc).__name__}: {exc}")
-        return Pass(ScratchAnswer(outcome="again",
-                                  due_at=again_at(_now(), held.tries, stands.tip_at if stands else None)))
+        return ScratchAnswer(outcome="again",
+                             due_at=again_at(_now(), held.tries, stands.tip_at if stands else None))
     _record(req, settled)
     counts = {"teams": len(settled), "applied": sum(1 for t in settled if t.outcome == "applied"), "emailed": mailed}
     if later:
@@ -330,16 +322,16 @@ async def run(req: ScratchedPlayer) -> Pass:
         await _let_go(req, held)
         log.warning("late_scratch_change_retry", player_id=req.player_id, teams=sorted(waiting),
                     reasons=[t.reason for t in later], tries=held.tries)
-        return Pass(ScratchAnswer(outcome="again", due_at=again_at(_now(), held.tries, stands.tip_at), **counts))
+        return ScratchAnswer(outcome="again", due_at=again_at(_now(), held.tries, stands.tip_at), **counts)
     try:
         await run_db("late_scratch.close", close, req)
     except Exception as exc:  # the swap and emails are done, and each team's row says so
         log.warning("late_scratch_answer_not_marked", player_id=req.player_id, error=f"{type(exc).__name__}: {exc}")
-    return Pass(ScratchAnswer(outcome="answered", **counts))
+    return ScratchAnswer(outcome="answered", **counts)
 
 
 async def answer(req: ScratchedPlayer) -> ScratchAnswer:
-    got = (await run(req)).answer
+    got = await _pass(req)
     log.info("late_scratch_answer", player_id=req.player_id, game_date=req.game_date.isoformat(), verdict=req.verdict,
              outcome=got.outcome, teams=got.teams, applied=got.applied, emailed=got.emailed)
     return got

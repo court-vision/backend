@@ -14,9 +14,8 @@ what the stored rows hold, and that the answer is laid out as the readers show i
 from __future__ import annotations
 
 import json
-from collections import deque
 from typing import (
-    Any, Callable, Literal, Mapping, NotRequired, TypeAliasType, Union, get_args, get_origin, get_type_hints,
+    Any, Callable, Iterable, Literal, Mapping, NotRequired, TypeAliasType, Union, get_args, get_origin, get_type_hints,
     is_typeddict,
 )
 from types import NoneType, UnionType
@@ -26,7 +25,7 @@ from pydantic import SecretStr, TypeAdapter
 from typestry import Route
 
 from core.settings import settings
-from services import optimizer_client, optimizer_shadows
+from services import optimizer_client
 
 # What a stand-in answers: from the body it was sent, the same whatever it was sent, or the way the
 # call fails
@@ -142,8 +141,12 @@ def serve(monkeypatch, routes: Mapping[Route, Answer]) -> list[tuple[Route, Any]
     """Set the features service up, with `routes` answering for it (`stand_in`)."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(optimizer_client, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     return stand_in(monkeypatch, routes)
+
+
+def unanswered(points: Iterable[Mapping[str, Any]]) -> list[tuple[str, str]]:
+    """The questions that got no answer we could use, among what a test measured: each question with what came of it."""
+    return [(p["subject"], p["outcome"]) for p in points if p["metric"] == "features.answer" and p["outcome"] != "ok"]
 
 
 def no_service(monkeypatch) -> None:

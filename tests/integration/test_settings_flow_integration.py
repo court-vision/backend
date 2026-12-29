@@ -1,7 +1,7 @@
 """
 Integration: a save of settings as a step (services/settings_flow.py) against the real schema: the account's,
 one team's, back to the account's, and Dime's levels. What each stores is what its route stored before; the
-times that follow are named exactly when migration 0073's triggers put them on the bus, a step that runs again
+times that follow are named exactly when something a time rests on changed, a step that runs again
 gives the answer it gave and stores nothing over what was saved since, and one that comes too late writes nothing.
 """
 
@@ -41,7 +41,6 @@ def _now():
 def fresh(integration_db):
     db.execute_sql("TRUNCATE usr.notification_preferences, usr.notification_team_preferences,"
                    " usr.autopilot RESTART IDENTITY CASCADE")
-    db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")
     yield
 
 
@@ -56,9 +55,7 @@ def me(integration_db):
 
 def _team(user, name="Minomjep"):
     info = {"provider": "espn", "league_id": 552315826, "team_name": name, "year": 2027}
-    team = Team.create(user_id=user.user_id, team_identifier=f"552315826{name}", league_info=json.dumps(info))
-    db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")
-    return team
+    return Team.create(user_id=user.user_id, team_identifier=f"552315826{name}", league_info=json.dumps(info))
 
 
 def req(kind, values=None, team=None, wait=13.0):
@@ -67,11 +64,9 @@ def req(kind, values=None, team=None, wait=13.0):
 
 
 def step(user, sent):
-    """The step's answer: what follows from it, and what the triggers put on the bus meanwhile."""
-    db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")
+    """The step's answer, and whose times follow from it."""
     got = run(settings_flow.save_step(user.user_id, sent))
-    on_bus = {k for (k,) in db.execute_sql("SELECT DISTINCT kind FROM ops.events").fetchall()}
-    return got, {(t.object, t.key) for t in got.timed}, on_bus
+    return got, {(t.object, t.key) for t in got.timed}
 
 
 PRE_GAME = {("Calendar", "pre-game")}
@@ -80,11 +75,11 @@ PRE_GAME = {("Calendar", "pre-game")}
 def test_the_account_s_settings_and_when_pre_game_has_to_look(me):
     _team(me)
     first = req("account", {"lineup_alerts_enabled": True, "alert_minutes_before": 45, "email": "fan@courtvision.dev"})
-    got, timed, bus = step(me, first)
+    got, timed = step(me, first)
     row = NotificationPreference.get(NotificationPreference.user == me.user_id)
     assert (row.lineup_alerts_enabled, row.alert_minutes_before, row.email, row.late_scratch_level, row.delivery) == (
         True, 45, "fan@courtvision.dev", "off", None)
-    assert got.outcome == "saved" and timed == PRE_GAME and bus == {"pre_game.due"}
+    assert got.outcome == "saved" and timed == PRE_GAME
     assert abs(got.timed[0].due_at - _now()) < timedelta(seconds=30)
 
     # Its answer was lost and the step runs again: nothing differs any more, and it still says pre-game has to look
@@ -94,32 +89,32 @@ def test_the_account_s_settings_and_when_pre_game_has_to_look(me):
     for values, looks in (({"alert_minutes_before": 45, "email": None}, False), ({"late_scratch_level": "act"}, False),
                           ({"channels": {"lineup_alert": "off"}}, False), ({"alert_minutes_before": 30}, True),
                           ({"daily_actions_level": "act"}, True), ({"daily_actions_level": None}, False), ({}, False)):
-        got, timed, bus = step(me, req("account", values))
-        assert got.outcome == "saved" and (timed == PRE_GAME) is looks is (bus == {"pre_game.due"}), values
+        got, timed = step(me, req("account", values))
+        assert got.outcome == "saved" and timed == (PRE_GAME if looks else set()), values
     row = NotificationPreference.get(NotificationPreference.user == me.user_id)
     assert (row.alert_minutes_before, row.email, row.late_scratch_level, row.daily_actions_level) == (30, None, "act", "act")
     assert row.channels == {"lineup_alert": "off"}
 
 
 def test_a_first_save_that_switches_nothing_on_times_nothing(me):
-    """The bus woke pre-game for any first row; what it reads is the same as with none."""
+    """What pre-game reads of such a row is the same as with none."""
     _team(me)
-    got, timed, _ = step(me, req("account", {"lineup_alerts_enabled": False, "late_scratch_level": "notify"}))
+    got, timed = step(me, req("account", {"lineup_alerts_enabled": False, "late_scratch_level": "notify"}))
     assert got.outcome == "saved" and timed == set()
 
 
 def test_a_team_s_own_values_and_back_to_the_account_s(me):
     team = _team(me)
-    got, timed, bus = step(me, req("team", {"lineup_alerts_enabled": True, "alert_minutes_before": 20}, team))
-    assert got.outcome == "saved" and timed == PRE_GAME and bus == {"pre_game.due"}
-    assert step(me, req("team", {"late_scratch_level": "notify", "email": "own@courtvision.dev"}, team))[1:] == (set(), set())
-    assert step(me, req("team", {"alert_minutes_before": None}, team))[1:] == (PRE_GAME, {"pre_game.due"})
+    got, timed = step(me, req("team", {"lineup_alerts_enabled": True, "alert_minutes_before": 20}, team))
+    assert got.outcome == "saved" and timed == PRE_GAME
+    assert step(me, req("team", {"late_scratch_level": "notify", "email": "own@courtvision.dev"}, team))[1] == set()
+    assert step(me, req("team", {"alert_minutes_before": None}, team))[1] == PRE_GAME
     row = NotificationTeamPreference.get(NotificationTeamPreference.team_id == team.team_id)
     assert (row.lineup_alerts_enabled, row.alert_minutes_before, row.late_scratch_level, row.email) == (
         True, None, "notify", "own@courtvision.dev")
 
     back = req("team_default", {}, team)
-    assert step(me, back)[1:] == (PRE_GAME, {"pre_game.due"}) and NotificationTeamPreference.select().count() == 0
+    assert step(me, back)[1] == PRE_GAME and NotificationTeamPreference.select().count() == 0
     assert step(me, back)[1] == PRE_GAME                       # run again: it had taken the row, and says the same
     assert step(me, req("team_default", {}, team))[1] == set()     # another, with nothing left to take
     NotificationTeamPreference.create(user=me.user_id, team_id=team.team_id, late_scratch_level="act")
@@ -139,24 +134,24 @@ def test_dime_s_levels_time_the_team_and_what_the_switch_does_to_the_lineup_time
     team = _team(me)
     key = ("Team", str(team.team_id))
     on = req("dime", {"checkins": True, "autopilot": None, "levels": {}}, team)
-    got, timed, bus = step(me, on)
+    got, timed = step(me, on)
     row = Autopilot.get(Autopilot.team_id == team.team_id)
-    assert row.paused_at is None and timed == {key} and "checkin.due" in bus
+    assert row.paused_at is None and timed == {key}
     assert abs(got.timed[0].due_at - _now()) < timedelta(seconds=30)
     assert step(me, on)[1] == {key}                            # run again: it is on already, and still due
 
     # On and looked at since: a level that changes no time names the one it has, which its object holds
     later = _now() + timedelta(hours=5)
     Autopilot.update(next_checkin_at=later).where(Autopilot.team_id == team.team_id).execute()
-    got, timed, _ = step(me, req("dime", {"levels": {"lanes": "ai"}}, team))
+    got, timed = step(me, req("dime", {"levels": {"lanes": "ai"}}, team))
     assert timed == {key} and got.timed[0].due_at == later
 
     # The switch puts the lineup at Act, which pre-game's daily actions rest on
-    got, timed, bus = step(me, req("dime", {"autopilot": True, "levels": {}}, team))
-    assert timed == {key} | PRE_GAME and "pre_game.due" in bus
+    got, timed = step(me, req("dime", {"autopilot": True, "levels": {}}, team))
+    assert timed == {key} | PRE_GAME
 
     # Off: the team is looked at once more, which clears its time
-    got, timed, _ = step(me, req("dime", {"checkins": False, "levels": {}}, team))
+    got, timed = step(me, req("dime", {"checkins": False, "levels": {}}, team))
     assert key in timed and next(t for t in got.timed if t.object == "Team").due_at <= _now()
     Autopilot.update(next_checkin_at=None).where(Autopilot.team_id == team.team_id).execute()
     assert key not in step(me, req("dime", {"levels": {"lanes": "act"}}, team))[1]

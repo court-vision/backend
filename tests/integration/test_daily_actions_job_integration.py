@@ -115,10 +115,6 @@ def test_0057_rollback_keeps_the_audit_rows_and_the_forward_file_restores_it(tea
     kept = svc._audit_insert(team.user_id_id, team.team_id, DAY, 35, job.SOURCE, [], "k")
     forward = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.sql").read_text()
     rollback = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.rollback.sql").read_text()
-    # 0073's pre-game triggers watch the column: they roll back first and come back after
-    pre_game = (Path(MIGRATIONS_DIR) / "0073__pre_game_due_events.sql").read_text()
-    pre_game_rollback = (Path(MIGRATIONS_DIR) / "0073__pre_game_due_events.rollback.sql").read_text()
-    db.execute_sql(pre_game_rollback)
     try:
         db.execute_sql(rollback)
         assert not _column("notification_preferences") and not _column("notification_team_preferences")
@@ -128,7 +124,6 @@ def test_0057_rollback_keeps_the_audit_rows_and_the_forward_file_restores_it(tea
                 svc._audit_insert(team.user_id_id, team.team_id, DAY, 35, job.SOURCE, [], "k2")
     finally:
         db.execute_sql(forward)
-        db.execute_sql(pre_game)
     assert _column("notification_preferences") and _column("notification_team_preferences")
     check = db.execute_sql("SELECT pg_get_constraintdef(oid), convalidated FROM pg_constraint "
                            "WHERE conname = 'roster_moves_source_check'").fetchone()

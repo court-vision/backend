@@ -25,7 +25,6 @@ from core.request_timing import DESK_ATTR, USER_ATTR, WHO_ATTR, summarize
 from core.settings import settings
 from cv_core.logging import get_logger
 
-SERVICE = "backend"
 # Requests that may wait for the thread. It is behind by this many only when something is wrong.
 MOST_WAITING = 2000
 
@@ -79,7 +78,7 @@ def _measure(server: ReadableSpan, spans: list[ReadableSpan]) -> None:
 
 
 def measure(server: ReadableSpan, spans: list[ReadableSpan]) -> None:
-    row = summarize(server, spans, service=SERVICE, version=settings.version, keep_trace_id=tracing.exporting())
+    row = summarize(server, spans, version=settings.version, keep_trace_id=tracing.exporting())
     if row is None:
         return
     attributes = server.attributes or {}

@@ -15,7 +15,6 @@ import pytest
 from typestry import features
 
 from cv_core.errors import ServiceUnavailableError
-from services import optimizer_shadows
 from services.ai import fantasy
 from services.player_value_service import PlayerValueService, ValueResult
 from services.rankings_service import RankingsService
@@ -50,7 +49,7 @@ async def _every_reader() -> dict:
 
 
 @pytest.mark.parametrize("rolling", [True, False], ids=["rolling", "baseline"])
-async def test_each_reader_sends_the_stored_pool_and_lays_out_the_answer(integration_db, monkeypatch, rolling):
+async def test_each_reader_sends_the_stored_pool_and_lays_out_the_answer(integration_db, monkeypatch, rolling, measured):
     _seed(rolling=rolling)
     asked = features_standin.serve(monkeypatch, {features.STATS_CATEGORIES: stats_categories})
 
@@ -105,10 +104,10 @@ async def test_each_reader_sends_the_stored_pool_and_lays_out_the_answer(integra
             assert [(p.rank, p.id, p.score, p.categories, p.category_z) for p in resp.data] == [
                 (place, r["id"], r["score"], r["values"], r["z"]) for place, r in enumerate(ranked, 1)]
             assert resp.meta.pool_size == len(payload["rows"])
-    assert optimizer_shadows._take(10) == []
+    assert features_standin.unanswered(measured) == []
 
 
-async def test_every_reader_is_an_error_when_the_service_cant_answer(integration_db, monkeypatch):
+async def test_every_reader_is_an_error_when_the_service_cant_answer(integration_db, monkeypatch, measured):
     _seed()
 
     def down(payload):
@@ -119,7 +118,7 @@ async def test_every_reader_is_an_error_when_the_service_cant_answer(integration
     for name, read in READERS.items():
         with pytest.raises(ServiceUnavailableError):
             await read(scoring)
-    assert {(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(20)} == {("stats_categories", "failed")}
+    assert set(features_standin.unanswered(measured)) == {("stats_categories", "failed")}
 
     # nothing of the failure is kept: with the service back, every reader answers
     features_standin.serve(monkeypatch, {features.STATS_CATEGORIES: stats_categories})

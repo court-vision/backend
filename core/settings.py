@@ -232,7 +232,7 @@ class Settings(BaseSettings):
     autopilot_checkin_max_model_calls: int = 12
     autopilot_checkin_max_tool_calls: int = 32
     autopilot_checkin_timeout_seconds: float = 360.0
-    # Check-ins started together (every team's slot comes due in the same tick) would each
+    # Check-ins started together (every team's slot comes due at the same time) would each
     # write Dime's fixed prefix to the prompt cache, since a call can read it only once the
     # call that wrote it has begun to answer. The first of them starts at once and the
     # rest wait this long after it, then read the prefix (services/ai/checkins.py
@@ -360,16 +360,11 @@ class Settings(BaseSettings):
     sentry_environment: Optional[str] = None  # defaults to the Railway environment name, else "development"
     sentry_traces_sample_rate: float = 0.0
 
-    # Request timing (core/tracing.py, services/request_timings.py): every
-    # request's time, split into ESPN, Postgres, our own code and the rest, is
-    # written to ops.request_timings for the data-platform dashboard's Latency
-    # page. Rows are inserted in batches every flush interval and kept for the
-    # retention period. Off: no spans, no rows (Railway tracing then sees only
-    # its own edge spans).
+    # Request timing (core/tracing.py, services/request_metrics.py): every
+    # request's time, split into ESPN, Postgres, our own code and the rest,
+    # for the data-platform dashboard's Latency page. Off: no spans, nothing
+    # measured (Railway tracing then sees only its own edge spans).
     request_timings_enabled: bool = True
-    request_timings_flush_seconds: float = 10.0
-    request_timings_retention_days: int = 30
-    request_timings_queue_max: int = 5000
 
     # Our own metrics (the repo moxie; services/move_metrics.py is the first to record any): where the
     # metrics proxy is, over private networking on Railway, and the token it takes. Without both,
