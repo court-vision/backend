@@ -13,6 +13,7 @@ import orjson
 import sentry_sdk
 
 from cv_core.errors import AppError, BadRequestError, ProviderAuthError, ProviderError, ProviderTimeout
+from metrics_client import metric, often, over
 from core import guests
 from core.http_phases import mark_shared, phase_hooks
 from core.inflight import InFlight, provider_write, write_epoch
@@ -37,6 +38,21 @@ _LABELS = {"espn": "ESPN", "yahoo": "Yahoo", "nba": "NBA"}
 # time fell. A connection the provider closed meanwhile is dropped at checkout.
 KEEPALIVE_S = 60.0
 _BODY_PREVIEW = 200
+
+
+READS = metric(
+    "provider.read", "A read of ESPN, Yahoo or the NBA that something here waited for", subject="provider", unit="ms",
+    alert=[
+        often(10, of=50, level="warning", title="ESPN, Yahoo or the NBA often doesn't answer",
+              do="PROVIDER_TIMEOUT and PROVIDER_UNAVAILABLE are most likely theirs, and pass. PROVIDER_BAD_RESPONSE: it answers "
+                 "something else than it used to, so our reader of it needs a change. The log line provider_call_failed has "
+                 "the address and the start of the answer. The NBA's reads give the error's name for a reason."),
+        # A read of ESPN takes 0.1 to 0.6 s
+        over(2000, count=25, of=50, level="warning", title="ESPN, Yahoo or the NBA is slow",
+             do="Every desk waits for it. If their own app is as slow, there is nothing to do. If not, look for "
+                "provider_queue_slow (the NBA: blocking_provider_operation_slow) in the api's log: then our own reads wait "
+                "for each other."),
+    ])
 
 
 class _NoCookiePersistenceTransport(httpx.AsyncBaseTransport):
@@ -500,12 +516,18 @@ async def provider_get(
     cookie = _cookie_header(cookies)
     if cookie:
         request_headers["Cookie"] = cookie
-    return await _call(
-        "GET", provider, url,
-        expect_key=expect_key, timeout=timeout,
-        auth_statuses=DEFAULT_AUTH_STATUSES, league_404=True, not_found=not_found,
-        params=params, headers=request_headers,
-    )
+    # An ended sign-in, or a league or an account that isn't there, is a normal no
+    with READS.timed(refused=(ProviderAuthError, BadRequestError), provider=provider) as read:
+        try:
+            return await _call(
+                "GET", provider, url,
+                expect_key=expect_key, timeout=timeout,
+                auth_statuses=DEFAULT_AUTH_STATUSES, league_404=True, not_found=not_found,
+                params=params, headers=request_headers,
+            )
+        except ProviderError as exc:
+            read.failed(exc.error_code)
+            raise
 
 
 async def provider_post(

@@ -31,7 +31,7 @@ import time
 from typing import Any, Mapping, Optional, Sequence
 
 import httpx  # noqa: TID251 features' client
-from metrics_client import in_a_row, metric
+from metrics_client import in_a_row, metric, often, over
 from typestry import Route, features
 
 from cv_core.errors import ServiceUnavailableError
@@ -60,8 +60,17 @@ PRICING_UNAVAILABLE = "PRICING_UNAVAILABLE"
 
 QUESTIONS = metric(
     "features.answer", "A question that we asked the features service", subject="question", unit="ms",
-    alert=in_a_row(5, across="question", level="critical", title="The features service answers nothing",
-                   do="No desk can price a player until it does. Look at its logs on Railway, and restart it if it hangs."))
+    alert=[
+        in_a_row(5, across="question", level="critical", title="The features service answers nothing",
+                 do="No desk can price a player until it does. Look at its logs on Railway, and restart it if it hangs."),
+        often(10, of=50, level="warning", title="A question to the features service often gets no answer",
+              do="The Latency page of the dashboard has the newest ones that failed, with why and what was asked. The "
+                 "service's log on Railway has the same questions by their trace."),
+        # An answer takes 0.01 to 0.3 s
+        over(2000, count=25, of=50, level="warning", title="The features service is slow",
+             do="Compare the service's own time with ours on the Latency page. If its own is long, look at its CPU and memory "
+                "on Railway. If not, the wait is on our side of the call."),
+    ])
 
 
 class Paused(RuntimeError):
