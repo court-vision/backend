@@ -28,6 +28,8 @@ def integration_db():
     try:
         db.connect(reuse_if_open=True)
     except OperationalError as exc:
+        if os.environ.get("CI"):
+            raise               # skipped, the whole run would be green without a test
         pytest.skip(f"Integration DB unavailable: {exc}")
 
     apply_migrations(os.environ["DATABASE_URL"])

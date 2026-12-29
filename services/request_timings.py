@@ -86,7 +86,7 @@ async def keep_writing() -> None:
     batch (the rows are a sample of traffic, not a ledger)."""
     next_prune = time.monotonic()
     while True:
-        await asyncio.sleep(settings.request_timings_flush_seconds)
+        await asyncio.sleep(settings.request_timings_flush_seconds)  # noqa: TID251 goes with the old timing tables
         try:
             await flush()
         except Exception as exc:

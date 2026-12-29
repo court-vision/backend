@@ -1,4 +1,7 @@
+from functools import partial
+
 from fastapi import APIRouter, Depends, Query
+from services import league_reader
 from services.matchup_service import MatchupService
 from schemas.matchup import MatchupResp, MatchupScoreHistoryResp, LiveMatchupResp, WeeklyMatchupResp, SeasonSummaryResp, PastWeeksResp, UpcomingWeeksResp
 from services.past_week_service import PastWeekService
@@ -54,7 +57,8 @@ async def get_live_matchup(
     Players with no game today have live=null. Includes all roster slots
     (active and bench) so the frontend can render the full matchup layout.
     """
-    return respond(await MatchupService.get_live_matchup_by_team_id(team.user_id, team.team_id, reuse_from))
+    return respond(await MatchupService.get_live_matchup_by_team_id(
+        team.user_id, team.team_id, reuse_from, read_league=partial(league_reader.read, team)))
 
 
 @router.get('/history/{team_id}', response_model=MatchupScoreHistoryResp)

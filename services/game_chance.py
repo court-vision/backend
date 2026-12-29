@@ -18,7 +18,6 @@ import time
 from datetime import date
 from typing import Optional
 
-import httpx
 from typestry import features
 
 from cv_core.logging import get_logger
@@ -29,7 +28,7 @@ from schemas.teams import GameScoreSnapshot
 from services import optimizer_client
 
 # a formula per snapshot: an answer that takes longer than this is a service in trouble
-TIMEOUT = httpx.Timeout(3.0, connect=0.5)
+TIMEOUT = optimizer_client.Timeout(3.0, connect=0.5)
 # Asks in flight at once in a process. Each holds a thread of the default pool, which the stream
 # planner and the league's other features calls share, for up to TIMEOUT; a read past this shows
 # no chance rather than queue there behind them.

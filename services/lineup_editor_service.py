@@ -27,7 +27,7 @@ import asyncio
 import hashlib
 import json
 from datetime import date, datetime
-from typing import Any, Awaitable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Mapping, Optional
 
 from cv_core.errors import (
     AppError,
@@ -67,10 +67,13 @@ from services.fantasy_writer_client import (
 from services.lineup_planner import Move, Plan, PlannerPlayer, validate_moves
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
 from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
-from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
+from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message  # noqa: TID251 a lineup move, after every check
 from services.write_readback import read_until_shown
 from utils.constants import PROVIDER_AUTH_MESSAGES
 from cv_core.espn_vocab import POSITION_MAP
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 log = get_logger("lineup_editor")
 
@@ -240,22 +243,25 @@ class LineupEditorService:
     # ---- reads ----
 
     @staticmethod
-    async def read_state(team, league_info: LeagueInfo, scoring_period_id: Optional[int] = None) -> LineupStateResp:
+    async def read_state(team, league_info: LeagueInfo, scoring_period_id: Optional[int] = None, *,
+                         league_now: Optional[LeagueNow] = None) -> LineupStateResp:
+        """`league_now`: the league from our own copy (services/league_reader.py), for a caller that has read it."""
         adapter = get_provider_adapter(league_info.provider)
         if not adapter.capabilities(league_info).lineup_read:
             return LineupStateResp(status=ApiStatus.SUCCESS,
                                    message=unavailable_message("lineup_editing", league_info.provider), data=None)
         state = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team),
-                                          scoring_period_id=scoring_period_id)
+                                          scoring_period_id=scoring_period_id, league_now=league_now)
         return LineupStateResp(status=ApiStatus.SUCCESS, message="Lineup fetched", data=state)
 
     @staticmethod
-    async def plan_today(team, league_info: LeagueInfo) -> LineupPlanResp:
+    async def plan_today(team, league_info: LeagueInfo, *, league_now: Optional[LeagueNow] = None) -> LineupPlanResp:
         adapter = get_provider_adapter(league_info.provider)
         if not adapter.capabilities(league_info).lineup_read:
             return LineupPlanResp(status=ApiStatus.SUCCESS,
                                   message=unavailable_message("lineup_editing", league_info.provider), data=None)
-        state = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team))
+        state = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team),
+                                          league_now=league_now)
         plan = await steering.team_fill(team.team_id, state, league_info,   # the fill, with Dime's pins and overrides
                                         caller="optimize_today")
         return LineupPlanResp(status=ApiStatus.SUCCESS, message=plan.summary, data=LineupPlanData(

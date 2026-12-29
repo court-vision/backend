@@ -2,7 +2,8 @@
 The weeks of a team's season still to come, for the Week desk.
 
 `weeks(team)` is the week picker's list: every matchup period after the one ESPN is in, with its
-dates and opponent, from one read of the league's schedule. A playoff round has no opponent until
+dates and opponent, from the league's schedule: our own copy's (services/league_reader.py), or one
+read of ESPN when it can't say. A playoff round has no opponent until
 ESPN seeds it, so it is listed without one. The week itself is `services.team_week.read_ahead`.
 
 ESPN teams only, like the finished weeks (services/past_week_service.py).
@@ -17,7 +18,7 @@ from cv_core import schedule_service
 from cv_core.errors import BadRequestError, NotFoundError
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.matchup import UpcomingWeek, UpcomingWeeksData, UpcomingWeeksResp
-from services import espn_trim, league_overview
+from services import espn_trim, league_overview, league_reader
 from services.espn_service import EspnService
 from services.matchup_days import fantasy_today
 
@@ -76,7 +77,8 @@ class UpcomingWeekService:
         info = await load_owned_league_info(team)
         if info.provider != FantasyProvider.ESPN:
             raise NotFoundError(NOT_READ, "Later weeks are read for ESPN teams only")
-        payload = await EspnService.fetch_league(info, VIEWS)
+        league_now = await league_reader.read(team)
+        payload = league_now.payload if league_now is not None else await EspnService.fetch_league(info, VIEWS)
         ours = EspnService.resolve_team(info, payload.get("teams") or [])
         if ours is None:
             raise BadRequestError("TEAM_NAME_NOT_IN_LEAGUE",

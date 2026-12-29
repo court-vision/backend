@@ -967,7 +967,7 @@ async def _run(turn: agent.Turn, header_line: str, checkin_id: int, team_id: int
     try:
         wait = await _prefix_wait()
         if wait > 0:
-            await asyncio.sleep(wait)
+            await asyncio.sleep(wait)  # noqa: TID251 for the check-in ahead to fill the prompt's cache
         began = True
         result = await agent.run_turn(turn, agent.Emitter(), header_line=header_line)
     except asyncio.CancelledError:

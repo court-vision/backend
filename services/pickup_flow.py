@@ -176,7 +176,7 @@ def _settle_soon(pickup_id: int, req: SchedulePickup, why: str) -> asyncio.Task:
     """`_settle` in a task of its own, so a caller cancelled while it waits for the database (a
     check-in's deadline) leaves it running: a lost answer is always settled. The task logs what it
     found, since its caller may be gone by then."""
-    task = asyncio.ensure_future(run_db("pickup_flow.settle", _settle, pickup_id, req, datetime.now(timezone.utc)))
+    task = asyncio.ensure_future(run_db("pickup_flow.settle", _settle, pickup_id, req, datetime.now(timezone.utc)))  # noqa: TID251 a lost answer is settled though its caller has gone
     _settling.add(task)
 
     def done(t: asyncio.Task) -> None:
