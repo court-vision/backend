@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient
+from anthropic import AsyncAnthropic, DefaultAsyncHttpxClient  # noqa: TID251 Anthropic's client
 
 from cv_core.errors import ServiceUnavailableError
 from core.http_phases import phase_hooks

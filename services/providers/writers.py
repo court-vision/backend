@@ -85,10 +85,10 @@ class EspnRosterWriter:
 
     async def apply_lineup(self, league_info, state, moves, key):
         # Looked up on the module at call time so a test can stand in for the transport.
-        return await fantasy_writer_client.apply_lineup(espn_lineup_payload(league_info, state, moves, key))
+        return await fantasy_writer_client.apply_lineup(espn_lineup_payload(league_info, state, moves, key))  # noqa: TID251 the moves' way to ESPN
 
     async def apply_transaction(self, league_info, state, add, drop, key):
-        return await fantasy_writer_client.apply_transaction(
+        return await fantasy_writer_client.apply_transaction(  # noqa: TID251 the moves' way to ESPN
             espn_transaction_payload(league_info, state, add, drop, key)
         )
 

@@ -239,7 +239,7 @@ class InFlight:
         else:
             flight = _Flight()
             self._flights[key] = flight
-            task = flight.task = asyncio.create_task(self._fly(key, flight, call, log_fields or {}))
+            task = flight.task = asyncio.create_task(self._fly(key, flight, call, log_fields or {}))  # noqa: TID251 its callers all wait for it, and it stops when the last one leaves
             task.add_done_callback(partial(self._landed, key, flight))
             self.started += 1
         flight.waiters += 1

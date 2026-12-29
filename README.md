@@ -35,6 +35,7 @@ backend/
 ├── Dockerfile               # Multi-stage build (builder + runtime)
 ├── pytest.ini               # Test configuration
 ├── pyrightconfig.json       # The modules held to the features service's contract
+├── ruff.toml                # What the code may not do: wait, work on after its answer, go outside by itself
 ├── typings/                 # What the type checker is told about Peewee
 │
 ├── api/
@@ -521,6 +522,10 @@ pytest --cov=. --cov-report=term-missing
 ```
 
 Test configuration is in `pytest.ini`.
+
+CI runs all of them on every pull request, the integration tests on a Postgres that the migrations made. It also runs
+`ruff check .`, which refuses what this service may not do: wait, go on after its answer, open a connection outside a
+client, or write to ESPN outside a move. The list is in `ruff.toml`, and a line that has to do one of these says why.
 
 ```bash
 # Check the messages against the features service's contract (CI does before the tests)
