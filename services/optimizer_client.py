@@ -30,7 +30,7 @@ import threading
 import time
 from typing import Any, Mapping, Optional, Sequence
 
-import httpx
+import httpx  # noqa: TID251 features' client
 from metrics_client import in_a_row, metric
 from typestry import Route, features
 
@@ -52,6 +52,9 @@ PLAN = features.STREAM_PLAN.name
 PLAN_MARGIN_S = 5.0
 # The client's default wait; every call names its own.
 TIMEOUT = httpx.Timeout(20.0, connect=0.5)
+# For a caller that gives its question a time of its own, or treats no answer in time as a case apart
+Timeout = httpx.Timeout
+TimedOut = httpx.TimeoutException
 # A question the service couldn't answer (`unavailable`)
 PRICING_UNAVAILABLE = "PRICING_UNAVAILABLE"
 

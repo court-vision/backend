@@ -1,6 +1,6 @@
 """Shared response adapter for the explicit SQLMate proxy routes."""
 
-import httpx
+import httpx  # noqa: TID251 only the type of sqlmate's answer
 from fastapi import Response
 
 

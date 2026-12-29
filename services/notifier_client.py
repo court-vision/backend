@@ -14,7 +14,7 @@ import asyncio
 from typing import Optional, Sequence
 from uuid import uuid4
 
-import httpx
+import httpx  # noqa: TID251 the notifier's client
 from typestry import Route, notifier
 
 from core.request_timing import OTHER_HTTP
@@ -92,7 +92,7 @@ async def _send(message: notifier.Notification, *, seconds: float, pauses: Seque
             if not none.another_try:
                 raise
             log.info("notifier_asked_again", key=message["key"], error=str(none), after_seconds=pause)
-        await asyncio.sleep(pause)
+        await asyncio.sleep(pause)  # noqa: TID251 before asking the notifier again
     return await _ask(notifier.SEND, message, seconds)
 
 

@@ -851,7 +851,7 @@ async def _season(team: OwnedTeamContext, league_info: LeagueInfo,
     if fresh is None:
         task = _projecting.get(team_id)
         if task is None or task.done() or task.get_loop() is not asyncio.get_running_loop():
-            task = _projecting[team_id] = asyncio.create_task(_project(team_id, league_info, league_now))
+            task = _projecting[team_id] = asyncio.create_task(_project(team_id, league_info, league_now))  # noqa: TID251 Home stops waiting before it is done, and the next look finds it
         await asyncio.wait({task}, timeout=SEASON_BUDGET)
         fresh = _seasons.get(team_id)
     held = fresh or _seasons.get(team_id, stale=True)      # an old one stands in for one still being made

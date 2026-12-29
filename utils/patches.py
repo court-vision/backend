@@ -8,8 +8,8 @@ This module must be imported early in application startup (e.g., in main.py)
 to ensure the patch is applied before any nba_api calls are made.
 """
 
-from curl_cffi import requests
-from nba_api.library.http import NBAHTTP
+from curl_cffi import requests  # noqa: TID251 the NBA's client
+from nba_api.library.http import NBAHTTP  # noqa: TID251 the NBA's client
 
 
 # Headers that properly impersonate a browser request to stats.nba.com

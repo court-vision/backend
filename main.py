@@ -96,7 +96,7 @@ async def lifespan(app: FastAPI):
 
         if settings.request_timings_enabled:
             # Each worker's round trip to Postgres and Redis, for the requests' wire estimate.
-            trips = asyncio.create_task(round_trips.keep_measuring())
+            trips = asyncio.create_task(round_trips.keep_measuring())  # noqa: TID251 a loop that nothing ends yet (services/round_trips.py)
         # Each worker process sends its own points to the metrics proxy.
         request_metrics.start()
         metrics_client.start("backend", url=settings.metrics_url,

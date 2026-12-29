@@ -23,7 +23,7 @@ import threading
 from http.cookiejar import DefaultCookiePolicy
 
 import jwt
-import requests
+import requests  # noqa: TID251 Clerk's client
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi import Depends, Request
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials

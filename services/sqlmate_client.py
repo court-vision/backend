@@ -11,7 +11,7 @@ import asyncio
 import time
 from typing import Any, Optional
 
-import httpx
+import httpx  # noqa: TID251 sqlmate's client
 
 from cv_core.errors import ServiceUnavailableError
 from core.http_phases import phase_hooks
@@ -79,7 +79,7 @@ async def _asked(client: httpx.AsyncClient, method: str, path: str, **sent: Any)
         try:
             return await client.request(method, path, **sent)
         except httpx.ConnectError:
-            await asyncio.sleep(pause)
+            await asyncio.sleep(pause)  # noqa: TID251 sqlmate sleeps while nobody uses it, and takes a moment to wake
     return await client.request(method, path, **sent)
 
 

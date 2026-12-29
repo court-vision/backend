@@ -8,7 +8,7 @@ import time
 from typing import Any, Callable, Optional
 from urllib.parse import urlsplit
 
-import httpx
+import httpx  # noqa: TID251 ESPN's and Yahoo's client
 import orjson
 import sentry_sdk
 
@@ -286,7 +286,7 @@ async def _send(
                     )
                     if before_retry is not None:
                         before_retry()
-                    await asyncio.sleep(RETRY_BASE_DELAY)
+                    await asyncio.sleep(RETRY_BASE_DELAY)  # noqa: TID251 before one more try of a read
             raise AssertionError("unreachable")
         finally:
             elapsed_ms = round((time.perf_counter() - started) * 1000)
