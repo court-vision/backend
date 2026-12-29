@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from api.v1.public import timings
 from core.beacon import MAX_BYTES
 from core.rate_limit import limiter
-from core.request_timing import key_of
+from core.request_timing import key_of, route_word
 from schemas.timings import MAX_ENTRIES, MAX_MS, BrowserTimings
 
 KEY = key_of(0x00F1A2B3C4D5E6F7)
@@ -36,7 +36,7 @@ def _kept(body: bytes) -> list[dict]:
 @pytest.mark.unit
 def test_a_well_formed_entry_is_kept_rounded():
     assert _kept(_body(_entry())) == [
-        {"key": KEY, "setup_ms": 0.0, "transit_ms": 61.2, "queued_ms": 1.5, "protocol": "h2"},
+        {"key": KEY, "setup_ms": 0.0, "transit_ms": 61.2, "queued_ms": 1.5, "route": None, "protocol": "h2"},
     ]
 
 
@@ -67,6 +67,17 @@ def test_a_huge_number_drops_only_its_own_entry():
 def test_an_odd_protocol_is_dropped_but_the_timing_kept():
     [row] = _kept(_body(_entry(protocol="<script>")))
     assert row["protocol"] is None and row["transit_ms"] == 61.2
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("word,subject", [
+    (route_word(KEY, "GET /v1/players/{player_id}/stats"), "GET /v1/players/{player_id}/stats"),
+    (route_word(key_of(0x11F1A2B3C4D5E6F7), "GET /v1/rankings"), ""),   # said of another request
+    ("GET /v1/rankings", ""), ("", ""), (None, ""), (7, ""), ("x" * 400, ""),
+])
+def test_a_trip_is_of_the_route_that_we_said_it_was(beacon, measured, word, subject):
+    beacon.post("/v1/timings/browser", content=_body(_entry(route=word)))
+    assert [point.get("subject", "") for point in measured] == [subject]
 
 
 @pytest.mark.unit
@@ -101,7 +112,8 @@ def test_the_beacon_takes_plain_text_and_answers_no_content(beacon, measured):
 
     assert len(measured) == 2
     assert (measured[0]["metric"], measured[0]["value"], measured[0]["labels"]) == ("browser.trip", 61.2, {"protocol": "h2"})
-    assert measured[0]["detail"] == {"key": KEY, "setup": 0.0, "queued": 1.5}
+    assert measured[0]["detail"] == {
+        "key": KEY, "setup": 0.0, "queued": 1.5, "trip": {"setup": 0.0, "transit": 61.2, "queued": 1.5}}
     assert measured[0]["id"] == measured[1]["id"]   # sent twice, kept once
 
 
