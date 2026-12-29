@@ -15,7 +15,9 @@ lineup that couldn't be set on the last try, or as soon as ESPN refuses it or th
 would change.
 
 One process at a time does this on a team. What ESPN took is in usr.roster_moves before anybody is told, so a process that
-died between the two loses nothing: the next look tells the owner from there rather than sending it again.
+died between the two loses nothing: the next look tells the owner from there rather than sending it again. Where not even
+the row knows, because the answer to a write never came, ESPN's roster is asked first. Both go for a look after the window
+has closed too, until the day is over: it makes no move any more, and only tells.
 
 `windows` is the one statement of when each may run: the desks and Dime show the same times.
 """
@@ -51,7 +53,7 @@ from services import automation_settings, notifier_client
 from services.ai import autonomy
 from services.automation_settings import AutomationSettings
 from services.daily_actions_job import DailyActionsJob
-from services.lineup_editor_service import LineupEditorService, _slot_name
+from services.lineup_editor_service import LineupEditorService, _slot_name, unanswered, unanswered_rows
 from services.scheduled_pickup_service import et_at
 
 log = get_logger("pre_game")
@@ -143,6 +145,7 @@ class Due:
     """What to run on a team now, or when to look at it next (neither: nothing is on, or no game is to come)."""
 
     run: tuple[str, ...] = ()
+    late: tuple[str, ...] = ()                 # those of `run` whose window has closed: there is only something to tell
     next_at: Optional[datetime] = None
     game_day: Optional[GameDay] = None         # the day `run` is for
 
@@ -150,24 +153,25 @@ class Due:
 def due(on: AutomationSettings, now: datetime, game_days: Sequence[GameDay], settled: set[tuple[str, date]],
         held: Mapping[str, datetime] = {}, untold: Container[tuple[str, date]] = ()) -> Due:
     """`settled`: the days each automation is done for. `held`: one that has just failed, and when it is tried again.
-    `untold`: the days one has made moves on that its owner hasn't been told of, which is due after its window too."""
+    `untold`: the days one may have made moves on that its owner hasn't been told of: it is due after its window too."""
     for game_day in game_days:
         run: list[str] = []
+        late: list[str] = []
         ahead: list[datetime] = []
         for kind, window in windows(on, game_day.tip_at).items():
             if (kind, game_day.day) in settled:
                 continue
-            if now > window.closes:
-                if (kind, game_day.day) in untold:
-                    run.append(kind)
-                continue
             opens = max(window.opens, held.get(kind, window.opens))
-            if now + CLOCK_SLACK >= opens:
-                run.append(kind)
-            elif opens <= window.closes:
+            if max(now, opens) > window.closes and (kind, game_day.day) not in untold:
+                continue
+            if now + CLOCK_SLACK < opens:
                 ahead.append(opens)
+                continue
+            run.append(kind)
+            if now > window.closes:
+                late.append(kind)
         if run:
-            return Due(run=tuple(kind for kind in AUTOMATIONS if kind in run), game_day=game_day)
+            return Due(run=tuple(kind for kind in AUTOMATIONS if kind in run), late=tuple(late), game_day=game_day)
         if ahead:
             return Due(next_at=min(ahead))
     return Due()
@@ -225,12 +229,13 @@ def _settled(team_ids: Iterable[int], days: Iterable[date], statuses: Optional[S
 
 
 def _made(team_ids: Iterable[int], day: date) -> dict[int, set[tuple[str, date]]]:
-    """What has made moves on each team on a day that ESPN took."""
+    """What has made moves on each team on a day that ESPN took, or may have taken."""
     out: dict[int, set[tuple[str, date]]] = {}
-    for team_id, source in (RosterMove.select(RosterMove.team, RosterMove.source).distinct().where(
-            RosterMove.team.in_(list(team_ids)), RosterMove.nba_date == day, RosterMove.source.in_(list(SOURCES)),
-            RosterMove.status.in_(TAKEN)).tuples()):
-        out.setdefault(int(team_id), set()).add((SOURCES[source], day))
+    for team_id, source, status, error in RosterMove.select(
+            RosterMove.team, RosterMove.source, RosterMove.status, RosterMove.error).where(
+            RosterMove.team.in_(list(team_ids)), RosterMove.nba_date == day, RosterMove.source.in_(list(SOURCES))).tuples():
+        if status in TAKEN or unanswered(status, error):
+            out.setdefault(int(team_id), set()).add((SOURCES[source], day))
     return out
 
 
@@ -346,6 +351,19 @@ def _last_try(found: TeamDue, kind: str) -> bool:
     return _now() + RETRY_AFTER > windows(found.on, found.at.tip_at)[kind].closes
 
 
+async def _settle_unanswered(found: TeamDue, source: str) -> Optional[str]:
+    """Have ESPN's roster say whether it took what was sent today and never answered for, before anything else is made of
+    it. What went wrong when the roster couldn't be read, in a word: it is asked again at the next try."""
+    try:
+        await LineupEditorService.settle_unanswered(found.team.team_id, found.user_id, found.at.day, source)
+    except ProviderAuthError:
+        return None         # what comes next reads the roster as well, and tells the owner of a refused sign-in
+    except Exception as exc:
+        log.warning("pre_game_unanswered_unread", team_id=found.team.team_id, source=source, error=f"{type(exc).__name__}: {exc}")
+        return _name(exc)
+    return None
+
+
 async def _tell(found: TeamDue, key: str, about: Alert) -> NotificationResult:
     return await notifier_client.alert(found.user_id, key, about)
 
@@ -355,13 +373,11 @@ async def _tell(found: TeamDue, key: str, about: Alert) -> NotificationResult:
 
 async def _daily_actions(found: TeamDue) -> Came:
     team, day = found.team, found.at.day
+    unread = await _settle_unanswered(found, "daily_actions")
     before = await run_db("pre_game.actions_sent", _actions_sent, team.team_id, day)
-    try:
-        resp = await DailyActionsJob.run(DailyActionsRunReq(team_id=team.team_id, user_id=found.user_id, nba_date=day))
-        run = (resp.data or DailyActionsRunData(outcome="failed", reason="no answer")).model_dump(mode="json")
-    except Exception as exc:
-        log.exception("daily_actions_raised", team_id=team.team_id)
-        run = DailyActionsRunData(outcome="failed", reason=_name(exc)).model_dump(mode="json")
+    # Its own check of the tip keeps a late one from making anything
+    made = DailyActionsRunData(outcome="failed", reason=unread) if unread else await _act(found)
+    run = made.model_dump(mode="json")
     outcome, reason, error = run["outcome"], run["reason"], None
     if before is not None:
         # What went before the process that sent it died is part of today's, whatever became of the rest
@@ -377,6 +393,16 @@ async def _daily_actions(found: TeamDue) -> Came:
         k: run[k] for k in ("reason", "held") if run[k]}
     await _keep(found, "daily_actions", status, data, error)
     return _came(found, DAILY_ACTIONS, outcome, reason, status)
+
+
+async def _act(found: TeamDue) -> DailyActionsRunData:
+    try:
+        resp = await DailyActionsJob.run(DailyActionsRunReq(
+            team_id=found.team.team_id, user_id=found.user_id, nba_date=found.at.day))
+        return resp.data or DailyActionsRunData(outcome="failed", reason="no answer")
+    except Exception as exc:
+        log.exception("daily_actions_raised", team_id=found.team.team_id)
+        return DailyActionsRunData(outcome="failed", reason=_name(exc))
 
 
 def _actions_sent(team_id: int, day: date) -> Optional[dict[str, list[dict[str, Any]]]]:
@@ -403,8 +429,13 @@ async def _lineup(found: TeamDue) -> Came:
         await _keep(found, "lineup_alert", "skipped", {"reason": "muted"}, None)
         return _came(found, LINEUP, "muted", None, "skipped")
 
+    unread = await _settle_unanswered(found, "auto")
     got = await run_db("pre_game.lineup_sent", _lineup_sent, team.team_id, day)
-    if got is None:
+    if got is None and unread:
+        got = LineupEvaluationData(outcome="failed", reason=unread)
+    elif got is None and LINEUP in found.due.late:
+        got = await run_db("pre_game.lineup_unanswered", _lineup_unanswered, team.team_id, day)
+    elif got is None:
         got = await _evaluate(found)
     moves = [move.model_dump(mode="json") for move in got.moves]
     unfilled = [player.model_dump(mode="json") for player in got.unfilled]
@@ -483,6 +514,15 @@ def _lineup_sent(team_id: int, day: date) -> Optional[LineupEvaluationData]:
         return None
     return LineupEvaluationData(outcome="applied", verified=rows[-1].status == "applied", audit_id=rows[-1].id, moves=[
         LineupMoveResult(**move) for move in _as_results([m for row in rows for m in row.moves])])
+
+
+def _lineup_unanswered(team_id: int, day: date) -> LineupEvaluationData:
+    """The lineup that was on its way when the time for it ended, and that ESPN's roster doesn't show."""
+    rows = unanswered_rows(team_id, day, "auto")
+    if not rows:
+        return LineupEvaluationData(outcome="noop")
+    return LineupEvaluationData(outcome="failed", reason="ESPN's answer never came. Check your lineup.", moves=[
+        LineupMoveResult(**move) for move in _as_results(rows[0].moves)])
 
 
 # ---- shared ---------------------------------------------------------------------------------------

@@ -16,6 +16,7 @@ import asyncio
 from datetime import date
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from cv_core.errors import BadRequestError, ProviderAuthError, ProviderTimeout, ServiceUnavailableError
@@ -427,7 +428,19 @@ def test_writer_down_is_503_and_audited_failed(harness):
     harness.writer = [FantasyWriterUnavailable("down")]
     with pytest.raises(svc.RosterWriteUnavailable):
         asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
-    assert harness.updates[-1][1] == "failed"
+    assert harness.updates[-1][1:] == ("failed", None, "down")
+
+
+@pytest.mark.unit
+def test_the_audit_row_says_whether_a_write_may_have_reached_espn(harness):
+    """A connection that was never made can't have; a timeout may (services/pre_game.py asks ESPN's roster about it)."""
+    for cause, error, maybe in ((httpx.ConnectError("refused"), "not_sent: down", False), (httpx.ReadTimeout("slow"), "down", True)):
+        lost = FantasyWriterUnavailable("down")
+        lost.__cause__ = cause
+        harness.reads, harness.writer = [state(board())], [lost]
+        with pytest.raises(svc.RosterWriteUnavailable):
+            asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
+        assert harness.updates[-1][3] == error and svc.unanswered("failed", error) is maybe
 
 
 # ---- evaluate ---------------------------------------------------------------------------

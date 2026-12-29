@@ -105,9 +105,13 @@ def test_a_day_that_is_done_or_over_looks_to_the_next_game_day():
 
 def test_moves_nobody_was_told_of_are_due_after_the_window_too():
     now, made = et(DAY, 18, 46), {(LINEUP, DAY)}
-    assert due(on(), now, DAYS, {(DAILY_ACTIONS, DAY)}, untold=made) == Due(run=(LINEUP,), game_day=TODAY)
+    assert due(on(), now, DAYS, {(DAILY_ACTIONS, DAY)}, untold=made) == Due(run=(LINEUP,), late=(LINEUP,), game_day=TODAY)
+    assert due(on(), now, DAYS, set(), untold=made) == Due(run=(DAILY_ACTIONS, LINEUP), late=(LINEUP,), game_day=TODAY)
     assert due(on(), et(DAY, 22), DAYS, set(), untold=made).run == (LINEUP,)
     assert due(on(), et(DAY, 22), DAYS, made, untold=made) == Due(next_at=et(NEXT, 17))        # told since
+    # One that couldn't be told comes again in its time, whichever side of the window that is on
+    for now, again in ((et(DAY, 18, 44), et(DAY, 18, 59)), (et(DAY, 22), et(DAY, 22, 15))):
+        assert due(on(), now, DAYS, {(DAILY_ACTIONS, DAY)}, {LINEUP: again}, made) == Due(next_at=again)
 
 
 def test_a_window_a_few_seconds_off_counts_as_open():
@@ -156,6 +160,7 @@ class World:
         self.lineups, self.actions = [lineup("noop", moves=[])], [actions("noop")]
         self.asked = []             # what ran, in order
         self.sent_before = {}       # what ESPN took of a day that was never told
+        self.unanswered = {}        # what was sent and never answered for: what its roster has of it, or how reading it fails
         self.alerts, self.answers = [], []
         self.points = []
         self.busy = False
@@ -209,6 +214,15 @@ def world(monkeypatch):
         assert (req.team_id, req.user_id, req.nba_date) == (24, 11, DAY)
         return DailyActionsRunResp(status=ApiStatus.SUCCESS, message="", data=answer(w.actions))
 
+    async def settle_unanswered(team_id, user_id, day, source):
+        assert (team_id, user_id, day) == (24, 11, DAY)
+        made = {"auto": "lineup", "daily_actions": "actions"}[source]
+        got = w.unanswered.get(made)
+        if isinstance(got, Exception):
+            raise got
+        if got is not None:
+            w.sent_before[made] = w.unanswered.pop(made)
+
     async def alert(user_id, key, about):
         assert user_id == 11
         w.alerts.append((key, about))
@@ -223,10 +237,12 @@ def world(monkeypatch):
     monkeypatch.setattr(pre_game, "_game_days", lambda now: DAYS)
     monkeypatch.setattr(pre_game, "_settled", settled)
     monkeypatch.setattr(pre_game, "_made", lambda team_ids, day: {24: {
-        ({"lineup": LINEUP, "actions": DAILY_ACTIONS}[made], day) for made in w.sent_before}})
+        ({"lineup": LINEUP, "actions": DAILY_ACTIONS}[made], day) for made in w.sent_before | w.unanswered}})
     monkeypatch.setattr(pre_game, "_keep_row", keep)
     monkeypatch.setattr(pre_game, "_lineup_sent", lambda team_id, day: w.sent_before.get("lineup"))
     monkeypatch.setattr(pre_game, "_actions_sent", lambda team_id, day: w.sent_before.get("actions"))
+    monkeypatch.setattr(pre_game, "_lineup_unanswered", lambda team_id, day: lineup("failed", reason="No answer came."))
+    monkeypatch.setattr(pre_game.LineupEditorService, "settle_unanswered", staticmethod(settle_unanswered))
     monkeypatch.setattr(pre_game.LineupEditorService, "evaluate", staticmethod(evaluate))
     monkeypatch.setattr(pre_game.DailyActionsJob, "run", staticmethod(run))
     monkeypatch.setattr(pre_game.notifier_client, "alert", alert)
@@ -438,6 +454,40 @@ def test_a_lineup_set_right_before_its_window_closed_is_still_told(world):
     assert len(world.alerts) == 1
 
 
+def test_a_lineup_whose_answer_got_lost_is_told_once_espns_roster_shows_it(world):
+    world.account.auto_lineup_enabled = True
+    world.unanswered["lineup"] = lineup("applied", verified=True)
+    assert look().did == ["lineup: applied"] and not world.asked and world.row("auto_lineup")[0] == "sent"
+    look()
+    assert [key for key, _ in world.alerts] == [f"lineup/24/{DAY}/applied"]
+
+
+def test_nothing_is_made_of_a_lineup_without_an_answer_while_the_roster_cant_be_read(world):
+    world.account.auto_lineup_enabled = True
+    world.unanswered["lineup"], world.now = RuntimeError("ESPN is down"), et(DAY, 18, 40)
+    assert look().due_at == et(DAY, 18, 55)                    # past the window's end, and still to be told
+    assert not world.asked and not world.alerts and world.row("lineup_alert")[::2] == ("failed", "RuntimeError")
+    world.now, world.unanswered["lineup"] = et(DAY, 18, 55), lineup("applied", verified=True)
+    assert look().due_at == et(NEXT, 18) and not world.asked and len(world.alerts) == 1
+
+
+def test_a_refused_sign_in_is_told_whatever_is_without_an_answer(world):
+    world.account.auto_lineup_enabled = True
+    world.unanswered["lineup"], world.lineups = ProviderAuthError("espn", "ESPN refused it"), [ProviderAuthError("espn", "ESPN refused it")]
+    look()
+    assert world.asked == [("lineup", True)] and len(world.alerts) == 1 and world.row("lineup_alert")[0] == "sent"
+
+
+def test_a_lineup_that_espn_doesnt_show_after_the_window_is_told_and_not_tried_again(world):
+    world.account.auto_lineup_enabled = True
+    world.unanswered["lineup"], world.now = None, et(DAY, 18, 46)
+    world.answers = [NotificationResult(False, error="unreachable")]
+    assert look().due_at == et(DAY, 19, 1) and world.row("lineup_alert")[::2] == ("failed", "unreachable")
+    world.now = et(DAY, 19, 1)
+    assert look().due_at == et(NEXT, 18) and world.row("lineup_alert")[0] == "sent" and not world.asked
+    assert "Auto-lineup could not apply these moves: No answer came." in world.alerts[-1][1]["body"]
+
+
 # ---- daily actions ----
 
 
@@ -495,3 +545,12 @@ def test_moves_made_right_before_the_tip_are_still_told(daily):
     daily.actions = [actions("skipped", reason="after_first_tip")]
     look()
     assert "Moved Hurt Man to IR" in daily.alerts[0][1]["body"] and daily.row("daily_actions")[0] == "sent"
+
+
+def test_moves_whose_answer_got_lost_are_told_once_espns_roster_shows_them(daily):
+    daily.unanswered["actions"], daily.now = RuntimeError("ESPN is down"), et(DAY, 18, 50)
+    daily.actions = [actions("skipped", reason="after_first_tip")]
+    assert look().due_at == et(DAY, 19, 5) and not daily.asked and not daily.alerts
+    daily.unanswered["actions"], daily.now = {"ir_moves": [], "adds": [ADD.model_dump()]}, et(DAY, 19, 5)
+    look()
+    assert "Picked up Free Agent" in daily.alerts[0][1]["body"] and daily.row("daily_actions")[0] == "sent"

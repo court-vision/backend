@@ -28,7 +28,7 @@ from schemas.daily_actions import DailyActionsRunData, DailyActionsRunResp
 from schemas.flows import CameIn, LookAtTeam, VerdictKey
 from schemas.lineup_editor import LineupEvaluationData, LineupEvaluationResp, LineupMoveResult
 from core.settings import settings
-from services import facts_flow, flow_timers, pre_game, team_flow
+from services import facts_flow, flow_timers, lineup_editor_service, pre_game, team_flow
 
 pytestmark = [pytest.mark.integration]
 
@@ -89,9 +89,9 @@ def _row(team, log_type="lineup_alert", day=DAY):
                                        NotificationLog.notification_date == day)
 
 
-def _took(user, team, source, status="applied", kind="lineup", moves=None):
+def _took(user, team, source, status="applied", kind="lineup", moves=None, error=None):
     return RosterMove.create(user=user.user_id, team=team.team_id, nba_date=DAY, scoring_period_id=71, kind=kind, source=source,
-                             status=status, moves=moves or [{"player_id": WEMBY_ESPN, "from_slot_id": 12, "to_slot_id": 11}],
+                             status=status, error=error, moves=moves or [{"player_id": WEMBY_ESPN, "from_slot_id": 12, "to_slot_id": 11}],
                              idempotency_key=f"k{datetime.now().timestamp()}")
 
 
@@ -220,6 +220,84 @@ def test_daily_actions_sent_before_their_process_died_are_told_with_the_rest(clo
     assert key == f"daily-actions/{team.team_id}/{DAY}"
     assert "Moved Victor Wembanyama to IR" in about["body"] and "Picked up Free Agent" in about["body"]
     assert _row(team, "daily_actions").status == "sent"
+
+
+@pytest.fixture
+def roster(monkeypatch):
+    """What ESPN's roster shows: each player's slot. `reads` counts how often it was asked."""
+    r = SimpleNamespace(slots={}, reads=0, day=DAY)
+
+    async def read_lineup(team_id, league_info, *, fallback_slot_counts=None):
+        r.reads += 1
+        return SimpleNamespace(nba_date=r.day.isoformat(), players=[
+            SimpleNamespace(player_id=player, lineup_slot_id=slot) for player, slot in r.slots.items()])
+    monkeypatch.setattr(lineup_editor_service, "get_provider_adapter", lambda provider: SimpleNamespace(read_lineup=read_lineup))
+    return r
+
+
+NO_ANSWER = "Lineup write service unavailable — try again in a minute"
+
+
+def _rows(team):
+    return [(row.status, row.error) for row in RosterMove.select().where(RosterMove.team == team.team_id).order_by(RosterMove.id)]
+
+
+def test_a_lineup_sent_twice_without_an_answer_is_told_once_when_espn_shows_it(clock, sends, roster):
+    me = _user(1, lineup_alerts_enabled=True, auto_lineup_enabled=True)
+    team, clock.at, roster.slots = _team(me), et(DAY, 18, 50), {WEMBY_ESPN: 11}
+    _took(me, team, "auto", "failed", error=NO_ANSWER)
+    _took(me, team, "auto", "failed", error="in_flight")
+    assert pre_game.next_times(clock.at) == {team.team_id: clock.at}
+    assert run(pre_game.look(team.team_id)) == pre_game.Looked(["lineup: applied"], et(NEXT, 18))
+    assert _rows(team) == [("failed", NO_ANSWER), ("applied", None)] and sends.asked == []      # one lineup a day counts
+    assert [key for _, key, _ in sends.alerts] == [f"lineup/{team.team_id}/{DAY}/applied"]
+
+
+def test_a_lineup_without_an_answer_that_espn_doesnt_show_is_set_again_in_time_and_told_of_after(clock, sends, roster):
+    me = _user(1, lineup_alerts_enabled=True, auto_lineup_enabled=True)
+    team, clock.at, roster.slots = _team(me), et(DAY, 18), {WEMBY_ESPN: 12}
+    _took(me, team, "auto", "failed", error="in_flight")
+    sends.lineup = LineupEvaluationData(outcome="failed", reason="ESPN_ERROR")
+    assert run(pre_game.look(team.team_id)).due_at == et(DAY, 18, 15) and sends.asked == [("lineup", team.team_id, True)]
+    clock.at = et(DAY, 18, 50)
+    assert run(pre_game.look(team.team_id)) == pre_game.Looked(["lineup: failed"], et(NEXT, 18))
+    [(_, _, about)] = sends.alerts
+    assert "ESPN's answer never came" in about["body"] and "Victor Wembanyama" in about["body"] and len(sends.asked) == 1
+
+
+def test_what_espn_cant_have_taken_isnt_asked_about(clock, sends, roster):
+    me = _user(1, lineup_alerts_enabled=True, auto_lineup_enabled=True)
+    team, clock.at, roster.slots = _team(me), et(DAY, 18, 50), {WEMBY_ESPN: 11}
+    for status, error in (("failed", f"not_sent: {NO_ANSWER}"), ("failed", "provider_auth_rejected"), ("rejected", "locked")):
+        _took(me, team, "auto", status, error=error)
+    assert pre_game.next_times(clock.at) == {team.team_id: et(NEXT, 18)}
+    clock.at = et(DAY, 18)
+    run(pre_game.look(team.team_id))
+    assert roster.reads == 0 and sends.asked == [("lineup", team.team_id, True)]
+
+
+def test_daily_actions_without_an_answer_are_told_by_what_espns_roster_shows(clock, sends, roster):
+    me = _user(1, lineup_alerts_enabled=False, daily_actions_level="act")
+    team, clock.at, roster.slots = _team(me), et(DAY, 17), {WEMBY_ESPN: 13, IDLE_ESPN: 12}
+    pickup = [{"player_id": IDLE_ESPN, "action": "add", "name": "Free Agent"}]
+    _took(me, team, "daily_actions", "failed", error=NO_ANSWER, moves=[{"player_id": WEMBY_ESPN, "from_slot_id": 12, "to_slot_id": 13}])
+    _took(me, team, "daily_actions", "failed", kind="transaction", error=NO_ANSWER, moves=[
+        {"player_id": 901, "action": "add", "name": "Never Came"}])
+    _took(me, team, "daily_actions", "failed", kind="transaction", error=NO_ANSWER, moves=pickup)
+    _took(me, team, "daily_actions", kind="transaction", moves=pickup)          # the same one, made at the next try
+    assert run(pre_game.look(team.team_id)).did == ["daily_actions: applied"]
+    [(_, _, about)] = sends.alerts
+    assert "Moved Victor Wembanyama to IR" in about["body"] and about["body"].count("Picked up Free Agent") == 1
+    assert "Never Came" not in about["body"] and roster.reads == 1
+    assert [status for status, _ in _rows(team)] == ["applied", "failed", "failed", "applied"]
+
+
+def test_a_roster_of_another_day_says_nothing_of_what_was_sent(clock, sends, roster):
+    me = _user(1, lineup_alerts_enabled=True, auto_lineup_enabled=True)
+    team, clock.at, roster.slots, roster.day = _team(me), et(DAY, 18), {WEMBY_ESPN: 11}, NEXT
+    _took(me, team, "auto", "failed", error="in_flight")
+    run(pre_game.look(team.team_id))
+    assert _rows(team) == [("failed", "in_flight")] and sends.asked == [("lineup", team.team_id, True)]
 
 
 # ------------------------------- the morning after ------------------------------- #

@@ -53,6 +53,8 @@ from services.fantasy_writer_client import (
     FantasyWriterUnavailable,
 )
 from services.lineup_editor_service import (
+    AUTH_REJECTED,
+    NOT_SENT,
     RosterStale,
     RosterWriteBlocked,
     RosterWriteDisabled,
@@ -61,6 +63,7 @@ from services.lineup_editor_service import (
     _audit_insert,
     _audit_taken,
     _audit_update,
+    _no_answer,
     _roster_slots,
 )
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
@@ -371,7 +374,7 @@ class RosterTransactionService:
                 # the pickup held (so it couldn't cancel it) and must still keep the drop from ESPN.
                 await roster_protection.guard(team_id, drop, drop_name)
         except Exception as exc:
-            await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed", error=f"not_sent: {exc}")
+            await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed", error=f"{NOT_SENT}{exc}")
             raise
         try:
             with recorded(source=source, team_id=team_id, kind="transaction"):
@@ -383,11 +386,11 @@ class RosterTransactionService:
                                                                   "espn_error_code": exc.espn_error_code}) from exc
         except FantasyWriterAuthRejected as exc:
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed",
-                         provider_status=exc.espn_status, error="provider_auth_rejected")
+                         provider_status=exc.espn_status, error=AUTH_REJECTED)
             raise ProviderAuthError("espn", PROVIDER_AUTH_MESSAGES["espn"]) from exc
         except FantasyWriterUnavailable as exc:
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed",
-                         provider_status=exc.espn_status, error=exc.message)
+                         provider_status=exc.espn_status, error=_no_answer(exc))
             raise RosterWriteUnavailable() from exc
 
         # ESPN took it: Dime's cached read of the team expires at once (the roster its events are

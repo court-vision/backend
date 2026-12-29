@@ -77,6 +77,10 @@ if TYPE_CHECKING:
 
 log = get_logger("lineup_editor")
 
+# What an audit row's error says of a write that ESPN can't have taken
+NOT_SENT = "not_sent: "
+AUTH_REJECTED = "provider_auth_rejected"
+
 
 # ------------------------------- errors ------------------------------- #
 
@@ -221,6 +225,39 @@ def _audit_taken(audit_id: int, provider_status: Optional[int]) -> None:
     from db.models.roster_moves import RosterMove
     (RosterMove.update(status="applied_unverified", provider_status=provider_status, error="not_read_back")
      .where(RosterMove.id == audit_id).execute())
+
+
+def _no_answer(exc: FantasyWriterUnavailable) -> str:
+    """What the row says of a write that the writer didn't answer: whether it surely never left us, or may have gone."""
+    return f"{NOT_SENT}{exc.message}" if fantasy_writer_client.never_sent(exc) else exc.message
+
+
+def unanswered(status: str, error: Optional[str]) -> bool:
+    """Whether a row says that its write failed, but ESPN may have taken it all the same: the writer timed out, or our
+    process died before it could note the answer."""
+    return status == "failed" and bool(error) and error != AUTH_REJECTED and not str(error).startswith(NOT_SENT)
+
+
+def _moved(moves: list[dict]) -> set[tuple]:
+    return {(m["player_id"], m.get("action") or m.get("to_slot_id")) for m in moves}
+
+
+def unanswered_rows(team_id: int, day: date, source: str) -> list[Any]:
+    """The writes of a source on a day that nobody has an answer for, newest first, less those made again since."""
+    from db.models.roster_moves import COUNTED_AUTO_STATUSES, RosterMove
+    rows = list(RosterMove.select().where((RosterMove.team == team_id) & (RosterMove.nba_date == day)
+                                          & (RosterMove.source == source)).order_by(RosterMove.id.desc()))
+    if source == "auto" and any(row.status in COUNTED_AUTO_STATUSES for row in rows):
+        return []       # the day has its one lineup
+    since = {move for row in rows if row.status in signup_steps.SENT for move in _moved(row.moves)}
+    return [row for row in rows if unanswered(row.status, row.error) and not _moved(row.moves) <= since]
+
+
+def _shows(board: LineupState, moves: list[dict]) -> bool:
+    """Whether a roster has the moves of an audit row, of either kind."""
+    slots = {p.player_id: p.lineup_slot_id for p in board.players}
+    return all(m["player_id"] in slots if m.get("action") == "add" else m["player_id"] not in slots if m.get("action") == "drop"
+               else slots.get(m["player_id"]) == m["to_slot_id"] for m in moves)
 
 
 def _auto_counted_today(team_id: int, nba_date: date) -> bool:
@@ -469,6 +506,26 @@ class LineupEditorService:
             return done("failed", reason=exc.message, state=state, plan=plan)
         return done("applied", state=fresh, plan=plan, verified=verified, audit_id=audit_id)
 
+    @staticmethod
+    async def settle_unanswered(team_id: int, user_id: int, day: date, source: str) -> None:
+        """Ask ESPN's roster about the day's writes that nobody has an answer for (`unanswered`), and set those it shows
+        to applied. Nothing is read when there are none; raises what a read of the roster raises."""
+        rows = await run_db("lineup.unanswered", unanswered_rows, team_id, day, source)
+        if not rows:
+            return
+        league_info, roster_slots = await run_db("lineup.job_team", _load_team_for_job, team_id, user_id)
+        board = await get_provider_adapter(league_info.provider).read_lineup(
+            team_id, league_info, fallback_slot_counts=roster_slots)
+        if board.nba_date != day.isoformat():
+            return
+        found: set[tuple] = set()
+        for row in rows:
+            if (source == "auto" and found) or _moved(row.moves) <= found or not _shows(board, row.moves):
+                continue        # one lineup a day counts, and a move that was tried twice was made once
+            await run_db("lineup.audit_update", _audit_update, row.id, "applied", provider_status=row.provider_status)
+            found |= _moved(row.moves)
+        log.info("lineup_unanswered_settled", team_id=team_id, source=source, asked=len(rows), moves_found=len(found))
+
     # ---- the write chain ----
 
     @staticmethod
@@ -493,11 +550,11 @@ class LineupEditorService:
                                                                   "espn_error_code": exc.espn_error_code}) from exc
         except FantasyWriterAuthRejected as exc:
             await run_db("lineup.audit_update", _audit_update, audit_id, "failed",
-                         provider_status=exc.espn_status, error="provider_auth_rejected")
+                         provider_status=exc.espn_status, error=AUTH_REJECTED)
             raise ProviderAuthError("espn", PROVIDER_AUTH_MESSAGES["espn"]) from exc
         except FantasyWriterUnavailable as exc:
             await run_db("lineup.audit_update", _audit_update, audit_id, "failed",
-                         provider_status=exc.espn_status, error=exc.message)
+                         provider_status=exc.espn_status, error=_no_answer(exc))
             raise RosterWriteUnavailable() from exc
 
         def read() -> Awaitable[LineupState]:
