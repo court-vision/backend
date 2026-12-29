@@ -66,7 +66,7 @@ from services.lineup_editor_service import (
 )
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
 from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
-from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
+from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message  # noqa: TID251 an add or a drop, after every check
 from services.write_readback import MAY_BE_MADE, after_no_answer, read_until_shown
 
 log = get_logger("roster_transaction")

@@ -193,7 +193,7 @@ async def read_days(league_info: LeagueInfo, periods: Iterable[int], *, today: i
         async with gate:
             return await read_day(league_info, period, today=today)
 
-    tasks = {asyncio.ensure_future(one(p)): p for p in missing}
+    tasks = {asyncio.ensure_future(one(p)): p for p in missing}  # noqa: TID251 reads side by side, stopped at the deadline
     done, late = await asyncio.wait(tasks, timeout=DEADLINE_S)
     for task in late:
         task.cancel()

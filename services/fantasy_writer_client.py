@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-import httpx
+import httpx  # noqa: TID251 fantasy-writer's client
 from typestry import Route, fantasy_writer
 
 from core.inflight import provider_write

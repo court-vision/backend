@@ -61,7 +61,7 @@ async def read_until_shown(
     if shows(board):
         return board, True, reads
     for delay in READBACK_DELAYS_S if delays is None else delays:
-        await asyncio.sleep(delay)
+        await asyncio.sleep(delay)  # noqa: TID251 ESPN's board takes a moment to show a move
         try:
             board = await read()
         except Exception as exc:  # the write went out; one failed re-read is no reason to fail it
