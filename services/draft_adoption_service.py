@@ -28,6 +28,7 @@ from db.models.drafts import DraftSession
 from cv_core.db.models.teams import Team
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.draft import DraftInitSyncResponse, DraftLeagueAdoption
+from services import settings_flow
 from services.draft_service import DraftService, league_pending, lock_room
 from services.espn_service import EspnService
 from services.league_overview import _int
@@ -121,6 +122,8 @@ class DraftAdoptionService:
         )
         # A concurrent INIT may have attached its own team first; report the one the room has.
         created = saved.created and attached_id == team_id
+        if created:
+            await settings_flow.team_added(user_id, team_id)
         log.info(
             "draft_league_adopted", session_id=session_id, team_id=attached_id, league_id=league_id,
             espn_league_id=espn_league_id, espn_team_id=espn_team_id, team_created=created,

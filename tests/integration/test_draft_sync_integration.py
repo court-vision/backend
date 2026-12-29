@@ -23,6 +23,7 @@ from cv_core.db.models.users import User
 from schemas.draft import DraftInitSyncRequest, DraftPickCreate, DraftSessionCreate, DraftSessionUpdate
 from cv_core.db.models.teams import Team
 from schemas.common import FantasyProvider, LeagueInfo
+from services import settings_flow
 from services.draft_adoption_service import DraftAdoptionService
 from services.draft_service import DraftService
 from services.draft_sync_service import DraftSyncService
@@ -74,6 +75,17 @@ def espn_league(monkeypatch):
 
     monkeypatch.setattr(module, "provider_get", fake)
     return state
+
+
+@pytest.fixture(autouse=True)
+def looked_at(monkeypatch):
+    """The new teams that a look was asked for, so that each gets its time before the tip."""
+    told: list[tuple[int, int]] = []
+
+    async def team_added(user_id, team_id):
+        told.append((user_id, team_id))
+    monkeypatch.setattr(settings_flow, "team_added", team_added)
+    return told
 
 
 async def _pending_room(user, **overrides):
@@ -136,7 +148,7 @@ async def test_a_league_less_room_takes_the_lobbys_round_count(user):
     assert resp.data.session.rounds == 13 and _header_of(session.id)["rounds"] == 13
 
 
-async def test_a_league_pending_room_adopts_the_league_the_tap_connects_to(user, espn_league):
+async def test_a_league_pending_room_adopts_the_league_the_tap_connects_to(user, espn_league, looked_at):
     room = await _pending_room(user)
     assert room.league_pending is True and room.team_id is None and room.scoring_format == "categories"
 
@@ -164,11 +176,11 @@ async def test_a_league_pending_room_adopts_the_league_the_tap_connects_to(user,
     # A reconnect's INIT finds nothing left to adopt and asks ESPN nothing.
     again = (await _init(room.id, user.user_id)).data
     assert again.league_adopted is None and again.league_adoption_error is None
-    assert len(espn_league["calls"]) == 1
+    assert len(espn_league["calls"]) == 1 and looked_at == [(user.user_id, team.team_id)]
     assert Team.select().where(Team.team_identifier == "35392660Room Team 5").count() == 1
 
 
-async def test_adoption_attaches_a_team_already_on_the_account(user, espn_league):
+async def test_adoption_attaches_a_team_already_on_the_account(user, espn_league, looked_at):
     # The user got the team added after all; the room takes it rather than duplicating it.
     info = LeagueInfo(provider=FantasyProvider.ESPN, league_id=ROOM_LEAGUE, team_name="Room Team 5", year=2027)
     mine = Team.create(user_id=user.user_id, team_identifier="35392660Room Team 5",
@@ -178,7 +190,7 @@ async def test_adoption_attaches_a_team_already_on_the_account(user, espn_league
     data = (await _init(room.id, user.user_id)).data
 
     assert data.league_adopted is not None and data.league_adopted.team_created is False
-    assert data.league_adopted.team_id == mine.team_id
+    assert data.league_adopted.team_id == mine.team_id and looked_at == []
     assert Team.select().where(Team.team_identifier == "35392660Room Team 5").count() == 1
     assert DraftSession.get_by_id(room.id).team_id == mine.team_id
     # The team had no league yet: adoption synced one from the same read.
