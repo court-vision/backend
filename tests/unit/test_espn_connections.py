@@ -185,13 +185,14 @@ class TestTheViewCannotCarryCredentials:
 
 @pytest.mark.unit
 class TestFanTeams:
-    def test_basketball_entries_only_newest_season_first(self):
+    def test_the_entries_of_every_sport_we_have_newest_season_first(self):
         teams = cs.espn_fan_teams(FAN)
-        assert [(t.season, t.league_id, t.espn_team_id, t.team_name) for t in teams] == [
-            (2027, 2222222, 8, "Charlie"),
-            (2027, 1111111, 1, "Alpha"),
-            (2027, 1111111, 2, "Bravo"),
-            (2026, 3333333, 5, "Delta"),
+        assert [(t.sport, t.season, t.league_id, t.espn_team_id, t.team_name) for t in teams] == [
+            ("nba", 2027, 2222222, 8, "Charlie"),
+            ("nba", 2027, 1111111, 1, "Alpha"),
+            ("nba", 2027, 1111111, 2, "Bravo"),
+            ("nfl", 2026, 4444444, 3, "Echo"),
+            ("nba", 2026, 3333333, 5, "Delta"),
         ]
         alpha = teams[1]
         assert (alpha.league_name, alpha.league_size, alpha.team_abbrev, alpha.scoring_type) == (
@@ -209,7 +210,8 @@ class TestFanTeams:
         assert cs.espn_fan_teams(broken) == []
 
     def test_custom_leagues_are_probed_before_public_lobbies(self):
-        assert cs._probe_leagues(FAN) == [(2027, 1111111), (2026, 3333333), (2027, 2222222)]
+        assert cs._probe_leagues(FAN) == [
+            ("nba", 2027, 1111111), ("nba", 2026, 3333333), ("nfl", 2026, 4444444)]
 
     def test_teams_already_tracked_are_marked(self):
         tracked = [
@@ -217,7 +219,14 @@ class TestFanTeams:
             (9, {"league_id": 3333333, "year": 2026, "team_name": "Delta "}),
         ]
         marked = {t.team_name: t.tracked_team_id for t in cs._mark_tracked(cs.espn_fan_teams(FAN), tracked)}
-        assert marked == {"Charlie": None, "Alpha": 7, "Bravo": None, "Delta": 9}
+        assert marked == {"Charlie": None, "Alpha": 7, "Bravo": None, "Echo": None, "Delta": 9}
+
+    def test_another_sport_s_league_of_the_same_number_is_another_league(self):
+        """ESPN numbers each sport's leagues on their own."""
+        for sport, tracked_by in (("nfl", None), ("nba", 7), (None, 7)):
+            info = {"sport": sport, "league_id": 1111111, "year": 2027, "team_name": "Alpha", "espn_team_id": 1}
+            alpha = next(t for t in cs._mark_tracked(cs.espn_fan_teams(FAN), [(7, info)]) if t.team_name == "Alpha")
+            assert alpha.tracked_team_id == tracked_by
 
     def test_a_team_saved_last_season_is_the_one_to_move_not_tracking_the_renewal(self):
         """Court Vision's team identity is league + name, with no season: a team
@@ -285,7 +294,7 @@ def espn(monkeypatch):
             raise state.fan_error
         return state.fan
 
-    async def fetch_league_settings(espn_s2, swid, season, league_id):
+    async def fetch_league_settings(espn_s2, swid, season, league_id, sport):
         state.reads.append(league_id)
         answer = state.answers.get(league_id, {"isPublic": True})
         if isinstance(answer, Exception):
@@ -328,7 +337,7 @@ class TestCheckCookies:
     @pytest.mark.asyncio
     async def test_only_public_leagues_leave_them_unconfirmed(self, espn):
         assert await _verdict() == "unconfirmed"
-        assert espn.reads == [1111111, 3333333, 2222222]
+        assert espn.reads == [1111111, 3333333, 4444444]
 
     @pytest.mark.asyncio
     async def test_a_missing_league_is_skipped(self, espn):
@@ -451,7 +460,7 @@ def _refuse(espn, how):
         espn.fan_error = BadRequestError(ESPN_ACCOUNT_NOT_FOUND, "unknown SWID")
 
 
-ACCOUNT_TEAMS = ["Charlie", "Alpha", "Bravo", "Delta"]
+ACCOUNT_TEAMS = ["Charlie", "Alpha", "Bravo", "Echo", "Delta"]
 
 
 @pytest.mark.unit
@@ -568,7 +577,7 @@ class TestEspnTeams:
         resp = await cs.ConnectionService.espn_teams(10, 21)
         assert service.espn.fan_calls == [("AEB-STORED", SWID)]
         assert [(t.team_name, t.tracked_team_id) for t in resp.data] == [
-            ("Charlie", None), ("Alpha", 7), ("Bravo", None), ("Delta", None)]
+            ("Charlie", None), ("Alpha", 7), ("Bravo", None), ("Echo", None), ("Delta", None)]
 
     @pytest.mark.asyncio
     async def test_someone_elses_connection_is_not_found(self, service):

@@ -29,8 +29,7 @@ from schemas.espn import PlayerResp, TeamDataResp, ValidateLeagueResp
 from schemas.lineup_editor import LineupState
 from schemas.matchup import MatchupResp
 from services.providers.capabilities import (
-    ESPN_CAPABILITIES,
-    ESPN_FOOTBALL_CAPABILITIES,
+    espn_capabilities,
     YAHOO_CAPABILITIES,
     ProviderCapabilities,
     ProviderCapabilityMissing,
@@ -133,7 +132,7 @@ class EspnAdapter:
     identity_kind = "espn_id"
 
     def capabilities(self, league_info: Optional[LeagueInfo] = None) -> ProviderCapabilities:
-        return ESPN_CAPABILITIES if league_info is None or league_info.sport == "nba" else ESPN_FOOTBALL_CAPABILITIES
+        return espn_capabilities(league_info.sport if league_info is not None else "nba")
 
     async def validate_league(self, league_info: LeagueInfo, team_id: int | None = None):
         from services.espn_service import EspnService

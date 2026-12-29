@@ -18,7 +18,7 @@ from cv_core.transformers import normalize_name
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from services import stream_rank
-from services.matchup_days import make_nba_id_resolver
+from services.sports import BASKETBALL
 from services.matchup_service import MatchupService
 from services.scoring.resolver import resolve_scoring
 from services.stream_rank import PlayerPrices
@@ -59,15 +59,14 @@ def test_a_yahoo_roster_prices_them_however_yahoo_spells_them(stored, monkeypatc
 @pytest.mark.parametrize("names", SPELLINGS)
 def test_a_roster_s_live_and_daily_lines_find_them_by_name(stored, names):
     roster = [SimpleNamespace(player_id=n, name=name) for n, name in enumerate(names, start=1)]   # Yahoo's own ids
-    resolve = make_nba_id_resolver(roster)
+    resolve = BASKETBALL.resolver(roster)
     assert [resolve(p) for p in roster] == [JOKIC, DONCIC]
 
     night = date(2026, 12, 25)
     LivePlayerStats.create(player=JOKIC, game_id="0022600400", game_date=night, fpts=61, game_status=2,
                            **{stat: 0 for stat in ("pts", "reb", "ast", "stl", "blk", "tov", "min", "fgm", "fga",
                                                    "fg3m", "fg3a", "ftm", "fta")})
-    _, by_name = MatchupService._live_stat_maps([1, 2], list(names), night)
-    assert {name: line.fpts for name, line in by_name.items()} == {"nikola jokic": 61}
+    assert {i: line.fpts for i, line in BASKETBALL.live_rows(roster, night).items()} == {1: 61}
 
 
 def test_the_migration_folds_a_name_as_the_code_does_and_can_be_taken_back():

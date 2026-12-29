@@ -125,7 +125,7 @@ def this_season(monkeypatch):
 def test_a_matchup_s_game_days_are_espn_s_count_when_its_schedule_reads(monkeypatch, this_season):
     """Opening night 2026-10-20 is ESPN day 1, so Nov 2-8 is days 14-20; ESPN had no game on Nov 3
     (day 15, Election Day)."""
-    async def espn(year):
+    async def espn(year, sport):
         assert year == 2027
         return frozenset(set(range(1, 30)) - {15})
 
@@ -169,7 +169,7 @@ def test_a_failed_read_of_espn_s_schedule_is_none_and_retried_later(monkeypatch)
     import services.providers.http as http
     monkeypatch.setattr(http, "provider_get", down)
     assert asyncio.run(REAL_ESPN_GAME_DAYS(2027)) is None
-    expires, days = mod._pro_schedule[2027]
+    expires, days = mod._pro_schedule[("nba", 2027)]
     assert days is None and expires - mod.time.monotonic() <= mod.PRO_SCHEDULE_RETRY_S
     mod._pro_schedule.clear()
 

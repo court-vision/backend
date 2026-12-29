@@ -84,7 +84,8 @@ from services.lineup_editor_service import (
     unfilled_results,
 )
 from services.lineup_planner import IR_SLOT_ID, IrAction, Move, Plan
-from services.lineup_read_service import LineupReadService, _games_on  # noqa: F401  (tests stand in for its read here)
+from services.lineup_read_service import LineupReadService
+from services.sports import BASKETBALL
 from services.matchup_days import index_games
 from services.providers import get_provider_adapter, unavailable_message
 from services.streamer_service import StreamerService
@@ -360,7 +361,7 @@ def drop_evidence(candidates: Sequence[LineupPlayer]) -> DropEvidence:
 async def _pickup_game(pick: StreamerPlayerResp, nba_date: date) -> Optional[tuple[str, Optional[str]]]:
     """("vs LAL · 7:30 PM", "19:30") for the pickup's game today; None when unknown, never a failure."""
     try:
-        games = await run_db("daily_actions.games", _games_on, nba_date)
+        games = await run_db("daily_actions.games", BASKETBALL.games_on, nba_date)
         _, by_team = index_games(games)
     except Exception as exc:
         log.warning("daily_actions_games_lookup_failed", error=str(exc))

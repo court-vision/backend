@@ -63,6 +63,13 @@ ESPN_FOOTBALL_CAPABILITIES = replace(
     draft_import=False,
 )
 
+
+
+def espn_capabilities(sport: str = "nba") -> ProviderCapabilities:
+    """What ESPN's leagues of a sport can do here."""
+    return ESPN_CAPABILITIES if sport == "nba" else ESPN_FOOTBALL_CAPABILITIES
+
+
 YAHOO_CAPABILITIES = ProviderCapabilities(
     lineup_read=False,
     lineup_write=False,

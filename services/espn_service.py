@@ -11,28 +11,18 @@ from services import espn_trim, player_lines_service
 from cv_core.espn_vocab import find_espn_team
 from services.matchup_days import comparison_to_schema
 from services.providers.http import provider_get
-from services.providers.identity import nba_ids_by_espn_id
 from services.player_value_service import PlayerValueService
 from services.scoring.models import CategoryTeamScoreData, StatLine
 from services.scoring.providers.espn_settings import parse_espn_category_score
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
+from services.sports import facts_for
 from schemas.matchup import CategoryTeamScore
 import json
 from schemas.espn import ValidateLeagueResp, PlayerResp, LeagueInfo, TeamDataResp
 from schemas.matchup import MatchupResp, MatchupData, MatchupTeamResp, MatchupPlayerResp
 from utils.constants import espn_league_url
-from cv_core.espn_vocab import TEAM_ABBREV_CORRECTIONS, POSITION_MAP, PRO_TEAM_MAP, first_values
+from cv_core.espn_vocab import first_values
 from schemas.common import ApiStatus
-from cv_core.schedule_service import (
-    espn_scoring_periods,
-    get_current_matchup,
-    get_dates_for_scoring_periods,
-    get_espn_matchup_dates,
-    get_nba_today,
-    get_remaining_game_days,
-    get_remaining_games,
-    iter_weeks,
-)
 
 if TYPE_CHECKING:
     from services.league_reader import LeagueNow
@@ -88,7 +78,7 @@ _PLAYER_KEYS = ('fullName', 'id', 'defaultPositionId', 'eligibleSlots', 'proTeam
 
 class Player(object):
     '''Player are part of team'''
-    def __init__(self, data):
+    def __init__(self, data, sport: Sport = NBA):
         found = first_values(data, _PLAYER_KEYS)
 
         def first(key):
@@ -97,8 +87,8 @@ class Player(object):
         self.name = first('fullName')
         self.playerId = first('id')
         self.defaultPositionId = first('defaultPositionId')
-        self.eligibleSlots = [POSITION_MAP[pos] for pos in first('eligibleSlots')]
-        self.proTeam = PRO_TEAM_MAP[first('proTeamId')]
+        self.eligibleSlots = [sport.slot_names.get(slot, str(slot)) for slot in first('eligibleSlots')]
+        self.proTeam = sport.pro_teams[first('proTeamId')]
         self.injuryStatus = first('injuryStatus')
 
         player = data['playerPoolEntry']['player'] if 'playerPoolEntry' in data else data['player']
@@ -263,14 +253,12 @@ class EspnService:
             return None
 
     @staticmethod
-    def _to_player_resps(players: list["Player"], prices, value_kind: str) -> list[PlayerResp]:
+    def _to_player_resps(players: list["Player"], prices, value_kind: str, sport: Sport = NBA) -> list[PlayerResp]:
         """PlayerResps with `avg_points` the pricing engine's per-game price, the same for every
         provider: fantasy points under the league's weights, or the category value in an H2H
         category league (`value_kind`; `prices`: a `stream_rank.RosterPrices`, None when it couldn't
         answer). A player it doesn't price has none: no stored average stands in (step 7e).
         """
-        team_abbrev_corrections = TEAM_ABBREV_CORRECTIONS
-        pos_to_keep = {"PG", "SG", "SF", "PF", "C", "G", "F"}
         out: list[PlayerResp] = []
         for player in players:
             per_game = prices.per_game(player.playerId) if prices is not None else None
@@ -279,8 +267,8 @@ class EspnService:
                 player_id=player.playerId,
                 name=player.name,
                 avg_points=avg_points,
-                team=team_abbrev_corrections.get(player.proTeam, player.proTeam),
-                valid_positions=[pos for pos in player.eligibleSlots if pos in pos_to_keep] + ["UT1", "UT2", "UT3"],
+                team=player.proTeam,
+                valid_positions=facts_for(sport).seats(player.eligibleSlots),
                 injured=player.injured,
                 injury_status=player.injuryStatus if player.injuryStatus and player.injuryStatus != "ACTIVE" else None,
                 value_kind=value_kind,
@@ -345,11 +333,12 @@ class EspnService:
     @staticmethod
     async def _priced(league_info: LeagueInfo, pool: Sequence[Mapping[str, Any]]) -> list[PlayerResp]:
         """ESPN's player pool entries as the players every read here answers with."""
-        players = [Player(player) for player in pool]
+        sport = get_sport(league_info.sport)
+        players = [Player(player, sport) for player in pool]
         scoring = await run_db("espn.free_agent_scoring", EspnService._scoring_for, league_info)
         prices = await EspnService._prices(league_info, [p.playerId for p in players], caller="free_agents",
                                            scoring=scoring)
-        return EspnService._to_player_resps(players, prices, PlayerValueService.value_kind_for(scoring))
+        return EspnService._to_player_resps(players, prices, PlayerValueService.value_kind_for(scoring), sport)
 
     @staticmethod
     async def get_player_pool_entries(
@@ -378,35 +367,24 @@ class EspnService:
         data = await provider_get("espn", endpoint, params=params, headers=headers,
                                   cookies=EspnService._cookies(league_info), expect_key="players")
 
+        sport = get_sport(league_info.sport)
         out: dict[int, PoolEntry] = {}
         for entry in data.get('players') or []:
             player = entry.get('player') or {}
             pid = int(entry.get('id') or player.get('id') or 0)
             if not pid:
                 continue
-            team = PRO_TEAM_MAP.get(player.get('proTeamId', 0), 'FA')
+            team = sport.pro_teams.get(player.get('proTeamId', 0), 'FA')
             out[pid] = PoolEntry(
                 player_id=pid,
                 status=entry.get('status') if isinstance(entry.get('status'), str) else None,
                 on_team_id=int(entry.get('onTeamId') or 0),
                 roster_locked=bool(entry.get('rosterLocked', False)),
                 name=player.get('fullName') or str(pid),
-                pro_team=TEAM_ABBREV_CORRECTIONS.get(team, team),
+                pro_team=team,
                 waivers_until=waiver_date(entry.get('waiverProcessDate')),
             )
         return out
-
-    @staticmethod
-    def _games_between(team_abbrev: str, span: Optional[tuple[date, date]]) -> int:
-        """How many games an NBA team plays from the first day of `span` to the last."""
-        if span is None:
-            return 0
-        first, last = span
-        return sum(
-            week["start_date"] + timedelta(days=day) <= last
-            for week in iter_weeks() if week["start_date"] <= last and week["end_date"] >= first
-            for day in get_remaining_game_days(team_abbrev, max(first, week["start_date"]))
-        )
 
     @staticmethod
     async def get_matchup_data(
@@ -439,6 +417,8 @@ class EspnService:
             ProviderAuthError / ProviderError / ProviderTimeout from provider_get.
         """
         scoring = scoring or resolve_scoring(None)
+        sport = get_sport(league_info.sport)
+        facts = facts_for(sport)
         cookies = {
             'espn_s2': league_info.espn_s2,
             'SWID': league_info.swid
@@ -481,14 +461,12 @@ class EspnService:
         if ahead is not None:
             if ahead <= current_period or str(ahead) not in matchup_period_map:
                 raise BadRequestError("WEEK_NOT_AHEAD", f"Week {ahead} isn't a later week of this league's season")
-            matchup_dates = get_dates_for_scoring_periods(espn_scoring_periods(matchup_period_map, ahead))
+            matchup_dates = facts.matchup_dates(matchup_period_map, ahead, None)
         else:
             # matchupPeriods values are WEEK ids; status.latestScoringPeriod is a
             # DAY index. The resolver indexes the weekly ids into our calendar and
             # falls back to the calendar week containing the day if they disagree.
-            matchup_dates = get_espn_matchup_dates(
-                matchup_period_map, matchup_period, latest_scoring_period
-            )
+            matchup_dates = facts.matchup_dates(matchup_period_map, matchup_period, latest_scoring_period)
         matchup_start_date = matchup_dates[0] if matchup_dates else None
         matchup_end_date = matchup_dates[1] if matchup_dates else None
 
@@ -554,8 +532,11 @@ class EspnService:
         away_data = current_matchup.get('away', {})
 
         is_home = home_data.get('teamId') == our_team_id
-        our_score = home_data.get('totalPoints', 0) if is_home else away_data.get('totalPoints', 0)
-        opponent_score = away_data.get('totalPoints', 0) if is_home else home_data.get('totalPoints', 0)
+        our_side, opponent_side = (home_data, away_data) if is_home else (away_data, home_data)
+        our_settled = facts.settled(our_side, latest_scoring_period)
+        opponent_settled = facts.settled(opponent_side, latest_scoring_period)
+        our_score = our_side.get('totalPoints', 0) if our_settled is None else our_settled
+        opponent_score = opponent_side.get('totalPoints', 0) if opponent_settled is None else opponent_settled
 
         your_cat = opp_cat = None
         if scoring.is_categories:
@@ -569,12 +550,10 @@ class EspnService:
         # Both rosters priced by the pricing engine in one call (Rust plan step 7e): each player's
         # per-game figure (the category value in a category league) and his expected points on each
         # day left in the matchup period (a playoff round can span two weeks), which the projection sums.
-        today = get_nba_today()
-        week = get_current_matchup(today) if matchup_dates is None else None
+        today = facts.today()
+        week = facts.week_of(today) if matchup_dates is None else None
         span = matchup_dates or ((week["start_date"], week["end_date"]) if week else None)
-        days_left = [] if span is None else [
-            span[0] + timedelta(days=i) for i in range((span[1] - span[0]).days + 1)
-            if span[0] + timedelta(days=i) >= today]
+        days_left = [] if span is None else [day for day in facts.days(*span) if day >= today]
         espn_ids = [
             _entry_player(entry).get('id', 0)
             for team_data in (our_team, opponent_team)
@@ -583,7 +562,7 @@ class EspnService:
         prices = await EspnService._prices(league_info, espn_ids, caller="matchup", days=days_left, scoring=scoring)
 
         # Terminal panels navigate by NBA player ID; ESPN rosters carry ESPN's.
-        nba_ids = prices.nba_ids if prices is not None else await run_db("espn.matchup_nba_ids", nba_ids_by_espn_id, espn_ids)
+        nba_ids = prices.nba_ids if prices is not None else await run_db("espn.matchup_nba_ids", facts.player_ids, espn_ids)
         # A category league's projected comparison adds each player's average line for each of his games left
         averages = await run_db("espn.matchup_averages", player_lines_service.averages, list(nba_ids.values()),
                                 WINDOW_DAYS.get(avg_window)) if scoring.is_categories else {}
@@ -595,20 +574,17 @@ class EspnService:
             projected_total = 0.0
             proj_inputs = []
 
-            team_abbrev_corrections = TEAM_ABBREV_CORRECTIONS
-
             for entry in roster_entries:
                 player_data = _entry_player(entry)
 
                 player_id = player_data.get('id', 0)
                 name = player_data.get('fullName', 'Unknown')
                 pro_team_id = player_data.get('proTeamId', 0)
-                team_abbrev = PRO_TEAM_MAP.get(pro_team_id, 'FA')
-                team_abbrev = team_abbrev_corrections.get(team_abbrev, team_abbrev)
+                team_abbrev = sport.pro_teams.get(pro_team_id, 'FA')
 
-                position = POSITION_MAP.get(player_data.get('defaultPositionId', 0) - 1, '')
+                position = sport.position(player_data.get('defaultPositionId')) or ''
                 lineup_slot_id = entry.get('lineupSlotId', 0)
-                lineup_slot = POSITION_MAP.get(lineup_slot_id, '')
+                lineup_slot = sport.slot_names.get(lineup_slot_id, '')
 
                 injured = player_data.get('injured', False)
                 injury_status = player_data.get('injuryStatus')
@@ -623,8 +599,7 @@ class EspnService:
                 left = prices.left(player_id) if prices is not None else 0.0
 
                 # Calculate games remaining for this player using schedule service
-                games_remaining = get_remaining_games(team_abbrev) if ahead is None \
-                    else EspnService._games_between(team_abbrev, matchup_dates)
+                games_remaining = facts.games_left(team_abbrev, matchup_dates, under_way=ahead is None)
 
                 # Only add to projection if not on IR and not injured: each game left at what
                 # the engine expects him to score that night
@@ -646,7 +621,7 @@ class EspnService:
                     injured=injured,
                     injury_status=injury_status
                 )
-                player._value_source = value_source
+                player._value_source, player._lines = value_source, facts.lines_of(player_data)
                 players.append(player)
 
             return players, projected_total, proj_inputs
@@ -686,11 +661,12 @@ class EspnService:
             projected_winner = "Tie"
 
         # Our calendar week containing the period start (what the optimizer indexes by)
-        _week = get_current_matchup(matchup_start_date) if matchup_start_date else None
+        _week = facts.week_of(matchup_start_date) if matchup_start_date else None
         schedule_week = _week["matchup_number"] if _week else None
 
         # Build response
         matchup_data = MatchupData(
+            sport=sport.key,
             matchup_period=matchup_period,
             schedule_week=schedule_week,
             matchup_period_start=matchup_start_date.isoformat() if matchup_start_date else "",
@@ -723,6 +699,8 @@ class EspnService:
             projection_available=prices is not None or scoring.is_categories,
         )
 
+        matchup_data.your_team._settled = our_settled
+        matchup_data.opponent_team._settled = opponent_settled
         return MatchupResp(
             status=ApiStatus.SUCCESS,
             message="Matchup data fetched successfully",

@@ -23,6 +23,7 @@ from cv_core.errors import BadRequestError, ServiceUnavailableError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, StreamerResp
+from services.sports import BASKETBALL
 from services import daily_actions_service as svc
 from services import day_plan, fantasy_client
 from services.lineup_editor_service import _slot_name
@@ -182,7 +183,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc.LineupReadService, "read", staticmethod(fake_read))
     monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(fake_find))
     monkeypatch.setattr(svc, "run_db", direct_run_db)
-    monkeypatch.setattr(svc, "_games_on", lambda nba_date: h.games)
+    monkeypatch.setattr(BASKETBALL, "games_on", lambda nba_date: h.games)
     monkeypatch.setattr(svc, "_pending_days", fake_pending)
     monkeypatch.setattr(svc.AvailabilityService, "today", staticmethod(fake_today))
     monkeypatch.setattr(svc.schedule_service, "get_remaining_game_days",
