@@ -7,10 +7,17 @@ from cv_core.logging import get_logger
 from cv_core.sports import Sport
 from core.settings import settings
 from services import matchup_hold
-from services.matchup_days import comparison_to_schema, nba_today as _nba_today, score_stat_row
+from services.matchup_days import (
+    comparison_to_schema,
+    game_date as date_of_game,
+    game_words,
+    index_games,
+    nba_today as _nba_today,
+    score_stat_row,
+)
 from services.scoring.models import CategoryTeamScoreData, StatLine
 from services.scoring.resolver import resolve_scoring_for_team
-from services.sports import BASKETBALL, facts_for, facts_of
+from services.sports import BASKETBALL, SportFacts, facts_for, facts_of
 from schemas.matchup import CategoryTeamScore
 from services.providers import get_provider_adapter
 from services.matchup_history_service import MatchupHistoryService
@@ -77,6 +84,11 @@ class MatchupService(MatchupHistoryService):
     def _live_rows(sport: Sport, roster: list, overlay_date) -> dict:
         """The live line of each rostered player who has one, by the provider's id for him."""
         return facts_for(sport).live_rows(roster, overlay_date)
+
+    @staticmethod
+    def _games_by_team(facts: SportFacts, day: date_type) -> dict:
+        """Each team's game of a lineup day."""
+        return index_games(facts.games_on(day))[1]
 
     @staticmethod
     async def get_matchup_by_team_id(
@@ -258,6 +270,10 @@ class MatchupService(MatchupHistoryService):
             "matchups.live_stats", MatchupService._live_rows, sport,
             [*matchup.data.your_team.roster, *matchup.data.opponent_team.roster], overlay_date,
         ) if include_live else {}
+        facts = facts_for(sport)
+        day = facts.today()
+        games = (await run_db("matchups.live_games", MatchupService._games_by_team, facts, day)
+                 if sport.lineup_period == "week" else {})
         live_rows: dict[int, object] = {}   # roster player_id -> live stat row (for scoring)
 
         def build_live_roster(roster) -> list[LiveMatchupPlayer]:
@@ -281,13 +297,15 @@ class MatchupService(MatchupHistoryService):
                     live_overlay = PlayerLiveStats(
                         nba_player_id=stat.player_id,
                         live_fpts=score_stat_row(stat, scoring, p.position),
-                        **facts_for(sport).live_columns(stat),
+                        **facts.live_columns(stat),
                         game_status=effective_status,
                         period=stat.period if effective_status == 2 else None,
                         game_clock=effective_clock,
                         last_updated=stat.last_updated.isoformat() if stat.last_updated else None,
                     )
-                lp = LiveMatchupPlayer(**p.model_dump(), live=live_overlay)
+                opponent, tip = game_words(p.team, games)
+                lp = LiveMatchupPlayer(**p.model_dump(), live=live_overlay, opponent=opponent, game_time_et=tip,
+                                       game_date=date_of_game(p.team, games, day))
                 lp._value_source, lp._sent = p._value_source, p._sent     # model_dump leaves private attributes out
                 result.append(lp)
             return result

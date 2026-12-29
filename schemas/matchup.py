@@ -166,6 +166,11 @@ class PlayerLiveStats(ApiModel):
 class LiveMatchupPlayer(MatchupPlayerResp):
     """MatchupPlayerResp extended with live game stats (None if no game today)."""
     live: Optional[PlayerLiveStats] = None
+    # His game of this lineup day, as DailyMatchupPlayerStats has it, where the day is a week (football's).
+    # A basketball player's is on the night's slate (GET /v1/live/scoreboard), so it isn't read again here.
+    opponent: Optional[str] = None
+    game_time_et: Optional[str] = None
+    game_date: Optional[str] = None
 
 
 class LiveMatchupTeam(ApiModel):
