@@ -20,7 +20,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from cv_core.sports import NBA, NFL, Sport, sport_of
+from cv_core.sports import NBA, NFL, Sport, get_sport, sport_of
 from services.sports.base import GameOn, SportFacts
 from services.sports.basketball import Basketball
 from services.sports.football import Football
@@ -32,8 +32,9 @@ _FACTS: dict[str, SportFacts] = {NBA.key: BASKETBALL, NFL.key: FOOTBALL}
 __all__ = ["BASKETBALL", "FOOTBALL", "GameOn", "SportFacts", "facts_for", "facts_of"]
 
 
-def facts_for(sport: Sport) -> SportFacts:
-    return _FACTS[sport.key]
+def facts_for(sport: Sport | str | None) -> SportFacts:
+    """The facts of a sport, by itself or by its key; basketball's when none is named."""
+    return _FACTS[(sport if isinstance(sport, Sport) else get_sport(sport)).key]
 
 
 def facts_of(league: Any) -> SportFacts:

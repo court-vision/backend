@@ -288,7 +288,7 @@ class MatchupService(MatchupHistoryService):
                         last_updated=stat.last_updated.isoformat() if stat.last_updated else None,
                     )
                 lp = LiveMatchupPlayer(**p.model_dump(), live=live_overlay)
-                lp._value_source, lp._lines = p._value_source, p._lines     # model_dump leaves private attributes out
+                lp._value_source, lp._sent = p._value_source, p._sent     # model_dump leaves private attributes out
                 result.append(lp)
             return result
 

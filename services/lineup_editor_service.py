@@ -39,6 +39,7 @@ from cv_core.errors import (
     ServiceUnavailableError,
 )
 from cv_core.logging import get_logger
+from cv_core.sports import NBA, Sport, sport_of
 from core.settings import settings
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
@@ -117,9 +118,8 @@ class RosterWriteUnavailable(ServiceUnavailableError):
 # ------------------------------- shapes ------------------------------- #
 
 
-def _slot_name(slot_id: int) -> str:
-    name = POSITION_MAP.get(slot_id)
-    return name if isinstance(name, str) and name else str(slot_id)
+def _slot_name(slot_id: int, sport: Sport = NBA) -> str:
+    return sport.slot_names.get(slot_id) or str(slot_id)
 
 
 # Our verdict (nba.player_availability) as the planner's status word; `unknown` keeps ESPN's
@@ -134,6 +134,7 @@ def planner_players(state: LineupState,
     """The board as planner players. `verdicts` (NBA id -> (verdict, previous verdict)) puts our
     availability verdict in place of ESPN's status for the players it names."""
     out: list[PlannerPlayer] = []
+    sport = sport_of(state)
     for p in state.players:
         note = None
         if p.has_game_today:
@@ -147,7 +148,7 @@ def planner_players(state: LineupState,
             player_id=p.player_id, name=p.name, slot_id=p.lineup_slot_id,
             eligible_slot_ids=frozenset(p.eligible_slot_ids), has_game=p.has_game_today,
             injury_status=status, locked=p.locked, value=p.avg_points, game_note=note,
-            injured=p.injured, previous_status=previous,
+            injured=p.injured, previous_status=previous, sport=sport,
         ))
     return out
 
@@ -169,8 +170,8 @@ def move_results(moves: list[Move], state: LineupState) -> list[LineupMoveResult
     names = {p.player_id: p.name for p in state.players}
     return [LineupMoveResult(
         player_id=m.player_id, name=names.get(m.player_id, str(m.player_id)),
-        from_slot_id=m.from_slot_id, from_slot=_slot_name(m.from_slot_id),
-        to_slot_id=m.to_slot_id, to_slot=_slot_name(m.to_slot_id),
+        from_slot_id=m.from_slot_id, from_slot=_slot_name(m.from_slot_id, sport_of(state)),
+        to_slot_id=m.to_slot_id, to_slot=_slot_name(m.to_slot_id, sport_of(state)),
         role=m.role, note=m.note,
     ) for m in moves]
 

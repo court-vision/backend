@@ -89,13 +89,13 @@ TIP = et(19, 30)
 
 def test_a_lineup_move_is_due_at_the_earliest_tip_among_the_players_it_moves():
     state = board([player(8, "Out", UT, tip="19:00", status="OUT"), player(11, "Filler", BE, tip="21:30")])
-    assert svc.deadline_of(SCRATCH, state) == "19:00"            # his seat locks when his own game tips
-    assert svc.deadline_of(STREAM, state) is None and svc.deadline_of(TO_IR, state) is None
+    assert svc.lock_of(SCRATCH, state)[1] == "19:00"            # his seat locks when his own game tips
+    assert svc.lock_of(STREAM, state) is None and svc.lock_of(TO_IR, state) is None
 
 
 def test_a_move_whose_bench_side_has_no_game_is_due_at_the_fillers_tip():
     state = board([player(8, "Idle", UT, game=False), player(11, "Filler", BE, tip="21:30")])
-    assert svc.deadline_of(START, state) == "21:30"
+    assert svc.lock_of(START, state)[1] == "21:30"
     assert svc.tip_at(DAY.isoformat(), "21:30") == et(21, 30)
     assert svc.tip_at(None, "21:30") is None and svc.tip_at(DAY.isoformat(), "soon") is None
 
@@ -210,14 +210,14 @@ STUCK_ON_IR = action("ir_out", 14, blocked="roster_full", tip="19:30")
 
 def test_a_healthy_player_on_ir_who_plays_today_is_a_lineup_move_due_at_his_tip():
     state = board([player(14, "Back", IR, tip="19:30")])
-    assert svc.sits_on_ir(OFF_IR) and svc.deadline_of(OFF_IR, state) == "19:30"
+    assert svc.sits_on_ir(OFF_IR) and svc.lock_of(OFF_IR, state)[1] == "19:30"
     assert svc.judge(OFF_IR, TIP, WRITABLE, NOW) == ("needs_you", None)
-    assert svc.deadline_of(STUCK_ON_IR, state) == "19:30"                  # no move to read it off: the row's own tip
+    assert svc.lock_of(STUCK_ON_IR, state)[1] == "19:30"                  # no move to read it off: the row's own tip
     assert svc.judge(STUCK_ON_IR, TIP, WRITABLE, NOW) == ("needs_you", None)
     # one with no game today loses nothing by sitting there: still an optional move, with no deadline
     idle = action("ir_out", 14, moves=[move(14, IR, BE, "shift")])
     assert not svc.sits_on_ir(idle)
-    assert svc.deadline_of(idle, board([player(14, "Back", IR, game=False)])) is None
+    assert svc.lock_of(idle, board([player(14, "Back", IR, game=False)])) is None
     assert svc.judge(idle, None, WRITABLE, NOW) == ("your_call", None)
     assert not svc.sits_on_ir(action("ir_in", 8, moves=[move(8, UT, IR, "shift")], tip="19:30"))
 

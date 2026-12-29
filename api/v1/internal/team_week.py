@@ -5,7 +5,7 @@ from typing import Annotated, Optional
 
 from fastapi import APIRouter, Body, Depends, Path, Query
 
-from api.deps import OwnedTeamContext, get_owned_team
+from api.deps import OwnedTeamContext, get_owned_team, get_team_of_any_sport
 from core.responses import respond
 from schemas.common import BaseResponse
 from schemas.team_week import (
@@ -28,7 +28,7 @@ router = APIRouter(tags=["week"])
 @router.post("/teams/{team_id}/week", response_model=TeamWeekResp)
 async def post_team_week(
     ask: WeekAsk = Body(default_factory=WeekAsk),
-    team: OwnedTeamContext = Depends(get_owned_team),
+    team: OwnedTeamContext = Depends(get_team_of_any_sport),
 ) -> TeamWeekResp:
     """
     The team's matchup week with the desk's what-ifs (staged moves and drops, a previewed add or

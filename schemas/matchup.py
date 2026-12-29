@@ -1,3 +1,5 @@
+from datetime import date as date_type
+
 from pydantic import PrivateAttr
 from typing import Any, Literal, Optional
 
@@ -57,9 +59,9 @@ class MatchupPlayerResp(ApiModel):
     # Where avg_points came from ("engine", or None when it doesn't price him), kept off the wire. Set by the
     # provider builds.
     _value_source: Optional[str] = PrivateAttr(default=None)
-    # What he did, by lineup day and our stat keys, where the provider's read of the league says it
-    # (ESPN's football leagues); kept off the wire, for the days built from this read.
-    _lines: dict[str, dict[str, float]] = PrivateAttr(default_factory=dict)
+    # What he did, by lineup day, where the provider's read of the league says it (ESPN's football
+    # leagues, services/sports/football.py); kept off the wire, for the days built from this read.
+    _sent: dict[date_type, Any] = PrivateAttr(default_factory=dict)
 
 
 class MatchupTeamResp(ApiModel):

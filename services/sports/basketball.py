@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from datetime import date
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
@@ -32,6 +32,7 @@ def _live(stat: Any) -> SimpleNamespace:
 
 class Basketball(SportFacts):
     sport = NBA
+    verdicts = True
 
     # The configured season's calendar, through `schedule_service` as everything else basketball reads it
 
@@ -60,6 +61,15 @@ class Basketball(SportFacts):
     def week_of(self, day: date) -> Optional[dict]:
         return schedule_service.get_current_matchup(day)
 
+    def weeks(self) -> Iterator[dict]:
+        return schedule_service.iter_weeks()
+
+    def streaming_week(self) -> Optional[dict]:
+        return schedule_service.get_streaming_matchup()
+
+    def days_left(self, team: str, day: date) -> list[int]:
+        return schedule_service.get_remaining_game_days(team, day)
+
     def games_left(self, team: str, span: Optional[tuple[date, date]], *, under_way: bool) -> int:
         """Of a matchup under way, those left in the calendar's week."""
         return schedule_service.get_remaining_games(team) if under_way else super().games_left(team, span, under_way=False)
@@ -80,6 +90,12 @@ class Basketball(SportFacts):
         from cv_core.db.models.nba.games import Game
 
         return list(Game.get_games_on_date(day))
+
+    def team_games(self, teams: Sequence[str], days: Sequence[date]) -> list[tuple[date, GameOn]]:
+        """Those that count in fantasy."""
+        from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES, Game
+
+        return [(g.game_date, g) for g in Game.get_teams_games(list(teams), min(days), max(days), FANTASY_SEASON_TYPES)]
 
     def resolver(self, roster: Iterable[Any]) -> Resolve:
         """ESPN id first, normalized name second."""

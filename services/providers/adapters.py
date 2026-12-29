@@ -36,6 +36,7 @@ from services.providers.capabilities import (
 )
 from services.scoring.models import LeagueSettings
 from services.scoring.resolver import ResolvedScoring
+from services.sports import BASKETBALL, SportFacts
 
 if TYPE_CHECKING:
     from services.league_reader import LeagueNow
@@ -119,7 +120,7 @@ class FantasyProviderAdapter(Protocol):
         self, league_info: LeagueInfo, player_ids: Sequence[int], *, scoring_period_id: int | None = None
     ) -> dict[int, Any]: ...
 
-    def nba_ids(self, players: Sequence[Any]) -> dict[object, int]: ...
+    def nba_ids(self, players: Sequence[Any], facts: SportFacts = BASKETBALL) -> dict[object, int]: ...
 
     def player_value_keys(self, players: Sequence[PlayerResp]) -> dict[str, object]: ...
 
@@ -205,10 +206,8 @@ class EspnAdapter:
             league_info, list(player_ids), scoring_period_id=scoring_period_id
         )
 
-    def nba_ids(self, players: Sequence[Any]) -> dict[object, int]:
-        from services.providers.identity import nba_ids_by_espn_id
-
-        return nba_ids_by_espn_id([player.player_id for player in players])
+    def nba_ids(self, players: Sequence[Any], facts: SportFacts = BASKETBALL) -> dict[object, int]:
+        return dict(facts.player_ids([player.player_id for player in players]))
 
     def player_value_keys(self, players: Sequence[PlayerResp]) -> dict[str, object]:
         return {"espn_ids": [player.player_id for player in players]}
@@ -273,7 +272,7 @@ class YahooAdapter:
     async def player_pool_entries(self, league_info, player_ids, *, scoring_period_id=None):
         raise ProviderCapabilityMissing(self.provider, "roster_changes")
 
-    def nba_ids(self, players: Sequence[Any]) -> dict[object, int]:
+    def nba_ids(self, players: Sequence[Any], facts: SportFacts = BASKETBALL) -> dict[object, int]:
         from services.providers.identity import nba_ids_by_name
 
         return nba_ids_by_name([self.player_value_key(player) for player in players])
