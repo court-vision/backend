@@ -2,9 +2,9 @@
 The pure rules behind scheduled pickups: when the first attempt is (`attempt_window`),
 what a pre-send refusal means for a stored row (`on_refusal`), what ESPN refusing an add
 over its acquisition limit means (`on_limit_refusal`), which seat the new
-player gets on day D (`pick_seat`), and the send's two helpers: the lease it renews
-(`_lease_from_now`) and which writer outages provably never left (`_never_sent`). No
-I/O — the schedule lookups are injected.
+player gets on day D (`pick_seat`), and what the send goes by: the lease it renews
+(`_lease_from_now`) and which writer outages provably never left (the writer client's
+`never_sent`). No I/O — the schedule lookups are injected.
 """
 
 from datetime import date, datetime, time, timezone
@@ -15,7 +15,7 @@ import pytest
 from schemas.common import FantasyProvider
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from services import scheduled_pickup_service as svc
-from services.fantasy_writer_client import FantasyWriterUnavailable
+from services.fantasy_writer_client import FantasyWriterUnavailable, never_sent
 from services.lineup_editor_service import RosterWriteUnavailable
 
 PG, SG, UT, BE, IR = 0, 1, 11, 12, 13
@@ -240,7 +240,7 @@ def test_the_lease_from_a_send_runs_from_the_later_of_the_wall_clock_and_the_ove
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("cause,never_sent", [
+@pytest.mark.parametrize("cause,never_left", [
     (httpx.ConnectError("connection refused"), True),
     (httpx.ConnectTimeout("connect"), True),
     (httpx.PoolTimeout("pool"), True),
@@ -249,10 +249,8 @@ def test_the_lease_from_a_send_runs_from_the_later_of_the_wall_clock_and_the_ove
     (httpx.RemoteProtocolError("server disconnected"), False),
     (None, False),                                   # the writer answered, but not with a verdict
 ])
-def test_only_a_writer_that_was_never_reached_counts_as_never_sent(cause, never_sent):
+def test_only_a_writer_that_was_never_reached_counts_as_never_sent(cause, never_left):
     writer_error = FantasyWriterUnavailable("down")
     writer_error.__cause__ = cause
-    exc = RosterWriteUnavailable()
-    exc.__cause__ = writer_error
-    assert svc._never_sent(exc) is never_sent
-    assert svc._never_sent(RosterWriteUnavailable()) is False
+    assert never_sent(writer_error) is never_left
+    assert never_sent(RosterWriteUnavailable().__cause__) is False

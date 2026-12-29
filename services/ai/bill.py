@@ -24,7 +24,7 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Callable, Optional
 
-import httpx
+import httpx  # noqa: TID251 the client of Anthropic's bill
 
 from cv_core.logging import get_logger
 from core.settings import settings

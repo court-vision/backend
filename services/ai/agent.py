@@ -744,7 +744,7 @@ async def _keep_progress(turn: Turn, emit: Emitter) -> None:
     until it is cancelled. A failed write is logged and tried again on the next tick."""
     saved = 0
     while True:
-        await asyncio.sleep(PROGRESS_SECONDS)
+        await asyncio.sleep(PROGRESS_SECONDS)  # noqa: TID251 between two saves of a turn that is running, and it ends with the turn
         if emit.sent == saved:
             continue
         sent = emit.sent
@@ -797,7 +797,7 @@ async def run_turn(turn: Turn, emit: Emitter, *, header_line: str) -> TurnResult
     """Run one turn to the end, write it, and close the stream. Never raises:
     failures become an `error` event and the turn's outcome, which it returns."""
     started = time.monotonic()
-    progress = asyncio.create_task(_keep_progress(turn, emit)) if turn.pending_since is not None else None
+    progress = asyncio.create_task(_keep_progress(turn, emit)) if turn.pending_since is not None else None  # noqa: TID251 ends with the turn
     outcome = "INTERNAL_ERROR"
     cut_off = False
     turn_id: Optional[int] = None
@@ -988,7 +988,7 @@ _RUNNING: set[asyncio.Task] = set()
 def start(turn: Turn, header_line: str) -> Emitter:
     """Run the turn in its own task and return the stream of its events."""
     emit = Emitter()
-    task = asyncio.create_task(run_turn(turn, emit, header_line=header_line))
+    task = asyncio.create_task(run_turn(turn, emit, header_line=header_line))  # noqa: TID251 a turn goes on when its reader leaves. A deploy cuts it
     _RUNNING.add(task)
     task.add_done_callback(_RUNNING.discard)
     return emit

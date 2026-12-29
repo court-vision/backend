@@ -31,7 +31,6 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Iterable, Mapping, Optional
 
-import httpx
 from cv_core.availability import chance_cap, game_caps, verdict_game
 from typestry import features
 
@@ -65,7 +64,7 @@ ENDPOINT = "breakouts"
 # How far ahead the engine is asked for a next game (the All-Star break is the longest gap)
 ENGINE_REACH_DAYS = 10
 # A list is read on a click, so the engine gets little time
-ENGINE_TIMEOUT = httpx.Timeout(2.0, connect=0.5)
+ENGINE_TIMEOUT = optimizer_client.Timeout(2.0, connect=0.5)
 # The engine's answer, or its failure, kept this long per process: every open of the list
 # within it reads the same nights, and a slow engine is waited on once, not on every open.
 ENGINE_TTL_SECONDS = 60.0

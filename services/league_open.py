@@ -43,7 +43,7 @@ def opened(league: Optional[LeagueSummary]) -> None:
     if now < _quiet_until.get(league.id, 0.0):
         return
     said(league.id)
-    task = asyncio.create_task(_tell(league.id))
+    task = asyncio.create_task(_tell(league.id))  # noqa: TID251 holds up nobody's page. A deploy costs one look at a league
     _telling.add(task)      # asyncio itself holds on to a task only weakly
     task.add_done_callback(_telling.discard)
 

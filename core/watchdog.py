@@ -51,7 +51,7 @@ class LoopWatchdog:
         self._clock = clock
         self._last_beat = clock()
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._run, name="loop-watchdog", daemon=True)
+        self._thread = threading.Thread(target=self._run, name="loop-watchdog", daemon=True)  # noqa: TID251 a stuck event loop can't notice that it is stuck
         self.tripped = False
 
     def start(self) -> "LoopWatchdog":

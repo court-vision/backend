@@ -134,7 +134,7 @@ async def keep_writing() -> None:
     interval tries again; a write that failed loses its batch."""
     next_prune = time.monotonic()
     while True:
-        await asyncio.sleep(FLUSH_SECONDS)
+        await asyncio.sleep(FLUSH_SECONDS)  # noqa: TID251 goes with the old timing tables
         try:
             await flush()
         except Exception as exc:

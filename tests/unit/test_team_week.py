@@ -5,7 +5,7 @@ their answers sit in the facts the features service is sent.
 """
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -112,31 +112,39 @@ def board(period, extra=None):
 @pytest.fixture
 def reads(monkeypatch):
     """Every read stood in for; returns what was asked, by read."""
-    asked = {"matchup": 0, "weekly": [], "live": [], "boards": [], "verdicts": []}
+    asked = {"league": 0, "matchup": 0, "weekly": [], "live": [], "boards": [], "verdicts": [], "from": []}
     state = SimpleNamespace(provider=FantasyProvider.ESPN, matchup=matchup(), live=live(), boards={}, broken=set(),
-                            returns=[], weekly=weekly())
+                            returns=[], weekly=weekly(), league=None)
     matchup_hold.clear()
 
     async def league_info(team):
-        return SimpleNamespace(provider=state.provider, team_name="James's Finest Team")
+        return SimpleNamespace(provider=state.provider, team_name="James's Finest Team", espn_team_id=1)
 
-    async def get_matchup(user_id, team_id, avg_window="season", ahead=None):
+    async def read_league(team):
+        asked["league"] += 1
+        return state.league
+
+    async def get_matchup(user_id, team_id, avg_window="season", ahead=None, league_now=None):
         asked["matchup"] += 1
         asked["ahead"] = ahead
+        asked["from"].append(league_now)
         return state.matchup
 
     async def weekly_of(team_id, md):
         asked["weekly"].append(md)
         return state.weekly
 
-    async def get_live(user_id, team_id, reuse_from=None):
+    async def get_live(user_id, team_id, reuse_from=None, read_league=None):
         asked["live"].append(reuse_from)
+        if read_league is not None:
+            asked["from"].append(await read_league())
         if isinstance(state.live, Exception):
             raise state.live
         return state.live
 
-    async def read_state(team, info, period=None):
+    async def read_state(team, info, period=None, *, league_now=None):
         asked["boards"].append(period)
+        asked["from"].append(league_now)
         if period in state.broken:
             raise AppError("PROVIDER_UNAVAILABLE", "ESPN is down", status_code=502)
         return LineupStateResp(status=ApiStatus.SUCCESS, message="ok",
@@ -149,6 +157,7 @@ def reads(monkeypatch):
             verdicts=[Verdict(nba_player_id=WEMBY_NBA, game_date=DATES[2], verdict="questionable")]))
 
     monkeypatch.setattr(svc, "load_owned_league_info", league_info)
+    monkeypatch.setattr(svc.league_reader, "read", read_league)
     # the 2026-27 season's days: the suite runs on the one before
     monkeypatch.setattr(svc.schedule_service, "season_day", lambda d: (d - date(2026, 10, 19)).days)
     monkeypatch.setattr(svc.MatchupService, "get_matchup_by_team_id", staticmethod(get_matchup))
@@ -188,6 +197,44 @@ def test_today_s_board_and_every_later_day_espn_answers_for_are_read(reads):
     assert [b["scoring_period_id"] for b in boards[1:]] == [64, 65, 66, 67, 68, 69]
     assert facts.body["today_day"] == 1
     assert boards[3]["players"][1]["name"] == "New Guy"
+
+
+class Ours:
+    """The team's league from our own copy, as the reads of one ask are handed it."""
+    epoch, checked_at = 0, datetime(2026, 12, 22, 23, 0, tzinfo=timezone.utc)
+
+    def __init__(self):
+        self.days = []
+
+    async def with_days(self, periods, espn_team_id):
+        self.days.append((periods, espn_team_id))
+        return self
+
+
+def test_the_week_is_drawn_from_one_read_of_our_copy_of_the_league(reads):
+    ours = reads.state.league = Ours()
+    asyncio.run(svc.read_facts(TEAM))
+    # the matchup and the seven boards, with the later days' asked for together
+    assert reads.asked["league"] == 1 and reads.asked["from"] == [ours] * 7
+    assert ours.days == [([65, 66, 67, 68, 69], 1)]
+    # what is kept of it is as old as ESPN's answer was, not as this read
+    assert reads.asked["live"] == [int(ours.checked_at.timestamp() * 1000)]
+
+
+def test_a_later_week_is_drawn_from_one_read_of_our_copy_of_the_league(reads):
+    ours = reads.state.league = Ours()
+    reads.state.weekly = ahead_week()
+    asyncio.run(svc.read_ahead(TEAM, 10))
+    assert reads.asked["league"] == 1 and reads.asked["from"] == [ours] * 8
+    assert ours.days == [([63, 64, 65, 66, 67, 68, 69], 1)]
+
+
+def test_a_part_of_the_week_read_again_comes_from_our_copy_too(reads):
+    body = read_whole(reads)
+    ours = reads.state.league = Ours()
+    asyncio.run(svc.with_live(TEAM, body))
+    asyncio.run(svc.with_today(TEAM, body))
+    assert reads.asked["from"] == [ours] * 2 and ours.days == []
 
 
 def test_the_verdicts_cover_everyone_on_a_board_or_roster_over_the_days_left(reads):
