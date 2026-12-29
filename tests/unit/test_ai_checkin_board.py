@@ -14,6 +14,7 @@ from services import week_desk
 from services.ai import agent
 from services.ai import checkin_board as board
 from services.lineup_planner import BENCH_SLOT_ID
+from services.matchup_service import MatchupService
 from tests.features_standin import whole
 
 pytestmark = pytest.mark.unit
@@ -196,7 +197,7 @@ def test_the_automations_leave_out_what_the_board_has_elsewhere():
 @pytest.fixture
 def reads(monkeypatch, week):
     """Every part's read, answered; `state` changes what one does."""
-    state = SimpleNamespace(week=week, fail=set(), slow=set(), since=[], carded=[], before=None)
+    state = SimpleNamespace(week=week, fail=set(), slow=set(), since=[], carded=[], before=None, win_chance=board._win_chance)
 
     def stand_in(name, answer):
         async def go(*args, **kw):
@@ -239,25 +240,35 @@ class TestRead:
         assert out["matchup"]["win_chance"] == 0.8 and out["pickups"]["rows"][0][1] == "Free Guy"
         assert reads.since == [None] and reads.carded == [[104, 201, 103]]
 
-    def test_the_lineup_and_the_win_chance_are_drawn_from_one_read_of_our_copy(self, reads, monkeypatch):
-        ours, given = object(), []
+    def test_the_lineup_and_the_win_chance_are_drawn_from_our_copy(self, reads, monkeypatch):
+        ours, given = object(), {}
 
         async def read(team):
-            given.append(team)
+            assert team is TEAM
             return ours
 
-        async def lineup(team, league_info, args, league_now=None):
-            given.append(league_now)
+        async def lineup(team, league_info, args, league_now):
+            given["lineup"] = league_now
             return LINEUP
 
-        async def chance(team, user_id, league_info, league_now):
-            given.append(league_now)
-            return {}
+        async def matchup(user_id, team_id, window, *, league_now):
+            given["win_chance"] = league_now
+            return SimpleNamespace(data=None)
         monkeypatch.setattr(board.league_reader, "read", read)
         monkeypatch.setattr(board.proposals, "get_lineup", lineup)
-        monkeypatch.setattr(board, "_win_chance", chance)
-        reads.read()
-        assert given == [TEAM, ours, ours]
+        monkeypatch.setattr(MatchupService, "get_matchup_by_team_id", matchup)
+        monkeypatch.setattr(board, "_win_chance", reads.win_chance)
+        assert "win_chance" not in reads.read()["matchup"]
+        assert given == {"lineup": ours, "win_chance": ours}
+
+    def test_a_copy_that_hangs_holds_up_only_what_is_drawn_from_it(self, reads, monkeypatch):
+        async def hangs(team):
+            await asyncio.sleep(5)
+        monkeypatch.setattr(board.league_reader, "read", hangs)
+        monkeypatch.setattr(board, "_win_chance", reads.win_chance)
+        out = reads.read()
+        assert [line.split(":")[0] for line in out["unread"]] == ["lineup", "win_chance"]
+        assert out["notes"] and out["days"] and out["matchup"]["period"] == 9
 
     def test_a_night_adds_the_day_it_follows_up_on(self, reads):
         out = reads.read(night=date(2026, 12, 21), calls_since=date(2026, 12, 21), players=[102])
