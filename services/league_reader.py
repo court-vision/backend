@@ -8,16 +8,18 @@ A fantasy league as ESPN has it now, read from our own copy of it (Backboard row
     league.most_owned(100)                      the free agents
 
 The data platform keeps the copy (its services/league_copy.py) and asks ESPN every ten seconds whether a league that
-somebody has open has changed. So a page that draws from the copy makes no read of ESPN itself, and one kept open
-doesn't wait for one either.
+somebody has open has changed. So a page that draws from the copy makes no read of ESPN itself.
 
 Nothing stale is served. The copy is used when ESPN was asked about the league in the last few seconds (FRESH), and
 since the last write to a provider, whichever process sent it (core/inflight.py: every read asks, as every request does).
-Otherwise the page has it asked now, through the league's flow, and waits a moment (PATIENCE), and then it takes only
-a look that began after the page did: one that was under way may have asked ESPN before the user's own move. Whatever
-comes in the way of that, the answer is None and the caller reads ESPN, as it did before there was a copy. So does
-turning the copy off (LEAGUES_IN_FLOWS on the flows service). A later day that is owed a look, since somebody in the
-league has made a move, is read from ESPN too.
+Otherwise the answer is None and the caller reads ESPN, as it did before there was a copy. So does turning the copy off
+(LEAGUES_IN_FLOWS on the flows service). A later day that is owed a look, since somebody in the league has made a move,
+is read from ESPN too.
+
+**No page waits for the copy.** The first page after a while finds a league that nobody has had open, says that
+somebody has now (services/league_open.py), which has the league looked at right away, and reads ESPN itself meanwhile.
+Waiting for that look took twice as long as the page's own read (a second against half of one, Dec 29, 2026): it
+is the same read of ESPN, with the flows and the data platform in between. The page's next requests find the copy.
 
 ESPN's own answers can trail a move by a second or so. So for a few seconds after a write (JUST_MOVED) every page
 reads ESPN itself, as services/write_readback.py does to confirm the move: a look made then could keep the league as it
@@ -46,9 +48,8 @@ from core.inflight import last_write, observe_shared_writes, write_epoch
 from cv_core.db import league_copy
 from cv_core.logging import get_logger
 from db.base import run_db
-from schemas.flows import LEAGUE_REFRESH, RefreshLeague
 from schemas.league import LeagueSummary
-from services import flows_client, league_open
+from services import league_open
 
 if TYPE_CHECKING:       # it imports the routes' dependencies
     from api.deps import OwnedTeamContext
@@ -58,15 +59,14 @@ log = get_logger("league_reader")
 FRESH = timedelta(seconds=15)       # an open league is asked about every ten, and the look itself takes a moment
 APART = timedelta(seconds=1)        # how far our services' clocks may be apart, when a look is held against a write
 JUST_MOVED = timedelta(seconds=10)  # how long every page reads ESPN itself after a write
-PATIENCE = 2.0                      # how long a page waits for a look: a third of a second as a rule
-REST = 30.0                         # and how long none waits again after a look that didn't come
+OVERDUE = timedelta(minutes=3)      # an open league with no look for so long: after one ESPN didn't answer, the next is in one
 
 READ = metric(
     "league.read", "A page that read a league from our copy, and how long it took", subject="league", unit="ms",
     alert=in_a_row(5, level="warning", title="Pages read ESPN instead of our copy of a league",
-                   do="The desks work, only slower. The point's reason says what stood in the way. If no look came, see the "
-                      "flows service's log and the data platform's for the league. If the look was older than the page "
-                      "each time, the data platform's clock runs behind the backend's."))
+                   do="The desks work, only slower. The point's reason says what stood in the way. If the looks have stopped, "
+                      "search the data platform's log for the league: it says whether ESPN answered. With nothing there, "
+                      "see the flows service's log."))
 
 
 @dataclass(frozen=True)
@@ -115,13 +115,9 @@ class LeagueNow:
 
 # The ordinary reasons for a page to read ESPN itself. Any other is the copy's fault, and alerts
 OTHERS = "read with another member's sign-in"
-NO_ANSWER = "espn gave no answer"           # it is down, or takes no sign-in: the page's own read will say which
-OFF = "the copy is switched off"            # or gofer doesn't serve it yet
+NOT_LOOKED = "no look in the last seconds"   # nobody had it open, as a rule; or the copy is switched off
 MOVED = "a move was sent a moment ago"
-ORDINARY = (OTHERS, NO_ANSWER, OFF, MOVED)
-
-# {league: until when nobody waits for a look at it (monotonic seconds), and why}
-_resting: dict[int, tuple[float, str]] = {}
+ORDINARY = (OTHERS, NOT_LOOKED, MOVED)
 
 
 async def read(team: OwnedTeamContext) -> Optional[LeagueNow]:
@@ -130,76 +126,40 @@ async def read(team: OwnedTeamContext) -> Optional[LeagueNow]:
     league = team.league
     if not league_open.has_copy(league):
         return None
+    league_open.opened(league)
     started = time.perf_counter()
     try:
-        found, how = await _read(league, team.user_id)
+        found, why_not = await _read(league, team.user_id)
     except Exception as exc:
         log.warning("league_read_failed", league_id=league.id, error=f"{type(exc).__name__}: {exc}")
-        found, how = None, type(exc).__name__
+        found, why_not = None, type(exc).__name__
     labels = {"league": league.id, "value": round((time.perf_counter() - started) * 1000)}
     if found is not None:
-        READ.ok(**labels, asked_by=how)
-    elif how in ORDINARY:
-        READ.refused(how, **labels)
+        READ.ok(**labels)
+    elif why_not in ORDINARY:
+        READ.refused(why_not, **labels)
     else:
-        READ.failed(how, **labels)
+        READ.failed(why_not, **labels)
     return found
 
 
 async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow], str]:
-    """The league, and who had asked ESPN about it; or None, and why."""
+    """The league; or None, and why."""
     # As the request did when it began. An answer of Dime's goes on for minutes, and a move that another process
     # sends meanwhile has to count too
     await observe_shared_writes()
     epoch, now = write_epoch(), datetime.now(timezone.utc)
     if now - last_write() < JUST_MOVED:
-        league_open.opened(league)
         return None, MOVED
     last = await run_db("league_reader.last_check", league_copy.last_check, league.id)
     if last is not None and last.user_id != user_id:
-        league_open.opened(league)
         return None, OTHERS
-    stands = last is not None and last.at >= max(now - FRESH, last_write() + APART)
-    if stands:
-        league_open.opened(league)
-    else:
-        why_not = await _refresh(league.id, now)
-        if why_not:
-            league_open.opened(league)
-            return None, why_not
-        before, last = last, await run_db("league_reader.last_check", league_copy.last_check, league.id)
-        if last is None or last.at < now:
-            return None, NO_ANSWER if last == before else "the look was older than the page"
-        if last.user_id != user_id:
-            return None, OTHERS
+    if last is None or last.at < max(now - FRESH, last_write() + APART):
+        overdue = league_open.held_for(league.id) > OVERDUE and (last is None or now - last.at > OVERDUE)
+        return None, "the looks have stopped" if overdue else NOT_LOOKED
     copy = await run_db("league_reader.read", league_copy.read, league.id)
     if copy is None:
         return None, "no roster for the day"
     if copy.user_id != user_id:         # a look with another member's sign-in came in between
         return None, OTHERS
-    return (LeagueNow(league.id, user_id, copy.answer, copy.free_agents, copy.version, copy.checked_at, epoch),
-            "the beat" if stands else "the page")
-
-
-async def _refresh(league_id: int, now: datetime) -> Optional[str]:
-    """Have ESPN asked about the league now, and wait for it: None, or why no look came. The league counts as open from
-    then (`league_open`)."""
-    until, why_not = _resting.get(league_id, (0.0, ""))
-    if time.monotonic() < until:
-        return why_not
-    try:
-        told = await flows_client.ask(LEAGUE_REFRESH, league_id,
-                                      RefreshLeague(asked_at=now, until=now + league_open.OPEN_FOR), seconds=PATIENCE)
-        why_not = "no look came"
-    except flows_client.NotServed:
-        told, why_not = None, OFF
-    if told is None:
-        _resting[league_id] = (time.monotonic() + REST, why_not)
-        return why_not
-    league_open.said(league_id)
-    return None
-
-
-def clear() -> None:
-    """Forget what is known of every league (tests)."""
-    _resting.clear()
+    return LeagueNow(league.id, user_id, copy.answer, copy.free_agents, copy.version, copy.checked_at, epoch), ""

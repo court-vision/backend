@@ -5,8 +5,8 @@ held against ESPN every few seconds instead of every quarter of an hour.
 A league is open while requests come in for a team in it: every route that takes a team says so (api/deps.py),
 and so does Home for each of the account's. The word goes to the league's object on Restate at most once a
 minute from each process, on a task of its own, so no request waits for it. One that is lost is said again a
-minute later. A guest's team says nothing: we keep no copy for them. A page that draws from the copy says it in
-asking for the copy to be brought up to date (services/league_reader.py).
+minute later. A guest's team says nothing: we keep no copy for them. The first word after a while has the league looked
+at right away, so the copy is there for the requests that follow (services/league_reader.py).
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ SAY_EVERY = 60.0
 OPEN_FOR = timedelta(minutes=3)
 
 _quiet_until: dict[int, float] = {}         # league: monotonic seconds
+_held: dict[int, tuple[float, float]] = {}  # league: since when, and until when, by the words that were taken (the same)
 _telling: set[asyncio.Task] = set()
 
 
@@ -42,19 +43,25 @@ def opened(league: Optional[LeagueSummary]) -> None:
     now = time.monotonic()
     if now < _quiet_until.get(league.id, 0.0):
         return
-    said(league.id)
+    _quiet_until[league.id] = now + SAY_EVERY
     task = asyncio.create_task(_tell(league.id))  # noqa: TID251 holds up nobody's page. A deploy costs one look at a league
     _telling.add(task)      # asyncio itself holds on to a task only weakly
     task.add_done_callback(_telling.discard)
 
 
-def said(league_id: int) -> None:
-    """It has been said just now that the league is open, here or in asking for it to be refreshed (which says so too)."""
-    _quiet_until[league_id] = time.monotonic() + SAY_EVERY
+def held_for(league_id: int) -> timedelta:
+    """How long the league has been open without a break, as far as this process has said so and been heard: for so long
+    our copy of it has been held against ESPN every few seconds."""
+    since, until = _held.get(league_id, (0.0, 0.0))
+    now = time.monotonic()
+    return timedelta(seconds=now - since) if now < until else timedelta(0)
 
 
 async def _tell(league_id: int) -> None:
     now = datetime.now(timezone.utc)
     # One word a minute whichever process says it: Restate takes a key once
     key = f"league-open-{league_id}-{int(now.timestamp() // SAY_EVERY)}"
-    await flows_client.send(LEAGUE_OPEN, league_id, OpenLeague(until=now + OPEN_FOR), idempotency_key=key)
+    if await flows_client.send(LEAGUE_OPEN, league_id, OpenLeague(until=now + OPEN_FOR), idempotency_key=key):
+        at = time.monotonic()
+        since, until = _held.get(league_id, (at, at))
+        _held[league_id] = (since if at < until else at, at + OPEN_FOR.total_seconds())

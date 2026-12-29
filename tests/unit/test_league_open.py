@@ -30,6 +30,7 @@ def flows(monkeypatch):
     monkeypatch.setattr(league_open.flows_client, "send", send)
     monkeypatch.setattr(league_open.time, "monotonic", lambda: s.clock)
     monkeypatch.setattr(league_open, "_quiet_until", {})
+    monkeypatch.setattr(league_open, "_held", {})
     return s
 
 
@@ -84,3 +85,21 @@ def test_a_guest_s_league_is_not_opened(flows):
     assert flows.sent == []
     say(a_league())     # and the word is still there for the first account that opens it
     assert len(flows.sent) == 1
+
+
+def test_a_league_is_held_open_from_the_first_word_that_was_taken_until_they_stop(flows):
+    flows.taken = False
+    say(a_league())
+    assert league_open.held_for(7) == timedelta(0)
+
+    flows.taken = True
+    for _ in range(3):
+        flows.clock += league_open.SAY_EVERY + 1
+        say(a_league())
+    assert league_open.held_for(7) == timedelta(seconds=122) and league_open.held_for(8) == timedelta(0)
+
+    flows.clock += league_open.OPEN_FOR.total_seconds()
+    assert league_open.held_for(7) == timedelta(0)
+    say(a_league())
+    flows.clock += 5
+    assert league_open.held_for(7) == timedelta(seconds=5)
