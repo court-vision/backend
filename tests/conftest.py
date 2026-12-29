@@ -37,6 +37,31 @@ def empty_public_read_caches():
     public_read_cache.clear_all()
     reset_percentile_pool_cache()
 
+# ---- What is measured ----
+
+@pytest.fixture
+def measured():
+    """What the test measures, as the points that the metrics proxy would get."""
+    from metrics_client import recording
+
+    with recording() as points:
+        yield points
+
+
+@pytest.fixture
+def finished_requests(monkeypatch):
+    """The requests the app finishes during the test, as (server span, the spans under it). The tracer provider is the
+    process's own, as in the app, whoever installed it first."""
+    from core import tracing
+    from db.base import db
+    from services import request_metrics
+
+    tracing.init_tracing(request_metrics.finished, service_name="api", version="test", database=db)
+    taken = []
+    monkeypatch.setattr(tracing._rollup, "_sink", lambda server, spans: taken.append((server, spans)))
+    return taken
+
+
 # ---- Per-process caches ----
 
 @pytest.fixture(autouse=True)

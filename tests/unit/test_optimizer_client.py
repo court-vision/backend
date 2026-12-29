@@ -3,22 +3,20 @@ services.optimizer_client: the features service's client, and the stream planner
 
 The service is asked only with its address and token set. Its answer is read against the contract
 (`typestry.features`) and is the answer, in the planner's shapes; a call that fails, or an answer that
-isn't the contract's or isn't about what was sent, is a log line and a row for the dashboard (ops.optimizer_shadows, queued by services.optimizer_shadows), and raises
-`unavailable()` (503, PRICING_UNAVAILABLE): nothing plans it in Python ("Facts in Python, processing
-in Rust", step 7c). The wire format keeps the order of the dicts the model's rows are built from.
+isn't the contract's or isn't about what was sent, is a log line and a failed point of the metric
+`features.answer`, and raises `unavailable()` (503, PRICING_UNAVAILABLE): nothing plans it in Python
+("Facts in Python, processing in Rust", step 7c). The wire format keeps the order of the dicts the model's rows are built from.
 Every call is a `features` span, so the Latency page counts the service's time apart from our own
 code.
 """
 
 import json
-from collections import deque
 
 import httpx
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from metrics_client import recording
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
@@ -27,7 +25,6 @@ from cv_core.errors import ServiceUnavailableError
 from core.request_timing import BUCKET_ATTR, SERVICE_MS_ATTR
 from core.settings import settings
 from services import optimizer_client as oc
-from services import optimizer_shadows
 from services.multi_stream_planner import Streamer, Switch
 from services.stream_planner import DayPlayer, Stretch
 from tests.features_standin import answered, heard, whole
@@ -72,16 +69,10 @@ LINE = whole(features.LeagueLine)
 
 @pytest.fixture
 def shadow(monkeypatch):
-    """The service set up (its address and token), and an empty dashboard queue."""
+    """The service set up (its address and token)."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     return monkeypatch
-
-
-def rows():
-    """The dashboard rows queued, taken off the queue."""
-    return optimizer_shadows._take(100)
 
 
 @pytest.mark.unit
@@ -108,19 +99,19 @@ def test_a_plan_reads_back_in_the_planner_s_shapes():
 
 
 @pytest.mark.unit
-def test_without_the_service_set_up_a_plan_is_an_error(shadow):
+def test_without_the_service_set_up_a_plan_is_an_error(shadow, measured):
     shadow.setattr(oc, "post", lambda route, body, timeout: pytest.fail("the service was asked"))
     shadow.setattr(settings, "features_token", None)
     assert not oc.enabled()
     with pytest.raises(ServiceUnavailableError) as raised:
         oc.answer_plan(HOLDERS, CANDIDATES, REST, SLOTS, **KW, context={"caller": "test"})
     assert raised.value.error_code == oc.PRICING_UNAVAILABLE and raised.value.status_code == 503
-    [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["error"]) == ("stream_plan", "failed", "RuntimeError")
+    [point] = measured
+    assert (point["subject"], point["outcome"], point["why"]) == ("stream_plan", "failed", "RuntimeError")
 
 
 @pytest.mark.unit
-def test_rust_answers_the_plan(shadow):
+def test_rust_answers_the_plan(shadow, measured):
     asked = []
 
     def service(route, body, timeout):
@@ -129,9 +120,9 @@ def test_rust_answers_the_plan(shadow):
         return answered(route, PLAN)
 
     shadow.setattr(oc, "post", service)
-    with capture_logs() as logs, recording() as points:
+    with capture_logs() as logs:
         plan = oc.answer_plan(HOLDERS, CANDIDATES, REST, SLOTS, **KW, context={"caller": "test"})
-    [point] = points
+    [point] = measured
     assert (point["metric"], point["subject"], point["outcome"]) == ("features.answer", "stream_plan", "ok")
     assert point["value"] >= 0 and "detail" not in point    # a plan is the one answer without the service's own time
     assert plan == oc.plan_of(answered(features.STREAM_PLAN, PLAN))
@@ -141,7 +132,6 @@ def test_rust_answers_the_plan(shadow):
     assert timeout.read == 10.0 + oc.PLAN_MARGIN_S and timeout.connect == 0.5
     [line] = [e for e in logs if e["event"] == "optimizer_answered"]
     assert (line["endpoint"], line["spots"], line["candidates"], line["days"], line["caller"]) == ("stream_plan", 2, 2, 3, "test")
-    assert rows() == []
 
 
 def _null_value(plan):
@@ -162,23 +152,21 @@ def _null_marginal(plan):
     (_null_value, "ValidationError"),           # serde_json writes a NaN as null
     (_null_marginal, "ValidationError"),
 ])
-def test_a_plan_the_service_cannot_give_is_an_error(shadow, answer, error):
+def test_a_plan_the_service_cannot_give_is_an_error(shadow, answer, error, measured):
     def service(route, body, timeout):
         if isinstance(answer, Exception):
             raise answer
         return route.read(json.dumps(answer(PLAN)))
 
     shadow.setattr(oc, "post", service)
-    with capture_logs() as logs, recording() as points, pytest.raises(ServiceUnavailableError):
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError):
         oc.answer_plan(HOLDERS, CANDIDATES, REST, SLOTS, **KW, context={"caller": "test"})
-    [point] = points
+    [point] = measured
     assert (point["subject"], point["outcome"], point["why"]) == ("stream_plan", "failed", error)
     assert point["detail"] == {"caller": "test"}      # and not the message, which can quote an answer
     [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
     assert (failed["endpoint"], failed["error"], failed["caller"], failed["log_level"]) == \
         ("stream_plan", error, "test", "warning")
-    [row] = rows()
-    assert (row["endpoint"], row["outcome"], row["error"]) == ("stream_plan", "failed", error)
 
 
 @pytest.fixture

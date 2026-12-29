@@ -139,8 +139,9 @@ def what_if(monkeypatch):
     async def direct(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    async def get_matchup(user_id, team_id, window="season"):
+    async def get_matchup(user_id, team_id, window="season", league_now=None):
         st.matchup_call = (user_id, team_id, window)
+        st.league_now = league_now
         return st.resp
 
     async def evidence_for(league_info, espn_ids):
@@ -167,9 +168,16 @@ def what_if(monkeypatch):
     return st
 
 
-def project(moves, *, league=ESPN, team_=None, window="season", now=NOW):
+def project(moves, *, league=ESPN, team_=None, window="season", now=NOW, league_now=None):
     args = fantasy.ProjectMatchupInput(team_id=7, moves=moves, window=window)
-    return run(fantasy.project_matchup(42, team_ or team(), league, args, now=now))
+    return run(fantasy.project_matchup(42, team_ or team(), league, args, now=now, league_now=league_now))
+
+
+@pytest.mark.unit
+def test_the_matchup_a_what_if_starts_from_is_drawn_from_our_copy_of_the_league(what_if):
+    ours = object()
+    project([{"add": 2001, "drop": 1002, "day": 3}], league_now=ours)
+    assert what_if.league_now is ours
 
 
 @pytest.mark.unit
@@ -546,7 +554,8 @@ def lanes(monkeypatch):
     async def direct(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    async def read_lineup(team_id, league_info, *, fallback_slot_counts=None):
+    async def read_lineup(team_id, league_info, *, fallback_slot_counts=None, league_now=None):
+        st.board_from = league_now
         return st.board
 
     async def pool(league_info, adapter, team_id):
@@ -560,7 +569,8 @@ def lanes(monkeypatch):
         st.day_values_asked = (list(espn_ids), list(days))
         return st.day_values
 
-    async def get_matchup(user_id, team_id, window="season"):
+    async def get_matchup(user_id, team_id, window="season", league_now=None):
+        st.matchup_from = league_now
         return st.matchup
 
     async def named_pool(league_info, espn_ids):
@@ -592,9 +602,9 @@ def lanes(monkeypatch):
     return st
 
 
-def plan(**kw):
+def plan(league_now=None, **kw):
     args = fantasy.PlanStreamsInput(team_id=7, **kw)
-    return run(fantasy.plan_streams(42, team(), ESPN, args, now=LANE_NOW))
+    return run(fantasy.plan_streams(42, team(), ESPN, args, now=LANE_NOW, league_now=league_now))
 
 
 @pytest.mark.unit
@@ -795,6 +805,20 @@ def test_streaming_for_a_category_drops_the_lowest_rest_of_season_price_not_the_
     # A player the season prices don't reach is never the drop, whatever his blocks.
     lanes.season = {GUARD: 30.0, BIG: 36.0}
     assert [h["name"] for h in plan(value="blk")["holders"]] == ["Guard"]
+
+
+@pytest.mark.unit
+def test_the_plan_s_board_and_matchup_are_drawn_from_our_copy_of_the_league(lanes, monkeypatch):
+    lanes.scoring = CATEGORY
+    totals = {k: 10.0 for k in CATEGORY.categories.keys}
+    lanes.matchup = matchup([], scoring_format="categories", projected_categories=cats(totals, totals))
+
+    async def matchup_values(scoring, margins, games):
+        return fantasy._Valued({HOLDER: 1.0, GUARD: 1.0, BIG: 1.0, 10: 9.0, 11: 2.0}, "matchup", [], [])
+    monkeypatch.setattr(fantasy, "_matchup_values", matchup_values)
+    ours = object()
+    plan(ours, value="matchup")
+    assert lanes.board_from is ours and lanes.matchup_from is ours
 
 
 @pytest.mark.unit

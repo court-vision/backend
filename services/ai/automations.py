@@ -40,7 +40,7 @@ from cv_core.db.models.notifications import NotificationPreference, Notification
 from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
 from cv_core import schedule_service
-from services import automation_settings, pre_game, roster_protection, steering
+from services import automation_settings, league_reader, pre_game, roster_protection, steering
 from services.ai import steering as ai_steering
 from services.lineup_editor_service import _slot_name
 from services.scheduled_pickup_service import et_at
@@ -256,7 +256,7 @@ async def _autopilot(team: Any, league_info: Any) -> dict[str, Any]:
         league = None
         if league_info is not None:
             try:
-                board = await proposals._board(team, league_info)
+                board = await proposals._board(team, league_info, league_now=await league_reader.read(team))
                 league = acting.league_limits(board.acquisitions)
             except Exception as exc:       # the policy still goes out, saying the limits are unread
                 log.warning("autopilot_league_limits_unread", team_id=team_id, error=str(exc))

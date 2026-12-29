@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import date
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from typestry import features
 
@@ -33,6 +33,9 @@ from services import league_projection_service as lps
 from services import league_values as lv
 from services import league_values_service as lvs
 
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
+
 log = get_logger("league_moves")
 
 TRADES_WINDOW = "rest_of_season"
@@ -40,10 +43,11 @@ TRADES_WINDOW = "rest_of_season"
 TRADES_VALUED = 4000
 
 
-async def _read(league_info: LeagueInfo, today: date):
+async def _read(league_info: LeagueInfo, today: date, league_now: Optional[LeagueNow]):
     """The league read for a move, its free agents valued, and whether ESPN's list loaded."""
     lps.ensure_espn(league_info)
-    payload, listed = await asyncio.gather(lps.read_points_league(league_info), lvs.read_free_agents(league_info))
+    payload, listed = await asyncio.gather(lps.read_points_league(league_info, league_now=league_now),
+                                           lvs.read_free_agents(league_info, league_now=league_now))
     read = await lps.read_league(league_info, today, payload=payload)
     if read.league.mine is None:
         raise BadRequestError("LEAGUE_MOVE_NO_TEAM", "Court Vision could not tell which team in this league is yours")
@@ -119,12 +123,12 @@ def move_notes(result: features.MoveTest, read: lps.LeagueRead, free_agents_load
 
 
 async def move_test(league_info: LeagueInfo, move: lm.Move, *, today: Optional[date] = None,
-                    runs: int = lp.SIMULATIONS) -> dict[str, Any]:
+                    runs: int = lp.SIMULATIONS, league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """The league projected with and without the move, for both teams it touches."""
     from services.matchup_days import fantasy_today
 
     today = today or fantasy_today()
-    read, free_agents, loaded = await _read(league_info, today)
+    read, free_agents, loaded = await _read(league_info, today, league_now)
     # Rust prices the league from the engine (a move it can't take is refused with the league's own code)
     request = await lps.league_request(read.league, read.weeks, today, league_info, seed=read.seed, runs=runs,
                                        free_agents=free_agents)
@@ -150,14 +154,15 @@ def move_body(move: lm.Move) -> features.MoveIn:
 
 async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional[str] = None,
                       first_matchup: Optional[int] = None, last_matchup: Optional[int] = None,
-                      partner: Optional[int] = None, today: Optional[date] = None) -> dict[str, Any]:
+                      partner: Optional[int] = None, today: Optional[date] = None,
+                      league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """The trades both teams gain from over a window of matchups (rest of the season by
     default), best for you first."""
     from services.matchup_days import fantasy_today
 
     today = today or fantasy_today()
     (read, free_agents, loaded), (protected, protections_read) = await asyncio.gather(
-        _read(league_info, today), _protected(team_id))
+        _read(league_info, today, league_now), _protected(team_id))
     league = read.league
     final = lv.final_matchup(league.regular_season_matchups, league.playoff_teams, len(league.rosters))
     key = (window or TRADES_WINDOW) if first_matchup is None and last_matchup is None else None

@@ -121,7 +121,7 @@ def test_a_yahoo_team_is_told_values_are_espn_only():
 def test_a_free_agent_list_that_doesn_t_load_is_none(monkeypatch):
     from services.espn_service import EspnService
 
-    async def refuse(league_info, count):
+    async def refuse(league_info, count, league_now=None):
         raise ProviderError("espn", "down", error_code="PROVIDER_ERROR")
 
     monkeypatch.setattr(EspnService, "get_free_agents", staticmethod(refuse))
@@ -167,10 +167,10 @@ def _fake_reads(monkeypatch, listed, today_left=None, unplayed=()):
                             "rosterSettings": {"lineupSlotCounts": {"11": 2, "12": 1}}},
                "status": {"currentMatchupPeriod": 6}, "teams": [{"id": 1}]}
 
-    async def read(league_info):
+    async def read(league_info, league_now=None):
         return payload
 
-    async def free(league_info, count=lvs.FREE_AGENTS_READ):
+    async def free(league_info, count=lvs.FREE_AGENTS_READ, league_now=None):
         return listed
 
     async def direct(name, fn, *args, **kwargs):
