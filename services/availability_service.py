@@ -23,6 +23,7 @@ from cv_core.schedule_service import get_nba_today
 from db.base import run_db
 from schemas.availability import TeamAvailabilityData, TeamAvailabilityResp, Verdict
 from schemas.common import ApiStatus
+from services.sports import facts_of
 
 log = get_logger("availability")
 
@@ -114,7 +115,10 @@ async def board_verdicts(state: Any, day: Optional[date], *,
                          context: Optional[Mapping[str, Any]] = None) -> Optional[dict[int, tuple[str, Optional[str]]]]:
     """Our verdicts on a lineup board's players for `day`, as the fill plans on them
     (`planner_verdicts`). None when we hold none or they can't be read (logged), and ESPN's
-    statuses stand: a failed read must never stop auto-lineup."""
+    statuses stand: a failed read must never stop auto-lineup. None too for a sport we give no
+    verdicts on, whose players' ids are not the NBA's."""
+    if not facts_of(state).verdicts:
+        return None
     ids = [p.nba_player_id for p in getattr(state, "players", ()) if getattr(p, "nba_player_id", None) is not None]
     if day is None or not ids:
         return None

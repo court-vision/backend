@@ -11,11 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 from freezegun import freeze_time
+from structlog.testing import capture_logs
 
 from cv_core.errors import BadRequestError
 from cv_core.sports import NFL
 from schemas.common import FantasyProvider, LeagueInfo
-from services import day_plan, lineup_read_service, lineup_snapshot_service, team_overview_service
+from services import availability_service, day_plan, lineup_read_service, lineup_snapshot_service, team_overview_service
 from services.ai import tools
 from services.espn_service import EspnService
 from services.lineup_planner import Move, PlannerPlayer, untouchable_slot_ids, validate_moves
@@ -138,6 +139,17 @@ def test_the_week_under_way_is_no_history(espn):
 
 
 # ---- Dime -------------------------------------------------------------------
+
+
+def test_our_verdicts_are_never_asked_about_football_players(board, monkeypatch):
+    """They go by the NBA's ids, and a football player's could be somebody's there."""
+    async def today(ids, _day):
+        raise AssertionError(f"asked about {ids}")
+
+    monkeypatch.setattr(availability_service.AvailabilityService, "today", staticmethod(today))
+    with capture_logs() as logs:
+        assert asyncio.run(availability_service.board_verdicts(board, fl.WEEK_17)) is None
+    assert logs == []
 
 
 def test_dime_says_it_doesnt_know_football_yet(monkeypatch):

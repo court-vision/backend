@@ -281,6 +281,9 @@ class LineupEditorService:
             raise RosterWriteDisabled()
         adapter = get_provider_adapter(league_info.provider)
         if not adapter.capabilities(league_info).lineup_write:
+            if (sport := sport_of(league_info)) is not NBA:
+                raise RosterWriteBlocked(message=f"Lineup changes aren't there for {sport.name.lower()} yet.",
+                                         data={"reason": "sport_not_supported"})
             raise RosterWriteBlocked(message=unavailable_message("lineup_changes", league_info.provider),
                                      data={"reason": "provider_not_supported"})
 
@@ -421,6 +424,8 @@ class LineupEditorService:
                      move_count=len(moves))
             return LineupEvaluationResp(status=ApiStatus.SUCCESS, message=f"Lineup {outcome}", data=data)
 
+        if sport_of(league_info) is not NBA:        # the night's job is timed by the NBA's tip-offs
+            return done("skipped", reason="sport_not_supported")
         adapter = get_provider_adapter(league_info.provider)
         if not adapter.capabilities(league_info).lineup_read:
             return done("skipped", reason="provider_not_supported")
