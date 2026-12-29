@@ -87,13 +87,11 @@ def test_a_guest_s_league_is_not_opened(flows):
     assert len(flows.sent) == 1
 
 
-def test_a_league_is_held_open_from_the_first_word_that_was_taken_until_they_stop(flows):
-    flows.taken = False
+@pytest.mark.parametrize("taken", [True, False])
+def test_a_league_is_held_open_from_the_first_word_until_they_stop_whether_restate_hears_them_or_not(flows, taken):
+    flows.taken = taken
     say(a_league())
-    assert league_open.held_for(7) == timedelta(0)
-
-    flows.taken = True
-    for _ in range(3):
+    for _ in range(2):
         flows.clock += league_open.SAY_EVERY + 1
         say(a_league())
     assert league_open.held_for(7) == timedelta(seconds=122) and league_open.held_for(8) == timedelta(0)
@@ -103,3 +101,11 @@ def test_a_league_is_held_open_from_the_first_word_that_was_taken_until_they_sto
     say(a_league())
     flows.clock += 5
     assert league_open.held_for(7) == timedelta(seconds=5)
+
+
+def test_a_league_whose_copy_is_switched_off_is_not_held_open(flows):
+    say(a_league())
+    flows.taken = None          # Restate knows no such handler any more
+    flows.clock += league_open.SAY_EVERY + 1
+    say(a_league())
+    assert league_open.held_for(7) == timedelta(0)

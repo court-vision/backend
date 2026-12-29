@@ -27,7 +27,7 @@ SAY_EVERY = 60.0
 OPEN_FOR = timedelta(minutes=3)
 
 _quiet_until: dict[int, float] = {}         # league: monotonic seconds
-_held: dict[int, tuple[float, float]] = {}  # league: since when, and until when, by the words that were taken (the same)
+_held: dict[int, tuple[float, float]] = {}  # league: since when it has been open, and until when that holds (the same)
 _telling: set[asyncio.Task] = set()
 
 
@@ -50,8 +50,8 @@ def opened(league: Optional[LeagueSummary]) -> None:
 
 
 def held_for(league_id: int) -> timedelta:
-    """How long the league has been open without a break, as far as this process has said so and been heard: for so long
-    our copy of it has been held against ESPN every few seconds."""
+    """How long the league has been open without a break, as far as this process has said so: for so long our copy of it
+    should have been held against ESPN every few seconds. Nothing while the copy is switched off."""
     since, until = _held.get(league_id, (0.0, 0.0))
     now = time.monotonic()
     return timedelta(seconds=now - since) if now < until else timedelta(0)
@@ -61,7 +61,8 @@ async def _tell(league_id: int) -> None:
     now = datetime.now(timezone.utc)
     # One word a minute whichever process says it: Restate takes a key once
     key = f"league-open-{league_id}-{int(now.timestamp() // SAY_EVERY)}"
-    if await flows_client.send(LEAGUE_OPEN, league_id, OpenLeague(until=now + OPEN_FOR), idempotency_key=key):
-        at = time.monotonic()
-        since, until = _held.get(league_id, (at, at))
-        _held[league_id] = (since if at < until else at, at + OPEN_FOR.total_seconds())
+    at = time.monotonic()
+    since, until = _held.get(league_id, (at, at))
+    _held[league_id] = (since if at < until else at, at + OPEN_FOR.total_seconds())
+    if await flows_client.send(LEAGUE_OPEN, league_id, OpenLeague(until=now + OPEN_FOR), idempotency_key=key) is None:
+        del _held[league_id]        # no such handler: the copy is switched off

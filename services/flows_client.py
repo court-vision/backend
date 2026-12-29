@@ -131,9 +131,9 @@ async def run[In: Message, Out: Message](command: Command[In, Out], key: str | i
     return await step()
 
 
-async def send(command: Command, key: str | int, message: Message, *, idempotency_key: str) -> bool:
-    """Send `command` and don't wait for it to run. True once Restate has it. Never raises: what it
-    tells the object, the object finds out by itself later."""
+async def send(command: Command, key: str | int, message: Message, *, idempotency_key: str) -> Optional[bool]:
+    """Send `command` and don't wait for it to run. True once Restate has it, False when it couldn't be told, and None
+    when it knows no such handler. Never raises: what it tells the object, the object finds out by itself later."""
     if not settings.restate_ingress_url:
         return False
     sent = _request(command, key, message, idempotency_key, wait=False)
@@ -150,7 +150,7 @@ async def send(command: Command, key: str | int, message: Message, *, idempotenc
         if resp.status_code == 404:
             # The flows service doesn't serve this one yet (a deploy in progress)
             log.info("flows_send_not_served", obj=command.object, key=str(key), handler=command.handler)
-            return False
+            return None
         if resp.status_code not in (502, 503, 504):
             break
     log.warning("flows_send_failed", obj=command.object, key=str(key), handler=command.handler, error=last)
