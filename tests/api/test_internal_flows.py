@@ -155,7 +155,7 @@ def test_what_came_in_is_answered_with_the_teams_that_hear_it(client, token, mon
     assert r.status_code == 200 and seen == [(1641705, [40], True)]
     data = r.json()["data"]
     assert data["heard"] == [{"team_id": 21, "heard": HEARD}] and data["timed"][0]["key"] == "22"
-    assert client.post(f"{FLOWS}/facts", json={"news": ["40; DROP"]}, headers=AUTH).status_code == 422
+    assert client.post(f"{FLOWS}/facts", json={**HEARD, "news": ["40; DROP"]}, headers=AUTH).status_code == 422
 
 
 @pytest.mark.api

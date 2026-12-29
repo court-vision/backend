@@ -306,6 +306,7 @@ async def _run_due(team_id: int) -> Looked:
     did: list[str] = []
     held: dict[str, datetime] = {}
     found = await _read(team_id)        # as whoever had the team before left it
+    # Not asked again in between: a lineup that the daily actions before it made a little late is still set
     for kind in found.due.run if found is not None else ():
         assert found is not None
         outcome, settled = await {DAILY_ACTIONS: _daily_actions, LINEUP: _lineup}[kind](found)
