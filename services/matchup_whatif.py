@@ -43,7 +43,6 @@ from dataclasses import dataclass
 from datetime import date, datetime, timezone
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-import httpx
 from typestry import features
 
 from cv_core.logging import get_logger
@@ -237,7 +236,7 @@ _paused_until = 0.0
 
 def _pause_on_timeout(exc: Exception) -> None:
     global _paused_until
-    if isinstance(exc, httpx.TimeoutException):
+    if isinstance(exc, fantasy_client.TimedOut):
         _paused_until = time.monotonic() + PAUSE_AFTER_TIMEOUT_S
         log.warning("matchup_whatif_paused", seconds=PAUSE_AFTER_TIMEOUT_S, error=type(exc).__name__)
 

@@ -62,7 +62,7 @@ import time
 from datetime import date
 from typing import Any, Callable, Mapping, NotRequired, Optional, Sequence, TypedDict
 
-import httpx
+import httpx  # noqa: TID251 features' client, its league half
 from pydantic import BaseModel
 from typestry import Route, features
 
@@ -255,6 +255,7 @@ unavailable = optimizer_client.unavailable
 failed = optimizer_client.failed
 failed_here = optimizer_client.failed_here
 Paused = optimizer_client.Paused
+TimedOut = optimizer_client.TimedOut
 
 
 def answer[Takes, Answers](route: Route[Takes, Answers], body: Takes, context: Optional[Mapping[str, Any]] = None, *,

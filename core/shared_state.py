@@ -223,7 +223,7 @@ async def take_lock(name: str, *, hold_s: float, wait_s: float, poll_s: float = 
     while not await _run("SET", lambda r: r.set(k, token, nx=True, px=max(1, int(hold_s * 1000)))):
         if time.monotonic() >= deadline:
             raise LockBusy(name)
-        await asyncio.sleep(poll_s)
+        await asyncio.sleep(poll_s)  # noqa: TID251 its turn at a lock, for `wait_s` at most
     return token
 
 
