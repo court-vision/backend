@@ -45,7 +45,8 @@ from opentelemetry.trace import SpanKind
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from cv_core.correlation_middleware import QUIET_PATHS, route_template
+from cv_core.correlation_middleware import route_template
+from metrics_client.asgi import QUIET
 from core.app_map_crawl import APP_MAP_CRAWL_HEADER
 from core.middleware import cors_allows
 from core.request_timing import (BUCKET_ATTR, CRAWL_ATTR, DESK_ATTR, REQUEST_ATTR, USER_ATTR, WHO_ATTR, RequestRollup,
@@ -242,7 +243,7 @@ class RequestSpanMiddleware:
     Continues the trace Railway's edge started when the request carries a
     `traceparent`. The route template (`/v1/players/{player_id}/stats`) and the
     status are set when the response is done, and so is who asked (`person`).
-    Liveness and health polls and CORS preflights get no span. Each answer says its key and our time to its
+    What gofer asks to know how we are (`QUIET`) and CORS preflights get no span. Each answer says its key and our time to its
     first byte in `Server-Timing` (`timing_headers`). A request from the app
     map's crawl is traced but not timed: its span says so (`CRAWL_ATTR`), which
     leaves it out of ops.request_timings, and its answer has no key for a
@@ -254,7 +255,7 @@ class RequestSpanMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (scope["type"] != "http" or scope.get("method") == "OPTIONS"
-                or scope.get("path") in QUIET_PATHS):
+                or scope.get("path") in QUIET):
             await self.app(scope, receive, send)
             return
 
