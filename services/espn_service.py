@@ -11,6 +11,7 @@ from services import espn_trim, player_lines_service
 from cv_core.espn_vocab import find_espn_team
 from services.matchup_days import comparison_to_schema
 from services.providers.http import provider_get
+from services.providers.vocab import espn_injury_status
 from services.player_value_service import PlayerValueService
 from services.scoring.models import CategoryTeamScoreData, StatLine
 from services.scoring.providers.espn_settings import parse_espn_category_score
@@ -73,7 +74,7 @@ class PoolEntry:
 
 
 # The keys Player finds by search (json_parsing's first match), all read in one walk
-_PLAYER_KEYS = ('fullName', 'id', 'defaultPositionId', 'eligibleSlots', 'proTeamId', 'injuryStatus')
+_PLAYER_KEYS = ('fullName', 'id', 'defaultPositionId', 'eligibleSlots', 'proTeamId')
 
 
 class Player(object):
@@ -89,10 +90,8 @@ class Player(object):
         self.defaultPositionId = first('defaultPositionId')
         self.eligibleSlots = [sport.slot_names.get(slot, str(slot)) for slot in first('eligibleSlots')]
         self.proTeam = sport.pro_teams[first('proTeamId')]
-        self.injuryStatus = first('injuryStatus')
-
         player = data['playerPoolEntry']['player'] if 'playerPoolEntry' in data else data['player']
-        self.injuryStatus = player.get('injuryStatus', self.injuryStatus)
+        self.injuryStatus = espn_injury_status(player, data)
         self.injured = player.get('injured', False)
 
         # Pool-entry level (probed 2026-09-09): status FREEAGENT | WAIVERS | ONTEAM, onTeamId (0 =

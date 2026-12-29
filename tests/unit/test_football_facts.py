@@ -18,6 +18,7 @@ from services.espn_service import EspnService
 from services.lineup_read_service import parse_espn_lineup, slot_rows
 from services.matchup_days import build_day
 from services.matchup_service import MatchupService
+from services.providers.vocab import espn_injury_status
 from services.scoring.providers.espn_settings import parse_espn_settings
 from services.scoring.resolver import resolve_scoring
 from services.sports import BASKETBALL, FOOTBALL, facts_for, facts_of
@@ -279,3 +280,10 @@ def test_the_second_week_of_a_round_is_its_second_day():
         scoring = SimpleNamespace(sport=sport, is_categories=False, format="points", strategy=None)
         return build_day(md, second, first, first, {}, [], lambda p: None, scoring).day_index
     assert (index(NFL), index(NBA)) == (1, 7)
+
+
+def test_a_defense_has_no_injury():
+    """ESPN keeps no status for a defense: his roster entry says NORMAL, which is no injury."""
+    assert espn_injury_status({}, {"injuryStatus": "NORMAL"}) is None
+    assert espn_injury_status({"injuryStatus": "OUT"}, {"injuryStatus": "NORMAL"}) == "OUT"
+    assert espn_injury_status({}, {"injuryStatus": "OUT"}) == "OUT"
