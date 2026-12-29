@@ -32,10 +32,11 @@ from cv_core.errors import (
     ProviderError,
     ServiceUnavailableError,
 )
+from cv_core.sports import NBA, NFL
 from schemas.common import FantasyProvider, LeagueInfo, LeagueInfoPublic
 from schemas.connections import ConnectionTeamInfo, EspnAccountTeam, ProviderConnectionInfo
 from services import connection_service as cs
-from services import credential_service
+from services import credential_service, sports
 from services.espn_service import ESPN_ACCOUNT_NOT_FOUND, EspnService
 from services.providers import http as provider_http
 from services.providers.http import LEAGUE_NOT_FOUND_CODE
@@ -580,7 +581,10 @@ class TestEspnTeams:
             ("Charlie", None), ("Alpha", 7), ("Bravo", None), ("Delta", None)]
 
     @pytest.mark.asyncio
-    async def test_another_sports_teams_are_listed_when_it_is_asked_for(self, service):
+    async def test_another_sports_teams_are_listed_when_it_is_on_offer_and_asked_for(self, service, monkeypatch):
+        waiting = await cs.ConnectionService.espn_teams(10, 21, ["nba", "nfl"])
+        assert {t.sport for t in waiting.data} == {"nba"}
+        monkeypatch.setattr(sports, "ON_OFFER", (NBA, NFL))
         both = await cs.ConnectionService.espn_teams(10, 21, ["nba", "nfl"])
         assert [t.team_name for t in both.data if t.sport == "nfl"] == ["Echo"] and len(both.data) == 5
 

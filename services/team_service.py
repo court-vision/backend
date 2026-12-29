@@ -15,6 +15,7 @@ from peewee import JOIN
 
 from cv_core.errors import BadRequestError, NotFoundError
 from cv_core.logging import get_logger
+from cv_core.sports import get_sport
 from cv_core.db.models.leagues import League
 from cv_core.db.models.teams import Team
 from db.base import db_operation, db, run_db
@@ -25,6 +26,7 @@ from services import credential_service, espn_team_match, settings_flow, signup_
 from cv_core.espn_vocab import find_espn_team
 from services.league_service import LeagueService
 from services.providers import get_provider_adapter
+from services.sports import on_offer
 from schemas.common import ProviderCapabilitiesResp
 
 LEAGUE_VALIDATION_FAILED = "LEAGUE_VALIDATION_FAILED"
@@ -354,7 +356,14 @@ class TeamService:
         return merged
 
     @staticmethod
+    def _refuse_unless_on_offer(league_info: LeagueInfo) -> None:
+        if not on_offer(league_info.sport):
+            raise BadRequestError("SPORT_NOT_SUPPORTED",
+                                  f"Court Vision doesn't take {get_sport(league_info.sport).name.lower()} teams yet.")
+
+    @staticmethod
     async def add_team(user_id: int, league_info: LeagueInfo) -> TeamAddResp:
+        TeamService._refuse_unless_on_offer(league_info)
         league_info = await run_db(
             "teams.resolve_connection", TeamService._resolve_connection_handle,
             user_id, league_info,
@@ -403,6 +412,7 @@ class TeamService:
 
     @staticmethod
     async def update_team(user_id: int, team_id: int, league_info: LeagueInfo) -> TeamUpdateResp:
+        TeamService._refuse_unless_on_offer(league_info)
         # An `espn_connection_id` (moving the team to another stored ESPN
         # account) resolves before the merge, so it wins over the cookies on
         # file. No default here: a team with none on file keeps having none.
