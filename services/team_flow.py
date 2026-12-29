@@ -56,11 +56,10 @@ async def look(team_id: int, req: LookAtTeam) -> TeamAnswer:
         await ask_flow.freed(team_id, checkin_id)
     if req.verdicts or req.news:
         # Before the schedule's turn, so a check-in that is due anyway takes them
-        got = await events.receive([(v.player_id, v.game_date) for v in req.verdicts], req.news, _now(),
-                                   team_id=team_id)
+        got = await events.receive(team_id, [(v.player_id, v.game_date) for v in req.verdicts], req.news, _now())
         did.append("events are off" if got["off"] else f"recorded {got['recorded']} event(s)")
         did += [f"started a {s.kind} check-in" for s in got["started"]]
-    out = await checkins.run_due(team_ids=[team_id])
+    out = await checkins.run_due(team_id)
     did += [f"started a {s.kind} check-in" for s in out["started"]]
     if out["missed"] or out["skipped"]:
         did.append(f"{out['missed']} missed, {out['skipped']} skipped")

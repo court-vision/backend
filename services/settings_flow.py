@@ -13,7 +13,8 @@ holds the time, in one flow, and nothing has to watch the tables for it.
 
 A save never fails because of the scheduler: when the flows don't answer, the step's write is made here (once
 a command that may still run can't any more, `good_until`), and the objects are told as well as can be. A word
-that is lost costs a day at most: the flows read every timer back from the rows each morning (services/flow_timers.py).
+that is lost costs a day at most: the flows read every timer back from the rows each morning (services/flow_timers.py
+here and in the data platform, whose list has pre-game's).
 
 A save is stored once. Each leaves its answer in usr.settings_saves in the transaction that stores it, under
 the user and its `good_until`, a time taken to the microsecond for each request, so it says which save it is.
