@@ -2,8 +2,8 @@
 The move ledger, as the backend reads it (the Dime autopilot plan, step 1): every add
 and drop each team in a league made, and what it earned afterwards.
 
-The rows (usr.move_outcomes) are written by the data platform's nightly `move_ledger`
-pipeline (its services/ledger_rebuild.py reads the moves off usr.lineup_snapshots and who
+The rows (league.move_outcomes) are written by the data platform's nightly `move_ledger`
+pipeline (its services/ledger_rebuild.py reads the moves off league.lineup_snapshots and who
 made each off Court Vision's own writes; the features service scores what each earned).
 The backend's own rebuild, its fallback since step 3b of "Facts in Python, processing in
 Rust", was deleted at that plan's step 7. What is left here is the reading: a team's (or

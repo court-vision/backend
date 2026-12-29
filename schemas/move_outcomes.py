@@ -1,5 +1,5 @@
 """
-The move ledger (usr.move_outcomes): every add and drop a league's teams made and
+The move ledger (league.move_outcomes): every add and drop a league's teams made and
 what each earned afterwards, scored with the league's own scoring. Read by the AI
 desk's "How moves went" and by Dime's `get_move_outcomes`; rebuilt nightly by the
 data platform's `move_ledger` pipeline.
