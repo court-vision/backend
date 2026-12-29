@@ -16,8 +16,7 @@ finder" plan; "Facts in Python, processing in Rust" step 7c deleted the Python t
 - A call that fails, or an answer that isn't the contract's, is logged `optimizer_answer_failed` and
   raised as `unavailable()` (503, `PRICING_UNAVAILABLE`): nothing works the answer out in Python.
 - Every question is a point of the metric `features.answer` (`answered`, `unanswered`), which the
-  data-platform dashboard's Latency page shows. A failed one is also still a row in
-  ops.optimizer_shadows (`services.optimizer_shadows`), until the two have stood side by side for a day.
+  data-platform dashboard's Latency page shows.
 - Nothing is sent unless the service's address (`FEATURES_SERVER_ENDPOINT`) and the shared token
   (`FEATURES_TOKEN`) are both set; without them every question is `unavailable()`.
 
@@ -32,7 +31,7 @@ import time
 from typing import Any, Mapping, Optional, Sequence
 
 import httpx  # noqa: TID251 features' client
-from metrics_client import in_a_row, metric
+from metrics_client import in_a_row, metric, often, over
 from typestry import Route, features
 
 from cv_core.errors import ServiceUnavailableError
@@ -42,7 +41,6 @@ from core.request_timing import SERVICE_MS_ATTR
 from core.settings import settings
 from core.tracing import timed
 from services import multi_stream_planner as msp
-from services import optimizer_shadows as shadows
 from services.stream_planner import DayPlayer, Stretch
 from utils.constants import FEATURES_SERVER_ENDPOINT
 
@@ -62,8 +60,17 @@ PRICING_UNAVAILABLE = "PRICING_UNAVAILABLE"
 
 QUESTIONS = metric(
     "features.answer", "A question that we asked the features service", subject="question", unit="ms",
-    alert=in_a_row(5, across="question", level="critical", title="The features service answers nothing",
-                   do="No desk can price a player until it does. Look at its logs on Railway, and restart it if it hangs."))
+    alert=[
+        in_a_row(5, across="question", level="critical", title="The features service answers nothing",
+                 do="No desk can price a player until it does. Look at its logs on Railway, and restart it if it hangs."),
+        often(10, of=50, level="warning", title="A question to the features service often gets no answer",
+              do="The Latency page of the dashboard has the newest ones that failed, with why and what was asked. The "
+                 "service's log on Railway has the same questions by their trace."),
+        # An answer takes 0.01 to 0.3 s
+        over(2000, count=25, of=50, level="warning", title="The features service is slow",
+             do="Compare the service's own time with ours on the Latency page. If its own is long, look at its CPU and memory "
+                "on Railway. If not, the wait is on our side of the call."),
+    ])
 
 
 class Paused(RuntimeError):
@@ -201,7 +208,6 @@ def answer_failed(endpoint: str, exc: Exception, context: dict[str, Any], ms: Op
 def _note(endpoint: str, exc: Exception, context: dict[str, Any]) -> None:
     log.warning("optimizer_answer_failed", endpoint=endpoint, error=type(exc).__name__,
                 detail=str(exc)[:200], **context)
-    shadows.record(endpoint, error=type(exc).__name__, context=context, detail={"message": str(exc)[:200]})
 
 
 def unavailable() -> ServiceUnavailableError:

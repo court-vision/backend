@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal, Optional, Sequence, get_args
 
-from metrics_client import in_a_row, metric
+from metrics_client import in_a_row, metric, over
 from peewee import fn
 
 from cv_core import notifications
@@ -63,12 +63,16 @@ RETRY_FIRST, RETRY_MOST = timedelta(minutes=1), timedelta(minutes=10)
 ANSWERS = metric(
     "late_scratch.answer", "A late scratch answered on the teams that start him, or could: from the news, or from 6 AM ET on "
     "the day of his game, to our answer",
-    unit="s", alert=in_a_row(
-        1, level="warning", title="A late scratch went unanswered on a team",
-        do="The teams are in the point's detail; check their lineups before the next tip. read_failed: the team's board "
-           "couldn't be read. writer_unavailable or write_uncertain: the swap may have gone through or not, so look at "
-           "the board and the writer's log. busy: another change held the team too long. Anything else is ours, and "
-           "the log has it."))
+    unit="s", alert=[
+        in_a_row(1, level="warning", title="A late scratch went unanswered on a team",
+                 do="The teams are in the point's detail; check their lineups before the next tip. read_failed: the team's "
+                    "board couldn't be read. writer_unavailable or write_uncertain: the swap may have gone through or not, "
+                    "so look at the board and the writer's log. busy: another change held the team too long. Anything else "
+                    "is ours, and the log has it."),
+        # An answer takes seconds, and one that is tried again takes minutes
+        over(900, count=1, of=1, level="warning", title="A late scratch was answered late",
+             do="The player is in the point's detail, and Restate has what the LateScratch flow of that player waited for."),
+    ])
 # The fixed words a team's failure may come with; any other is the writer's own message, which can name a player
 FAILED_WHYS = ("read_failed", "unexpected_error", "write_uncertain", "busy")
 

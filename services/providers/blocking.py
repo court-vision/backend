@@ -15,6 +15,7 @@ from cv_core.logging import get_logger
 from core.request_timing import OTHER_HTTP
 from core.settings import settings
 from core.tracing import timed, waiting
+from services.providers.http import READS
 
 T = TypeVar("T")
 
@@ -56,6 +57,15 @@ async def stop_blocking_provider_runtime() -> None:
 
 
 async def run_blocking_provider(provider: str, operation: str, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    with READS.timed(provider=provider) as read:
+        try:
+            return await _run(provider, operation, fn, *args, **kwargs)
+        except ProviderTimeout as exc:
+            read.failed(exc.error_code)
+            raise
+
+
+async def _run(provider: str, operation: str, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     executor, capacity = _ensure_provider(provider)
     queued_at = time.perf_counter()
     try:

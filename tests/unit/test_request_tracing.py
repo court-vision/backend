@@ -1,16 +1,10 @@
 """
-core/tracing.py and services/request_timings.py end to end: a request through
-`RequestSpanMiddleware` comes out of the writer as one ops.request_timings row
-with its route, status and buckets.
-
-These use the process-wide tracer provider, as the app does: `init_tracing` is
-idempotent, so whichever of main.py or this module installs it first, finished
-requests land on `request_timings.queue`.
+core/tracing.py end to end: a request through `RequestSpanMiddleware` is handed on
+with its route, status and buckets (`finished_requests`, in tests/conftest.py).
 """
 
 import asyncio
 import time
-from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi import BackgroundTasks, FastAPI
@@ -21,27 +15,9 @@ from core import tracing
 from cv_core.correlation_middleware import RequestContextMiddleware
 from core.middleware import setup_middleware
 from core.request_timing import BUCKET_ATTR, summarize
-from core.settings import settings
 from core.tracing import RequestSpanMiddleware, timed, trace_headers, waiting
-from db.base import db
-from services import request_timings
 
 TRACE = "0af7651916cd43dd8448eb211c80319c"
-
-
-@pytest.fixture
-def finished():
-    """The requests finished during the test, as (server span, spans)."""
-    tracing.init_tracing(request_timings.queue, service_name="api", version="test", database=db)
-    request_timings.queue.take(10**6)
-    taken = []
-
-    def take():
-        taken.extend(request_timings.queue.take(10**6))
-        return taken
-
-    yield take
-    request_timings.queue.take(10**6)
 
 
 def _app() -> FastAPI:
@@ -69,6 +45,7 @@ def _app() -> FastAPI:
         tasks.add_task(boom)
 
     @app.get("/health")
+    @app.post("/hardware")
     async def health():
         return {"ok": True}
 
@@ -83,17 +60,17 @@ def _app() -> FastAPI:
 
 
 def _rows(requests, *, keep_trace_id=False):
-    return [summarize(server, spans, service="api", version="test", keep_trace_id=keep_trace_id)
+    return [summarize(server, spans, version="test", keep_trace_id=keep_trace_id)
             for server, spans in requests]
 
 
 @pytest.mark.unit
-def test_a_request_becomes_one_row_with_its_route_and_buckets(finished):
+def test_a_request_becomes_one_row_with_its_route_and_buckets(finished_requests):
     app = _app()
     response = TestClient(app).get("/v1/things/7")
 
     assert response.status_code == 200
-    [row] = _rows(finished())
+    [row] = _rows(finished_requests)
     assert (row["method"], row["route"], row["status_code"]) == ("GET", "/v1/things/{thing_id}", 200)
     assert row["calls"] == {"espn": 1}
     assert row["parts"]["espn"] >= 25 and row["parts"]["wait"] >= 8
@@ -104,12 +81,12 @@ def test_a_request_becomes_one_row_with_its_route_and_buckets(finished):
 
 
 @pytest.mark.unit
-def test_each_answer_tells_an_allowed_page_its_key_and_our_time(finished):
+def test_each_answer_tells_an_allowed_page_its_key_and_our_time(finished_requests):
     client = TestClient(_app())
     allowed = client.get("/v1/things/7", headers={"Origin": "https://www.courtvision.dev"})
     elsewhere = client.get("/v1/things/8", headers={"Origin": "https://example.com"})
 
-    [first, second] = _rows(finished())
+    [first, second] = _rows(finished_requests)
     timing = allowed.headers["server-timing"]
     assert timing.startswith(f'cv;desc="{first["request_key"]}", app;dur=')
     # Our time to the first byte: the ESPN call's 40 ms at least, never more than the whole request.
@@ -121,13 +98,13 @@ def test_each_answer_tells_an_allowed_page_its_key_and_our_time(finished):
 
 
 @pytest.mark.unit
-def test_the_app_map_s_crawl_is_traced_but_not_timed(finished):
+def test_the_app_map_s_crawl_is_traced_but_not_timed(finished_requests):
     client = TestClient(_app())
     origin = {"Origin": "https://www.courtvision.dev"}
     crawled = client.get("/v1/things/7", headers={**origin, "X-App-Map-Crawl": "1"})
     person = client.get("/v1/things/8", headers=origin)
 
-    requests = finished()
+    requests = finished_requests
     assert len(requests) == 2  # both reach the rollup, and Railway's traces
     [crawl, row] = _rows(requests)
     assert crawl is None
@@ -138,7 +115,7 @@ def test_the_app_map_s_crawl_is_traced_but_not_timed(finished):
 
 
 @pytest.mark.unit
-def test_the_time_an_answer_tells_starts_with_its_own_span(finished, monkeypatch):
+def test_the_time_an_answer_tells_starts_with_its_own_span(finished_requests, monkeypatch):
     """The header and the row time one request from one start: a pause while the span
     opens (a busy worker, a collection) is in neither, so the header's time can never be
     more than the row's."""
@@ -151,12 +128,12 @@ def test_the_time_an_answer_tells_starts_with_its_own_span(finished, monkeypatch
     monkeypatch.setattr(tracing.propagate, "extract", slow_extract)
     answer = TestClient(_app()).get("/v1/things/7", headers={"Origin": "https://www.courtvision.dev"})
 
-    [row] = _rows(finished())
+    [row] = _rows(finished_requests)
     assert 35 <= float(answer.headers["server-timing"].rsplit("dur=", 1)[1]) <= row["duration_ms"]
 
 
 @pytest.mark.unit
-def test_a_stream_and_a_preflight_carry_no_timing(finished):
+def test_a_stream_and_a_preflight_carry_no_timing(finished_requests):
     client = TestClient(_app())
     streamed = client.get("/v1/stream", headers={"Origin": "https://courtvision.dev"})
     preflight = client.options("/v1/things/7", headers={"Origin": "https://courtvision.dev",
@@ -167,46 +144,47 @@ def test_a_stream_and_a_preflight_carry_no_timing(finished):
 
 
 @pytest.mark.unit
-def test_an_unhandled_error_is_a_500_row(finished):
+def test_an_unhandled_error_is_a_500_row(finished_requests):
     response = TestClient(_app(), raise_server_exceptions=False).get("/v1/boom")
 
     assert response.status_code == 500
-    [row] = _rows(finished())
+    [row] = _rows(finished_requests)
     assert (row["route"], row["status_code"]) == ("/v1/boom", 500)
 
 
 @pytest.mark.unit
-def test_what_breaks_after_the_answer_isnt_the_answers(finished):
+def test_what_breaks_after_the_answer_isnt_the_answers(finished_requests):
     TestClient(_app(), raise_server_exceptions=False).get("/v1/late-boom")
 
-    [row] = _rows(finished())
+    [row] = _rows(finished_requests)
     assert (row["route"], row["status_code"]) == ("/v1/late-boom", 200)
 
 
 @pytest.mark.unit
-def test_health_polls_preflights_and_unmatched_paths_have_no_row(finished):
+def test_health_polls_preflights_and_unmatched_paths_have_no_row(finished_requests):
     client = TestClient(_app())
     client.get("/health")
+    client.post("/hardware")
     client.options("/v1/things/7", headers={"Origin": "https://courtvision.dev",
                                             "Access-Control-Request-Method": "GET"})
     assert client.get("/wp-login.php").status_code == 404
 
-    assert [row for row in _rows(finished()) if row is not None] == []
+    assert [row for row in _rows(finished_requests) if row is not None] == []
 
 
 @pytest.mark.unit
-def test_the_edge_traceparent_is_continued_and_kept_only_when_sampled(finished):
+def test_the_edge_traceparent_is_continued_and_kept_only_when_sampled(finished_requests):
     client = TestClient(_app())
     client.get("/v1/things/1", headers={"traceparent": f"00-{TRACE}-b7ad6b7169203331-01"})
     client.get("/v1/things/2", headers={"traceparent": f"00-{TRACE}-b7ad6b7169203331-00"})
 
-    sampled, unsampled = _rows(finished(), keep_trace_id=True)
+    sampled, unsampled = _rows(finished_requests, keep_trace_id=True)
     assert sampled["trace_id"] == TRACE
     assert unsampled["trace_id"] is None and unsampled["calls"] == {"espn": 1}
 
 
 @pytest.mark.unit
-def test_each_query_is_a_postgres_span_with_its_statement_and_no_values(finished):
+def test_each_query_is_a_postgres_span_with_its_statement_and_no_values(finished_requests):
     class FakeDatabase:
         def execute_sql(self, sql, params=None):
             return ("ran", sql, params)
@@ -223,7 +201,7 @@ def test_each_query_is_a_postgres_span_with_its_statement_and_no_values(finished
 
     TestClient(app).get("/v1/query")
 
-    [(server, spans)] = finished()
+    [(server, spans)] = finished_requests
     [span] = spans
     assert span.name == "SELECT" and span.attributes[BUCKET_ATTR] == "postgres"
     assert span.attributes["db.query.text"] == 'select "id" from "nba"."players" where "id" = %s'
@@ -232,7 +210,7 @@ def test_each_query_is_a_postgres_span_with_its_statement_and_no_values(finished
 
 
 @pytest.mark.unit
-def test_the_ai_stats_readers_own_pool_is_traced_too(finished, monkeypatch):
+def test_the_ai_stats_readers_own_pool_is_traced_too(finished_requests, monkeypatch):
     from playhouse.pool import PooledPostgresqlExtDatabase
 
     from services.ai.stats.reader import StatsReader
@@ -249,72 +227,7 @@ def test_the_ai_stats_readers_own_pool_is_traced_too(finished, monkeypatch):
 
     TestClient(app).get("/v1/ai/stats")
 
-    [(server, spans)] = finished()
+    [(server, spans)] = finished_requests
     [span] = spans
     assert span.name == "SELECT" and span.attributes[BUCKET_ATTR] == "postgres"
     assert _rows([(server, spans)])[0]["calls"] == {"postgres": 1}
-
-
-# ---- the writer ----
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_flush_writes_one_row_per_routed_request(finished, monkeypatch):
-    import db.base
-
-    async def direct(operation_name, fn, *args, **kwargs):
-        return fn(*args, **kwargs)
-
-    inserted = []
-
-    class Insert:
-        def __init__(self, rows):
-            self.rows = rows
-
-        def execute(self):
-            inserted.extend(self.rows)
-
-    monkeypatch.setattr(db.base, "run_db", direct)
-    monkeypatch.setattr(request_timings.RequestTiming, "insert_many", Insert)
-    client = TestClient(_app())
-    client.get("/v1/things/3")
-    client.get("/nowhere")
-
-    assert await request_timings.flush() == 1
-    [row] = inserted
-    assert row["route"] == "/v1/things/{thing_id}" and row["service"] == "api"
-    assert row["version"] == settings.version
-    assert len(request_timings.queue) == 0
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_flush_reports_requests_the_full_queue_dropped(monkeypatch):
-    queue = request_timings.RequestQueue(maxlen=0)
-    monkeypatch.setattr(request_timings, "queue", queue)
-    queue(object(), [])
-
-    assert await request_timings.flush() == 0
-    assert queue.take_dropped() == 0  # taken, and logged, by the flush
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_prune_deletes_rows_past_the_retention(monkeypatch):
-    cutoffs = []
-
-    async def fake_prune(cutoff):
-        cutoffs.append(cutoff)
-        return 3
-
-    async def fake_browser_prune(cutoff):
-        cutoffs.append(cutoff)
-        return 2
-
-    monkeypatch.setattr(request_timings, "_prune", fake_prune)
-    monkeypatch.setattr(request_timings.browser_timings, "prune", fake_browser_prune)
-
-    assert await request_timings.prune() == 5
-    assert cutoffs[0] == cutoffs[1]
-    expected = datetime.now(timezone.utc) - timedelta(days=settings.request_timings_retention_days)
-    assert abs(cutoffs[0] - expected) < timedelta(seconds=5)

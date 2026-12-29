@@ -53,7 +53,7 @@ from cv_core.nba_calendar import EASTERN, fantasy_day
 from db.base import run_db
 from schemas.common import FantasyProvider
 from schemas.week_desk import WeekDeskMarketReq, WeekDeskReq
-from services import move_ledger, news_service, week_desk
+from services import league_reader, move_ledger, news_service, week_desk
 from services.ai import automations, decisions, memory, pickups, player_cards, proposals
 from services.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID
 from services.move_ledger_service import query_for_team
@@ -439,11 +439,18 @@ async def _news(ids: Sequence[int], now: datetime) -> list[list[Any]]:
              ", ".join(name for pid, name in i.players if pid in mine), i.headline] for i in items]
 
 
+async def _lineup(team: OwnedTeamContext, league_info: Any) -> dict[str, Any]:
+    """Today's lineup, as get_lineup gives it."""
+    return await proposals.get_lineup(team, league_info, proposals.GetLineupInput(team_id=team.team_id, day=None),
+                                      await league_reader.read(team))
+
+
 async def _win_chance(team: OwnedTeamContext, user_id: int, league_info: Any) -> dict[str, Any]:
     """The win chance and, in a categories league, the categories, as get_matchup gives them."""
     from services.ai import tools
     from services.matchup_service import MatchupService
-    md = (await MatchupService.get_matchup_by_team_id(user_id, team.team_id, "season")).data
+    md = (await MatchupService.get_matchup_by_team_id(user_id, team.team_id, "season",
+                                                      league_now=await league_reader.read(team))).data
     if md is None:
         return {}
     chance = await tools._win_chance(md, league_info, team.team_id)
@@ -506,9 +513,10 @@ async def read(team: OwnedTeamContext, league_info: Any, user_id: int, args: Che
 
     async def nothing() -> None:
         return None
+    # A part that draws from the league reads our copy of it inside its own time, so one that hangs costs no other part
     found, lineup, planned, notes, calls, chance, moves = await asyncio.gather(
         part("week", _week(team)),
-        part("lineup", proposals.get_lineup(team, league_info, proposals.GetLineupInput(team_id=team.team_id, day=None))),
+        part("lineup", _lineup(team, league_info)),
         part("automations", automations.get_automations(team, user_id, now, league_info=league_info)),
         part("notes", _notes(user_id, team.team_id, today)),
         part("decisions", _decisions(user_id, team.team_id, args.calls_since)),

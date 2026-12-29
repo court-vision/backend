@@ -12,7 +12,6 @@ league sends its categories.
 """
 
 import asyncio
-from collections import deque
 from datetime import date, timedelta
 from types import SimpleNamespace
 
@@ -29,8 +28,8 @@ from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from services import daily_actions_service as das
 from services import fantasy_client as fc
 from services import optimizer_client as oc
-from services import optimizer_shadows, stream_rank
-from tests.features_standin import says, stand_in
+from services import stream_rank
+from tests.features_standin import says, stand_in, unanswered
 
 pytestmark = pytest.mark.unit
 
@@ -77,10 +76,9 @@ def rust_answer(players=RUST_LIST, swap=None, engine=ENGINE):
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and the league's scoring read without a database."""
+    """The service set up, and the league's scoring read without a database."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     monkeypatch.setattr(fc, "board_scoring", lambda info, team_id=None: {"weights": {"pts": 1.0, "reb": 1.2}})
     monkeypatch.setattr(stream_rank, "get_nba_today", lambda: TODAY)
 
@@ -227,7 +225,7 @@ def test_an_empty_list_asks_nothing(service):
     rust_answer(players=[{**RUST_LIST[0], "score": None}, *RUST_LIST[1:]]),             # not a number
     rust_answer(engine=None),                                             # prices without the engine's state
 ])
-def test_a_list_that_can_t_be_used_is_an_error(service, failure):
+def test_a_list_that_can_t_be_used_is_an_error(service, failure, measured):
     asked = says(service, failure)
     streamers = pool()
     with capture_logs() as logs, unavailable():
@@ -235,7 +233,7 @@ def test_a_list_that_can_t_be_used_is_an_error(service, failure):
     assert [route for route, _ in asked] == [features.STREAMERS_RANK]
     assert all(s.live_values is None and s.streamer_score == 0.0 for s in streamers)   # left as they were
     assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["streamers_rank"]
-    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("streamers_rank", "failed")]
+    assert unanswered(measured) == [("streamers_rank", "failed")]
 
 
 def test_a_coded_refusal_is_the_league_s_own_error(service):
@@ -245,28 +243,29 @@ def test_a_coded_refusal_is_the_league_s_own_error(service):
     assert raised.value.error_code == "STREAM_REFUSED"
 
 
-def test_a_scoring_read_that_fails_is_an_error(service):
+def test_a_scoring_read_that_fails_is_an_error(service, measured):
     def broken(info, team_id=None):
         raise RuntimeError("no database")
 
     service.setattr(fc, "board_scoring", broken)
     stand_in(service, {})
-    with unavailable():
+    with capture_logs() as logs, unavailable():
         rank(pool())
-    assert [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)] == [("streamers_rank", "failed")]
+    assert [e["endpoint"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["streamers_rank"]
+    assert not measured     # the features service was never asked, so it didn't fail
 
 
-def test_a_timeout_pauses_the_asks_for_a_while(service):
+def test_a_timeout_pauses_the_asks_for_a_while(service, measured):
     asked = stand_in(service, {features.STREAMERS_RANK: httpx.ReadTimeout("slow")})
     with capture_logs() as logs:
         for _ in range(3):
             with unavailable():
                 rank(pool())
     assert len(asked) == 1                                                 # only the first waited
-    # the ones turned away unasked are recorded like the timeout
+    # the ones turned away unasked are logged like the timeout
     assert [e["error"] for e in logs if e["event"] == "optimizer_answer_failed"] == ["ReadTimeout", "Paused", "Paused"]
-    failed = [(r["endpoint"], r["outcome"], r["error"]) for r in optimizer_shadows._take(10)]
-    assert failed == [("streamers_rank", "failed", "ReadTimeout")] + [("streamers_rank", "failed", "Paused")] * 2
+    # and are no sign that the service is down
+    assert unanswered(measured) == [("streamers_rank", "failed")] + [("streamers_rank", "refused")] * 2
     service.setattr(stream_rank, "_paused_until", 0.0)
     stand_in(service, {features.STREAMERS_RANK: _status(400)})
     for _ in range(2):

@@ -15,7 +15,7 @@ import pytest
 from core.settings import settings
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
-from services import roster_protection
+from services import league_reader, roster_protection
 from services.ai import adds, checkins
 
 pytestmark = pytest.mark.unit
@@ -216,19 +216,25 @@ def limits(monkeypatch):
     from services import providers
     from services.ai import acting
 
-    h = SimpleNamespace(acq=None, pending=[], reads=[])
+    h = SimpleNamespace(acq=None, pending=[], reads=[], ours=object())
 
     class Adapter:
-        async def read_lineup(self, team_id, league_info, **kw):
+        async def read_lineup(self, team_id, league_info, *, league_now=None, **kw):
             h.reads.append("board")
+            h.board_from = league_now
             return board([], acq=h.acq)
 
     async def pending(team_id):
         h.reads.append("pending")
         return h.pending
 
+    async def ours(team):
+        h.reads.append("league")
+        return h.ours
+
     monkeypatch.setattr(providers, "get_provider_adapter", lambda provider: Adapter())
     monkeypatch.setattr(acting, "_pending_days", pending)
+    monkeypatch.setattr(league_reader, "read", ours)
     return h
 
 
@@ -240,8 +246,9 @@ def test_the_matchup_s_adds_made_anywhere_and_what_is_left(limits):
     assert (out["per"], out["adds_per_game_day"], out["days_with_games_this_matchup"]) == ("game_day", 1, 7)
     assert (out["this_matchup"], out["team_adds_this_matchup"], out["left_this_matchup"]) == (7, 4, 3)
     assert (out["scheduled_this_matchup"], out["left_after_scheduled"]) == (1, 2)
-    # The pickups are read first: one made between the reads is counted twice, never missed
-    assert limits.reads == ["pending", "board"]
+    # The pickups are read first: one made between the reads is counted twice, never missed. So our own
+    # copy of the league, which the board is drawn from, is read after them too
+    assert limits.reads == ["pending", "league", "board"] and limits.board_from is limits.ours
 
 
 def test_without_the_matchup_s_dates_the_pickups_waiting_are_unknown(limits):
