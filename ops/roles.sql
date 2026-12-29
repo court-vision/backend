@@ -56,8 +56,7 @@ ORDER BY 1, 2;
 --     migration 0067). They go when the bus does, with the last step of the Restate move;
 --   - it can add points and never change or delete one. The table for a new day is made by a function that runs as the
 --     owner, so it needs no right to create anything. Another (migration 0093) drops the days that are more than 30 days
---     ago, and refuses any other. A third (migration 0103) reads the three files that say how much memory and processor the
---     database's container takes. It takes no argument, so it reads nothing else;
+--     ago, and refuses any other;
 --   - during a deploy two builds of the proxy run for a moment, with a pool of 4 each.
 --
 -- Its DATABASE_URL on the proxy is postgresql://metrics_writer:<password>@<host>:<port>/<database>, over private networking.
@@ -75,8 +74,6 @@ GRANT SELECT, INSERT ON ops.metric_points TO metrics_writer;
 GRANT EXECUTE ON FUNCTION ops.metric_points_day(date) TO metrics_writer;
 -- By itself, because it fails on a database that doesn't have migration 0093 yet. That one grants it when it runs.
 GRANT EXECUTE ON FUNCTION ops.metric_points_drop(date) TO metrics_writer;
--- The same for migration 0103.
-GRANT EXECUTE ON FUNCTION ops.hardware_files() TO metrics_writer;
 
 -- Expect the four tables, and no DELETE.
 SELECT table_schema, table_name, string_agg(privilege_type, ', ' ORDER BY privilege_type)
