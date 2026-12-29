@@ -5,8 +5,8 @@ held against ESPN every few seconds instead of every quarter of an hour.
 A league is open while requests come in for a team in it: every route that takes a team says so (api/deps.py),
 and so does Home for each of the account's. The word goes to the league's object on Restate at most once a
 minute from each process, on a task of its own, so no request waits for it. One that is lost is said again a
-minute later. A guest's team says nothing: we keep no copy for them. A page that draws from the copy says it in
-asking for the copy to be brought up to date (services/league_reader.py).
+minute later. A guest's team says nothing: we keep no copy for them. The first word after a while has the league looked
+at right away, so the copy is there for the requests that follow (services/league_reader.py).
 """
 
 from __future__ import annotations
@@ -42,15 +42,10 @@ def opened(league: Optional[LeagueSummary]) -> None:
     now = time.monotonic()
     if now < _quiet_until.get(league.id, 0.0):
         return
-    said(league.id)
+    _quiet_until[league.id] = now + SAY_EVERY
     task = asyncio.create_task(_tell(league.id))  # noqa: TID251 holds up nobody's page. A deploy costs one look at a league
     _telling.add(task)      # asyncio itself holds on to a task only weakly
     task.add_done_callback(_telling.discard)
-
-
-def said(league_id: int) -> None:
-    """It has been said just now that the league is open, here or in asking for it to be refreshed (which says so too)."""
-    _quiet_until[league_id] = time.monotonic() + SAY_EVERY
 
 
 async def _tell(league_id: int) -> None:

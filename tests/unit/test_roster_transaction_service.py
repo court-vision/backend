@@ -13,15 +13,17 @@ unverified re-read, and the verify-read failure that still settles the audit.
 
 import asyncio
 from datetime import date, datetime, timezone
+from itertools import count
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from cv_core.errors import ProviderAuthError, ProviderTimeout
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.roster_transaction import RosterTransactionReq
-from services import fantasy_writer_client, roster_transaction_service as svc
+from services import fantasy_writer_client, lineup_editor_service, roster_transaction_service as svc
 from services.espn_service import EspnService, PoolEntry
 from services.fantasy_writer_client import (
     FantasyWriterAuthRejected,
@@ -131,6 +133,8 @@ def harness(monkeypatch):
         h.moved.append((team_id, added, dropped))
         h.moved_after_updates.append(len(h.updates))
 
+    attempts = count(1)
+    monkeypatch.setattr(lineup_editor_service.secrets, "token_hex", lambda size: f"attempt-{next(attempts)}")
     h.moved = []
     h.moved_after_updates = []
     monkeypatch.setattr(ai_rosters, "moved", moved)
@@ -321,12 +325,50 @@ def test_dead_cookies_become_provider_auth_expired(harness):
 
 
 @pytest.mark.unit
-def test_writer_down_is_unavailable_and_audited_failed(harness):
-    harness.reads = [state(board())]
-    harness.writer = [FantasyWriterUnavailable("down")]
+def test_a_writer_that_cant_be_reached_is_unavailable_and_audited_failed(harness):
+    harness.reads = [state(board())]        # and no other: nothing was sent, so there is nothing to look for
+    down = FantasyWriterUnavailable("down")
+    down.__cause__ = httpx.ConnectError("refused")
+    harness.writer = [down]
     with pytest.raises(svc.RosterWriteUnavailable):
         apply(req(drop=EDWARDS))
-    assert harness.updates == [(1, "failed", None, "down")]
+    assert harness.updates == [(1, "failed", None, "down")] and harness.moved == []
+
+
+@pytest.mark.unit
+def test_an_add_with_no_answer_that_the_board_shows_was_made(harness):
+    after = [p for p in board() if p.player_id != EDWARDS] + [player(KAWHI, "Kawhi Leonard", BE)]
+    harness.reads = [state(board()), state(after, version="v2")]
+    harness.pool = {KAWHI: pool()}
+    harness.writer = [FantasyWriterUnavailable("down")]
+    data = apply(req(add=KAWHI, drop=EDWARDS)).data
+    assert data.verified is True and data.lineup.roster_version == "v2" and len(harness.writer_calls) == 1
+    assert harness.updates == [(1, "applied", None, "No answer from ESPN, but the roster shows it")]
+    assert harness.moved == [(21, KAWHI, EDWARDS)]      # Dime's events follow the roster, as after any move
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("look, error", [
+    ([None] * 5, "ROSTER_WRITE_UNAVAILABLE"), ([RuntimeError("ESPN read failed")], "ROSTER_WRITE_UNKNOWN")])
+def test_an_add_with_no_answer_that_no_board_shows(harness, look, error):
+    harness.reads = [state(board()), *(state(board()) if answer is None else answer for answer in look)]
+    harness.pool = {KAWHI: pool()}
+    harness.writer = [FantasyWriterUnavailable("down")]
+    with pytest.raises(svc.RosterWriteUnavailable) as exc:
+        apply(req(add=KAWHI))
+    assert exc.value.error_code == error and harness.updates[-1][1] == "failed" and harness.moved == []
+
+
+@pytest.mark.unit
+def test_the_same_add_again_is_a_new_write(harness):
+    harness.reads = [state(board()), state(board()), state(board() + [player(KAWHI, "Kawhi Leonard", BE)])]
+    harness.pool = {KAWHI: pool()}
+    harness.writer = [FantasyWriterRejected("Roster is full.", espn_status=400)]
+    with pytest.raises(svc.RosterWriteRejected):
+        apply(req(add=KAWHI))
+    apply(req(add=KAWHI))
+    first, second = (call["idempotency_key"] for call in harness.writer_calls)
+    assert first != second and first.rsplit(":", 1)[0] == second.rsplit(":", 1)[0]
 
 
 # ---- applied ----------------------------------------------------------------------
@@ -372,14 +414,14 @@ def test_add_and_drop_are_one_transaction_verified_by_the_reread(harness):
     assert payload == {"season": 2027, "league_id": 552315826, "espn_team_id": 1, "member_id": "{SWID}",
                        "credentials": {"espn_s2": "s2", "swid": "{SWID}"}, "scoring_period_id": 1,
                        "add_player_id": KAWHI, "drop_player_id": EDWARDS,
-                       "idempotency_key": f"21:txn:1:v1:{KAWHI}:{EDWARDS}"}
+                       "idempotency_key": f"21:txn:1:v1:{KAWHI}:{EDWARDS}:attempt-1"}
     assert "moves" not in payload
 
     audit = harness.audits[0]
     assert (audit["kind"], audit["source"], audit["nba_date"], audit["period"]) == ("transaction", "manual", date(2026, 10, 20), 1)
     assert audit["moves"] == [{"player_id": KAWHI, "action": "add", "name": "Kawhi Leonard"},
                               {"player_id": EDWARDS, "action": "drop", "name": "Anthony Edwards"}]
-    assert audit["key"] == f"21:txn:1:v1:{KAWHI}:{EDWARDS}"
+    assert audit["key"] == f"21:txn:1:v1:{KAWHI}:{EDWARDS}:attempt-1"
     assert harness.updates == [(1, "applied", 200, None)]
     assert harness.pool_calls == [([KAWHI], 1)]
 
@@ -462,7 +504,7 @@ def test_add_only(harness):
     assert resp.data.verified is True and resp.data.dropped is None and resp.data.added.player_id == KAWHI
     assert resp.message == "Added Kawhi Leonard — sent to ESPN"
     payload = harness.writer_calls[0]
-    assert (payload["add_player_id"], payload["drop_player_id"], payload["idempotency_key"]) == (KAWHI, None, f"21:txn:1:v1:{KAWHI}:0")
+    assert (payload["add_player_id"], payload["drop_player_id"], payload["idempotency_key"]) == (KAWHI, None, f"21:txn:1:v1:{KAWHI}:0:attempt-1")
     assert harness.audits[0]["moves"] == [{"player_id": KAWHI, "action": "add", "name": "Kawhi Leonard"}]
 
 
@@ -473,7 +515,7 @@ def test_drop_only_never_asks_the_pool(harness):
     assert resp.data.verified is True and resp.data.added is None and resp.data.dropped.name == "Anthony Edwards"
     assert resp.message == "Dropped Anthony Edwards — sent to ESPN"
     payload = harness.writer_calls[0]
-    assert (payload["add_player_id"], payload["drop_player_id"], payload["idempotency_key"]) == (None, EDWARDS, f"21:txn:1:v1:0:{EDWARDS}")
+    assert (payload["add_player_id"], payload["drop_player_id"], payload["idempotency_key"]) == (None, EDWARDS, f"21:txn:1:v1:0:{EDWARDS}:attempt-1")
     assert harness.pool_calls == []
     assert harness.audits[0]["moves"] == [{"player_id": EDWARDS, "action": "drop", "name": "Anthony Edwards"}]
 
@@ -548,6 +590,23 @@ def test_an_add_drop_cancelled_while_waiting_to_show_still_settles_the_audit(har
     assert harness.updates == [(1, "applied_unverified", 200, "verify_read_cancelled")]
     # The move is today's and ESPN took it: Dime's stored roster follows it too, after the settle
     assert harness.moved == [(21, KAWHI, EDWARDS)] and harness.moved_after_updates == [1]
+
+
+@pytest.mark.unit
+def test_a_cancel_while_an_unanswered_add_is_looked_for_still_settles_the_audit(harness, monkeypatch):
+    from services import write_readback
+    monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (30,))
+    harness.reads = [state(board()), state(board(), version="v1")]
+    harness.pool = {KAWHI: pool()}
+    harness.writer = [FantasyWriterUnavailable("down")]
+
+    async def turn():
+        async with asyncio.timeout(0.05):
+            await svc.RosterTransactionService.apply(TEAM, LEAGUE, req(add=KAWHI, drop=EDWARDS))
+
+    with pytest.raises(TimeoutError):
+        asyncio.run(turn())
+    assert harness.updates == [(1, "failed", None, write_readback.MAY_BE_MADE)] and harness.moved == []
 
 
 @pytest.mark.unit

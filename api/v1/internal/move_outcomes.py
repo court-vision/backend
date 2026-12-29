@@ -1,5 +1,5 @@
 """
-A saved team's moves and what they earned: the move ledger (usr.move_outcomes),
+A saved team's moves and what they earned: the move ledger (league.move_outcomes),
 rebuilt nightly from the lineup snapshots. Clerk-authenticated; ownership via
 `get_owned_team`. `scope=league` reads every team in the SAME league (the
 rivals' moves too) and nothing else.
