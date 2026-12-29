@@ -24,7 +24,6 @@ team had its turn, not that every email went (`emailed` counts those that did). 
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Literal, NamedTuple, Optional, Sequence, get_args
@@ -32,6 +31,7 @@ from typing import Any, Literal, NamedTuple, Optional, Sequence, get_args
 from metrics_client import in_a_row, metric
 from peewee import fn
 
+from cv_core import notifications
 from cv_core.errors import ProviderAuthError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import DAY_ROLLOVER_HOUR_ET, nba_date_et
@@ -41,8 +41,7 @@ from cv_core.db.models.nba.availability import PlayerAvailability
 from cv_core.db.models.nba.games import Game
 from schemas.flows import ScratchAnswer, ScratchedPlayer
 from schemas.lineup_editor import LineupReactReq, LineupReactTeam, ReactionVerdict
-from services.flow_emails import recipient
-from services.notification_service import NotificationService
+from services import flow_emails
 from services.scheduled_pickup_service import et_at
 
 log = get_logger("late_scratch_flow")
@@ -204,7 +203,7 @@ def emails(team: LineupReactTeam) -> bool:
 
 
 def email_body(req: ScratchedPlayer, team: LineupReactTeam) -> dict[str, Any]:
-    """What the late-scratch email says (NotificationService.send_late_scratch_result)."""
+    """What the owner is told (cv_core.notifications.late_scratch)."""
     return {
         "outcome": team.outcome,
         "level": team.level,
@@ -220,26 +219,12 @@ def email_body(req: ScratchedPlayer, team: LineupReactTeam) -> dict[str, Any]:
 
 
 async def _send(req: ScratchedPlayer, team: LineupReactTeam) -> bool:
-    """Email one team's owner the swap made or suggested. Never raises: the swap has happened (or
-    not) whatever happens here. The recipient's queries run on a pooled connection (run_db); the
-    send itself is an outside call, off the loop."""
-    try:
-        found = await run_db("late_scratch.recipient", recipient, team.user_id, team.team_id)
-        if found is None:
-            log.warning("late_scratch_email_no_recipient", user_id=team.user_id, team_id=team.team_id)
-            return False
-        user, owned, prefs = found
-        sent = await asyncio.to_thread(
-            NotificationService().send_late_scratch_result, user, owned, email_body(req, team), prefs=prefs,
-        )
-    except Exception as exc:  # the recipient's queries, or rendering the email
-        log.warning("late_scratch_email_failed", team_id=team.team_id, player_id=req.player_id,
-                    error=f"{type(exc).__name__}: {exc}")
-        return False
-    if not sent.success:
-        log.warning("late_scratch_email_failed", team_id=team.team_id, player_id=req.player_id, error=sent.error)
-    # Off for late scratches: nothing went, so it isn't counted as emailed (and nothing failed)
-    return bool(sent.success and not sent.muted)
+    """Tell one team's owner the swap made or suggested, by email or push. Whether it went. Never raises: the
+    swap has happened (or not) whatever happens here."""
+    key = f"late-scratch/{team.team_id}/{req.player_id}/{req.game_date}/{req.changed_at.isoformat()}"
+    return await flow_emails.tell("late_scratch", team.user_id, team.team_id, key,
+                                  lambda owned: notifications.late_scratch(owned, email_body(req, team)),
+                                  player_id=req.player_id)
 
 
 # ------------------------------- the step ------------------------------- #

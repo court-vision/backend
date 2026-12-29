@@ -2,10 +2,9 @@
 Integration: a channel per kind of alert (migration 0076) against the real schema.
 
 The preferences routes keep the account's picks and each team's (sent picks replace them, left out
-they stay, none stored as NULL); a pick the API doesn't know is refused. Then NotificationService
-sending one alert per kind the way its owner picked on its team: the team's pick, else the
-account's, else the account's delivery; Off sends nothing. A preferences row inserted without the
-three retired lineup-check toggles still goes in. Only the push service and the email are faked.
+they stay, none stored as NULL); a pick the API doesn't know is refused. A preferences row inserted
+without the three retired lineup-check toggles still goes in. Which way an alert goes by these picks is
+the notification service's (gofer's own tests).
 """
 
 import asyncio
@@ -15,24 +14,18 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from cv_core import notifications as sender
-from cv_core.web_push import PushOutcome, generate_vapid_keys
-from pydantic import SecretStr, ValidationError
+from pydantic import ValidationError
 
 from api.v1.internal import notifications as route
-from core.settings import settings
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
-from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference, PushSubscription
+from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.notifications import NotificationPreferenceReq, NotificationTeamPreferenceReq
-from cv_core.notifications import NotificationResult
-from services.notification_service import NotificationService
 
 pytestmark = [pytest.mark.integration]
 
-PRIVATE, _ = generate_vapid_keys()
 ROLLBACK = (Path(MIGRATIONS_DIR) / "0076__alert_channels.rollback.sql").read_text()
 FORWARD = (Path(MIGRATIONS_DIR) / "0076__alert_channels.sql").read_text()
 
@@ -61,25 +54,6 @@ def stored(user, team=None):
         return NotificationPreference.get(NotificationPreference.user == user.user_id).channels
     return NotificationTeamPreference.get((NotificationTeamPreference.user == user.user_id)
                                           & (NotificationTeamPreference.team_id == team.team_id)).channels
-
-
-@pytest.fixture
-def sent(integration_db, monkeypatch):
-    """Every push posted and email sent, with a key and the push service taking each push."""
-    monkeypatch.setattr(settings, "vapid_private_key", SecretStr(PRIVATE))
-    out = SimpleNamespace(pushes=[], emails=[])
-
-    def push(ep, p256dh, auth, payload, *, private_key, subject, **kw):
-        out.pushes.append((ep, payload["kind"]))
-        return PushOutcome(ok=True, status=201)
-
-    def email(self, to, subject, body):
-        out.emails.append(subject)
-        return NotificationResult(success=True, message_id="m1")
-
-    monkeypatch.setattr(sender, "send_push", push)
-    monkeypatch.setattr(NotificationService, "_send_email", email)
-    return out
 
 
 # ---- the routes ----
@@ -200,35 +174,3 @@ def test_rollback_keeps_the_picks_and_forward_again_changes_nothing(integration_
     assert stored(user) == {"late_scratch": "push"}
     db.execute_sql(FORWARD)
     assert stored(user) == {"late_scratch": "push"}
-
-
-# ---- sending ----
-
-
-def test_each_alert_goes_by_its_teams_pick_else_the_accounts_else_the_delivery(sent):
-    user = _user(1)
-    mine, other = _team(user, "Wemby's Team"), _team(user, "Spare Team")
-    put(user, delivery="email", channels={"late_scratch": "push", "auto_lineup": "off"})
-    put_team(user, mine, channels={"late_scratch": "off", "auto_lineup": "both"})
-    PushSubscription.create(user=user.user_id, endpoint="https://web.push.apple.com/x", p256dh="k", auth="a")
-    service = NotificationService()
-    owner = User.get_by_id(user.user_id)
-    late = {"outcome": "applied", "player_name": "Victor Wembanyama", "verdict": "out",
-            "moves": [{"player_id": 1, "name": "Victor Wembanyama", "role": "bench", "note": "OUT"}]}
-
-    # The team's own: late scratches off, the auto-lineup summary both ways
-    assert service.send_late_scratch_result(owner, mine, late).muted
-    service.send_auto_lineup_summary(owner, mine, [], [], "7:30 PM")
-    assert sent.pushes == [("https://web.push.apple.com/x", "auto_lineup")] and len(sent.emails) == 1
-
-    # The other team takes the account's picks: late scratches push, the summary off
-    sent.pushes.clear(), sent.emails.clear()
-    service.send_late_scratch_result(owner, other, late)
-    assert service.send_auto_lineup_summary(owner, other, [], [], "7:30 PM").muted
-    assert sent.pushes == [("https://web.push.apple.com/x", "late_scratch")] and sent.emails == []
-
-    # A kind nobody picked goes by the delivery
-    sent.pushes.clear()
-    result = service.send_message(user.email, "Dime paused itself on Spare Team", "Dime stopped.",
-                                  user_id=user.user_id, team_id=other.team_id)
-    assert result.success and not result.muted and sent.pushes == [] and len(sent.emails) == 1

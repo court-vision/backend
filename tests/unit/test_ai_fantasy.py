@@ -33,7 +33,6 @@ from services import daily_actions_service as svc
 from services.daily_actions_service import DropEvidence
 from services.espn_service import PoolEntry
 from services.player_value_service import PlayerValueService
-from services.scoring.models import StatLine
 from services.scoring.resolver import resolve_scoring
 from services.steering import LaneSteer
 from services.stream_lane_service import LaneDay, PendingPickup, PoolPlayer, StreamLaneService, active_slots, pool_night
@@ -65,10 +64,9 @@ WEEK = {
 }
 
 
-def roster_player(espn_id, nba_id, name, nba_team, value, slot, *, injured=False, line=None, source="provider"):
+def roster_player(espn_id, nba_id, name, nba_team, value, slot, *, injured=False, source="provider"):
     p = MatchupPlayerResp(player_id=espn_id, nba_player_id=nba_id, name=name, team=nba_team, position="PG",
                           lineup_slot=slot, avg_points=value, projected_points=0.0, games_remaining=0, injured=injured)
-    p._avg_line = line
     p._value_source = source
     return p
 
@@ -234,7 +232,7 @@ def test_the_service_prices_the_what_if_on_the_engine_both_sides_alike(what_if, 
 
 
 def category_read():
-    resp = matchup([roster_player(*A, line=StatLine(pts=20)), roster_player(*B, line=StatLine(pts=10))],
+    resp = matchup([roster_player(*A), roster_player(*B)],
                    scoring_format="categories", categories=CategoryTeamScore(totals={"pts": 100.0}))
     resp.data.opponent_team.categories = CategoryTeamScore(totals={"pts": 90.0})
     return resp

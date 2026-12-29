@@ -52,8 +52,9 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Collection, Mapping, NamedTuple, Optional, Sequence
+from typing import TYPE_CHECKING, Collection, Mapping, NamedTuple, Optional, Sequence
 
+from cv_core.db.league_copy import FREE_AGENTS
 from cv_core.nba_calendar import EASTERN
 from cv_core.notifications import VERDICT_SOURCES
 
@@ -89,12 +90,16 @@ from services.matchup_days import index_games
 from services.providers import get_provider_adapter, unavailable_message
 from services.streamer_service import StreamerService
 
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
+
 log = get_logger("daily_actions")
 # The drop candidate is "streamable" only when the day's pool holds a comparable player.
 # Why no pickup is offered once the day's first game has started, as `budget_block` says its own
 TIPPED_ADDS = "Today's games have started, so an add made now counts from tomorrow"
 STREAMABLE_RATIO = 0.85
-DEFAULT_FA_COUNT = 100
+# As many as our copy of the league keeps, so a pickup is picked without asking ESPN
+DEFAULT_FA_COUNT = FREE_AGENTS
 # The features service's swap still takes a sample floor (`SwapAsk.min_games`); with no samples
 # sent it never applies (step 7e).
 MIN_SAMPLE_GAMES = 3
@@ -426,7 +431,8 @@ class DailyActionsService:
 
     @staticmethod
     async def read(team, league_info: LeagueInfo, *, fa_count: int = DEFAULT_FA_COUNT,
-                   ratio: float = STREAMABLE_RATIO) -> DailyActionsResp:
+                   ratio: float = STREAMABLE_RATIO, league_now: Optional[LeagueNow] = None) -> DailyActionsResp:
+        """`league_now`: the league from our own copy (services/league_reader.py), for a caller that has read it."""
         adapter = get_provider_adapter(league_info.provider)
         if not adapter.capabilities(league_info).lineup_read:
             return DailyActionsResp(status=ApiStatus.SUCCESS,
@@ -434,10 +440,11 @@ class DailyActionsService:
                                     data=DailyActionsData(can_write=False, write_blocked_reason="provider_not_supported"))
 
         board, pool, pending = await asyncio.gather(
-            adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team)),
+            adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team), league_now=league_now),
             StreamerService.find_streamers(
                 league_info, fa_count=fa_count, exclude_injured=True, b2b_only=False,
                 mode=StreamerMode.DAILY, target_day=None, avg_days=7, team_id=team.team_id,
+                league_now=league_now,
             ),
             _pending_pickup_days(team.team_id),
             return_exceptions=True,
@@ -492,7 +499,8 @@ class DailyActionsService:
         # (services/day_plan.py; the team waits for the next run when the features service can't)
         # A player a move made after today's tip drops stays where ESPN has him: no lineup move and
         # no suggested drop names him
-        held = await flagged_drops.held_board(team.team_id, league_info, state, slots=_roster_slots(team))
+        held = await flagged_drops.held_board(team.team_id, league_info, state, slots=_roster_slots(team),
+                                               league_now=league_now)
         if today is None:
             # A board with no game day (ESPN names no scoring period, off the season): nothing to
             # plan, so it reads with no lineup actions

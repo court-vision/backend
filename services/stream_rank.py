@@ -41,7 +41,6 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
-import httpx
 from typestry import Route, features
 
 from cv_core.logging import get_logger
@@ -144,7 +143,7 @@ _paused_until = 0.0
 
 def _pause_on_timeout(exc: Exception) -> None:
     global _paused_until
-    if isinstance(exc, httpx.TimeoutException):
+    if isinstance(exc, fantasy_client.TimedOut):
         _paused_until = time.monotonic() + PAUSE_AFTER_TIMEOUT_S
         log.warning("stream_rank_paused", seconds=PAUSE_AFTER_TIMEOUT_S, error=type(exc).__name__)
 

@@ -101,9 +101,9 @@ class PushDeviceResp(ApiModel):
 class PushStateResp(ApiModel):
     """The account's push: whether the server can send it, the key a browser subscribes with, how
     alerts go out, and its devices."""
-    # The server has a VAPID key; without one push can't be turned on and every alert emails
+    # There is a notification service to send them; without one push can't be turned on
     enabled: bool
-    # The browser's applicationServerKey (base64url), derived from the server's key
+    # The browser's applicationServerKey (base64url). Also None after a device is turned off while that service is down
     public_key: Optional[str] = None
     delivery: Delivery = "email"
     devices: list[PushDeviceResp] = Field(default_factory=list)

@@ -236,7 +236,7 @@ def test_the_projection_reads_the_engine_s_morning(service):
 
     read = lps.LeagueRead(payload={"settings": {"name": "Test League"}}, league=small_league(), weeks=list(WEEKS),
                           snapshot=None, entries=[], seed=7, today=MON, tiebreaker=None, divisions=1)
-    async def read_points(info):
+    async def read_points(info, league_now=None):
         return read.payload
 
     async def read_league(info, today, payload=None):

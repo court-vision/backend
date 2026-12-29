@@ -33,7 +33,7 @@ import re
 import zlib
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional, Sequence
 
 import pytz
 from typestry import Route, features
@@ -50,6 +50,9 @@ from services import league_projection as lp
 from services.league_overview import _int
 from services.fantasy_weeks import NON_STARTING_SLOTS, week_from_calendar
 from cv_core.espn_vocab import POSITION_MAP
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 log = get_logger("league_projection")
 
@@ -359,13 +362,13 @@ def ensure_espn(league_info: LeagueInfo) -> None:
             "LEAGUE_PROJECTION_ESPN_ONLY", "League projections are for ESPN leagues for now")
 
 
-async def read_points_league(league_info: LeagueInfo) -> dict[str, Any]:
+async def read_points_league(league_info: LeagueInfo, *, league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """The league read with every roster, for an ESPN points league; any other league is
-    refused with the code the desk shows."""
+    refused with the code the desk shows. With `league_now` it is our own copy's (services/league_reader.py)."""
     from services.espn_service import EspnService
 
     ensure_espn(league_info)
-    payload = await EspnService.fetch_league(
+    payload = league_now.payload if league_now is not None else await EspnService.fetch_league(
         league_info, [*league_overview.LEAGUE_VIEWS, league_overview.ROSTER_VIEW])
     if league_overview.league_format(payload) != "points":
         raise LeagueProjectionUnavailable(
@@ -449,11 +452,11 @@ async def read_league(league_info: LeagueInfo, today: date, *,
 
 
 async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = None,
-                            runs: int = lp.SIMULATIONS) -> dict[str, Any]:
+                            runs: int = lp.SIMULATIONS, league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """The league projected for one of the user's ESPN teams (see the module docstring)."""
     from services.matchup_days import fantasy_today
 
-    payload = await read_points_league(league_info)
+    payload = await read_points_league(league_info, league_now=league_now)
     today = today or fantasy_today()
     read = await read_league(league_info, today, payload=payload)
     league, rosters = read.league, read.league.rosters
