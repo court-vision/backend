@@ -68,7 +68,7 @@ from typestry import Route, features
 
 from cv_core.errors import BadRequestError
 from cv_core.logging import get_logger
-from cv_core.sports import NBA
+from cv_core.sports import NBA, Sport
 from services import league_projection as lp
 from services import optimizer_client
 from cv_core.espn_vocab import normalize_nba_abbrev
@@ -145,6 +145,13 @@ def league_weights(league_info: Any) -> dict[str, float]:
     return points_weights(PlayerValueService.scoring_for(league_info.model_copy(update={"scoring_preview": None})))
 
 
+def league_paid(league_info: Any) -> SportScoring:
+    """The league's sport, and what each position is paid in it (`sport_scoring`). Sync: runs through run_db."""
+    from services.player_value_service import PlayerValueService
+
+    return sport_scoring(PlayerValueService.scoring_for(league_info))
+
+
 class SportScoring(TypedDict):
     """The sport a question is about and, where it pays by position, what each is paid instead. Neither
     is sent for basketball, which the service takes a question that names none to be."""
@@ -167,6 +174,14 @@ def sport_scoring(scoring: Any) -> SportScoring:
     if points.sport is NBA:
         return {}
     return {"sport": points.sport.key, "position_weights": {p: dict(w) for p, w in points.position_weights.items()}}
+
+
+def paid_part(scoring: Optional[Mapping[str, Any]], sport: Sport) -> SportScoring:
+    """What a request beside a `Scoring` says of its sport, and nothing for basketball. `scoring` may be
+    None: a board whose values aren't on the league's."""
+    if sport is NBA:
+        return {}
+    return {"sport": sport.key, "position_weights": dict((scoring or {}).get("position_weights") or {})}
 
 
 def category_of(key: str, higher_is_better: bool) -> features.Category:

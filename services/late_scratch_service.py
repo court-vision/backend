@@ -113,6 +113,8 @@ def _teams() -> list[tuple[int, int, str]]:
     from db.models.autopilot import Autopilot
     from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
     from cv_core.db.models.teams import Team
+    from cv_core.db.saved_teams import plays
+    from cv_core.sports import NBA
 
     account = {int(r.user_id): r.late_scratch_level for r in
                NotificationPreference.select(NotificationPreference.user, NotificationPreference.late_scratch_level)
@@ -125,7 +127,7 @@ def _teams() -> list[tuple[int, int, str]]:
     if not users:
         return []
     out: list[tuple[int, int, str]] = []
-    for r in Team.select(Team.team_id, Team.user_id).where(Team.user_id.in_(sorted(users))).order_by(Team.team_id):
+    for r in Team.select(Team.team_id, Team.user_id).where(Team.user_id.in_(sorted(users)) & plays(NBA)).order_by(Team.team_id):
         team_id, user_id = int(r.team_id), int(r.user_id_id)
         level = override.get((user_id, team_id)) or account.get(user_id)
         if level in LEVELS:

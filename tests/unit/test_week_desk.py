@@ -132,8 +132,8 @@ def desk(monkeypatch):
         return frozenset({WEMBY})
 
     async def run_db(name, fn, *args):
-        asked["games"].append(args)
-        return {t: [{"date": DATES[2], "home": True, "opponent": "SAS", "status": "scheduled"}] for t in args[0]}
+        asked["games"].append(args[1:])
+        return {t: [{"date": DATES[2], "home": True, "opponent": "SAS", "status": "scheduled"}] for t in args[1]}
 
     async def plan_today(team, info, *, league_now=None):
         asked["plan"] += 1
@@ -321,7 +321,7 @@ def test_the_facts_beside_the_week(desk):
     assert facts["now"] == "2026-12-22T15:30:00"                                        # Eastern
     assert [f["player_id"] for f in facts["free_agents"]] == [NEW]
     assert facts["schedules"]["MEM"][0]["opponent"] == "SAS"
-    assert desk.asked["games"] == [(["MEM"], date(2026, 12, 21), date(2026, 12, 23))]
+    assert desk.asked["games"] == [(["MEM"], [date(2026, 12, 21 + i) for i in range(3)])]
     assert facts["lanes"][0]["holder"]["player_id"] == BENCH and facts["lanes"][0]["status"] == "active"
     assert facts["pickups"] == [{"id": 5, "lane": False, "add": {"id": NEW, "name": "New Guy"}, "drop": BENCH,
                                  "date": "2026-12-23"}]

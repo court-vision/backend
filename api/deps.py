@@ -19,6 +19,7 @@ from peewee import JOIN
 from core import cv_tokens, guests as guest_key, rate_limit
 from core.clerk_auth import get_current_user, refuse_app_map_writes, security
 from cv_core.errors import AuthenticationError, BadRequestError, NotFoundError
+from cv_core.sports import NBA, Sport, get_sport, sport_of
 from db.base import run_db
 from cv_core.db.models.teams import Team
 from cv_core.db.models.leagues import League
@@ -181,13 +182,39 @@ def _as_owned_team_context(team: object, user_id: int) -> OwnedTeamContext:
     )
 
 
-async def get_owned_team(team_id: int, user: UserContext = Depends(get_db_user)) -> OwnedTeamContext:
+def sport_played(team: OwnedTeamContext) -> Sport:
+    """The sport a team plays: its league's, or what was saved with it while its league isn't stored."""
+    league = getattr(team, "league", None)
+    if league is not None:
+        return sport_of(league)
+    try:
+        return get_sport(json.loads(team.league_info_json).get("sport"))
+    except (AttributeError, KeyError, TypeError, ValueError):        # it says nothing that can be read: an old row
+        return NBA
+
+
+def refuse_other_sports(team: OwnedTeamContext) -> None:
+    """400 for a team of a sport that what was asked for doesn't know yet: basketball is all it reads."""
+    sport = sport_played(team)
+    if sport is not NBA:
+        raise BadRequestError("SPORT_NOT_SUPPORTED", f"This isn't there for {sport.name.lower()} yet.")
+
+
+async def get_team_of_any_sport(team_id: int, user: UserContext = Depends(get_db_user)) -> OwnedTeamContext:
+    """The caller's team, for a route that goes by the league's sport (services/sports/). Every other route
+    takes `get_owned_team`, so a new sport's team is refused wherever nobody has thought of it."""
     team = await run_db("auth.owned_team", ensure_team_owned, team_id, user.user_id)
     if team is None:
         raise NotFoundError("TEAM_NOT_FOUND", "Team not found")
     owned = _as_owned_team_context(team, user.user_id)
     league_open.opened(owned.league)
     return owned
+
+
+async def get_owned_team(team: OwnedTeamContext = Depends(get_team_of_any_sport)) -> OwnedTeamContext:
+    """The caller's basketball team."""
+    refuse_other_sports(team)
+    return team
 
 
 def _owned_session(session_id: int, user_id: int) -> Optional[OwnedDraftSessionContext]:

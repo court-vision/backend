@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping, Sequence
-from datetime import date
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from datetime import date, timedelta
 from typing import TYPE_CHECKING, Any, Optional, Protocol
 
 from cv_core.season_calendar import Calendar
@@ -30,6 +30,13 @@ Resolve = Callable[[Any], Optional[int]]
 
 class SportFacts(ABC):
     sport: Sport
+    #: Whether we hold verdicts of our own on who plays (services/availability_service.py); without
+    #: them ESPN's injury word stands.
+    verdicts: bool = False
+    #: What ESPN is asked for beside a league's own views, for its schedule's live scores.
+    score_views: tuple[str, ...] = ()
+    #: How long after it starts a game nobody has said is over is taken to be.
+    surely_over: timedelta = timedelta(hours=3)
 
     # ---- lineup days ---------------------------------------------------------
 
@@ -54,6 +61,10 @@ class SportFacts(ABC):
         """The lineup days from one day to another."""
         return self.calendar.lineup_days(first, last)
 
+    def steps(self, first: date, last: date) -> int:
+        """How many lineup days on `last` is from `first`; below 0 when it is before it."""
+        return len(self.days(first, last)) - 1 if first <= last else 1 - len(self.days(last, first))
+
     def day_name(self, day: date) -> str:
         """What a lineup day is called in a row of them."""
         return day.strftime("%a")
@@ -67,6 +78,18 @@ class SportFacts(ABC):
         """The calendar's week a day is in: its `matchup_number`, `start_date` and `end_date`."""
         return self.calendar.week_containing(day)
 
+    def weeks(self) -> Iterator[dict]:
+        """Every week of the calendar, in order."""
+        return self.calendar.iter_weeks()
+
+    def streaming_week(self) -> Optional[dict]:
+        """The calendar's week a pickup is for: the one under way, or week 1 before the season opens."""
+        return self.calendar.streaming_week(self.today())
+
+    def days_left(self, team: str, day: date) -> list[int]:
+        """The days of the calendar's week, by their index, a team plays from `day` on."""
+        return self.calendar.remaining_game_days(team, day)
+
     def games_left(self, team: str, span: Optional[tuple[date, date]], *, under_way: bool) -> int:
         """How many games a team has left in a matchup's days, from today where it is under way."""
         if span is None:
@@ -76,13 +99,19 @@ class SportFacts(ABC):
 
     # ---- what ESPN's read of a league says of a day ------------------------------------------
 
-    def lines_of(self, player: Mapping[str, Any]) -> dict[str, dict[str, float]]:
-        """A rostered player's line by lineup day (ISO), from ESPN's `player`; none where it isn't read there."""
+    def sent_by(self, player: Mapping[str, Any]) -> dict[date, Any]:
+        """What a rostered player did, by lineup day, from ESPN's `player`: rows as `box_scores` has them;
+        none where it isn't read there."""
         return {}
 
     def settled(self, side: Mapping[str, Any], period: Optional[int]) -> Optional[float]:
         """A side's points in the matchup before the scoring period under way, from ESPN's schedule;
         None where only our own morning snapshot says it."""
+        return None
+
+    def scored(self, side: Mapping[str, Any], period: Optional[int]) -> Optional[float]:
+        """A side's points in the scoring period under way, from ESPN's schedule; None where our own
+        box scores say it."""
         return None
 
     def seats(self, slots: Sequence[str]) -> list[str]:
@@ -99,6 +128,17 @@ class SportFacts(ABC):
     def games_on(self, day: date) -> list[GameOn]:
         return self.games([day]).get(day, [])
 
+    def team_games(self, teams: Sequence[str], days: Sequence[date]) -> list[tuple[date, GameOn]]:
+        """The games any of these teams plays on these lineup days, in order."""
+        wanted = set(teams)
+        return [(day, g) for day, games in sorted(self.games(days).items()) for g in games
+                if g.home_team_id in wanted or g.away_team_id in wanted]
+
+    def shares_left(self, day: date) -> Optional[dict[str, float]]:
+        """Each team whose game of a lineup day has started -> the share of it still to play; None where
+        that can't be told."""
+        return None
+
     @abstractmethod
     def resolver(self, roster: Iterable[Any]) -> Resolve:
         """Our ids for the players of a roster, by ESPN's id or by name."""
@@ -112,9 +152,9 @@ class SportFacts(ABC):
         """What players did on days played or on, by (our id, lineup day)."""
 
     def sent(self, roster: Iterable[Any]) -> dict[tuple[int, date], Any]:
-        """The same, of what the provider's own read of the league said its players did. It comes
-        before what is stored."""
-        return {}
+        """The same, of what the provider's own read of the league said its players did (`sent_by`). It
+        comes before what is stored."""
+        return {(p.player_id, day): row for p in roster for day, row in (getattr(p, "_sent", None) or {}).items()}
 
     @abstractmethod
     def live_rows(self, roster: Iterable[Any], day: date) -> dict[int, Any]:

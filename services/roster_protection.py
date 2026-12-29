@@ -39,6 +39,7 @@ from peewee import IntegrityError
 
 from cv_core.errors import AppError, NotFoundError
 from cv_core.logging import get_logger
+from cv_core.sports import NBA
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.lineup_editor import LineupPlayer
@@ -454,8 +455,8 @@ async def seed(team, league_info: LeagueInfo, *, n: Optional[int] = None,
 
 async def seed_for(team_id: int, user_id: int) -> list[str]:
     """`seed` for a team by id, with its owner's league credentials (a check-in's start)."""
-    from api.deps import ensure_team_owned, load_owned_league_info
+    from api.deps import ensure_team_owned, load_owned_league_info, sport_played
     team = await run_db("ai.owned_team", ensure_team_owned, team_id, user_id)
-    if team is None:
+    if team is None or sport_played(team) is not NBA:
         return []
     return await seed(team, await load_owned_league_info(team))

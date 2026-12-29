@@ -17,7 +17,7 @@ from services.league_moves_service import find_trades, move_test
 from services.league_values_service import FREE_AGENTS_READ, FREE_AGENTS_SHOWN, league_values
 from services.streaming_line_service import streaming_line
 from services import league_reader, team_overview_service
-from api.deps import UserContext, OwnedTeamContext, get_db_user, get_owned_team, load_owned_league_info
+from api.deps import UserContext, OwnedTeamContext, get_db_user, get_owned_team, get_team_of_any_sport, load_owned_league_info
 from core.responses import respond
 
 
@@ -52,7 +52,7 @@ async def update_team(team_update_req: TeamUpdateReq, user: UserContext = Depend
 
 
 @router.get('/{team_id}/league', response_model=LeagueGetResp)
-async def get_team_league(team: OwnedTeamContext = Depends(get_owned_team)):
+async def get_team_league(team: OwnedTeamContext = Depends(get_team_of_any_sport)):
     """Provider-detected league settings for an owned team (None until synced)."""
     if team.league_id is None:
         return LeagueGetResp(status=ApiStatus.SUCCESS, message="League settings not synced yet", data=None)
@@ -63,7 +63,7 @@ async def get_team_league(team: OwnedTeamContext = Depends(get_owned_team)):
 
 
 @router.get('/{team_id}/league/projections', response_model=LeagueProjectionResp)
-async def get_team_league_projections(team: OwnedTeamContext = Depends(get_owned_team)):
+async def get_team_league_projections(team: OwnedTeamContext = Depends(get_team_of_any_sport)):
     """Every roster in the team's league projected under the league's scoring, the league's
     projections as the team's benchmark, and playoff odds (ESPN points leagues)."""
     league_info = await load_owned_league_info(team)
@@ -73,7 +73,7 @@ async def get_team_league_projections(team: OwnedTeamContext = Depends(get_owned
 
 @router.get('/{team_id}/league/values', response_model=LeagueValuesResp)
 async def get_team_league_values(
-    team: OwnedTeamContext = Depends(get_owned_team),
+    team: OwnedTeamContext = Depends(get_team_of_any_sport),
     window: Optional[ValueWindowKey] = Query(None, description="A preset window; this_week when no matchups are given"),
     first_matchup: Optional[int] = Query(None, ge=1, description="The window's first matchup (wins over the preset)"),
     last_matchup: Optional[int] = Query(None, ge=1, description="The window's last matchup"),
@@ -107,7 +107,7 @@ async def get_team_streaming_line(
 
 
 @router.post('/{team_id}/league/moves/test', response_model=LeagueMoveTestResp)
-async def test_team_league_move(req: LeagueMoveReq, team: OwnedTeamContext = Depends(get_owned_team)):
+async def test_team_league_move(req: LeagueMoveReq, team: OwnedTeamContext = Depends(get_team_of_any_sport)):
     """A trade, an add or a drop tested against the league: both teams' projected week and
     rank, playoff weeks, projected wins, playoff and title odds before and after, with your
     matchups to come (ESPN points leagues). Never sends the move."""
@@ -120,7 +120,7 @@ async def test_team_league_move(req: LeagueMoveReq, team: OwnedTeamContext = Dep
 
 @router.get('/{team_id}/league/trades', response_model=LeagueTradesResp)
 async def get_team_league_trades(
-    team: OwnedTeamContext = Depends(get_owned_team),
+    team: OwnedTeamContext = Depends(get_team_of_any_sport),
     window: Optional[ValueWindowKey] = Query(None, description="A preset window; rest_of_season when no matchups are given"),
     first_matchup: Optional[int] = Query(None, ge=1, description="The window's first matchup (wins over the preset)"),
     last_matchup: Optional[int] = Query(None, ge=1, description="The window's last matchup"),
@@ -137,7 +137,7 @@ async def get_team_league_trades(
 
 
 @router.post('/{team_id}/league/sync', response_model=LeagueSyncResp)
-async def sync_team_league(team: OwnedTeamContext = Depends(get_owned_team)):
+async def sync_team_league(team: OwnedTeamContext = Depends(get_team_of_any_sport)):
     """Re-fetch the league's scoring settings from the provider and store them.
 
     Deliberately not wrapped in `respond`: an ERROR envelope *with data* here is a

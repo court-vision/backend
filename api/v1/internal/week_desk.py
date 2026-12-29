@@ -2,7 +2,7 @@
 free agents weighed against the week it leaves."""
 from fastapi import APIRouter, Body, Depends
 
-from api.deps import OwnedTeamContext, get_owned_team
+from api.deps import OwnedTeamContext, get_team_of_any_sport
 from core.responses import respond
 from schemas.week_desk import WeekDeskMarketReq, WeekDeskMarketResp, WeekDeskReq, WeekDeskResp
 from services import week_desk
@@ -13,7 +13,7 @@ router = APIRouter(prefix="/teams", tags=["week"])
 @router.post("/{team_id}/desk", response_model=WeekDeskResp)
 async def post_week_desk(
     ask: WeekDeskReq = Body(default_factory=WeekDeskReq),
-    team: OwnedTeamContext = Depends(get_owned_team),
+    team: OwnedTeamContext = Depends(get_team_of_any_sport),
 ) -> WeekDeskResp:
     """
     The Week desk after a press. The browser sends what the user has chosen (`choices`), the press
@@ -34,7 +34,7 @@ async def post_week_desk(
 @router.post("/{team_id}/desk/market", response_model=WeekDeskMarketResp)
 async def post_week_desk_market(
     ask: WeekDeskMarketReq = Body(default_factory=WeekDeskMarketReq),
-    team: OwnedTeamContext = Depends(get_owned_team),
+    team: OwnedTeamContext = Depends(get_team_of_any_sport),
 ) -> WeekDeskMarketResp:
     """
     The free agents weighed against the week as the user has it staged: everyone by what he adds to

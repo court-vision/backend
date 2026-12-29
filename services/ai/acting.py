@@ -75,6 +75,7 @@ from peewee import JOIN, IntegrityError, fn
 from cv_core.alert_channels import DIME_PAUSED
 from cv_core.errors import AppError, ProviderAuthError
 from cv_core.logging import get_logger
+from cv_core.sports import NBA
 from core.settings import settings
 from db.base import db_operation, run_db
 from db.models.ai_conversations import AiProposal
@@ -238,9 +239,9 @@ def _count_since(team_id: int, since: datetime, outcome: str, rule: Optional[str
 
 async def _team(team_id: int, user_id: int) -> tuple[Any, Any]:
     """The team as the routes get it (owned, credentials hydrated), or (None, None)."""
-    from api.deps import ensure_team_owned, load_owned_league_info
+    from api.deps import ensure_team_owned, load_owned_league_info, sport_played
     team = await run_db("acting.team", ensure_team_owned, team_id, user_id)
-    if team is None:
+    if team is None or sport_played(team) is not NBA:       # it only knows how to run a basketball team
         return None, None
     return team, await load_owned_league_info(team)
 

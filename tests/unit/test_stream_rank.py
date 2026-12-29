@@ -23,6 +23,7 @@ from typestry import features
 
 from cv_core.errors import BadRequestError, ServiceUnavailableError
 from core.settings import settings
+from cv_core import schedule_service
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from cv_core.sports import NBA
@@ -81,7 +82,7 @@ def service(monkeypatch):
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(fc, "board_scoring", lambda info, team_id=None: {"weights": {"pts": 1.0, "reb": 1.2}})
-    monkeypatch.setattr(stream_rank, "get_nba_today", lambda: TODAY)
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: TODAY)
 
     async def run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)

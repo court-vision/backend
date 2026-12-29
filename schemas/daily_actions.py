@@ -61,6 +61,7 @@ class DailyAction(ApiModel):
     transaction: Optional[DailyActionTransaction] = None
     blocked_reason: Optional[DailyActionBlockedReason] = None
     game_time_et: Optional[str] = None           # the subject's tip-off, "19:30"
+    game_date: Optional[str] = None              # its date, as LineupPlayer.game_date
 
 
 class DailyActionsData(ApiModel):

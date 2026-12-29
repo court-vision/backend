@@ -621,7 +621,7 @@ class EspnService:
                     injured=injured,
                     injury_status=injury_status
                 )
-                player._value_source, player._lines = value_source, facts.lines_of(player_data)
+                player._value_source, player._sent = value_source, facts.sent_by(player_data)
                 players.append(player)
 
             return players, projected_total, proj_inputs

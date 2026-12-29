@@ -58,6 +58,7 @@ from cv_core.nba_calendar import EASTERN
 from cv_core.notifications import VERDICT_SOURCES
 
 from cv_core.logging import get_logger
+from cv_core.sports import sport_of
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.daily_actions import (
@@ -85,7 +86,7 @@ from services.lineup_editor_service import (
 )
 from services.lineup_planner import IR_SLOT_ID, IrAction, Move, Plan
 from services.lineup_read_service import LineupReadService
-from services.sports import BASKETBALL
+from services.sports import BASKETBALL, facts_of
 from services.matchup_days import index_games
 from services.providers import get_provider_adapter, unavailable_message
 from services.streamer_service import StreamerService
@@ -233,7 +234,7 @@ def build_actions(
     """Rows, copy and order: a starter we ruled out first, then IR housekeeping, then starts by
     tip-off, the pickup last."""
     by_id = {p.player_id: p for p in state.players}
-    ruled = verdicts or {}
+    ruled, sport = verdicts or {}, sport_of(state)
     out: list[DailyAction] = []
 
     for action in ir:
@@ -243,19 +244,19 @@ def build_actions(
             out.append(DailyAction(
                 id=f"ir_in:{p.player_id}", kind="ir_in", title=f"Move {p.name} to IR",
                 detail=f"{m.note} · frees {p.lineup_slot}", player=_of_roster(p),
-                moves=move_results([m], state), game_time_et=p.game_time_et,
+                moves=move_results([m], state), game_time_et=p.game_time_et, game_date=p.game_date,
             ))
         elif m is not None:
             out.append(DailyAction(
                 id=f"ir_out:{p.player_id}", kind="ir_out", title=f"Move {p.name} off IR",
-                detail=f"Healthy · to {_slot_name(m.to_slot_id)}", player=_of_roster(p),
-                moves=move_results([m], state), game_time_et=p.game_time_et,
+                detail=f"Healthy · to {_slot_name(m.to_slot_id, sport)}", player=_of_roster(p),
+                moves=move_results([m], state), game_time_et=p.game_time_et, game_date=p.game_date,
             ))
         else:
             out.append(DailyAction(
                 id=f"ir_out:{p.player_id}", kind="ir_out", title=f"Move {p.name} off IR",
                 detail=ROSTER_FULL_DETAIL, player=_of_roster(p), blocked_reason="roster_full",
-                game_time_et=p.game_time_et,
+                game_time_et=p.game_time_et, game_date=p.game_date,
             ))
 
     for chain in chains_of(list(fill.moves)):
@@ -263,7 +264,7 @@ def build_actions(
         filler = by_id[start.player_id]
         bench = next((x for x in chain if x.role == "bench"), None)
         evicted = by_id.get(bench.player_id) if bench is not None else None
-        detail = " · ".join(x for x in (start.note, _slot_name(start.to_slot_id)) if x)
+        detail = " · ".join(x for x in (start.note, _slot_name(start.to_slot_id, sport)) if x)
         verdict = ruled.get(evicted.nba_player_id) if evicted is not None and evicted.nba_player_id else None
         if evicted is not None and verdict is not None and verdict.verdict in SITS:
             why = ", ".join(x for x in (verdict.reason, f"per {VERDICT_SOURCES.get(verdict.decided_by or '', 'our sources')}")
@@ -273,7 +274,7 @@ def build_actions(
                 title=f"{evicted.name} ruled {verdict.verdict}: start {filler.name}",
                 detail=" · ".join(x for x in (detail, why) if x) or None,
                 player=_of_roster(filler), counterpart=_of_roster(evicted),
-                moves=move_results(chain, state), game_time_et=filler.game_time_et,
+                moves=move_results(chain, state), game_time_et=filler.game_time_et, game_date=filler.game_date,
             ))
             continue
         if evicted is not None and bench is not None:
@@ -281,7 +282,7 @@ def build_actions(
         out.append(DailyAction(
             id=f"start:{filler.player_id}", kind="start", title=f"Start {filler.name}", detail=detail or None,
             player=_of_roster(filler), counterpart=_of_roster(evicted) if evicted is not None else None,
-            moves=move_results(chain, state), game_time_et=filler.game_time_et,
+            moves=move_results(chain, state), game_time_et=filler.game_time_et, game_date=filler.game_date,
         ))
 
     if suggestion is not None:
@@ -313,7 +314,7 @@ def build_actions(
                 transaction=DailyActionTransaction(pickup=pick, drop_player_id=drop.player_id), game_time_et=tip,
             ))
 
-    out.sort(key=lambda a: (KIND_ORDER[a.kind], a.game_time_et or "99:99", a.player.name))
+    out.sort(key=lambda a: (KIND_ORDER[a.kind], a.game_date or "", a.game_time_et or "99:99", a.player.name))
     return out
 
 
@@ -429,6 +430,26 @@ def tipped(state: LineupState, now: datetime) -> bool:
 class DailyActionsService:
 
     @staticmethod
+    async def _lineup_only(team, league_info: LeagueInfo, adapter, league_now: Optional[LeagueNow]) -> DailyActionsResp:
+        """The list in a sport whose pickups, holds and verdicts are still to come: the lineup's moves
+        and IR's, on ESPN's own statuses."""
+        state: LineupState = await adapter.read_lineup(
+            team.team_id, league_info, fallback_slot_counts=_roster_slots(team), league_now=league_now)
+        fill, ir = Plan((), (), "no lineup day"), []
+        if state.nba_date:
+            planned = await day_plan.plan(state, league_info, fill="espn", ir_first_=True, ir="espn",
+                                          context={"team_id": team.team_id, "caller": "daily_actions"})
+            fill, ir = planned.fill, list(planned.ir or ())
+        actions = build_actions(state, fill, ir, None)
+        return DailyActionsResp(
+            status=ApiStatus.SUCCESS, message=f"{len(actions)} action(s)" if actions else "All set",
+            data=DailyActionsData(
+                lineup=state, roster_version=state.roster_version, scoring_period_id=state.scoring_period_id,
+                nba_date=state.nba_date, can_write=state.can_write, write_blocked_reason=state.write_blocked_reason,
+                value_kind=state.players[0].value_kind if state.players else "fpts",
+                unfilled=unfilled_results(fill), actions=actions))
+
+    @staticmethod
     async def read(team, league_info: LeagueInfo, *, fa_count: int = DEFAULT_FA_COUNT,
                    ratio: float = STREAMABLE_RATIO, league_now: Optional[LeagueNow] = None) -> DailyActionsResp:
         """`league_now`: the league from our own copy (services/league_reader.py), for a caller that has read it."""
@@ -437,6 +458,9 @@ class DailyActionsService:
             return DailyActionsResp(status=ApiStatus.SUCCESS,
                                     message=unavailable_message("daily_actions", league_info.provider),
                                     data=DailyActionsData(can_write=False, write_blocked_reason="provider_not_supported"))
+
+        if facts_of(league_info) is not BASKETBALL:
+            return await DailyActionsService._lineup_only(team, league_info, adapter, league_now)
 
         board, pool, pending = await asyncio.gather(
             adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team), league_now=league_now),
