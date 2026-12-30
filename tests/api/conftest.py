@@ -84,7 +84,7 @@ def make_test_app() -> FastAPI:
         drafts, lineup_editor, jobs, team_streamers, roster_transactions,
         connections, ai, scheduled_pickups, stream_lanes, lineup_snapshots,
         app_map, holds, protections, team_activity, flows, team_week,
-        terminal_reads, week_desk, cv, app_sign_in, guest, retired_jobs,
+        terminal_reads, week_desk, cv, app_sign_in, guest,
     )
     from api.v1.public import (
         rankings, players, games,
@@ -150,7 +150,6 @@ def make_test_app() -> FastAPI:
     api_v1_internal.include_router(lineup_snapshots.router)
     api_v1_internal.include_router(team_activity.router)
     api_v1_internal.include_router(jobs.router)
-    api_v1_internal.include_router(retired_jobs.router)
     api_v1_internal.include_router(team_streamers.router)
     api_v1_internal.include_router(roster_transactions.router)
     api_v1_internal.include_router(scheduled_pickups.router)
