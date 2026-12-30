@@ -307,7 +307,8 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
     daily_forward = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.sql").read_text()   # and 0057 ('daily_actions')
     due_forward = (Path(MIGRATIONS_DIR) / "0069__due_events.sql").read_text()   # 0069's triggers go with the tables
     flows_forward = (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.sql").read_text()   # 0077's timed_by, and its trigger
-    in_flows = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()   # and 0081 takes them away
+    in_flows = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()   # 0081 takes the triggers away
+    without = (Path(MIGRATIONS_DIR) / "0121__drop_pickups_timed_by.sql").read_text()       # and 0121 the column
 
     def table_exists():
         return db.execute_sql("SELECT to_regclass('usr.scheduled_pickups')").fetchone()[0] is not None
@@ -330,5 +331,27 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
         db.execute_sql(due_forward)
         db.execute_sql(flows_forward)
         db.execute_sql(in_flows)
+        db.execute_sql(without)
     assert table_exists() and "'scheduled'" in _source_check_values()
     assert "NOT VALID" not in _source_check_values()
+
+
+def test_0121_takes_timed_by_away_and_its_rollback_puts_it_back(user, team):
+    forward = (Path(MIGRATIONS_DIR) / "0121__drop_pickups_timed_by.sql").read_text()
+    rollback = (Path(MIGRATIONS_DIR) / "0121__drop_pickups_timed_by.rollback.sql").read_text()
+
+    def column():
+        return db.execute_sql("SELECT 1 FROM information_schema.columns WHERE table_schema = 'usr'"
+                              " AND table_name = 'scheduled_pickups' AND column_name = 'timed_by'").fetchone()
+
+    pickup = _pickup(user, team)
+    assert column() is None
+    for _ in range(2):                                                        # either file may run again
+        db.execute_sql(rollback)
+    # A pending row from before is the flows' to time, as a build from before 0095 reads it.
+    assert db.execute_sql("SELECT timed_by FROM usr.scheduled_pickups WHERE id = %s", (pickup.id,)).fetchone() == ("restate",)
+    with pytest.raises(IntegrityError), db.atomic():
+        db.execute_sql("UPDATE usr.scheduled_pickups SET timed_by = 'nobody' WHERE id = %s", (pickup.id,))
+    for _ in range(2):
+        db.execute_sql(forward)
+    assert column() is None and ScheduledPickup.get_by_id(pickup.id).status == "pending"
