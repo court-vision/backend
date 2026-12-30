@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 from core.live_age import live_age_ms
 from cv_core.logging import get_logger
 from cv_core.sports import Sport
+from cv_core.sports.scoring import rate_parts
 from core.settings import settings
 from services import matchup_hold
 from services.matchup_days import (
@@ -349,7 +350,7 @@ class MatchupService(MatchupHistoryService):
                 snap = baseline.category_scores if (baseline is not None and baseline.category_scores) else None
                 if snap and isinstance(snap.get(side), dict):
                     totals = {k: v for k, v in snap[side].items() if k in cats.keys}
-                    raw = {k: snap[side][k] for k in ("fgm", "fga", "ftm", "fta", "fg3m", "fg3a") if k in snap[side]}
+                    raw = {k: snap[side][k] for k in rate_parts(scoring.sport) if k in snap[side]}
                     return CategoryTeamScoreData(totals=totals, raw=raw or None)
                 if provider_side is not None:
                     return CategoryTeamScoreData(totals=dict(provider_side.totals), raw=dict(provider_side.raw) if provider_side.raw else None)

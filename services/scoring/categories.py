@@ -2,6 +2,7 @@
 
 from typing import Iterable
 
+from cv_core.scoring_vocab import rate_of
 from services.scoring.models import (
     CategoryComparisonData,
     CategoryDef,
@@ -9,8 +10,6 @@ from services.scoring.models import (
     CategoryTeamScoreData,
     StatLine,
 )
-
-RAW_KEYS: tuple[str, ...] = ("fgm", "fga", "ftm", "fta", "fg3m", "fg3a")
 
 
 class CategoryScoring:
@@ -82,21 +81,25 @@ class CategoryScoring:
 
         Counting categories add directly. Rate categories are recomputed from
         makes/attempts only when the base carries them; otherwise they are left
-        untouched rather than approximated.
+        untouched rather than approximated. One with nothing to divide by is 0
+        where more is better, and has no total where less is: a staff that hasn't
+        pitched hasn't the best ERA.
         """
         totals = dict(base.totals)
         raw = dict(base.raw) if base.raw is not None else None
         if raw is not None:
-            for k in RAW_KEYS:
-                raw[k] = raw.get(k, 0.0) + delta.get(k)
+            raw = {k: v + delta.get(k) for k, v in raw.items()}
         for c in self.categories:
             if not c.is_rate:
                 totals[c.key] = totals.get(c.key, 0.0) + delta.get(c.key)
-            elif raw is not None:
-                d = _rate_parts(c.key)
-                if d:
-                    num, den = raw.get(d[0], 0.0), raw.get(d[1], 0.0)
-                    totals[c.key] = round(num / den, self.RATE_DECIMALS) if den else 0.0
+            elif raw is not None and c.ratios and all(r.numerator in raw and r.denominator in raw for r in c.ratios):
+                rate = rate_of(raw, c.ratios)
+                if rate is not None:
+                    totals[c.key] = round(rate, self.RATE_DECIMALS)
+                elif c.higher_is_better:
+                    totals[c.key] = 0.0
+                else:
+                    totals.pop(c.key, None)
         return CategoryTeamScoreData(totals=totals, raw=raw, wins=base.wins, losses=base.losses,
                                      ties=base.ties, live_adjusted=True)
 
@@ -105,11 +108,3 @@ class CategoryScoring:
         """Project end-of-week totals: base + Σ(avg line × games remaining) for counted players."""
         future = StatLine.sum(avg.scaled(games) for avg, games, counts in roster if counts and games > 0)
         return self.overlay(base, future).totals
-
-
-def _rate_parts(key: str) -> tuple[str, str] | None:
-    from cv_core.scoring_vocab import STATS
-    d = STATS.get(key)
-    if d is None or not d.is_rate:
-        return None
-    return d.numerator, d.denominator

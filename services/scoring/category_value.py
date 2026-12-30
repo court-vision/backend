@@ -24,18 +24,20 @@ from typing import TYPE_CHECKING, Optional
 
 from services.scoring.category_rank import RANKABLE_KEYS
 from services.scoring.models import CategoryDef
-from cv_core.scoring_vocab import DEFAULT_CATEGORIES
+from cv_core.league_scoring import default_categories
+from cv_core.sports import NBA, Sport
 
 if TYPE_CHECKING:  # pragma: no cover
     from services.scoring.resolver import ResolvedScoring
 
 
-def default_category_defs() -> list[CategoryDef]:
-    return [CategoryDef.for_key(k) for k in DEFAULT_CATEGORIES]
+def default_category_defs(sport: Sport = NBA) -> list[CategoryDef]:
+    return list(default_categories(sport))
 
 
 def rankable_categories(scoring: Optional["ResolvedScoring"]) -> list[CategoryDef]:
-    """The league's categories that can be ranked from stored stats (standard 9-cat when none can)."""
+    """The league's categories that can be ranked from stored stats (its sport's standard ones when none
+    can). `RANKABLE_KEYS` is what basketball stores; another sport's are ranked as they are."""
     cats = scoring.categories.categories if (scoring is not None and scoring.categories is not None) else []
-    rankable = [c for c in cats if c.key in RANKABLE_KEYS]
-    return rankable or default_category_defs()
+    rankable = [c for c in cats if c.sport != NBA.key or c.key in RANKABLE_KEYS]
+    return rankable or default_category_defs(scoring.sport if scoring is not None else NBA)

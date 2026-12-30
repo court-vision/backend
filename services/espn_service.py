@@ -539,8 +539,8 @@ class EspnService:
 
         your_cat = opp_cat = None
         if scoring.is_categories:
-            your_cat = parse_espn_category_score(home_data if is_home else away_data) or CategoryTeamScoreData(totals={})
-            opp_cat = parse_espn_category_score(away_data if is_home else home_data) or CategoryTeamScoreData(totals={})
+            your_cat = parse_espn_category_score(our_side, sport) or CategoryTeamScoreData(totals={})
+            opp_cat = parse_espn_category_score(opponent_side, sport) or CategoryTeamScoreData(totals={})
 
         # Build roster responses
         def _entry_player(entry: dict) -> dict:

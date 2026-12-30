@@ -53,7 +53,8 @@ class ResolvedScoring:
         were computed from.
         """
         if self.is_categories and self.category_scoring is not None:
-            return ("categories", tuple(self.category_scoring.keys), self.category_scoring.win_mode)
+            own = (self.sport.key,) if self.sport is not NBA else ()
+            return ("categories", tuple(self.category_scoring.keys), self.category_scoring.win_mode, *own)
         by_position = tuple((p, tuple(sorted(w.items()))) for p, w in sorted(self.points.position_weights.items()))
         own = (self.sport.key, by_position) if self.sport is not NBA or by_position else ()
         return ("points", tuple(sorted(self.points.weights.items())), *own)

@@ -119,7 +119,7 @@ class LeagueSettings:
 @dataclass
 class CategoryTeamScoreData:
     totals: dict[str, float]                # category key -> value (rates as 0-1 fractions)
-    raw: dict[str, float] | None = None     # fgm/fga/ftm/fta/fg3m/fg3a when known
+    raw: dict[str, float] | None = None     # the makes and attempts behind the rates, when known
     wins: int = 0
     losses: int = 0
     ties: int = 0

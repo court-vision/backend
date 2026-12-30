@@ -67,6 +67,7 @@ from pydantic import BaseModel
 from typestry import Route, features
 
 from cv_core.errors import BadRequestError
+from cv_core.league_scoring import CategorySpec
 from cv_core.logging import get_logger
 from cv_core.sports import NBA, Sport
 from services import league_projection as lp
@@ -184,30 +185,34 @@ def paid_part(scoring: Optional[Mapping[str, Any]], sport: Sport) -> SportScorin
     return {"sport": cast(features.Sport, sport.key), "position_weights": dict((scoring or {}).get("position_weights") or {})}
 
 
-def category_of(key: str, higher_is_better: bool) -> features.Category:
+def category_of(category: CategorySpec) -> features.Category:
     """A category as the service takes it. Whether it is a rate, and of which makes and attempts, is
-    the vocabulary's word."""
-    from cv_core.scoring_vocab import STATS
-
-    d = STATS.get(key)
-    rate = d if d is not None and d.is_rate else None
-    return {"key": key, "higher_is_better": higher_is_better,
-            "numerator": rate.numerator if rate else None, "denominator": rate.denominator if rate else None}
+    its sport's word."""
+    own, plus = (*category.ratios, None, None)[:2]
+    out: features.Category = {
+        "key": category.key, "higher_is_better": bool(category.higher_is_better),
+        "numerator": own.numerator if own else None, "denominator": own.denominator if own else None,
+    }
+    if own is not None and own.per != 1:
+        out["per"] = own.per
+    if plus is not None:            # two rates added up: OPS
+        out["plus"] = {"numerator": plus.numerator, "denominator": plus.denominator, "per": plus.per}
+    return out
 
 
 def categories_of(scoring: Any) -> list[features.Category]:
-    """A category scoring's categories as the service takes them. The standard nine when the scoring
-    names none (`category_value.rankable_categories`)."""
+    """A category scoring's categories as the service takes them. Its sport's standard ones when the
+    scoring names none (`category_value.rankable_categories`)."""
     from services.scoring.category_value import default_category_defs
 
     cats = scoring.categories.categories if scoring.categories is not None else []
-    return [category_of(c.key, bool(c.higher_is_better)) for c in cats or default_category_defs()]
+    return [category_of(c) for c in cats or default_category_defs(scoring.sport)]
 
 
 def scoring_body(scoring: Any) -> Scoring:
     """A scoring as the service's requests carry it (`Scoring`)."""
     if scoring.is_categories:
-        return {"weights": {}, "categories": categories_of(scoring)}
+        return {"weights": {}, "categories": categories_of(scoring), **sport_scoring(scoring)}
     return {"weights": points_weights(scoring), **sport_scoring(scoring)}
 
 

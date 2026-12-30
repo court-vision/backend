@@ -8,10 +8,9 @@ Category-league fields are parsed defensively: unknown stat ids are reported in
 from typing import Any
 
 from services.scoring.models import CategoryDef, CategoryTeamScoreData, LeagueSettings
-from cv_core.scoring_vocab import ESPN_ID_TO_KEY, STATS
 from cv_core.espn_vocab import ESPN_SCORING_TYPES, STATS_MAP
 from cv_core.sports import NBA, Sport
-from cv_core.sports.scoring import read_points
+from cv_core.sports.scoring import category_totals, rate_parts, read_points
 
 # scoringType -> (format, win mode): cv-core's table, which data-platform's category scores read too.
 ESPN_SCORING_TYPE_MAP: dict[str, tuple[str, str | None]] = ESPN_SCORING_TYPES
@@ -37,7 +36,7 @@ def _read_categories(sport: Sport, items: list[dict]) -> tuple[list[CategoryDef]
         # ESPN's isReverseItem is authoritative for "lower is better" (e.g. TO); fall back to our default.
         reverse = item.get("isReverseItem")
         higher = (not bool(reverse)) if reverse is not None else d.higher_is_better
-        categories.append(CategoryDef(key=d.key, label=d.label, higher_is_better=higher, is_rate=d.is_rate))
+        categories.append(CategoryDef.for_key(d.key, higher, sport))
     return categories, unsupported
 
 
@@ -135,7 +134,7 @@ def parse_espn_settings(payload: dict[str, Any], sport: Sport = NBA) -> LeagueSe
     )
 
 
-def parse_espn_category_score(team_matchup: dict[str, Any]) -> CategoryTeamScoreData | None:
+def parse_espn_category_score(team_matchup: dict[str, Any], sport: Sport = NBA) -> CategoryTeamScoreData | None:
     """Per-team category totals from an ESPN matchup side (`schedule[].home` / `.away`).
 
     Expected shape: {"cumulativeScore": {"wins", "losses", "ties",
@@ -144,31 +143,10 @@ def parse_espn_category_score(team_matchup: dict[str, Any]) -> CategoryTeamScore
     cumulative = team_matchup.get("cumulativeScore")
     if not isinstance(cumulative, dict):
         return None
-    by_stat = cumulative.get("scoreByStat") or {}
-    totals: dict[str, float] = {}
-    raw: dict[str, float] = {}
-    for stat_id, entry in by_stat.items():
-        try:
-            key = ESPN_ID_TO_KEY.get(int(stat_id))
-        except (TypeError, ValueError):
-            key = None
-        if key is None:
-            continue
-        value = entry.get("score") if isinstance(entry, dict) else entry
-        try:
-            value = float(value or 0)
-        except (TypeError, ValueError):
-            continue
-        if key in ("fgm", "fga", "ftm", "fta", "fg3m", "fg3a"):
-            raw[key] = value
-        totals[key] = value
-    # Derive rate categories from makes/attempts when ESPN omits the percentage ids
-    for key, d in STATS.items():
-        if d.is_rate and key not in totals and d.numerator in raw and d.denominator in raw:
-            totals[key] = round(raw[d.numerator] / raw[d.denominator], 4) if raw[d.denominator] else 0.0
+    totals = category_totals(sport, cumulative.get("scoreByStat"))
     return CategoryTeamScoreData(
         totals=totals,
-        raw=raw or None,
+        raw={k: totals[k] for k in rate_parts(sport) if k in totals} or None,
         wins=int(cumulative.get("wins") or 0),
         losses=int(cumulative.get("losses") or 0),
         ties=int(cumulative.get("ties") or 0),
