@@ -163,6 +163,10 @@ def request(*, start: date, today: date, last_day: int, scoring: fantasy_client.
         "moves": [{"day": int(m.day), "add": m.add.player_id if m.add is not None else None, "drop": m.drop_id}
                   for m in moves],
     }
+    if "sport" in scoring:
+        body["sport"] = scoring["sport"]
+    if "position_weights" in scoring:
+        body["position_weights"] = scoring["position_weights"]
     if categories is not None:
         body["categories"] = categories
         body["base"] = list(base) if base is not None else None

@@ -22,8 +22,9 @@ from cv_core.db.models.leagues import League
 from cv_core.db.models.teams import Team
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.league import CategoryDefResp, LeagueDetail, LeagueSummary
-from services.scoring.models import CategoryDef, LeagueSettings
-from cv_core.scoring_vocab import DEFAULT_CATEGORIES
+from services.scoring.models import LeagueSettings
+from cv_core.league_scoring import default_categories
+from cv_core.sports import sport_of
 from services.providers import get_provider_adapter
 from db.base import DB_RUNTIME_ERRORS, run_db
 
@@ -193,12 +194,14 @@ class LeagueService:
         """Overlay a team's `scoring_preview` on the league summary the UI renders from.
 
         Mirrors `resolve_scoring(league, preview)`: categories preview uses the
-        league's own categories when it has them, else the standard 9-cat; points
+        league's own categories when it has them, else its sport's standard ones
+        (basketball's 9-cat; nothing in a sport that isn't played on them); points
         preview keeps the league's weights. A preview on a team with no league
         row yet gets a synthetic summary (when league_info is available) so the
         UI can still switch format.
         """
-        if preview not in ("points", "categories"):
+        sport = sport_of(summary or league_info)
+        if preview not in ("points", "categories") or (preview == "categories" and not sport.has_categories):
             return summary
 
         if summary is None:
@@ -213,7 +216,7 @@ class LeagueService:
         if preview == "categories":
             if summary.scoring_type != "categories" or not summary.categories:
                 summary.categories = [
-                    CategoryDefResp(**CategoryDef.for_key(k).to_json()) for k in DEFAULT_CATEGORIES
+                    CategoryDefResp(**c.to_json()) for c in default_categories(sport)
                 ]
                 summary.category_win_mode = summary.category_win_mode or "each_category"
             summary.scoring_type = "categories"

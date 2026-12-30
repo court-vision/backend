@@ -157,7 +157,7 @@ def _league(scoring: "ResolvedScoring", session: BoardSession) -> features.Leagu
     cats = scoring.categories
     roto = scoring.is_categories and cats is not None and cats.win_mode == "roto"
     categories: list[features.CategoryIn] = [
-        {**fantasy_client.category_of(c.key, bool(c.higher_is_better)), "label": c.label}
+        {**fantasy_client.category_of(c), "label": c.label}
         for c in (rankable_categories(scoring) if scoring.is_categories else [])]
     roster_slots = DraftBoardService._roster_slots(scoring)
     league = scoring.league

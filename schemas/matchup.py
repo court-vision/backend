@@ -33,7 +33,7 @@ class CategoryComparison(ApiModel):
 class CategoryTeamScore(ApiModel):
     """A team's per-category totals (rates as 0-1 fractions) and record."""
     totals: dict[str, float]
-    raw: Optional[dict[str, float]] = None    # fgm/fga/ftm/fta/fg3m/fg3a when known
+    raw: Optional[dict[str, float]] = None    # the makes and attempts behind the rates, when known
     wins: int = 0
     losses: int = 0
     ties: int = 0
