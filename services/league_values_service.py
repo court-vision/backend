@@ -29,11 +29,13 @@ from typestry import features
 
 from cv_core.errors import BadRequestError, ProviderError, ServiceUnavailableError
 from cv_core.logging import get_logger
+from cv_core.sports import NBA, Sport
 from db.base import run_db
 from schemas.common import LeagueInfo
 from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
+from services.sports import BASKETBALL, SportFacts, facts_of
 
 if TYPE_CHECKING:
     from services.league_reader import LeagueNow
@@ -61,16 +63,14 @@ async def read_free_agents(league_info: LeagueInfo, count: int = FREE_AGENTS_REA
     return list(resp.data or [])
 
 
-def value_free_agents(free_agents: list, snapshot, rostered: set[int]) -> list:
+def value_free_agents(free_agents: list, snapshot, rostered: set[int], facts: SportFacts = BASKETBALL) -> list:
     """Each free agent ESPN listed (a rostered one left out) beside his ProjPlayer, built
     as `league_projection_service.value_players` builds a rostered player's. Sync: runs
     through run_db."""
-    from services.providers.identity import nba_ids_by_espn_id
-
     listed = [f for f in free_agents if f.player_id not in rostered]
     if not listed:
         return []
-    nba_ids = nba_ids_by_espn_id(sorted({f.player_id for f in listed}))
+    nba_ids = facts.player_ids(sorted({f.player_id for f in listed}))
     live = snapshot.players if snapshot is not None else {}
     out = []
     for f in listed:
@@ -83,14 +83,14 @@ def value_free_agents(free_agents: list, snapshot, rostered: set[int]) -> list:
                               projected=True, espn_id=f.player_id)
         else:
             p = lp.ProjPlayer(name=f.name, team=team, slots=slots, player_id=nba,
-                              projected=False, espn_id=f.player_id)
+                              projected=facts is not BASKETBALL, espn_id=f.player_id)
         out.append((f, p))
     return out
 
 
-def _row(p: lp.ProjPlayer, price: features.PlayerPrice, **meta: Any) -> dict[str, Any]:
+def _row(p: lp.ProjPlayer, price: features.PlayerPrice, sport: Sport = NBA, **meta: Any) -> dict[str, Any]:
     return {
-        "name": p.name, "player_id": p.player_id, "nba_team": p.team, "positions": lv.positions(p.slots),
+        "name": p.name, "player_id": p.player_id, "nba_team": p.team, "positions": lv.positions(p.slots, sport),
         "per_game": price["per_game"], "team_games": price["team_games"], "games": price["games"],
         "value": price["value"], "started": price["started"], "window_rank": price["window_rank"],
         "season_games": price["season_games"], "season_value": price["season_value"],
@@ -106,14 +106,15 @@ def _named(names: Sequence[str], shown: int = 3) -> str:
 
 
 def notes_for(window: features.PricedWindow, snapshot_as_of: Optional[date], unprojected: int,
-              free_agents_read: Optional[int], mine: Optional[int], unplayed: Sequence[str] = ()) -> list[str]:
+              free_agents_read: Optional[int], mine: Optional[int], unplayed: Sequence[str] = (),
+              sport: Sport = NBA) -> list[str]:
     """`unprojected` counts the players the engine doesn't price; `unplayed` names those
     who haven't played this season, counted for no games."""
     notes = []
     gaps = window["incomplete_weeks"]
     if gaps:
         weeks = " and ".join(str(w) for w in gaps)
-        notes.append(f"The calendar is missing games in week{'s' if len(gaps) > 1 else ''} {weeks} that the NBA "
+        notes.append(f"The calendar is missing games in week{'s' if len(gaps) > 1 else ''} {weeks} that the {sport.league} "
                      "hasn't scheduled yet, so every player is undercounted there alike.")
     if snapshot_as_of is None:
         notes.append("No live projection this morning, so no player is priced.")
@@ -139,12 +140,12 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
     """The league's players priced over a window for one of the user's ESPN teams (see the
     module docstring)."""
     from services.espn_service import EspnService
-    from services.matchup_days import fantasy_today
 
     lps.ensure_espn(league_info)
+    facts = facts_of(league_info)
     payload, listed = await asyncio.gather(lps.read_points_league(league_info, league_now=league_now),
                                            read_free_agents(league_info, league_now=league_now))
-    today = today or fantasy_today()
+    today = today or facts.today()
 
     me = EspnService.resolve_team(league_info, payload.get("teams") or [])
     mine = lps._int(me.get("id")) if me else None
@@ -152,7 +153,7 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
     current = lps._int((payload.get("status") or {}).get("currentMatchupPeriod")) or 1
     regular = lps._int(sched.get("matchupPeriodCount")) or current
     playoff_teams = lps._int(sched.get("playoffTeamCount")) or 0
-    _standings, _pairings, entries = lps.parse_inputs(payload, mine)
+    _standings, _pairings, entries = lps.parse_inputs(payload, mine, facts)
     final = lv.final_matchup(regular, playoff_teams, len(entries))
     try:
         first, last = lv.window_range(window, first_matchup, last_matchup, current=current, regular=regular,
@@ -161,17 +162,18 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         raise BadRequestError(e.code, e.message) from None
     key = (window or lv.DEFAULT_WINDOW) if first_matchup is None and last_matchup is None else None
 
-    rosters, snapshot = await run_db("league_values.rosters", lps.value_players, entries, today)
+    rosters, snapshot = await run_db("league_values.rosters", lps.value_players, entries, today, facts)
     rostered = {e.player_id for _, _, es in entries for e in es}
-    pool = await run_db("league_values.free_agents", value_free_agents, listed or [], snapshot, rostered)
-    weeks = await run_db("league_values.calendar", lps.dated_calendar)
+    pool = await run_db("league_values.free_agents", value_free_agents, listed or [], snapshot, rostered, facts)
+    weeks = await run_db("league_values.calendar", lps.dated_calendar, facts)
     if weeks is None:
         raise ServiceUnavailableError("LEAGUE_PROJECTION_NO_CALENDAR",
                                       "The season calendar isn't loaded, so the league can't be priced")
     league = lp.League(
         rosters=rosters, standings=(), schedule=(), periods=lps.matchup_periods(payload),
         current_matchup=current, regular_season_matchups=regular, playoff_teams=playoff_teams,
-        roster_slots=lps.roster_slots(payload), mine=mine, today_left=await lps.games_left_today(today),
+        roster_slots=lps.roster_slots(payload, facts.sport), mine=mine,
+        today_left=await lps.games_left_today(today, facts=facts),
     )
     # Rust prices the league from the engine
     request = await lps.league_request(league, weeks, today, league_info, free_agents=[p for _, p in pool])
@@ -184,10 +186,10 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
     players = []
     for (tid, team_name, es), roster, prices in zip(entries, rosters, result["rostered"]):
         for e, p, price in zip(es, roster.players, prices):
-            players.append(_row(p, price, espn_id=e.player_id, league_team_id=tid, team_name=team_name,
+            players.append(_row(p, price, facts.sport, espn_id=e.player_id, league_team_id=tid, team_name=team_name,
                                 mine=tid == mine, slot=p.slot, availability=None,
                                 injury_status=e.injury_status if e.injury_status != "ACTIVE" else None))
-    free = [_row(p, price, espn_id=f.player_id, league_team_id=None, team_name=None, mine=False, slot=None,
+    free = [_row(p, price, facts.sport, espn_id=f.player_id, league_team_id=None, team_name=None, mine=False, slot=None,
                  availability=f.acquisition_status, injury_status=f.injury_status)
             for (f, p), price in zip(pool, result["free_agents"])]
     free.sort(key=lambda r: (r["window_rank"], r["season_rank"], r["name"]))
@@ -218,7 +220,7 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         "edge": result["edge"],
         "tracks": result["tracks"],
         "notes": notes_for(result["window"], date.fromisoformat(as_of), unprojected,
-                           len(pool) if listed is not None else None, mine, unplayed),
+                           len(pool) if listed is not None else None, mine, unplayed, facts.sport),
     }
 
 

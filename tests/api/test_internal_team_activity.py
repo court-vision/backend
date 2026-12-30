@@ -165,7 +165,7 @@ def test_the_route_reads_stored_rows_only(authed_client, owned, monkeypatch):
     from api import deps
     seen = []
 
-    def read(team_id, since):
+    def read(team_id, since, facts):
         seen.append(team_id)
         return svc.Found()
     monkeypatch.setattr(svc, "_read", read)

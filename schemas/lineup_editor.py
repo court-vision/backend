@@ -7,7 +7,7 @@ manual editor, the manual `POST .../lineup/moves` write, the
 pipeline-token `POST /jobs/lineup/evaluate` route the data-platform alerts
 pipeline calls for every opted-in team, and `POST /events/late-scratch`, the
 late-scratch swap after a verdict change. Slot ids are ESPN's
-(`cv_core.espn_vocab.POSITION_MAP`): 0-11 active, 12 bench, 13 IR.
+(`cv_core.sports`, by the league's sport): in basketball 0-11 are active, 12 is the bench, 13 IR.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ from typing import Annotated, Literal, Optional
 from pydantic import Field
 
 from cv_core.flows import Words
+from cv_core.sports import SportKey
 from schemas.common import ApiModel, BaseResponse, FantasyProvider
 from schemas.espn import ValueKind
 
@@ -30,6 +31,7 @@ WriteBlockedReason = Literal[
     "no_scoring_period",
     "not_team_owner",
     "team_id_unresolved",
+    "sport_not_supported",       # nothing is sent to a league of this sport yet
 ]
 # A set of words with a name of its own (`type`) is a type of its own in the contract the data platform
 # reads (api/contract.py), with what each word means beside it.
@@ -67,9 +69,9 @@ class LineupSlotDef(ApiModel):
 
 class LineupPlayer(ApiModel):
     player_id: int                               # ESPN player id
-    nba_player_id: Optional[int] = None
+    nba_player_id: Optional[int] = None          # our own id for him: ESPN's in football
     name: str
-    team: str                                    # NBA tricode
+    team: str                                    # his team's code
     lineup_slot_id: int
     lineup_slot: str
     eligible_slot_ids: list[int]                 # full ESPN list, incl. combo/UT/BE/IR
@@ -81,6 +83,8 @@ class LineupPlayer(ApiModel):
     has_game_today: bool = False                 # on the board's day (nba_date), which may be a later one
     opponent: Optional[str] = None               # "vs LAL" / "@ BOS"
     game_time_et: Optional[str] = None           # "19:30"
+    # The game's own date, where the lineup covers several (a football week); None: the board's day
+    game_date: Optional[str] = None
     game_started: bool = False                   # derived from nba.games + now (ET)
     locked: bool = False                         # lineup_locked or game_started
     playable: bool = False                       # has a game and is not OUT
@@ -118,14 +122,17 @@ class AcquisitionState(ApiModel):
 
 class LineupState(ApiModel):
     provider: FantasyProvider
+    sport: SportKey = "nba"
     team_name: str
     espn_team_id: Optional[int] = None
-    nba_date: Optional[str] = None               # the ESPN fantasy day this board is for
+    # The lineup day this board is for: ESPN's fantasy day, or the Tuesday a football week opens on
+    nba_date: Optional[str] = None
     scoring_period_id: Optional[int] = None
     scoring_period_source: ScoringPeriodSource = "none"   # where today's period came from
     current_scoring_period_id: Optional[int] = None       # ESPN's today; != scoring_period_id on a future board
     final_scoring_period_id: Optional[int] = None         # the season's last ESPN day (status.finalScoringPeriod)
     first_game_time_et: Optional[str] = None
+    first_game_date: Optional[str] = None        # its date, as LineupPlayer.game_date
     slot_counts: dict[str, int] = {}             # id-keyed ("11": 3); JSON keys are strings
     slots: list[LineupSlotDef] = []              # ordered rows for rendering
     # rosterSettings.positionLimits, only the capped ones: default-position id -> max players
@@ -154,8 +161,8 @@ class LineupStateResp(BaseResponse):
 
 class LineupMoveReq(ApiModel):
     player_id: int = Field(gt=0)
-    from_slot_id: int = Field(ge=0, le=15)
-    to_slot_id: int = Field(ge=0, le=15)
+    from_slot_id: int = Field(ge=0, le=25)       # ESPN's highest, in football
+    to_slot_id: int = Field(ge=0, le=25)
 
 
 class ApplyLineupMovesReq(ApiModel):
@@ -239,6 +246,7 @@ class LineupEvaluationData(ApiModel):
     scoring_period_id: Optional[int] = None
     nba_date: Optional[str] = None
     first_game_time_et: Optional[str] = None
+    first_game_date: Optional[str] = None        # its date, as LineupPlayer.game_date
     team_name: str = ""
     audit_id: Optional[int] = None
 
@@ -281,6 +289,7 @@ class LineupReactTeam(ApiModel):
     verified: Optional[bool] = None
     nba_date: Optional[str] = None
     first_game_time_et: Optional[str] = None
+    first_game_date: Optional[str] = None        # its date, as LineupPlayer.game_date
     team_name: str = ""
     audit_id: Optional[int] = None
 

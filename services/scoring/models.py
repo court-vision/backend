@@ -104,7 +104,9 @@ class LeagueSettings:
     scoring_type: str                       # points | categories | roto
     category_win_mode: str | None           # each_category | most_categories
     categories: list[CategoryDef] = field(default_factory=list)
+    sport: str = "nba"                      # cv_core.sports
     point_weights: dict[str, float] = field(default_factory=dict)
+    position_weights: dict[str, dict[str, float]] = field(default_factory=dict)     # position -> stat -> points
     matchup_periods: dict = field(default_factory=dict)
     roster_slots: dict[str, int] = field(default_factory=dict)
     position_limits: dict[str, int] = field(default_factory=dict)   # hard caps, e.g. {"C": 4}; 0 = none allowed

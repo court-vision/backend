@@ -48,7 +48,7 @@ from metrics_client.asgi import QUIET
 from core.app_map_crawl import APP_MAP_CRAWL_HEADER
 from core.middleware import cors_allows
 from core.request_timing import (BUCKET_ATTR, CRAWL_ATTR, DESK_ATTR, REQUEST_ATTR, USER_ATTR, WHO_ATTR, RequestRollup,
-                                 RequestSink, key_of)
+                                 RequestSink, key_of, route_word)
 
 tracer = trace.get_tracer("court-vision.api")
 
@@ -209,14 +209,15 @@ def is_event_stream(headers: Iterable[tuple[bytes, bytes]]) -> bool:
     return any(name.lower() == b"content-type" and value.lower().startswith(b"text/event-stream") for name, value in headers)
 
 
-def timing_headers(headers: list, key: str, app_ms: float, origin: Optional[str]) -> list:
-    """`headers` plus `Server-Timing` with the request's key and our own time so far, and
+def timing_headers(headers: list, key: str, route: Optional[str], app_ms: float, origin: Optional[str]) -> list:
+    """`headers` plus `Server-Timing` with the request's key, its route and our own time so far, and
     `Timing-Allow-Origin` for an origin CORS allows, so its page can read both (the
     browser's half of the request, services/browser_timings.py). A stream's answer gets
     neither: its time to the first byte is not its time."""
     if is_event_stream(headers):
         return headers
-    out = [*headers, (b"server-timing", f'cv;desc="{key}", app;dur={app_ms:.1f}'.encode("latin-1"))]
+    said = [f'cv;desc="{key}"', *([f'route;desc="{route_word(key, route)}"'] if route else []), f"app;dur={app_ms:.1f}"]
+    out = [*headers, (b"server-timing", ", ".join(said).encode("latin-1"))]
     if origin and cors_allows(origin):
         out.append((b"timing-allow-origin", origin.encode("latin-1")))
     return out
@@ -242,8 +243,8 @@ class RequestSpanMiddleware:
     Continues the trace Railway's edge started when the request carries a
     `traceparent`. The route template (`/v1/players/{player_id}/stats`) and the
     status are set when the response is done, and so is who asked (`person`).
-    What gofer asks to know how we are (`QUIET`) and CORS preflights get no span. Each answer says its key and our time to its
-    first byte in `Server-Timing` (`timing_headers`). A request from the app
+    What gofer asks to know how we are (`QUIET`) and CORS preflights get no span. Each answer says its key, its route and our time
+    to its first byte in `Server-Timing` (`timing_headers`). A request from the app
     map's crawl is traced but not timed: its span says so (`CRAWL_ATTR`), which
     leaves it out of what is measured, and its answer has no key for a
     browser's half to come back with.
@@ -276,8 +277,9 @@ class RequestSpanMiddleware:
                 streams = is_event_stream(message.get("headers") or [])
                 if key:
                     app_ms = (time.perf_counter() - started) * 1000
+                    route = route_template(Request(scope))
                     message = {**message, "headers": timing_headers(
-                        list(message.get("headers") or []), key, app_ms, headers.get("origin"))}
+                        list(message.get("headers") or []), key, route and f"{method} {route}", app_ms, headers.get("origin"))}
             await send(message)
             over = message["type"] == "http.response.body" and not message.get("more_body")
 

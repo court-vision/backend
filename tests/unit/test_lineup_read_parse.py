@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from cv_core.errors import BadRequestError
+from cv_core import schedule_service
 from services.lineup_read_service import (
     ParsedLineup,
     parse_espn_lineup,
@@ -191,7 +192,7 @@ def test_the_current_matchups_days_are_attached_when_the_calendar_knows_them(mon
         seen.append((periods, matchup, latest))
         return date(2026, 10, 20), date(2026, 10, 26)
 
-    monkeypatch.setattr(lrs.schedule_service, "get_espn_matchup_dates", dates)
+    monkeypatch.setattr(schedule_service, "get_espn_matchup_dates", dates)
     out = asyncio.run(lrs._with_matchup_dates(acq, body, 2027))
     assert (out.matchup_start, out.matchup_end) == (date(2026, 10, 20), date(2026, 10, 26))
     assert seen == [({"1": [1]}, 1, 12)]
@@ -199,7 +200,7 @@ def test_the_current_matchups_days_are_attached_when_the_calendar_knows_them(mon
     def broken(periods, matchup, latest):
         raise FileNotFoundError("no calendar")
 
-    monkeypatch.setattr(lrs.schedule_service, "get_espn_matchup_dates", broken)
+    monkeypatch.setattr(schedule_service, "get_espn_matchup_dates", broken)
     assert asyncio.run(lrs._with_matchup_dates(acq, body, 2027)) == acq     # the counts stand without the days
 
 
@@ -216,18 +217,18 @@ def test_a_per_game_day_limit_gets_its_matchup_total_from_the_matchup_s_game_day
     acq = parse_espn_lineup(body, team_name="Lvl. 3 Goblins", espn_team_id=4, swid=SWID).acquisitions
     counted = []
 
-    async def game_days(year, start, end):
+    async def game_days(year, start, end, sport):
         counted.append((year, start, end))
         return 6                                       # Nov 2-8: no games on Election Day
 
-    monkeypatch.setattr(lrs.schedule_service, "get_espn_matchup_dates",
+    monkeypatch.setattr(schedule_service, "get_espn_matchup_dates",
                         lambda periods, matchup, latest: (date(2026, 11, 2), date(2026, 11, 8)))
     monkeypatch.setattr(lrs, "matchup_game_days", game_days)
     out = asyncio.run(lrs._with_matchup_dates(acq, body, 2027))
     assert (out.per_game_day, out.game_days, out.limit, out.matchup_used) == (1, 6, 6, 4)
     assert counted == [(2027, date(2026, 11, 2), date(2026, 11, 8))]
 
-    async def broken(year, start, end):
+    async def broken(year, start, end, sport):
         raise RuntimeError("no schedule")
 
     monkeypatch.setattr(lrs, "matchup_game_days", broken)

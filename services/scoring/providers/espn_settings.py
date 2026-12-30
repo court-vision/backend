@@ -8,59 +8,73 @@ Category-league fields are parsed defensively: unknown stat ids are reported in
 from typing import Any
 
 from services.scoring.models import CategoryDef, CategoryTeamScoreData, LeagueSettings
-from cv_core.scoring_vocab import ESPN_ID_TO_KEY, RATE_KEYS, STATS
-from cv_core.espn_vocab import ESPN_SCORING_TYPES, POSITION_MAP, STATS_MAP
-
-# ESPN player position ids (defaultPositionId space, used by rosterSettings.positionLimits).
-# Not the lineup-slot ids POSITION_MAP covers.
-POSITION_ID_MAP: dict[int, str] = {1: "PG", 2: "SG", 3: "SF", 4: "PF", 5: "C"}
+from cv_core.scoring_vocab import ESPN_ID_TO_KEY, STATS
+from cv_core.espn_vocab import ESPN_SCORING_TYPES, STATS_MAP
+from cv_core.sports import NBA, Sport
+from cv_core.sports.scoring import read_points
 
 # scoringType -> (format, win mode): cv-core's table, which data-platform's category scores read too.
 ESPN_SCORING_TYPE_MAP: dict[str, tuple[str, str | None]] = ESPN_SCORING_TYPES
 
 
-def parse_espn_settings(payload: dict[str, Any]) -> LeagueSettings:
+def _stat_name(sport: Sport, stat_id: int) -> str:
+    return STATS_MAP.get(str(stat_id), "?") if sport is NBA else "?"
+
+
+def _read_categories(sport: Sport, items: list[dict]) -> tuple[list[CategoryDef], list[int]]:
+    """(the league's categories, the stat ids nothing here knows)."""
+    categories: list[CategoryDef] = []
+    unsupported: list[int] = []
+    for item in items:
+        stat_id = item.get("statId")
+        if stat_id is None:
+            continue
+        parts = sport.espn_stats.get(int(stat_id))
+        if parts is None or len(parts) != 1:
+            unsupported.append(int(stat_id))
+            continue
+        d = sport.stats[parts[0][0]]
+        # ESPN's isReverseItem is authoritative for "lower is better" (e.g. TO); fall back to our default.
+        reverse = item.get("isReverseItem")
+        higher = (not bool(reverse)) if reverse is not None else d.higher_is_better
+        categories.append(CategoryDef(key=d.key, label=d.label, higher_is_better=higher, is_rate=d.is_rate))
+    return categories, unsupported
+
+
+def parse_espn_settings(payload: dict[str, Any], sport: Sport = NBA) -> LeagueSettings:
     """`payload` is the full league JSON (id, seasonId, settings) or just its `settings` dict."""
     settings = payload.get("settings", payload) or {}
     scoring = settings.get("scoringSettings", {}) or {}
     raw_type = scoring.get("scoringType") or "H2H_POINTS"
+    items = scoring.get("scoringItems", []) or []
     warnings: list[str] = []
-    unsupported: list[str] = []
 
     if raw_type in ESPN_SCORING_TYPE_MAP:
         scoring_type, win_mode = ESPN_SCORING_TYPE_MAP[raw_type]
     else:
         scoring_type, win_mode = "points", None
         warnings.append(f"unknown ESPN scoringType {raw_type!r}; treated as points")
+    if scoring_type != "points" and not sport.has_categories:
+        warnings.append(f"{sport.name} leagues are read as points leagues, and this one is {raw_type}")
+        scoring_type, win_mode = "points", None
 
     weights: dict[str, float] = {}
+    position_weights: dict[str, dict[str, float]] = {}
     categories: list[CategoryDef] = []
-    for item in scoring.get("scoringItems", []) or []:
-        stat_id = item.get("statId")
-        key = ESPN_ID_TO_KEY.get(int(stat_id)) if stat_id is not None else None
-        if key is None:
-            unsupported.append(f"espn:{stat_id}:{STATS_MAP.get(str(stat_id), '?')}")
-            continue
-        if scoring_type == "points":
-            if key in RATE_KEYS:
-                warnings.append(f"rate stat {key} cannot carry point weights; ignored")
-                continue
-            weights[key] = float(item.get("points") or 0)
-            if item.get("pointsOverrides"):
-                warnings.append(f"pointsOverrides ignored for {key}")
-        else:
-            d = STATS[key]
-            # ESPN's isReverseItem is authoritative for "lower is better" (e.g. TO); fall back to our default.
-            reverse = item.get("isReverseItem")
-            higher = (not bool(reverse)) if reverse is not None else d.higher_is_better
-            categories.append(CategoryDef(key=key, label=d.label, higher_is_better=higher, is_rate=d.is_rate))
+    if scoring_type == "points":
+        points = read_points(sport, items)
+        weights, position_weights, unknown = points.weights, points.position_weights, points.unsupported
+        warnings += [f"pointsOverrides ignored for {stat}" for stat in points.ignored]
+    else:
+        categories, unknown = _read_categories(sport, items)
+    unsupported = [f"espn:{i}:{_stat_name(sport, i)}" for i in unknown]
 
     sched = settings.get("scheduleSettings", {}) or {}
     roster = settings.get("rosterSettings", {}) or {}
     slots: dict[str, int] = {}
     for slot_id, count in (roster.get("lineupSlotCounts") or {}).items():
         try:
-            name = POSITION_MAP.get(int(slot_id))
+            name = sport.slot_names.get(int(slot_id))
         except (TypeError, ValueError):
             name = None
         if name and count:
@@ -69,7 +83,7 @@ def parse_espn_settings(payload: dict[str, Any]) -> LeagueSettings:
     limits: dict[str, int] = {}
     for pos_id, cap in (roster.get("positionLimits") or {}).items():
         try:
-            name = POSITION_ID_MAP.get(int(pos_id))
+            name = sport.position(int(pos_id))
             cap = int(cap)
         except (TypeError, ValueError):
             continue
@@ -91,6 +105,7 @@ def parse_espn_settings(payload: dict[str, Any]) -> LeagueSettings:
     season = payload.get("seasonId")
     return LeagueSettings(
         provider="espn",
+        sport=sport.key,
         provider_league_id=str(league_id) if league_id is not None else "",
         season=int(season) if season is not None else 0,
         name=settings.get("name"),
@@ -98,6 +113,7 @@ def parse_espn_settings(payload: dict[str, Any]) -> LeagueSettings:
         category_win_mode=win_mode,
         categories=categories,
         point_weights=weights,
+        position_weights=position_weights,
         matchup_periods={
             "periods": sched.get("matchupPeriods", {}) or {},
             "period_count": sched.get("matchupPeriodCount"),

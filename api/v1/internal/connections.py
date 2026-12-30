@@ -8,10 +8,11 @@ all (TeamService._resolve_connection_handle), and the account's teams can be
 listed straight from ESPN to pick from. Responses never carry a credential.
 """
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 
 from api.deps import UserContext, get_db_user
 from core.responses import respond
+from cv_core.sports import SportKey
 from schemas.connections import (
     EspnAccountTeamsResp,
     EspnConnectReq,
@@ -51,10 +52,14 @@ async def verify_connection(connection_id: int, user: UserContext = Depends(get_
 
 
 @router.get("/{connection_id}/espn/teams", response_model=EspnAccountTeamsResp)
-async def espn_account_teams(connection_id: int, user: UserContext = Depends(get_db_user)):
-    """The fantasy basketball teams on a connected ESPN account, as ESPN lists
-    them, each marked with the Court Vision team already tracking it."""
-    return respond(await ConnectionService.espn_teams(user.user_id, connection_id))
+async def espn_account_teams(
+    connection_id: int,
+    sports: list[SportKey] = Query(["nba"], description="Whose teams to list: a page names the sports it can add a team of"),
+    user: UserContext = Depends(get_db_user),
+):
+    """The fantasy teams on a connected ESPN account, as ESPN lists them, each
+    marked with the Court Vision team already tracking it."""
+    return respond(await ConnectionService.espn_teams(user.user_id, connection_id, sports))
 
 
 @router.delete("/{connection_id}", response_model=ProviderConnectionDeleteResp)

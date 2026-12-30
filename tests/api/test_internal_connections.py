@@ -49,8 +49,8 @@ def calls(monkeypatch):
         seen.append(("verify", user_id, connection_id))
         return ProviderConnectionResp(status=ApiStatus.SUCCESS, message="ESPN accepted these cookies", data=VIEW)
 
-    async def espn_teams(user_id, connection_id):
-        seen.append(("espn_teams", user_id, connection_id))
+    async def espn_teams(user_id, connection_id, sports):
+        seen.append(("espn_teams", user_id, connection_id, sports))
         team = EspnAccountTeam(league_id=1111111, season=2027, espn_team_id=1, team_name="Alpha",
                                tracked_team_id=7)
         return EspnAccountTeamsResp(status=ApiStatus.SUCCESS, message="Found 1 ESPN teams", data=[team])
@@ -104,4 +104,11 @@ def test_espn_teams_route_by_id(authed_client, calls):
     res = authed_client.get("/v1/internal/connections/21/espn/teams")
     assert res.status_code == 200
     assert res.json()["data"][0]["tracked_team_id"] == 7
-    assert calls == [("espn_teams", 42, 21)]
+    assert calls == [("espn_teams", 42, 21, ["nba"])]             # a page that knows one sport is told of no other
+
+
+@pytest.mark.api
+def test_a_page_names_the_sports_it_can_add_a_team_of(authed_client, calls):
+    assert authed_client.get("/v1/internal/connections/21/espn/teams?sports=nba&sports=nfl").status_code == 200
+    assert calls == [("espn_teams", 42, 21, ["nba", "nfl"])]
+    assert authed_client.get("/v1/internal/connections/21/espn/teams?sports=nhl").status_code == 422

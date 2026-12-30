@@ -14,7 +14,7 @@ import it.
 
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Mapping, Optional
 
 from services.lineup_planner import (  # noqa: F401  (re-exported as the canonical sets)
     ACTIVE_SLOT_IDS,
@@ -69,6 +69,12 @@ def yahoo_slot_name(slot_id: int, *, current: Optional[str] = None) -> str:
     if slot_id == IR_SLOT_ID and current == "IL+":
         return "IL+"
     return YAHOO_SLOT_NAMES.get(slot_id, SLOT_NAMES.get(slot_id, str(slot_id)))
+
+
+def espn_injury_status(player: Mapping[str, Any], entry: Mapping[str, Any]) -> Optional[str]:
+    """ESPN's word on a rostered player. One it keeps no status for (a football defense) has only his roster
+    entry's own, NORMAL, which says nothing about him."""
+    return player.get("injuryStatus") or (None if entry.get("injuryStatus") == "NORMAL" else entry.get("injuryStatus"))
 
 
 def normalize_injury_status(provider: str, status: Optional[str]) -> Optional[str]:

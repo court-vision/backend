@@ -82,12 +82,29 @@ _MARK = os.urandom(16)
 def key_of(span_id: int) -> str:
     """The key the browser knows a request by: the start of its server span's id, and a mark that only we can make."""
     start = f"{span_id:016x}"[:12]
-    return start + hashlib.blake2b(start.encode(), key=_MARK, digest_size=2).hexdigest()
+    return start + _mark(start)
+
+
+def _mark(text: str) -> str:
+    return hashlib.blake2b(text.encode(), key=_MARK, digest_size=2).hexdigest()
 
 
 def gave_out(key: str) -> bool:
     """Whether a key that came back is one of ours. Anyone can post one."""
     return key == key_of(int(key, 16))
+
+
+def route_word(key: str, route: str) -> str:
+    """What the browser is told of the request's route ("GET /v1/players/{player_id}/stats"), and sends back as it is."""
+    return f"{_mark(f'{key} {route}')} {route}"
+
+
+def route_of(key: str, word: str) -> Optional[str]:
+    """The route in a word that came back; None unless we gave it out with that key."""
+    _, _, route = word.partition(" ")
+    return route if word == route_word(key, route) else None
+
+
 CONNECT = "connect"
 # A bucket's time in none of its phases.
 OTHER = "other"

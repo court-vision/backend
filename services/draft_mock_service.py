@@ -91,7 +91,7 @@ from services.draft_service import (
     total_picks_of,
 )
 from services.draft_market import market_rank_of, rank_type_for
-from services.scoring.providers.espn_settings import POSITION_ID_MAP
+from cv_core.sports import NBA
 from services.scoring.resolver import resolve_scoring_for_room
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -550,7 +550,7 @@ class DraftMockService:
         market_as_of: Optional[date] = None
         for pid, rec in market.items():
             market_as_of = rec.as_of_date
-            name = POSITION_ID_MAP.get(rec.default_position_id or 0)
+            name = NBA.position(rec.default_position_id)
             if name:
                 primary[pid] = name
             player = players.get(pid)
