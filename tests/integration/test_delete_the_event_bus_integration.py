@@ -16,7 +16,7 @@ pytestmark = [pytest.mark.integration]
 
 FORWARD = (Path(MIGRATIONS_DIR) / "0095__delete_the_event_bus.sql").read_text()
 ROLLBACK = (Path(MIGRATIONS_DIR) / "0095__delete_the_event_bus.rollback.sql").read_text()
-KEPT = {"request_timings", "browser_timings", "optimizer_shadows"}
+KEPT: set[str] = set()      # the tables that were here beside the bus and the metrics went in 0098
 BUS = {"events", "events_handled", "event_answers"}
 
 
