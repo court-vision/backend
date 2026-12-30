@@ -69,7 +69,7 @@ def test_the_overview_answers_every_team_for_the_signed_in_user(authed_client, a
     assert needs["items"][0]["deadline_et"] == "19:30" and needs["matchup"]["win_chance"] == 0.64
     assert needs["tonight"]["seats"][0] == {
         "slot_id": 0, "slot": "PG", "mark": "empty", "player_id": None, "nba_player_id": None, "name": None,
-        "team": None, "injury_status": None, "opponent": None, "game_time_et": None, "points": None}
+        "team": None, "injury_status": None, "opponent": None, "game_time_et": None, "game_date": None, "points": None}
     assert needs["season"] is None and needs["season_state"] == "pending" and needs["week"] == []
     # one team that can't be read is its own line, and the answer is still a 200
     assert broken["state"] == "cant_read" and broken["error"]["code"] == "PROVIDER_AUTH_EXPIRED"

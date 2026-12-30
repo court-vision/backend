@@ -12,6 +12,7 @@ import pytest
 
 from api.deps import OwnedTeamContext
 from cv_core.errors import AppError, ServiceUnavailableError
+from cv_core import schedule_service
 from schemas.availability import TeamAvailabilityData, TeamAvailabilityResp, Verdict
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.lineup_editor import LineupPlayer, LineupState, LineupStateResp
@@ -159,7 +160,7 @@ def reads(monkeypatch):
     monkeypatch.setattr(svc, "load_owned_league_info", league_info)
     monkeypatch.setattr(svc.league_reader, "read", read_league)
     # the 2026-27 season's days: the suite runs on the one before
-    monkeypatch.setattr(svc.schedule_service, "season_day", lambda d: (d - date(2026, 10, 19)).days)
+    monkeypatch.setattr(schedule_service, "season_day", lambda d: (d - date(2026, 10, 19)).days)
     monkeypatch.setattr(svc.MatchupService, "get_matchup_by_team_id", staticmethod(get_matchup))
     monkeypatch.setattr(svc.MatchupService, "weekly_of", staticmethod(weekly_of))
     monkeypatch.setattr(svc.MatchupService, "get_live_matchup_by_team_id", staticmethod(get_live))

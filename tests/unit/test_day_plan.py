@@ -24,6 +24,7 @@ from typestry import features
 from cv_core.errors import BadRequestError, ServiceUnavailableError
 from core.settings import settings
 from schemas.lineup_editor import LineupPlayer, LineupState
+from cv_core.sports import NBA
 from services import day_plan
 from services import fantasy_client as fc
 from services import optimizer_client as oc
@@ -236,12 +237,11 @@ def test_a_board_off_its_league_s_scoring_keeps_its_values(service):
 def test_board_scoring_follows_the_board_s_scoring(monkeypatch):
     from services.player_value_service import PlayerValueService
 
-    points = SimpleNamespace(is_categories=False, points=SimpleNamespace(
-        weights={"pts": 1.0, "blk": 0.5, "tov": -1.0, "reb": 0, "oreb": 0.5}, uses_game_only_stats=False))
+    points = SimpleNamespace(is_categories=False, points=SimpleNamespace(sport=NBA, weights={"pts": 1.0, "blk": 0.5, "tov": -1.0, "reb": 0, "oreb": 0.5}, uses_game_only_stats=False))
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info, team_id=None: points))
     assert fc.board_scoring(None) == {"weights": {"pts": 1.0, "blk": 0.5, "tov": -1.0}}
     # a double-double bonus: the service prices the line's chance of one
-    bonus = SimpleNamespace(is_categories=False, points=SimpleNamespace(weights={"pts": 1.0, "dd": 5.0, "td": 10.0},
+    bonus = SimpleNamespace(is_categories=False, points=SimpleNamespace(sport=NBA, weights={"pts": 1.0, "dd": 5.0, "td": 10.0},
                                                                         uses_game_only_stats=True))
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info, team_id=None: bonus))
     assert fc.board_scoring(None) == {"weights": {"pts": 1.0, "dd": 5.0, "td": 10.0}}

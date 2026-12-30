@@ -21,6 +21,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Protocol, Sequence, runtime_checkable
 
 from cv_core.errors import NotFoundError
+from cv_core.sports import get_sport
 from cv_core.transformers import normalize_name
 
 from schemas.common import FantasyProvider, LeagueInfo
@@ -28,13 +29,14 @@ from schemas.espn import PlayerResp, TeamDataResp, ValidateLeagueResp
 from schemas.lineup_editor import LineupState
 from schemas.matchup import MatchupResp
 from services.providers.capabilities import (
-    ESPN_CAPABILITIES,
+    espn_capabilities,
     YAHOO_CAPABILITIES,
     ProviderCapabilities,
     ProviderCapabilityMissing,
 )
 from services.scoring.models import LeagueSettings
 from services.scoring.resolver import ResolvedScoring
+from services.sports import BASKETBALL, SportFacts
 
 if TYPE_CHECKING:
     from services.league_reader import LeagueNow
@@ -118,7 +120,7 @@ class FantasyProviderAdapter(Protocol):
         self, league_info: LeagueInfo, player_ids: Sequence[int], *, scoring_period_id: int | None = None
     ) -> dict[int, Any]: ...
 
-    def nba_ids(self, players: Sequence[Any]) -> dict[object, int]: ...
+    def nba_ids(self, players: Sequence[Any], facts: SportFacts = BASKETBALL) -> dict[object, int]: ...
 
     def player_value_keys(self, players: Sequence[PlayerResp]) -> dict[str, object]: ...
 
@@ -131,7 +133,7 @@ class EspnAdapter:
     identity_kind = "espn_id"
 
     def capabilities(self, league_info: Optional[LeagueInfo] = None) -> ProviderCapabilities:
-        return ESPN_CAPABILITIES
+        return espn_capabilities(league_info.sport if league_info is not None else "nba")
 
     async def validate_league(self, league_info: LeagueInfo, team_id: int | None = None):
         from services.espn_service import EspnService
@@ -166,17 +168,17 @@ class EspnAdapter:
     async def fetch_league_settings(self, league_info, *, team_id=None, payload=None):
         from services.providers.http import provider_get
         from services.scoring.providers.espn_settings import parse_espn_settings
-        from utils.constants import ESPN_FANTASY_ENDPOINT
+        from utils.constants import espn_league_url
 
         if payload is None:
             payload = await provider_get(
                 "espn",
-                ESPN_FANTASY_ENDPOINT.format(league_info.year, league_info.league_id),
+                espn_league_url(league_info),
                 params={"view": "mSettings"},
                 cookies={"espn_s2": league_info.espn_s2, "SWID": league_info.swid},
                 expect_key="settings",
             )
-        parsed = parse_espn_settings(payload)
+        parsed = parse_espn_settings(payload, get_sport(league_info.sport))
         if not parsed.provider_league_id:
             parsed.provider_league_id = str(league_info.league_id)
         if not parsed.season:
@@ -204,10 +206,8 @@ class EspnAdapter:
             league_info, list(player_ids), scoring_period_id=scoring_period_id
         )
 
-    def nba_ids(self, players: Sequence[Any]) -> dict[object, int]:
-        from services.providers.identity import nba_ids_by_espn_id
-
-        return nba_ids_by_espn_id([player.player_id for player in players])
+    def nba_ids(self, players: Sequence[Any], facts: SportFacts = BASKETBALL) -> dict[object, int]:
+        return dict(facts.player_ids([player.player_id for player in players]))
 
     def player_value_keys(self, players: Sequence[PlayerResp]) -> dict[str, object]:
         return {"espn_ids": [player.player_id for player in players]}
@@ -272,7 +272,7 @@ class YahooAdapter:
     async def player_pool_entries(self, league_info, player_ids, *, scoring_period_id=None):
         raise ProviderCapabilityMissing(self.provider, "roster_changes")
 
-    def nba_ids(self, players: Sequence[Any]) -> dict[object, int]:
+    def nba_ids(self, players: Sequence[Any], facts: SportFacts = BASKETBALL) -> dict[object, int]:
         from services.providers.identity import nba_ids_by_name
 
         return nba_ids_by_name([self.player_value_key(player) for player in players])

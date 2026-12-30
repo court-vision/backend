@@ -619,3 +619,23 @@ def test_evaluate_skips_non_espn_teams(harness, monkeypatch):
     yahoo = LEAGUE.model_copy(update={"provider": FantasyProvider.YAHOO})
     monkeypatch.setattr(svc, "_load_team_for_job", lambda team_id, user_id: (yahoo, {}))
     assert evaluate(apply=True).data.reason == "provider_not_supported"
+
+
+@pytest.mark.unit
+def test_a_football_teams_lineup_isnt_the_nights_job(harness, monkeypatch):
+    """The job goes by the NBA's tip-offs and mails what it plans: it looks at no football board."""
+    football = LEAGUE.model_copy(update={"sport": "nfl"})
+    monkeypatch.setattr(svc, "_load_team_for_job", lambda team_id, user_id: (football, {}))
+    for apply in (True, False):
+        data = evaluate(apply=apply).data
+        assert (data.outcome, data.reason, data.moves) == ("skipped", "sport_not_supported", [])
+
+
+@pytest.mark.unit
+def test_a_football_lineup_is_refused_in_its_own_words(harness):
+    football = LEAGUE.model_copy(update={"sport": "nfl"})
+    with pytest.raises(svc.RosterWriteBlocked) as exc:
+        asyncio.run(svc.LineupEditorService.apply_manual(TEAM, football, manual(SWAP)))
+    assert (exc.value.message, exc.value.data) == (
+        "Lineup changes aren't there for football yet.", {"reason": "sport_not_supported"})
+    assert harness.writer_calls == []

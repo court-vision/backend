@@ -113,8 +113,8 @@ def test_without_a_calendar_the_league_is_not_projected(monkeypatch):
     monkeypatch.setattr(EspnService, "fetch_league", staticmethod(fetch))
     monkeypatch.setattr(EspnService, "resolve_team", staticmethod(lambda info, teams: None))
     monkeypatch.setattr(lps, "run_db", direct)
-    monkeypatch.setattr(lps, "parse_inputs", lambda payload, mine: ([], [], []))
-    monkeypatch.setattr(lps, "value_players", lambda rosters, today: ((), None))
+    monkeypatch.setattr(lps, "parse_inputs", lambda payload, mine, *_: ([], [], []))
+    monkeypatch.setattr(lps, "value_players", lambda rosters, today, *_, **__: ((), None))
     with pytest.raises(ServiceUnavailableError) as err:
         asyncio.run(lps.league_projection(_league_info(), today=MON))
     assert err.value.error_code == "LEAGUE_PROJECTION_NO_CALENDAR" and err.value.status_code == 503
@@ -138,7 +138,7 @@ def test_without_a_settled_score_the_current_matchup_never_takes_the_live_one(mo
     monkeypatch.setattr(league_overview, "standings", lambda payload, mine, categories: [
         {"league_team_id": t, "team_name": f"T{t}", "rank": t, "wins": 0, "losses": 0, "ties": 0} for t in (1, 2)])
     monkeypatch.setattr(lineup_read_service, "parse_espn_lineup",
-                        lambda payload, team_name, espn_team_id: SimpleNamespace(entries=()))
+                        lambda payload, team_name, espn_team_id, **_: SimpleNamespace(entries=()))
     payload = {"status": {"currentMatchupPeriod": 6}, "schedule": [
         {"matchupPeriodId": 6, "home": {"teamId": 1, "totalPoints": 400.0, "totalPointsLive": 450.0},
          "away": {"teamId": 2, "totalPointsLive": 391.0}}]}
@@ -260,21 +260,21 @@ def test_the_projection_starts_from_the_live_score_beside_tonight_s_games(monkey
     async def direct(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    async def games(today):
+    async def games(today, facts=None):
         return tonight
 
     monkeypatch.setattr(league_overview, "standings", lambda payload, mine, categories: [
         {"league_team_id": t, "team_name": f"T{t}", "rank": t, "wins": 0, "losses": 0, "ties": 0} for t in (1, 2)])
     monkeypatch.setattr(lineup_read_service, "parse_espn_lineup",
-                        lambda payload, team_name, espn_team_id: SimpleNamespace(entries=()))
+                        lambda payload, team_name, espn_team_id, **_: SimpleNamespace(entries=()))
     monkeypatch.setattr(EspnService, "fetch_league", staticmethod(fetch))
     monkeypatch.setattr(EspnService, "resolve_team", staticmethod(lambda info, teams: None))
     monkeypatch.setattr(lps, "run_db", direct)
     monkeypatch.setattr(fantasy_client, "league_weights", lambda info: {"pts": 1.0})
     asked = serve(monkeypatch, {features.LEAGUE_PROJECTION: whole(
         features.LeagueProjection, {"engine": {"as_of": "2026-12-15"}})})
-    monkeypatch.setattr(lps, "value_players", lambda rosters, today: ((), None))
-    monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(WEEKS))
+    monkeypatch.setattr(lps, "value_players", lambda rosters, today, *_, **__: ((), None))
+    monkeypatch.setattr(lps, "dated_calendar", lambda *_: tuple(WEEKS))
     monkeypatch.setattr(lps, "games_left_today", games)
     monkeypatch.setattr(lps, "tonight_scored", lambda rosters, info, today, started: scored)
     asyncio.run(lps.league_projection(_league_info(), today=MON))

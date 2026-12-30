@@ -41,12 +41,12 @@ from __future__ import annotations
 
 from typing import Optional
 
+from cv_core.sports import NBA, Sport
 from services import league_projection as lp
 
 # this_week: the current matchup; next_4: it and the three after; to_playoffs: the rest of
 # the regular season; playoffs: the league's playoff matchups; rest_of_season: all of them
 DEFAULT_WINDOW = "this_week"
-POSITIONS = ("PG", "SG", "SF", "PF", "C")
 
 
 class WindowError(ValueError):
@@ -94,6 +94,7 @@ def window_range(key: Optional[str], first: Optional[int], last: Optional[int], 
     return max(lo, current), hi
 
 
-def positions(slots: frozenset[str]) -> list[str]:
+def positions(slots: frozenset[str], sport: Sport = NBA) -> list[str]:
     """The positions a player is listed at, off the lineup slots he can fill."""
-    return [s for s in POSITIONS if s in slots]
+    named = set(sport.positions.values())
+    return [s.name for s in sport.slots if s.name in slots and s.name in named]
