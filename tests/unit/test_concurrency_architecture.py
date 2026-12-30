@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import pytest
@@ -116,3 +117,15 @@ def test_async_provider_calls_are_awaited_and_db_middleware_is_not_installed():
     assert "add_middleware(DatabaseMiddleware" not in (ROOT / "main.py").read_text()
     assert not (ROOT / "core" / "db_middleware.py").exists()
     assert "def run_in_db_thread" not in (ROOT / "db" / "base.py").read_text()
+
+
+# Only the data platform asks the NBA for anything (James, 2026-12-29): a page reads the tables it fills. These two are a
+# developer's own tool for the season's calendar, and never run in the service. The list may only get shorter.
+MAY_NAME_THE_NBA = {"scripts/build_season_calendar.py", "utils/nba_cdn_headers.py"}
+
+
+@pytest.mark.unit
+def test_nothing_here_reads_the_nba():
+    ours = (path.relative_to(ROOT) for path in ROOT.rglob("*.py") if not path.relative_to(ROOT).parts[0].startswith((".", "tests")))
+    named = {str(path) for path in ours if re.search(r"nba_api\b.*import|import nba_api|(cdn|stats)\.nba\.com", (ROOT / path).read_text())}
+    assert named == MAY_NAME_THE_NBA

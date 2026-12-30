@@ -57,15 +57,10 @@ def test_latest_by_game_is_each_games_newest_snapshot():
     assert LiveGameScoreSnapshot.latest_by_game([]) == {}
 
 
-def test_todays_slate_reads_the_snapshots_and_not_the_scoreboard(monkeypatch):
+def test_todays_slate_reads_the_snapshots():
     snap(KNICKS, 20, 49, 51, period=2, clock="PT04M41.00S")
     snap(LAKERS, 5400, 110, 106, status=3, period=4, clock=None)
     snap(SUNS, 20, 0, 0, status=1, period=None, clock=None)
-
-    async def no_scoreboard(*_args, **_kwargs):
-        raise AssertionError("the scoreboard was read with a fresh snapshot of every game")
-
-    monkeypatch.setattr(games_service, "run_blocking_provider", no_scoreboard)
 
     async def get():
         start_db_runtime()

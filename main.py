@@ -8,9 +8,6 @@ from metrics_client import hardware
 from metrics_client.asgi import when_asked
 from slowapi.errors import RateLimitExceeded
 
-# Apply NBA API patch early, before any nba_api imports elsewhere
-import utils.patches  # noqa: F401 - imported for side effect (patches nba_api)
-
 from core.compute import start_cpu_runtime, stop_cpu_runtime
 from core.event_stream import App
 from core.middleware import setup_middleware
@@ -30,7 +27,6 @@ from services import request_metrics, round_trips
 from services.sqlmate_client import start_sqlmate_runtime, stop_sqlmate_runtime
 from services.fantasy_writer_client import start_fantasy_writer_runtime, stop_fantasy_writer_runtime
 from services.providers.http import start_provider_runtime, stop_provider_runtime
-from services.providers.blocking import start_blocking_provider_runtime, stop_blocking_provider_runtime
 from cv_core.schedule_service import assert_calendar_available
 from api.v1.internal import (teams, yahoo, matchups, streamers, notifications,
                              api_keys, rankings as internal_rankings, sqlmate as internal_sqlmate,
@@ -77,7 +73,6 @@ async def lifespan(app: FastAPI):
         start_db_runtime()
         start_cpu_runtime()
         start_provider_runtime()
-        start_blocking_provider_runtime()
         start_sqlmate_runtime()
         start_fantasy_writer_runtime()
         log.info("database_initialized")
@@ -115,7 +110,6 @@ async def lifespan(app: FastAPI):
         await stop_sqlmate_runtime()
         await stop_fantasy_writer_runtime()
         await stop_provider_runtime()
-        await stop_blocking_provider_runtime()
         await stop_cpu_runtime()
         await stop_db_runtime()
         await stop_shared_state()

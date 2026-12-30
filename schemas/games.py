@@ -74,7 +74,7 @@ class GameDetailData(ApiModel):
     """One game as it stood at its last read: the final buzzer, for a game that is over."""
 
     game: GameInfo
-    home_periods: list[int] = Field(default_factory=list, description="Home points per period (Q1-Q4, then each OT); empty when the league feed could not be read")
+    home_periods: list[int] = Field(default_factory=list, description="Home points per period (Q1-Q4, then each OT); added up from its plays; empty while there are none")
     away_periods: list[int] = Field(default_factory=list, description="Away points per period (Q1-Q4, then each OT)")
     score_history: list[GameScoreSnapshot] = Field(default_factory=list, description="The score through the game, oldest first, from tip to final; empty when no snapshots were kept")
     lines: list[GameLine] = Field(default_factory=list, description="Every player who took the floor, by fantasy points")

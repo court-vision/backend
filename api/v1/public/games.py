@@ -83,7 +83,7 @@ async def get_game(
     async def render() -> bytes:
         resp = await produce()
         # Kept only once the game is over and whole: tonight's games move, and
-        # a final whose period line the league feed did not give, or whose win
+        # a final whose plays, and so its period line, aren't in, or whose win
         # chance the features service did not answer, is asked again.
         game = resp.data.game if resp.status == ApiStatus.SUCCESS and resp.data else None
         if (game is None or game.status != "final" or not (resp.data.home_periods and resp.data.away_periods)

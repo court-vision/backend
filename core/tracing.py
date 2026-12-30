@@ -17,10 +17,9 @@ The spans are explicit, at the places a request leaves our own Python:
 `timed()` around a provider, Claude, Clerk or internal-service call,
 `waiting()` around a queue for a slot, and every Peewee query and Redis
 command (wrapped here). There is no library auto-instrumentation: it would add
-`traceparent` headers to every request to ESPN, Yahoo and the NBA, which have
-no use for them (and the NBA CDN is picky about headers). Calls to our own
-services carry one (`trace_headers`), so their spans join the request's trace
-once those services are traced too.
+`traceparent` headers to every request to ESPN and Yahoo, which have no use
+for them. Calls to our own services carry one (`trace_headers`), so their
+spans join the request's trace once those services are traced too.
 
 Sampling: Railway's edge decides which requests it traces and says so in the
 `traceparent` header it forwards. Export follows that decision, but every

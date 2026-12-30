@@ -6,6 +6,8 @@ from datetime import date, datetime, timedelta
 import pytest
 
 from core.settings import settings
+from db.base import db
+from cv_core.db.models.nba.game_plays import GamePlay, GamePlayFeed
 from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
 from cv_core.db.models.nba.live_player_stats import LivePlayerStats
@@ -14,7 +16,6 @@ from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
 from schemas.common import ApiStatus
-from services import game_detail_service
 from services.game_detail_service import GameDetailService
 
 pytestmark = pytest.mark.integration
@@ -24,20 +25,10 @@ GAME = "0022600001"
 TIP = datetime(2026, 10, 20, 19, 10)
 STATS = dict(pts=0, reb=0, ast=0, stl=0, blk=0, tov=0, fgm=0, fga=0, fg3m=0, fg3a=0, ftm=0, fta=0)
 
-# The league feed's box score for the game: the period line, and each side's players.
-BOX = {
-    "gameStatus": 3, "period": 4, "gameClock": "",
-    "homeTeam": {"teamTricode": "DET", "score": 121, "players": [{"personId": 3}],
-                 "periods": [{"period": p, "score": s} for p, s in enumerate((24, 21, 32, 44), 1)]},
-    "awayTeam": {"teamTricode": "BOS", "score": 113, "players": [{"personId": 1}],
-                 "periods": [{"period": p, "score": s} for p, s in enumerate((23, 35, 23, 32), 1)]},
-}
-
-
 @pytest.fixture(autouse=True)
 def night(clean_tables, monkeypatch):
+    db.execute_sql("TRUNCATE nba.game_play_feeds CASCADE")
     monkeypatch.setattr(settings, "nba_season", "2026-27")
-    monkeypatch.setattr(game_detail_service, "_get_nba_today", lambda: NIGHT + timedelta(days=1))
     for team in ("DET", "BOS"):
         NBATeam.get_or_create(id=team, defaults={"name": team, "city": team, "conference": "East", "division": "Central"})
     # nba.games before the post-game run: still scheduled, no score.
@@ -46,17 +37,12 @@ def night(clean_tables, monkeypatch):
         Player.create(id=pid, espn_id=9000 + pid, name=name, name_normalized=name.lower(), position="F")
 
 
-def box_score(monkeypatch, box=BOX):
-    calls = []
-
-    async def fake(provider, operation, fn, *args):
-        calls.append(args)
-        if isinstance(box, Exception):
-            raise box
-        return box
-
-    monkeypatch.setattr(game_detail_service, "run_blocking_provider", fake)
-    return calls
+def plays(*scored):
+    """The game's plays, in the league's order: (period, team, player, points) each."""
+    GamePlayFeed.create(game_id=GAME, game_date=NIGHT, rev=1, final=True)
+    for n, (period, team, player, points) in enumerate(scored, 1):
+        GamePlay.create(game_id=GAME, play_id=n, position=n * 100, period=period, clock="PT05M00.00S", kind="2pt",
+                        team=team, player_id=player, words="", points=points, home_score=0, away_score=0)
 
 
 def get(day=NIGHT, game_id=GAME):
@@ -79,8 +65,9 @@ def snap(minute, home, away, status=2, period=1, clock="PT07M20.00S"):
                                  game_status=status, captured_at=TIP + timedelta(minutes=minute))
 
 
-def test_a_past_game_is_the_settled_game_log_with_the_box_scores_period_line(monkeypatch):
-    box_score(monkeypatch)
+def test_a_past_game_is_the_settled_game_log_with_the_score_by_period_from_its_plays():
+    snap(130, 5, 6, status=3, period=4, clock="PT00M00.00S")
+    plays((1, "DET", 3, 2), (1, "BOS", 1, 3), (2, "BOS", 1, 2), (4, "DET", 3, 3), (4, "BOS", 2, 1))
     settled_line(1, "BOS", fpts=72, pts=38, plus_minus=-4)
     settled_line(3, "DET", fpts=40, pts=20)
     settled_line(2, "BOS", fpts=40, pts=25)
@@ -90,9 +77,10 @@ def test_a_past_game_is_the_settled_game_log_with_the_box_scores_period_line(mon
 
     assert resp.status == ApiStatus.SUCCESS
     data = resp.data
-    assert (data.game.status, data.game.away_score, data.game.home_score) == ("final", 113, 121)
-    assert data.game.game_clock is None
-    assert (data.home_periods, data.away_periods) == ([24, 21, 32, 44], [23, 35, 23, 32])
+    # nba.games still has it scheduled: the last snapshot knows better.
+    assert (data.game.status, data.game.away_score, data.game.home_score) == ("final", 6, 5)
+    assert (data.game.period, data.game.game_clock) == (4, None)
+    assert (data.home_periods, data.away_periods) == ([2, 0, 0, 3], [3, 2, 0, 1])
     assert data.lines_source == "settled"
     # By fantasy points, then points.
     assert [(line.player_name, line.team, line.fpts, line.min) for line in data.lines] == [
@@ -101,8 +89,39 @@ def test_a_past_game_is_the_settled_game_log_with_the_box_scores_period_line(mon
     assert data.lines[0].plus_minus == -4 and data.lines[0].espn_id == 9001
 
 
-def test_a_settled_line_stored_before_its_game_was_is_placed_by_its_date_and_team(monkeypatch):
-    box_score(monkeypatch)
+def test_the_score_by_period_goes_by_the_plays_own_points_and_ends_with_the_last_period_anybody_scored_in():
+    """The league files some plays after the period's end, and one night's closing entry under a fifth period."""
+    plays((1, "DET", 3, 2), (2, "BOS", 1, 3), (1, "BOS", 1, 1), (2, None, None, 0), (5, None, None, 0))
+
+    data = get().data
+
+    assert (data.home_periods, data.away_periods) == ([2, 0], [1, 3])
+
+
+@pytest.mark.parametrize(("period", "home", "away"), [
+    (2, [2, 9], [4, 5]),            # the plays trail the score by a few seconds: the period that is on makes up for it
+    (3, [2, 3, 6], [4, 1, 4]),      # a period with no play yet
+    (4, [2, 3], [4, 1]),            # the plays are a period behind: what they have, and nothing in the wrong place
+])
+def test_the_period_line_of_a_game_that_is_on_adds_up_to_its_score(period, home, away):
+    snap(60, 11, 9, period=period)
+    plays((1, "DET", 3, 2), (1, "BOS", 1, 4), (2, "DET", 3, 3), (2, "BOS", 1, 1))
+
+    data = get().data
+
+    assert (data.home_periods, data.away_periods) == (home, away)
+
+
+def test_the_game_log_closes_a_game_the_live_pipeline_never_saw_the_end_of():
+    snap(60, 80, 77, period=3)
+    Game.update(status="final", home_score=121, away_score=113).where(Game.game_id == GAME).execute()
+
+    game = get().data.game
+
+    assert (game.status, game.home_score, game.away_score, game.period) == ("final", 121, 113, None)
+
+
+def test_a_settled_line_stored_before_its_game_was_is_placed_by_its_date_and_team():
     NBATeam.get_or_create(id="NYK", defaults={"name": "NYK", "city": "NYK", "conference": "East", "division": "Atlantic"})
     Player.create(id=4, espn_id=9004, name="Elsewhere Guard", name_normalized="elsewhere guard", position="G")
     settled_line(1, "BOS", fpts=72, pts=38)
@@ -116,23 +135,23 @@ def test_a_settled_line_stored_before_its_game_was_is_placed_by_its_date_and_tea
     assert [(line.player_id, line.team) for line in data.lines] == [(1, "BOS"), (3, "DET")]
 
 
-def test_before_the_game_log_lands_the_live_read_stands_in_with_its_team_from_the_box_score(monkeypatch):
-    box_score(monkeypatch)
-    # Jaylen Brown has a season row; the rookie does not, and only the box score knows their side.
-    PlayerSeasonStats.upsert_season_stats(2, NIGHT, "2026-27", {"gp": 1, "fpts": 40}, team_id="BOS")
+def test_before_the_game_log_lands_the_live_read_stands_in_with_the_team_each_player_plays_for():
+    for pid in (1, 2):
+        PlayerSeasonStats.upsert_season_stats(pid, NIGHT, "2026-27", {"gp": 1, "fpts": 40}, team_id="BOS")
     live_line(1, fpts=72, pts=38)
     live_line(2, fpts=40, pts=25)
     live_line(3, fpts=20, pts=10)
+    # Paul George was traded this morning and the rookie has no season row; Jaylen Brown has no play yet.
+    plays((1, "DET", 1, 2), (1, "DET", 3, 0))
 
     data = get().data
 
     assert data.lines_source == "live"
-    assert [(line.player_id, line.team) for line in data.lines] == [(1, "BOS"), (2, "BOS"), (3, "DET")]
+    assert [(line.player_id, line.team) for line in data.lines] == [(1, "DET"), (2, "BOS"), (3, "DET")]
     assert all(line.plus_minus is None for line in data.lines)
 
 
-def test_without_the_box_score_the_lines_still_come_and_the_period_line_is_empty(monkeypatch):
-    box_score(monkeypatch, RuntimeError("Access Denied"))
+def test_without_plays_the_lines_still_come_and_the_period_line_is_empty():
     PlayerSeasonStats.upsert_season_stats(2, NIGHT, "2026-27", {"gp": 1, "fpts": 40}, team_id="BOS")
     live_line(2, fpts=40, pts=25)
     live_line(3, fpts=20, pts=10)
@@ -141,12 +160,11 @@ def test_without_the_box_score_the_lines_still_come_and_the_period_line_is_empty
 
     assert resp.status == ApiStatus.SUCCESS
     assert (resp.data.home_periods, resp.data.away_periods) == ([], [])
-    assert resp.data.game.status == "scheduled"   # what nba.games says, until the post-game run
+    assert resp.data.game.status == "scheduled"   # what nba.games says, with no snapshot to say more
     assert [(line.player_id, line.team) for line in resp.data.lines] == [(2, "BOS"), (3, None)]
 
 
-def test_score_history_runs_from_the_tip_to_the_buzzer_and_keeps_only_the_ends_of_each_unchanged_run(monkeypatch):
-    box_score(monkeypatch)
+def test_score_history_runs_from_the_tip_to_the_buzzer_and_keeps_only_the_ends_of_each_unchanged_run():
     for m in range(-20, 0):
         snap(m, 0, 0, status=1, period=None, clock=None)        # pre-tip polls
     for m in range(0, 5):
@@ -163,26 +181,14 @@ def test_score_history_runs_from_the_tip_to_the_buzzer_and_keeps_only_the_ends_o
     ]
 
 
-def test_a_game_with_nothing_on_record_is_a_bare_game(monkeypatch):
-    box_score(monkeypatch)
+def test_a_game_with_nothing_on_record_is_a_bare_game():
 
     data = get().data
 
     assert (data.lines, data.lines_source, data.score_history) == ([], None, [])
 
 
-def test_a_game_on_another_night_or_an_unknown_id_is_not_found(monkeypatch):
-    box_score(monkeypatch)
+def test_a_game_on_another_night_or_an_unknown_id_is_not_found():
 
     assert get(day=NIGHT + timedelta(days=1)).status == ApiStatus.NOT_FOUND
     assert get(game_id="0022600099").status == ApiStatus.NOT_FOUND
-
-
-def test_a_game_not_yet_due_never_asks_the_league_feed(monkeypatch):
-    calls = box_score(monkeypatch)
-    monkeypatch.setattr(game_detail_service, "_get_nba_today", lambda: NIGHT - timedelta(days=1))
-
-    data = get().data
-
-    assert calls == []
-    assert data.game.status == "scheduled" and data.home_periods == []

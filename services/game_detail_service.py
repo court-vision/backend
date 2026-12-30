@@ -2,7 +2,8 @@
 
 The live sheet (`/teams/{abbrev}/live-game` plus `/live/players/today`) only
 knows tonight. Once a night is over this is the same game, frozen where it
-stood at the final buzzer:
+stood at the final buzzer. All of it is read from our own tables; the data
+platform is the only service that asks the NBA:
 
 - **Lines** come from the game log the post-game run writes
   (`nba.player_game_stats`, by game, or by date and team for a line stored
@@ -13,20 +14,24 @@ stood at the final buzzer:
   keeps past their night (pre-tip snapshots excepted). A game whose night was
   wiped before they were kept has none, and its sheet draws no margin. Each
   carries the home side's chance to win at that point (`services/game_chance`).
-- **Score by period** is read from the league's box score feed: nothing stores
-  it. The feed keeps a finished game's box score, so one read per game, cached
-  with the rest of the body, is all a past game costs.
-
-The game's score and status prefer the box score too, for the hours after the
-6 AM ET date flip when `nba.games` can still be waiting on the post-game run.
+  The newest one is also the game's score and status, for the hours when
+  `nba.games` still waits for the post-game run.
+- **Score by period** is added up from the game's plays (`nba.game_plays`).
+  The snapshots can't give it: before 2026-11-11 they were up to ten minutes
+  behind, which put points in the wrong period of 38 of the season's first 52
+  games. The plays had every one right.
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import date
+
+from peewee import fn
 
 from cv_core.logging import get_logger
 from db.base import DB_RUNTIME_ERRORS, run_db
+from cv_core.db.models.nba.game_plays import GamePlay
 from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
 from cv_core.db.models.nba.live_player_stats import LivePlayerStats
@@ -37,10 +42,7 @@ from schemas.common import ApiStatus
 from schemas.games import GameDetailData, GameDetailResp, GameInfo, GameLine
 from schemas.teams import GameScoreSnapshot
 from services.game_chance import with_chances
-from services.games_service import _GAME_STATUS_MAP
-from services.providers.blocking import run_blocking_provider
-
-from cv_core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
+from services.games_service import live_fields
 
 
 _STATS = ("fpts", "pts", "reb", "ast", "stl", "blk", "tov", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta")
@@ -117,27 +119,37 @@ def score_history(game_id: str) -> list[GameScoreSnapshot]:
     ]
 
 
-def line_score(box: dict | None) -> tuple[list[int], list[int]]:
-    """(home, away) points per period from a live box score; empty without one."""
-    if not box:
-        return [], []
+def line_score(game: Mapping) -> tuple[list[int], list[int]]:
+    """(home, away) points in each period of a game as its newest snapshot has it (`as_played`).
 
-    def side(key: str) -> list[int]:
-        return [int(p.get("score") or 0) for p in (box.get(key) or {}).get("periods") or []]
+    Added up from each play's own points: the order of the plays can't be gone by for the score at a period's
+    end, since the league files some free throws after it. A closing entry the league filed under a fifth period
+    (GSW at PHX, 2026-10-24) has no points, and draws no overtime.
 
-    return side("homeTeam"), side("awayTeam")
+    The plays are read a few seconds after the score, so the period that is on, or was the last, is what the
+    score has beyond the periods before it: the line always adds up to the score beside it.
+    """
+    rows = GamePlay.select(GamePlay.period, GamePlay.team, fn.SUM(GamePlay.points)).where(
+        (GamePlay.game_id == game["game_id"]) & (GamePlay.points > 0)).group_by(GamePlay.period, GamePlay.team).tuples()
+    scored = {(period, team): points for period, team, points in rows}
+    played, on = max((period for period, _ in scored), default=0), game["period"] or 0
+
+    def side(team: str, score: int) -> list[int]:
+        points = [scored.get((period, team), 0) for period in range(1, played + 1)]
+        if on == 0 or on not in (played, played + 1):
+            return points                       # no snapshot, or plays that are a period behind
+        before = points[:on - 1]
+        return [*before, score - sum(before)]
+
+    return side(game["home_team"], game["home_score"]), side(game["away_team"], game["away_score"])
 
 
-def _box_teams(box: dict | None) -> dict[int, str]:
-    """Player id -> the tricode of the side the box score lists them on."""
-    out: dict[int, str] = {}
-    for key in ("homeTeam", "awayTeam"):
-        team = (box or {}).get(key) or {}
-        tricode = team.get("teamTricode")
-        for p in team.get("players") or []:
-            if p.get("personId") and tricode:
-                out[int(p["personId"])] = tricode
-    return out
+def as_played(game: Mapping) -> dict:
+    """A stored game's row with its live score, status, period and clock over it, and how it got there:
+    its `score_history` and its `line_score`."""
+    history = score_history(game["game_id"])
+    now = {**game, "period": None, "game_clock": None, **live_fields(game, history[-1] if history else None)}
+    return {"game": now, "score_history": history, "line_score": line_score(now)}
 
 
 def _line(row, team: str | None, plus_minus: int | None) -> GameLine:
@@ -178,17 +190,20 @@ class GameDetailService:
             .join(Player)
             .where(LivePlayerStats.game_id == game_id)
         )
-        # Who a live row played for, when the box score cannot say: each
-        # player's latest team this season (last season's before it starts).
-        season_teams: dict[int, str] = {}
+        # Who a live row played for: the side his plays are on, and before his first one
+        # his latest team this season (last season's before it starts).
+        teams: dict[int, str] = {}
         if live:
-            season_teams = {
+            teams = {
                 row.player_id: row.team_id
                 for row in PlayerSeasonStats.latest_per_player(PlayerSeasonStats.available_season())
                 .where(PlayerSeasonStats.team.in_((game.home_team_id, game.away_team_id)))
             }
+            teams.update(GamePlay.select(GamePlay.player_id, GamePlay.team).distinct().where(
+                (GamePlay.game_id == game_id) & GamePlay.player_id.is_null(False) & GamePlay.team.is_null(False)
+            ).tuples())
         return {
-            "game": {
+            **as_played({
                 "game_id": game.game_id,
                 "game_date": game.game_date,
                 "home_team": game.home_team_id,
@@ -198,11 +213,10 @@ class GameDetailService:
                 "status": game.status,
                 "arena": game.arena,
                 "start_time_et": game.start_time_et.strftime("%H:%M") if game.start_time_et else None,
-            },
+            }),
             "settled": settled,
             "live": live,
-            "season_teams": season_teams,
-            "score_history": score_history(game_id),
+            "teams": teams,
         }
 
     @staticmethod
@@ -218,32 +232,7 @@ class GameDetailService:
                 )
             game = ctx["game"]
 
-            # A game not yet due has no box score to read.
-            box: dict | None = None
-            if game_date <= _get_nba_today():
-                try:
-                    from pipelines.extractors.nba_api import NBAApiExtractor
-
-                    box = await run_blocking_provider(
-                        "nba", "live_box_score", NBAApiExtractor().get_live_box_score, game_id
-                    )
-                except DB_RUNTIME_ERRORS:
-                    raise
-                except Exception as exc:
-                    log.warning("game_detail_box_score_failed", error=str(exc), game_id=game_id)
-
-            info = {**game, "game_date": game_date.isoformat(), "period": None, "game_clock": None}
-            if box:
-                home, away = box.get("homeTeam") or {}, box.get("awayTeam") or {}
-                status = _GAME_STATUS_MAP.get(box.get("gameStatus"), game["status"])
-                info.update(
-                    home_score=home.get("score", game["home_score"]),
-                    away_score=away.get("score", game["away_score"]),
-                    status=status,
-                    period=box.get("period") or None,
-                    game_clock=(box.get("gameClock") or None) if status == "in_progress" else None,
-                )
-            home_periods, away_periods = line_score(box)
+            home_periods, away_periods = ctx["line_score"]
             history = await with_chances(ctx["score_history"], game_id=game_id, game_date=game_date,
                                          home=game["home_team"], away=game["away_team"])
 
@@ -252,8 +241,7 @@ class GameDetailService:
                 lines = [_line(row, row.team_id, row.plus_minus) for row in ctx["settled"]]
             elif ctx["live"]:
                 source = "live"
-                teams = {**ctx["season_teams"], **_box_teams(box)}
-                lines = [_line(row, teams.get(row.player_id), None) for row in ctx["live"]]
+                lines = [_line(row, ctx["teams"].get(row.player_id), None) for row in ctx["live"]]
             else:
                 source, lines = None, []
             lines.sort(key=lambda line: (-line.fpts, -line.pts, line.player_name))
@@ -262,7 +250,7 @@ class GameDetailService:
                 status=ApiStatus.SUCCESS,
                 message=f"{game['away_team']} at {game['home_team']}, {game_date.isoformat()}",
                 data=GameDetailData(
-                    game=GameInfo(**info),
+                    game=GameInfo(**{**game, "game_date": game_date.isoformat()}),
                     home_periods=home_periods,
                     away_periods=away_periods,
                     score_history=history,
