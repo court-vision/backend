@@ -164,6 +164,19 @@ def test_a_day_is_kept_by_where_it_stands_against_today(monkeypatch):
     assert read() == days
 
 
+def test_a_day_that_can_still_change_is_read_again_once_the_league_has(monkeypatch):
+    calls = espn(monkeypatch, {})
+    days = [TODAY - 2, TODAY - 1, TODAY, TODAY + 1]
+
+    def read(version):
+        asyncio.run(tx.read_days(info(), days, today=TODAY, version=version))
+        asked, calls[:] = sorted(p for p, _ in calls), []
+        return asked
+
+    assert read(12) == days and read(12) == []
+    assert read(13) == days[1:]                    # nothing is filed under a settled day any more
+
+
 def test_what_one_account_read_is_never_handed_to_another(monkeypatch):
     calls = espn(monkeypatch, {31: [ADD_DROP]})
     asyncio.run(tx.read_days(info(), [31], today=TODAY))

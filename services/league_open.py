@@ -23,9 +23,10 @@ from schemas.flows import LEAGUE_OPEN, OpenLeague
 from schemas.league import LeagueSummary
 from services import flows_client
 
-# How often it is said while requests come in, and how long one word holds: two may be lost
+# How often it is said while requests come in, and how long one word holds. An open page that nobody touches reads
+# every five minutes, and hears of a change in between only while its league is asked about every few seconds
 SAY_EVERY = 60.0
-OPEN_FOR = timedelta(minutes=3)
+OPEN_FOR = timedelta(minutes=6)
 
 _quiet_until: dict[int, float] = {}         # league: monotonic seconds
 _telling: set[asyncio.Task] = set()

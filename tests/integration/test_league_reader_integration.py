@@ -33,10 +33,11 @@ def test_a_team_s_league_is_read_from_the_copy_once_a_look_has_stored_it(clean_t
 
     monkeypatch.setattr(league_open.settings, "espn_year", 2027)
     monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(hours=1))   # no write a moment ago
-    owned = SimpleNamespace(user_id=user.user_id, team_id=team.team_id,
+    owned = SimpleNamespace(user_id=user.user_id, team_id=team.team_id, league_id=league.id,
                             league=SimpleNamespace(id=league.id, provider="espn", season=2027))
 
     assert asyncio.run(league_reader.read(owned)) is None       # nobody had it open: the page reads ESPN itself
+    assert asyncio.run(league_reader.version(owned)) is None
 
     # as the data platform stores a look that found a manager's move: the periods ahead are owed (days_checked_at null)
     LeagueCopy.insert(league=league, version=2, scoring_period_id=70, answer={"teams": [{"id": 3, "name": "Goblins"}, {"id": 4}]},
@@ -54,6 +55,12 @@ def test_a_team_s_league_is_read_from_the_copy_once_a_look_has_stored_it(clean_t
     assert tomorrow == {"scoringPeriodId": 71, "teams": [{"id": 3, "name": "Goblins", "roster": {"entries": []}}, {"id": 4}]}
     assert owed is None and unkept is None
     assert datetime.now(timezone.utc) - first.checked_at < timedelta(minutes=1)
+
+    second = Team.create(user_id=user.user_id, team_identifier="2T", league_info="{}", league=league)     # in the same league
+    elsewhere = SimpleNamespace(user_id=user.user_id, team_id=second.team_id, league_id=None)
+    assert asyncio.run(league_reader.versions(user.user_id)) == {league.id: 2}
+    assert [asyncio.run(league_reader.version(t)) for t in (owned, elsewhere)] == [2, None]
+    assert asyncio.run(league_reader.versions(user.user_id + 1)) == {}
 
     LeagueCopy.update(days_checked_at=datetime.now(timezone.utc)).execute()      # ESPN has been asked about the days ahead
     later = asyncio.run(first.day(72, 3))
