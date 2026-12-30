@@ -84,5 +84,4 @@ def measure(seen: PagesSeen, visitor: str) -> None:
         if speed.vital == "cls":
             SHIFT.ok(value=speed.value, page=speed.page, **labels)
         else:
-            SPEED.ok(value=speed.value, vital=f"{speed.vital} {seen.device}", page=speed.page, who=seen.who,
-                     country=seen.country)
+            SPEED.ok(value=speed.value, vital=f"{speed.vital} {seen.device}", of=speed.vital, page=speed.page, **labels)

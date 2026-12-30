@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from core import tracing
 from cv_core.correlation_middleware import RequestContextMiddleware
 from core.middleware import setup_middleware
-from core.request_timing import BUCKET_ATTR, summarize
+from core.request_timing import BUCKET_ATTR, route_word, summarize
 from core.tracing import RequestSpanMiddleware, timed, trace_headers, waiting
 
 TRACE = "0af7651916cd43dd8448eb211c80319c"
@@ -88,7 +88,8 @@ def test_each_answer_tells_an_allowed_page_its_key_and_our_time(finished_request
 
     [first, second] = _rows(finished_requests)
     timing = allowed.headers["server-timing"]
-    assert timing.startswith(f'cv;desc="{first["request_key"]}", app;dur=')
+    key = first["request_key"]
+    assert timing.startswith(f'cv;desc="{key}", route;desc="{route_word(key, "GET /v1/things/{thing_id}")}", app;dur=')
     # Our time to the first byte: the ESPN call's 40 ms at least, never more than the whole request.
     assert 35 <= float(timing.rsplit("dur=", 1)[1]) <= first["duration_ms"]
     assert allowed.headers["timing-allow-origin"] == "https://www.courtvision.dev"

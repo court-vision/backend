@@ -83,7 +83,7 @@ def test_how_fast_it_was_is_kept_apart_by_device_and_how_much_it_moved_by_page(p
         {"page": "/", "vital": "lcp", "value": 1834.5}, {"page": "/week", "vital": "cls", "value": 0.02}]))
     assert [(p["metric"], p["subject"], p["value"]) for p in points] == [
         ("page.speed", "lcp phone", 1834.5), ("page.shift", "/week", 0.02)]
-    assert points[0]["labels"] == {"page": "/", "who": "visitor", "country": "US"}
+    assert points[0]["labels"] == {"page": "/", "of": "lcp", "who": "visitor", "device": "phone", "country": "US"}
 
 
 @pytest.mark.parametrize("speed", [
