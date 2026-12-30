@@ -9,11 +9,12 @@
 -- The copy ends where data-platform's own points begin. That one day is counted from the rows, which have all of it. Its
 -- own points of runs that worked are given what they lacked until now: the run's id and how many records it wrote.
 --
--- Of an error only its kind comes over: a point holds fixed words. A run that a deploy cut off is left out, as it is from
--- the points: it never ended, and its pipeline ran again.
+-- Of an error only its kind comes over: a point holds fixed words. A run that a deploy cut off is left out: nobody knows
+-- when it ended, and its pipeline ran again.
 -- The table stays. It still decides what has to run tonight, and goes with a later step.
 
 SET LOCAL lock_timeout = '5s';
+SET LOCAL TIME ZONE 'UTC';     -- which started_at is in: it has no zone of its own, and completed_at has
 
 SELECT ops.metric_points_day(current_date - back) FROM generate_series(0, 29) AS back;
 
