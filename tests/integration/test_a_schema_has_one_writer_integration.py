@@ -53,19 +53,17 @@ def test_the_facts_about_leagues_stand_together():
 
 
 def test_every_table_has_its_one_writer():
-    """A table that is new has its rights too, so this fails for one made in another way than by a migration."""
+    """In every schema there is, so a new one without its grants fails here by itself, and so does a table made in another
+    way than by a migration. `ops` is moxie's, `stats_s2` holds old names, and `public` is yoyo's."""
     writers = as_the_owner("""
-        SELECT schemaname, string_agg(DISTINCT role, ', ')
+        SELECT schemaname || '.' || tablename, schemaname = 'usr',
+               string_agg(role, ', ') FILTER (WHERE has_table_privilege(role, format('%%I.%%I', schemaname, tablename), 'INSERT'))
         FROM pg_tables, unnest(ARRAY['backend', 'data_platform', 'features']) role
-        WHERE schemaname IN ('nba', 'nfl', 'league', 'usr') AND tablename <> 'notification_log'
-          AND has_table_privilege(role, format('%%I.%%I', schemaname, tablename), 'INSERT')
-        GROUP BY schemaname ORDER BY schemaname""")
-    assert writers == [("league", "data_platform"), ("nba", "data_platform"), ("nfl", "data_platform"), ("usr", "backend")]
-    without = as_the_owner("""
-        SELECT schemaname || '.' || tablename FROM pg_tables
-        WHERE (schemaname IN ('nba', 'nfl', 'league') AND NOT has_table_privilege('data_platform', format('%%I.%%I', schemaname, tablename), 'INSERT'))
-           OR (schemaname = 'usr' AND NOT has_table_privilege('backend', format('%%I.%%I', schemaname, tablename), 'INSERT'))""")
-    assert without == []
+        WHERE schemaname NOT IN ('ops', 'stats_s2', 'public', 'information_schema') AND schemaname NOT LIKE 'pg\\_%%'
+          AND tablename <> 'notification_log'
+        GROUP BY schemaname, tablename""")
+    assert {table.split(".")[0] for table, *_ in writers} >= {"nba", "nfl", "league", "usr"}
+    assert [(table, who) for table, of_users, who in writers if who != ("backend" if of_users else "data_platform")] == []
 
 
 def test_what_features_may_do():

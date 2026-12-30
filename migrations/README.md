@@ -21,7 +21,7 @@ The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_on
   `service_role.py`). Nobody signs in with one, so there is no password to keep. The migrations run as the login itself, which
   owns the tables. Until a service takes its role, nothing is refused to it.
 - A new table needs no grant: what may be done to it comes with its schema. So put it in the schema of the service that writes
-  it. A new schema needs its `GRANT`s and its `ALTER DEFAULT PRIVILEGES`, as in 0102.
+  it. A new schema needs its `GRANT`s and its `ALTER DEFAULT PRIVILEGES`. A new sport: copy 0115's last seven lines.
 - What still crosses the line is listed in 0102, each with what ends it. A new exception is a `GRANT` in a migration that says
   why, so it is seen in a review. First ask the service that owns the table to do it.
 - In the integration tests a service's own code runs in its role, and what the test itself sends runs as the owner. A
