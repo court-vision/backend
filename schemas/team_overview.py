@@ -27,6 +27,8 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, Optional
 
+from cv_core.sports import SportKey
+
 from schemas.common import ApiModel, BaseResponse, FantasyProvider
 from schemas.daily_actions import DailyAction
 from schemas.lineup_editor import WriteBlockedReason
@@ -75,7 +77,7 @@ class OverviewAutomation(ApiModel):
 
 
 class OverviewSeat(ApiModel):
-    slot_id: int                                 # ESPN's: 0-11 active, 12 bench, 13 IR
+    slot_id: int                                 # ESPN's, of the team's sport (GET /v1/sports)
     slot: str
     mark: SeatMark
     player_id: Optional[int] = None              # ESPN player id; None = an empty seat
@@ -85,6 +87,8 @@ class OverviewSeat(ApiModel):
     injury_status: Optional[str] = None
     opponent: Optional[str] = None               # "vs LAL" / "@ BOS"
     game_time_et: Optional[str] = None           # "19:30"
+    # The date of that game, where a lineup day holds more than one (football: Thursday to Monday)
+    game_date: Optional[str] = None
     points: Optional[float] = None               # tonight's fantasy points so far (points leagues)
 
 
@@ -158,6 +162,9 @@ class TeamOverview(ApiModel):
     team_name: str
     league_name: Optional[str] = None
     provider: FantasyProvider
+    # In every sport but basketball `tonight` is the lineup day under way, however long it lasts: in
+    # football the week, from Tuesday to Monday night
+    sport: SportKey = "nba"
     scoring_format: Optional[ScoringFormat] = None
     state: TeamState
     error: Optional[OverviewError] = None        # cant_read: why

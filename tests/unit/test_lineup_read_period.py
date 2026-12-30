@@ -18,6 +18,9 @@ import pytz
 
 from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
+from cv_core import schedule_service
+from services.providers import identity
+from services.sports import BASKETBALL
 from services import lineup_read_service as svc
 from services import stream_rank
 from services.stream_rank import PlayerPrices, RosterPrices
@@ -80,11 +83,11 @@ def espn(monkeypatch):
     game = SimpleNamespace(home_team_id=DEN, away_team_id="LAL", start_time_et=time(19, 0))
     monkeypatch.setattr(svc.EspnService, "fetch_league", staticmethod(fake_fetch))
     monkeypatch.setattr(svc, "run_db", direct_run_db)
-    monkeypatch.setattr(svc, "_games_on", lambda nba_date: [game])
+    monkeypatch.setattr(BASKETBALL, "games_on", lambda nba_date: [game])
     monkeypatch.setattr(stream_rank, "roster_prices", no_prices)
-    monkeypatch.setattr(svc.schedule_service, "get_nba_today", lambda: _day(TODAY))
-    monkeypatch.setattr(svc.schedule_service, "season_day", lambda d=None, season=None: (d - OPENING).days + 1)
-    monkeypatch.setattr(svc.schedule_service, "date_for_espn_scoring_period", lambda p, season=None: _day(p))
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: _day(TODAY))
+    monkeypatch.setattr(schedule_service, "season_day", lambda d=None, season=None: (d - OPENING).days + 1)
+    monkeypatch.setattr(schedule_service, "date_for_espn_scoring_period", lambda p, season=None: _day(p))
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     return h
 
@@ -202,14 +205,14 @@ def test_without_espns_today_the_calendar_decides_never_the_echo(espn):
 
 @pytest.mark.unit
 def test_a_calendar_failure_dates_the_board_by_its_offset_from_today(espn, monkeypatch):
-    real = svc.schedule_service.date_for_espn_scoring_period
+    real = schedule_service.date_for_espn_scoring_period
 
     def flaky(period, season=None):
         if period != TODAY:
             raise RuntimeError("no season bounds")
         return real(period)
 
-    monkeypatch.setattr(svc.schedule_service, "date_for_espn_scoring_period", flaky)
+    monkeypatch.setattr(schedule_service, "date_for_espn_scoring_period", flaky)
     assert read(TODAY + 2).nba_date == "2026-11-02"
 
 
@@ -263,7 +266,7 @@ def test_a_board_the_engine_can_t_price_is_the_board_it_was(espn, monkeypatch):
         raise optimizer_client.unavailable()
 
     monkeypatch.setattr(stream_rank, "roster_prices", cannot)
-    monkeypatch.setattr(svc, "nba_ids_by_espn_id", lambda ids: {1: 1641705})
+    monkeypatch.setattr(identity, "nba_ids_by_espn_id", lambda ids: {1: 1641705})
     full, bare = read(), bare_read()
     p = full.players[0]
     assert (p.avg_points, p.value_source, p.live_season, p.nba_player_id) == (0.0, None, None, 1641705)
@@ -276,5 +279,5 @@ def test_a_board_the_engine_can_t_price_is_the_board_it_was(espn, monkeypatch):
     def down(ids):
         raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr(svc, "nba_ids_by_espn_id", down)
+    monkeypatch.setattr(identity, "nba_ids_by_espn_id", down)
     assert read().players[0].nba_player_id is None

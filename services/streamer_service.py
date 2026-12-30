@@ -12,15 +12,8 @@ from schemas.common import ApiStatus, LeagueInfo
 from services.providers import get_provider_adapter
 from services.player_value_service import PlayerValueService
 from db.base import run_db
-from cv_core.schedule_service import (
-    get_streaming_matchup,
-    get_nba_today,
-    get_remaining_games,
-    get_remaining_game_days,
-    has_remaining_b2b,
-    get_b2b_game_count,
-    get_teams_with_b2b
-)
+from services.sports import BASKETBALL, facts_of
+from cv_core.season_calendar import back_to_back_pairs
 
 if TYPE_CHECKING:
     from services.league_reader import LeagueNow
@@ -38,6 +31,8 @@ class StreamerService:
         scoring = PlayerValueService.scoring_for(league_info, team_id)
         if scoring.is_categories:
             return scoring, None
+        if facts_of(league_info) is not BASKETBALL:
+            return scoring, {}          # no averages of our own
         return scoring, PlayerValueService.avg_points_for(
             scoring, **adapter.player_value_keys(free_agents), days=avg_days
         )
@@ -113,7 +108,9 @@ class StreamerService:
             pricing engine can't answer.
         """
         # The week we are picking for: the current matchup, or week 1 before opening night
-        matchup = get_streaming_matchup()
+        facts = facts_of(league_info)
+        today = facts.today()
+        matchup = facts.streaming_week()
         if not matchup:
             # An empty state, not a failure (offseason / All-Star break): 200 with data: null
             return StreamerResp(
@@ -142,15 +139,15 @@ class StreamerService:
             if mode == StreamerMode.DAILY:
                 # Default to current day; derive effective_date from start_date+index
                 # so game_days filtering is consistent with the explicit targetDay path.
-                # Using date.today() (UTC) would drift from _get_nba_today() (ET) after
+                # Using date.today() (UTC) would drift from the ET fantasy day after
                 # ~7 PM ET (midnight UTC), causing target_day to fall outside game_days.
                 target_day = current_day_index
                 effective_date = start_date + timedelta(days=target_day)
             else:
-                # ET fantasy day, consistent with get_streaming_matchup() above
+                # ET fantasy day, consistent with streaming_week() above
                 # (date.today() is UTC on Railway and drifts after ~7 PM ET) — never
                 # before the week starts, so pre-season values the whole of week 1.
-                effective_date = max(get_nba_today(), start_date)
+                effective_date = max(today, start_date)
 
         # Get teams with B2B games.
         # Daily mode only considers B2Bs that include the pickup day itself.
@@ -161,7 +158,8 @@ class StreamerService:
                 if str(target_day) in team_games and str(target_day + 1) in team_games
             )
         else:
-            teams_with_b2b = get_teams_with_b2b(effective_date)
+            teams_with_b2b = sorted(
+                team for team in matchup["games"] if back_to_back_pairs(facts.days_left(team, effective_date)))
 
         adapter = get_provider_adapter(league_info.provider)
         fa_response = await adapter.get_free_agents(league_info, fa_count, team_id=team_id, league_now=league_now)
@@ -191,8 +189,8 @@ class StreamerService:
 
             # Get team schedule info
             team = fa.team
-            game_days = get_remaining_game_days(team, effective_date)
-            games_remaining = get_remaining_games(team, effective_date)
+            game_days = facts.days_left(team, effective_date)
+            games_remaining = len(game_days)
 
             # Skip players with no remaining games
             if games_remaining == 0:
@@ -208,8 +206,8 @@ class StreamerService:
                     pickup_day=target_day
                 )
             else:
-                team_has_b2b = has_remaining_b2b(team, effective_date)
-                b2b_game_count = get_b2b_game_count(team, effective_date)
+                b2b_days = {day for pair in back_to_back_pairs(game_days) for day in pair}
+                team_has_b2b, b2b_game_count = bool(b2b_days), len(b2b_days)
 
             # Skip non-B2B teams if b2b_only is set
             if b2b_only and not team_has_b2b:
@@ -245,14 +243,14 @@ class StreamerService:
         if streamers:
             from services import stream_rank   # here: it reads daily_actions_service, which reads this module
 
-            nba_id_map = await run_db("streamers.nba_ids", adapter.nba_ids, streamers)
+            nba_id_map = await run_db("streamers.nba_ids", adapter.nba_ids, streamers, facts)
             for s in streamers:
                 s.nba_player_id = nba_id_map.get(adapter.player_value_key(s))
             # The list priced and ordered by the pricing engine, on the features service: what one
             # pickup is expected to score ("Facts in Python, processing in Rust", step 4b;
             # services/stream_rank.py). Raises when the service can't answer (step 7c)
             ranked = await stream_rank.rank(
-                streamers, league_info, team_id=team_id, mode=mode, start=start_date, today=get_nba_today(),
+                streamers, league_info, team_id=team_id, mode=mode, start=start_date, today=today,
                 on_day=effective_date, target_day=target_day if mode == StreamerMode.DAILY else None,
                 value_kind=value_kind, context={"caller": "streamers"},
             )

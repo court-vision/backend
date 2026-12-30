@@ -14,7 +14,7 @@ from cv_core.errors import AppError
 from schemas.availability import TeamAvailabilityResp
 from services.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
 
-from api.deps import OwnedTeamContext, get_owned_team, load_owned_league_info
+from api.deps import OwnedTeamContext, get_owned_team, get_team_of_any_sport, load_owned_league_info
 from core.responses import respond
 from schemas.daily_actions import DailyActionsResp
 from schemas.lineup_editor import (
@@ -39,7 +39,7 @@ async def get_lineup(
                     "expected_scoring_period_id = this day). Omit for today. "
                     "400 SCORING_PERIOD_OUT_OF_RANGE before today or past the season's last day.",
     ),
-    team: OwnedTeamContext = Depends(get_owned_team),
+    team: OwnedTeamContext = Depends(get_team_of_any_sport),
 ):
     """Slots, eligibility, locks and game times for the team's current ESPN day, or a later one."""
     league_info = await load_owned_league_info(team)
@@ -47,14 +47,14 @@ async def get_lineup(
 
 
 @router.get("/{team_id}/lineup/plan", response_model=LineupPlanResp)
-async def get_lineup_plan(team: OwnedTeamContext = Depends(get_owned_team)):
+async def get_lineup_plan(team: OwnedTeamContext = Depends(get_team_of_any_sport)):
     """The fill-only moves Court Vision would make today. Never writes."""
     league_info = await load_owned_league_info(team)
     return respond(await LineupEditorService.plan_today(team, league_info))
 
 
 @router.post("/{team_id}/lineup/moves", response_model=ApplyLineupMovesResp)
-async def apply_lineup_moves(req: ApplyLineupMovesReq, team: OwnedTeamContext = Depends(get_owned_team)):
+async def apply_lineup_moves(req: ApplyLineupMovesReq, team: OwnedTeamContext = Depends(get_team_of_any_sport)):
     """Send slot moves to ESPN as one transaction for the board's day (`expected_scoring_period_id`,
     today or later), then return the re-read board."""
     league_info = await load_owned_league_info(team)
@@ -62,7 +62,7 @@ async def apply_lineup_moves(req: ApplyLineupMovesReq, team: OwnedTeamContext = 
 
 
 @router.get("/{team_id}/actions", response_model=DailyActionsResp)
-async def get_daily_actions(team: OwnedTeamContext = Depends(get_owned_team)):
+async def get_daily_actions(team: OwnedTeamContext = Depends(get_team_of_any_sport)):
     """Today's recommended roster actions (start / IR / pickup), each ready to stage. Never writes."""
     league_info = await load_owned_league_info(team)
     return respond(await DailyActionsService.read(team, league_info, league_now=await league_reader.read(team)))

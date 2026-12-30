@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from api.deps import ensure_team_owned, load_owned_league_info
+from api.deps import ensure_team_owned, load_owned_league_info, refuse_other_sports
 from cv_core.errors import AuthorizationError, ConflictError, NotFoundError
 from cv_core.logging import get_logger
 from core.settings import settings
@@ -135,8 +135,7 @@ class AgentService:
     @staticmethod
     async def create(user_id: int, team_id: Optional[int]) -> AiConversationDetail:
         ensure_access(user_id)
-        if team_id is not None and await run_db("ai.owned_team", ensure_team_owned, team_id, user_id) is None:
-            raise NotFoundError("TEAM_NOT_FOUND", "Team not found")
+        await AgentService._owned_team_or_404(team_id, user_id)
         row = await conversations.create(user_id, team_id)
         return AiConversationDetail(**_summary(row, 0).model_dump(), full=False, history=[])
 
@@ -337,8 +336,12 @@ class AgentService:
 
     @staticmethod
     async def _owned_team_or_404(team_id: Optional[int], user_id: int) -> None:
-        if team_id is not None and await run_db("ai.owned_team", ensure_team_owned, team_id, user_id) is None:
+        if team_id is None:
+            return
+        team = await run_db("ai.owned_team", ensure_team_owned, team_id, user_id)
+        if team is None:
             raise NotFoundError("TEAM_NOT_FOUND", "Team not found")
+        refuse_other_sports(team)
 
     @staticmethod
     async def notes(user_id: int, team_id: Optional[int], include_retired: bool = False) -> list[AiNote]:

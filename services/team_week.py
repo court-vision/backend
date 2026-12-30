@@ -52,7 +52,6 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typestry import features
 
 from api.deps import OwnedTeamContext, load_owned_league_info
-from cv_core import schedule_service
 from cv_core.errors import BadRequestError, ServiceUnavailableError
 from cv_core.logging import get_logger
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
@@ -66,6 +65,7 @@ from services.league_reader import LeagueNow
 from services.lineup_editor_service import LineupEditorService
 from services.lineup_planner import OUT_STATUSES
 from services.matchup_service import MatchupService
+from services.sports import SportFacts, facts_for, facts_of
 
 log = get_logger("team_week")
 
@@ -93,21 +93,18 @@ def facts_in(body: Mapping[str, Any]) -> features.WeekFacts:
     return cast(features.WeekFacts, body)
 
 
-def _day_diff(a: str, b: str) -> int:
-    return (date.fromisoformat(b) - date.fromisoformat(a)).days
-
-
 def later_periods(anchor: Optional[LineupState], dates: Sequence[str]) -> list[tuple[int, int]]:
-    """(day index, ESPN scoring period) of each later day ESPN will answer for: after its today and
-    up to the season's last day."""
+    """(day index, ESPN scoring period) of each later lineup day ESPN will answer for: after its today
+    and up to the season's last day."""
     if anchor is None or anchor.scoring_period_id is None or not anchor.nba_date:
         return []
     current = anchor.current_scoring_period_id if anchor.current_scoring_period_id is not None \
         else anchor.scoring_period_id
     final = anchor.final_scoring_period_id
+    facts, at = facts_of(anchor), date.fromisoformat(anchor.nba_date)
     out = []
     for i, day in enumerate(dates):
-        period = anchor.scoring_period_id + _day_diff(anchor.nba_date, day)
+        period = anchor.scoring_period_id + facts.steps(at, date.fromisoformat(day))
         if period > current and (final is None or period <= final):
             out.append((i, period))
     return out
@@ -253,10 +250,10 @@ async def read_facts(team: OwnedTeamContext) -> Facts:
                  unread=espn and anchor is None)
 
 
-def period_of(day: date) -> Optional[int]:
-    """ESPN's number for a day of the regular season; None on one it has none for."""
+def _period_of(facts: SportFacts, day: date) -> Optional[int]:
+    """ESPN's number for a lineup day of the regular season; None on one it has none for."""
     try:
-        return schedule_service.season_day(day)
+        return facts.period_of(day)
     except FileNotFoundError:
         return None
 
@@ -280,7 +277,7 @@ async def read_ahead(team: OwnedTeamContext, matchup_period: int) -> Facts:
 
     week = dumped(weekly.data)
     dates = [date.fromisoformat(d["date"]) for d in sorted(week["days"], key=lambda d: d["day_index"])]
-    boards = await _boards(team, league_info, [period_of(d) for d in dates], league_now)
+    boards = await _boards(team, league_info, [_period_of(facts_of(league_info), d) for d in dates], league_now)
     body = {"week": week, "live": None, "matchup": dumped(matchup.data),
             "boards": [dumped(b) for b in boards], "today_day": None, "verdicts": []}
     body = await _with_returns(team, await _with_verdicts(team, body))
@@ -299,7 +296,7 @@ async def _with_returns(team: OwnedTeamContext, body: dict[str, Any]) -> dict[st
     """A later week's facts with what being out now says about its days (`availability_service.returns`),
     where we hold no verdict on the day."""
     out, dates = _listed_out(body), sorted(date.fromisoformat(d["date"]) for d in body["week"]["days"])
-    if not out:
+    if not out or not facts_for(body["week"].get("sport")).verdicts:
         return body
     try:
         found = await AvailabilityService.returns(out, dates[0], dates[-1])
@@ -313,7 +310,9 @@ async def _with_returns(team: OwnedTeamContext, body: dict[str, Any]) -> dict[st
 
 async def _with_verdicts(team: OwnedTeamContext, body: dict[str, Any]) -> dict[str, Any]:
     """The facts with our verdicts on both rosters as they are now; the ones they had when they
-    can't be read (none, on a first read)."""
+    can't be read (none, on a first read, and in a sport we hold none for)."""
+    if not facts_for(body["week"].get("sport")).verdicts:
+        return {**body, "verdicts": []}
     days = sorted(body["week"]["days"], key=lambda d: d["day_index"])
     ask = verdict_ask(days, body["boards"], [body["live"], body["matchup"]])
     if ask is None:

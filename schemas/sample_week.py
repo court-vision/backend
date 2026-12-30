@@ -8,9 +8,10 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Literal, Optional, Union
 
-from pydantic import ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 from typestry import features
 
+from cv_core.sports import SportKey
 from schemas.breakout import BreakoutCandidateResp
 from schemas.common import ApiModel, BaseResponse
 from schemas.handed_on import HandedOn
@@ -129,6 +130,13 @@ class SampleBase(ApiModel):
 
 class SampleDeskReq(SampleBase, WeekDeskReq):
     """One ask of the sample desk. `read` changes nothing: the sample never moves on its own."""
+    sport: SportKey = Field(default="nba", description="Whose sample week: football's is the one week, to look at")
+
+    @model_validator(mode="after")
+    def _football_is_to_look_at(self) -> "SampleDeskReq":
+        if self.sport != "nba" and (self.sent or self.period is not None):
+            raise ValueError("the football sample is one week, and takes nothing sent to it")
+        return self
 
 
 class SampleMarketReq(SampleBase, WeekDeskMarketReq):

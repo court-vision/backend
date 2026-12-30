@@ -201,7 +201,7 @@ class TestDailyActionsContract:
                              "roster_version", "scoring_period_id", "nba_date", "value_kind"}
         row = schemas["DailyAction"]["properties"]
         assert set(row) == {"id", "kind", "title", "detail", "player", "counterpart", "moves", "transaction",
-                            "blocked_reason", "game_time_et"}
+                            "blocked_reason", "game_time_et", "game_date"}
         assert row["moves"]["items"]["$ref"].endswith("/LineupMoveResult")
         assert schemas["DailyActionTransaction"]["properties"]["pickup"]["$ref"].endswith("/StreamerPlayerResp")
 

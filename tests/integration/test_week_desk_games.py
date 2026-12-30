@@ -7,11 +7,12 @@ import pytest
 
 from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.teams import NBATeam
+from services.sports import BASKETBALL
 from services.week_desk import _games
 
 pytestmark = pytest.mark.integration
 
-START, END = date(2025, 12, 22), date(2025, 12, 28)
+WEEK = BASKETBALL.days(date(2025, 12, 22), date(2025, 12, 28))
 
 
 @pytest.fixture
@@ -32,11 +33,11 @@ def games(clean_tables):
 
 
 def test_each_team_s_week_from_its_own_side(games):
-    assert _games(["DEN", "LAL"], START, END) == {
+    assert _games(BASKETBALL, ["DEN", "LAL"], WEEK) == {
         "DEN": [{"date": "2025-12-22", "home": False, "opponent": "LAL", "status": "in_progress"},
                 {"date": "2025-12-28", "home": True, "opponent": "SAS", "status": "scheduled"}],
         "LAL": [{"date": "2025-12-22", "home": True, "opponent": "DEN", "status": "in_progress"}]}
 
 
 def test_a_team_with_no_games_and_one_nobody_knows_have_none(games):
-    assert _games(["XXX"], START, END) == {"XXX": []}
+    assert _games(BASKETBALL, ["XXX"], WEEK) == {"XXX": []}
