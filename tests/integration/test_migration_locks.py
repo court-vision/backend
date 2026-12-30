@@ -69,15 +69,41 @@ def _row(sql: str):
     return db.execute_sql(sql).fetchone()
 
 
-def test_a_start_that_was_killed_holds_nobody_up(migration):
-    db.execute_sql("INSERT INTO public.yoyo_lock (locked, ctime, pid) VALUES (1, now(), 12345)")     # what yoyo leaves then
+def _yoyos_own_row() -> None:
+    db.execute_sql("INSERT INTO public.yoyo_lock (locked, ctime, pid) VALUES (1, now(), 12345)")
+
+
+def test_a_start_that_was_killed_holds_nobody_up(migration, monkeypatch):
+    monkeypatch.setattr(migrate, "ROW_TIMEOUT", 0.2)
+    _yoyos_own_row()                                # what is left then
     assert migrate.apply_migrations(URL) == [ID]
     assert _column() and _row("SELECT 1 FROM public.yoyo_lock") is None
 
 
+def test_one_without_the_start_lock_is_waited_for_too(migration):
+    _yoyos_own_row()                                # `yoyo apply` by hand, still at it
+    other, seen = psycopg2.connect(URL), []
+
+    def done():
+        with other, other.cursor() as cur:
+            cur.execute("SELECT count(*) FROM information_schema.columns WHERE column_name = 'a_test_column'")
+            seen.append(cur.fetchone()[0])
+            cur.execute("DELETE FROM public.yoyo_lock")
+
+    finishes = threading.Timer(1.5, done)
+    finishes.start()
+    try:
+        assert migrate.apply_migrations(URL) == [ID]
+    finally:
+        finishes.join()
+        other.close()
+    assert seen == [0]                              # nothing was changed before it was done
+
+
 def test_a_start_waits_for_the_one_before_it(migration, monkeypatch):
     monkeypatch.setattr(migrate, "START_LOCK_TIMEOUT", "300ms")
-    db.execute_sql("INSERT INTO public.yoyo_lock (locked, ctime, pid) VALUES (1, now(), 12345)")
+    monkeypatch.setattr(migrate, "ROW_TIMEOUT", 0.2)
+    _yoyos_own_row()
     other = psycopg2.connect(URL)
     try:
         with other.cursor() as cur:

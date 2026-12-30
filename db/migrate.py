@@ -9,6 +9,7 @@ from pathlib import Path
 
 from yoyo import get_backend, read_migrations
 from yoyo.connections import parse_uri
+from yoyo.exceptions import LockTimeout
 
 from cv_core.logging import get_logger
 
@@ -33,9 +34,11 @@ LOCK_TIMEOUT = "5s"
 
 # One start migrates at a time. yoyo's own lock is a row that says so, and a start that is killed halfway leaves it behind:
 # every later one then gives up on it until somebody empties the table by hand. This one belongs to the connection that
-# migrates, so it goes when the process does, and whoever holds it knows that a row it finds is nobody's.
+# migrates, so it goes when the process does, and whoever holds it knows that a row that stays is nobody's. Somebody can still
+# be behind a row without this lock: `yoyo apply` by hand, or a build from before it. So a row has some seconds to go by itself.
 START_LOCK = (0x43564D47, 0)         # "CVMG", in the space that core/locks.py describes
-START_LOCK_TIMEOUT = "10s"
+START_LOCK_TIMEOUT = "40s"
+ROW_TIMEOUT = 30
 
 log = get_logger()
 
@@ -53,9 +56,11 @@ def _only_one(backend) -> None:
     backend.execute(f"SET lock_timeout = '{START_LOCK_TIMEOUT}'")
     backend.execute("SELECT pg_advisory_lock(%d, %d)" % START_LOCK)
     backend.execute(f"SET lock_timeout = '{LOCK_TIMEOUT}'")
-    left = backend.execute(f"SELECT pid, ctime FROM {backend.lock_table_quoted}").fetchone()
-    if left is not None:
-        log.warning("migrations_were_cut_short", pid=left[0], since=str(left[1]))
+    try:
+        with backend.lock(timeout=ROW_TIMEOUT):
+            pass
+    except LockTimeout as e:
+        log.warning("migrations_were_cut_short", waited_s=ROW_TIMEOUT, said=str(e))
         backend.break_lock()
 
 
