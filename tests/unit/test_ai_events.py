@@ -14,6 +14,7 @@ import pytest
 
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
+from services import checkin_flow
 from services.ai import agent, checkins, conversations, events, spend
 
 pytestmark = [pytest.mark.unit]
@@ -278,8 +279,8 @@ def receiving(on, monkeypatch):
     state = SimpleNamespace(rows=rows, found=found, rosters={23: frozenset({1628973}), 24: frozenset({7})},
                             recorded=[], kicked=[], asked=[], new=1)
 
-    async def live(team_ids=None):
-        return [r for r in state.rows if team_ids is None or r.team_id_id in team_ids]
+    async def live(team_id):
+        return next((r for r in state.rows if r.team_id_id == team_id), None)
 
     async def facts(availability, news, now):
         state.asked.append((availability, news))
@@ -314,59 +315,51 @@ def receiving(on, monkeypatch):
 
 
 class TestReceive:
-    def test_each_fact_is_an_event_on_the_teams_that_roster_the_player(self, receiving):
-        out = run(events.receive([(1628973, TUE)], [9], et(TUE, 18, 5)))
+    def test_each_fact_about_a_player_on_the_roster_is_the_team_s_event(self, receiving):
+        out = run(events.receive(23, [(1628973, TUE)], [9], et(TUE, 18, 5)))
         assert receiving.asked == [([(1628973, TUE)], [9])]
-        assert receiving.recorded == [(23, TUE, [1628973])]       # team 24 rosters neither
+        assert receiving.recorded == [(23, TUE, [1628973])]       # the other fact is about no one of theirs
         assert receiving.kicked == [23]
-        assert (out["teams"], out["facts"], out["recorded"]) == (2, 2, 1)
+        assert (out["facts"], out["recorded"]) == (2, 1)
         assert [s.checkin_id for s in out["started"]] == [80]
 
-    def test_a_look_at_one_team_records_on_that_team_alone(self, receiving):
-        """What its Team object heard (services/team_flow.py): each team that rosters the player is told by itself."""
-        receiving.rosters[24] = frozenset({1628973})
-        out = run(events.receive([(1628973, TUE)], [9], et(TUE, 18, 5), team_id=24))
-        assert receiving.recorded == [(24, TUE, [1628973])] and receiving.kicked == [24] and out["teams"] == 1
+    def test_facts_about_no_one_on_the_roster_record_nothing(self, receiving):
+        # The roster the data platform read was a little older than ESPN's
+        out = run(events.receive(24, [(1628973, TUE)], [9], et(TUE, 18, 5)))
+        assert receiving.recorded == [] and receiving.kicked == [] and (out["facts"], out["recorded"]) == (2, 0)
 
     def test_an_event_already_recorded_kicks_no_one(self, receiving):
         receiving.new = 0
-        out = run(events.receive([(1628973, TUE)], [], et(TUE, 18, 5)))
+        out = run(events.receive(23, [(1628973, TUE)], [], et(TUE, 18, 5)))
         assert receiving.kicked == [] and out["recorded"] == 0
 
-    def test_a_roster_espn_won_t_serve_records_nothing_for_that_team(self, receiving):
+    def test_a_roster_espn_won_t_serve_records_nothing(self, receiving):
         receiving.rosters = {}
-        out = run(events.receive([(1628973, TUE)], [9], et(TUE, 18, 5)))
+        out = run(events.receive(23, [(1628973, TUE)], [9], et(TUE, 18, 5)))
         assert receiving.recorded == [] and out["recorded"] == 0
 
     def test_off_nothing_is_read_or_recorded(self, receiving, monkeypatch):
         monkeypatch.setattr(settings, "autopilot_enabled", False)
-        out = run(events.receive([(1628973, TUE)], [9], et(TUE, 18, 5)))
+        out = run(events.receive(23, [(1628973, TUE)], [9], et(TUE, 18, 5)))
         assert out["off"] is True and receiving.asked == [] and receiving.recorded == []
-        # Every stored roster goes, so nothing starts the job again until the teams' looks read them
+        # Every stored roster goes, so no team hears anything until its look reads it again
         assert receiving.dropped == ["all"]
 
-    def test_a_listening_team_the_server_won_t_run_has_its_stored_roster_dropped(self, receiving, monkeypatch):
+    def test_a_listening_team_the_server_won_t_run_has_its_stored_roster_dropped(self, receiving):
         receiving.rows[1].user_id_id = 77                          # team 24's owner has no CV AI access
-        out = run(events.receive([(1641705, TUE)], [], et(TUE, 18, 5)))
-        assert out["teams"] == 1 and receiving.dropped == [[24]]
+        out = run(events.receive(24, [(1641705, TUE)], [], et(TUE, 18, 5)))
+        assert receiving.dropped == [[24]] and receiving.asked == [] and out["recorded"] == 0
 
-    def test_a_team_that_does_not_listen_has_nothing_to_drop(self, receiving):
-        receiving.rows[0].ai_rows = ["lineup"]                     # team 23 doesn't listen, and its owner
-        receiving.rows[0].user_id_id = 77                          # has no access: it was never stored
-        run(events.receive([(1641705, TUE)], [], et(TUE, 18, 5)))
-        assert receiving.dropped == [[]]
-
-    def test_an_empty_post_reads_nothing(self, receiving):
-        out = run(events.receive([], [], et(TUE, 18, 5)))
-        assert receiving.asked == [] and out["teams"] == 2
-
-    def test_a_team_below_ai_on_late_scratches_hears_nothing(self, receiving):
+    @pytest.mark.parametrize("owner", [42, 77])
+    def test_a_team_below_ai_on_late_scratches_hears_nothing_and_has_nothing_to_drop(self, receiving, owner):
         receiving.rows[0].ai_rows = ["lineup"]                     # team 23: lineup at AI, late scratches not
-        out = run(events.receive([(1628973, TUE)], [9], et(TUE, 18, 5)))
-        assert out["teams"] == 1 and receiving.recorded == [] and receiving.kicked == []
-        receiving.rows[1].autopilot = False                        # team 24 too: no one listens, nothing is read
-        out = run(events.receive([(1628973, TUE)], [9], et(TUE, 18, 5)))
-        assert out["teams"] == 0 and receiving.asked == [([(1628973, TUE)], [9])]
+        receiving.rows[0].user_id_id = owner
+        run(events.receive(23, [(1628973, TUE)], [9], et(TUE, 18, 5)))
+        assert receiving.asked == receiving.recorded == receiving.kicked == receiving.dropped == []
+
+    def test_a_team_whose_check_ins_are_off_hears_nothing(self, receiving):
+        run(events.receive(25, [(1628973, TUE)], [9], et(TUE, 18, 5)))
+        assert receiving.asked == receiving.recorded == receiving.dropped == []
 
 
 # ------------------------------- the roster read ------------------------------- #
@@ -463,7 +456,7 @@ class TestRoster:
         assert len(stored) == 2
         assert run(events.roster_ids(23, 42)) == frozenset({1641705})
         # A roster no longer stored (dropped while the team couldn't run) is read at the next look
-        # though this worker's cached read is fresh: the bus reads the stored one
+        # though this worker's cached read is fresh: the stored one says what the team hears
         down.clear()
         events.forget_roster(23)
         run(events.refresh_roster(23, 42))
@@ -473,16 +466,14 @@ class TestRoster:
         run(events.refresh_roster(23, 42))
         assert len(stored) == 4
 
-    @pytest.mark.parametrize("migration, function", [
-        ("0075__events_only_when_due.sql", "FUNCTION ops.news_item_players_stored"),
-        ("0083__polls_and_teams_in_flows.sql", "FUNCTION usr.dime_teams_of_news")])
-    def test_the_migrations_find_dime_s_news_by_the_kinds_and_freshness_read_here(self, migration, function):
-        """Migration 0075's trigger and 0083's function repeat NEWS_KINDS and NEWS_FRESH in SQL: a change
-        to one alone would start a look for news it ignores, or miss news it reads."""
+    def test_the_migration_finds_dime_s_news_by_the_kinds_and_freshness_read_here(self):
+        """Migration 0083's function repeats NEWS_KINDS and NEWS_FRESH in SQL: a change to one alone would
+        start a look for news it ignores, or miss news it reads."""
         import pathlib
         import re
-        sql = (pathlib.Path(__file__).resolve().parents[2] / "migrations" / migration).read_text()
-        body = sql[sql.index(function):]
+        migrations = pathlib.Path(__file__).resolve().parents[2] / "migrations"
+        sql = (migrations / "0083__polls_and_teams_in_flows.sql").read_text()
+        body = sql[sql.index("FUNCTION usr.dime_teams_of_news"):]
         body = body[:body.index("$$;")]
         kinds = re.search(r"\w\.kind IN \(([^)]*)\)", body).group(1)
         assert tuple(k.strip().strip("'") for k in kinds.split(",")) == events.NEWS_KINDS
@@ -506,7 +497,20 @@ def starting(on, monkeypatch):
         state.cancelled.append(reservation_id)
 
     async def claim(team_id, user_id, kind, nba_date, due_at, *, manual, now, state="running", reason=None):
+        state_.row = SimpleNamespace(id=7, team_id_id=team_id, user_id_id=user_id, kind=kind, nba_date=nba_date,
+                                     manual=manual, conversation_id_id=31, runs=1)
         return 7
+
+    state_ = state
+
+    async def events_of(checkin_id):
+        return list(state.taken)
+
+    async def keep(conversation_id, hold):
+        return True
+
+    async def hand_over(checkin_id, reservation_id):
+        await checkins._go(state.row, reservation_id, retried=True)
 
     async def take(team_id, checkin_id, now=None, *, row):
         state.take_rows.append(row)
@@ -522,7 +526,7 @@ def starting(on, monkeypatch):
     async def conv_claim(conversation_id, user_id, hold):
         return True
 
-    async def conv_release(conversation_id):
+    async def conv_release(conversation_id, *, unless_pending=False):
         pass
 
     async def attach(checkin_id, conversation_id):
@@ -533,14 +537,15 @@ def starting(on, monkeypatch):
             raise state.header_error
         return "[header]"
 
-    async def settle(checkin_id, st, reason, turn_id, cost, now):
+    async def settle(checkin_id, st, reason, turn_id, cost, now, *, run=0):
         state.settled.append((checkin_id, st, reason))
 
     async def autopilot_row(team_id):
         return state.autopilot
 
-    async def fake_run(turn, header_line, checkin_id, team_id, kind):
+    async def fake_run(turn, header_line, checkin_id, team_id, kind, *, retried):
         state.launched.append(turn)
+        return "done"
 
     monkeypatch.setattr(spend, "reserve_autopilot", reserve)
     monkeypatch.setattr(spend, "cancel", cancel)
@@ -555,15 +560,14 @@ def starting(on, monkeypatch):
     monkeypatch.setattr(checkins, "_settle", settle)
     monkeypatch.setattr(checkins, "_autopilot_row", autopilot_row)
     monkeypatch.setattr(checkins, "_run", fake_run)
+    monkeypatch.setattr(checkins, "_events_of", events_of)
+    monkeypatch.setattr(conversations, "keep", keep)
+    monkeypatch.setattr(checkin_flow, "hand_over", hand_over)
     return state
 
 
 def _start(kind):
-    async def go():
-        out = await checkins._start(23, 42, kind, TUE, et(TUE, 15), manual=False, now=et(TUE, 15))
-        await asyncio.sleep(0)
-        return out
-    return run(go())
+    return run(checkins._start(23, 42, kind, TUE, et(TUE, 15), manual=False, now=et(TUE, 15)))
 
 
 EVENT_ROW = SimpleNamespace(summary="Josh Hart cleared to play for Tue Nov 10", player_id=1628404)

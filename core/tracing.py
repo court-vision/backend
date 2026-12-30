@@ -7,9 +7,8 @@ two destinations:
 
 - always, `RequestRollup` (core/request_timing.py), which collects each
   request's spans and passes the finished request to `sink`: a point of the
-  metric `api.request` (services/request_metrics.py), and one row in
-  ops.request_timings (services/request_timings.py) until the data-platform
-  dashboard's Latency page has read the points for a day;
+  metric `api.request` (services/request_metrics.py), which the data-platform
+  dashboard's Latency page reads;
 - when Railway tracing is on for the service (Railway then sets
   OTEL_EXPORTER_OTLP_ENDPOINT on the next deploy), a batch exporter to
   Railway's collector, for each traced request's waterfall on its Traces page.
@@ -45,7 +44,8 @@ from opentelemetry.trace import SpanKind
 from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from cv_core.correlation_middleware import QUIET_PATHS, route_template
+from cv_core.correlation_middleware import route_template
+from metrics_client.asgi import QUIET
 from core.app_map_crawl import APP_MAP_CRAWL_HEADER
 from core.middleware import cors_allows
 from core.request_timing import (BUCKET_ATTR, CRAWL_ATTR, DESK_ATTR, REQUEST_ATTR, USER_ATTR, WHO_ATTR, RequestRollup,
@@ -53,7 +53,7 @@ from core.request_timing import (BUCKET_ATTR, CRAWL_ATTR, DESK_ATTR, REQUEST_ATT
 
 tracer = trace.get_tracer("court-vision.api")
 
-_installed = False
+_rollup: Optional[RequestRollup] = None     # once the provider is installed
 _exporting = False
 
 _STATEMENT_MAX = 2000
@@ -132,15 +132,16 @@ class _RequestSampler(Sampler):
 
 def init_tracing(sink: RequestSink, *, service_name: str, version: str, database: Any = None) -> bool:
     """Install the tracer provider (once per process). Returns True when it did."""
-    global _installed, _exporting
-    if _installed:
+    global _rollup, _exporting
+    if _rollup is not None:
         return False
 
     attributes = {"service.version": os.environ.get("OTEL_SERVICE_VERSION") or version}
     if not os.environ.get("OTEL_SERVICE_NAME"):
         attributes["service.name"] = service_name
     provider = TracerProvider(resource=Resource.create(attributes), sampler=_RequestSampler())
-    provider.add_span_processor(RequestRollup(sink))
+    rollup = RequestRollup(sink)
+    provider.add_span_processor(rollup)
 
     if os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT") or os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -153,7 +154,7 @@ def init_tracing(sink: RequestSink, *, service_name: str, version: str, database
     if database is not None:
         trace_queries(database)
     _trace_redis()
-    _installed = True
+    _rollup = rollup
     return True
 
 
@@ -242,10 +243,10 @@ class RequestSpanMiddleware:
     Continues the trace Railway's edge started when the request carries a
     `traceparent`. The route template (`/v1/players/{player_id}/stats`) and the
     status are set when the response is done, and so is who asked (`person`).
-    Liveness and health polls and CORS preflights get no span. Each answer says its key and our time to its
+    What gofer asks to know how we are (`QUIET`) and CORS preflights get no span. Each answer says its key and our time to its
     first byte in `Server-Timing` (`timing_headers`). A request from the app
     map's crawl is traced but not timed: its span says so (`CRAWL_ATTR`), which
-    leaves it out of ops.request_timings, and its answer has no key for a
+    leaves it out of what is measured, and its answer has no key for a
     browser's half to come back with.
     """
 
@@ -254,7 +255,7 @@ class RequestSpanMiddleware:
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if (scope["type"] != "http" or scope.get("method") == "OPTIONS"
-                or scope.get("path") in QUIET_PATHS):
+                or scope.get("path") in QUIET):
             await self.app(scope, receive, send)
             return
 

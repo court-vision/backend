@@ -4,7 +4,7 @@ key is taken (api.deps.signed_in_user). Against the real tables: tests/integrati
 import pytest
 from fastapi.testclient import TestClient
 
-from core import guests as guest_key
+from core import guests as guest_key, rate_limit
 from core.rate_limit import limiter
 from cv_core.errors import BadRequestError, ProviderAuthError, ProviderTimeout
 from schemas.common import ApiStatus
@@ -24,7 +24,8 @@ LEAGUE = {"settings": {"name": " Corner Office "},
 
 
 @pytest.fixture(autouse=True)
-def fresh_limits():
+def fresh_limits(monkeypatch):
+    monkeypatch.setattr(rate_limit, "guest_counts", rate_limit.GuestCounts("memory://"))
     limiter.reset()
     yield
     limiter.reset()
@@ -94,6 +95,7 @@ def test_the_whole_api_route_by_route(guest):
         "DELETE /v1/internal/guest",
         "GET /v1/internal/matchups/live/{team_id}",
         "GET /v1/internal/matchups/past-weeks/{team_id}",
+        "GET /v1/internal/matchups/upcoming-weeks/{team_id}",
         "GET /v1/internal/streamers/breakout",
         "GET /v1/internal/teams/",
         "GET /v1/internal/teams/overview",

@@ -11,12 +11,10 @@ numbers themselves are the service's, checked in the features repo (`fantasy/tes
 """
 
 import json
-from collections import deque
 from datetime import date
 
 import httpx
 import pytest
-from metrics_client import recording
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
@@ -28,13 +26,13 @@ from db import base as db_base
 from services import draft_board_engine as board_engine
 from services import draft_recap_engine as engine
 from services import optimizer_client as oc
-from services import optimizer_shadows
 from services.draft_board_service import BoardSession
 from services.draft_recap import RecapPick
 from services.draft_recap_service import DraftRecapService
 from services.scoring.resolver import resolve_scoring
 
 from tests import features_standin
+from tests.features_standin import unanswered
 from tests.unit.test_draft_board_engine import (
     GUARD,
     ROOKIE,
@@ -266,7 +264,7 @@ def _seats(*changed) -> list[dict]:
 ])
 def test_an_answer_that_seats_the_room_wrongly_is_never_laid_out(wrong):
     with pytest.raises(ValueError):
-        engine.response_of(resolve_scoring(league()), room(), facts(), picks(), answer(**wrong))
+        engine.check(room(), picks(), answer(**wrong))
 
 
 def test_with_no_slot_of_mine_my_seat_is_the_one_whose_picks_are_mine():
@@ -274,9 +272,9 @@ def test_with_no_slot_of_mine_my_seat_is_the_one_whose_picks_are_mine():
     resp = engine.response_of(resolve_scoring(league()), room(my_slot=None), facts(), picks(), answer())
     assert [s.slot for s in resp.seats if s.is_me] == [1]
 
+    engine.check(room(my_slot=None), picks(), answer())
     with pytest.raises(ValueError):
-        engine.response_of(resolve_scoring(league()), room(my_slot=None), facts(), picks(),
-                           answer(seats=_seats((1, {"is_me": False}))))
+        engine.check(room(my_slot=None), picks(), answer(seats=_seats((1, {"is_me": False}))))
 
 
 def test_a_room_with_no_pick_says_so():
@@ -295,7 +293,7 @@ def test_an_answer_about_another_pick_is_never_laid_out(wrong):
     found = answer()
     found["picks"][0] = wrong
     with pytest.raises(ValueError):
-        engine.response_of(resolve_scoring(league()), room(), facts(), picks(), found)
+        engine.check(room(), picks(), found)
 
 
 # ---- the whole trip, and the Python behind it ---------------------------------------------------
@@ -303,10 +301,9 @@ def test_an_answer_about_another_pick_is_never_laid_out(wrong):
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up, an empty dashboard queue, and the room's reads stubbed."""
+    """The service set up, and the room's reads stubbed."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
 
     async def run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
@@ -320,10 +317,6 @@ def recap(**fields):
     return run(DraftRecapService.get_recap(resolve_scoring(league()), room(**fields)))
 
 
-def shadow_rows():
-    return [(r["endpoint"], r["outcome"]) for r in optimizer_shadows._take(10)]
-
-
 def unavailable() -> None:
     """The recap ends in the error the app answers 503 with."""
     with pytest.raises(ServiceUnavailableError) as raised:
@@ -331,7 +324,7 @@ def unavailable() -> None:
     assert raised.value.error_code == "PRICING_UNAVAILABLE" and raised.value.status_code == 503
 
 
-def test_the_recap_is_the_services_answer(service):
+def test_the_recap_is_the_services_answer(service, measured):
     asked = features_standin.stand_in(service, {features.DRAFT_RECAP: answer()})
     with capture_logs() as logs:
         resp = recap()
@@ -343,7 +336,7 @@ def test_the_recap_is_the_services_answer(service):
     assert resp.meta.graded_by == "market_value_over_slot"
     events = [entry["event"] for entry in logs]
     assert "optimizer_answered" in events and "optimizer_answer_failed" not in events
-    assert shadow_rows() == []
+    assert unanswered(measured) == []
 
 
 @pytest.mark.parametrize("failure", [
@@ -354,7 +347,7 @@ def test_the_recap_is_the_services_answer(service):
     httpx.HTTPStatusError("400", request=httpx.Request("POST", "http://features.test/v1/draft/recap"),
                           response=httpx.Response(400, json={"error": "no", "code": "DRAFT_BAD_REQUEST"})),
 ])
-def test_a_recap_the_service_cant_work_out_is_an_error(service, failure):
+def test_a_recap_the_service_cant_work_out_is_an_error(service, failure, measured):
     """No route, a slow answer, an in-season board with no engine state, a request it refuses: none
     is worked out here."""
     features_standin.stand_in(service, {features.DRAFT_RECAP: failure})
@@ -363,7 +356,7 @@ def test_a_recap_the_service_cant_work_out_is_an_error(service, failure):
 
     [failed] = [entry for entry in logs if entry["event"] == "optimizer_answer_failed"]
     assert failed["endpoint"] == "draft_recap" and failed["session_id"] == 7
-    assert shadow_rows() == [("draft_recap", "failed")]
+    assert unanswered(measured) == [("draft_recap", "failed")]
 
 
 @pytest.mark.parametrize("broken", [
@@ -375,14 +368,26 @@ def test_a_recap_the_service_cant_work_out_is_an_error(service, failure):
     {"graded_by": None},
     {"unscored": None},
 ])
-def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken):
+def test_an_answer_that_cant_be_laid_out_is_an_error(service, broken, measured):
     features_standin.says(service, answer(**broken))
-    with capture_logs() as logs, recording() as points:
+    with capture_logs() as logs:
         unavailable()
 
     assert "optimizer_answer_failed" in [entry["event"] for entry in logs]
-    assert [(point["subject"], point["outcome"]) for point in points] == [("draft_recap", "failed")]    # and no success before it
-    assert shadow_rows() == [("draft_recap", "failed")]
+    assert [(point["subject"], point["outcome"]) for point in measured] == [("draft_recap", "failed")]  # and no success before it
+
+
+def test_a_slip_of_ours_in_the_layout_is_an_error_and_no_failure_of_the_service(service, measured):
+    def slip(*args):
+        raise KeyError("names")
+
+    features_standin.stand_in(service, {features.DRAFT_RECAP: answer()})
+    service.setattr(engine, "response_of", slip)
+    with capture_logs() as logs:
+        unavailable()
+
+    assert [entry["error"] for entry in logs if entry["event"] == "optimizer_answer_failed"] == ["KeyError"]
+    assert [(point["subject"], point["outcome"]) for point in measured] == [("draft_recap", "ok")]
 
 
 def test_without_the_service_set_up_the_recap_is_an_error_and_nobody_is_asked(service):

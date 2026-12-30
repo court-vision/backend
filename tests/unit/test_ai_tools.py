@@ -313,7 +313,8 @@ def owns_22(monkeypatch):
     provider_calls = []
 
     def owned(team_id, user_id):
-        return SimpleNamespace(team_id=team_id, user_id=user_id) if (team_id, user_id) == (22, 42) else None
+        return (SimpleNamespace(team_id=team_id, user_id=user_id, league=None)
+                if (team_id, user_id) == (22, 42) else None)
 
     async def league_info(team):
         provider_calls.append(("credentials", team.team_id))
@@ -368,7 +369,7 @@ class TestAgentTeamTools:
         )
         seen = []
 
-        async def matchup(user_id, team_id, window):
+        async def matchup(user_id, team_id, window, *, league_now=None):
             seen.append((user_id, team_id, window))
             return SimpleNamespace(data=md, message="ok")
         monkeypatch.setattr(MatchupService, "get_matchup_by_team_id", staticmethod(matchup))
@@ -399,7 +400,7 @@ class TestAgentTeamTools:
             opponent_team=SimpleNamespace(team_name="Theirs", current_score=390.0, projected_score=960.0, roster=[]),
         )
 
-        async def matchup(user_id, team_id, window):
+        async def matchup(user_id, team_id, window, *, league_now=None):
             return SimpleNamespace(data=md, message="ok")
 
         asked = []
@@ -465,7 +466,7 @@ class TestAgentTeamTools:
 
     def test_limits_are_validated(self, owns_22):
         assert _agent("get_free_agents", {"team_id": 22, "limit": 500}).is_error
-        assert _agent("get_game_log", {"player_id": 1, "games": 50}).is_error
+        assert _agent("get_game_log", {"player_id": 1, "games": 83}).is_error
 
 
 def _movement_resp(metric):
@@ -600,13 +601,13 @@ class TestFantasyTools:
 
         async def owned(ctx, team_id):
             seen["owned"] = (ctx.user_id, team_id)
-            return SimpleNamespace(team_id=team_id), SimpleNamespace(provider="espn")
+            return SimpleNamespace(team_id=team_id, league=None), SimpleNamespace(provider="espn")
 
-        async def project(user_id, team, league_info, args):
+        async def project(user_id, team, league_info, args, *, league_now=None):
             seen["project"] = (user_id, team.team_id, args)
             return {"before": {"you": 1.0}}
 
-        async def plan(user_id, team, league_info, args):
+        async def plan(user_id, team, league_info, args, *, league_now=None):
             seen["plan"] = (user_id, team.team_id, args)
             return {"plan": []}
         monkeypatch.setattr(tools, "_owned", owned)
@@ -646,7 +647,7 @@ class TestProposeMove:
 
         async def owned(ctx, team_id):
             seen["owned"] = (ctx.user_id, team_id)
-            return SimpleNamespace(team_id=team_id), SimpleNamespace(provider="espn")
+            return SimpleNamespace(team_id=team_id, league=None), SimpleNamespace(provider="espn")
 
         async def propose(user_id, conversation_id, team, league_info, args, *, shadow=False):
             seen["propose"] = (user_id, conversation_id, team.team_id, args)
@@ -664,7 +665,7 @@ class TestProposeMove:
 
     def test_it_needs_a_conversation_a_user_and_a_move(self, monkeypatch):
         async def owned(ctx, team_id):
-            return SimpleNamespace(team_id=team_id), SimpleNamespace(provider="espn")
+            return SimpleNamespace(team_id=team_id, league=None), SimpleNamespace(provider="espn")
         monkeypatch.setattr(tools, "_owned", owned)
 
         out = asyncio.run(tools.run_tool("propose_move", {"team_id": 7, "add": 1, "reason": "4 games"},
@@ -706,9 +707,9 @@ class TestLineupTools:
             if ctx is None:
                 raise tools.AppError("AI_NO_CALLER", "This lookup needs a signed-in user")
             seen["owned"] = (ctx.user_id, team_id)
-            return SimpleNamespace(team_id=team_id), SimpleNamespace(provider="espn")
+            return SimpleNamespace(team_id=team_id, league=None), SimpleNamespace(provider="espn")
 
-        async def read(team, league_info, args):
+        async def read(team, league_info, args, league_now=None):
             seen["read"] = (team.team_id, args.day)
             return {"team_id": team.team_id, "players": []}
 

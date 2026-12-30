@@ -99,10 +99,10 @@ def _fake(monkeypatch, listed, *, acq=GAME_DAY_ADDS):
                              ParsedEntry(103, "Hurt", "DEN", 13, (11, 12, 13), True, "OUT", False))),
                (2, "Bricks", (ParsedEntry(201, "Other", "ATL", 11, (11, 12), False, "ACTIVE", False),))]
 
-    async def read(league_info):
+    async def read(league_info, league_now=None):
         return payload
 
-    async def free(league_info, count=lvs.FREE_AGENTS_READ):
+    async def free(league_info, count=lvs.FREE_AGENTS_READ, league_now=None):
         return listed
 
     async def direct(name, fn, *args, **kwargs):

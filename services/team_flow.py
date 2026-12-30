@@ -8,9 +8,9 @@ the team, which holds when its check-ins are looked at next and what has come in
 
 A look records the verdicts and news it is given as the team's events (services/ai/events.py), starts the
 check-in that is due (services/ai/checkins.py), which takes them, and answers when to look next: the next
-check-in's opening, or, while one runs, the time it is given up on. A check-in goes on in this service for
-minutes after the look has answered, so its end is told rather than waited for. A check-in whose process
-died tells no one: the look at its stale time fails it, and what waited for it goes then.
+check-in's opening, or, while one runs, the time it is given up on. The check-in itself is a flow of its own
+(services/checkin_flow.py) that takes up to minutes, so its end is told rather than waited for. One that no
+run brings to its end tells no one: the look at its stale time fails it, and what waited for it goes then.
 """
 
 from __future__ import annotations
@@ -56,11 +56,10 @@ async def look(team_id: int, req: LookAtTeam) -> TeamAnswer:
         await ask_flow.freed(team_id, checkin_id)
     if req.verdicts or req.news:
         # Before the schedule's turn, so a check-in that is due anyway takes them
-        got = await events.receive([(v.player_id, v.game_date) for v in req.verdicts], req.news, _now(),
-                                   team_id=team_id)
+        got = await events.receive(team_id, [(v.player_id, v.game_date) for v in req.verdicts], req.news, _now())
         did.append("events are off" if got["off"] else f"recorded {got['recorded']} event(s)")
         did += [f"started a {s.kind} check-in" for s in got["started"]]
-    out = await checkins.run_due(team_ids=[team_id])
+    out = await checkins.run_due(team_id)
     did += [f"started a {s.kind} check-in" for s in out["started"]]
     if out["missed"] or out["skipped"]:
         did.append(f"{out['missed']} missed, {out['skipped']} skipped")

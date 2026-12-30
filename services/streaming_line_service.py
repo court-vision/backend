@@ -26,7 +26,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from typestry import features
 
@@ -40,6 +40,9 @@ from services import league_values as lv
 from services import league_values_service as lvs
 from services import streaming_line as sl
 from services.lineup_planner import ACTIVE_SLOT_IDS, IR_SLOT_ID
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 log = get_logger("streaming_line")
 
@@ -176,7 +179,8 @@ def notes_for(snapshot_as_of, listed, acq, season_left, asked_adds, incomplete, 
 
 async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optional[str] = None,
                          first_matchup: Optional[int] = None, last_matchup: Optional[int] = None,
-                         today: Optional[date] = None, now: Optional[datetime] = None) -> dict[str, Any]:
+                         today: Optional[date] = None, now: Optional[datetime] = None,
+                         league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """Your players against the streaming line over a window of matchups (see the module
     docstring)."""
     from services import roster_protection
@@ -191,7 +195,8 @@ async def streaming_line(team_id: int, league_info: LeagueInfo, *, window: Optio
     )
 
     lps.ensure_espn(league_info)
-    payload, listed = await asyncio.gather(lps.read_points_league(league_info), lvs.read_free_agents(league_info))
+    payload, listed = await asyncio.gather(lps.read_points_league(league_info, league_now=league_now),
+                                           lvs.read_free_agents(league_info, league_now=league_now))
     today = today or fantasy_today()
     now = now or datetime.now(timezone.utc)
 

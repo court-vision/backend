@@ -50,7 +50,7 @@ class NBAApiExtractor:
         Returns:
             List of dicts with keys: game_id, game_status, period, game_clock
         """
-        from nba_api.live.nba.endpoints import scoreboard as live_scoreboard
+        from nba_api.live.nba.endpoints import scoreboard as live_scoreboard  # noqa: TID251 the NBA's client
 
         date_str = game_date.isoformat()
         self.log.debug("scoreboard_games_start", game_date=date_str)
@@ -115,7 +115,7 @@ class NBAApiExtractor:
         Returns:
             Game dict with homeTeam/awayTeam player arrays, or None if not found
         """
-        from nba_api.live.nba.endpoints import boxscore as live_boxscore
+        from nba_api.live.nba.endpoints import boxscore as live_boxscore  # noqa: TID251 the NBA's client
 
         self.log.debug("live_box_score_start", game_id=game_id)
 

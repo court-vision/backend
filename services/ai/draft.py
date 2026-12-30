@@ -900,7 +900,7 @@ async def start(user_id: int, room: OwnedDraftSessionContext, kind: str, *, seat
         if not isinstance(exc, AppError):
             get_logger().exception("ai_draft_note_start_failed", note_id=note_id, session_id=room.session_id)
         raise
-    task = _keep(asyncio.create_task(_run(turn, header_line, note_id, room.session_id, kind, seat)))
+    task = _keep(asyncio.create_task(_run(turn, header_line, note_id, room.session_id, kind, seat)))  # noqa: TID251 a note goes on when its reader leaves. A deploy cuts it
     return Started(note_id, task)
 
 
@@ -1069,7 +1069,7 @@ async def set_seat(user_id: int, room: OwnedDraftSessionContext, on: bool) -> di
         if blocker is not None:
             raise ConflictError("AI_DRAFT_NO_SEAT", blocker)
         if await _take_seat(room.session_id, user_id, _quiet_before(now)):
-            _keep(asyncio.create_task(seat_loop(user_id, room.session_id)))
+            _keep(asyncio.create_task(seat_loop(user_id, room.session_id)))  # noqa: TID251 a loop that plays Dime's seat in a mock draft. A deploy cuts it: it should be a flow
     else:
         await _release_seat(room.session_id, _quiet_before(now))
     return await room_view(user_id, room)
@@ -1083,7 +1083,7 @@ async def _wait_for_note(session_id: int) -> None:
     waited = 0.0
     limit = settings.dime_draft_timeout_seconds + _STALE_MARGIN.total_seconds()
     while waited < limit:
-        await asyncio.sleep(_BUSY_WAIT)
+        await asyncio.sleep(_BUSY_WAIT)  # noqa: TID251 part of the seat's loop
         waited += _BUSY_WAIT
         if await _touch_seat(session_id) != SEAT_DRAFTING or not await _busy(session_id):
             return

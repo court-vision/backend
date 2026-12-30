@@ -20,7 +20,7 @@ from __future__ import annotations
 from datetime import date, timedelta
 
 Day = date      # a field named `date` would shadow the type inside its model
-from typing import Any, Literal, Optional
+from typing import TYPE_CHECKING, Any, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,6 +30,9 @@ from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
 from services import league_overview
 from services.lineup_snapshot_service import public_league_info
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 GET_LEAGUE_NAME = "get_league"
 GET_LEAGUE_ACTIVITY_NAME = "get_league_activity"
@@ -187,9 +190,10 @@ def espn_league(team: OwnedTeamContext) -> LeagueInfo:
 
 # ---- get_league ----
 
-async def get_league(team: OwnedTeamContext, league_info: LeagueInfo, args: GetLeagueInput) -> dict[str, Any]:
+async def get_league(team: OwnedTeamContext, league_info: LeagueInfo, args: GetLeagueInput,
+                     league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     out = await league_overview.read_league(league_info, roster_ids=args.rosters, all_rosters=args.all_rosters,
-                                            day=args.date)
+                                            day=args.date, league_now=league_now)
     return {"team_id": team.team_id, **out}
 
 

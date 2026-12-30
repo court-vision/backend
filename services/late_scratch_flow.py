@@ -12,8 +12,7 @@ player, the night and when the verdict changed) is claimed in usr.late_scratches
 marked answered after its emails, and each team's answer has a row of its own in usr.late_scratch_teams,
 recorded before its email, so a change brought twice neither swaps nor emails twice. An email gets one try for
 that: one that couldn't be sent, or whose process died first, is not sent later, and `answered` says that every
-team had its turn, not that every email went (`emailed` counts those that did). gofer's old event job
-(services/event_jobs.py) goes through `run` too, so it doesn't matter which of the two brings it.
+team had its turn, not that every email went (`emailed` counts those that did).
 
 - A team that may do better on a later pass (RETRIED: its board could not be read, say) is left for that
   pass, and the change is let go of: `again`, a minute on, then further out each time, until his game tips.
@@ -24,14 +23,14 @@ team had its turn, not that every email went (`emailed` counts those that did). 
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Literal, NamedTuple, Optional, Sequence, get_args
+from typing import Any, Literal, Optional, Sequence, get_args
 
-from metrics_client import in_a_row, metric
+from metrics_client import in_a_row, metric, over
 from peewee import fn
 
+from cv_core import notifications
 from cv_core.errors import ProviderAuthError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import DAY_ROLLOVER_HOUR_ET, nba_date_et
@@ -41,8 +40,7 @@ from cv_core.db.models.nba.availability import PlayerAvailability
 from cv_core.db.models.nba.games import Game
 from schemas.flows import ScratchAnswer, ScratchedPlayer
 from schemas.lineup_editor import LineupReactReq, LineupReactTeam, ReactionVerdict
-from services.flow_emails import recipient
-from services.notification_service import NotificationService
+from services import flow_emails
 from services.scheduled_pickup_service import et_at
 
 log = get_logger("late_scratch_flow")
@@ -65,12 +63,16 @@ RETRY_FIRST, RETRY_MOST = timedelta(minutes=1), timedelta(minutes=10)
 ANSWERS = metric(
     "late_scratch.answer", "A late scratch answered on the teams that start him, or could: from the news, or from 6 AM ET on "
     "the day of his game, to our answer",
-    unit="s", alert=in_a_row(
-        1, level="warning", title="A late scratch went unanswered on a team",
-        do="The teams are in the point's detail; check their lineups before the next tip. read_failed: the team's board "
-           "couldn't be read. writer_unavailable or write_uncertain: the swap may have gone through or not, so look at "
-           "the board and the writer's log. busy: another change held the team too long. Anything else is ours, and "
-           "the log has it."))
+    unit="s", alert=[
+        in_a_row(1, level="warning", title="A late scratch went unanswered on a team",
+                 do="The teams are in the point's detail; check their lineups before the next tip. read_failed: the team's "
+                    "board couldn't be read. writer_unavailable or write_uncertain: the swap may have gone through or not, "
+                    "so look at the board and the writer's log. busy: another change held the team too long. Anything else "
+                    "is ours, and the log has it."),
+        # An answer takes seconds, and one that is tried again takes minutes
+        over(900, count=1, of=1, level="warning", title="A late scratch was answered late",
+             do="The player is in the point's detail, and Restate has what the LateScratch flow of that player waited for."),
+    ])
 # The fixed words a team's failure may come with; any other is the writer's own message, which can name a player
 FAILED_WHYS = ("read_failed", "unexpected_error", "write_uncertain", "busy")
 
@@ -204,7 +206,7 @@ def emails(team: LineupReactTeam) -> bool:
 
 
 def email_body(req: ScratchedPlayer, team: LineupReactTeam) -> dict[str, Any]:
-    """What the late-scratch email says (NotificationService.send_late_scratch_result)."""
+    """What the owner is told (cv_core.notifications.late_scratch)."""
     return {
         "outcome": team.outcome,
         "level": team.level,
@@ -220,36 +222,15 @@ def email_body(req: ScratchedPlayer, team: LineupReactTeam) -> dict[str, Any]:
 
 
 async def _send(req: ScratchedPlayer, team: LineupReactTeam) -> bool:
-    """Email one team's owner the swap made or suggested. Never raises: the swap has happened (or
-    not) whatever happens here. The recipient's queries run on a pooled connection (run_db); the
-    send itself is an outside call, off the loop."""
-    try:
-        found = await run_db("late_scratch.recipient", recipient, team.user_id, team.team_id)
-        if found is None:
-            log.warning("late_scratch_email_no_recipient", user_id=team.user_id, team_id=team.team_id)
-            return False
-        user, owned, prefs = found
-        sent = await asyncio.to_thread(
-            NotificationService().send_late_scratch_result, user, owned, email_body(req, team), prefs=prefs,
-        )
-    except Exception as exc:  # the recipient's queries, or rendering the email
-        log.warning("late_scratch_email_failed", team_id=team.team_id, player_id=req.player_id,
-                    error=f"{type(exc).__name__}: {exc}")
-        return False
-    if not sent.success:
-        log.warning("late_scratch_email_failed", team_id=team.team_id, player_id=req.player_id, error=sent.error)
-    # Off for late scratches: nothing went, so it isn't counted as emailed (and nothing failed)
-    return bool(sent.success and not sent.muted)
+    """Tell one team's owner the swap made or suggested, by email or push. Whether it went. Never raises: the
+    swap has happened (or not) whatever happens here."""
+    key = f"late-scratch/{team.team_id}/{req.player_id}/{req.game_date}/{req.changed_at.isoformat()}"
+    return await flow_emails.tell("late_scratch", team.user_id, team.team_id, key,
+                                  lambda owned: notifications.late_scratch(owned, email_body(req, team)),
+                                  player_id=req.player_id)
 
 
 # ------------------------------- the step ------------------------------- #
-
-
-class Pass(NamedTuple):
-    """One pass over a change: its answer, and whether it found another pass at it."""
-
-    answer: ScratchAnswer
-    busy: bool = False
 
 
 def retries(team: LineupReactTeam) -> bool:
@@ -292,17 +273,17 @@ async def _let_go(req: ScratchedPlayer, held: Claim) -> None:
         log.warning("late_scratch_release_failed", player_id=req.player_id, error=f"{type(exc).__name__}: {exc}")
 
 
-async def run(req: ScratchedPlayer) -> Pass:
+async def _pass(req: ScratchedPlayer) -> ScratchAnswer:
     """One pass over the change: every team that wants it answered, once."""
     from services.late_scratch_service import LateScratchService
 
     if req.verdict not in ANSWERED_VERDICTS:
-        return Pass(ScratchAnswer(outcome="superseded"))
+        return ScratchAnswer(outcome="superseded")
     held = await run_db("late_scratch.claim", claim, req)
     if held.state == "done":
-        return Pass(ScratchAnswer(outcome="known"))
+        return ScratchAnswer(outcome="known")
     if held.state == "busy":
-        return Pass(ScratchAnswer(outcome="again", due_at=_now() + RETRY_FIRST), busy=True)
+        return ScratchAnswer(outcome="again", due_at=_now() + RETRY_FIRST)
     stands: Optional[Standing] = None
     told: list[LineupReactTeam] = []        # the teams whose answer is kept, so no later pass has them
     try:
@@ -315,7 +296,7 @@ async def run(req: ScratchedPlayer) -> Pass:
             if outcome == "known" and held.unfinished:
                 ANSWERS.failed("his game started first", detail={
                     "player": req.player_id, "game_date": req.game_date.isoformat(), "tries": held.tries})
-            return Pass(ScratchAnswer(outcome=outcome))
+            return ScratchAnswer(outcome=outcome)
         done = await run_db("late_scratch.answered_teams", answered_teams, req)
         resp = await LateScratchService.react(_swap(req), skip=done)
         teams = resp.data.teams if resp.data else []
@@ -332,8 +313,8 @@ async def run(req: ScratchedPlayer) -> Pass:
         _record(req, told)
         await _let_go(req, held)
         log.error("late_scratch_change_failed", player_id=req.player_id, error=f"{type(exc).__name__}: {exc}")
-        return Pass(ScratchAnswer(outcome="again",
-                                  due_at=again_at(_now(), held.tries, stands.tip_at if stands else None)))
+        return ScratchAnswer(outcome="again",
+                             due_at=again_at(_now(), held.tries, stands.tip_at if stands else None))
     _record(req, settled)
     counts = {"teams": len(settled), "applied": sum(1 for t in settled if t.outcome == "applied"), "emailed": mailed}
     if later:
@@ -341,16 +322,16 @@ async def run(req: ScratchedPlayer) -> Pass:
         await _let_go(req, held)
         log.warning("late_scratch_change_retry", player_id=req.player_id, teams=sorted(waiting),
                     reasons=[t.reason for t in later], tries=held.tries)
-        return Pass(ScratchAnswer(outcome="again", due_at=again_at(_now(), held.tries, stands.tip_at), **counts))
+        return ScratchAnswer(outcome="again", due_at=again_at(_now(), held.tries, stands.tip_at), **counts)
     try:
         await run_db("late_scratch.close", close, req)
     except Exception as exc:  # the swap and emails are done, and each team's row says so
         log.warning("late_scratch_answer_not_marked", player_id=req.player_id, error=f"{type(exc).__name__}: {exc}")
-    return Pass(ScratchAnswer(outcome="answered", **counts))
+    return ScratchAnswer(outcome="answered", **counts)
 
 
 async def answer(req: ScratchedPlayer) -> ScratchAnswer:
-    got = (await run(req)).answer
+    got = await _pass(req)
     log.info("late_scratch_answer", player_id=req.player_id, game_date=req.game_date.isoformat(), verdict=req.verdict,
              outcome=got.outcome, teams=got.teams, applied=got.applied, emailed=got.emailed)
     return got

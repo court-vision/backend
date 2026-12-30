@@ -9,13 +9,12 @@ import json
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from metrics_client import recording
 
 from api.v1.public import timings
+from core.beacon import MAX_BYTES
 from core.rate_limit import limiter
 from core.request_timing import key_of
 from schemas.timings import MAX_ENTRIES, MAX_MS, BrowserTimings
-from services import browser_timings
 
 KEY = key_of(0x00F1A2B3C4D5E6F7)
 
@@ -86,80 +85,67 @@ def test_a_beacon_keeps_at_most_its_cap():
 
 
 @pytest.fixture
-def beacon(monkeypatch):
-    saved = []
-
-    async def store(sent):
-        saved.extend(timing.key for timing in sent)
-
-    monkeypatch.setattr(browser_timings, "store", store)
+def beacon():
     app = FastAPI()
     app.state.limiter = limiter
     app.include_router(timings.router, prefix="/v1")
-    return TestClient(app), saved
+    return TestClient(app)
 
 
 @pytest.mark.unit
-def test_the_beacon_takes_plain_text_and_answers_no_content(beacon):
-    client, saved = beacon
-    with recording() as points:
-        for _ in range(2):
-            response = client.post("/v1/timings/browser", content=_body(_entry(), _entry(key="x")),
-                                   headers={"Content-Type": "text/plain;charset=UTF-8"})
-            assert response.status_code == 204
+def test_the_beacon_takes_plain_text_and_answers_no_content(beacon, measured):
+    for _ in range(2):
+        response = beacon.post("/v1/timings/browser", content=_body(_entry(), _entry(key="x")),
+                               headers={"Content-Type": "text/plain;charset=UTF-8"})
+        assert response.status_code == 204
 
-    assert saved == [KEY, KEY]
-    assert (points[0]["metric"], points[0]["value"], points[0]["labels"]) == ("browser.trip", 61.2, {"protocol": "h2"})
-    assert points[0]["detail"] == {"key": KEY, "setup": 0.0, "queued": 1.5}
-    assert points[0]["id"] == points[1]["id"]   # sent twice, kept once
+    assert len(measured) == 2
+    assert (measured[0]["metric"], measured[0]["value"], measured[0]["labels"]) == ("browser.trip", 61.2, {"protocol": "h2"})
+    assert measured[0]["detail"] == {"key": KEY, "setup": 0.0, "queued": 1.5}
+    assert measured[0]["id"] == measured[1]["id"]   # sent twice, kept once
 
 
 @pytest.mark.unit
-def test_a_key_that_somebody_made_up_is_dropped(beacon):
-    client, saved = beacon
-    with recording() as points:
-        client.post("/v1/timings/browser", content=_body(_entry(key=f"{int(KEY, 16) ^ 1:016x}"), _entry()),
-                    headers={"Content-Type": "text/plain;charset=UTF-8"})
-    assert saved == [KEY] and [point["detail"]["key"] for point in points] == [KEY]
+def test_a_key_that_somebody_made_up_is_dropped(beacon, measured):
+    beacon.post("/v1/timings/browser", content=_body(_entry(key=f"{int(KEY, 16) ^ 1:016x}"), _entry()),
+                headers={"Content-Type": "text/plain;charset=UTF-8"})
+    assert [point["detail"]["key"] for point in measured] == [KEY]
 
 
 @pytest.mark.unit
-def test_the_beacon_refuses_a_body_over_its_size_before_reading_it(beacon):
-    client, saved = beacon
-    response = client.post("/v1/timings/browser", content=b"x" * (timings.MAX_BYTES + 1),
+def test_the_beacon_refuses_a_body_over_its_size_before_reading_it(beacon, measured):
+    response = beacon.post("/v1/timings/browser", content=b"x" * (MAX_BYTES + 1),
                            headers={"Content-Type": "text/plain"})
 
-    assert response.status_code == 413 and saved == []
+    assert response.status_code == 413 and measured == []
 
 
 @pytest.mark.unit
-def test_the_beacon_stops_reading_a_chunked_body_once_it_passes_the_size(beacon):
-    client, saved = beacon
+def test_the_beacon_stops_reading_a_chunked_body_once_it_passes_the_size(beacon, measured):
 
     def chunks():
         for _ in range(100):
             yield b"x" * 4096
 
-    response = client.post("/v1/timings/browser", content=chunks(),
+    response = beacon.post("/v1/timings/browser", content=chunks(),
                            headers={"Content-Type": "text/plain"})
 
-    assert response.status_code == 413 and saved == []
+    assert response.status_code == 413 and measured == []
     assert "content-length" not in response.request.headers
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("body", [b"not json", b"\xff\xfe", _body(), _body(_entry(key="x"))])
-def test_a_beacon_with_nothing_to_keep_is_answered_like_any_other(beacon, body):
-    client, saved = beacon
-    response = client.post("/v1/timings/browser", content=body, headers={"Content-Type": "text/plain;charset=UTF-8"})
+@pytest.mark.parametrize("label", ["text/plain;charset=UTF-8", "application/json"])
+@pytest.mark.parametrize("body", [b"", b"not json", b"\xff", b"\xff\xfe", _body(), _body(_entry(key="x"))])
+def test_a_beacon_with_nothing_to_keep_is_answered_like_any_other(beacon, body, label, measured):
+    response = beacon.post("/v1/timings/browser", content=body, headers={"Content-Type": label})
 
-    assert response.status_code == 204 and saved == []
+    assert response.status_code == 204 and measured == []
 
 
 @pytest.mark.unit
 def test_the_page_types_its_beacon_by_the_document(beacon):
-    client, _ = beacon
-    doc = client.get("/openapi.json").json()
+    doc = beacon.get("/openapi.json").json()
     takes = doc["paths"]["/v1/timings/browser"]["post"]["requestBody"]["content"]["application/json"]["schema"]
     entry = doc["components"]["schemas"]["BrowserTiming"]
     assert takes == {"$ref": "#/components/schemas/BrowserTimings"}

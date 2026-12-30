@@ -13,13 +13,15 @@ nothing about lineups, drops, adds or the score is worked out there or here.
 
 What goes with each ask (`typestry.features.DeskFacts`, beside the week's own facts):
 
-- **The week** (services/team_week.py), kept between presses (services/week_hold.py). The ask says
+- **The week** (services/team_week.py, from our own copy of the league while it is as ESPN has it now),
+  kept between presses (services/week_hold.py). The ask says
   how much of it to read again (`Read`): nothing for a press; tonight's box scores when a line of a
   rostered player's is pushed or the live timer comes round; ESPN's board for today too on the
   lineup timer; everything on opening the desk, coming back to the tab and after a send. Each reads
   what the one before it does. A timer's read that fails leaves the week it had, with the time it
   was read, and the desk's status line says how old that is. A finished week (`period`) is its
-  stored lineups, and nothing on it moves.
+  stored lineups, and nothing on it moves. A later week (`period` too) is read whole by every ask but
+  a press: it has no today, so its lineups can be set and nothing else on it is live.
 - **What changes without ESPN**, read on every ask: the open stream lanes, the pickups still to be
   made, the players the user protected.
 - **The free agents the ask names**, as the searches gave them to the browser, with their teams'
@@ -64,6 +66,7 @@ from api.deps import OwnedTeamContext, load_owned_league_info
 from core import shared_state
 from cv_core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
 from core.inflight import write_stamp
+from cv_core.db.league_copy import FREE_AGENTS
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN
 from db.base import run_db
@@ -105,24 +108,25 @@ from schemas.week_desk import (
     WeekDeskReq,
     WeekDeskResp,
 )
-from services import fantasy_client, roster_protection, team_week, week_hold
+from services import fantasy_client, league_reader, roster_protection, team_week, week_hold
 from services.ai import proposals
 from services.fantasy_client import dumped
 from services.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
 from services.matchup_service import MatchupService
-from services.past_week_service import PastWeekService
+from services.past_week_service import NOT_FINISHED, NOT_STORED, PastWeekService
 from services.roster_protection import RosterProtectionService
 from services.roster_transaction_service import RosterTransactionService
 from services.scheduled_pickup_service import ScheduledPickupService
 from services.stream_lane_service import StreamLaneService
 from services.streamer_service import StreamerService
+from services.upcoming_week_service import UpcomingWeekService
 from cv_core.espn_vocab import POSITION_MAP
 
 log = get_logger("week_desk")
 
 WEEK = "week"
-# The market's free agents: the service weighs the best 150 of a list.
-POOL_SIZE = 150
+# The market's free agents: the service weighs the best 150 of a list, and our copy of the league keeps as many.
+POOL_SIZE = FREE_AGENTS
 POOL_TTL_S = 5 * 60.0
 # The desk's timers read tonight's scores and today's lineup again. The later days and the stored
 # scores come only with the whole week, so a timer reads it all once it was last read this long ago.
@@ -256,6 +260,39 @@ async def _finished(team: OwnedTeamContext, period: int) -> Union[Week, NoWeek]:
     return week
 
 
+async def _ahead(team: OwnedTeamContext, period: int, read: Read) -> Union[Week, NoWeek]:
+    """A later week of the season: kept between presses, and read whole whenever it is read again."""
+    stamp = write_stamp()
+    what = f"ahead:{period}"
+    kept = await week_hold.take(team.user_id, team.team_id, what) if read == "kept" else None
+    if kept is not None:
+        return Week(**kept)
+    facts = await team_week.read_ahead(team, period)
+    if facts.body is None:
+        return NoWeek(facts.status, facts.message)
+    now = _now_ms()
+    week = Week(body=facts.body, read_at=now, history=[], boards_id=boards_id(facts.body["boards"]), whole_at=now)
+    await week_hold.keep(team.user_id, team.team_id, what, asdict(week), stamp)
+    return week
+
+
+async def _other(team: OwnedTeamContext, period: int, read: Read) -> tuple[Union[Week, NoWeek], bool]:
+    """Another week than the one under way, and whether it is a later one. The dates say which, by the
+    league's settings as we stored them, and ESPN has the last word: a week whose first day has come is
+    still a later one until ESPN turns to it, and so is one the stored settings have the dates of wrong."""
+    if UpcomingWeekService.is_ahead(team, period):
+        return await _ahead(team, period, read), True
+    try:
+        return await _finished(team, period), False
+    except AppError as unread:
+        if unread.error_code not in (NOT_STORED, NOT_FINISHED):
+            raise
+        try:
+            return await _ahead(team, period, read), True
+        except AppError as exc:
+            raise (unread if exc.error_code == "WEEK_NOT_AHEAD" else exc) from None
+
+
 def _board_today(week: Week) -> Optional[dict[str, Any]]:
     today = week.body["today_day"]
     return week.body["boards"][today] if today is not None else None
@@ -315,6 +352,13 @@ def desk_facts(week: Week, ask: WeekDeskBase, *, now: datetime, lanes: Sequence[
         "adds": board["acquisitions"] if board else None,
         "history": week.history,
     }
+
+
+def ahead_facts(*, now: datetime, protected: Collection[int]) -> features.DeskFacts:
+    """What the desk reads beside a later week. Adds, drops, lanes and pickups are all made from
+    today on, in the week under way, so none of them are here."""
+    return {"now": now.astimezone(EASTERN).replace(tzinfo=None).isoformat(timespec="seconds"),
+            "protected": sorted(protected)}
 
 
 async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase,
@@ -388,7 +432,8 @@ async def _today_plan(team: OwnedTeamContext, week: Week
     """Today's lineup filled by the lineup editor, (player id, slot id) each, on the week it was made
     for; or why it couldn't be."""
     try:
-        found = await LineupEditorService.plan_today(team, await load_owned_league_info(team))
+        found = await LineupEditorService.plan_today(team, await load_owned_league_info(team),
+                                                     league_now=await league_reader.read(team))
     except AppError as exc:
         return week, None, exc.message
     plan = found.data
@@ -407,21 +452,27 @@ async def _today_plan(team: OwnedTeamContext, week: Week
 async def desk(team: OwnedTeamContext, ask: WeekDeskReq) -> WeekDeskResp:
     """The desk after a press: the choices it leaves and everything to draw. An ask that names a day
     the week doesn't have is refused 400 WEEK_BAD_ASK; a team with no matchup now has no data."""
-    finished = ask.period is not None
-    week = await (_finished(team, ask.period) if ask.period is not None else _week(team, ask.read))
+    period, ahead = ask.period, False
+    if period is None:
+        week = await _week(team, ask.read)
+    else:
+        week, ahead = await _other(team, period, ask.read)
     today, plan_error = None, None
     if isinstance(week, Week) and plans_today(ask, week):
         week, today, plan_error = await _today_plan(team, week)
     if isinstance(week, NoWeek):
         return WeekDeskResp(status=week.status, message=week.message, data=None)
-    facts = FINISHED if finished else await _facts(team, week, ask)
+    if ahead:
+        facts = ahead_facts(now=datetime.now(EASTERN), protected=await roster_protection.ids(team.team_id))
+    else:
+        facts = FINISHED if period is not None else await _facts(team, week, ask)
     return WeekDeskResp(status=ApiStatus.SUCCESS, message="Week fetched",
                         data=await draw(week, facts, ask, act_of(ask, today), {"team_id": team.team_id}, plan_error))
 
 
 async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
     """The free agents a market lists: the week's, or a day's. Kept for POOL_TTL_S, as the search
-    asks the provider."""
+    prices every one of them."""
     stamp = write_stamp()
     what = "pool" if day is None else f"pool:{day}"
     kept = await week_hold.take(team.user_id, team.team_id, what)
@@ -429,7 +480,8 @@ async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
         return kept
     found = await StreamerService.find_streamers(
         league_info=await load_owned_league_info(team), fa_count=POOL_SIZE, exclude_injured=True,
-        mode=StreamerMode.WEEK if day is None else StreamerMode.DAILY, target_day=day, team_id=team.team_id)
+        mode=StreamerMode.WEEK if day is None else StreamerMode.DAILY, target_day=day, team_id=team.team_id,
+        league_now=await league_reader.read(team))
     rows = [dumped(f) for f in (found.data.streamers if found.data else [])]
     pool = pool_of(rows)
     if found.status == ApiStatus.SUCCESS:

@@ -1,0 +1,50 @@
+# What this service may not do. CI refuses it on every pull request (`ruff check .`).
+#
+# The api answers what it is asked. gofer and Restate keep the time, a client opens the connections, and only a move
+# writes to ESPN. A line that has to do one of these says why, on the line itself:
+#
+#     await asyncio.sleep(delay)  # noqa: TID251 ESPN's board takes a moment to show a move
+#
+# So a new one shows in the pull request with its reason beside it. A reason that is no longer needed is refused too.
+
+[lint]
+select = [
+    "TID251", # the list below
+    "RUF100", # a noqa that excuses nothing
+    "PGH004", # a noqa that doesn't say what it excuses
+]
+external = ["E", "F", "BLE"] # the older notes, for linters that don't run here
+
+[lint.per-file-ignores]
+"{tests,scripts,evals}/**" = ["TID251"]
+
+[lint.flake8-tidy-imports.banned-api]
+# Waiting
+"asyncio.sleep".msg = "Nothing here waits: answer with when to be asked again, and let Restate keep the time"
+"time.sleep".msg = "Nothing here waits: answer with when to be asked again, and let Restate keep the time"
+# What goes on after the answer. `asyncio.to_thread` and a pool of threads are fine while the answer waits for them, and no
+# rule here can tell when it doesn't: that is for whoever reads the change.
+"asyncio.create_task".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
+"asyncio.ensure_future".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
+"fastapi.background".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
+"fastapi.BackgroundTasks".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
+"starlette.background".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
+"threading.Thread".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
+"threading.Timer".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
+# Connections
+"aiohttp".msg = "Only a client opens a connection: ask the service's client"
+"anthropic.Anthropic".msg = "Only a client opens a connection: services/ai/client.py has Anthropic's"
+"anthropic.AsyncAnthropic".msg = "Only a client opens a connection: services/ai/client.py has Anthropic's"
+"curl_cffi".msg = "Only a client opens a connection: ask the service's client"
+"http.client".msg = "Only a client opens a connection: ask the service's client"
+"httpx".msg = "Only a client opens a connection: ask the service's client"
+"nba_api".msg = "Only a client opens a connection: the NBA is read by the data platform"
+"requests".msg = "Only a client opens a connection: ask the service's client"
+"socket".msg = "Only a client opens a connection: ask the service's client"
+"urllib.request".msg = "Only a client opens a connection: ask the service's client"
+"urllib3".msg = "Only a client opens a connection: ask the service's client"
+# Writes to ESPN
+"services.fantasy_writer_client.apply_lineup".msg = "Only a move writes to ESPN: LineupEditorService makes a lineup move"
+"services.fantasy_writer_client.apply_transaction".msg = "Only a move writes to ESPN: RosterTransactionService adds and drops"
+"services.providers.get_roster_writer".msg = "Only a move writes to ESPN: LineupEditorService, RosterTransactionService"
+"services.providers.writers".msg = "Only a move writes to ESPN: LineupEditorService, RosterTransactionService"

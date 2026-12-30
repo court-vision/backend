@@ -5,7 +5,8 @@ held against ESPN every few seconds instead of every quarter of an hour.
 A league is open while requests come in for a team in it: every route that takes a team says so (api/deps.py),
 and so does Home for each of the account's. The word goes to the league's object on Restate at most once a
 minute from each process, on a task of its own, so no request waits for it. One that is lost is said again a
-minute later. A guest's team says nothing: we keep no copy for them.
+minute later. A guest's team says nothing: we keep no copy for them. The first word after a while has the league looked
+at right away, so the copy is there for the requests that follow (services/league_reader.py).
 """
 
 from __future__ import annotations
@@ -13,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Optional, TypeGuard
 
 from core import guests
 from core.settings import settings
@@ -29,17 +30,20 @@ _quiet_until: dict[int, float] = {}         # league: monotonic seconds
 _telling: set[asyncio.Task] = set()
 
 
+def has_copy(league: Optional[LeagueSummary]) -> TypeGuard[LeagueSummary]:
+    """Whether it is one we keep a copy of, for whoever is asking: this season's ESPN leagues, and no guest's."""
+    return league is not None and league.provider == "espn" and league.season == settings.espn_year and not guests.asking()
+
+
 def opened(league: Optional[LeagueSummary]) -> None:
     """Somebody is looking at this league. Neither waits nor raises."""
-    if not settings.restate_ingress_url or league is None or guests.asking():
+    if not settings.restate_ingress_url or not has_copy(league):
         return
-    if league.provider != "espn" or league.season != settings.espn_year:
-        return      # only this season's ESPN leagues have a copy
     now = time.monotonic()
     if now < _quiet_until.get(league.id, 0.0):
         return
     _quiet_until[league.id] = now + SAY_EVERY
-    task = asyncio.create_task(_tell(league.id))
+    task = asyncio.create_task(_tell(league.id))  # noqa: TID251 holds up nobody's page. A deploy costs one look at a league
     _telling.add(task)      # asyncio itself holds on to a task only weakly
     task.add_done_callback(_telling.discard)
 

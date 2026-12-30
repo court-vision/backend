@@ -15,6 +15,7 @@ from cv_core.logging import get_logger
 from core.request_timing import OTHER_HTTP
 from core.settings import settings
 from core.tracing import timed, waiting
+from services.providers.http import READS
 
 T = TypeVar("T")
 
@@ -22,22 +23,16 @@ _executors: dict[str, ThreadPoolExecutor] = {}
 _capacity: dict[str, asyncio.Semaphore] = {}
 
 
-# Request-timing bucket per provider (core/request_timing.py); email is Resend.
+# Request-timing bucket per provider (core/request_timing.py)
 _BUCKETS = {"nba": "nba"}
 
 
 def _limit(provider: str) -> int:
-    return {
-        "nba": settings.nba_max_in_flight,
-        "email": settings.email_max_in_flight,
-    }.get(provider, settings.nba_max_in_flight)
+    return {"nba": settings.nba_max_in_flight}[provider]
 
 
 def start_blocking_provider_runtime() -> None:
-    # Email delivery remains synchronous, but has its own executor and its own
-    # limit so it can never consume the workers reserved for live NBA traffic.
-    for provider in ("nba", "email"):
-        _ensure_provider(provider)
+    _ensure_provider("nba")
 
 
 def _ensure_provider(provider: str) -> tuple[ThreadPoolExecutor, asyncio.Semaphore]:
@@ -62,6 +57,15 @@ async def stop_blocking_provider_runtime() -> None:
 
 
 async def run_blocking_provider(provider: str, operation: str, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    with READS.timed(provider=provider) as read:
+        try:
+            return await _run(provider, operation, fn, *args, **kwargs)
+        except ProviderTimeout as exc:
+            read.failed(exc.error_code)
+            raise
+
+
+async def _run(provider: str, operation: str, fn: Callable[..., T], *args: Any, **kwargs: Any) -> T:
     executor, capacity = _ensure_provider(provider)
     queued_at = time.perf_counter()
     try:

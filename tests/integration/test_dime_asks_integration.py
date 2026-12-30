@@ -27,7 +27,7 @@ from db.models.autopilot import AiAsk, AiCheckin
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.flows import CancelAsk, ScheduleAsk
-from services import ask_flow, flows_client
+from services import ask_flow, checkin_flow, flows_client
 from services.ai import agent, asks, checkins, conversations, spend, timeline, tools
 
 pytestmark = [pytest.mark.integration]
@@ -110,8 +110,9 @@ def _counts(out):
 
 
 async def _drain():
-    while checkins._RUNNING:
-        await asyncio.gather(*list(checkins._RUNNING))
+    """With no Restate here, a check-in is run by this process (services/checkin_flow.py)."""
+    while checkin_flow._RUNNING:
+        await asyncio.gather(*list(checkin_flow._RUNNING))
 
 
 class TestSaving:
@@ -374,6 +375,8 @@ class TestSteps:
         told = []
 
         async def send(command, key, message, *, idempotency_key):
+            if command.object == "Checkin":     # not served: it runs here
+                return False
             told.append((command.object, command.handler, key))
             return True
         monkeypatch.setattr(flows_client, "send", send)
@@ -443,9 +446,6 @@ def test_0055_rollback_applies_and_the_forward_file_restores_it(integration_db):
         assert db.execute_sql("SELECT to_regclass('usr.ai_asks')").fetchone()[0] is None
     finally:
         db.execute_sql(forward)
-        # 0070's due-event trigger went with the table, and comes back with it: 0081 takes it away again
-        db.execute_sql((Path(MIGRATIONS_DIR) / "0070__dime_due_events.sql").read_text())
-        db.execute_sql((Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text())
     assert db.execute_sql("SELECT to_regclass('usr.ai_asks')").fetchone()[0] is not None
     check = db.execute_sql("SELECT pg_get_constraintdef(oid) FROM pg_constraint "
                            "WHERE conname = 'ai_checkins_kind_check'").fetchone()[0]

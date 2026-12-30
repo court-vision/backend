@@ -52,7 +52,7 @@ def _event():
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("secret", ["cvt_a-terminal_s", "cvd_a-login-s", "cvg_a-guest_s"])
+@pytest.mark.parametrize("secret", ["cvt_a-terminal_s", "cvd_a-login-s", "cvg_a-guest_s", "cva_the-apps_s", "cvc_its-code-s"])
 def test_a_token_of_ours_is_blanked_wherever_it_stands(secret):
     assert scrub_string(f"user_of('{secret}') failed") == f"user_of('{FILTERED}') failed"
 

@@ -28,23 +28,16 @@ window; a window that closes before the check-in could run leaves it `missed`
 (never one that closed before the team's autopilot was switched on). The user can
 also run one now from the AI desk.
 
-When. Each switched-on team holds its next look on its row (usr.autopilot.next_checkin_at,
-migration 0070; the trigger runner's step 4): its trigger puts a due event (checkin.due) on
-the bus, and gofer's dime-checkins job calls POST /v1/internal/jobs/checkins/run with
-it at that time. The look (`run_due` for the teams named) starts the check-in that is due,
-records the windows that closed as missed, gives waiting events their turn, and writes the
-next look (`next_look`): when the next check-in it hasn't had opens, or, when one is due
-while another runs on the team, that one's stale time (its end looks sooner: a check-in
-leaving `running` puts the team's waiting look back on the bus, ops.ai_team_freed, and tells
-the team's Ask object, services/ask_flow.py).
-A check-in whose process dies is failed at its own stale time (stale_at, checkin.stale).
-Switching check-ins on looks at once; a change to the schedule (schedule.changed) looks at
-every team. Until step 4 the job ticked every quarter hour, all day, nearly always to find
-nothing due.
-
-The durable flows take that over from the bus: the Team object holds the same time and calls the same
-look (services/team_flow.py, `run_due` for its one team). A check-in tells it when it has ended, which is
-what ops.ai_team_freed does on the bus.
+When. Each switched-on team holds its next look on its row (usr.autopilot.next_checkin_at), and a
+running check-in the time it counts as dead (usr.ai_checkins.stale_at). The team's Team object on
+Restate (services/team_flow.py) has a timer for the sooner of the two, and looks at once when a verdict
+or news comes in, when a check-in ends, when check-ins are switched on and when the schedule changes. The
+look (`run_due`) starts the check-in that is due, records the windows that closed as missed, gives
+waiting events their turn, and writes the next look (`next_look`): when the next check-in it hasn't had
+opens, or, when one is due while another runs on the team, that one's stale time (a check-in that ends
+tells the Team object, so that look comes sooner, and the team's Ask object, services/ask_flow.py). A
+check-in runs as a step of a durable flow of its own (services/checkin_flow.py): one whose process dies is
+run again at once, told what it had done, and one that no run finishes is failed by the look at its stale time.
 
 A check-in is an ordinary agent turn (services/ai/agent.py) with its own
 conversation (kind `checkin`), the server's brief as its message, the board read for it
@@ -72,18 +65,20 @@ from datetime import date, datetime, time, timedelta, timezone
 from time import monotonic, time as wall_clock
 from typing import Any, Optional, Sequence
 
-from peewee import fn
+from peewee import JOIN, fn
 
-from core import shared_state
+from core import locks, shared_state
 from cv_core.errors import AppError, AuthorizationError, ConflictError, NotFoundError, ServiceUnavailableError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import fantasy_day
 from core.settings import settings
 from db.base import db, db_operation
+from db.models.ai_conversations import AiProposal
 from db.models.autopilot import AiAsk, AiCheckin, AiDecision, Autopilot, AutopilotAction
 from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES, Game
 from cv_core.db.models.teams import Team
 from schemas.common import ApiStatus
+from schemas.flows import CheckinAnswer
 from cv_core import schedule_service
 from services.ai import agent, autonomy, conversations, levels, spend
 from services.scheduled_pickup_service import et_at
@@ -110,6 +105,8 @@ NIGHT_AT, NIGHT_CLOSES_AT = time(6), time(12)
 _MANUAL_PRE_LOCK = timedelta(hours=2)
 # A check-in still `running` this long past its turn's own deadline died with its process
 _STALE_MARGIN = timedelta(minutes=10)
+# How often a check-in is begun at most. One that is cut off twice may well be what stops its process
+_RUNS = 2
 # How far ahead a team's next look is sought (`next_look`): past the longest stretch of days without a
 # check-in in a season (the All-Star break keeps its mornings). Past it, the look waits for the next game.
 LOOK_DAYS = 14
@@ -251,14 +248,12 @@ def allowed(team_id: int, user_id: int) -> bool:
 
 
 @db_operation("ai.autopilot_live")
-def _live(team_ids: Optional[Sequence[int]] = None) -> list[Autopilot]:
-    """The switched-on teams whose owner still owns them (among `team_ids`, when given)."""
-    query = (Autopilot.select(Autopilot)
-             .join(Team, on=((Autopilot.team_id == Team.team_id) & (Autopilot.user_id == Team.user_id)))
-             .where(Autopilot.paused_at.is_null()))
-    if team_ids is not None:
-        query = query.where(Autopilot.team_id.in_(list(team_ids)))
-    return list(query)
+def _live(team_id: int) -> Optional[Autopilot]:
+    """The team's autopilot row while check-ins are on and the user who switched them on still owns it."""
+    return (Autopilot.select(Autopilot)
+            .join(Team, on=((Autopilot.team_id == Team.team_id) & (Autopilot.user_id == Team.user_id)))
+            .where(Autopilot.team_id == team_id, Autopilot.paused_at.is_null())
+            .first())
 
 
 @db_operation("ai.checkin_taken")
@@ -293,7 +288,7 @@ def _ran_since(team_id: int, since: datetime, *, scheduled_only: bool = False) -
 
 @db_operation("ai.checkin_run_times")
 def _run_times(team_id: int, since: datetime) -> list[datetime]:
-    """When each check-in Dime started itself since `since` (desk runs don't count, as in the tick):
+    """When each check-in Dime started itself since `since` (desk runs don't count, as at a look):
     an event kick weighs which of them are still inside the day before each check-in it must leave
     room for."""
     return [at for (at,) in AiCheckin.select(AiCheckin.started_at)
@@ -305,22 +300,68 @@ def _run_times(team_id: int, since: datetime) -> list[datetime]:
 @db_operation("ai.checkin_claim")
 def _claim(team_id: int, user_id: int, kind: str, nba_date: date, due_at: datetime, *, manual: bool,
            now: datetime, state: str = RUNNING, reason: Optional[str] = None) -> Optional[int]:
-    """Insert the check-in's row; None when a scheduled one already has its slot (another tick
+    """Insert the check-in's row; None when a scheduled one already has its slot (another look
     claimed it), or when the team already has one running (the unique index makes that check atomic,
     whatever an earlier read said). A manual run is outside the one-per-slot rule only."""
-    # A running one is failed as stale (its process died) at this time, on its own event (migration 0070)
-    stale_at = now + timedelta(seconds=settings.autopilot_checkin_timeout_seconds) + _STALE_MARGIN
     return (AiCheckin.insert(team_id=team_id, user_id=user_id, kind=kind, nba_date=nba_date, manual=manual,
                              due_at=due_at, state=state, reason=reason, started_at=now,
                              finished_at=None if state == RUNNING else now,
-                             stale_at=stale_at if state == RUNNING else None)
+                             stale_at=_stale_at(now) if state == RUNNING else None, runs=0)
             .on_conflict_ignore()
             .execute())
+
+
+def _stale_at(now: datetime) -> datetime:
+    """When a check-in that runs from `now` is failed as stale: its process died, and no other took it up
+    (services/team_flow.py)."""
+    return now + timedelta(seconds=settings.autopilot_checkin_timeout_seconds) + _STALE_MARGIN
+
+
+@db_operation("ai.checkin_begin")
+def _begin(checkin_id: int, now: datetime) -> Optional[AiCheckin]:
+    """Count a run of the check-in, and give it the time a whole one may take. None when it has ended."""
+    return next(iter(AiCheckin.update(runs=fn.COALESCE(AiCheckin.runs, 0) + 1, stale_at=_stale_at(now))
+                     .where(AiCheckin.id == checkin_id, AiCheckin.state == RUNNING)
+                     .returning(AiCheckin).execute()), None)
 
 
 @db_operation("ai.checkin_attach")
 def _attach(checkin_id: int, conversation_id: int) -> None:
     AiCheckin.update(conversation_id=conversation_id).where(AiCheckin.id == checkin_id).execute()
+
+
+@db_operation("ai.checkin_events")
+def _events_of(checkin_id: int) -> list[Any]:
+    """The events the check-in took (events.take), as they came in."""
+    from services.ai import events
+    return events.of_checkins([checkin_id]).get(checkin_id, [])
+
+
+@db_operation("ai.checkin_calls")
+def _calls_so_far(checkin_id: int) -> list[str]:
+    """What a check-in that was cut off had decided, a line for each call, with what became of its move."""
+    from services.ai import acting
+    done = {a.proposal_id_id: a for a in AutopilotAction.select().where(AutopilotAction.checkin_id == checkin_id)}
+    rows = (AiDecision.select(AiDecision, AiProposal)
+            .join(AiProposal, JOIN.LEFT_OUTER, on=(AiDecision.proposal_id == AiProposal.id), attr="chip")
+            .where(AiDecision.checkin_id == checkin_id).order_by(AiDecision.id))
+    lines = []
+    for row in rows:
+        became = ""
+        if row.proposal_id_id is not None:
+            action = done.get(row.proposal_id_id)
+            if action is not None and action.rule == acting.R_UNCONFIRMED:
+                became = " (went to ESPN, whose answer never came: it counts as made)"
+            elif row.chip.state == "sent":
+                became = " (sent)"
+            elif action is not None:
+                became = f" (not sent, {action.outcome}: {action.message})"
+            elif row.chip.state == "shadow":
+                became = " (logged, not sent)"
+            else:       # left as a chip, or cut off while it was sent: only the roster can say which
+                became = " (no record that it was sent: check the roster)"
+        lines.append(f"- {row.call}: {row.summary}{became}")
+    return lines
 
 
 @db_operation("ai.checkin_drop")
@@ -333,66 +374,35 @@ def _drop(checkin_id: int) -> None:
 
 @db_operation("ai.checkin_settle")
 def _settle(checkin_id: int, state: str, reason: Optional[str], turn_id: Optional[int], cost: int,
-            now: datetime) -> None:
+            now: datetime, *, run: int = 0) -> None:
     """Close a check-in with its turn. One the sweep already called stale is closed all the same:
-    the turn finished after all."""
+    the turn finished after all. One that a later run than `run` has taken over is that run's to close."""
     (AiCheckin.update(state=state, reason=reason, turn_id=turn_id, cost_micros=cost, finished_at=now)
-     .where(AiCheckin.id == checkin_id, AiCheckin.state.in_([RUNNING, FAILED]))
+     .where(AiCheckin.id == checkin_id, AiCheckin.state.in_([RUNNING, FAILED]),
+            fn.COALESCE(AiCheckin.runs, 0) <= run)
      .execute())
 
 
 @db_operation("ai.checkin_sweep")
-def _sweep(before: datetime, now: datetime, ids: Optional[Sequence[int]] = None,
-           team_id: Optional[int] = None) -> list[tuple[int, int]]:
+def _sweep(team_id: int, before: datetime, now: datetime) -> list[int]:
     # Past its stale time; one claimed before the times were written (migration 0070) by its start
     stale = (AiCheckin.stale_at <= now) | (AiCheckin.stale_at.is_null() & (AiCheckin.started_at < before))
-    query = AiCheckin.update(state=FAILED, reason="stale", finished_at=now).where(AiCheckin.state == RUNNING, stale)
-    if ids is not None:
-        query = query.where(AiCheckin.id.in_(list(ids)))
-    if team_id is not None:
-        query = query.where(AiCheckin.team_id == team_id)
-    return [(row.id, row.team_id_id) for row in query.returning(AiCheckin.id, AiCheckin.team_id).execute()]
-
-
-@db_operation("ai.checkin_teams_done")
-def _teams_done(ids: Sequence[int]) -> list[int]:
-    """The teams of the named check-ins no longer running: failed as stale (by this run's sweep or an
-    earlier one) or ended."""
-    return [team_id for (team_id,) in AiCheckin.select(AiCheckin.team_id)
-            .where(AiCheckin.id.in_(list(ids)), AiCheckin.state != RUNNING).distinct().tuples()]
-
-
-@db_operation("ai.checkin_requeue_stale")
-def _requeue_stale(ids: Sequence[int], now: datetime) -> int:
-    """Named check-ins still running and not stale yet (their event came early): back on the bus at
-    their stale time (writing it to itself re-records the event)."""
-    return (AiCheckin.update(stale_at=AiCheckin.stale_at)
-            .where(AiCheckin.id.in_(list(ids)), AiCheckin.state == RUNNING, AiCheckin.stale_at > now)
-            .execute())
+    swept = (AiCheckin.update(state=FAILED, reason="stale", finished_at=now)
+             .where(AiCheckin.team_id == team_id, AiCheckin.state == RUNNING, stale)
+             .returning(AiCheckin.id))
+    return [row.id for row in swept.execute()]
 
 
 def _stale_before(now: datetime) -> datetime:
     return now - timedelta(seconds=settings.autopilot_checkin_timeout_seconds) - _STALE_MARGIN
 
 
-async def sweep_stale(now: datetime, ids: Optional[Sequence[int]] = None) -> int:
-    """Fail the check-ins still running past their stale time (a turn's timeout and a margin): their
-    process died (a restart). Each is swept at that time on its own event (checkin.stale, `ids`), and
-    every look and hand call sweeps them all, so a team isn't left with one running for good, blocking
-    its asks and check-ins. Leaving `running` frees the team, for its next check-in (migration 0070's
-    ops.ai_team_freed; services/team_flow.py) and for its asks (services/ask_flow.py)."""
-    swept = await _sweep(_stale_before(now), now, ids)
-    for checkin_id, team_id in swept:
-        await _freed(team_id, checkin_id)
-        await _look_again(team_id, checkin_id)
-    return len(swept)
-
-
 async def sweep_team(team_id: int, now: datetime) -> list[int]:
-    """The same for one team, for a look at its asks (services/ai/asks.py) or its check-ins
-    (services/team_flow.py), or before one the user starts: the check-ins it failed. The caller goes on
-    with its own and tells the others."""
-    return [checkin_id for checkin_id, _ in await _sweep(_stale_before(now), now, team_id=team_id)]
+    """Fail the team's check-in still running past its stale time (its turn's timeout and a margin): its
+    process died (a restart), and it would hold the team's asks and check-ins for good. Before a look at
+    the team's check-ins (services/team_flow.py) or its asks (services/ai/asks.py), and before one the user
+    starts: the check-ins it failed. The caller goes on with its own and tells the others."""
+    return await _sweep(team_id, _stale_before(now), now)
 
 
 @db_operation("ai.checkin_get")
@@ -668,15 +678,26 @@ def ask_brief(team_id: int, what: str, due_at: datetime, asked_at: datetime, act
     )
 
 
-# ------------------------------- running one ------------------------------- #
+def again_brief(calls: Sequence[str]) -> str:
+    """What the opening message of a check-in that was cut off adds when it is run again: what the first
+    run had decided (`_calls_so_far`), so that nothing is sent twice."""
+    lead = ("[You began this check-in before, and a restart of the app cut it off. What you read now is as the team "
+            "stands since. ")
+    if not calls:
+        return lead + "You had logged no decision yet, so do all of it.]"
+    return (lead + "These decisions are logged already, and stand:\n" + "\n".join(calls) + "\n"
+            "Don't log or send any of them again. ESPN's roster can be a while behind an add or a drop: one that was sent, "
+            "or counts as made, isn't made again when the roster doesn't show it, nor another in its place. A change with "
+            "no record that it was sent: if the team shows it wasn't made and it is still right, make it now. Then do what "
+            "is left of the check-in, and let your note at the end cover all of it.]")
 
-# Check-ins still running, held so they aren't collected
-_RUNNING: set[asyncio.Task] = set()
+
+# ------------------------------- running one ------------------------------- #
 
 # Every check-in's first call sends the same fixed prefix (Dime's instructions and the check-in
 # tools, about 20k tokens), which the prompt cache keeps 5 minutes from its last read. A call can
 # read it only once the call that wrote it has begun to answer, so check-ins started together
-# (every team's slot comes due in the same tick) would each write it: $5 a million tokens where a
+# (every team's slot comes due at the same time) would each write it: $5 a million tokens where a
 # read is $0.20. The first check-in after a quiet spell leads and starts at once; one that starts
 # soon after waits until the stagger past the leader's start, when the prefix is cached. The
 # leader is every worker process's (core/shared_state.py), else this process's (`_stagger`).
@@ -726,10 +747,10 @@ class Started:
 
 async def _start(team_id: int, user_id: int, kind: str, nba_date: date, due_at: datetime, *, manual: bool,
                  now: datetime, ask: Optional[AiAsk] = None) -> Optional[int]:
-    """Claim the check-in, reserve its spend, open its conversation and start its turn. Returns its id,
-    or None when another tick has it. A scheduled one the budget refuses is claimed as `skipped`; a
-    manual one raises instead. With `ask`, it runs the user's ask (kind ask): it takes the ask (None
-    when a cancel or another start got there first), takes no events, and its proposals are live."""
+    """Claim the check-in, reserve its spend, open its conversation and hand it to its flow, which runs it
+    (`run`). Returns its id, or None when another look has it. A scheduled one the budget refuses is claimed
+    as `skipped`; a manual one raises instead. With `ask`, it runs the user's ask (kind ask): it takes the ask
+    (None when a cancel or another start got there first), takes no events, and its proposals are live."""
     reservation_id = await spend.reserve_autopilot(user_id)
     if reservation_id is None:
         if manual:
@@ -772,40 +793,13 @@ async def _start(team_id: int, user_id: int, kind: str, nba_date: date, due_at: 
         await _settle(checkin_id, SKIPPED, "no_events", None, 0, now)
         await _freed(team_id, checkin_id)
         return None
-    await _seed_protections(team_id, user_id, autopilot)
-    conversation_id: Optional[int] = None
     try:
-        title = title_of(kind, nba_date) if ask is None else conversations.title_of(f"You asked: {ask.what}")
-        conversation = await conversations.create(user_id, team_id, kind=conversations.CHECKIN, title=title)
-        conversation_id = conversation.id
-        # The turn's own deadline, plus its wait for the cached prefix (`_stagger`), plus a margin
-        hold = timedelta(seconds=settings.autopilot_checkin_timeout_seconds
-                         + settings.autopilot_checkin_stagger_seconds + 30)
-        await conversations.claim(conversation_id, user_id, hold)
-        await _attach(checkin_id, conversation_id)
-        header_line = await agent.header(user_id, team_id, conversation_id=conversation_id)
-        acting = autonomy.acting_rows(autopilot if autopilot is not None else await _autopilot_row(team_id))
-        message = (brief(kind, nba_date, team_id, manual=manual, acting=acting, events=events.brief_lines(taken))
-                   if ask is None else
-                   ask_brief(team_id, ask.what, _aware(ask.due_at), _aware(ask.created_at), acting))
-        turn = agent.Turn(conversation_id=conversation_id, user_id=user_id, message=message,
-                          history=conversations.History(), reservation_id=reservation_id,
-                          tools=agent.CHECKIN_TOOLS if ask is not None else agent.CHECKIN_RUN_TOOLS,
-                          allowed=agent.CHECKIN_ALLOWED if ask is not None else agent.CHECKIN_RUN_ALLOWED,
-                          # An ask is the user's errand and may need none of the board
-                          opening=() if ask is not None else (board_call(kind, team_id, nba_date, taken),),
-                          checkin_id=checkin_id,
-                          live_chips=ask is not None, limits=agent.Limits.checkin())
+        await _open_conversation(checkin_id, user_id, team_id, _title(kind, nba_date, ask))
     except Exception:
         get_logger().exception("ai_checkin_start_failed", checkin_id=checkin_id, team_id=team_id, kind=kind)
         await spend.cancel(reservation_id)
         if taken:
-            try:
-                await events.release(checkin_id)
-            except Exception:
-                get_logger().exception("ai_checkin_events_release_failed", checkin_id=checkin_id)
-        if conversation_id is not None:
-            await conversations.release(conversation_id)
+            await _release_events(checkin_id)
         await _settle(checkin_id, FAILED, "start_failed", None, 0, _now())
         if ask is None:      # an ask's own start fails inside its team's look at the asks, which goes on
             await _freed(team_id, checkin_id)
@@ -813,10 +807,28 @@ async def _start(team_id: int, user_id: int, kind: str, nba_date: date, due_at: 
             await _look_again(team_id, checkin_id)
             raise
         return checkin_id
-    task = asyncio.create_task(_run(turn, header_line, checkin_id, team_id, kind))
-    _RUNNING.add(task)
-    task.add_done_callback(_RUNNING.discard)
+    from services import checkin_flow
+    await checkin_flow.hand_over(checkin_id, reservation_id)
     return checkin_id
+
+
+def _hold() -> timedelta:
+    """How long a run keeps its conversation: the turn's own deadline, plus its wait for the cached prefix
+    (`_stagger`), plus a margin."""
+    return timedelta(seconds=settings.autopilot_checkin_timeout_seconds + settings.autopilot_checkin_stagger_seconds
+                     + 30)
+
+
+def _title(kind: str, nba_date: date, ask: Optional[AiAsk]) -> str:
+    return title_of(kind, nba_date) if ask is None else conversations.title_of(f"You asked: {ask.what}")
+
+
+async def _open_conversation(checkin_id: int, user_id: int, team_id: int, title: str) -> int:
+    """The check-in's conversation, which the desk can open from now on."""
+    conversation = await conversations.create(user_id, team_id, kind=conversations.CHECKIN, title=title)
+    await conversations.claim(conversation.id, user_id, _hold())
+    await _attach(checkin_id, conversation.id)
+    return conversation.id
 
 
 # The automations whose moves drop a player: where Dime acts on one, the team's first draft picks
@@ -838,42 +850,167 @@ async def _seed_protections(team_id: int, user_id: int, autopilot: Optional[Auto
         get_logger().warning("roster_protection_seed_failed", team_id=team_id, error=str(exc))
 
 
-async def _run(turn: agent.Turn, header_line: str, checkin_id: int, team_id: int, kind: str) -> None:
+async def run(checkin_id: int, reservation_id: Optional[int] = None, *, retried: bool = True) -> CheckinAnswer:
+    """Run a claimed check-in to its end: the step of its flow (services/checkin_flow.py).
+
+    One run at a time, on any worker and any container: a call for a check-in that is still running waits
+    for its end, and finds it over. When the process that ran it died, Postgres lets go of its lock, and
+    this run is the second (`_RUNS` at most, and a scheduled one only while its window is open): it is told
+    what the first had decided, and pays for its own answer. `reservation_id` is the budget its start put by
+    for the first. `retried`: whether whoever calls asks again when this run is cut off too."""
+    wait = settings.autopilot_checkin_timeout_seconds + settings.autopilot_checkin_stagger_seconds + 30
+    async with locks.held(locks.CHECKIN, checkin_id, wait_seconds=wait):
+        row = await _begin(checkin_id, _now())
+        if row is None:
+            ended = await _get(checkin_id)
+            if reservation_id is not None and ended is not None and ended.runs == 0:
+                await spend.cancel(reservation_id)      # given up on before any run of it began: nothing was spent
+            return CheckinAnswer(outcome="over")
+        if row.runs > 1:
+            get_logger().warning("ai_checkin_again", checkin_id=checkin_id, team_id=row.team_id_id, kind=row.kind,
+                                 runs=row.runs)
+        return await _go(row, reservation_id, retried=retried and row.runs < _RUNS)
+
+
+async def _go(row: AiCheckin, reservation_id: Optional[int], *, retried: bool) -> CheckinAnswer:
+    """`run`, once the check-in is this process's: its turn, or why there is none."""
+    from services.ai import acting, asks
+    checkin_id, team_id, user_id, kind, nba_date = row.id, row.team_id_id, row.user_id_id, row.kind, row.nba_date
+    turn: Optional[agent.Turn] = None
+    state, reason = FAILED, "start_failed"
+    worn_out = row.runs > _RUNS
+    if row.runs > 1:
+        reservation_id = None       # the first run's: what it had spent when it died is charged at the ceiling
+    try:
+        if row.runs > 1:
+            await acting.settle_cut_off(row)
+        ask = (await asks._of_checkins([checkin_id])).get(checkin_id) if kind == ASK else None
+        taken = await _events_of(checkin_id) if kind != ASK else []
+        if worn_out or (row.runs > 1 and not await _still_open(row, _now())) or (kind == ASK and ask is None):
+            reason = "cut_off"      # an ask it never took is still waiting, and gets a check-in of its own
+        elif kind == EVENT and not taken:
+            state, reason = SKIPPED, "no_events"
+        else:
+            if reservation_id is None:
+                reservation_id = await spend.reserve_autopilot(user_id)
+            if reservation_id is None:
+                reason = "budget"
+            else:
+                turn, header_line = await _turn_of(row, reservation_id, ask, taken)
+    except Exception:
+        get_logger().exception("ai_checkin_start_failed", checkin_id=checkin_id, team_id=team_id, kind=kind)
+    if turn is not None:
+        state = await _run(turn, header_line, checkin_id, team_id, kind, retried=retried)
+        return CheckinAnswer(outcome="done" if state == DONE else "failed")
+    if reservation_id is not None:
+        await spend.cancel(reservation_id)
+    if not worn_out:        # what it died on twice isn't given to another check-in, which would begin from nothing
+        await _release_events(checkin_id)
+    if row.conversation_id_id is not None:
+        await conversations.release(row.conversation_id_id, unless_pending=True)
+    await _settle(checkin_id, state, reason, None, 0, _now(), run=row.runs)
+    await _freed(team_id, checkin_id)
+    await _look_again(team_id, checkin_id)
+    return CheckinAnswer(outcome="skipped" if state == SKIPPED else "failed")
+
+
+async def _still_open(row: AiCheckin, now: datetime) -> bool:
+    """Whether a scheduled check-in's window is open. One that has none (the user started it, or news did)
+    is good until it is failed as stale."""
+    if row.manual or row.kind == EVENT:
+        return True
+    slots = (await calendar(now)).slots()
+    return any(s.kind == row.kind and s.nba_date == row.nba_date and now < s.closes_at for s in slots)
+
+
+async def _turn_of(row: AiCheckin, reservation_id: int, ask: Optional[AiAsk],
+                   taken: Sequence[Any]) -> tuple[agent.Turn, str]:
+    """The check-in's turn and its header, from what is stored: any process can run it, and run it again."""
+    from services.ai import events
+    checkin_id, team_id, user_id, kind, nba_date = row.id, row.team_id_id, row.user_id_id, row.kind, row.nba_date
+    autopilot = await _autopilot_row(team_id)
+    await _seed_protections(team_id, user_id, autopilot)
+    conversation_id = row.conversation_id_id
+    if conversation_id is None or not await conversations.keep(conversation_id, _hold()):
+        # The user deleted it, or is in the middle of a turn in it: one conversation runs one turn at a time
+        conversation_id = await _open_conversation(checkin_id, user_id, team_id, _title(kind, nba_date, ask))
+        row.conversation_id_id = conversation_id
+    header_line = await agent.header(user_id, team_id, conversation_id=conversation_id)
+    acting = autonomy.acting_rows(autopilot)
+    if ask is None:
+        message = brief(kind, nba_date, team_id, manual=row.manual, acting=acting, events=events.brief_lines(taken))
+    else:
+        message = ask_brief(team_id, ask.what, _aware(ask.due_at), _aware(ask.created_at), acting)
+    if row.runs > 1:
+        message = f"{message}\n\n{again_brief(await _calls_so_far(checkin_id))}"
+    return agent.Turn(conversation_id=conversation_id, user_id=user_id, message=message,
+                      history=conversations.History(), reservation_id=reservation_id,
+                      tools=agent.CHECKIN_TOOLS if ask is not None else agent.CHECKIN_RUN_TOOLS,
+                      allowed=agent.CHECKIN_ALLOWED if ask is not None else agent.CHECKIN_RUN_ALLOWED,
+                      # An ask is the user's errand and may need none of the board
+                      opening=() if ask is not None else (board_call(kind, team_id, nba_date, taken),),
+                      checkin_id=checkin_id, checkin_run=row.runs,
+                      live_chips=ask is not None, limits=agent.Limits.checkin()), header_line
+
+
+async def _run(turn: agent.Turn, header_line: str, checkin_id: int, team_id: int, kind: str, *,
+               retried: bool = False) -> str:
     """The check-in's turn (after its wait for the cached prefix, `_stagger`), then its row settled
-    with the turn's outcome and cost, then the team kicked for any event that came in while it ran."""
+    with the turn's outcome and cost, then the team kicked for any event that came in while it ran.
+    Returns the state it ended in. Cancelled (we are stopping) with somebody who asks again (`retried`),
+    it stays running, for the run that comes next."""
     result: Optional[agent.TurnResult] = None
-    began = False
-    wait = 0.0  # the log below reads it even when the wait itself was cancelled
+    state = RUNNING
+    began = left = False
+    wait = 0.0  # `_end` logs it even when the wait itself was cancelled
     try:
         wait = await _prefix_wait()
         if wait > 0:
-            await asyncio.sleep(wait)
+            await asyncio.sleep(wait)  # noqa: TID251 for the check-in ahead to fill the prompt's cache
         began = True
         result = await agent.run_turn(turn, agent.Emitter(), header_line=header_line)
+    except asyncio.CancelledError:
+        left = retried
+        raise
     finally:
-        if not began:
-            # Cancelled in its wait (a shutdown): no call went out, and the turn that would settle the
-            # reservation and free the conversation never ran
-            await _hand_back(turn, checkin_id)
-        elif result is None and not turn.asked:
-            # Cancelled in its opening lookups: the turn settled its own, but its events reached no one
-            await _release_events(checkin_id)
-        ok = result is not None and result.outcome == "ok"
-        state, reason = ((DONE, None) if ok else
-                         (FAILED, result.outcome if result is not None else "crashed" if turn.asked else "start_failed"))
-        cost = result.cost if result is not None else turn.cost
-        try:
-            await _settle(checkin_id, state, reason, result.turn_id if result is not None else None, cost, _now())
-        except Exception:
-            get_logger().exception("ai_checkin_settle_failed", checkin_id=checkin_id)
-        get_logger().info("ai_checkin", checkin_id=checkin_id, team_id=team_id, kind=kind, state=state,
-                          reason=reason, cost_micros=cost, decisions=turn.decisions, proposals=len(turn.proposals),
-                          waited_s=round(wait, 1))
-        await _freed(team_id, checkin_id)
-        await _after(team_id, turn.user_id)
-        await _look_again(team_id, checkin_id)
+        if left:
+            if not began and turn.reservation_id is not None:       # the next run puts its own by
+                await spend.cancel(turn.reservation_id)
+            get_logger().warning("ai_checkin_cut_off", checkin_id=checkin_id, team_id=team_id, kind=kind)
+        else:
+            state = await _end(turn, result, checkin_id, team_id, kind, began=began, wait=wait)
     if state == DONE:
         await _graph(team_id)
+    return state
+
+
+async def _end(turn: agent.Turn, result: Optional[agent.TurnResult], checkin_id: int, team_id: int, kind: str, *,
+               began: bool, wait: float) -> str:
+    """The check-in's row settled with what its turn came to (no `result`: it was cancelled), and whatever
+    waited for the team told."""
+    if not began:
+        # Cancelled in its wait (a shutdown): no call went out, and the turn that would settle the
+        # reservation and free the conversation never ran
+        await _hand_back(turn, checkin_id)
+    elif result is None and not turn.asked:
+        # Cancelled in its opening lookups: the turn settled its own, but its events reached no one
+        await _release_events(checkin_id)
+    ok = result is not None and result.outcome == "ok"
+    state, reason = ((DONE, None) if ok else
+                     (FAILED, result.outcome if result is not None else "crashed" if turn.asked else "start_failed"))
+    cost = result.cost if result is not None else turn.cost
+    try:
+        await _settle(checkin_id, state, reason, result.turn_id if result is not None else None, cost, _now(),
+                      run=turn.checkin_run)
+    except Exception:
+        get_logger().exception("ai_checkin_settle_failed", checkin_id=checkin_id)
+    get_logger().info("ai_checkin", checkin_id=checkin_id, team_id=team_id, kind=kind, state=state,
+                      reason=reason, cost_micros=cost, decisions=turn.decisions, proposals=len(turn.proposals),
+                      waited_s=round(wait, 1))
+    await _freed(team_id, checkin_id)
+    await _after(team_id, turn.user_id)
+    await _look_again(team_id, checkin_id)
+    return state
 
 
 async def _graph(team_id: int) -> None:
@@ -938,7 +1075,7 @@ async def _after(team_id: int, user_id: int) -> None:
 
 async def start_slot(row: Autopilot, slot: Slot, now: datetime) -> Optional[Started]:
     """Start a scheduled check-in that is due (an event kick found it so): it takes the team's
-    pending events. Within the day's cap, like the tick (desk runs don't count)."""
+    pending events. Within the day's cap, like a look (desk runs don't count)."""
     team_id, user_id = row.team_id_id, row.user_id_id
     if await _ran_since(team_id, now - timedelta(days=1), scheduled_only=True) >= settings.autopilot_checkins_per_day:
         return None
@@ -961,12 +1098,11 @@ async def start_event(row: Autopilot, today: date, now: datetime) -> Optional[St
     return None if checkin_id is None else Started(checkin_id, team_id, EVENT, today)
 
 
-async def _tick_team(row: Autopilot, slots: list[Slot], days: list[date], now: datetime,
-                     out: dict[str, Any]) -> None:
-    """One team's share of a tick: the first due check-in started, closed windows recorded as missed,
-    and, with nothing running, the team's waiting events given their turn (events.kick)."""
+async def _run_slots(row: Autopilot, slots: list[Slot], now: datetime, out: dict[str, Any]) -> None:
+    """The team's check-ins at a look: the first due one started, closed windows recorded as missed, and,
+    with nothing running, the team's waiting events given their turn (events.kick)."""
     team_id, user_id = row.team_id_id, row.user_id_id
-    taken = await _taken(team_id, days)
+    taken = await _taken(team_id, sorted({s.nba_date for s in slots}))
     busy = await _busy(team_id)
     # The day's cap counts scheduled check-ins only: runs from the desk never use up a slot
     ran = await _ran_since(team_id, now - timedelta(days=1), scheduled_only=True)
@@ -1003,9 +1139,9 @@ def next_look(upcoming: Sequence[Slot], taken: set[tuple[str, date]], active_sin
     """When the team's schedule is next looked at, and whether that look waits on the check-in running
     on it. The first scheduled check-in it hasn't had whose window is still open (and closes after the
     team was switched on) decides: before it opens, its opening; open already (the team was busy, or its
-    start failed), the running check-in's stale time (its end looks sooner, migration 0070's
-    ops.ai_team_freed), or with none running a minute on. Off (the server's switch), open ones are passed
-    over: only openings are looked at. None when nothing opens in the look-ahead."""
+    start failed), the running check-in's stale time (its end looks sooner, `_look_again`), or with none
+    running a minute on. Off (the server's switch), open ones are passed over: only openings are looked at.
+    None when nothing opens in the look-ahead."""
     for slot in upcoming:
         if (slot.kind, slot.nba_date) in taken or slot.closes_at <= now or slot.closes_at <= active_since:
             continue
@@ -1021,9 +1157,8 @@ def next_look(upcoming: Sequence[Slot], taken: set[tuple[str, date]], active_sin
 
 @db_operation("ai.autopilot_next")
 def _set_next(team_id: int, at: Optional[datetime], waits_on: Optional[int] = None) -> None:
-    """Write the team's next look (its trigger records the checkin.due event, or cancels it for None).
-    One that waits on a running check-in is now instead when that one finished before this write, so
-    its end can't slip past: ops.ai_team_freed looks for this time on the row."""
+    """Write the team's next look, which the Team object's timer is set for. One that waits on a running
+    check-in is now instead when that one finished before this write, so its end can't slip past."""
     if waits_on is None:
         Autopilot.update(next_checkin_at=at).where(Autopilot.team_id == team_id).execute()
         return
@@ -1035,132 +1170,66 @@ def _set_next(team_id: int, at: Optional[datetime], waits_on: Optional[int] = No
 
 @db_operation("ai.autopilot_clear_next")
 def _clear_next(team_id: int, *, barred: bool) -> None:
-    """Drop the next look of a team named that isn't run any more (its trigger cancels the checkin.due
-    event): paused, no longer its owner's, or (`barred`) without CV AI access. Checked again in the write,
-    so a resume that lands after this run read the team (its look written as now) stands."""
+    """Drop the next look of a team that isn't run any more: paused, no longer its owner's, or (`barred`)
+    without CV AI access. Checked again in the write, so a resume that lands after this look read the team
+    (its own look written as now) stands."""
     db.execute_sql(
         "UPDATE usr.autopilot a SET next_checkin_at = NULL WHERE a.team_id = %s AND (%s OR a.paused_at IS NOT NULL "
         "OR NOT EXISTS (SELECT 1 FROM usr.teams t WHERE t.team_id = a.team_id AND t.user_id = a.user_id))",
         (team_id, barred))
 
 
-async def _look(row: Autopilot, upcoming: Sequence[Slot], now: datetime, later: "_Later", *, off: bool,
-                force: bool) -> None:
-    """Write the team's next look. `force` for a team whose own event this run answers: its time is
-    written even when unchanged, which puts it back on the bus (an event that came early). Otherwise
-    an unchanged time still ahead is left as it is, its event with it."""
-    team_id = row.team_id_id
+async def _look(row: Autopilot, cal: Calendar, now: datetime, *, off: bool) -> None:
+    """Write the team's next look."""
+    team_id, upcoming = row.team_id_id, cal.upcoming(now)
     taken = await _taken(team_id, sorted({s.nba_date for s in upcoming}))
     running = await running_on(team_id)
     at, waits = next_look(upcoming, taken, _aware(row.active_since), now, running, off=off)
     if at is None:
-        at = await later.at()
-    current = _aware(row.next_checkin_at) if row.next_checkin_at is not None else None
-    if not force and not waits and at == current and (at is None or at > now):
-        return
+        at = await _past_the_look_ahead(cal.today)
     await _set_next(team_id, at, running.id if waits and running is not None else None)
 
 
-class _Later:
-    """When a team with nothing in the look-ahead is looked at again: the day before the schedule's
-    next game day (its 3 AM ET), read once a run; None when the schedule holds no later game (a change
-    to it, schedule.changed, looks at every team)."""
-
-    def __init__(self, today: date) -> None:
-        self._after = today + timedelta(days=LOOK_DAYS)
-        self._at: Optional[datetime] = None
-        self._read = False
-
-    async def at(self) -> Optional[datetime]:
-        if not self._read:
-            day = await _next_game_day(self._after)
-            self._at = et_at(day - timedelta(days=1), time(3)) if day is not None else None
-            self._read = True
-        return self._at
+async def _past_the_look_ahead(today: date) -> Optional[datetime]:
+    """When a team with nothing in the look-ahead is looked at again: the day before the schedule's next
+    game day (its 3 AM ET); None when the schedule holds no later game (a change to it has every team
+    looked at)."""
+    day = await _next_game_day(today + timedelta(days=LOOK_DAYS))
+    return et_at(day - timedelta(days=1), time(3)) if day is not None else None
 
 
-async def run_due(now: Optional[datetime] = None, *, team_ids: Optional[Sequence[int]] = None,
-                  checkin_ids: Sequence[int] = (), answering: Sequence[int] = ()) -> dict[str, Any]:
-    """One look at the schedule: close check-ins that died with their process, then for each
-    switched-on team start the first check-in that is due (one at a time per team, within the
-    day's cap), record the ones whose window closed as missed, and write the team's next look.
-
-    `team_ids` (their checkin.due events) looks at those teams only; a team among them that is paused,
-    no longer its owner's or without CV AI access gets no next look. None looks at every switched-on
-    team (a hand call, or the schedule changed). `checkin_ids` (checkin.stale) are failed when they are
-    still running past their stale time, and put back on the bus when not stale yet; the team of each
-    one no longer running is looked at too, so the events that waited on it get their turn (a
-    check-in that ends on its own kicks them itself, one that died can't). `answering` are the teams
-    whose own events this run answers: their next look is written even when unchanged. With the
-    server's switch off nothing starts, and only the teams answered are looked at again, a schedule
-    change or not (at the next check-in's opening, so the schedule carries on once it is back)."""
+async def run_due(team_id: int, now: Optional[datetime] = None) -> dict[str, Any]:
+    """One look at the team's schedule: start the first check-in that is due (one at a time, within the
+    day's cap), record the ones whose window closed as missed, and write the team's next look. One that is
+    paused, no longer its owner's or without CV AI access gets no next look. With the server's switch off
+    nothing starts, and the next look is the next check-in's opening, so the schedule carries on once it is
+    back. A next look that can't be written raises: without one the team would not be looked at again."""
     now = now or _now()
     off = not settings.ai_enabled or not settings.autopilot_enabled
-    out: dict[str, Any] = {"off": off, "teams": 0, "started": [], "missed": 0, "skipped": 0, "stale": 0,
-                           "requeued": 0}
-    freed: list[int] = []
-    if checkin_ids:
-        out["stale"] += await sweep_stale(now, checkin_ids)
-        out["requeued"] += await _requeue_stale(checkin_ids, now)
-        freed = await _teams_done(checkin_ids)
-    if team_ids is None and off:
-        # A schedule change while off looks at no one, but the teams whose events came with it still
-        # get their next look: once those events are handled nothing else would write one
-        team_ids = list(answering)
-    forced = set(answering) if team_ids is None else set(team_ids)
-    if team_ids is not None and freed:
-        team_ids = list(dict.fromkeys([*team_ids, *freed]))
-    if team_ids is not None and not team_ids:
-        return out
-    if not off and team_ids is None:
-        # A look at every team sweeps every stale check-in. A named run leaves the others to their own
-        # checkin.stale events: sweeping one here would cancel its event and skip its team's look
-        out["stale"] += await sweep_stale(now)
-    live = await _live(team_ids)
-    rows = [r for r in live if allowed(r.team_id_id, r.user_id_id)]
-    if team_ids is not None:
-        barred = {r.team_id_id for r in live} - {r.team_id_id for r in rows}
-        for team_id in sorted(set(team_ids) - {r.team_id_id for r in rows}):
-            await _clear_next(team_id, barred=team_id in barred)
-    out["teams"] = len(rows)
-    if not rows:
+    out: dict[str, Any] = {"off": off, "started": [], "missed": 0, "skipped": 0}
+    row = await _live(team_id)
+    if row is None or not allowed(team_id, row.user_id_id):
+        await _clear_next(team_id, barred=row is not None)
         return out
     cal = await calendar(now, LOOK_DAYS)
-    # Yesterday's too: a check-in whose window closed while no look ran (the runner down past
-    # the 3 AM rollover) is still recorded as missed. Only today's can be due.
-    slots = cal.slots(cal.today - timedelta(days=1)) + cal.slots()
-    days = sorted({s.nba_date for s in slots})
-    upcoming = cal.upcoming(now)
-    later = _Later(cal.today)
-    failed: list[int] = []
-    from services.ai import events
-    for row in rows:
-        if not off:
-            try:
-                await _tick_team(row, slots, days, now, out)
-            except Exception:
-                # One team's failure (its reads, a claim, a start) doesn't hold back the others; its
-                # next look finds the check-in still due and tries again in a minute
-                get_logger().exception("ai_checkins_team_failed", team_id=row.team_id_id)
-        try:
-            await _look(row, upcoming, now, later, off=off, force=row.team_id_id in forced)
-        except Exception:
-            get_logger().exception("ai_checkins_look_failed", team_id=row.team_id_id)
-            failed.append(row.team_id_id)
     if not off:
-        # The roster Dime's events are recorded for (usr.autopilot_rosters) follows ESPN at each look:
-        # a move made on ESPN itself, or a team that just started to listen. After every team's
-        # check-in has had its turn, and only past the cached read's time, so a look at many teams
-        # doesn't hold a due check-in behind ESPN reads
-        for row in rows:
-            if events.watches(row):
-                await events.refresh_roster(row.team_id_id, row.user_id_id)
-    get_logger().info("ai_checkins_tick", teams=out["teams"], started=len(out["started"]), missed=out["missed"],
-                      skipped=out["skipped"], stale=out["stale"], named=team_ids is not None, off=off)
-    if failed:
-        # A team left without its next look would never be looked at again: the run fails, and
-        # gofer sends its events again
-        raise RuntimeError(f"Couldn't write the next check-in look of team(s) {failed}")
+        # Yesterday's too: a check-in whose window closed while no look ran (the flows down past the
+        # 3 AM rollover) is still recorded as missed. Only today's can be due.
+        slots = cal.slots(cal.today - timedelta(days=1)) + cal.slots()
+        try:
+            await _run_slots(row, slots, now, out)
+        except Exception:
+            # Its next look, a minute on, finds the check-in still due and tries again
+            get_logger().exception("ai_checkins_team_failed", team_id=team_id)
+    await _look(row, cal, now, off=off)
+    from services.ai import events
+    if not off and events.watches(row):
+        # The roster that says what the team hears (usr.autopilot_rosters) follows ESPN at each look: a move
+        # made on ESPN itself, or a team that just started to listen. Last, so a check-in that is due doesn't
+        # wait on ESPN, and only past the cached read's time
+        await events.refresh_roster(team_id, row.user_id_id)
+    get_logger().info("ai_checkins_look", team_id=team_id, started=len(out["started"]), missed=out["missed"],
+                      skipped=out["skipped"], off=off)
     return out
 
 

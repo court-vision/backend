@@ -57,15 +57,21 @@ def test_points_matchup_response_has_defaults_only(authed_client, owned, monkeyp
 @pytest.mark.api
 def test_the_live_matchup_hands_the_callers_stamp_to_the_service(authed_client, owned, monkeypatch):
     """`reuse_from` is the provider_read_ms of the answer a Week desk holds (services/matchup_hold.py);
-    left out, as on a first read or after a move, the service is told so."""
+    left out, as on a first read or after a move, the service is told so. Our own copy of the league
+    (services/league_reader.py) is offered it each time."""
     from schemas.matchup import LiveMatchupResp
-    from services import matchup_service
+    from services import league_reader, matchup_service
     asked = []
 
-    async def fake(user_id, team_id, reuse_from=None):
+    async def ours(team):
+        return f"the league of team {team.team_id}"
+
+    async def fake(user_id, team_id, reuse_from=None, read_league=None):
+        assert await read_league() == "the league of team 7"
         asked.append((user_id, team_id, reuse_from))
         return LiveMatchupResp(status=ApiStatus.SUCCESS, message="ok", data=None)
 
+    monkeypatch.setattr(league_reader, "read", ours)
     monkeypatch.setattr(matchup_service.MatchupService, "get_live_matchup_by_team_id", staticmethod(fake))
     assert authed_client.get("/v1/internal/matchups/live/7").status_code == 200
     assert authed_client.get("/v1/internal/matchups/live/7?reuse_from=1763256616000").status_code == 200
@@ -131,3 +137,20 @@ def test_past_weeks_lists_the_season(authed_client, owned, monkeypatch):
     monkeypatch.setattr(past_week_service.PastWeekService, "weeks", staticmethod(weeks))
     body = authed_client.get("/v1/internal/matchups/past-weeks/7").json()
     assert body["data"]["team_id"] == 7 and body["data"]["weeks"][0]["matchup_period"] == 1
+
+
+@pytest.mark.api
+def test_upcoming_weeks_lists_the_season_ahead(authed_client, owned, monkeypatch):
+    from schemas.matchup import UpcomingWeek, UpcomingWeeksData, UpcomingWeeksResp
+    from services import upcoming_week_service
+
+    async def weeks(team):
+        return UpcomingWeeksResp(status=ApiStatus.SUCCESS, message="ok", data=UpcomingWeeksData(
+            team_id=team.team_id, weeks=[
+                UpcomingWeek(matchup_period=11, start_date="2026-12-28", end_date="2027-01-03", opponent_team_name="Opp"),
+                UpcomingWeek(matchup_period=20, start_date="2027-03-08", end_date="2027-03-21", playoffs=True)]))
+
+    monkeypatch.setattr(upcoming_week_service.UpcomingWeekService, "weeks", staticmethod(weeks))
+    body = authed_client.get("/v1/internal/matchups/upcoming-weeks/7").json()
+    assert body["data"]["team_id"] == 7
+    assert [(w["opponent_team_name"], w["playoffs"]) for w in body["data"]["weeks"]] == [("Opp", False), (None, True)]

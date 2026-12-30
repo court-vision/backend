@@ -13,6 +13,7 @@ service with the shared pipeline bearer token.
     POST /v1/internal/flows/asks/{team}/run         start the team's asks that are due
     POST /v1/internal/flows/late-scratches/answer   the swap a verdict change calls for, on every team
     POST /v1/internal/flows/teams/{team}/look       a look at a team Dime runs: a check-in that is due
+    POST /v1/internal/flows/checkins/{id}/run       run one of Dime's check-ins to its end
     POST /v1/internal/flows/accounts/{user}/save    store settings a user saved
     POST /v1/internal/flows/questions/redact        the daily sweep of old question texts
     POST /v1/internal/flows/timers                  every timer the rows call for
@@ -36,12 +37,14 @@ from schemas.flows import (
     CancelAsk,
     CancelPickup,
     ChangeLane,
+    CheckinStepResp,
     LaneAnswer,
     LaneStepResp,
     LookAtTeam,
     PickupAnswer,
     PickupStepResp,
     RetentionStepResp,
+    RunCheckin,
     SaveSettings,
     ScheduleAsk,
     SchedulePickup,
@@ -54,6 +57,7 @@ from schemas.flows import (
 )
 from services import (
     ask_flow,
+    checkin_flow,
     flow_timers,
     lane_flow,
     late_scratch_flow,
@@ -145,6 +149,14 @@ async def look_at_team(team_id: int, req: LookAtTeam):
     when to look next."""
     got = await team_flow.look(team_id, req)
     return TeamStepResp(status=ApiStatus.SUCCESS, message=got.did, data=got)
+
+
+@router.post("/checkins/{checkin_id}/run", response_model=CheckinStepResp)
+async def run_checkin(checkin_id: int, req: RunCheckin):
+    """Run a claimed check-in to its end, minutes at most. Asked again while it runs, it waits for that end;
+    asked again after its process died, it runs it again."""
+    got = await checkin_flow.run(checkin_id, req)
+    return CheckinStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
 
 
 @router.post("/accounts/{user_id}/save", response_model=SettingsStepResp)

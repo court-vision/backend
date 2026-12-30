@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from peewee import OperationalError
 
 from core.guests import asking
+from core import rate_limit
 from core.rate_limit import limiter
 from core.settings import settings
 from cv_core.errors import ProviderAuthError, ProviderTimeout
@@ -24,7 +25,6 @@ from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from cv_core.db.saved_teams import of_an_account
 from db.base import db
-from db.migrate import MIGRATIONS_DIR
 from services import guests, settings_flow
 from services.espn_service import EspnService
 from services.league_service import LeagueService
@@ -34,14 +34,10 @@ pytestmark = [pytest.mark.integration]
 
 SETTINGS = json.loads((Path(__file__).parents[1] / "fixtures" / "espn_settings_h2h_points.json").read_text())
 LEAGUE = {**SETTINGS, "teams": [{"id": 2, "name": "Paint Beasts"}, {"id": 4, "name": "Splash Dept."}]}
-FORWARD = (Path(MIGRATIONS_DIR) / "0091__guests.sql").read_text()
 
 
 @pytest.fixture(autouse=True)
 def fresh(integration_db, monkeypatch):
-    # Another test takes migration 0073 back and lays it down again, over this one's function
-    db.execute_sql(FORWARD)
-    db.execute_sql("TRUNCATE ops.events RESTART IDENTITY CASCADE")
     limiter.reset()
 
     async def fetch_league(info, views, **_):
@@ -52,6 +48,7 @@ def fresh(integration_db, monkeypatch):
 
     monkeypatch.setattr(EspnService, "fetch_league", fetch_league)
     monkeypatch.setattr(settings_flow, "team_added", told)
+    monkeypatch.setattr(rate_limit, "guest_counts", rate_limit.GuestCounts("memory://"))
     yield
     limiter.reset()
 
@@ -78,11 +75,6 @@ def _account(n: int) -> Team:
     user = User.create(email=f"guests{n}@courtvision.dev", clerk_user_id=f"user_guests_{n}", created_at=datetime.now())
     info = {"provider": "espn", "league_id": 555, "team_name": f"Theirs {n}", "year": settings.espn_year}
     return Team.create(user_id=user.user_id, team_identifier=f"555Theirs {n}", league_info=json.dumps(info))
-
-
-def _looks_due() -> list[list[int]]:
-    rows = db.execute_sql("SELECT keys FROM ops.events WHERE kind = 'pre_game.due' ORDER BY id").fetchall()
-    return [keys.get("teams") for (keys,) in rows]
 
 
 def test_a_guest_from_the_link_to_goodbye(visitor):
@@ -122,10 +114,8 @@ def test_two_guests_of_one_team_each_have_their_own(visitor):
 
 
 def test_a_guest_starts_nothing_in_the_background(visitor):
-    started = _start(visitor)
-    assert _looks_due() == []
+    started = _start(visitor)           # and says no word to the flows (`fresh`)
     theirs = _account(1)
-    assert _looks_due() == [[theirs.team_id]]       # an account's team still does
     everyone = [t for (t,) in Team.select(Team.team_id).order_by(Team.team_id).tuples()]
     accounts = [t for (t,) in Team.select(Team.team_id).where(of_an_account()).tuples()]
     assert (everyone, accounts) == ([started["team_id"], theirs.team_id], [theirs.team_id])

@@ -1,11 +1,11 @@
 """
 services/late_scratch_flow.py: one pass over a verdict change, as a step of the late scratch's flow. The swap,
-the ledger's queries and the emails are stubbed here (the queries themselves: the integration tests; what
-gofer's old event job makes of a pass: test_event_jobs.py).
+the ledger's queries and the emails are stubbed here (the queries themselves: the integration tests).
 """
 
 import asyncio
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
@@ -14,7 +14,7 @@ from schemas.flows import ScratchedPlayer
 from schemas.lineup_editor import LineupMoveResult, LineupReactData, LineupReactResp, LineupReactTeam
 from services import late_scratch_flow as flow
 from services import late_scratch_service as late
-from cv_core.notifications import NotificationResult
+from tests.notifier_standin import stand_in
 
 WEMBY = 1641705
 NIGHT = date(2026, 12, 10)
@@ -47,6 +47,7 @@ def passes(monkeypatch):
 
     async def react(req, skip=frozenset()):
         state["calls"].append(("react", req.verdict))
+        state["swap"] = req
         if isinstance(state["teams"], Exception):
             raise state["teams"]
         state["now"] = state.get("then", state["now"])
@@ -80,6 +81,9 @@ def test_every_team_is_recorded_before_its_email_and_the_change_is_closed(passes
     assert (got.outcome, got.teams, got.applied, got.emailed, got.due_at) == ("answered", 3, 1, 2, None)
     assert passes["calls"] == [("react", "out"), ("answered", 21), ("mail", 21), ("answered", 22), ("mail", 22),
                                ("answered", 23), "close"]
+    swap = passes["swap"]
+    assert (swap.player_id, swap.game_date, swap.previous_verdict, swap.reason, swap.source, swap.changed_at) == (
+        WEMBY, NIGHT, "available", "Left Ankle; Sprain", "nba_report", CHANGED)
 
 
 def test_a_change_answered_before_is_known_and_one_being_answered_is_asked_again(passes):
@@ -142,39 +146,29 @@ def test_it_is_asked_further_out_each_time_with_a_last_try_before_the_tip():
     assert flow.again_at(TIP - timedelta(seconds=30), 9, TIP) == TIP + timedelta(seconds=30)    # which finds it over
 
 
-def test_the_email_says_what_the_swap_did(monkeypatch):
-    sent = []
-
-    class Notifier:
-        def send_late_scratch_result(self, user, team, result, prefs=None):
-            sent.append((user, team, result, prefs))
-            return NotificationResult(success=True)
-
+def test_an_owner_is_told_what_the_swap_did(monkeypatch):
     async def run_db(_name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    monkeypatch.setattr(flow, "run_db", run_db)
-    monkeypatch.setattr(flow, "recipient", lambda user_id, team_id: ("user", "team", "prefs"))
-    monkeypatch.setattr(flow, "NotificationService", Notifier)
+    monkeypatch.setattr(flow.flow_emails, "run_db", run_db)
+    monkeypatch.setattr(flow.flow_emails, "_team", lambda team_id: SimpleNamespace(
+        team_id=team_id, league_info='{"team_name": "Minomjep"}'))
+    notifier = stand_in(monkeypatch)
     about = LineupReactTeam(team_id=21, user_id=11, level="notify", outcome="planned", moves=[MOVE],
                             player_name="Victor Wembanyama", reason="tier_a_bench")
 
     assert asyncio.run(flow._send(scratched(), about)) is True
-    [(_, _, body, prefs)] = sent
-    assert prefs == "prefs"
+    (told,) = notifier.sent
+    assert (told["user_id"], told["team_id"], told["kind"], told["by"]) == (11, 21, "late_scratch", "pick")
+    assert told["key"] == "backend/late-scratch/21/1641705/2026-12-10/2026-12-10T22:40:00+00:00"
+    assert told["title"] == "Victor Wembanyama ruled out: a lineup swap for Minomjep"
+    assert "Left Ankle; Sprain" in told["body"] and "the NBA injury report" in told["body"]
+
+
+def test_what_the_words_are_made_from():
+    about = LineupReactTeam(team_id=21, user_id=11, level="notify", outcome="planned", moves=[MOVE],
+                            player_name="Victor Wembanyama", reason="tier_a_bench")
+    body = flow.email_body(scratched(), about)
     assert body["outcome"] == "planned" and body["level"] == "notify" and body["verdict"] == "out"
     assert body["injury"] == "Left Ankle; Sprain" and body["source"] == "nba_report"
     assert body["changed_at"] == "2026-12-10T22:40:00+00:00" and body["moves"][0]["to_slot"] == "BE"
-
-
-def test_an_owner_who_is_gone_is_not_emailed(monkeypatch):
-    seen = []
-
-    async def run_db(name, fn, *args, **kwargs):
-        seen.append(name)   # the recipient's queries go through the pooled-connection runner
-        return fn(*args, **kwargs)
-
-    monkeypatch.setattr(flow, "run_db", run_db)
-    monkeypatch.setattr(flow, "recipient", lambda user_id, team_id: None)
-    assert asyncio.run(flow._send(scratched(), team(21))) is False
-    assert seen == ["late_scratch.recipient"]

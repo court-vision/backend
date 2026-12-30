@@ -12,13 +12,11 @@ contract's (`typestry.features`), is a log line, a dashboard row and PRICING_UNA
 
 import asyncio
 import json
-from collections import deque
 from datetime import date, timedelta
 from types import SimpleNamespace
 
 import httpx
 import pytest
-from metrics_client import recording
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 from typestry import features
@@ -35,8 +33,7 @@ from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values_service as lvs
 from services import optimizer_client as oc
-from services import optimizer_shadows
-from tests.features_standin import heard, stand_in, whole
+from tests.features_standin import heard, stand_in, unanswered, whole
 
 pytestmark = pytest.mark.unit
 
@@ -47,17 +44,12 @@ ENGINE = {"version": 1765267200000, "as_of": "2026-11-23", "built_at": "2026-11-
 
 @pytest.fixture
 def service(monkeypatch):
-    """The service set up (its address and token), an empty dashboard queue, and the league's
+    """The service set up (its address and token), and the league's
     weights read without a database."""
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
-    monkeypatch.setattr(optimizer_shadows, "_rows", deque())
     monkeypatch.setattr(fc, "league_weights", lambda info: {"pts": 1.0, "reb": 1.2})
     return monkeypatch
-
-
-def rows():
-    return optimizer_shadows._take(100)
 
 
 def proj(name, team, *, nba=None, espn=None, projected=True, unplayed=False, slot=None, slots=("PG", "UT")):
@@ -138,7 +130,7 @@ def test_a_category_scoring_goes_as_its_categories():
     assert fc.scoring_body(resolve_scoring(None)) == {"weights": fc.points_weights(resolve_scoring(None))}
 
 
-def test_the_service_s_answer_is_the_answer(service):
+def test_the_service_s_answer_is_the_answer(service, measured):
     asked = stand_in(service, {features.LEAGUE_PROJECTION: lambda body: whole(
         features.LeagueProjection, {"engine": ENGINE, "ms": 31.5})})
     league = whole(features.LeagueRequest, {"rosters": [{"league_team_id": 1}, {"league_team_id": 2}]})
@@ -148,7 +140,7 @@ def test_the_service_s_answer_is_the_answer(service):
     [line] = [e for e in logs if e["event"] == "optimizer_answered"]
     assert (line["endpoint"], line["teams"], line["service_ms"], line["engine_as_of"], line["league_id"]) == \
         ("league_projection", 2, 31.5, "2026-11-23", 7)
-    assert rows() == []
+    assert unanswered(measured) == []
 
 
 VALUES = whole(features.LeagueValues, {"engine": ENGINE})
@@ -160,16 +152,15 @@ def _status(code, body):
     return httpx.HTTPStatusError(f"{code}", request=request, response=response)
 
 
-def test_a_move_the_league_can_t_take_is_refused_with_the_league_s_code(service):
+def test_a_move_the_league_can_t_take_is_refused_with_the_league_s_code(service, measured):
     def post(route, body, timeout):
         raise _status(422, {"code": "LEAGUE_MOVE_NOT_YOURS", "error": "You don't have that player"})
 
     service.setattr(oc, "post", post)
-    with recording() as points, pytest.raises(BadRequestError) as refused:
+    with pytest.raises(BadRequestError) as refused:
         fc.answer(features.LEAGUE_MOVE, whole(features.MoveRequest))
-    assert [(p["subject"], p["outcome"]) for p in points] == [("league_move", "ok")]     # a no is an answer
+    assert [(p["subject"], p["outcome"]) for p in measured] == [("league_move", "ok")]     # a no is an answer
     assert refused.value.error_code == "LEAGUE_MOVE_NOT_YOURS"
-    assert rows() == []
 
 
 @pytest.mark.parametrize("failure, error", [
@@ -183,22 +174,21 @@ def test_a_move_the_league_can_t_take_is_refused_with_the_league_s_code(service)
     (_status(422, None), "HTTPStatusError"),                         # a refusal that isn't one
     (_status(422, ["LEAGUE_MOVE_NOT_YOURS"]), "HTTPStatusError"),
 ])
-def test_a_question_the_service_can_t_answer_is_an_error(service, failure, error):
+def test_a_question_the_service_can_t_answer_is_an_error(service, failure, error, measured):
     def post(route, body, timeout):
         if isinstance(failure, Exception):
             raise failure
         return route.read(json.dumps(failure))
 
     service.setattr(oc, "post", post)
-    with capture_logs() as logs, recording() as points, pytest.raises(ServiceUnavailableError) as raised:
+    with capture_logs() as logs, pytest.raises(ServiceUnavailableError) as raised:
         fc.answer(features.LEAGUE_VALUES, whole(features.ValuesRequest), {"league_id": 7})
     why = f"answered {failure.response.status_code}" if isinstance(failure, httpx.HTTPStatusError) else error
-    assert [(p["outcome"], p["why"], p["detail"]) for p in points] == [("failed", why, {"league_id": 7})]
+    assert [(p["subject"], p["outcome"], p["why"], p["detail"]) for p in measured] == [
+        ("league_values", "failed", why, {"league_id": 7})]
     assert raised.value.error_code == "PRICING_UNAVAILABLE" and raised.value.status_code == 503
     [failed] = [e for e in logs if e["event"] == "optimizer_answer_failed"]
     assert (failed["endpoint"], failed["error"], failed["league_id"]) == ("league_values", error, 7)
-    [row] = rows()
-    assert (row["endpoint"], row["outcome"]) == ("league_values", "failed")
 
 
 @pytest.mark.parametrize("route, seconds", [
@@ -246,7 +236,7 @@ def test_the_projection_reads_the_engine_s_morning(service):
 
     read = lps.LeagueRead(payload={"settings": {"name": "Test League"}}, league=small_league(), weeks=list(WEEKS),
                           snapshot=None, entries=[], seed=7, today=MON, tiebreaker=None, divisions=1)
-    async def read_points(info):
+    async def read_points(info, league_now=None):
         return read.payload
 
     async def read_league(info, today, payload=None):
@@ -289,7 +279,7 @@ def _price_rows(body):
         "engine": ENGINE, "ms": 12.0})
 
 
-def test_the_values_read_back_from_the_service(service):
+def test_the_values_read_back_from_the_service(service, measured):
     from tests.unit.test_league_values import _fa, _fake_reads, _league_info
 
     _fake_reads(service, [_fa(901, "Streamer", "BOS", 18.0), _fa(902, "Deep", "CHI", 2.0, "waivers")])
@@ -306,8 +296,8 @@ def test_the_values_read_back_from_the_service(service):
     stand_in(service, {features.LEAGUE_VALUES: lambda body: {**_price_rows(body), "rostered": []}})
     with pytest.raises(ServiceUnavailableError):
         asyncio.run(lvs.league_values(_league_info(), window="next_4", today=MON + timedelta(1)))
-    [row] = rows()
-    assert (row["endpoint"], row["error"]) == ("league_values", "ValueError")
+    assert [(p["subject"], p["outcome"], p.get("why")) for p in measured] == [
+        ("league_values", "ok", None), ("league_values", "failed", "ValueError")]
 
 
 def test_a_move_is_tested_on_the_engine_s_prices_or_refused_with_its_code(service):

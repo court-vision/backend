@@ -22,7 +22,8 @@ async def apply_roster_transaction(req: RosterTransactionReq, team: OwnedTeamCon
 
     Failures keep the lineup editor's statuses — 403 ROSTER_WRITE_DISABLED, 409
     ROSTER_WRITE_BLOCKED / ROSTER_STALE (with the fresh board) /
-    ROSTER_WRITE_REJECTED (ESPN's own sentence), 503 ROSTER_WRITE_UNAVAILABLE —
+    ROSTER_WRITE_REJECTED (ESPN's own sentence), 503 ROSTER_WRITE_UNAVAILABLE or
+    ROSTER_WRITE_UNKNOWN (no answer, and ESPN can't be read to see) —
     plus 422 ROSTER_TRANSACTION_INVALID with `data.reason` when the board or the
     player pool refuses the request before ESPN is asked (a locked drop, a player
     on waivers, one already rostered, ...). Roster limits are ESPN's call.

@@ -1,6 +1,7 @@
 """
 usr.cv_logins and usr.cv_tokens (migration 0082): signing in to cv, the terminal as a
 program of its own. services/cv_sign_in.py is the one place that reads and writes them.
+The iPhone app's keys are in usr.cv_tokens too (migration 0120, services/app_sign_in.py).
 """
 
 from datetime import datetime, timezone
@@ -34,12 +35,13 @@ class CvLogin(BaseModel):
 
 
 class CvToken(BaseModel):
-    """A terminal that is signed in. The token itself is never stored, only its hash."""
+    """A terminal or a phone that is signed in. The token itself is never stored, only its hash."""
 
     id = AutoField(primary_key=True)
     user = ForeignKeyField(User, on_delete="CASCADE")
     token_hash = CharField(max_length=64, unique=True)
     name = CharField(max_length=60)
+    kind = CharField(max_length=8, default="terminal")   # terminal | app
     created_at = DateTimeTZField(default=_now)
     last_used_at = DateTimeTZField(default=_now)
 

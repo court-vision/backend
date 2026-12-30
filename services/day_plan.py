@@ -36,7 +36,6 @@ from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any, Mapping, Optional, Sequence
 
-import httpx
 from typestry import features
 
 from cv_core.errors import BadRequestError
@@ -320,6 +319,6 @@ _paused_until = 0.0
 
 def _pause_on_timeout(exc: Exception) -> None:
     global _paused_until
-    if isinstance(exc, httpx.TimeoutException):
+    if isinstance(exc, fantasy_client.TimedOut):
         _paused_until = time.monotonic() + PAUSE_AFTER_TIMEOUT_S
         log.warning("day_plan_paused", seconds=PAUSE_AFTER_TIMEOUT_S, error=type(exc).__name__)

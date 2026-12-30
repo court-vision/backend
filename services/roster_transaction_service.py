@@ -58,14 +58,16 @@ from services.lineup_editor_service import (
     RosterWriteDisabled,
     RosterWriteRejected,
     RosterWriteUnavailable,
+    RosterWriteUnknown,
     _audit_insert,
     _audit_update,
     _roster_slots,
+    attempt_key,
 )
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
 from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
-from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
-from services.write_readback import read_until_shown
+from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message  # noqa: TID251 an add or a drop, after every check
+from services.write_readback import MAY_BE_MADE, after_no_answer, read_until_shown
 
 log = get_logger("roster_transaction")
 
@@ -136,7 +138,7 @@ def next_day_period(state: LineupState, now: datetime) -> Optional[int]:
 
 
 def idempotency_key(team_id: int, state: LineupState, add: Optional[int], drop: Optional[int]) -> str:
-    return f"{team_id}:txn:{state.scoring_period_id}:{state.roster_version}:{add or 0}:{drop or 0}"
+    return attempt_key(team_id, "txn", state.scoring_period_id, state.roster_version, add or 0, drop or 0)
 
 
 async def _dime_roster_follows(team_id: int, add: Optional[int], drop: Optional[int], later_day: bool) -> None:
@@ -175,9 +177,10 @@ class RosterTransactionService:
 
     @staticmethod
     async def apply(team, league_info: LeagueInfo, req: RosterTransactionReq, *,
-                    source: str = "manual") -> RosterTransactionResp:
+                    source: str = "manual", before_send: Optional[Callable[[int], Awaitable[None]]] = None
+                    ) -> RosterTransactionResp:
         """`source` is the audit row's: 'manual' for the route, 'autopilot' when Dime sends its own
-        chip (services/ai/acting.py), through every check the route makes."""
+        chip (services/ai/acting.py), through every check the route makes. `before_send` is `_write`'s."""
         if not settings.roster_writes_enabled:
             raise RosterWriteDisabled()
         adapter = get_provider_adapter(league_info.provider)
@@ -233,7 +236,7 @@ class RosterTransactionService:
         fresh, verified, audit_id = await RosterTransactionService._write(
             user_id=team.user_id, team_id=team.team_id, league_info=league_info, state=state,
             add=add, drop=drop, moves=_moves_json(add, drop, names), fallback_slot_counts=slots,
-            source=source, verify_scoring_period_id=next_day,
+            source=source, before_send=before_send, verify_scoring_period_id=next_day,
         )
         if req.proposal_id is not None:
             from services.ai import proposals
@@ -371,6 +374,19 @@ class RosterTransactionService:
         except Exception as exc:
             await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed", error=f"not_sent: {exc}")
             raise
+
+        later_day = verify_scoring_period_id is not None and verify_scoring_period_id != state.scoring_period_id
+
+        def read() -> Awaitable[LineupState]:
+            return get_provider_adapter(league_info.provider).read_lineup(
+                team_id, league_info, fallback_slot_counts=fallback_slot_counts,
+                scoring_period_id=verify_scoring_period_id,
+            )
+
+        def shows(board: LineupState) -> bool:
+            ids = {p.player_id for p in board.players}
+            return (add is None or add in ids) and (drop is None or drop not in ids)
+
         try:
             with recorded(source=source, team_id=team_id, kind="transaction"):
                 result = await get_roster_writer(league_info.provider).apply_transaction(league_info, state, add, drop, key)
@@ -384,25 +400,25 @@ class RosterTransactionService:
                          provider_status=exc.espn_status, error="provider_auth_rejected")
             raise ProviderAuthError("espn", PROVIDER_AUTH_MESSAGES["espn"]) from exc
         except FantasyWriterUnavailable as exc:
-            await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed",
-                         provider_status=exc.espn_status, error=exc.message)
-            raise RosterWriteUnavailable() from exc
+            from services.ai import events as ai_events
+            ai_events.forget_roster(team_id)    # ESPN may have made it all the same
+            try:
+                found = await after_no_answer(exc, read, shows)
+            except asyncio.CancelledError:
+                await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed",
+                             provider_status=exc.espn_status, error=MAY_BE_MADE)
+                raise
+            await run_db("roster_txn.audit_update", _audit_update, audit_id, "failed" if found.board is None else "applied",
+                         provider_status=exc.espn_status, error=found.says)
+            if found.board is None:
+                raise (RosterWriteUnavailable() if found.known else RosterWriteUnknown()) from exc
+            await _dime_roster_follows(team_id, add, drop, later_day)
+            return found.board, True, audit_id
 
         # ESPN took it: Dime's cached read of the team expires at once (the roster its events are
         # recorded for follows once the audit row is settled, `_dime_roster_follows`)
         from services.ai import events as ai_events
         ai_events.forget_roster(team_id)
-        later_day = verify_scoring_period_id is not None and verify_scoring_period_id != state.scoring_period_id
-
-        def read() -> Awaitable[LineupState]:
-            return get_provider_adapter(league_info.provider).read_lineup(
-                team_id, league_info, fallback_slot_counts=fallback_slot_counts,
-                scoring_period_id=verify_scoring_period_id,
-            )
-
-        def shows(board: LineupState) -> bool:
-            ids = {p.player_id for p in board.players}
-            return (add is None or add in ids) and (drop is None or drop not in ids)
 
         try:
             # ESPN's reads can trail the write: read again a little later while it doesn't show yet.

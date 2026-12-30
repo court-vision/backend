@@ -8,13 +8,17 @@ The ESPN HTTP layer (`provider_get`) and the engine's prices are stubbed.
 
 import asyncio
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import pytest
 
+from cv_core import schedule_service
+from cv_core.errors import BadRequestError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from services import espn_service
 from services.espn_service import EspnService
+from services.league_reader import LeagueNow
+from services.scoring.models import StatLine
 from services import optimizer_client, stream_rank
 from services.player_value_service import PlayerValueService
 from services.scoring.resolver import resolve_scoring
@@ -351,6 +355,63 @@ def test_a_week_without_a_matchup_forgets_the_pair_so_later_reads_go_straight_to
     assert [params.get("rosterForTeamId") for params, _ in espn_reads] == [None, [1, 2], None, None]
 
 
+# Week 1 is under way; My Team plays Next in week 5, and week 20 is a playoff round nobody is seeded in.
+AHEAD_PAYLOAD = {
+    **MATCHUP_PAYLOAD,
+    "settings": {"scheduleSettings": {"matchupPeriods": {"1": [1], "2": [2], "5": [5], "20": [20, 21]}}},
+    "teams": [*MATCHUP_PAYLOAD["teams"],
+              {"id": 3, "name": "Next", "roster": {"entries": [_roster_entry(_espn_player(5, "Next Guy", 15.0))]}}],
+    "schedule": [*MATCHUP_PAYLOAD["schedule"],
+                 {"matchupPeriodId": 5, "home": {"teamId": 3, "totalPoints": 0.0}, "away": {"teamId": 1, "totalPoints": 0.0}}],
+}
+
+
+@pytest.mark.unit
+def test_a_later_week_is_that_week_s_opponent_and_days(espn_reads, matchup):
+    league = LEAGUE.model_copy(update={"espn_team_id": None})
+    matchup["payload"] = AHEAD_PAYLOAD
+    now = asyncio.run(EspnService.get_matchup_data(league, scoring=POINTS))
+    first = asyncio.run(EspnService.get_matchup_data(league, scoring=POINTS, ahead=5))
+    again = asyncio.run(EspnService.get_matchup_data(league, scoring=POINTS, ahead=5))
+    asyncio.run(EspnService.get_matchup_data(league, scoring=POINTS))
+
+    md = first.data
+    assert (md.matchup_period, md.opponent_team.team_name) == (5, "Next") and now.data.opponent_team.team_name == "Opp"
+    # its own days, though ESPN's today is outside them
+    start, end = schedule_service.get_dates_for_scoring_periods([5])
+    assert (md.matchup_period_start, md.matchup_period_end) == (start.isoformat(), end.isoformat())
+    assert md.your_team.current_score == 0.0 and [p.player_id for p in md.your_team.roster] == [1, 2, 3]
+    assert again.model_dump() == first.model_dump()
+    # neither week's opponent stands in for the other's
+    assert [params.get("rosterForTeamId") for params, _ in espn_reads] == [None, None, [1, 3], [1, 2]]
+
+
+@pytest.mark.unit
+def test_a_playoff_round_nobody_is_seeded_in_has_no_matchup(espn_reads, matchup):
+    matchup["payload"] = AHEAD_PAYLOAD
+    resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS, ahead=20))
+    assert resp.data is None and resp.message == "Week 20 has no opponent yet"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("period", [1, 3])          # under way; not one the league plays
+def test_a_week_that_isn_t_ahead_is_refused(espn_reads, matchup, period):
+    matchup["payload"] = AHEAD_PAYLOAD
+    with pytest.raises(BadRequestError) as refused:
+        asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS, ahead=period))
+    assert refused.value.error_code == "WEEK_NOT_AHEAD"
+
+
+@pytest.mark.unit
+def test_games_between_two_days_count_across_calendar_weeks():
+    weeks = list(schedule_service.iter_weeks())
+    two = (weeks[4]["start_date"], weeks[5]["end_date"])
+    whole = [sum(len(schedule_service.get_remaining_game_days("SAS", w["start_date"])) for w in weeks[i:i + 1]) for i in (4, 5)]
+    assert EspnService._games_between("SAS", two) == sum(whole) > 0
+    assert EspnService._games_between("SAS", (two[0], weeks[4]["end_date"])) == whole[0]
+    assert EspnService._games_between("SAS", None) == 0
+
+
 DAYS_LEFT = [date(2026, 10, 24), date(2026, 10, 25), date(2026, 10, 26)]
 
 
@@ -404,8 +465,8 @@ def test_a_points_matchup_projects_each_counting_player_s_nights_off_the_engine(
 @pytest.mark.unit
 def test_a_points_matchup_the_engine_can_t_price_says_it_has_no_projection(matchup):
     """With no prices the projected score would only repeat the score so far, so the matchup says
-    there is no projection rather than show it as one. A category league projects on ESPN's own
-    lines and keeps its projection."""
+    there is no projection rather than show it as one. A category league projects on its players'
+    averages and keeps its projection."""
     matchup["values"] = optimizer_client.unavailable()
 
     points = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS))
@@ -437,15 +498,81 @@ def test_matchup_rosters_carry_resolved_nba_player_ids(matchup):
 
 
 @pytest.mark.unit
-def test_matchup_rosters_keep_the_projections_inputs_for_the_what_if(matchup):
-    """services.matchup_projection re-runs the projection with moves applied, from each player's
-    per-game line and where his value came from; both ride along off the wire."""
+def test_a_player_the_engine_prices_says_so_off_the_wire(matchup):
     matchup["values"] = {3: 18.0}
 
     resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS))
 
-    by_id = {p.player_id: p for p in resp.data.your_team.roster}
-    assert by_id[1]._value_source is None and by_id[1]._avg_line.pts == 20.0 and by_id[1]._avg_line.fga == 16.0
-    assert by_id[2]._value_source is None and by_id[2]._avg_line.pts == 10.0
-    assert by_id[3]._value_source == "engine"
-    assert "_avg_line" not in by_id[1].model_dump() and "_value_source" not in resp.model_dump_json()
+    assert [p._value_source for p in resp.data.your_team.roster] == [None, None, "engine"]
+    assert "_value_source" not in resp.model_dump_json()
+
+
+@pytest.mark.unit
+def test_a_category_projection_adds_each_player_s_own_average_for_each_game_left(matchup, monkeypatch):
+    """From our game logs, for whoever counts toward it: ESPN's averages in the payload (20 points a game for
+    the first player) are not read, and a player with no games this season adds nothing."""
+    asked = []
+
+    def averages(nba_ids, days):
+        asked.append((nba_ids, days))
+        return {101: StatLine(pts=30, reb=11, gp=1), 104: StatLine(pts=12, reb=4, gp=1)}
+
+    monkeypatch.setattr(espn_service.player_lines_service, "averages", averages)
+    matchup["nba_ids"] = {1: 101, 2: 102, 4: 104}
+
+    data = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=CATEGORY)).data
+    asyncio.run(EspnService.get_matchup_data(LEAGUE, "last_14", scoring=CATEGORY))
+    asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS))         # reads none
+
+    assert asked == [([101, 102, 104], None), ([101, 102, 104], 14)]
+    projected = {i.key: (i.you, i.opp) for i in data.projected_category_comparison.items}
+    assert projected["pts"] == (90.0, 36.0) and projected["reb"] == (33.0, 12.0)       # three games left each
+
+
+# ---- from our own copy of the league ------------------------------------------------
+
+
+def a_league_now(payload, free_agents=None) -> LeagueNow:
+    return LeagueNow(1, 11, payload, free_agents, version=7, checked_at=datetime(2026, 10, 24, 22, tzinfo=timezone.utc), epoch=0)
+
+
+def refuse_espn(monkeypatch):
+    async def provider_get(*args, **kwargs):
+        raise AssertionError("ESPN was read")
+
+    monkeypatch.setattr(espn_service, "provider_get", provider_get)
+
+
+@pytest.mark.unit
+def test_a_matchup_from_our_copy_is_the_one_espn_s_answer_gives(matchup, monkeypatch):
+    matchup["values"] = {1: 58.0, 3: 18.0, 4: 20.0}
+    from_espn = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS))
+    refuse_espn(monkeypatch)
+
+    ours = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=POINTS, league_now=a_league_now(MATCHUP_PAYLOAD)))
+
+    assert ours.model_dump() == from_espn.model_dump() and ours.data is not None
+
+
+@pytest.mark.unit
+def test_free_agents_from_our_copy_are_the_ones_espn_s_answer_gives(espn, monkeypatch):
+    espn["payload"], espn["values"] = POOL_PAYLOAD, {1: 58.2}
+    from_espn = asyncio.run(EspnService.get_free_agents(LEAGUE, 2))
+    refuse_espn(monkeypatch)
+    league_now = a_league_now({}, POOL_PAYLOAD["players"])
+
+    ours = asyncio.run(EspnService.get_free_agents(LEAGUE, 3, league_now=league_now))
+    fewer = asyncio.run(EspnService.get_free_agents(LEAGUE, 2, league_now=league_now))
+
+    assert ours.model_dump() == from_espn.model_dump() and len(ours.data) == 3
+    assert [p.player_id for p in fewer.data] == [1, 2]                                 # the most owned
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("kept", [None, POOL_PAYLOAD["players"][:1]])
+def test_free_agents_the_copy_doesn_t_keep_enough_of_are_read_from_espn(espn, kept):
+    espn["payload"] = POOL_PAYLOAD
+
+    resp = asyncio.run(EspnService.get_free_agents(LEAGUE, 3, league_now=a_league_now({}, kept)))
+
+    assert [p.player_id for p in resp.data] == [1, 2, 3]

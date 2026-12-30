@@ -48,10 +48,11 @@ from cv_core.nba_calendar import EASTERN, nba_date_et
 from core.settings import settings
 from services.draft_service import DraftService
 from services.game_context import GameContext
+from services.league_reader import LeagueNow
 from services.matchup_service import MatchupService
 from services.public_market_service import PublicMarketService, _snapshot_date
 from cv_core.schedule_service import get_matchup_by_number, get_streaming_matchup
-from services import matchup_whatif, move_ledger, roster_protection
+from services import league_reader, matchup_whatif, move_ledger, roster_protection
 from services import news_service
 from services.ai import (
     adds, app_map, asks, automations, checkin_board, decisions, draft as ai_draft, league, league_engine, memory,
@@ -189,6 +190,8 @@ class ToolContext:
     # The check-in this turn is (services/ai/checkins.py): its proposals are stored in shadow,
     # and only it may log decisions
     checkin_id: Optional[int] = None
+    # Which run of the check-in: one that a later run has taken over logs nothing more
+    checkin_run: int = 0
     # The draft note this turn writes (services/ai/draft.py): only it may set the room's plan or
     # make the user's pick in a mock seat
     draft_note_id: Optional[int] = None
@@ -405,6 +408,13 @@ async def _owned(ctx: ToolContext | None, team_id: int) -> tuple[OwnedTeamContex
     return team, await load_owned_league_info(team)
 
 
+async def _league(ctx: ToolContext | None, team_id: int) -> tuple[OwnedTeamContext, LeagueInfo, Optional[LeagueNow]]:
+    """The team, how its league is read at the provider, and the league as our own copy has it now
+    (services/league_reader.py): None where the lookup has to read the provider itself."""
+    team, league_info = await _owned(ctx, team_id)
+    return team, league_info, await league_reader.read(team)
+
+
 _SLOT_PREFIXES = ("UT", "BE", "IR")
 
 
@@ -467,8 +477,8 @@ async def _win_chance(md: Any, league_info: LeagueInfo, team_id: int) -> dict[st
 
 
 async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str, Any]:
-    _, league_info = await _owned(ctx, args.team_id)
-    resp = await MatchupService.get_matchup_by_team_id(ctx.user_id, args.team_id, args.window)
+    _, league_info, league_now = await _league(ctx, args.team_id)
+    resp = await MatchupService.get_matchup_by_team_id(ctx.user_id, args.team_id, args.window, league_now=league_now)
     md = resp.data
     if md is None:
         return {"team_id": args.team_id, "matchup": None, "note": resp.message or "No current matchup"}
@@ -503,7 +513,7 @@ async def _get_matchup(args: MatchupInput, ctx: ToolContext | None) -> dict[str,
 
 
 async def _get_free_agents(args: FreeAgentsInput, ctx: ToolContext | None) -> dict[str, Any]:
-    _, league_info = await _owned(ctx, args.team_id)
+    _, league_info, league_now = await _league(ctx, args.team_id)
     resp = await StreamerService.find_streamers(
         league_info=league_info,
         fa_count=150,
@@ -513,6 +523,7 @@ async def _get_free_agents(args: FreeAgentsInput, ctx: ToolContext | None) -> di
         target_day=args.day,
         avg_days=7,
         team_id=args.team_id,
+        league_now=league_now,
     )
     data = resp.data
     if data is None:
@@ -853,8 +864,8 @@ async def _get_scheduled_pickups(args: TeamInput, ctx: ToolContext | None) -> di
 
 
 async def _project_matchup(args: ProjectMatchupInput, ctx: ToolContext | None) -> dict[str, Any]:
-    team, league_info = await _owned(ctx, args.team_id)
-    return await project_matchup(ctx.user_id, team, league_info, args)
+    team, league_info, league_now = await _league(ctx, args.team_id)
+    return await project_matchup(ctx.user_id, team, league_info, args, league_now=league_now)
 
 
 async def _propose_move(args: ProposeMoveInput, ctx: ToolContext | None) -> dict[str, Any]:
@@ -868,8 +879,8 @@ async def _propose_move(args: ProposeMoveInput, ctx: ToolContext | None) -> dict
 
 
 async def _get_lineup(args: GetLineupInput, ctx: ToolContext | None) -> dict[str, Any]:
-    team, league_info = await _owned(ctx, args.team_id)
-    return await get_lineup(team, league_info, args)
+    team, league_info, league_now = await _league(ctx, args.team_id)
+    return await get_lineup(team, league_info, args, league_now)
 
 
 async def _propose_lineup(args: ProposeLineupInput, ctx: ToolContext | None) -> dict[str, Any]:
@@ -883,8 +894,8 @@ async def _propose_lineup(args: ProposeLineupInput, ctx: ToolContext | None) -> 
 
 
 async def _plan_streams(args: PlanStreamsInput, ctx: ToolContext | None) -> dict[str, Any]:
-    team, league_info = await _owned(ctx, args.team_id)
-    return await plan_streams(ctx.user_id, team, league_info, args)
+    team, league_info, league_now = await _league(ctx, args.team_id)
+    return await plan_streams(ctx.user_id, team, league_info, args, league_now=league_now)
 
 
 AGENT_GET_MY_TEAMS: dict[str, Any] = {
@@ -1368,7 +1379,7 @@ async def _get_move_outcomes(args: MoveOutcomesInput, ctx: ToolContext | None) -
 async def _get_league(args: league.GetLeagueInput, ctx: ToolContext | None) -> dict[str, Any]:
     team = await _owned_team(ctx, args.team_id)
     league.espn_league(team)  # a Yahoo team is refused before its credentials are loaded
-    return await league.get_league(team, await load_owned_league_info(team), args)
+    return await league.get_league(team, await load_owned_league_info(team), args, await league_reader.read(team))
 
 
 async def _get_player_news(args: ai_news.PlayerNewsInput, ctx: ToolContext | None) -> dict[str, Any]:
@@ -1418,7 +1429,7 @@ async def _get_decisions(args: decisions.GetDecisionsInput, ctx: ToolContext | N
 async def _log_decision(args: decisions.LogDecisionInput, ctx: ToolContext | None) -> dict[str, Any]:
     if ctx is None:
         raise AppError("AI_NO_CALLER", "This lookup needs a signed-in user")
-    return await decisions.log_decision(ctx.user_id, ctx.checkin_id, args)
+    return await decisions.log_decision(ctx.user_id, ctx.checkin_id, args, run=ctx.checkin_run)
 
 
 # Dime's steering (the Dime autopilot plan, step 4): holds, lanes and pickups, each a chip the
@@ -1504,18 +1515,18 @@ async def _cancel_ask(args: asks.CancelAskInput, ctx: ToolContext | None) -> dic
 # and trade finder, in the AI desk's chats only (agent.py)
 
 async def _get_league_outlook(args: league_engine.LeagueOutlookInput, ctx: ToolContext | None) -> dict[str, Any]:
-    team, league_info = await _owned(ctx, args.team_id)
-    return await league_engine.get_league_outlook(team.team_id, league_info)
+    team, league_info, league_now = await _league(ctx, args.team_id)
+    return await league_engine.get_league_outlook(team.team_id, league_info, league_now)
 
 
 async def _test_move(args: league_engine.TestMoveInput, ctx: ToolContext | None) -> dict[str, Any]:
-    team, league_info = await _owned(ctx, args.team_id)
-    return await league_engine.test_move(team.team_id, league_info, args)
+    team, league_info, league_now = await _league(ctx, args.team_id)
+    return await league_engine.test_move(team.team_id, league_info, args, league_now)
 
 
 async def _find_trades(args: league_engine.FindTradesInput, ctx: ToolContext | None) -> dict[str, Any]:
-    team, league_info = await _owned(ctx, args.team_id)
-    return await league_engine.find_trades(team.team_id, league_info, args)
+    team, league_info, league_now = await _league(ctx, args.team_id)
+    return await league_engine.find_trades(team.team_id, league_info, args, league_now)
 
 
 async def _get_ownership_trends(args: signals.OwnershipTrendsInput, ctx: ToolContext | None) -> dict[str, Any]:

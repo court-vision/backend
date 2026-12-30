@@ -1,7 +1,11 @@
+from functools import partial
+
 from fastapi import APIRouter, Depends, Query
+from services import league_reader
 from services.matchup_service import MatchupService
-from schemas.matchup import MatchupResp, MatchupScoreHistoryResp, LiveMatchupResp, WeeklyMatchupResp, SeasonSummaryResp, PastWeeksResp
+from schemas.matchup import MatchupResp, MatchupScoreHistoryResp, LiveMatchupResp, WeeklyMatchupResp, SeasonSummaryResp, PastWeeksResp, UpcomingWeeksResp
 from services.past_week_service import PastWeekService
+from services.upcoming_week_service import UpcomingWeekService
 from core.responses import respond
 from api.deps import OwnedTeamContext, get_owned_team
 
@@ -53,7 +57,8 @@ async def get_live_matchup(
     Players with no game today have live=null. Includes all roster slots
     (active and bench) so the frontend can render the full matchup layout.
     """
-    return respond(await MatchupService.get_live_matchup_by_team_id(team.user_id, team.team_id, reuse_from))
+    return respond(await MatchupService.get_live_matchup_by_team_id(
+        team.user_id, team.team_id, reuse_from, read_league=partial(league_reader.read, team)))
 
 
 @router.get('/history/{team_id}', response_model=MatchupScoreHistoryResp)
@@ -113,6 +118,18 @@ async def get_past_weeks(
     picker. No provider read.
     """
     return respond(await PastWeekService.weeks(team))
+
+
+@router.get('/upcoming-weeks/{team_id}', response_model=UpcomingWeeksResp)
+async def get_upcoming_weeks(
+    team: OwnedTeamContext = Depends(get_owned_team)
+) -> UpcomingWeeksResp:
+    """
+    Every week of the team's season after the one under way (ESPN teams), soonest
+    first: its dates and opponent, from the league's schedule. The Week desk's week
+    picker. A playoff round has no opponent until ESPN seeds it.
+    """
+    return respond(await UpcomingWeekService.weeks(team))
 
 
 @router.get('/season-summary/{team_id}', response_model=SeasonSummaryResp)

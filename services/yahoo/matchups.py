@@ -206,8 +206,6 @@ class YahooMatchupService(YahooRosterService):
                     line = lines.get(normalize_name(p.name))
                     counts = p.lineup_slot not in ("IR", "IL", "IL+", "BE") and not p.injured
                     if line is not None:
-                        # Kept for the what-if projection (services.matchup_projection)
-                        p._avg_line = line
                         out.append((line, p.games_remaining, counts))
                 return out
 

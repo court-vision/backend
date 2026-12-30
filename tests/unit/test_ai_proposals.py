@@ -675,7 +675,7 @@ def boards(monkeypatch):
     """Today's board and any later day's, read by ESPN scoring period; the insert is recorded. The
     day's plan is `planned` (a DayPlan, a function of the board, or an error), and each ask of it
     is recorded."""
-    h = SimpleNamespace(today=state(lineup_board()), later={}, reads=[], inserted=[], verdicts=[],
+    h = SimpleNamespace(today=state(lineup_board()), later={}, reads=[], read_from=[], inserted=[], verdicts=[],
                         planned=planned_for, plans=[])
 
     async def plan(board, league_info, **kwargs):
@@ -686,8 +686,9 @@ def boards(monkeypatch):
     blank = dict(add_player_id=None, add_nba_id=None, add_name=None, add_team=None,
                  drop_player_id=None, drop_nba_id=None, drop_name=None, drop_team=None)
 
-    async def read_board(team, league_info, scoring_period_id=None):
+    async def read_board(team, league_info, scoring_period_id=None, *, league_now=None):
         h.reads.append(scoring_period_id)
+        h.read_from.append(league_now)
         return h.today if scoring_period_id is None else h.later[scoring_period_id]
 
     async def insert(**fields):
@@ -821,6 +822,19 @@ def test_get_lineup_for_a_later_day_reads_that_day_s_board(boards):
         run(mod.get_lineup(TEAM, LEAGUE, mod.GetLineupInput(team_id=21, day=7)))
     with pytest.raises(AppError, match="Day 1 has passed"):
         run(mod.get_lineup(TEAM, LEAGUE, mod.GetLineupInput(team_id=21, day=1)))
+
+
+@pytest.mark.unit
+def test_get_lineup_draws_every_board_from_our_copy_and_a_proposal_none(boards):
+    """What Dime shows may come from our own copy of the league; what it proposes is checked against ESPN's."""
+    ours = object()
+    boards.later[4] = state(lineup_board(), period=4, nba_date="2026-10-23")
+    run(mod.get_lineup(TEAM, LEAGUE, mod.GetLineupInput(team_id=21, day=4), ours))
+    assert (boards.reads, boards.read_from) == ([None, 4], [ours, ours])
+    boards.read_from.clear()
+    propose_lineup(moves=SWAP_INPUT)
+    propose_lineup(moves=SWAP_INPUT, day=4)
+    assert boards.read_from == [None, None, None]
 
 
 def propose_lineup(**kw):

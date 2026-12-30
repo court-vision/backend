@@ -1,5 +1,6 @@
 from datetime import date as date_type, datetime
 from types import SimpleNamespace
+from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from core.live_age import live_age_ms
 from cv_core.logging import get_logger
@@ -27,6 +28,9 @@ from db.base import run_db
 from services.matchup_window import (
     DayWatermark, MatchupWindow, WatermarkSource, resolve_matchup_window,
 )
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 log = get_logger("matchup")
 
@@ -102,14 +106,18 @@ class MatchupService(MatchupHistoryService):
         user_id: int,
         team_id: int,
         avg_window: str = "season",
+        ahead: int | None = None,
+        league_now: "LeagueNow | None" = None,
     ) -> MatchupResp:
         """
-        Get current matchup data for a saved team.
+        Get current matchup data for a saved team, or a later week's.
 
         Args:
             user_id: Not read here: the caller checks that the team is this user's
             team_id: The saved team's ID
             avg_window: Averaging window for projections
+            ahead: A matchup period after the one under way (ESPN teams)
+            league_now: The league from our own copy (services/league_reader.py), so ESPN isn't read
 
         Returns:
             MatchupResp with matchup data; SUCCESS with data=None when there is no current
@@ -123,7 +131,7 @@ class MatchupService(MatchupHistoryService):
         # Pass team_id for Yahoo so tokens can be refreshed and persisted
         scoring = await run_db("matchups.resolve_scoring", resolve_scoring_for_team, team_id)
         return await get_provider_adapter(league_info.provider).get_matchup(
-            league_info, avg_window, team_id=team_id, scoring=scoring
+            league_info, avg_window, team_id=team_id, scoring=scoring, ahead=ahead, league_now=league_now,
         )
 
     @staticmethod
@@ -188,6 +196,7 @@ class MatchupService(MatchupHistoryService):
         user_id: int,
         team_id: int,
         reuse_from: int | None = None,
+        read_league: "Callable[[], Awaitable[Optional[LeagueNow]]] | None" = None,
     ) -> LiveMatchupResp:
         """
         Get the current matchup augmented with live in-game stats per player.
@@ -198,18 +207,21 @@ class MatchupService(MatchupHistoryService):
         `reuse_from` is the `provider_read_ms` of the answer the caller already
         holds: given, the provider read behind this answer may be one made in
         the last few seconds (services/matchup_hold.py). The box scores on top
-        are read now either way.
+        are read now either way. `read_league` reads the league from our own copy
+        (services/league_reader.py): asked when no read is kept, and ESPN is read
+        only when it has none.
         """
         # Step 1: Fetch the provider — always the default (current) scoring
         # period. We trust whatever it returns as the current roster and lineup.
         kept = matchup_hold.reusable(user_id, team_id, reuse_from)
         if kept is None:
-            epoch = matchup_hold.reading()
-            matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season")
+            league_now = await read_league() if read_league is not None else None
+            epoch = matchup_hold.reading() if league_now is None else league_now.epoch
+            matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season", league_now=league_now)
 
             if matchup.status != ApiStatus.SUCCESS or not matchup.data:
                 return LiveMatchupResp(status=matchup.status, message=matchup.message, data=None)
-            kept = matchup_hold.keep(user_id, team_id, matchup, epoch)
+            kept = matchup_hold.keep(user_id, team_id, matchup, epoch, as_of=league_now.checked_at if league_now else None)
         matchup = kept.matchup
 
         espn_matchup_period = matchup.data.matchup_period
@@ -312,9 +324,7 @@ class MatchupService(MatchupHistoryService):
                         last_updated=stat.last_updated.isoformat() if stat.last_updated else None,
                     )
                 lp = LiveMatchupPlayer(**p.model_dump(), live=live_overlay)
-                # the what-if's inputs ride along (model_dump leaves private attributes out): a
-                # category league's projection adds each game at the player's stored line
-                lp._avg_line, lp._value_source = p._avg_line, p._value_source
+                lp._value_source = p._value_source      # model_dump leaves private attributes out
                 result.append(lp)
             return result
 

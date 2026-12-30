@@ -60,7 +60,7 @@ def test_a_move_is_tested_for_an_owned_team(authed_client, as_user_42, monkeypat
     _own_team(monkeypatch)
     seen = {}
 
-    async def fake(league_info, move):
+    async def fake(league_info, move, **kwargs):
         seen.update(move=move, league_id=league_info.league_id)
         return _tested()
 
@@ -79,7 +79,7 @@ def test_a_move_too_big_is_refused_before_any_read(authed_client, as_user_42, mo
     from api.v1.internal import teams as teams_routes
     _own_team(monkeypatch)
 
-    async def never(league_info, move):
+    async def never(league_info, move, **kwargs):
         raise AssertionError("no read for a bad body")
 
     monkeypatch.setattr(teams_routes, "move_test", never)
@@ -93,7 +93,7 @@ def test_a_move_that_can_t_be_made_answers_400_with_its_code(authed_client, as_u
     from cv_core.errors import BadRequestError
     _own_team(monkeypatch)
 
-    async def refuse(league_info, move):
+    async def refuse(league_info, move, **kwargs):
         raise BadRequestError("LEAGUE_MOVE_ROSTER_FULL", "That leaves you 1 over your 13 roster spots: add a drop")
 
     monkeypatch.setattr(teams_routes, "move_test", refuse)
@@ -132,7 +132,7 @@ def test_trades_are_found_for_an_owned_team_over_the_window_asked(authed_client,
     body = res.json()
     assert body["message"] == "1 trade(s) found" and body["data"]["trades"][0]["you_gain_week"] == 17.6
     assert seen == {"window": "playoffs", "first_matchup": None, "last_matchup": None, "partner": 5,
-                    "team_id": 7, "league_id": 1}
+                    "league_now": None, "team_id": 7, "league_id": 1}
 
 
 @pytest.mark.api

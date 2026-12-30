@@ -23,6 +23,9 @@ A caller that needs only the slots, the version and the locks (the write proxy's
 read before a write) passes `with_values=False` and skips the prices (a call to the
 features service). `add_values` gives such a board the prices a full read would have
 carried, for when it is handed back to the client after all.
+
+A caller that has read the league from our own copy (services/league_reader.py) passes it as
+`league_now`: today's board is parsed from it, and a later day's when the copy can tell it, and ESPN isn't read.
 """
 
 from __future__ import annotations
@@ -30,7 +33,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta
-from typing import Any, Literal, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional
 
 from cv_core.nba_calendar import EASTERN
 from cv_core.errors import BadRequestError
@@ -50,6 +53,9 @@ from services.providers.identity import nba_ids_by_espn_id
 from cv_core import schedule_service
 from services import espn_trim
 from cv_core.espn_vocab import POSITION_MAP, PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 LINEUP_VIEWS = ["mTeam", "mRoster", "mSettings"]
 # Rendering order for slot rows; combo slots appear only when the league uses them.
@@ -276,6 +282,19 @@ def _persist_espn_team_id(team_id: int, espn_team_id: int, team_name: Optional[s
 # ------------------------------- the read ------------------------------- #
 
 
+async def _ask_espn(team_id: int, league_info: LeagueInfo, scoring_period_id: Optional[int]) -> dict:
+    # Only this team's roster once its ESPN id is known (services.espn_trim): the whole
+    # league's was 1.3 MB for a 10-team league. Asked again in full when the id is no
+    # longer in the league, so the name and SWID matches still find a renamed team.
+    known = [league_info.espn_team_id] if league_info.espn_team_id is not None else None
+    payload = await EspnService.fetch_league(league_info, LINEUP_VIEWS, scoring_period_id=scoring_period_id,
+                                             roster_for=known)
+    if known and not espn_trim.rosters_included(payload, known):
+        log.info("lineup_roster_filter_missed", team_id=team_id, espn_team_id=known[0])
+        payload = await EspnService.fetch_league(league_info, LINEUP_VIEWS, scoring_period_id=scoring_period_id)
+    return payload
+
+
 class LineupReadService:
 
     @staticmethod
@@ -287,6 +306,7 @@ class LineupReadService:
         now: Optional[datetime] = None,
         scoring_period_id: Optional[int] = None,
         with_values: bool = True,
+        league_now: Optional[LeagueNow] = None,
     ) -> LineupState:
         """The board for ESPN's current day, or for `scoring_period_id` (today or a
         later day of the season; anything else is 400 SCORING_PERIOD_OUT_OF_RANGE).
@@ -296,15 +316,13 @@ class LineupReadService:
         if league_info.provider != FantasyProvider.ESPN:
             raise ProviderCapabilityMissing(league_info.provider, "lineup_editing")
 
-        # Only this team's roster once its ESPN id is known (services.espn_trim): the whole
-        # league's was 1.3 MB for a 10-team league. Asked again in full when the id is no
-        # longer in the league, so the name and SWID matches still find a renamed team.
-        known = [league_info.espn_team_id] if league_info.espn_team_id is not None else None
-        payload = await EspnService.fetch_league(league_info, LINEUP_VIEWS, scoring_period_id=scoring_period_id,
-                                                 roster_for=known)
-        if known and not espn_trim.rosters_included(payload, known):
-            log.info("lineup_roster_filter_missed", team_id=team_id, espn_team_id=known[0])
-            payload = await EspnService.fetch_league(league_info, LINEUP_VIEWS, scoring_period_id=scoring_period_id)
+        payload = None
+        if league_now is not None:
+            payload = (league_now.payload if scoring_period_id is None
+                       else await league_now.day(scoring_period_id, league_info.espn_team_id))
+        if payload is None:
+            league_now = None
+            payload = await _ask_espn(team_id, league_info, scoring_period_id)
         parsed = parse_espn_lineup(
             payload,
             team_name=league_info.team_name,
@@ -389,7 +407,8 @@ class LineupReadService:
             can_write=can_write,
             write_blocked_reason=reason,
             roster_version=roster_version(period, players),
-            fetched_at=now_et.isoformat(timespec="seconds"),
+            fetched_at=(league_now.checked_at.astimezone(EASTERN) if league_now is not None else now_et)
+            .isoformat(timespec="seconds"),
             acquisitions=await _with_matchup_dates(parsed.acquisitions, payload, league_info.year),
         )
 

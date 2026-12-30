@@ -51,7 +51,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Awaitable, Callable, Optional
 
-import httpx
+import httpx  # noqa: TID251 Restate's client
 from pydantic import ValidationError
 
 from cv_core import flows
@@ -103,7 +103,7 @@ def good_until() -> datetime:
 async def wait_out(until: datetime) -> None:
     """Until a step that began in time has had time to write: after this, what the database says about
     a command that went unanswered is final."""
-    await asyncio.sleep(max((until + STEP_MARGIN - datetime.now(timezone.utc)).total_seconds(), 0))
+    await asyncio.sleep(max((until + STEP_MARGIN - datetime.now(timezone.utc)).total_seconds(), 0))  # noqa: TID251 until a step that began in time has written
 
 
 def _http() -> httpx.AsyncClient:
@@ -148,7 +148,7 @@ async def send(command: Command, key: str | int, message: Message, *, idempotenc
             return True
         last = f"{resp.status_code}: {resp.text[:300]}"
         if resp.status_code == 404:
-            # The flows service doesn't serve this one (yet): the bus still does its work
+            # The flows service doesn't serve this one yet (a deploy in progress)
             log.info("flows_send_not_served", obj=command.object, key=str(key), handler=command.handler)
             return False
         if resp.status_code not in (502, 503, 504):
@@ -167,7 +167,7 @@ async def call[In: Message, Out: Message](command: Command[In, Out], key: str | 
     for n, pause in enumerate((0.0, *PAUSES), start=1):
         if gives_up - time.monotonic() - pause <= STEP_MARGIN.total_seconds():
             break       # its step would find it too late, so nobody waits out the pause for it
-        await asyncio.sleep(pause)
+        await asyncio.sleep(pause)  # noqa: TID251 before asking Restate again, within its caller's time
         left = gives_up - time.monotonic()
         try:
             resp = await _http().post(sent.url, content=sent.body, headers=sent.headers,

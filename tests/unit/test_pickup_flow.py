@@ -32,7 +32,7 @@ def row(**kw):
                 add_team="SA", drop_name=None, drop_team=None, scoring_period_id=62, nba_date=DAY,
                 not_before_at=NOW + timedelta(hours=2), deadline_at=None, next_attempt_at=None, attempts=0,
                 status="pending", reason=None, detail=None, audit_id=None, lineup_audit_id=None, seated_slot_id=None,
-                created_at=NOW, updated_at=NOW, executed_at=None, timed_by="restate", made_by_autopilot=False)
+                created_at=NOW, updated_at=NOW, executed_at=None, made_by_autopilot=False)
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -273,6 +273,13 @@ def test_schedule_takes_an_id_first_and_returns_the_stored_row(direct_db, monkey
     stored = run(pickup_flow.schedule(write_req()))
     assert calls == [(PICKUP_SCHEDULE, 41, write_req(), "pickup-41-schedule")]
     assert stored.id == 41 and stored.add.name == "Victor Wembanyama" and stored.status == "pending"
+
+    # What has to hear its id first can still stop it
+    async def before_send(pickup_id):
+        raise RuntimeError(f"{pickup_id} can't be named")
+    with pytest.raises(RuntimeError, match="41 can't be named"):
+        run(pickup_flow.schedule(write_req(), before_send))
+    assert len(calls) == 1
 
 
 @pytest.mark.unit

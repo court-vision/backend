@@ -26,8 +26,9 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import secrets
 from datetime import date, datetime
-from typing import Any, Awaitable, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Mapping, Optional
 
 from cv_core.errors import (
     AppError,
@@ -58,7 +59,7 @@ from schemas.lineup_editor import (
     LineupUnfilled,
     MoveErrorResp,
 )
-from services import fantasy_writer_client, steering
+from services import fantasy_writer_client, signup_steps, steering
 from services.fantasy_writer_client import (
     FantasyWriterAuthRejected,
     FantasyWriterRejected,
@@ -67,10 +68,13 @@ from services.fantasy_writer_client import (
 from services.lineup_planner import Move, Plan, PlannerPlayer, validate_moves
 from services.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
 from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
-from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message
-from services.write_readback import read_until_shown
+from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message  # noqa: TID251 a lineup move, after every check
+from services.write_readback import MAY_BE_MADE, after_no_answer, read_until_shown
 from utils.constants import PROVIDER_AUTH_MESSAGES
 from cv_core.espn_vocab import POSITION_MAP
+
+if TYPE_CHECKING:
+    from services.league_reader import LeagueNow
 
 log = get_logger("lineup_editor")
 
@@ -109,6 +113,13 @@ class RosterMoveInvalid(AppError):
 class RosterWriteUnavailable(ServiceUnavailableError):
     error_code = "ROSTER_WRITE_UNAVAILABLE"
     default_message = fantasy_writer_client.UNAVAILABLE_MESSAGE
+
+
+class RosterWriteUnknown(RosterWriteUnavailable):
+    """The write went out and got no answer, and the board can't be read to see whether ESPN made it."""
+    error_code = "ROSTER_WRITE_UNKNOWN"
+    default_message = ("ESPN didn't answer, so we don't know yet whether the change went through. "
+                       "Look at your roster in a minute before you send it again")
 
 
 # ------------------------------- shapes ------------------------------- #
@@ -182,9 +193,15 @@ def _moves_json(moves: list[Move]) -> list[dict[str, Any]]:
              "role": m.role, "note": m.note} for m in moves]
 
 
+def attempt_key(*says: object) -> str:
+    """A write's key at the writer, which answers a key it has seen from memory for ten minutes, without asking ESPN. So
+    each attempt has its own: a move made again after ESPN refused it, or after it was undone, is a new one."""
+    return ":".join([*map(str, says), secrets.token_hex(6)])
+
+
 def idempotency_key(team_id: int, state: LineupState, moves: list[Move]) -> str:
     digest = hashlib.sha1(json.dumps(_moves_json(moves), sort_keys=True).encode()).hexdigest()[:12]
-    return f"{team_id}:{state.scoring_period_id}:{state.roster_version}:{digest}"
+    return attempt_key(team_id, state.scoring_period_id, state.roster_version, digest)
 
 
 # ------------------------------- DB (run in the executor) ------------------------------- #
@@ -208,6 +225,8 @@ def _audit_update(audit_id: int, status: str, *, provider_status: Optional[int] 
     from db.models.roster_moves import RosterMove
     (RosterMove.update(status=status, provider_status=provider_status, error=error)
      .where(RosterMove.id == audit_id).execute())
+    if status in signup_steps.SENT:
+        signup_steps.move_sent(audit_id)
 
 
 def _auto_counted_today(team_id: int, nba_date: date) -> bool:
@@ -238,22 +257,25 @@ class LineupEditorService:
     # ---- reads ----
 
     @staticmethod
-    async def read_state(team, league_info: LeagueInfo, scoring_period_id: Optional[int] = None) -> LineupStateResp:
+    async def read_state(team, league_info: LeagueInfo, scoring_period_id: Optional[int] = None, *,
+                         league_now: Optional[LeagueNow] = None) -> LineupStateResp:
+        """`league_now`: the league from our own copy (services/league_reader.py), for a caller that has read it."""
         adapter = get_provider_adapter(league_info.provider)
         if not adapter.capabilities(league_info).lineup_read:
             return LineupStateResp(status=ApiStatus.SUCCESS,
                                    message=unavailable_message("lineup_editing", league_info.provider), data=None)
         state = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team),
-                                          scoring_period_id=scoring_period_id)
+                                          scoring_period_id=scoring_period_id, league_now=league_now)
         return LineupStateResp(status=ApiStatus.SUCCESS, message="Lineup fetched", data=state)
 
     @staticmethod
-    async def plan_today(team, league_info: LeagueInfo) -> LineupPlanResp:
+    async def plan_today(team, league_info: LeagueInfo, *, league_now: Optional[LeagueNow] = None) -> LineupPlanResp:
         adapter = get_provider_adapter(league_info.provider)
         if not adapter.capabilities(league_info).lineup_read:
             return LineupPlanResp(status=ApiStatus.SUCCESS,
                                   message=unavailable_message("lineup_editing", league_info.provider), data=None)
-        state = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team))
+        state = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team),
+                                          league_now=league_now)
         plan = await steering.team_fill(team.team_id, state, league_info,   # the fill, with Dime's pins and overrides
                                         caller="optimize_today")
         return LineupPlanResp(status=ApiStatus.SUCCESS, message=plan.summary, data=LineupPlanData(
@@ -467,6 +489,15 @@ class LineupEditorService:
                                 date.fromisoformat(state.nba_date), state.scoring_period_id, source,
                                 _moves_json(moves), key, **trigger)
         writer = get_roster_writer(league_info.provider)
+
+        def read(day: Optional[int] = state.scoring_period_id if state.future else None) -> Awaitable[LineupState]:
+            return get_provider_adapter(league_info.provider).read_lineup(
+                team_id, league_info, fallback_slot_counts=fallback_slot_counts, scoring_period_id=day)
+
+        def shows(board: LineupState) -> bool:
+            after = {p.player_id: p.lineup_slot_id for p in board.players}
+            return all(after.get(m.player_id) == m.to_slot_id for m in moves)
+
         try:
             with recorded(source=source, team_id=team_id, kind="lineup"):
                 result = await writer.apply_lineup(league_info, state, moves, key)
@@ -480,19 +511,19 @@ class LineupEditorService:
                          provider_status=exc.espn_status, error="provider_auth_rejected")
             raise ProviderAuthError("espn", PROVIDER_AUTH_MESSAGES["espn"]) from exc
         except FantasyWriterUnavailable as exc:
-            await run_db("lineup.audit_update", _audit_update, audit_id, "failed",
-                         provider_status=exc.espn_status, error=exc.message)
-            raise RosterWriteUnavailable() from exc
-
-        def read() -> Awaitable[LineupState]:
-            return get_provider_adapter(league_info.provider).read_lineup(
-                team_id, league_info, fallback_slot_counts=fallback_slot_counts,
-                scoring_period_id=state.scoring_period_id if state.future else None,
-            )
-
-        def shows(board: LineupState) -> bool:
-            after = {p.player_id: p.lineup_slot_id for p in board.players}
-            return all(after.get(m.player_id) == m.to_slot_id for m in moves)
+            try:
+                # Today too is asked for by its number: once ESPN's day has turned that read is refused, while the plain
+                # one would be the next day's lineup, which says nothing about this write
+                found = await after_no_answer(exc, lambda: read(state.scoring_period_id), shows)
+            except asyncio.CancelledError:
+                await run_db("lineup.audit_update", _audit_update, audit_id, "failed",
+                             provider_status=exc.espn_status, error=MAY_BE_MADE)
+                raise
+            await run_db("lineup.audit_update", _audit_update, audit_id, "failed" if found.board is None else "applied",
+                         provider_status=exc.espn_status, error=found.says)
+            if found.board is None:
+                raise (RosterWriteUnavailable() if found.known else RosterWriteUnknown()) from exc
+            return found.board, True, audit_id
 
         try:
             # ESPN's reads can trail the write: read again a little later while it doesn't show yet.

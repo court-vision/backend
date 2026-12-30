@@ -1,6 +1,6 @@
 """
-core/request_timing.py: how one request's spans become its ops.request_timings
-row, and how the rollup collects a request's spans.
+core/request_timing.py: how one request's spans become the numbers of its
+point, and how the rollup collects a request's spans.
 
 `summarize` is checked on hand-built spans (times in ms from the request's
 start) so each split can be worked out on paper; the rollup and the sampler
@@ -19,7 +19,6 @@ from core.request_timing import (
     PHASE_ATTR,
     REQUEST_ATTR,
     SERVICE_MS_ATTR,
-    RequestQueue,
     RequestRollup,
     gave_out,
     key_of,
@@ -27,7 +26,6 @@ from core.request_timing import (
     summarize,
 )
 from core.tracing import _RequestSampler
-from db.models.request_timing import RequestTiming
 
 TRACE_ID = 0x0123456789ABCDEF0123456789ABCDEF
 T0 = 1_760_000_000_000_000_000  # ns
@@ -72,7 +70,7 @@ def _phase(span_id: int, start: float, end: float, phase: str, *, parent: int, f
 
 
 def _row(server, spans, *, keep_trace_id=False, trips=None):
-    return summarize(server, spans, service="api", version="abc123", keep_trace_id=keep_trace_id,
+    return summarize(server, spans, version="abc123", keep_trace_id=keep_trace_id,
                      trips=trips or {})
 
 
@@ -84,7 +82,7 @@ def test_sequential_calls_split_the_request_and_the_rest_is_our_code():
     assert row["calls"] == {"espn": 1, "postgres": 1}
     assert row["duration_ms"] == 100.0
     assert row["route"] == "/v1/things/{thing_id}"
-    assert (row["service"], row["method"], row["status_code"], row["version"]) == ("api", "GET", 200, "abc123")
+    assert (row["method"], row["status_code"], row["version"]) == ("GET", 200, "abc123")
     assert row["started_at"].timestamp() == pytest.approx(T0 / 1e9)
 
 
@@ -152,13 +150,6 @@ def test_trace_id_is_kept_only_for_a_trace_railway_has():
     assert _row(_server(), [], keep_trace_id=True)["trace_id"] == f"{TRACE_ID:032x}"
     assert _row(_server(sampled=False), [], keep_trace_id=True)["trace_id"] is None
     assert _row(_server(), [], keep_trace_id=False)["trace_id"] is None
-
-
-@pytest.mark.unit
-def test_a_row_has_only_the_table_columns():
-    row = _row(_server(), [_span(2, 10, 60, bucket="espn")])
-
-    assert set(row) <= set(RequestTiming._meta.fields) - {"id"}
 
 
 # ---- a call's phases on the wire ----
@@ -354,7 +345,7 @@ def test_the_process_round_trip_is_used_by_default():
     before = request_timing._round_trips.get("postgres")
     set_round_trip("postgres", 3.0)
     try:
-        row = summarize(_server(), [_span(2, 10, 20, bucket="postgres")], service="api",
+        row = summarize(_server(), [_span(2, 10, 20, bucket="postgres")], 
                         version=None, keep_trace_id=False)
     finally:
         set_round_trip("postgres", before)
@@ -450,16 +441,3 @@ def test_the_sampler_records_every_request_and_exports_what_the_edge_sampled():
         assert not orphan.is_recording()
         with tracer.start_as_current_span("its query", kind=SpanKind.CLIENT) as query:
             assert not query.is_recording()
-
-
-# ---- the queue ----
-
-@pytest.mark.unit
-def test_the_queue_drops_new_requests_when_full_and_counts_them():
-    queue = RequestQueue(maxlen=2)
-    for n in range(4):
-        queue(_server(), [_span(n + 2, 0, 1)])
-
-    assert len(queue) == 2
-    assert queue.take_dropped() == 2 and queue.take_dropped() == 0
-    assert len(queue.take(1)) == 1 and len(queue.take(10)) == 1 and queue.take(10) == []

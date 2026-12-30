@@ -49,6 +49,7 @@ import asyncio
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from functools import partial
 from typing import Any, AsyncIterator, Awaitable, Callable, Hashable, Optional, TypeVar
 
@@ -64,6 +65,8 @@ T = TypeVar("T")
 Seal = Callable[[], None]
 
 _write_epoch = 0
+# When this process last learned of a write; what was written before it started, it can't know.
+_learned_at = datetime.now(timezone.utc)
 # The shared counter (core/shared_state.py) as this process last saw it.
 _shared_seen = 0
 # The epoch as it was when Redis last couldn't be told of a write; 0 once it has been.
@@ -79,6 +82,12 @@ def write_epoch() -> int:
     return _write_epoch
 
 
+def last_write() -> datetime:
+    """When this process last learned of a write to a provider, never before the write itself: what a provider was
+    asked after that has every write in it that a request running now may have to show."""
+    return _learned_at
+
+
 def write_stamp() -> str:
     """The provider writes seen so far, as every process reads them: the mark on something kept
     where another process may take it up (services/week_hold.py). `write_epoch` counts this
@@ -88,8 +97,9 @@ def write_stamp() -> str:
 
 
 def _bump_write_epoch() -> None:
-    global _write_epoch
+    global _write_epoch, _learned_at
     _write_epoch += 1
+    _learned_at = datetime.now(timezone.utc)
 
 
 def _saw_shared(value: int) -> None:
@@ -229,7 +239,7 @@ class InFlight:
         else:
             flight = _Flight()
             self._flights[key] = flight
-            task = flight.task = asyncio.create_task(self._fly(key, flight, call, log_fields or {}))
+            task = flight.task = asyncio.create_task(self._fly(key, flight, call, log_fields or {}))  # noqa: TID251 its callers all wait for it, and it stops when the last one leaves
             task.add_done_callback(partial(self._landed, key, flight))
             self.started += 1
         flight.waiters += 1

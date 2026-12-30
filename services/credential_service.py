@@ -37,6 +37,7 @@ from cv_core import crypto
 from cv_core.db.credentials import hydrate, update_yahoo_tokens  # noqa: F401 (callers take both from here)
 from cv_core.logging import get_logger
 from cv_core.espn_vocab import normalize_swid
+from services import signup_steps
 
 log = get_logger("credentials")
 
@@ -193,6 +194,7 @@ def _upsert_connection(
                 connection = ProviderConnection.create(
                     user=user_id, provider=provider, external_account_id=account, **fields
                 )
+            signup_steps.connection_made(user_id, provider)
             return connection, True
         except IntegrityError:
             connection = _find_connection(user_id, provider, account)

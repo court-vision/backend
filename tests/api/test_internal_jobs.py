@@ -1,7 +1,6 @@
 """
-/v1/internal/jobs/lineup/evaluate, /jobs/checkins/run and the rest of the pipeline-token
-routes. No Clerk user — a missing or wrong bearer is refused, the right one reaches
-the (stubbed) service.
+/v1/internal/jobs/lineup/evaluate and the rest of the pipeline-token routes. No Clerk user — a
+missing or wrong bearer is refused, the right one reaches the (stubbed) service.
 """
 
 from datetime import date, timedelta
@@ -51,32 +50,6 @@ def test_unconfigured_token_is_a_500(client, monkeypatch):
     monkeypatch.delenv("PIPELINE_API_TOKEN")
     r = client.post("/v1/internal/jobs/lineup/evaluate", json=BODY, headers={"Authorization": "Bearer x"})
     assert r.status_code == 500
-
-
-# ---- /v1/internal/jobs/checkins/run ----------------------------------------------
-
-
-@pytest.mark.api
-def test_checkins_right_bearer_looks_at_the_teams_named(client, token, monkeypatch):
-    from services.ai import checkins
-
-    looks = []
-
-    async def fake(now=None, *, team_ids=None, checkin_ids=(), answering=()):
-        looks.append((team_ids, list(checkin_ids)))
-        return {"off": False, "teams": 1, "started": [], "missed": 0, "skipped": 0, "stale": 0, "requeued": 0}
-
-    monkeypatch.setattr(checkins, "run_due", fake)
-    body = {"trigger": "event", "events": [
-        {"id": 3, "kind": "checkin.due", "keys": {"teams": [21]}, "at": "2026-11-22T23:00:00Z",
-         "due_at": "2026-11-22T14:00:00Z"},
-        {"id": 4, "kind": "checkin.stale", "keys": {"checkins": [40]}, "at": "2026-11-22T23:00:00Z",
-         "due_at": "2026-11-22T14:16:00Z"}]}
-    r = client.post("/v1/internal/jobs/checkins/run", json=body, headers={"Authorization": "Bearer pipe-token"})
-    assert r.status_code == 200 and looks == [([21], [40])]
-    assert r.json()["data"]["events"] == 2 and r.json()["message"] == "Started 0 check-in(s)"
-    r = client.post("/v1/internal/jobs/checkins/run", headers={"Authorization": "Bearer pipe-token"})
-    assert r.status_code == 200 and looks[-1] == (None, [])
 
 
 # ---- /v1/internal/jobs/analyst ---------------------------------------------------
@@ -308,82 +281,3 @@ def test_the_bill_check_takes_the_pipeline_token_and_answers_its_state(client, t
     assert r.json()["message"] == "Bill check: refused"
     assert r.json()["data"]["state"] == "refused" and r.json()["data"]["months"] == []
     assert len(reads) == 1
-
-
-# ---- /v1/internal/jobs/events/dime and /events/late-scratch (gofer's event jobs) ----------
-
-EVENTS = {"trigger": "event", "events": [
-    {"id": 7, "kind": "verdict.reaction", "at": "2026-12-10T22:40:02Z",
-     "keys": {"players": [1641705], "dates": ["2026-12-10"], "changes": [
-         {"player_id": 1641705, "game_date": "2026-12-10", "verdict": "out", "previous_verdict": "available",
-          "reason": "Left Ankle; Sprain", "source": "nba_report", "changed_at": "2026-12-10T22:40:00+00:00"}]}},
-    {"id": 8, "kind": "news.stored", "keys": {"items": [41]}, "at": "2026-12-10T22:41:00Z"},
-]}
-
-
-@pytest.mark.api
-@pytest.mark.parametrize("path", ["/v1/internal/jobs/events/dime", "/v1/internal/jobs/events/late-scratch"])
-def test_event_jobs_refuse_a_missing_or_wrong_bearer(client, token, path):
-    assert client.post(path, json=EVENTS).status_code in (401, 403)
-    assert client.post(path, json=EVENTS, headers={"Authorization": "Bearer nope"}).status_code == 401
-
-
-@pytest.mark.api
-def test_dime_events_reach_the_receiver(client, token, monkeypatch):
-    from services.ai import events as ai_events
-
-    seen = []
-
-    async def receive(verdicts, news):
-        seen.append((verdicts, news))
-        return {"off": False, "teams": 1, "facts": 2, "recorded": 2, "started": []}
-
-    monkeypatch.setattr(ai_events, "receive", receive)
-    r = client.post("/v1/internal/jobs/events/dime", json=EVENTS, headers={"Authorization": "Bearer pipe-token"})
-
-    assert r.status_code == 200 and r.json()["data"]["recorded"] == 2
-    assert seen == [([(1641705, date(2026, 12, 10))], [41])]
-
-
-@pytest.mark.api
-def test_late_scratch_events_answer_500_when_a_change_must_be_sent_again(client, token, monkeypatch):
-    from schemas.events import LateScratchEventsData, LateScratchEventsResp
-    from services import event_jobs
-
-    async def answer(req):
-        assert [e.kind for e in req.events] == ["verdict.reaction", "news.stored"]
-        return LateScratchEventsResp(status=ApiStatus.SERVER_ERROR, message="send the events again",
-                                     data=LateScratchEventsData(changes=1, answered=[], already_answered=0,
-                                                                unreadable=0))
-
-    monkeypatch.setattr(event_jobs, "late_scratch", answer)
-    r = client.post("/v1/internal/jobs/events/late-scratch", json=EVENTS,
-                    headers={"Authorization": "Bearer pipe-token"})
-    assert r.status_code == 500
-
-
-# ---- /v1/internal/jobs/ai/questions/redact (gofer's clock job) ----------------------
-
-@pytest.mark.api
-@pytest.mark.parametrize("path", ["/v1/internal/jobs/checkins/run", "/v1/internal/jobs/ai/questions/redact"])
-def test_clock_jobs_refuse_a_missing_or_wrong_bearer(client, token, path):
-    assert client.post(path).status_code in (401, 403)
-    assert client.post(path, headers={"Authorization": "Bearer nope"}).status_code == 401
-
-
-@pytest.mark.api
-def test_the_retention_sweep_answers_its_rows_and_500_when_it_fails(client, token, monkeypatch):
-    from services.ai import questions
-
-    rows = [5]
-
-    async def sweep():
-        if not rows:
-            raise RuntimeError("database gone")
-        return rows.pop()
-
-    monkeypatch.setattr(questions, "_sweep", sweep)
-    auth = {"Authorization": "Bearer pipe-token"}
-    r = client.post("/v1/internal/jobs/ai/questions/redact", headers=auth)
-    assert r.status_code == 200 and r.json()["data"] == {"redacted": 5}
-    assert client.post("/v1/internal/jobs/ai/questions/redact", headers=auth).status_code == 500

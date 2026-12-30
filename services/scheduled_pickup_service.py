@@ -69,9 +69,8 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
-import httpx
 import pytz
 from metrics_client import in_a_row, metric
 from peewee import fn
@@ -97,7 +96,7 @@ from schemas.scheduled_pickup import (
 from services import roster_protection
 from services.acquisitions import budget_block, in_current_matchup, is_limit_refusal
 from services.daily_actions_service import has_open_seat
-from services.fantasy_writer_client import FantasyWriterUnavailable
+from services.fantasy_writer_client import never_sent
 from services.lineup_editor_service import (
     LineupEditorService,
     RosterWriteBlocked,
@@ -119,7 +118,6 @@ from cv_core.espn_vocab import POSITION_MAP
 log = get_logger("scheduled_pickup")
 
 PENDING, EXECUTED, SKIPPED, FAILED, CANCELLED, EXPIRED = "pending", "executed", "skipped", "failed", "cancelled", "expired"
-RESTATE = "restate"                 # timed_by: every row's now. The column goes with the event bus
 DEFERRED = "deferred"
 IN_PROGRESS = "in_progress"         # a claimed row's reason while its attempt runs
 
@@ -173,16 +171,6 @@ class ClaimLost(Exception):
 
 def _invalid(reason: str, message: str, player_id: Optional[int] = None) -> ScheduledPickupInvalid:
     return ScheduledPickupInvalid(message=message, data={"reason": reason, "player_id": player_id})
-
-
-def _never_sent(exc: BaseException) -> bool:
-    """A writer outage that provably happened before the request left this process — no free
-    writer slot, no connection to the writer — as fantasy_writer_client raises it (`from` its
-    cause). Anything else (a timeout, a writer 5xx) may have reached ESPN."""
-    writer_error = exc.__cause__
-    return (isinstance(writer_error, FantasyWriterUnavailable)
-            and isinstance(writer_error.__cause__, (TimeoutError, httpx.ConnectError, httpx.ConnectTimeout,
-                                                     httpx.PoolTimeout)))
 
 
 # ------------------------------- rules (pure) ------------------------------- #
@@ -527,9 +515,11 @@ class ScheduledPickupService:
 
     @staticmethod
     async def schedule(team, league_info: LeagueInfo, req: SchedulePickupReq, *,
-                       by_autopilot: bool = False) -> ScheduledPickupResp:
+                       by_autopilot: bool = False, before_send: Optional[Callable[[int], Awaitable[None]]] = None
+                       ) -> ScheduledPickupResp:
         """`by_autopilot`: Dime schedules its own chip (services/ai/acting.py), through every check
-        made here; the pickup is marked so, and the executor's writes for it are source autopilot."""
+        made here; the pickup is marked so, and the executor's writes for it are source autopilot.
+        `before_send(pickup_id)` runs before the pickup's command goes out."""
         if not settings.roster_writes_enabled:
             raise RosterWriteDisabled()
         adapter = get_provider_adapter(league_info.provider)
@@ -582,7 +572,8 @@ class ScheduledPickupService:
         )
         # The Pickup object stores the row and times its attempts
         from services import pickup_flow
-        stored = await pickup_flow.schedule(SchedulePickup(user_id=team.user_id, team_id=team.team_id, **fields))
+        stored = await pickup_flow.schedule(SchedulePickup(user_id=team.user_id, team_id=team.team_id, **fields),
+                                            before_send)
         log.info("scheduled_pickup_created", team_id=team.team_id, pickup_id=stored.id, add=add, drop=drop,
                  day=day, nba_date=nba_date.isoformat(), rule=window.rule,
                  not_before_at=window.not_before_at.isoformat())
@@ -595,6 +586,19 @@ class ScheduledPickupService:
             message=f"Pickup of {pool_entry.name} scheduled for ESPN day {day} — first attempt {when}",
             data=stored,
         )
+
+    @staticmethod
+    async def got_in(chip: Any) -> bool:
+        """Whether the pickup a chip of Dime's names is stored, when the process that scheduled it died before
+        it heard. If it isn't, it never will be (pickup_flow.got_in)."""
+        from services import pickup_flow
+        window = await run_db("pickup.window", _window_for, chip.nba_date)
+        return await pickup_flow.got_in(chip.pickup_id, SchedulePickup(
+            user_id=chip.user_id_id, team_id=chip.team_id_id, add_player_id=chip.add_player_id,
+            drop_player_id=chip.drop_player_id, add_name=chip.add_name or "", add_team=chip.add_team,
+            drop_name=chip.drop_name, drop_team=chip.drop_team, scoring_period_id=chip.scoring_period_id,
+            nba_date=chip.nba_date, not_before_at=window.not_before_at, deadline_at=window.deadline_at,
+            made_by_autopilot=True))
 
     @staticmethod
     async def list_for_team(team) -> ScheduledPickupListResp:
@@ -852,7 +856,7 @@ class ScheduledPickupService:
         except ProviderAuthError:
             return await settle(row, now, FAILED, "auth_expired", team_name=team_name)
         except RosterWriteUnavailable as exc:
-            if _never_sent(exc):
+            if never_sent(exc.__cause__):
                 row.audit_id = None     # the writer was never reached: the retry may send
             # Otherwise the write may have reached ESPN: it keeps its mark, and the retry only reads the board.
             return await defer(row, now, "writer_unavailable", after=WRITER_RETRY, detail=exc.message,

@@ -9,7 +9,6 @@ from services.scoring import DEFAULT_POINT_WEIGHTS
 from services.scoring.providers.espn_settings import (
     parse_espn_category_score,
     parse_espn_settings,
-    statline_from_espn_stats,
 )
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
@@ -98,13 +97,6 @@ def test_cumulative_score_parses_from_captured_matchup():
     assert score.raw is not None and score.raw["fgm"] <= score.raw["fga"]
     assert (score.wins, score.losses, score.ties) == (0, 0, 0)     # points league: no category results
     assert parse_espn_category_score({"totalPoints": 1.0}) is None
-
-
-@pytest.mark.unit
-def test_statline_from_espn_stats_maps_ids():
-    line = statline_from_espn_stats({"0": 25.5, "6": 8, "11": 2, "13": 9, "14": 18, "99": 1})
-    assert (line.pts, line.reb, line.tov, line.fgm, line.fga) == (25.5, 8, 2, 9, 18)
-    assert line.get("fg_pct") == 0.5
 
 
 # ---- Captured ESPN H2H-category league (2026-27 test league, default 8-cat template) ----
