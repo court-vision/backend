@@ -11,6 +11,7 @@ ESPN teams only, like the finished weeks (services/past_week_service.py).
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Any, Mapping, Optional
 
 from api.deps import OwnedTeamContext, load_owned_league_info
@@ -21,6 +22,7 @@ from schemas.matchup import UpcomingWeek, UpcomingWeeksData, UpcomingWeeksResp
 from services import espn_trim, league_overview, league_reader
 from services.espn_service import EspnService
 from services.matchup_days import fantasy_today
+from services.sports import BASKETBALL, SportFacts, facts_of
 
 NOT_READ = "UPCOMING_WEEKS_ESPN_ONLY"
 # mSchedule alone answers with no schedule; mMatchupScore's has both sides of every pairing, without their rosters
@@ -36,7 +38,12 @@ def opponents(payload: Mapping[str, Any], mine: int) -> dict[int, int]:
     return out
 
 
-def upcoming(payload: Mapping[str, Any], mine: int) -> list[UpcomingWeek]:
+def span_of(facts: SportFacts, periods: Optional[dict], matchup: int) -> Optional[tuple[date, date]]:
+    """A matchup period's days, by the league's own weeks; None when the calendar has none for it."""
+    return facts.calendar.dates_for_scoring_periods(schedule_service.espn_scoring_periods(periods, matchup))
+
+
+def upcoming(payload: Mapping[str, Any], mine: int, facts: SportFacts = BASKETBALL) -> list[UpcomingWeek]:
     """The league's matchup periods after its current one, soonest first. One our calendar has no
     dates for is left out."""
     sched = (payload.get("settings") or {}).get("scheduleSettings") or {}
@@ -47,7 +54,7 @@ def upcoming(payload: Mapping[str, Any], mine: int) -> list[UpcomingWeek]:
     against = opponents(payload, mine)
     out: list[UpcomingWeek] = []
     for period in sorted(int(p) for p in periods):
-        span = schedule_service.get_dates_for_scoring_periods(schedule_service.espn_scoring_periods(periods, period))
+        span = span_of(facts, periods, period)
         if period <= current or span is None:
             continue
         out.append(UpcomingWeek(
@@ -64,12 +71,12 @@ class UpcomingWeekService:
         settings: no provider read. ESPN may still call a week later on its first day
         (`week_desk._other`)."""
         stored: Mapping[str, Any] = (team.league.matchup_periods or {}) if team.league is not None else {}
+        facts = facts_of(team.league)
         try:
-            span = schedule_service.get_dates_for_scoring_periods(
-                schedule_service.espn_scoring_periods(stored.get("periods"), period))
+            span = span_of(facts, stored.get("periods"), period)
         except FileNotFoundError:                   # no calendar for the season
             return False
-        return span is not None and span[0] > fantasy_today()
+        return span is not None and span[0] > (fantasy_today() if facts is BASKETBALL else facts.today())
 
     @staticmethod
     async def weeks(team: OwnedTeamContext) -> UpcomingWeeksResp:
@@ -84,7 +91,7 @@ class UpcomingWeekService:
             raise BadRequestError("TEAM_NAME_NOT_IN_LEAGUE",
                                   f"Team '{info.team_name}' not found in league {info.league_id}")
         mine = int(ours["id"])
-        weeks = upcoming(payload, mine)
+        weeks = upcoming(payload, mine, facts_of(team.league))
         against = opponents(payload, mine)
         for week in weeks:                          # so opening one asks ESPN for its two rosters alone
             espn_trim.remember_pair(info, week.matchup_period, mine, against.get(week.matchup_period), ahead=True)

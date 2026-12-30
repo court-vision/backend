@@ -26,6 +26,7 @@ from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 from schemas.league_moves import LeagueMoveTestData
 from schemas.league_values import LeagueValuesData
+from cv_core.sports import NBA
 from services import fantasy_client as fc
 from services import league_moves as lm
 from services import league_moves_service as lms
@@ -102,7 +103,7 @@ def test_the_request_names_each_player_as_the_engine_knows_him():
 def test_the_league_s_weights_keep_the_stats_the_engine_s_line_carries(monkeypatch):
     from services.player_value_service import PlayerValueService
 
-    scoring = SimpleNamespace(points=SimpleNamespace(weights={"pts": 1.0, "oreb": 0.5, "min": 0.1, "dd": 5.0,
+    scoring = SimpleNamespace(points=SimpleNamespace(sport=NBA, weights={"pts": 1.0, "oreb": 0.5, "min": 0.1, "dd": 5.0,
                                                               "tov": -1.0}))
     seen = {}
 

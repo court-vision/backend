@@ -33,9 +33,9 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from types import SimpleNamespace
-from typing import Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
-from api.deps import OwnedTeamContext
+from api.deps import OwnedTeamContext, load_owned_league_info
 from cv_core.errors import BadRequestError, NotFoundError
 from db.base import run_db
 from cv_core.db.models.lineup_snapshots import LineupSnapshot as SnapshotRow
@@ -51,6 +51,8 @@ from schemas.matchup import (
     WeeklyMatchupResp,
 )
 from cv_core import schedule_service
+from services import league_overview
+from services.espn_service import EspnService
 from services.lineup_snapshot_service import LeagueRef, _league_rows, _load_snapshots, league_ref, public_league_info
 from services.matchup_days import (
     DayRosters,
@@ -62,6 +64,8 @@ from services.matchup_days import (
 )
 from services.matchup_history_service import MatchupHistoryService
 from services.scoring.resolver import ResolvedScoring, resolve_scoring_for_team
+from services.sports import BASKETBALL, SportFacts, facts_of
+from services.upcoming_week_service import VIEWS, span_of
 
 NOT_KEPT = "PAST_WEEKS_NOT_KEPT"
 NOT_STORED = "WEEK_NOT_STORED"
@@ -364,12 +368,44 @@ def _matchup_periods(team: OwnedTeamContext) -> dict:
     return dict(getattr(team.league, "matchup_periods", None) or {}) if team.league is not None else {}
 
 
+def scheduled_finals(payload: Mapping[str, Any], mine: int, facts: SportFacts) -> list[PastWeek]:
+    """A team's finished matchups as ESPN's schedule has them, for a sport whose lineups nobody stores nightly."""
+    names = {t.get("id"): league_overview.team_name(t) for t in payload.get("teams") or []}
+    periods = ((payload.get("settings") or {}).get("scheduleSettings") or {}).get("matchupPeriods") or {}
+    out: list[PastWeek] = []
+    for m in league_overview.matchups(payload, categories=False):
+        span = span_of(facts, periods, m.matchup)
+        if m.winner is None or span is None or mine not in (m.home, m.away) or m.home is None or m.away is None:
+            continue
+        ours, theirs = (m.home_score, m.away_score) if m.home == mine else (m.away_score, m.home_score)
+        opponent = names.get(m.away if m.home == mine else m.home)
+        out.append(PastWeek(
+            matchup_period=m.matchup, start_date=span[0].isoformat(), end_date=span[1].isoformat(),
+            opponent_team_name=opponent, days=facts.steps(*span) + 1, stored_days=0,
+            final=points_final(names.get(mine) or "", opponent or "Opponent", ours or 0.0, theirs or 0.0, "provider")))
+    return out
+
+
+async def _from_schedule(team: OwnedTeamContext, facts: SportFacts) -> PastWeeksData:
+    info = await load_owned_league_info(team)
+    payload = await EspnService.fetch_league(info, VIEWS)
+    ours = EspnService.resolve_team(info, payload.get("teams") or [])
+    if ours is None:
+        raise BadRequestError("TEAM_NAME_NOT_IN_LEAGUE",
+                              f"Team '{info.team_name}' not found in league {info.league_id}")
+    return PastWeeksData(team_id=team.team_id, weeks=scheduled_finals(payload, int(ours["id"]), facts))
+
+
 class PastWeekService:
 
     @staticmethod
     async def weeks(team: OwnedTeamContext) -> PastWeeksResp:
         """Every finished week of the team's season, oldest first."""
         info = _espn_info(team)
+        facts = facts_of(team.league)
+        if facts is not BASKETBALL:
+            return PastWeeksResp(status=ApiStatus.SUCCESS, message="Past weeks retrieved",
+                                 data=await _from_schedule(team, facts))
         data = await run_db("past_weeks.season", _season, team.team_id, league_ref(info), info,
                             _matchup_periods(team), fantasy_today())
         return PastWeeksResp(status=ApiStatus.SUCCESS, message="Past weeks retrieved", data=data)
@@ -378,6 +414,8 @@ class PastWeekService:
     async def week(team: OwnedTeamContext, period: int) -> WeeklyMatchupResp:
         """One finished week, built from the stored lineups."""
         info = _espn_info(team)
+        if facts_of(team.league) is not BASKETBALL:
+            raise NotFoundError(NOT_STORED, f"Week {period}'s lineups aren't stored")
         data = await run_db("past_weeks.week", _finished_week, team.team_id, league_ref(info), info,
                             _matchup_periods(team), period, fantasy_today())
         return WeeklyMatchupResp(status=ApiStatus.SUCCESS, message="Past week retrieved", data=data)

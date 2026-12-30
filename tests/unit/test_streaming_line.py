@@ -123,11 +123,11 @@ def _fake(monkeypatch, listed, *, acq=GAME_DAY_ADDS):
     monkeypatch.setattr(lvs, "read_free_agents", free)
     monkeypatch.setattr(EspnService, "resolve_team", staticmethod(lambda info, teams: teams[0]))
     monkeypatch.setattr(lps, "parse_inputs", lambda payload, mine: ([], [], entries))
-    monkeypatch.setattr(lps, "value_players", lambda rosters, today: (
+    monkeypatch.setattr(lps, "value_players", lambda rosters, today, *_: (
         (lp.Roster(1, "Atlas", roster),), SimpleNamespace(as_of=TUE)))
-    monkeypatch.setattr(lvs, "value_free_agents", lambda fas, snap, rostered: [
+    monkeypatch.setattr(lvs, "value_free_agents", lambda fas, snap, rostered, *_: [
         (f, proj(f.name, f.team)) for f in fas])
-    monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(weeks))
+    monkeypatch.setattr(lps, "dated_calendar", lambda *_: tuple(weeks))
     monkeypatch.setattr(sls, "run_db", direct)
     monkeypatch.setattr(lps, "run_db", direct)
     monkeypatch.setattr(fantasy_client, "league_weights", lambda info: {"pts": 1.0})

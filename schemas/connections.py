@@ -13,6 +13,7 @@ from typing import Literal, Optional
 
 from pydantic import Field
 
+from cv_core.sports import SportKey
 from schemas.common import ApiModel, BaseRequest, BaseResponse, FantasyProvider
 
 
@@ -41,6 +42,7 @@ class ProviderConnectionInfo(ApiModel):
 
 
 class EspnAccountTeam(ApiModel):
+    sport: SportKey = "nba"
     league_id: int
     season: int
     # ESPN's id for the team inside its league

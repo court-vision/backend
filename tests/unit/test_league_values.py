@@ -176,13 +176,13 @@ def _fake_reads(monkeypatch, listed, today_left=None, unplayed=()):
     async def direct(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    async def left(today):
+    async def left(today, facts=None):
         return today_left
 
     league = priced_league()
     free_agents = []
 
-    def value(fas, snap, rostered):
+    def value(fas, snap, rostered, *_):
         free_agents[:] = [player(f.name, f.team, f.avg_points, slots=("PG", "UT"), projected=False,
                                  chance=0.0 if f.name in unplayed else 1.0, unplayed=f.name in unplayed)
                           for f in fas]
@@ -196,9 +196,9 @@ def _fake_reads(monkeypatch, listed, today_left=None, unplayed=()):
     monkeypatch.setattr(lps, "read_points_league", read)
     monkeypatch.setattr(lvs, "read_free_agents", free)
     monkeypatch.setattr(EspnService, "resolve_team", staticmethod(lambda info, teams: {"id": 1}))
-    monkeypatch.setattr(lps, "parse_inputs", lambda payload, mine: ([], [], entries))
-    monkeypatch.setattr(lps, "value_players", lambda rosters, today: (league.rosters, None))
-    monkeypatch.setattr(lps, "dated_calendar", lambda: tuple(WEEKS))
+    monkeypatch.setattr(lps, "parse_inputs", lambda payload, mine, *_: ([], [], entries))
+    monkeypatch.setattr(lps, "value_players", lambda rosters, today, *_, **__: (league.rosters, None))
+    monkeypatch.setattr(lps, "dated_calendar", lambda *_: tuple(WEEKS))
     monkeypatch.setattr(lps, "games_left_today", left)
     monkeypatch.setattr(lvs, "run_db", direct)
     monkeypatch.setattr(lps, "run_db", direct)

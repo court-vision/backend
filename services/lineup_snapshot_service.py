@@ -48,6 +48,8 @@ from services.matchup_days import fantasy_today
 from services.providers.identity import nba_ids_by_espn_id
 from services.team_service import TeamService
 from cv_core.espn_vocab import POSITION_MAP
+from cv_core.sports import NBA, Sport
+from services.sports import BASKETBALL, facts_of
 
 HISTORY_VIEWS = ["mTeam", "mRoster"]
 MAX_RANGE_DAYS = 31
@@ -89,8 +91,11 @@ def slot_name(slot_id: int) -> str:
     return POSITION_MAP.get(int(slot_id), str(slot_id))
 
 
-def _sorted_players(players: Iterable[LineupSnapshotPlayer]) -> list[LineupSnapshotPlayer]:
-    return sorted(players, key=lambda p: (slot_sort_key(p.lineup_slot_id), p.name))
+def _sorted_players(players: Iterable[LineupSnapshotPlayer], sport: Sport = NBA) -> list[LineupSnapshotPlayer]:
+    if sport is NBA:
+        return sorted(players, key=lambda p: (slot_sort_key(p.lineup_slot_id), p.name))
+    order = {slot.id: i for i, slot in enumerate(sport.slots)}
+    return sorted(players, key=lambda p: (order.get(p.lineup_slot_id, 99), p.name))
 
 
 # ------------------------------- rows / payloads → schema ------------------------------- #
@@ -132,18 +137,22 @@ def snapshot_from_rows(header: Any, players: Iterable[Any], nba_ids: dict[int, i
 
 
 def snapshot_from_parsed(parsed: ParsedLineup, ref: LeagueRef, scoring_period_id: int, nba_date: date,
-                         nba_ids: dict[int, int]) -> LineupSnapshot:
+                         nba_ids: dict[int, int], sport: Sport = NBA) -> LineupSnapshot:
     """ESPN's per-day history, parsed by the lineup editor's parser, in the snapshot shape."""
+    def called(slot_id: int) -> str:
+        return slot_name(slot_id) if sport is NBA else sport.slot_names.get(int(slot_id), str(slot_id))
+
     rows = [
         LineupSnapshotPlayer(
             player_id=e.player_id,
             nba_player_id=nba_ids.get(e.player_id),
             name=e.name,
             team=e.pro_team,
-            position=position_name(e.default_position_id),
+            position=(position_name(e.default_position_id) if sport is NBA
+                      else sport.position(e.default_position_id) or ""),
             lineup_slot_id=e.lineup_slot_id,
-            lineup_slot=slot_name(e.lineup_slot_id),
-            eligible_slots=[slot_name(s) for s in e.eligible_slot_ids],
+            lineup_slot=called(e.lineup_slot_id),
+            eligible_slots=[called(s) for s in e.eligible_slot_ids],
             injured=e.injured,
             injury_status=e.injury_status,
             applied_total=None,
@@ -160,7 +169,7 @@ def snapshot_from_parsed(parsed: ParsedLineup, ref: LeagueRef, scoring_period_id
         nba_date=nba_date.isoformat(),
         captured_at=None,
         source="provider_history",
-        players=_sorted_players(rows),
+        players=_sorted_players(rows, sport),
     )
 
 
@@ -227,7 +236,8 @@ async def _history_from_espn(league_info: LeagueInfo, target: date, sides: dict[
     (its `latestScoringPeriod` is not past it) yields nothing: that lineup is
     still today's, not history.
     """
-    scoring_period_id = schedule_service.season_day(target)
+    facts = facts_of(league_info)
+    scoring_period_id = facts.period_of(target)
     if scoring_period_id is None or not sides:
         return {}
     # Only the asked-for rosters when every id is known (services.espn_trim); in full otherwise,
@@ -247,13 +257,14 @@ async def _history_from_espn(league_info: LeagueInfo, target: date, sides: dict[
     parsed_sides: list[ParsedLineup] = []
     for team_id, name in sides.items():
         try:
-            parsed_sides.append(parse_espn_lineup(payload, team_name=name or "", espn_team_id=team_id))
+            parsed_sides.append(parse_espn_lineup(payload, team_name=name or "", espn_team_id=team_id,
+                                                  sport=facts.sport))
         except BadRequestError:
             log.info("lineup_history_team_not_in_payload", team_id=team_id, team_name=name)
     espn_ids = sorted({e.player_id for p in parsed_sides for e in p.entries})
-    nba_ids = await run_db("lineup_snapshots.nba_ids", nba_ids_by_espn_id, espn_ids) if espn_ids else {}
+    nba_ids = await run_db("lineup_snapshots.nba_ids", facts.player_ids, espn_ids) if espn_ids else {}
     return {
-        parsed.espn_team_id: snapshot_from_parsed(parsed, ref, scoring_period_id, target, nba_ids)
+        parsed.espn_team_id: snapshot_from_parsed(parsed, ref, scoring_period_id, target, nba_ids, facts.sport)
         for parsed in parsed_sides
     }
 
@@ -360,7 +371,9 @@ class LineupSnapshotService:
             return {}
         ref = league_ref(league_info)
         team_ids = [tid for tid in sides if tid is not None]
-        stored = await run_db("lineup_snapshots.matchup", _load_snapshots, ref, team_ids, list(targets))
+        # Only basketball's lineups are stored, and the stored rows don't say their sport
+        stored = (await run_db("lineup_snapshots.matchup", _load_snapshots, ref, team_ids, list(targets))
+                  if facts_of(league_info) is BASKETBALL else {})
         found: dict[date, dict[int, LineupSnapshot]] = {d: {} for d in targets}
         for (tid, day), snap in stored.items():
             found.setdefault(day, {})[tid] = snap

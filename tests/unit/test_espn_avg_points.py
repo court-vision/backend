@@ -18,6 +18,8 @@ from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from services import espn_service
 from services.espn_service import EspnService
 from services.league_reader import LeagueNow
+from services.providers import identity
+from services.sports import BASKETBALL
 from services.scoring.models import StatLine
 from services import optimizer_client, stream_rank
 from services.player_value_service import PlayerValueService
@@ -89,7 +91,7 @@ def espn(monkeypatch):
 
     # Without the engine's answer, matchup rosters resolve ESPN IDs -> NBA IDs on their own
     monkeypatch.setattr(
-        espn_service, "nba_ids_by_espn_id",
+        identity, "nba_ids_by_espn_id",
         lambda espn_ids: {eid: state["nba_ids"][eid] for eid in espn_ids if eid in state["nba_ids"]},
     )
     return state
@@ -275,11 +277,11 @@ MATCHUP_PAYLOAD = {
 @pytest.fixture
 def matchup(espn, monkeypatch):
     espn["payload"] = MATCHUP_PAYLOAD
-    monkeypatch.setattr(espn_service, "get_espn_matchup_dates", lambda *a, **k: (date(2026, 10, 20), date(2026, 10, 26)))
-    monkeypatch.setattr(espn_service, "get_current_matchup", lambda *a, **k: {
+    monkeypatch.setattr(schedule_service, "get_espn_matchup_dates", lambda *a, **k: (date(2026, 10, 20), date(2026, 10, 26)))
+    monkeypatch.setattr(schedule_service, "get_current_matchup", lambda *a, **k: {
         "matchup_number": 1, "start_date": date(2026, 10, 20), "end_date": date(2026, 10, 26)})
-    monkeypatch.setattr(espn_service, "get_nba_today", lambda: date(2026, 10, 24))
-    monkeypatch.setattr(espn_service, "get_remaining_games", lambda *a, **k: 3)
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: date(2026, 10, 24))
+    monkeypatch.setattr(schedule_service, "get_remaining_games", lambda *a, **k: 3)
     return espn
 
 
@@ -407,9 +409,9 @@ def test_games_between_two_days_count_across_calendar_weeks():
     weeks = list(schedule_service.iter_weeks())
     two = (weeks[4]["start_date"], weeks[5]["end_date"])
     whole = [sum(len(schedule_service.get_remaining_game_days("SAS", w["start_date"])) for w in weeks[i:i + 1]) for i in (4, 5)]
-    assert EspnService._games_between("SAS", two) == sum(whole) > 0
-    assert EspnService._games_between("SAS", (two[0], weeks[4]["end_date"])) == whole[0]
-    assert EspnService._games_between("SAS", None) == 0
+    assert BASKETBALL.games_left("SAS", two, under_way=False) == sum(whole) > 0
+    assert BASKETBALL.games_left("SAS", (two[0], weeks[4]["end_date"]), under_way=False) == whole[0]
+    assert BASKETBALL.games_left("SAS", None, under_way=False) == 0
 
 
 DAYS_LEFT = [date(2026, 10, 24), date(2026, 10, 25), date(2026, 10, 26)]
@@ -434,7 +436,7 @@ def test_category_matchup_player_values_are_category_values(matchup):
 def test_a_matchup_spanning_two_weeks_is_priced_to_its_last_day(matchup, monkeypatch):
     """A playoff round is one matchup period over two calendar weeks: its days left run to the
     period's end, not to the end of this week."""
-    monkeypatch.setattr(espn_service, "get_espn_matchup_dates", lambda *a, **k: (date(2026, 10, 20), date(2026, 11, 2)))
+    monkeypatch.setattr(schedule_service, "get_espn_matchup_dates", lambda *a, **k: (date(2026, 10, 20), date(2026, 11, 2)))
     matchup["values"] = {1: 80.0, 3: 18.0, 4: 40.0}
 
     resp = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=CATEGORY))

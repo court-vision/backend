@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Mapping, Optional
 
 from cv_core.logging import get_logger
+from cv_core.sports import sport_of
 from schemas.common import LeagueInfo
 
 log = get_logger(__name__)
@@ -128,7 +129,7 @@ def _league_key(league_info: LeagueInfo) -> tuple:
     """A league as one set of cookies reads it. The cookies are in the key, hashed, so what one
     account read is never handed to another."""
     who = hashlib.sha256(f"{league_info.swid or ''}|{league_info.espn_s2 or ''}".encode()).hexdigest()
-    return (int(league_info.year), int(league_info.league_id), who)
+    return (sport_of(league_info).key, int(league_info.year), int(league_info.league_id), who)
 
 
 def _ttl(period: int, today: int) -> float:
@@ -152,7 +153,7 @@ async def read_day(league_info: LeagueInfo, period: int, *, today: int) -> tuple
     the provider read raises (a refused cookie, an outage, a full queue)."""
     from services.espn_service import EspnService
     from services.providers.http import provider_get
-    from utils.constants import ESPN_FANTASY_ENDPOINT
+    from utils.constants import espn_league_url
 
     league = _league_key(league_info)
     key, now = (*league, int(period)), time.monotonic()
@@ -160,7 +161,7 @@ async def read_day(league_info: LeagueInfo, period: int, *, today: int) -> tuple
     if kept is not None and now < kept[0]:
         return kept[1]
     payload = await provider_get(
-        "espn", ESPN_FANTASY_ENDPOINT.format(int(league_info.year), int(league_info.league_id)),
+        "espn", espn_league_url(league_info),
         params={"view": [VIEW], "scoringPeriodId": int(period)},
         cookies=EspnService._cookies(league_info), timeout=READ_TIMEOUT_S)
     found = parse(payload)

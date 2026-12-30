@@ -36,7 +36,7 @@ from services.draft_sync_service import (
 from services.espn_service import EspnService
 from cv_core.espn_vocab import find_espn_team
 from services.providers.http import provider_get
-from utils.constants import ESPN_FANTASY_ENDPOINT
+from utils.constants import espn_league_url
 from services.providers import get_provider_adapter
 
 
@@ -131,7 +131,7 @@ class DraftImportService:
 
     @staticmethod
     async def _fetch(league_info: LeagueInfo) -> dict:
-        endpoint = ESPN_FANTASY_ENDPOINT.format(int(league_info.year), int(league_info.league_id))
+        endpoint = espn_league_url(league_info)
         # `mTeam` rides along for one reason: it names the teams, which is how a
         # pick becomes `by_me`.
         return await provider_get(

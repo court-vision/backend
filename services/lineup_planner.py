@@ -63,8 +63,15 @@ from cv_core.espn_vocab import (  # noqa: F401  (re-exported: providers.vocab an
     IR_STATUSES,
     OUT_STATUSES,
 )
+from cv_core.sports import NBA, Sport
 
-UNTOUCHABLE_SLOT_IDS: frozenset[int] = frozenset({14, 15})
+
+def untouchable_slot_ids(sport: Sport) -> frozenset[int]:
+    """The slots nobody is ever moved to or from: neither active, the bench nor IR."""
+    return frozenset(s.id for s in sport.slots if s.kind == "other")
+
+
+UNTOUCHABLE_SLOT_IDS: frozenset[int] = untouchable_slot_ids(NBA)
 DOUBTFUL_STATUSES: frozenset[str] = frozenset({"DOUBTFUL"})
 
 TIER_A, TIER_A2, TIER_B, TIER_C = 0, 1, 2, 3
@@ -83,6 +90,7 @@ class PlannerPlayer:
     game_note: Optional[str] = None  # "vs LAL · 7:30 PM", supplied by the caller for move notes
     injured: bool = False            # ESPN's `injured` flag — its IR rule ("player is not injured")
     previous_status: Optional[str] = None  # the status before the current one; OUT -> DOUBTFUL is an upgrade
+    sport: Sport = NBA               # whose slot ids these are
 
     @property
     def is_out(self) -> bool:
@@ -99,11 +107,11 @@ class PlannerPlayer:
 
     @property
     def ir_eligible(self) -> bool:
-        """ESPN lists slot 13 in every player's eligibleSlots and enforces "must be
+        """ESPN lists IR's slot in every player's eligibleSlots and enforces "must be
         injured" only when the transaction lands (TRAN_ROSTER_INELIGIBLE_IR_NOT_INJURED),
         so IR eligibility is the injury flag, not the slot list. A suspension is not an
         injury: `is_out` would let it through, IR_STATUSES does not."""
-        if IR_SLOT_ID not in self.eligible_slot_ids:
+        if self.sport.ir_slot_id not in self.eligible_slot_ids:
             return False
         return self.injured or (self.injury_status or "ACTIVE").upper() in IR_STATUSES
 
@@ -167,15 +175,15 @@ class MoveError:
 # ------------------------------- helpers ------------------------------- #
 
 
-def roster_spots(slot_counts: Mapping[int, int]) -> int:
+def roster_spots(slot_counts: Mapping[int, int], sport: Sport = NBA) -> int:
     """ESPN's roster limit: how many players may be off IR (every slot but IR).
     The bench itself is unbounded — its slot count only sizes the roster, and a
     starter can always be benched, leaving his spot empty."""
-    return sum(int(v or 0) for k, v in slot_counts.items() if int(k) != IR_SLOT_ID)
+    return sum(int(v or 0) for k, v in slot_counts.items() if int(k) != sport.ir_slot_id)
 
 
 def _off_ir(players: Sequence[PlannerPlayer]) -> int:
-    return sum(1 for p in players if p.slot_id != IR_SLOT_ID)
+    return sum(1 for p in players if p.slot_id != p.sport.ir_slot_id)
 
 
 def _occupants(players: Iterable[PlannerPlayer]) -> dict[int, list[PlannerPlayer]]:
@@ -200,26 +208,25 @@ def apply_moves(players: Sequence[PlannerPlayer], moves: Iterable[Move]) -> list
 
 @dataclass(frozen=True)
 class IrAction:
-    kind: str                     # ir_in (slots 0-12 -> IR) | ir_out (IR -> bench / an open active slot)
+    kind: str                     # ir_in (a slot or the bench -> IR) | ir_out (IR -> bench / an open active slot)
     player_id: int
     move: Optional[Move]          # None when the roster has no seat for the returning player
     blocked_reason: Optional[str] = None   # roster_full
 
 
-def _slot_label(slot_id: int) -> str:
-    from cv_core.espn_vocab import POSITION_MAP  # a plain dict; the planner stays I/O-free
-    label = POSITION_MAP.get(slot_id)
-    return label if isinstance(label, str) and label else str(slot_id)
+def _slot_label(slot_id: int, sport: Sport) -> str:
+    return sport.slot_names.get(slot_id) or str(slot_id)
 
 
 def _ineligible_message(player: PlannerPlayer, to_slot_id: int) -> str:
     """Why a move is refused before it reaches ESPN. Eligibility is ESPN's own list
     (`eligibleSlots`); IR appears on it only for players ESPN has marked OUT."""
-    if to_slot_id == IR_SLOT_ID:
+    sport = player.sport
+    if to_slot_id == sport.ir_slot_id:
         return f"{player.name} can't go on IR — ESPN only allows players it lists as injured (OUT) there"
-    eligible = [_slot_label(s) for s in sorted(player.eligible_slot_ids) if s in ACTIVE_SLOT_IDS]
+    eligible = [_slot_label(s, sport) for s in sorted(player.eligible_slot_ids) if s in sport.active_slot_ids]
     where = f" (eligible: {', '.join(eligible)})" if eligible else ""
-    return f"{player.name} isn't eligible at {_slot_label(to_slot_id)}{where}"
+    return f"{player.name} isn't eligible at {_slot_label(to_slot_id, sport)}{where}"
 
 
 def move_error(player: PlannerPlayer, m: Move, at: Optional[int] = None) -> Optional[MoveError]:
@@ -227,14 +234,15 @@ def move_error(player: PlannerPlayer, m: Move, at: Optional[int] = None) -> Opti
     else the send holds; None when he can."""
     if m.from_slot_id == m.to_slot_id:
         return MoveError(m.player_id, "SAME_SLOT", f"{player.name} is already in that slot")
-    if m.from_slot_id in UNTOUCHABLE_SLOT_IDS or m.to_slot_id in UNTOUCHABLE_SLOT_IDS:
+    sport = player.sport
+    if {m.from_slot_id, m.to_slot_id} & untouchable_slot_ids(sport):
         return MoveError(m.player_id, "UNTOUCHABLE_SLOT", "That slot cannot be edited")
     if m.from_slot_id != (player.slot_id if at is None else at):
         return MoveError(m.player_id, "STALE_SLOT", f"{player.name} is no longer in that slot — refresh the lineup")
     if player.locked:
         return MoveError(m.player_id, "LOCKED", f"{player.name} is locked (game started)")
-    eligible = (player.ir_eligible if m.to_slot_id == IR_SLOT_ID
-                else m.to_slot_id == BENCH_SLOT_ID or m.to_slot_id in player.eligible_slot_ids)
+    eligible = (player.ir_eligible if m.to_slot_id == sport.ir_slot_id
+                else m.to_slot_id == sport.bench_slot_id or m.to_slot_id in player.eligible_slot_ids)
     if not eligible:
         return MoveError(m.player_id, "INELIGIBLE", _ineligible_message(player, m.to_slot_id))
     return None
@@ -261,17 +269,18 @@ def validate_moves(players: Sequence[PlannerPlayer], slot_counts: Mapping[int, i
     if errors:
         return errors
 
+    sport = players[0].sport if players else NBA
     after = apply_moves(players, moves)
     occupancy = _occupants(after)
     for slot_id, holders in sorted(occupancy.items()):
-        if slot_id in UNTOUCHABLE_SLOT_IDS or slot_id == BENCH_SLOT_ID:
+        if slot_id in untouchable_slot_ids(sport) or slot_id == sport.bench_slot_id:
             continue   # the bench is bounded only by the roster, checked below
         limit = int(slot_counts.get(slot_id, 0) or 0)
         if len(holders) > limit:
             errors.append(MoveError(None, "CAPACITY",
                                     f"Slot {slot_id} would hold {len(holders)} players (limit {limit})"))
     # Coming off IR needs a roster spot; a board already over the limit isn't this send's doing.
-    spots, before_off, after_off = roster_spots(slot_counts), _off_ir(players), _off_ir(after)
+    spots, before_off, after_off = roster_spots(slot_counts, sport), _off_ir(players), _off_ir(after)
     if after_off > before_off and after_off > spots:
         errors.append(MoveError(None, "ROSTER_FULL",
                                 f"Your roster is full: {after_off} players off IR for {spots} spots — "

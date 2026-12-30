@@ -20,7 +20,7 @@ from services.team_service import TeamService
 ESPN = {"provider": "espn", "league_id": 5, "team_name": "T", "year": 2026,
         "espn_s2": "AEB-SECRET-COOKIE", "swid": "{guid-1}"}
 YAHOO = {"provider": "yahoo", "league_id": 7, "team_name": "Y", "year": 2026,
-         "yahoo_access_token": "at", "yahoo_refresh_token": "rt",
+         "yahoo_access_token": "at", "yahoo_refresh_token": "rt-secret",
          "yahoo_token_expiry": "2026-01-01T00:00:00", "yahoo_team_key": "466.l.1.t.2"}
 
 
@@ -56,7 +56,7 @@ class TestPublicModelCannotCarrySecrets:
         """It identifies a team; it is not a credential and the UI needs it."""
         public = LeagueInfoPublic.from_league_info(LeagueInfo(**YAHOO))
         assert public.yahoo_team_key == "466.l.1.t.2"
-        assert "rt" not in public.model_dump_json()
+        assert "rt-secret" not in public.model_dump_json()
 
 
 @pytest.mark.unit
@@ -148,12 +148,12 @@ class TestOpaqueConnectionHandle:
     def test_handle_resolves_to_the_stored_tokens(self, monkeypatch):
         monkeypatch.setattr(credential_service, "load_provider_tokens",
                             lambda uid, cid: {"yahoo_access_token": "at",
-                                              "yahoo_refresh_token": "rt"})
+                                              "yahoo_refresh_token": "rt-secret"})
         incoming = LeagueInfo(provider=FantasyProvider.YAHOO, league_id=7,
                               team_name="Y", year=2026, yahoo_connection_id=42)
         resolved = TeamService._resolve_connection_handle(10, incoming)
         assert resolved.yahoo_access_token == "at"
-        assert resolved.yahoo_refresh_token == "rt"
+        assert resolved.yahoo_refresh_token == "rt-secret"
 
     def test_another_users_handle_resolves_to_nothing(self, monkeypatch):
         """The id is a small integer, so ownership is the access control."""

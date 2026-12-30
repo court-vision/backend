@@ -7,6 +7,7 @@ from enum import Enum
 # The status vocabulary is shared with data-platform via cv-core; this repo
 # never emits SKIPPED (a pipeline-side status) but tolerates it in the enum.
 from cv_core.status import ApiStatus  # noqa: E402
+from cv_core.sports import SportKey  # noqa: E402
 
 class ApiModel(BaseModel):
     """Base for every schema in this package.
@@ -89,7 +90,7 @@ def error_response(
 # ------------------------------- Fantasy Provider ------------------------------- #
 
 class FantasyProvider(str, Enum):
-    """Supported fantasy basketball providers."""
+    """Supported fantasy providers."""
     ESPN = "espn"
     YAHOO = "yahoo"
 
@@ -98,6 +99,8 @@ class FantasyProvider(str, Enum):
 class LeagueInfo(BaseModel):
     # Provider field - defaults to ESPN for backward compatibility
     provider: FantasyProvider = FantasyProvider.ESPN
+    # What the league plays; every team saved before there was a second sport plays basketball
+    sport: SportKey = "nba"
 
     # Common fields
     league_id: int = Field(ge=1, description="League ID must be positive")
@@ -146,6 +149,7 @@ class LeagueSummary(ApiModel):
     """Provider-detected league settings (scoring format), embedded in team responses."""
     id: int
     provider: FantasyProvider
+    sport: SportKey = "nba"
     provider_league_id: str
     season: int
     name: Optional[str] = None
@@ -153,6 +157,8 @@ class LeagueSummary(ApiModel):
     category_win_mode: Optional[Literal["each_category", "most_categories"]] = None
     categories: list[CategoryDefResp] = []
     point_weights: dict[str, float] = {}
+    # What one position is paid for a stat in place of `point_weights`: {"D/ST": {"def_sack": 1.0}} (football)
+    position_weights: dict[str, dict[str, float]] = {}
     settings_synced: bool = False
     settings_synced_at: Optional[str] = None
     # Set when the team's scoring_preview overrides the league's real format above
@@ -175,10 +181,12 @@ class LeagueInfoWrite(BaseModel):
     """
 
     provider: FantasyProvider = FantasyProvider.ESPN
+    sport: SportKey = Field(default="nba", description="What the league plays: ESPN numbers each sport's leagues on their own")
     league_id: int = Field(ge=1, description="League ID must be positive")
     team_name: str = Field(min_length=1, description="Team name cannot be empty")
     league_name: str | None = "N/A"
-    year: int = Field(ge=2020, le=2030, description="Year must be between 2020 and 2030")
+    year: int = Field(ge=2020, le=2030, description="ESPN's season: the year a football season starts in, "
+                                                    "and the one a basketball season ends in")
 
     espn_s2: str | None = ""
     swid: str | None = ""
@@ -209,6 +217,7 @@ class LeagueInfoPublic(ApiModel):
     anything — it is useless without a token.
     """
     provider: FantasyProvider = FantasyProvider.ESPN
+    sport: SportKey = "nba"
     league_id: int
     team_name: str
     league_name: str | None = "N/A"
@@ -243,6 +252,7 @@ class LeagueInfoPublic(ApiModel):
             yahoo_creds = has_credentials and is_yahoo
         return cls(
             provider=league_info.provider,
+            sport=league_info.sport,
             league_id=league_info.league_id,
             team_name=league_info.team_name,
             league_name=league_info.league_name,
