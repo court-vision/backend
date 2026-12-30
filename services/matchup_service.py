@@ -4,12 +4,20 @@ from typing import TYPE_CHECKING, Awaitable, Callable, Optional
 
 from core.live_age import live_age_ms
 from cv_core.logging import get_logger
-from cv_core.transformers import normalize_name
+from cv_core.sports import Sport
 from core.settings import settings
 from services import matchup_hold
-from services.matchup_days import comparison_to_schema, nba_today as _nba_today, score_stat_row
+from services.matchup_days import (
+    comparison_to_schema,
+    game_date as date_of_game,
+    game_words,
+    index_games,
+    nba_today as _nba_today,
+    score_stat_row,
+)
 from services.scoring.models import CategoryTeamScoreData, StatLine
 from services.scoring.resolver import resolve_scoring_for_team
+from services.sports import BASKETBALL, SportFacts, facts_for, facts_of
 from schemas.matchup import CategoryTeamScore
 from services.providers import get_provider_adapter
 from services.matchup_history_service import MatchupHistoryService
@@ -61,45 +69,26 @@ class MatchupService(MatchupHistoryService):
         )
 
     @staticmethod
-    def _live_stat_snapshot(stat):
+    def _settled_baseline(md):
+        """The matchup's score before the lineup day under way, where the provider says it by day; what
+        a stored morning snapshot is for one that doesn't. None when it doesn't."""
+        you, opp = md.your_team._settled, md.opponent_team._settled
+        if you is None or opp is None:
+            return None
         return SimpleNamespace(
-            player_id=stat.player_id,
-            espn_id=stat.player.espn_id,
-            name_normalized=stat.player.name_normalized,
-            game_status=stat.game_status,
-            game_clock=stat.game_clock,
-            last_updated=stat.last_updated,
-            period=stat.period,
-            fpts=stat.fpts,
-            pts=stat.pts,
-            reb=stat.reb,
-            ast=stat.ast,
-            stl=stat.stl,
-            blk=stat.blk,
-            tov=stat.tov,
-            min=stat.min,
-            fgm=stat.fgm,
-            fga=stat.fga,
-            fg3m=stat.fg3m,
-            fg3a=stat.fg3a,
-            ftm=stat.ftm,
-            fta=stat.fta,
+            date=facts_of(md).today(), current_score=you, opponent_current_score=opp, category_scores=None,
+            scoring_period_id=md.scoring_period_id, scoring_period_source=md.scoring_period_source,
         )
 
     @staticmethod
-    def _live_stat_maps(espn_ids: list[int], names: list[str], overlay_date):
-        from cv_core.db.models.nba.live_player_stats import LivePlayerStats as LiveStatsModel
+    def _live_rows(sport: Sport, roster: list, overlay_date) -> dict:
+        """The live line of each rostered player who has one, by the provider's id for him."""
+        return facts_for(sport).live_rows(roster, overlay_date)
 
-        by_espn = {
-            stat.player.espn_id: MatchupService._live_stat_snapshot(stat)
-            for stat in LiveStatsModel.get_live_stats_by_espn_ids(espn_ids, overlay_date)
-        }
-        unresolved = [name for name in names if normalize_name(name) not in {s.name_normalized for s in by_espn.values()}]
-        by_name = {
-            stat.player.name_normalized: MatchupService._live_stat_snapshot(stat)
-            for stat in LiveStatsModel.get_live_stats_by_names(unresolved, overlay_date)
-        } if unresolved else {}
-        return by_espn, by_name
+    @staticmethod
+    def _games_by_team(facts: SportFacts, day: date_type) -> dict:
+        """Each team's game of a lineup day."""
+        return index_games(facts.games_on(day))[1]
 
     @staticmethod
     async def get_matchup_by_team_id(
@@ -145,8 +134,6 @@ class MatchupService(MatchupHistoryService):
     @staticmethod
     def _watermark_window(md, baseline) -> MatchupWindow:
         """Resolve the overlay day from the stored watermarks."""
-        from cv_core.schedule_service import date_for_espn_scoring_period
-
         stored = None
         if baseline is not None:
             stored = DayWatermark(
@@ -161,9 +148,15 @@ class MatchupService(MatchupHistoryService):
             baseline=stored,
             period_start=date_type.fromisoformat(md.matchup_period_start) if md.matchup_period_start else None,
             period_end=date_type.fromisoformat(md.matchup_period_end) if md.matchup_period_end else None,
-            day_to_date=date_for_espn_scoring_period,
-            fallback_today=_nba_today(),
+            day_to_date=facts_of(md).day_of,
+            fallback_today=MatchupService._game_today(md),
         )
+
+    @staticmethod
+    def _game_today(md) -> date_type:
+        """The day whose games are on: basketball's stays on last night until 6 AM ET."""
+        facts = facts_of(md)
+        return _nba_today() if facts is BASKETBALL else facts.today()
 
     @staticmethod
     def _legacy_window(md, baseline) -> MatchupWindow:
@@ -229,16 +222,19 @@ class MatchupService(MatchupHistoryService):
         # Step 2: Newest baseline snapshot for this matchup period. Ordering by
         # date still picks the newest row — watermarks are monotone, and
         # ordering by watermark would tie on days with no games.
-        baseline = await run_db(
-            "matchups.live_baseline", MatchupService._baseline_snapshot, team_id, espn_matchup_period
-        )
+        baseline = MatchupService._settled_baseline(matchup.data)
+        settled = baseline is not None
+        if not settled:
+            baseline = await run_db(
+                "matchups.live_baseline", MatchupService._baseline_snapshot, team_id, espn_matchup_period
+            )
 
         # Step 3: Which single day of live stats belongs on top of that baseline.
         # Both rules are evaluated so disagreements surface before the flag is
         # flipped; services/matchup_window.py explains why the watermark rule
         # cannot double-count.
         window = MatchupService._watermark_window(matchup.data, baseline)
-        legacy = MatchupService._legacy_window(matchup.data, baseline)
+        legacy = window if settled else MatchupService._legacy_window(matchup.data, baseline)
         if (window.include_live, window.overlay_date) != (legacy.include_live, legacy.overlay_date):
             log.warning(
                 "matchup_window_divergence",
@@ -268,26 +264,22 @@ class MatchupService(MatchupHistoryService):
             your_base = matchup.data.your_team.current_score
             opponent_base = matchup.data.opponent_team.current_score
 
-        if include_live:
-            all_espn_ids = [
-                p.player_id for p in matchup.data.your_team.roster + matchup.data.opponent_team.roster
-            ]
-            all_names = [p.name for p in matchup.data.your_team.roster + matchup.data.opponent_team.roster]
-            espn_id_to_live, name_to_live = await run_db(
-                "matchups.live_stats", MatchupService._live_stat_maps,
-                all_espn_ids, all_names, overlay_date,
-            )
-        else:
-            espn_id_to_live = {}
-            name_to_live = {}
-
         scoring = await run_db("matchups.resolve_live_scoring", resolve_scoring_for_team, team_id)
+        sport = scoring.sport
+        found = await run_db(
+            "matchups.live_stats", MatchupService._live_rows, sport,
+            [*matchup.data.your_team.roster, *matchup.data.opponent_team.roster], overlay_date,
+        ) if include_live else {}
+        facts = facts_for(sport)
+        day = facts.today()
+        games = (await run_db("matchups.live_games", MatchupService._games_by_team, facts, day)
+                 if sport.lineup_period == "week" else {})
         live_rows: dict[int, object] = {}   # roster player_id -> live stat row (for scoring)
 
         def build_live_roster(roster) -> list[LiveMatchupPlayer]:
             result = []
             for p in roster:
-                stat = espn_id_to_live.get(p.player_id) or name_to_live.get(normalize_name(p.name))
+                stat = found.get(p.player_id)
                 live_overlay = None
                 if stat:
                     live_rows[p.player_id] = stat
@@ -304,34 +296,25 @@ class MatchupService(MatchupHistoryService):
 
                     live_overlay = PlayerLiveStats(
                         nba_player_id=stat.player_id,
-                        live_fpts=score_stat_row(stat, scoring),
-                        live_pts=stat.pts,
-                        live_reb=stat.reb,
-                        live_ast=stat.ast,
-                        live_stl=stat.stl,
-                        live_blk=stat.blk,
-                        live_tov=stat.tov,
-                        live_min=stat.min,
-                        live_fgm=stat.fgm or 0,
-                        live_fga=stat.fga or 0,
-                        live_fg3m=stat.fg3m or 0,
-                        live_fg3a=stat.fg3a or 0,
-                        live_ftm=stat.ftm or 0,
-                        live_fta=stat.fta or 0,
+                        live_fpts=score_stat_row(stat, scoring, p.position),
+                        **facts.live_columns(stat),
                         game_status=effective_status,
                         period=stat.period if effective_status == 2 else None,
                         game_clock=effective_clock,
                         last_updated=stat.last_updated.isoformat() if stat.last_updated else None,
                     )
-                lp = LiveMatchupPlayer(**p.model_dump(), live=live_overlay)
-                lp._value_source = p._value_source      # model_dump leaves private attributes out
+                opponent, tip = game_words(p.team, games)
+                lp = LiveMatchupPlayer(**p.model_dump(), live=live_overlay, opponent=opponent, game_time_et=tip,
+                                       game_date=date_of_game(p.team, games, day))
+                lp._value_source, lp._sent = p._value_source, p._sent     # model_dump leaves private attributes out
                 result.append(lp)
             return result
 
         def active_live_rows(live_roster: list[LiveMatchupPlayer]) -> list:
-            """Tonight's live rows for active (non-bench/IR) players whose game has started."""
+            """Tonight's live rows for active (non-bench/IR) players whose game has started, each with
+            its player's position."""
             return [
-                live_rows[p.player_id]
+                (live_rows[p.player_id], p.position)
                 for p in live_roster
                 if p.lineup_slot not in ("BE", "IR")
                 and p.live is not None
@@ -345,7 +328,7 @@ class MatchupService(MatchupHistoryService):
             the pipeline baseline. Both in-progress and final games count because the
             baseline is a morning snapshot captured before any of today's games.
             """
-            today_fpts = sum(score_stat_row(row, scoring) for row in active_live_rows(live_roster))
+            today_fpts = sum(score_stat_row(row, scoring, position) for row, position in active_live_rows(live_roster))
             return round(base + today_fpts, 2)
 
         your_live_roster = build_live_roster(matchup.data.your_team.roster)
@@ -375,8 +358,8 @@ class MatchupService(MatchupHistoryService):
             your_base_cat = base_categories("you", matchup.data.your_team.categories)
             opp_base_cat = base_categories("opp", matchup.data.opponent_team.categories)
             if include_live:
-                your_base_cat = cats.overlay(your_base_cat, StatLine.sum(StatLine.from_row(r) for r in active_live_rows(your_live_roster)))
-                opp_base_cat = cats.overlay(opp_base_cat, StatLine.sum(StatLine.from_row(r) for r in active_live_rows(opponent_live_roster)))
+                your_base_cat = cats.overlay(your_base_cat, StatLine.sum(StatLine.from_row(r) for r, _ in active_live_rows(your_live_roster)))
+                opp_base_cat = cats.overlay(opp_base_cat, StatLine.sum(StatLine.from_row(r) for r, _ in active_live_rows(opponent_live_roster)))
             cmp = cats.compare(your_base_cat.totals, opp_base_cat.totals)
             your_base_cat.wins, your_base_cat.losses, your_base_cat.ties = cmp.wins, cmp.losses, cmp.ties
             opp_base_cat.wins, opp_base_cat.losses, opp_base_cat.ties = cmp.losses, cmp.wins, cmp.ties
@@ -409,6 +392,7 @@ class MatchupService(MatchupHistoryService):
             status=ApiStatus.SUCCESS,
             message="Live matchup data fetched successfully",
             data=LiveMatchupData(
+                sport=matchup.data.sport,
                 matchup_period=matchup.data.matchup_period,
                 matchup_period_start=matchup.data.matchup_period_start,
                 matchup_period_end=matchup.data.matchup_period_end,

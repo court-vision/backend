@@ -9,6 +9,7 @@ itself becomes, and which of ESPN's days the service asks for (`for_team` with `
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -16,6 +17,7 @@ import pytest
 
 from services import team_activity_service as svc
 from services.espn_transactions import Item, Transaction
+from services.sports import Basketball, Football
 
 pytestmark = pytest.mark.unit
 
@@ -451,7 +453,6 @@ def test_espn_s_moves_are_merged_by_when_they_were_made_and_count_toward_the_cap
 
 TEAM = SimpleNamespace(team_id=7, user_id=42)
 # 2026-27: opening night is ESPN's day 1, so NOW (10 PM ET on Nov 19) is in day 31
-BOUNDS = SimpleNamespace(espn_year=2027, opening_night=date(2026, 10, 20), regular_season_end=date(2027, 4, 11))
 
 
 class Espn:
@@ -460,7 +461,7 @@ class Espn:
     def __init__(self, monkeypatch, *, league=None, listed=(), read=True, rows=None, raises=None):
         from api import deps
         from schemas.common import LeagueInfo
-        from cv_core import schedule_service
+        from cv_core import season
         from services import espn_transactions
 
         self.asked, self.named, self.hydrated = [], [], 0
@@ -480,19 +481,20 @@ class Espn:
         async def run_db(name, fn, *args, **kwargs):
             return fn(*args, **kwargs)
 
-        def names(espn_ids):
+        def names(self_, espn_ids):
             self.named.append(list(espn_ids))
             return {i: (1000 + i, f"Player {i}") for i in espn_ids}
 
+        monkeypatch.setattr(season, "_season_source", lambda: "2026-27")
         monkeypatch.setattr(deps, "load_owned_league_info", load)
         monkeypatch.setattr(espn_transactions, "read_days", read_days)
-        monkeypatch.setattr(schedule_service, "get_season_bounds", lambda season=None: BOUNDS)
         monkeypatch.setattr(svc, "run_db", run_db)
-        monkeypatch.setattr(svc, "_read", lambda team_id, since: svc.Found(**(rows or {})))
-        monkeypatch.setattr(svc, "_names", names)
+        monkeypatch.setattr(svc, "_read", lambda team_id, since, facts: svc.Found(sport=facts.sport, **(rows or {})))
+        monkeypatch.setattr(Basketball, "named", names)
+        monkeypatch.setattr(Football, "named", names)
 
-    def log(self, *, now=NOW, **kwargs):
-        return asyncio.run(svc.TeamActivityService.for_team(TEAM, espn=True, now=now, **kwargs)).data
+    def log(self, *, now=NOW, team=TEAM, **kwargs):
+        return asyncio.run(svc.TeamActivityService.for_team(team, espn=True, now=now, **kwargs)).data
 
 
 def test_espn_s_days_are_read_from_the_window_s_first_through_the_days_ahead(monkeypatch):
@@ -556,6 +558,23 @@ def test_a_team_with_no_espn_side_this_season_has_none_to_read(monkeypatch, leag
     side = Espn(monkeypatch, league=league, listed=[espn("t-1", ADD_DROP)])
     data = side.log()
     assert (data.entries, data.espn_read, side.asked) == ([], None, [])
+
+
+def test_a_football_teams_moves_are_filed_by_week_and_named_by_its_slots(monkeypatch):
+    # Thursday of week 11, which opened on Tuesday the 17th; ESPN's year for football is the one it starts in
+    bench, flex, quarterback = 20, 23, 0
+    team = SimpleNamespace(team_id=7, user_id=42, league=SimpleNamespace(sport="nfl"))
+    ours = write(1, "manual", moves=[{"player_id": 502, "from_slot_id": quarterback, "to_slot_id": bench, "role": "bench"}])
+    theirs = espn("t-1", [item("lineup", 501, bench, flex)], type="ROSTER", at=ago(20))
+    side = Espn(monkeypatch, league={"year": 2026, "sport": "nfl"}, rows={"writes": [ours]},
+                listed=[replace(theirs, scoring_period_id=11)])
+
+    data = side.log(team=team)
+
+    assert (side.asked, data.espn_read) == ([([10, 11, 12], 11)], True)        # last week, this one and the next
+    made, sat = data.entries[0].espn.moves[0], data.entries[1].write.moves[0]
+    assert (data.entries[0].nba_date, made.action, made.from_slot, made.to_slot) == (date(2026, 11, 17), "start", "BE", "FLEX")
+    assert (sat.from_slot, sat.to_slot) == ("QB", "BE")
 
 
 def test_a_team_espn_s_id_is_not_known_for_yet_says_its_side_was_not_read(monkeypatch):

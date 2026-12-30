@@ -40,23 +40,21 @@ from typestry import features
 
 from cv_core.errors import BadRequestError
 from cv_core.logging import get_logger
+from cv_core.sports import NBA, Sport, sport_of
 from db.base import run_db
 from services import fantasy_client, steering
 from services.lineup_editor_service import planner_players, slot_counts_of
 from services.lineup_planner import (
-    ACTIVE_SLOT_IDS,
-    BENCH_SLOT_ID,
     DOUBTFUL_STATUSES,
-    IR_SLOT_ID,
     IR_STATUSES,
     OUT_STATUSES,
-    UNTOUCHABLE_SLOT_IDS,
     IrAction,
     Move,
     Plan,
     PlannerPlayer,
     Unfilled,
     move_error,
+    untouchable_slot_ids,
     validate_moves,
 )
 
@@ -76,11 +74,11 @@ class DayPlan:
     engine_as_of: Optional[str] = None    # the engine morning Rust priced from (None: stored values)
 
 
-def rules() -> features.BoardRules:
+def rules(sport: Sport = NBA) -> features.BoardRules:
     """The board's vocabulary as cv-core spells it, so the service copies none of it."""
     return {
-        "active": sorted(ACTIVE_SLOT_IDS), "bench": BENCH_SLOT_ID, "ir": IR_SLOT_ID,
-        "untouchable": sorted(UNTOUCHABLE_SLOT_IDS), "out": sorted(OUT_STATUSES),
+        "active": sorted(sport.active_slot_ids), "bench": sport.bench_slot_id, "ir": sport.ir_slot_id,
+        "untouchable": sorted(untouchable_slot_ids(sport)), "out": sorted(OUT_STATUSES),
         "ir_statuses": sorted(IR_STATUSES), "doubtful": sorted(DOUBTFUL_STATUSES),
     }
 
@@ -103,7 +101,8 @@ def request(state: Any, espn: Sequence[PlannerPlayer], verdict: Sequence[Planner
             weights: Optional[Mapping[str, float]], pinned: Sequence[int], sitting: Sequence[int],
             fill: Optional[features.Statuses], ir_first_: bool, ir: Optional[features.Statuses],
             reaction: Optional[int], reaction_on: features.Statuses,
-            categories: Optional[Sequence[features.Category]] = None) -> features.DayRequest:
+            categories: Optional[Sequence[features.Category]] = None,
+            paid: Optional[fantasy_client.SportScoring] = None) -> features.DayRequest:
     """One board as the service takes it: a points league's `weights`, or a category league's
     `categories`."""
     players: list[features.DayPlayer] = []
@@ -118,10 +117,14 @@ def request(state: Any, espn: Sequence[PlannerPlayer], verdict: Sequence[Planner
             row["verdict"] = {"status": v.injury_status, "previous": v.previous_status}
         players.append(row)
     body: features.DayRequest = {
-        "day": day.isoformat(), "weights": dict(weights) if weights is not None else None, "rules": rules(),
+        "day": day.isoformat(), "weights": dict(weights) if weights is not None else None, "rules": rules(sport_of(state)),
         "slot_counts": {str(k): int(n) for k, n in slot_counts_of(state).items()}, "players": players,
         "pinned": list(pinned), "sitting": list(sitting),
     }
+    if paid and "sport" in paid:
+        body["sport"] = paid["sport"]
+    if paid and "position_weights" in paid:
+        body["position_weights"] = paid["position_weights"]
     if categories is not None:
         body["categories"] = list(categories)
     if fill is not None:
@@ -188,17 +191,17 @@ def _sendable(players: Sequence[PlannerPlayer], counts: Mapping[int, int], moves
         raise ValueError(f"{what}: " + "; ".join(f"{e.code} {e.message}" for e in errors[:3]))
 
 
-def _one_chain(moves: Sequence[Move], trigger: Optional[int]) -> None:
+def _one_chain(moves: Sequence[Move], trigger: Optional[int], sport: Sport = NBA) -> None:
     """Raises unless a reaction's moves are the one chain the planner's reaction makes: a
     bench player starts, each move after leaves the slot the one before it entered, only the last
     may go to the bench, and the player it answers is the one who starts or the one benched."""
     first, last = moves[0], moves[-1]
-    if first.from_slot_id != BENCH_SLOT_ID:
+    if first.from_slot_id != sport.bench_slot_id:
         raise ValueError("a reaction that doesn't start from the bench")
     for before, m in zip(moves, moves[1:]):
-        if before.to_slot_id not in ACTIVE_SLOT_IDS or m.from_slot_id != before.to_slot_id:
+        if before.to_slot_id not in sport.active_slot_ids or m.from_slot_id != before.to_slot_id:
             raise ValueError(f"a reaction whose move of player {m.player_id} is outside its chain")
-    if trigger != first.player_id and not (trigger == last.player_id and last.to_slot_id == BENCH_SLOT_ID):
+    if trigger != first.player_id and not (trigger == last.player_id and last.to_slot_id == sport.bench_slot_id):
         raise ValueError(f"a reaction that neither starts nor benches player {trigger}")
 
 
@@ -228,14 +231,14 @@ def read_answer(answer: features.DayAnswer, *, espn: Sequence[PlannerPlayer], co
         bound = ({a.player_id for a in planned.ir or () if a.kind == "ir_in" and a.move is not None}
                  if ir_first_ else set())
         held_board = [replace(p, locked=True)
-                      if p.player_id in pinned or (p.player_id in bound and p.slot_id == BENCH_SLOT_ID) else p
+                      if p.player_id in pinned or (p.player_id in bound and p.slot_id == p.sport.bench_slot_id) else p
                       for p in espn]
         _sendable(held_board, counts, planned.fill.moves, "the fill")
     for action in planned.ir or ():
         if action.move is not None:
             _sendable(espn, counts, [action.move], "an IR move")
     if planned.reaction is not None and planned.reaction.moves:
-        _one_chain(planned.reaction.moves, reaction)
+        _one_chain(planned.reaction.moves, reaction, espn[0].sport)
         _sendable(espn, counts, planned.reaction.moves, "the reaction")
     return planned
 
@@ -289,7 +292,7 @@ async def plan(state: Any, league_info: Any, *, day: Optional[date] = None,
     pinned, sitting = held(holds, verdict if fill == "verdicts" else espn, day)
     body = request(state, espn, verdict, day=day, weights=scoring["weights"] if scoring else None,
                    categories=scoring.get("categories") if scoring else None, pinned=pinned, sitting=sitting,
-                   fill=fill, ir_first_=ir_first_, ir=ir, reaction=reaction, reaction_on=reaction_on)
+                   fill=fill, ir_first_=ir_first_, ir=ir, reaction=reaction, reaction_on=reaction_on, paid=fantasy_client.paid_part(scoring, sport_of(state)))
 
     def read(answer: features.DayAnswer) -> DayPlan:
         return read_answer(priced(answer, state), espn=espn, counts=counts, pinned=pinned, fill=fill is not None,

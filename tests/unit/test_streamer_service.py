@@ -5,6 +5,7 @@ import asyncio
 from datetime import date
 
 import pytest
+from cv_core import schedule_service
 from cv_core.transformers import normalize_name
 
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
@@ -64,13 +65,9 @@ def stubbed(monkeypatch):
         return {eid: state["values"].get(eid, ValueResult(None, None)) for eid in espn_ids}
 
     monkeypatch.setattr(ss, "run_db", direct_run_db)
-    monkeypatch.setattr(ss, "get_streaming_matchup", lambda *a, **k: dict(MATCHUP))
-    monkeypatch.setattr(ss, "get_nba_today", lambda: date(2026, 11, 4))
-    monkeypatch.setattr(ss, "get_remaining_game_days", lambda team, d: [2, 3, 5] if team == "DEN" else [4])
-    monkeypatch.setattr(ss, "get_remaining_games", lambda team, d: 3 if team == "DEN" else 1)
-    monkeypatch.setattr(ss, "has_remaining_b2b", lambda team, d: team == "DEN")
-    monkeypatch.setattr(ss, "get_b2b_game_count", lambda team, d: 2 if team == "DEN" else 0)
-    monkeypatch.setattr(ss, "get_teams_with_b2b", lambda d: ["DEN"])
+    monkeypatch.setattr(schedule_service, "get_streaming_matchup", lambda *a, **k: dict(MATCHUP))
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: date(2026, 11, 4))
+    monkeypatch.setattr(schedule_service, "get_remaining_game_days", lambda team, d: [2, 3, 5] if team == "DEN" else [4])
     monkeypatch.setattr(identity.PlayerModel, "select", classmethod(lambda cls, *a, **k: _NoRows()))
     # A points league with its own weights (no DB): the dispatcher must pass them to the value service
     monkeypatch.setattr(ss.PlayerValueService, "scoring_for",
@@ -120,8 +117,7 @@ def test_daily_mode_sends_only_players_with_a_game_on_the_target_day(stubbed, mo
 def test_week_mode_values_from_today_never_before_the_week_starts(stubbed, monkeypatch):
     """Mid-week the schedule helpers see the ET fantasy day, not the week's start."""
     seen = []
-    monkeypatch.setattr(ss, "get_remaining_game_days", lambda team, d: seen.append(d) or [2, 3, 5])
-    monkeypatch.setattr(ss, "get_teams_with_b2b", lambda d: seen.append(d) or ["DEN"])
+    monkeypatch.setattr(schedule_service, "get_remaining_game_days", lambda team, d: seen.append(d) or [2, 3, 5])
     _espn_fas(monkeypatch, [_fa(1, "Nikola Jokić", "DEN", 55.0)])
 
     asyncio.run(StreamerService.find_streamers(ESPN, mode=StreamerMode.WEEK))
@@ -132,14 +128,10 @@ def test_week_mode_values_from_today_never_before_the_week_starts(stubbed, monke
 def test_pre_season_picks_are_for_week_one_valued_from_opening_night(stubbed, monkeypatch):
     """Before opening night the matchup is week 1 (upcoming) and every schedule helper is asked
     about its first day, so the whole week counts — not today's date, which has no games."""
-    monkeypatch.setattr(ss, "get_streaming_matchup", lambda *a, **k: dict(UPCOMING))
-    monkeypatch.setattr(ss, "get_nba_today", lambda: date(2026, 9, 9))
+    monkeypatch.setattr(schedule_service, "get_streaming_matchup", lambda *a, **k: dict(UPCOMING))
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: date(2026, 9, 9))
     seen = []
-    monkeypatch.setattr(ss, "get_remaining_game_days", lambda team, d: seen.append(d) or ([0, 1, 4] if team == "DEN" else [2]))
-    monkeypatch.setattr(ss, "get_remaining_games", lambda team, d: seen.append(d) or (3 if team == "DEN" else 1))
-    monkeypatch.setattr(ss, "has_remaining_b2b", lambda team, d: seen.append(d) or team == "DEN")
-    monkeypatch.setattr(ss, "get_b2b_game_count", lambda team, d: seen.append(d) or (2 if team == "DEN" else 0))
-    monkeypatch.setattr(ss, "get_teams_with_b2b", lambda d: seen.append(d) or ["DEN"])
+    monkeypatch.setattr(schedule_service, "get_remaining_game_days", lambda team, d: seen.append(d) or ([0, 1, 4] if team == "DEN" else [2]))
     _espn_fas(monkeypatch, [_fa(1, "Nikola Jokić", "DEN", 55.0), _fa(2, "Role Player", "LAL", 12.0)])
 
     resp = asyncio.run(StreamerService.find_streamers(ESPN, mode=StreamerMode.WEEK))
@@ -154,11 +146,10 @@ def test_pre_season_picks_are_for_week_one_valued_from_opening_night(stubbed, mo
 
 @pytest.mark.unit
 def test_pre_season_daily_mode_targets_days_of_week_one(stubbed, monkeypatch):
-    monkeypatch.setattr(ss, "get_streaming_matchup", lambda *a, **k: dict(UPCOMING))
-    monkeypatch.setattr(ss, "get_nba_today", lambda: date(2026, 9, 9))
+    monkeypatch.setattr(schedule_service, "get_streaming_matchup", lambda *a, **k: dict(UPCOMING))
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: date(2026, 9, 9))
     seen = []
-    monkeypatch.setattr(ss, "get_remaining_game_days", lambda team, d: seen.append(d) or ([0, 1, 4] if team == "DEN" else [2]))
-    monkeypatch.setattr(ss, "get_remaining_games", lambda team, d: 3 if team == "DEN" else 1)
+    monkeypatch.setattr(schedule_service, "get_remaining_game_days", lambda team, d: seen.append(d) or ([0, 1, 4] if team == "DEN" else [2]))
     _espn_fas(monkeypatch, [_fa(1, "Nikola Jokić", "DEN", 55.0), _fa(2, "Role Player", "LAL", 12.0)])
 
     resp = asyncio.run(StreamerService.find_streamers(ESPN, mode=StreamerMode.DAILY))   # defaults to day 0
@@ -172,7 +163,7 @@ def test_pre_season_daily_mode_targets_days_of_week_one(stubbed, monkeypatch):
 
 @pytest.mark.unit
 def test_no_matchup_on_the_calendar_is_an_empty_success(stubbed, monkeypatch):
-    monkeypatch.setattr(ss, "get_streaming_matchup", lambda *a, **k: None)
+    monkeypatch.setattr(schedule_service, "get_streaming_matchup", lambda *a, **k: None)
     called = []
     _espn_fas(monkeypatch, [])
     monkeypatch.setattr(EspnService, "get_free_agents", staticmethod(lambda *a, **k: called.append(1)))

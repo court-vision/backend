@@ -7,7 +7,7 @@ from schemas.matchup import MatchupResp, MatchupScoreHistoryResp, LiveMatchupRes
 from services.past_week_service import PastWeekService
 from services.upcoming_week_service import UpcomingWeekService
 from core.responses import respond
-from api.deps import OwnedTeamContext, get_owned_team
+from api.deps import OwnedTeamContext, get_owned_team, get_team_of_any_sport
 
 
 router = APIRouter(prefix="/matchups", tags=["matchups"])
@@ -20,7 +20,7 @@ async def get_matchup_by_team(
         pattern="^(season|last_7|last_14|last_30)$",
         description="Averaging window: season, last_7, last_14, or last_30"
     ),
-    team: OwnedTeamContext = Depends(get_owned_team)
+    team: OwnedTeamContext = Depends(get_team_of_any_sport)
 ) -> MatchupResp:
     """
     Get matchup for a saved team using the team's stored league info.
@@ -46,7 +46,7 @@ async def get_live_matchup(
             "scores are read now either way. Left out, the provider is read."
         ),
     ),
-    team: OwnedTeamContext = Depends(get_owned_team)
+    team: OwnedTeamContext = Depends(get_team_of_any_sport)
 ) -> LiveMatchupResp:
     """
     Get the current matchup with live in-game stats per player.
@@ -86,7 +86,7 @@ async def get_weekly_matchup(
         description="A finished matchup period (week number) to read from the stored lineups. "
                     "Omitted: the current week."
     ),
-    team: OwnedTeamContext = Depends(get_owned_team)
+    team: OwnedTeamContext = Depends(get_team_of_any_sport)
 ) -> WeeklyMatchupResp:
     """
     Get all days in a matchup period in a single request.
@@ -110,7 +110,7 @@ async def get_weekly_matchup(
 
 @router.get('/past-weeks/{team_id}', response_model=PastWeeksResp)
 async def get_past_weeks(
-    team: OwnedTeamContext = Depends(get_owned_team)
+    team: OwnedTeamContext = Depends(get_team_of_any_sport)
 ) -> PastWeeksResp:
     """
     Every finished week of the team's season (ESPN teams), oldest first: its
@@ -122,7 +122,7 @@ async def get_past_weeks(
 
 @router.get('/upcoming-weeks/{team_id}', response_model=UpcomingWeeksResp)
 async def get_upcoming_weeks(
-    team: OwnedTeamContext = Depends(get_owned_team)
+    team: OwnedTeamContext = Depends(get_team_of_any_sport)
 ) -> UpcomingWeeksResp:
     """
     Every week of the team's season after the one under way (ESPN teams), soonest

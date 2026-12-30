@@ -207,9 +207,7 @@ class TestTheLog:
         assert (data.entries, data.more) == ([], False)
 
     def test_espn_s_side_is_joined_to_the_rows_as_they_are_stored(self, integration_db, monkeypatch):
-        from types import SimpleNamespace
-
-        from cv_core import schedule_service
+        from cv_core import season
         from services import espn_transactions
         from services.espn_transactions import Item, Transaction
 
@@ -242,8 +240,7 @@ class TestTheLog:
             asked.append((league_info.league_id, league_info.espn_team_id, periods[0], periods[-1], today))
             return listed, True
         monkeypatch.setattr(espn_transactions, "read_days", read_days)
-        monkeypatch.setattr(schedule_service, "get_season_bounds", lambda season=None: SimpleNamespace(
-            espn_year=2027, opening_night=date(2026, 10, 20), regular_season_end=date(2027, 4, 11)))
+        monkeypatch.setattr(season, "_season_source", lambda: "2026-27")
 
         data = _log(team, user, espn=True)
 

@@ -1,0 +1,182 @@
+"""What each sport answers (services/sports)."""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from datetime import date, timedelta
+from typing import TYPE_CHECKING, Any, Optional, Protocol
+
+from cv_core.season_calendar import Calendar
+from cv_core.sports import Sport
+
+if TYPE_CHECKING:
+    from services.scoring.resolver import ResolvedScoring
+
+
+class GameOn(Protocol):
+    """A game as the boards and the days read it: `nba.games` rows are this as they stand."""
+
+    home_team_id: Any
+    away_team_id: Any
+    game_date: Any                  # its own date, which in football isn't its lineup day
+    start_time_et: Any
+    status: Any                     # scheduled, in_progress, final
+
+
+#: A roster player -> our id for him
+Resolve = Callable[[Any], Optional[int]]
+
+
+class SportFacts(ABC):
+    sport: Sport
+    #: Whether we hold verdicts of our own on who plays (services/availability_service.py); without
+    #: them ESPN's injury word stands.
+    verdicts: bool = False
+    #: What ESPN is asked for beside a league's own views, for its schedule's live scores.
+    score_views: tuple[str, ...] = ()
+    #: How long after it starts a game nobody has said is over is taken to be.
+    surely_over: timedelta = timedelta(hours=3)
+    #: The decimals ESPN counts a team's score to, which can decide a matchup.
+    score_decimals: int = 1
+
+    # ---- lineup days ---------------------------------------------------------
+
+    @property
+    def calendar(self) -> Calendar:
+        """The season's under way."""
+        return self.sport.calendar()
+
+    def today(self) -> date:
+        """The lineup day we are in. ESPN's day turns at 3 AM Eastern."""
+        return self.sport.today()
+
+    def period_of(self, day: date) -> Optional[int]:
+        """ESPN's scoring period of a lineup day; None when it has none for it."""
+        return self.calendar.scoring_period(day)
+
+    def day_of(self, period: int) -> date:
+        """The lineup day of ESPN's scoring period."""
+        return self.calendar.day_of_scoring_period(period)
+
+    def days(self, first: date, last: date) -> list[date]:
+        """The lineup days from one day to another."""
+        return self.calendar.lineup_days(first, last)
+
+    def steps(self, first: date, last: date) -> int:
+        """How many lineup days on `last` is from `first`; below 0 when it is before it."""
+        return len(self.days(first, last)) - 1 if first <= last else 1 - len(self.days(last, first))
+
+    def day_name(self, day: date) -> str:
+        """What a lineup day is called in a row of them."""
+        return day.strftime("%a")
+
+    def matchup_dates(self, periods: Optional[dict], matchup_period: int,
+                      latest: Optional[int]) -> Optional[tuple[date, date]]:
+        """A matchup's first and last days, from the league's `matchupPeriods`."""
+        return self.calendar.matchup_dates(periods, matchup_period, latest)
+
+    def week_of(self, day: date) -> Optional[dict]:
+        """The calendar's week a day is in: its `matchup_number`, `start_date` and `end_date`."""
+        return self.calendar.week_containing(day)
+
+    def weeks(self) -> Iterator[dict]:
+        """Every week of the calendar, in order."""
+        return self.calendar.iter_weeks()
+
+    def streaming_week(self) -> Optional[dict]:
+        """The calendar's week a pickup is for: the one under way, or week 1 before the season opens."""
+        return self.calendar.streaming_week(self.today())
+
+    def days_left(self, team: str, day: date) -> list[int]:
+        """The days of the calendar's week, by their index, a team plays from `day` on."""
+        return self.calendar.remaining_game_days(team, day)
+
+    def games_left(self, team: str, span: Optional[tuple[date, date]], *, under_way: bool) -> int:
+        """How many games a team has left in a matchup's days, from today where it is under way."""
+        if span is None:
+            return 0
+        first = max(span[0], self.today()) if under_way else span[0]
+        return self.calendar.games_between(team, first, span[1])
+
+    # ---- what ESPN's read of a league says of a day ------------------------------------------
+
+    def sent_by(self, player: Mapping[str, Any]) -> dict[date, Any]:
+        """What a rostered player did, by lineup day, from ESPN's `player`: rows as `box_scores` has them;
+        none where it isn't read there."""
+        return {}
+
+    def settled(self, side: Mapping[str, Any], period: Optional[int]) -> Optional[float]:
+        """A side's points in the matchup before the scoring period under way, from ESPN's schedule;
+        None where only our own morning snapshot says it."""
+        return None
+
+    def scored(self, side: Mapping[str, Any], period: Optional[int]) -> Optional[float]:
+        """A side's points in the scoring period under way, from ESPN's schedule; None where our own
+        box scores say it."""
+        return None
+
+    def seats(self, slots: Sequence[str]) -> list[str]:
+        """A player's slots, by name, as the lineup generators and pickers list them: those that score."""
+        starting = {s.name for s in self.sport.slots if s.kind == "start"}
+        return [name for name in slots if name in starting]
+
+    # ---- the sport's own tables; each reads the database, so run it through run_db -------------
+
+    @abstractmethod
+    def games(self, days: Sequence[date]) -> dict[date, list[GameOn]]:
+        """The games of these lineup days."""
+
+    def games_on(self, day: date) -> list[GameOn]:
+        return self.games([day]).get(day, [])
+
+    def team_games(self, teams: Sequence[str], days: Sequence[date]) -> list[tuple[date, GameOn]]:
+        """The games any of these teams plays on these lineup days, in order."""
+        wanted = set(teams)
+        return [(day, g) for day, games in sorted(self.games(days).items()) for g in games
+                if g.home_team_id in wanted or g.away_team_id in wanted]
+
+    def shares_left(self, day: date) -> Optional[dict[str, float]]:
+        """Each team whose game of a lineup day has started -> the share of it still to play; None where
+        that can't be told."""
+        return None
+
+    @abstractmethod
+    def resolver(self, roster: Iterable[Any]) -> Resolve:
+        """Our ids for the players of a roster, by ESPN's id or by name."""
+
+    @abstractmethod
+    def player_ids(self, espn_ids: list[int]) -> dict[int, int]:
+        """ESPN's id -> ours."""
+
+    @abstractmethod
+    def named(self, espn_ids: Sequence[int]) -> dict[int, tuple[Optional[int], str]]:
+        """ESPN's id -> (ours, his name), for the players we know."""
+
+    @abstractmethod
+    def box_scores(self, ids: Sequence[int], days: Sequence[date]) -> dict[tuple[int, date], Any]:
+        """What players did on days played or on, by (our id, lineup day)."""
+
+    def sent(self, roster: Iterable[Any]) -> dict[tuple[int, date], Any]:
+        """The same, of what the provider's own read of the league said its players did (`sent_by`). It
+        comes before what is stored."""
+        return {(p.player_id, day): row for p in roster for day, row in (getattr(p, "_sent", None) or {}).items()}
+
+    @abstractmethod
+    def live_rows(self, roster: Iterable[Any], day: date) -> dict[int, Any]:
+        """The live line of each of these players on a day, by the provider's id for him: a row with
+        `game_status` (1 to come, 2 on, 3 final), `period`, `game_clock` and `last_updated`."""
+
+    # ---- a row of `box_scores` ------------------------------------------------
+
+    @abstractmethod
+    def points(self, row: Any, scoring: ResolvedScoring, position: Optional[str]) -> float:
+        """What the row is worth in a league."""
+
+    @abstractmethod
+    def columns(self, row: Any) -> Mapping[str, Any]:
+        """The row's stats as the fields of a player's day on the wire (schemas/matchup.py)."""
+
+    @abstractmethod
+    def live_columns(self, row: Any) -> Mapping[str, Any]:
+        """The same as the fields of a player's live line (PlayerLiveStats)."""

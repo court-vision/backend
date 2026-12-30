@@ -23,8 +23,10 @@ from typestry import features
 
 from cv_core.errors import BadRequestError, ServiceUnavailableError
 from core.settings import settings
+from cv_core import schedule_service
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
+from cv_core.sports import NBA
 from services import daily_actions_service as das
 from services import fantasy_client as fc
 from services import optimizer_client as oc
@@ -80,7 +82,7 @@ def service(monkeypatch):
     monkeypatch.setattr(settings, "features_token", SecretStr("t0ken"))
     monkeypatch.setattr(oc, "FEATURES_SERVER_ENDPOINT", "http://features.test:8080")
     monkeypatch.setattr(fc, "board_scoring", lambda info, team_id=None: {"weights": {"pts": 1.0, "reb": 1.2}})
-    monkeypatch.setattr(stream_rank, "get_nba_today", lambda: TODAY)
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: TODAY)
 
     async def run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
@@ -278,7 +280,7 @@ def test_the_scoring_is_the_team_s_own(monkeypatch):
     from services.player_value_service import PlayerValueService
 
     seen = []
-    points = SimpleNamespace(is_categories=False, points=SimpleNamespace(weights={"pts": 1.0, "fg3m": 1.0, "reb": 0},
+    points = SimpleNamespace(is_categories=False, points=SimpleNamespace(sport=NBA, weights={"pts": 1.0, "fg3m": 1.0, "reb": 0},
                                                                          uses_game_only_stats=False))
     monkeypatch.setattr(PlayerValueService, "scoring_for",
                         staticmethod(lambda info, team_id=None: seen.append(team_id) or points))

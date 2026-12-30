@@ -34,7 +34,7 @@ from typing import Any, Awaitable, Callable, Collection, Literal, Optional, Unio
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from api.deps import OwnedTeamContext, ensure_team_owned, load_owned_league_info
+from api.deps import OwnedTeamContext, ensure_team_owned, load_owned_league_info, refuse_other_sports
 from cv_core.errors import AppError
 from cv_core.logging import get_logger
 from db.base import db_operation, run_db
@@ -45,6 +45,7 @@ from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.streamer import StreamerMode
 from cv_core.nba_calendar import EASTERN, nba_date_et
+from cv_core.sports import NBA, sport_of
 from core.settings import settings
 from services.draft_service import DraftService
 from services.game_context import GameContext
@@ -374,6 +375,7 @@ async def list_my_teams(user_id: int) -> list[dict[str, Any]]:
     teams = []
     for team in (resp.data or []):
         scoring = team.league.scoring_type if team.league else team.league_info.scoring_preview
+        sport = sport_of(team.league or team.league_info)
         teams.append({
             "team_id": team.team_id,
             "team_name": team.league_info.team_name,
@@ -381,6 +383,7 @@ async def list_my_teams(user_id: int) -> list[dict[str, Any]]:
                             else team.league_info.league_name),
             "provider": getattr(team.league_info.provider, "value", team.league_info.provider),
             "season": team.league_info.year,
+            **({} if sport is NBA else {"sport": f"{sport.name.lower()}: none of your other lookups read this team yet"}),
             "scoring": scoring,
             "points_scoring": points_scoring(scoring, team.league),
             "protected": [{"player_id": p.nba_player_id, "name": p.name} for p in protected.get(team.team_id, [])],
@@ -400,6 +403,7 @@ async def _owned_team(ctx: ToolContext | None, team_id: int) -> OwnedTeamContext
     team = await run_db("ai.owned_team", ensure_team_owned, team_id, ctx.user_id)
     if team is None:
         raise AppError("TEAM_NOT_FOUND", f"Team {team_id} is not one of the user's teams")
+    refuse_other_sports(team)
     return team
 
 

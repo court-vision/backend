@@ -48,7 +48,7 @@ from db.base import run_db
 from schemas.lineup_editor import LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from services import fantasy_client
-from cv_core.schedule_service import get_nba_today
+from services.sports import facts_for, facts_of
 from services.daily_actions_service import (
     MIN_SAMPLE_GAMES,
     SEASON,
@@ -264,7 +264,7 @@ async def swap(state: LineupState, pool: StreamerData, league_info: Any, *, team
     ask = swap_ask(state, ir_eligible=ir_eligible, evidence=evidence, protected=protected, ratio=ratio)
     on_day = pool.start_date + timedelta(days=pool.target_day)
     body: features.StreamRequest = {
-        "mode": "daily", "start": pool.start_date.isoformat(), "today": get_nba_today().isoformat(),
+        "mode": "daily", "start": pool.start_date.isoformat(), "today": facts_of(league_info).today().isoformat(),
         "on_day": on_day.isoformat(), "target_day": pool.target_day, **scoring,
         "players": _players(pool.streamers), "swap": ask}
     season = evidence.season if evidence is not None else {}
@@ -328,7 +328,8 @@ async def player_prices(league_info: Any, nba_ids: Iterable[Optional[int]], *, t
     asked = sorted({int(i) for i in nba_ids if i is not None})
     if not asked:
         return {}
-    today = today or get_nba_today()
+    facts = facts_of(league_info) if scoring is None else facts_for(scoring.get("sport"))
+    today = today or facts.today()
     priceable = sorted({d for d in days if today <= d <= today + timedelta(days=REACH_DAYS)})
     ctx = {"players": len(asked), **({"days": len(priceable)} if days else {}), **(context or {})}
     _check_paused(SEASON_KIND, ctx)
@@ -390,10 +391,8 @@ class RosterPrices:
 
 def _ids_and_scoring(league_info: Any, team_id: Optional[int], espn_ids: list[int],
                      resolved: Any = None) -> tuple[dict[int, int], fantasy_client.Scoring]:
-    from services.providers.identity import nba_ids_by_espn_id
-
     scoring = fantasy_client.scoring_body(resolved) if resolved is not None else _scoring(league_info, team_id)
-    return nba_ids_by_espn_id(espn_ids), scoring
+    return facts_for(scoring.get("sport")).player_ids(espn_ids), scoring
 
 
 async def roster_prices(league_info: Any, espn_ids: Iterable[int], *, team_id: Optional[int] = None,

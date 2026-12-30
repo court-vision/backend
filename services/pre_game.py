@@ -39,11 +39,12 @@ from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.notifications import NotificationLog
 from cv_core.db.models.teams import Team
-from cv_core.db.saved_teams import of_an_account
+from cv_core.db.saved_teams import of_an_account, plays
 from cv_core.errors import AppError, ProviderAuthError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN
 from cv_core.notifications import Alert, NotificationResult
+from cv_core.sports import NBA
 from db.base import run_db
 from db.models.roster_moves import RosterMove
 from schemas.common import FantasyProvider
@@ -248,8 +249,9 @@ def _on_espn(team: Team) -> bool:
 
 def _switched_on(team_ids: Optional[Iterable[int]] = None) -> tuple[list[tuple[Team, AutomationSettings]],
                                                                       automation_settings.Rows]:
-    """The ESPN teams of accounts that have anything here on, all of them or among `team_ids`."""
-    query = Team.select(Team.team_id, Team.user_id, Team.league_info).where(of_an_account())
+    """The basketball teams on ESPN, of accounts, that have anything here on: all of them or among `team_ids`. Their
+    times hang on the NBA's first tip, so no other sport's team is among them."""
+    query = Team.select(Team.team_id, Team.user_id, Team.league_info).where(of_an_account() & plays(NBA))
     if team_ids is not None:
         query = query.where(Team.team_id.in_(list(team_ids)))
     teams = [team for team in query.order_by(Team.team_id) if _on_espn(team)]

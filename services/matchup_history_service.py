@@ -1,6 +1,6 @@
 """Persisted matchup history, daily drill-down, and season summaries."""
 
-from datetime import date as date_type, timedelta
+from datetime import date as date_type
 
 from cv_core.errors import NotFoundError
 from cv_core.logging import get_logger
@@ -19,9 +19,10 @@ from schemas.matchup import (
 )
 from schemas.common import FantasyProvider
 from services.matchup_days import (
-    DayRosters, RosterSide, build_day, fantasy_today as _fantasy_today, make_nba_id_resolver, matchup_today,
+    DayRosters, RosterSide, build_day, fantasy_today as _fantasy_today, matchup_today,
 )
 from services.scoring.resolver import resolve_scoring_for_team
+from services.sports import BASKETBALL, facts_for, facts_of
 from services.team_service import TeamService
 
 
@@ -30,7 +31,8 @@ log = get_logger("matchup_history")
 
 def _matchup_today(md) -> date_type:
     """ESPN's own day for this matchup read, else the 3 AM ET fantasy day."""
-    return matchup_today(md, _fantasy_today)
+    facts = facts_of(md)
+    return matchup_today(md, _fantasy_today if facts is BASKETBALL else facts.today)
 
 
 class MatchupHistoryService:
@@ -84,50 +86,23 @@ class MatchupHistoryService:
         )
 
     @staticmethod
-    def _stat_rows(nba_ids: list[int], days: list[date_type]) -> dict[tuple[int, date_type], object]:
-        """Box scores by (nba id, game date) for days already played (or on).
-
-        The post-game run's row first. A night it has not written yet (from
-        ESPN's 3 AM ET rollover until that run, the day is past but its rows may
-        not be there) keeps the live pipeline's rows, which stay until the next
-        night's games start writing; today's games are only ever live rows.
-        """
-        from cv_core.db.models.nba.live_player_stats import LivePlayerStats
-        from cv_core.db.models.nba.player_game_stats import PlayerGameStats
-
-        rows: dict[tuple[int, date_type], object] = {}
-        if not nba_ids or not days:
-            return rows
-        for stat in PlayerGameStats.select().where(
-            (PlayerGameStats.player_id.in_(nba_ids)) & (PlayerGameStats.game_date.in_(days))
-        ):
-            rows[(stat.player_id, stat.game_date)] = stat
-        for stat in LivePlayerStats.select().where(
-            (LivePlayerStats.player_id.in_(nba_ids)) & (LivePlayerStats.game_date.in_(days))
-        ):
-            rows.setdefault((stat.player_id, stat.game_date), stat)
-        return rows
-
-    @staticmethod
     def _build_weekly_from_db(md, team_id: int, dates: list[date_type], period_start: date_type,
                               today: date_type, rosters_by_day: dict[date_type, DayRosters] | None = None
                               ) -> WeeklyMatchupResp:
-        from cv_core.db.models.nba.games import Game
-
         scoring = resolve_scoring_for_team(team_id)
+        facts = facts_for(scoring.sport)
         by_day = rosters_by_day or {}
         all_roster = list(md.your_team.roster) + list(md.opponent_team.roster)
         for sides in by_day.values():
             for side in (sides.your, sides.opp):
                 if side.players is not None:
                     all_roster.extend(side.players)
-        resolve = make_nba_id_resolver(all_roster)
+        resolve = facts.resolver(all_roster)
         all_nba_ids = list({nid for nid in (resolve(p) for p in all_roster) if nid is not None})
         played = [day for day in dates if day <= today]
-        stat_rows = MatchupHistoryService._stat_rows(all_nba_ids, played)
-        games_by_date: dict[date_type, list] = {}
-        for game in Game.select().where(Game.game_date.in_(dates)):
-            games_by_date.setdefault(game.game_date, []).append(game)
+        # What the provider's read said of its own players comes before what is stored
+        stat_rows = {**facts.box_scores(all_nba_ids, played), **facts.sent(all_roster)}
+        games_by_date = facts.games(dates)
 
         def stats_for_day(day: date_type) -> dict[int, object]:
             return {nid: stat for (nid, d), stat in stat_rows.items() if d == day}
@@ -140,7 +115,7 @@ class MatchupHistoryService:
         return WeeklyMatchupResp(
             status=ApiStatus.SUCCESS,
             message="Weekly matchup data fetched successfully",
-            data=WeeklyMatchupData(matchup_period=md.matchup_period, days=days),
+            data=WeeklyMatchupData(sport=scoring.sport.key, matchup_period=md.matchup_period, days=days),
         )
 
     @staticmethod
@@ -197,7 +172,7 @@ class MatchupHistoryService:
             )
         period_start = date_type.fromisoformat(md.matchup_period_start)
         period_end = date_type.fromisoformat(md.matchup_period_end)
-        dates = [period_start + timedelta(days=i) for i in range((period_end - period_start).days + 1)]
+        dates = facts_of(md).days(period_start, period_end)
         # The same today as the team's ESPN board, and the past days on the
         # lineups that counted.
         today = _matchup_today(md)

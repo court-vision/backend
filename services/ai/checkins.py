@@ -77,6 +77,8 @@ from db.models.ai_conversations import AiProposal
 from db.models.autopilot import AiAsk, AiCheckin, AiDecision, Autopilot, AutopilotAction
 from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES, Game
 from cv_core.db.models.teams import Team
+from cv_core.db.saved_teams import plays
+from cv_core.sports import NBA
 from schemas.common import ApiStatus
 from schemas.flows import CheckinAnswer
 from cv_core import schedule_service
@@ -463,7 +465,7 @@ def _autopilot_teams(user_id: int, team_ids: Optional[list[int]] = None) -> list
     switched on)."""
     if team_ids is not None and not team_ids:
         return []
-    query = Team.select(Team.team_id).where(Team.user_id == user_id)
+    query = Team.select(Team.team_id).where((Team.user_id == user_id) & plays(NBA))       # all Dime can run
     if team_ids is not None:
         query = query.where(Team.team_id.in_(team_ids))
     owned = [t for (t,) in query.order_by(Team.team_id).tuples()]
@@ -483,7 +485,7 @@ async def _set_autopilot(team_id: int, user_id: int, on: bool, now: datetime) ->
 
 @db_operation("ai.owned_team_id")
 def _owns(team_id: int, user_id: int) -> bool:
-    return Team.select().where(Team.team_id == team_id, Team.user_id == user_id).exists()
+    return Team.select().where(Team.team_id == team_id, Team.user_id == user_id, plays(NBA)).exists()
 
 
 # ------------------------------- the brief ------------------------------- #

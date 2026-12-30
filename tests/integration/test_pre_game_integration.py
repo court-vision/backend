@@ -76,8 +76,8 @@ def _user(n, **prefs):
     return user
 
 
-def _team(user, name="Minomjep", provider="espn"):
-    info = {"provider": provider, "league_id": 552315826, "team_name": name, "year": 2027}
+def _team(user, name="Minomjep", provider="espn", **more):
+    info = {"provider": provider, "league_id": 552315826, "team_name": name, "year": 2027, **more}
     return Team.create(user_id=user.user_id, team_identifier=f"552315826{user.user_id}{name}", league_info=json.dumps(info))
 
 
@@ -128,6 +128,7 @@ def test_the_teams_with_something_on_and_when_each_is_due_next(clock):
     mine, mine_too, theirs, saved_nothing = _team(alerts), _team(alerts, "Own minutes"), _team(act), _team(none)
     _own(alerts, mine_too, alert_minutes_before=120, daily_actions_level="act")
     off, yahoo = _team(alerts, "Off"), _team(alerts, "Yahoo", provider="yahoo")
+    football = _team(alerts, "Football", sport="nfl")
     _own(alerts, off, lineup_alerts_enabled=False)
     guest = _user(4, lineup_alerts_enabled=True)
     Guest.create(user=guest.user_id, token_hash="x" * 64)
@@ -135,8 +136,8 @@ def test_the_teams_with_something_on_and_when_each_is_due_next(clock):
 
     assert pre_game.next_times(clock.at) == {
         mine.team_id: et(DAY, 18), mine_too.team_id: et(DAY, 16, 30), theirs.team_id: et(DAY, 16, 30)}
-    assert [pre_game.on_team(t.team_id) for t in (mine, theirs, off, yahoo, saved_nothing, looks_only)] == [
-        True, True, False, False, False, False]
+    assert [pre_game.on_team(t.team_id) for t in (mine, theirs, off, yahoo, football, saved_nothing, looks_only)] == [
+        True, True, False, False, False, False, False]
     # After the first tip of the night, whatever else is still to start; and on a day with no games
     for now in (et(DAY, 19, 5), et(date(2026, 12, 31), 12)):
         assert pre_game.next_times(now)[mine.team_id] == et(NEXT, 18, 30)

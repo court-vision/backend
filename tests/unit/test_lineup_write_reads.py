@@ -28,6 +28,8 @@ from structlog.testing import capture_logs
 from cv_core.errors import BadRequestError, ProviderTimeout
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq, LineupMoveReq
+from cv_core import schedule_service
+from services.sports import BASKETBALL
 from services import fantasy_writer_client, lineup_editor_service as svc, lineup_read_service as reader
 from services.fantasy_writer_client import FantasyWriterRejected, WriterResult
 from services import stream_rank
@@ -125,11 +127,11 @@ def world(monkeypatch):
     game = SimpleNamespace(home_team_id=DEN, away_team_id="LAL", start_time_et=time(19, 30))
     monkeypatch.setattr(reader.EspnService, "fetch_league", staticmethod(espn.fetch))
     monkeypatch.setattr(stream_rank, "roster_prices", values_for)
-    monkeypatch.setattr(reader, "_games_on", lambda nba_date: [game])
+    monkeypatch.setattr(BASKETBALL, "games_on", lambda nba_date: [game])
     monkeypatch.setattr(reader, "run_db", direct_run_db)
-    monkeypatch.setattr(reader.schedule_service, "get_nba_today", lambda: _day(TODAY))
-    monkeypatch.setattr(reader.schedule_service, "season_day", lambda d=None, season=None: (d - OPENING).days + 1)
-    monkeypatch.setattr(reader.schedule_service, "date_for_espn_scoring_period", lambda p, season=None: _day(p))
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: _day(TODAY))
+    monkeypatch.setattr(schedule_service, "season_day", lambda d=None, season=None: (d - OPENING).days + 1)
+    monkeypatch.setattr(schedule_service, "date_for_espn_scoring_period", lambda p, season=None: _day(p))
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", write)
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(svc, "_audit_insert", audit_insert)
@@ -295,7 +297,7 @@ def test_without_espns_today_a_lagging_calendar_cannot_make_today_a_future_write
     # The read of day 12 alone would place it against our calendar's day 11 and call it a
     # later day (FUTURE_ROSTER). ESPN's plain read says 12 is today, so today's board is written.
     world.espn.latest = None
-    monkeypatch.setattr(reader.schedule_service, "get_nba_today", lambda: _day(TODAY - 1))
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: _day(TODAY - 1))
     resp = apply(TODAY, reference(world)["roster_version"])
 
     assert world.espn.calls == [TODAY, None, None]    # the day, today's plain board, the re-read

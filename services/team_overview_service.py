@@ -77,6 +77,7 @@ from core import shared_state
 from cv_core.errors import AppError
 from core.inflight import InFlight, write_epoch
 from cv_core.logging import get_logger
+from cv_core.sports import NBA, sport_of
 from core.settings import settings
 from db.base import run_db
 from cv_core.db.models.nba.games import Game
@@ -106,12 +107,13 @@ from services.availability_service import AvailabilityService
 from services.daily_actions_service import DailyActionsService
 from services.league_projection_service import LeagueProjectionUnavailable, league_projection
 from services.league_reader import LeagueNow
-from services.lineup_planner import IR_SLOT_ID, OUT_STATUSES
-from services.matchup_days import BENCH_SLOT_ID, counts_for_the_day, matchup_today
+from services.lineup_planner import OUT_STATUSES
+from services.matchup_days import counts_for_the_day, matchup_today
 from services.matchup_odds import closeness, decided
 from services.matchup_service import MatchupService
 from services.providers import unavailable_message
 from services.scheduled_pickup_service import et_at
+from services.sports import BASKETBALL, facts_of
 from services.stream_lane_service import StreamLaneService
 from cv_core.espn_vocab import MAY_SIT_STATUSES
 
@@ -206,17 +208,25 @@ def sits_on_ir(action: DailyAction) -> bool:
     return action.kind == IR_OUT and bool(action.game_time_et)
 
 
-def deadline_of(action: DailyAction, state: LineupState) -> Optional[str]:
+def _start_of(state: LineupState, p: Any) -> Optional[datetime]:
+    """When the game that locks a player starts, on its own date where he has one (a football week holds
+    several)."""
+    return tip_at(getattr(p, "game_date", None) or state.nba_date, p.game_time_et)
+
+
+def lock_of(action: DailyAction, state: LineupState) -> Optional[tuple[datetime, str]]:
     """The tip that takes a lineup move away: the earliest among the players it moves (a seat
     locks when its holder's game starts), and his own for a healthy player on IR who plays
-    today. Other kinds have none."""
+    today, with its Eastern clock. Other kinds have none."""
     if action.kind not in LINEUP_KINDS and not sits_on_ir(action):
         return None
     by_id = {p.player_id: p for p in state.players}
-    tips = [p.game_time_et for m in action.moves
-            if (p := by_id.get(m.player_id)) is not None and p.has_game_today and p.game_time_et]
+    tips = [(at, p.game_time_et) for m in action.moves
+            if (p := by_id.get(m.player_id)) is not None and p.has_game_today and p.game_time_et
+            and (at := _start_of(state, p)) is not None]
     if not tips and action.game_time_et:
-        tips = [action.game_time_et]
+        at = tip_at(action.game_date or state.nba_date, action.game_time_et)
+        tips = [(at, action.game_time_et)] if at is not None else []
     return min(tips) if tips else None
 
 
@@ -286,10 +296,9 @@ def items_of(data: DailyActionsData, rules: Rules, now: datetime) -> list[Overvi
     state = data.lineup
     out: list[OverviewItem] = []
     for action in data.actions:
-        hhmm = deadline_of(action, state) if state is not None else None
-        at = tip_at(data.nba_date, hhmm)
+        at, hhmm = (state is not None and lock_of(action, state)) or (None, None)
         standing, cover = judge(action, at, rules, now)
-        out.append(OverviewItem(standing=standing, covered_by=cover, deadline_et=hhmm if at else None,
+        out.append(OverviewItem(standing=standing, covered_by=cover, deadline_et=hhmm,
                                 deadline_at=at, action=action))
     out.sort(key=lambda i: (_STANDING_ORDER[i.standing], i.deadline_at or _FAR))
     return out
@@ -312,7 +321,8 @@ def game_states(rosters: Iterable[Any]) -> tuple[dict[int, Any], dict[str, int]]
     return rows, teams
 
 
-def mark_of(p: LineupPlayer, status: Optional[int], tip: Optional[datetime], now: datetime) -> str:
+def mark_of(p: LineupPlayer, status: Optional[int], tip: Optional[datetime], now: datetime,
+            surely_over: timedelta = GAME_SURELY_OVER) -> str:
     """A player's mark tonight. `status` is his game's (his own box score row, else a teammate's);
     without one a game that has tipped is on until it is surely over."""
     if not p.has_game_today:
@@ -324,7 +334,7 @@ def mark_of(p: LineupPlayer, status: Optional[int], tip: Optional[datetime], now
     if status == 2:
         return "live"
     if p.game_started:
-        return "final" if tip is not None and now - tip >= GAME_SURELY_OVER else "live"
+        return "final" if tip is not None and now - tip >= surely_over else "live"
     if (p.injury_status or "ACTIVE").upper() in MAY_SIT:
         return "questionable"
     return "later"
@@ -335,15 +345,18 @@ def tonight_of(state: LineupState, rows: Mapping[int, Any], teams: Mapping[str, 
     """The board as the desk draws it: the starting seats in order (empty ones included), the
     bench and IR, each player's mark, and the next tip that locks anyone."""
 
+    facts = facts_of(state)
+    off = {facts.sport.bench_slot_id, facts.sport.ir_slot_id}
+
     def seat(p: LineupPlayer) -> OverviewSeat:
         live = rows.get(p.player_id)
         status = int(live.game_status) if live is not None else teams.get(p.team)
-        mark = mark_of(p, status, tip_at(state.nba_date, p.game_time_et), now)
+        mark = mark_of(p, status, _start_of(state, p), now, facts.surely_over)
         scored = live is not None and int(live.game_status) >= 2 and points_league
         return OverviewSeat(
             slot_id=p.lineup_slot_id, slot=p.lineup_slot, mark=mark, player_id=p.player_id,
             nba_player_id=p.nba_player_id, name=p.name, team=p.team, injury_status=p.injury_status,
-            opponent=p.opponent, game_time_et=p.game_time_et, points=float(live.live_fpts) if scored else None,
+            opponent=p.opponent, game_time_et=p.game_time_et, game_date=p.game_date, points=float(live.live_fpts) if scored else None,
         )
 
     held: dict[int, list[LineupPlayer]] = {}
@@ -351,7 +364,7 @@ def tonight_of(state: LineupState, rows: Mapping[int, Any], teams: Mapping[str, 
         held.setdefault(p.lineup_slot_id, []).append(p)
     seats: list[OverviewSeat] = []
     for slot in state.slots:
-        if slot.slot_id in (BENCH_SLOT_ID, IR_SLOT_ID):
+        if slot.slot_id in off:
             continue
         holders = held.get(slot.slot_id, [])
         seats += [seat(p) for p in holders]
@@ -359,19 +372,21 @@ def tonight_of(state: LineupState, rows: Mapping[int, Any], teams: Mapping[str, 
                   for _ in range(max(0, slot.count - len(holders)))]
     if not state.slots:      # a board that sent no slot rows: the players it has, in slot order
         seats = [seat(p) for p in sorted(state.players, key=lambda p: p.lineup_slot_id)
-                 if p.lineup_slot_id not in (BENCH_SLOT_ID, IR_SLOT_ID)]
+                 if p.lineup_slot_id not in off]
 
     counts = {m: 0 for m in MARKS}
     for s in seats:
         counts[s.mark] += 1
     scores = [s.points for s in seats if s.points is not None]
-    to_come = sorted(p.game_time_et for p in state.players
-                     if p.lineup_slot_id != IR_SLOT_ID and p.has_game_today and not p.game_started and p.game_time_et)
-    next_lock = to_come[0] if to_come else None
+    to_come = [(at, p.game_time_et) for p in state.players
+               if p.lineup_slot_id != facts.sport.ir_slot_id and p.has_game_today and not p.game_started
+               and p.game_time_et and (at := _start_of(state, p)) is not None]
+    next_lock = min(to_come) if to_come else None
     return OverviewTonight(
-        first_tip_et=state.first_game_time_et, next_lock_et=next_lock,
-        next_lock_at=tip_at(state.nba_date, next_lock), seats=seats,
-        bench=[seat(p) for p in held.get(BENCH_SLOT_ID, [])], ir=[seat(p) for p in held.get(IR_SLOT_ID, [])],
+        first_tip_et=state.first_game_time_et, next_lock_et=next_lock and next_lock[1],
+        next_lock_at=next_lock and next_lock[0], seats=seats,
+        bench=[seat(p) for p in held.get(facts.sport.bench_slot_id, [])],
+        ir=[seat(p) for p in held.get(facts.sport.ir_slot_id, [])],
         counts=counts, points=round(sum(scores), 1) if scores else None,
     )
 
@@ -456,7 +471,8 @@ def starting_seats(state: Optional[LineupState]) -> Optional[int]:
     """The league's starting seats, off the board; None without one."""
     if state is None:
         return None
-    n = sum(int(v) for k, v in state.slot_counts.items() if int(k) not in (BENCH_SLOT_ID, IR_SLOT_ID))
+    active = sport_of(state).active_slot_ids
+    n = sum(int(v) for k, v in state.slot_counts.items() if int(k) in active)
     return n or None
 
 
@@ -643,6 +659,11 @@ async def _plan(team: OwnedTeamContext, acct: Account) -> _Plan:
         taken = await checkins._taken(team.team_id, days)
         checkin = checkins.next_slot(acct.calendar, row, taken, acct.now)
     return _Plan(writes=writes, pickups=pickups, lanes=list(lanes.open) if lanes else [], checkin=checkin)
+
+
+async def _no_plan() -> _Plan:
+    """Nothing is ever scheduled on the team."""
+    return _Plan()
 
 
 def rules_of(team_id: int, acct: Account, plan: Optional[_Plan], view: Mapping[str, str], *,
@@ -899,6 +920,7 @@ def _names(team: OwnedTeamContext) -> dict[str, Any]:
         provider = FantasyProvider.ESPN
     stored_league = stored.get("league_name")
     return {
+        "sport": sport_of(league).key if league is not None else stored.get("sport") or NBA.key,
         "team_id": team.team_id,
         "team_name": stored.get("team_name") or f"Team {team.team_id}",
         "league_name": (league.name if league is not None and league.name else None)
@@ -917,6 +939,9 @@ async def team_overview(team: OwnedTeamContext, acct: Account) -> TeamOverview:
         log.warning("teams_overview_credentials_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
         return TeamOverview(**_names(team), state="cant_read", error=_error_of(exc))
 
+    # Automations, pickups, lanes and check-ins are basketball's for now
+    automated = facts_of(league_info) is BASKETBALL
+
     async def board(league_now: Optional[LeagueNow]) -> Any:
         """The day's actions, or the reason the board couldn't be read (the team's `cant_read`)."""
         try:
@@ -934,12 +959,12 @@ async def team_overview(team: OwnedTeamContext, acct: Account) -> TeamOverview:
         )
 
     (actions, (matchup, matchup_ok), (season, _)), (plan, plan_ok) = await asyncio.gather(
-        of_the_league(), _soft("next", team_id, lambda: _plan(team, acct)))
+        of_the_league(), _soft("next", team_id, lambda: _plan(team, acct) if automated else _no_plan()))
     missing: list[str] = []
 
     view, row = None, acct.autopilot.get(team_id)
     try:
-        view = levels_of(team_id, acct)
+        view = levels_of(team_id, acct) if automated else {}
     except Exception as exc:
         log.warning("teams_overview_levels_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
         missing.append("automation")
@@ -962,7 +987,7 @@ async def team_overview(team: OwnedTeamContext, acct: Account) -> TeamOverview:
                                                live.matchup_period if live is not None else None)
             if season_row is None:
                 season_state = "unavailable"
-    if win_chance is None and live is not None:
+    if win_chance is None and live is not None and automated:
         # no league projection's chance: both rosters' games left priced by the engine (a category
         # league's totals and races too); none when the features service can't price them
         priced = await matchup_whatif.projection(live, league_info, team_id, caller="home", live=True)
@@ -1001,7 +1026,8 @@ async def team_overview(team: OwnedTeamContext, acct: Account) -> TeamOverview:
                               message=unavailable_message("daily_actions", league_info.provider))
         return TeamOverview(**out, state="cant_read", error=error)
 
-    rules = rules_of(team_id, acct, plan, view or {}, can_write=actions.can_write, board_date=actions.nba_date)
+    rules = Rules(can_write=actions.can_write) if not automated else \
+        rules_of(team_id, acct, plan, view or {}, can_write=actions.can_write, board_date=actions.nba_date)
     rules = replace(rules, ruled_at=await _ruled_at(team_id, actions, rules))
     items = items_of(actions, rules, now)
     # the live matchup's box scores are one day's: the board's day, unless its baseline lags

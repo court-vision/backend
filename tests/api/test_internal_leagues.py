@@ -22,11 +22,11 @@ def _fake_user(user_id: int = 42) -> MagicMock:
 
 def _fake_league(**overrides) -> SimpleNamespace:
     base = dict(
-        id=3, provider="espn", provider_league_id="993431466", season=2026, name="Test",
+        id=3, provider="espn", sport="nba", provider_league_id="993431466", season=2026, name="Test",
         scoring_type="categories", category_win_mode="each_category",
         categories=[{"key": "pts", "label": "PTS", "higher_is_better": True, "is_rate": False},
                     {"key": "tov", "label": "TO", "higher_is_better": False, "is_rate": False}],
-        point_weights={}, matchup_periods={"periods": {"1": [1]}}, roster_slots={"PG": 1},
+        point_weights={}, position_weights={}, matchup_periods={"periods": {"1": [1]}}, roster_slots={"PG": 1},
         position_limits={"C": 4}, draft_settings={"type": "SNAKE"},
         raw_settings={"_sync": {"unsupported": ["espn:99:?"], "warnings": []}},
         settings_synced_at=datetime(2026, 8, 24, 12, 0, 0),

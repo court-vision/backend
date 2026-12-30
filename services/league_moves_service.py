@@ -32,6 +32,7 @@ from services import league_projection as lp
 from services import league_projection_service as lps
 from services import league_values as lv
 from services import league_values_service as lvs
+from services.sports import BASKETBALL, facts_of
 
 if TYPE_CHECKING:
     from services.league_reader import LeagueNow
@@ -52,7 +53,8 @@ async def _read(league_info: LeagueInfo, today: date, league_now: Optional[Leagu
     if read.league.mine is None:
         raise BadRequestError("LEAGUE_MOVE_NO_TEAM", "Court Vision could not tell which team in this league is yours")
     rostered = {e.player_id for _, _, es in read.entries for e in es}
-    pool = await run_db("league_moves.free_agents", lvs.value_free_agents, listed or [], read.snapshot, rostered)
+    pool = await run_db("league_moves.free_agents", lvs.value_free_agents, listed or [], read.snapshot, rostered,
+                        read.facts)
     return read, [p for _, p in pool], listed is not None
 
 
@@ -95,8 +97,8 @@ def _common_notes(read: lps.LeagueRead, from_day: str, incomplete: Sequence[int]
     if incomplete:
         weeks = _join([str(w) for w in sorted(incomplete)])
         notes.append(f"The calendar is missing games in week{'s' if len(incomplete) > 1 else ''} {weeks} that the "
-                     "NBA hasn't scheduled yet, so every roster is undercounted there alike.")
-    if read.snapshot is None:
+                     f"{read.facts.sport.league} hasn't scheduled yet, so every roster is undercounted there alike.")
+    if read.snapshot is None and read.facts is BASKETBALL:
         notes.append("No live projection this morning: players are valued off stored stats and expected to "
                      "play every game.")
     return notes
@@ -125,9 +127,7 @@ def move_notes(result: features.MoveTest, read: lps.LeagueRead, free_agents_load
 async def move_test(league_info: LeagueInfo, move: lm.Move, *, today: Optional[date] = None,
                     runs: int = lp.SIMULATIONS, league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """The league projected with and without the move, for both teams it touches."""
-    from services.matchup_days import fantasy_today
-
-    today = today or fantasy_today()
+    today = today or facts_of(league_info).today()
     read, free_agents, loaded = await _read(league_info, today, league_now)
     # Rust prices the league from the engine (a move it can't take is refused with the league's own code)
     request = await lps.league_request(read.league, read.weeks, today, league_info, seed=read.seed, runs=runs,
@@ -158,9 +158,7 @@ async def find_trades(team_id: int, league_info: LeagueInfo, *, window: Optional
                       league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """The trades both teams gain from over a window of matchups (rest of the season by
     default), best for you first."""
-    from services.matchup_days import fantasy_today
-
-    today = today or fantasy_today()
+    today = today or facts_of(league_info).today()
     (read, free_agents, loaded), (protected, protections_read) = await asyncio.gather(
         _read(league_info, today, league_now), _protected(team_id))
     league = read.league

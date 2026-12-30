@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import cached_property
 from typing import TYPE_CHECKING, Optional
 
 from cv_core.league_scoring import resolve_league_scoring
+from cv_core.sports import NBA, Sport, sport_of
 
 from services.scoring.categories import CategoryScoring
 from services.scoring.points import PointsScoring
@@ -23,11 +24,14 @@ class ResolvedScoring:
     settings_synced: bool
     point_weights: dict[str, float]             # league weights for points leagues; DEFAULT otherwise
     category_scoring: Optional[CategoryScoring] = None
+    sport: Sport = NBA
+    # What a position is paid in place of `point_weights` (football's defenses)
+    position_weights: dict[str, dict[str, float]] = field(default_factory=dict)
 
     @cached_property
     def points(self) -> PointsScoring:
         """Always available: the scalar strategy (a proxy for category leagues)."""
-        return PointsScoring(self.point_weights)
+        return PointsScoring(self.point_weights, self.sport, self.position_weights)
 
     @property
     def categories(self) -> Optional[CategoryScoring]:
@@ -50,7 +54,9 @@ class ResolvedScoring:
         """
         if self.is_categories and self.category_scoring is not None:
             return ("categories", tuple(self.category_scoring.keys), self.category_scoring.win_mode)
-        return ("points", tuple(sorted(self.points.weights.items())))
+        by_position = tuple((p, tuple(sorted(w.items()))) for p, w in sorted(self.points.position_weights.items()))
+        own = (self.sport.key, by_position) if self.sport is not NBA or by_position else ()
+        return ("points", tuple(sorted(self.points.weights.items())), *own)
 
 
 def resolve_scoring(
@@ -82,7 +88,8 @@ def resolve_scoring(
     cats = None
     if resolved.categories is not None:
         cats = CategoryScoring(list(resolved.categories), resolved.win_mode)
-    return ResolvedScoring(resolved.format, league, resolved.settings_synced, resolved.point_weights, cats)
+    return ResolvedScoring(resolved.format, league, resolved.settings_synced, resolved.point_weights, cats,
+                           sport_of(league), resolved.position_weights)
 
 
 def _preview_of(league_info_json: Optional[str]) -> Optional[str]:

@@ -40,6 +40,7 @@ from cv_core.errors import (
     ServiceUnavailableError,
 )
 from cv_core.logging import get_logger
+from cv_core.sports import NBA, Sport, sport_of
 from core.settings import settings
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
@@ -71,7 +72,6 @@ from services.move_metrics import MOVE_SHOWN, UNREAD, recorded
 from services.providers import get_provider_adapter, get_roster_writer, provider_name, unavailable_message  # noqa: TID251 a lineup move, after every check
 from services.write_readback import MAY_BE_MADE, after_no_answer, read_until_shown
 from utils.constants import PROVIDER_AUTH_MESSAGES
-from cv_core.espn_vocab import POSITION_MAP
 
 if TYPE_CHECKING:
     from services.league_reader import LeagueNow
@@ -130,9 +130,8 @@ class RosterWriteUnknown(RosterWriteUnavailable):
 # ------------------------------- shapes ------------------------------- #
 
 
-def _slot_name(slot_id: int) -> str:
-    name = POSITION_MAP.get(slot_id)
-    return name if isinstance(name, str) and name else str(slot_id)
+def _slot_name(slot_id: int, sport: Sport = NBA) -> str:
+    return sport.slot_names.get(slot_id) or str(slot_id)
 
 
 # Our verdict (nba.player_availability) as the planner's status word; `unknown` keeps ESPN's
@@ -147,6 +146,7 @@ def planner_players(state: LineupState,
     """The board as planner players. `verdicts` (NBA id -> (verdict, previous verdict)) puts our
     availability verdict in place of ESPN's status for the players it names."""
     out: list[PlannerPlayer] = []
+    sport = sport_of(state)
     for p in state.players:
         note = None
         if p.has_game_today:
@@ -160,7 +160,7 @@ def planner_players(state: LineupState,
             player_id=p.player_id, name=p.name, slot_id=p.lineup_slot_id,
             eligible_slot_ids=frozenset(p.eligible_slot_ids), has_game=p.has_game_today,
             injury_status=status, locked=p.locked, value=p.avg_points, game_note=note,
-            injured=p.injured, previous_status=previous,
+            injured=p.injured, previous_status=previous, sport=sport,
         ))
     return out
 
@@ -182,14 +182,14 @@ def move_results(moves: list[Move], state: LineupState) -> list[LineupMoveResult
     names = {p.player_id: p.name for p in state.players}
     return [LineupMoveResult(
         player_id=m.player_id, name=names.get(m.player_id, str(m.player_id)),
-        from_slot_id=m.from_slot_id, from_slot=_slot_name(m.from_slot_id),
-        to_slot_id=m.to_slot_id, to_slot=_slot_name(m.to_slot_id),
+        from_slot_id=m.from_slot_id, from_slot=_slot_name(m.from_slot_id, sport_of(state)),
+        to_slot_id=m.to_slot_id, to_slot=_slot_name(m.to_slot_id, sport_of(state)),
         role=m.role, note=m.note,
     ) for m in moves]
 
 
-def unfilled_results(plan: Plan) -> list[LineupUnfilled]:
-    return [LineupUnfilled(player_id=u.player_id, name=u.name, slot=_slot_name(u.slot_id), reason=u.reason)
+def unfilled_results(plan: Plan, sport: Sport = NBA) -> list[LineupUnfilled]:
+    return [LineupUnfilled(player_id=u.player_id, name=u.name, slot=_slot_name(u.slot_id, sport), reason=u.reason)
             for u in plan.unfilled]
 
 
@@ -319,7 +319,7 @@ class LineupEditorService:
         plan = await steering.team_fill(team.team_id, state, league_info,   # the fill, with Dime's pins and overrides
                                         caller="optimize_today")
         return LineupPlanResp(status=ApiStatus.SUCCESS, message=plan.summary, data=LineupPlanData(
-            moves=move_results(list(plan.moves), state), unfilled=unfilled_results(plan), summary=plan.summary,
+            moves=move_results(list(plan.moves), state), unfilled=unfilled_results(plan, sport_of(state)), summary=plan.summary,
             scoring_period_id=state.scoring_period_id, nba_date=state.nba_date, roster_version=state.roster_version,
         ))
 
@@ -335,6 +335,9 @@ class LineupEditorService:
             raise RosterWriteDisabled()
         adapter = get_provider_adapter(league_info.provider)
         if not adapter.capabilities(league_info).lineup_write:
+            if (sport := sport_of(league_info)) is not NBA:
+                raise RosterWriteBlocked(message=f"Lineup changes aren't there for {sport.name.lower()} yet.",
+                                         data={"reason": "sport_not_supported"})
             raise RosterWriteBlocked(message=unavailable_message("lineup_changes", league_info.provider),
                                      data={"reason": "provider_not_supported"})
 
@@ -465,7 +468,7 @@ class LineupEditorService:
             moves = move_results(list(plan.moves), state) if plan and state else []
             data = LineupEvaluationData(
                 outcome=outcome, reason=reason, moves=moves,
-                unfilled=unfilled_results(plan) if plan else [], verified=verified,
+                unfilled=unfilled_results(plan, sport_of(state)) if plan else [], verified=verified,
                 scoring_period_id=state.scoring_period_id if state else None,
                 nba_date=state.nba_date if state else None,
                 first_game_time_et=state.first_game_time_et if state else None,
@@ -475,6 +478,8 @@ class LineupEditorService:
                      move_count=len(moves))
             return LineupEvaluationResp(status=ApiStatus.SUCCESS, message=f"Lineup {outcome}", data=data)
 
+        if sport_of(league_info) is not NBA:        # the night's job is timed by the NBA's tip-offs
+            return done("skipped", reason="sport_not_supported")
         adapter = get_provider_adapter(league_info.provider)
         if not adapter.capabilities(league_info).lineup_read:
             return done("skipped", reason="provider_not_supported")
@@ -629,11 +634,11 @@ def _audit_noop(user_id: int, team_id: int, nba_date: date, period: Optional[int
 
 def _describe(moves: list[Move], before: LineupState) -> list[LineupMoveResult]:
     """The applied moves with roles inferred from the board (manual moves carry none)."""
-    results = move_results(moves, before)
+    results, bench = move_results(moves, before), sport_of(before).bench_slot_id
     for r in results:
-        if r.from_slot_id == 12 and r.to_slot_id != 12:
+        if r.from_slot_id == bench and r.to_slot_id != bench:
             r.role = "start"
-        elif r.to_slot_id == 12:
+        elif r.to_slot_id == bench:
             r.role = "bench"
     return results
 

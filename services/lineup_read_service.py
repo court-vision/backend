@@ -10,9 +10,9 @@ one's per-game figure and his price on the board's day), and returns the
 the manual editor, the write proxy (before and after a write) and the pipeline
 evaluate route.
 
-"Today" here is ESPN's fantasy day: the board is for `scoringPeriodId`, mapped
-to a date through the season calendar (`date_for_espn_scoring_period`), never
-`cv_core.nba_calendar.nba_date_et` (the 6 AM game-date rule).
+"Today" here is ESPN's lineup day (services/sports): the board is for `scoringPeriodId`,
+mapped to a date through the season's calendar, never `cv_core.nba_calendar.nba_date_et`
+(the 6 AM game-date rule). In football it is the week's Tuesday, and each game has its own date.
 
 A caller may ask for a later ESPN day (`scoring_period_id`): ESPN returns the
 roster as set for that day, and edits to it go out as FUTURE_ROSTER
@@ -32,12 +32,13 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional
 
 from cv_core.nba_calendar import EASTERN
 from cv_core.errors import BadRequestError
-from services.providers.capabilities import ProviderCapabilityMissing
+from services.providers.capabilities import ProviderCapabilityMissing, espn_capabilities
+from services.providers.vocab import espn_injury_status
 from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
@@ -48,19 +49,15 @@ from cv_core.espn_vocab import find_espn_team, normalize_swid
 from services.espn_team_match import persist_espn_identity
 from services.espn_service import EspnService
 from services.lineup_planner import OUT_STATUSES
-from services.matchup_days import index_games
-from services.providers.identity import nba_ids_by_espn_id
-from cv_core import schedule_service
+from services.matchup_days import game_date, index_games, starts_at
+from services.sports import BASKETBALL, SportFacts, facts_of
+from cv_core.sports import NBA, Sport
 from services import espn_trim
-from cv_core.espn_vocab import POSITION_MAP, PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 
 if TYPE_CHECKING:
     from services.league_reader import LeagueNow
 
 LINEUP_VIEWS = ["mTeam", "mRoster", "mSettings"]
-# Rendering order for slot rows; combo slots appear only when the league uses them.
-SLOT_ORDER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
-
 OwnerCheck = Literal["ok", "not_owner", "unknown"]
 
 log = get_logger("lineup_read")
@@ -101,12 +98,12 @@ class ParsedLineup:
     acquisitions: Optional[AcquisitionState] = None
 
 
-def slot_counts_from_names(named: Optional[Mapping[str, int]]) -> dict[int, int]:
+def slot_counts_from_names(named: Optional[Mapping[str, int]], sport: Sport = NBA) -> dict[int, int]:
     """{"PG": 1, "UT": 3} (usr.leagues.roster_slots) -> {0: 1, 11: 3}."""
     out: dict[int, int] = {}
     for name, count in (named or {}).items():
-        slot_id = POSITION_MAP.get(name)
-        if isinstance(slot_id, int):
+        slot_id = sport.slot_ids.get(name)
+        if slot_id is not None:
             out[slot_id] = int(count or 0)
     return out
 
@@ -123,6 +120,7 @@ def parse_espn_lineup(
     espn_team_id: Optional[int] = None,
     swid: Optional[str] = None,
     fallback_slot_counts: Optional[Mapping[str, int]] = None,
+    sport: Sport = NBA,
 ) -> ParsedLineup:
     teams = payload.get("teams") or []
     target = find_espn_team(teams, team_name=team_name, espn_team_id=espn_team_id, swid=swid)
@@ -140,7 +138,8 @@ def parse_espn_lineup(
 
     roster_settings = ((payload.get("settings") or {}).get("rosterSettings") or {})
     raw_counts = roster_settings.get("lineupSlotCounts") or {}
-    slot_counts = {int(k): int(v or 0) for k, v in raw_counts.items()} if raw_counts else slot_counts_from_names(fallback_slot_counts)
+    slot_counts = {int(k): int(v or 0) for k, v in raw_counts.items()} if raw_counts \
+        else slot_counts_from_names(fallback_slot_counts, sport)
     raw_limits = roster_settings.get("positionLimits") or {}
     position_limits = {int(k): int(v) for k, v in raw_limits.items() if int(v or 0) > 0}
 
@@ -150,15 +149,14 @@ def parse_espn_lineup(
         if not player:
             continue
         pool = entry.get("playerPoolEntry") or {}
-        team = PRO_TEAM_MAP.get(player.get("proTeamId", 0), "FA")
         entries.append(ParsedEntry(
             player_id=int(player.get("id") or entry.get("playerId") or 0),
             name=player.get("fullName", "Unknown"),
-            pro_team=TEAM_ABBREV_CORRECTIONS.get(team, team),
+            pro_team=sport.pro_teams.get(player.get("proTeamId", 0), "FA"),
             lineup_slot_id=int(entry.get("lineupSlotId", 0)),
             eligible_slot_ids=tuple(int(s) for s in player.get("eligibleSlots") or []),
             injured=bool(player.get("injured", False)),
-            injury_status=player.get("injuryStatus") or entry.get("injuryStatus"),
+            injury_status=espn_injury_status(player, entry),
             lineup_locked=bool(pool.get("lineupLocked", False)),
             default_position_id=int(player["defaultPositionId"]) if player.get("defaultPositionId") is not None else None,
         ))
@@ -183,7 +181,8 @@ def parse_espn_lineup(
     )
 
 
-async def _with_matchup_dates(acq: Optional[AcquisitionState], payload: dict, year: int) -> Optional[AcquisitionState]:
+async def _with_matchup_dates(acq: Optional[AcquisitionState], payload: dict, year: int,
+                              facts: SportFacts = BASKETBALL) -> Optional[AcquisitionState]:
     """The current matchup's first and last days, from the league's matchup periods and our
     calendar, and for a per-game-day limit the matchup's total (the limit for each of its days
     with games). The counts stand without them when the calendar can't say."""
@@ -192,7 +191,7 @@ async def _with_matchup_dates(acq: Optional[AcquisitionState], payload: dict, ye
     try:
         periods = ((payload.get("settings") or {}).get("scheduleSettings") or {}).get("matchupPeriods")
         latest = (payload.get("status") or {}).get("latestScoringPeriod")
-        dates = schedule_service.get_espn_matchup_dates(periods, acq.matchup_period_id, latest)
+        dates = facts.matchup_dates(periods, acq.matchup_period_id, latest)
     except Exception as exc:  # the calendar is a nicety here, never a reason to fail the read
         log.warning("lineup_matchup_dates_unavailable", matchup_period=acq.matchup_period_id, error=str(exc))
         return acq
@@ -202,7 +201,7 @@ async def _with_matchup_dates(acq: Optional[AcquisitionState], payload: dict, ye
     if acq.per != "game_day":
         return acq
     try:
-        return with_game_days(acq, await matchup_game_days(year, dates[0], dates[1]))
+        return with_game_days(acq, await matchup_game_days(year, dates[0], dates[1], facts.sport))
     except Exception as exc:  # no total: nothing is refused over it, ESPN still applies the limit
         log.warning("lineup_matchup_game_days_unavailable", matchup_period=acq.matchup_period_id, error=str(exc))
         return acq
@@ -213,18 +212,13 @@ def roster_version(scoring_period_id: Optional[int], players: list[LineupPlayer]
     return hashlib.sha1(f"{scoring_period_id}|{','.join(pairs)}".encode()).hexdigest()[:16]
 
 
-def slot_rows(slot_counts: Mapping[int, int]) -> list[LineupSlotDef]:
-    rows = [LineupSlotDef(slot_id=s, slot=POSITION_MAP.get(s, str(s)), count=int(slot_counts.get(s, 0)))
-            for s in SLOT_ORDER if int(slot_counts.get(s, 0) or 0) > 0]
-    return rows
+def slot_rows(slot_counts: Mapping[int, int], sport: Sport = NBA) -> list[LineupSlotDef]:
+    """The league's slots in the order a lineup is drawn; a combo slot is there only when it is used."""
+    return [LineupSlotDef(slot_id=s.id, slot=s.name, count=int(slot_counts.get(s.id, 0)))
+            for s in sport.slots if s.kind != "other" and int(slot_counts.get(s.id, 0) or 0) > 0]
 
 
 # ------------------------------- DB helpers (run in the executor) ------------------------------- #
-
-
-def _games_on(nba_date: date) -> list[Any]:
-    from cv_core.db.models.nba.games import Game
-    return Game.get_games_on_date(nba_date)
 
 
 async def _lookup_prices(team_id: int, league_info: LeagueInfo, espn_ids: list[int],
@@ -244,7 +238,7 @@ async def _lookup_prices(team_id: int, league_info: LeagueInfo, espn_ids: list[i
     except Exception as exc:
         log.warning("lineup_prices_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
     try:
-        nba_ids = await run_db("lineup.nba_ids", nba_ids_by_espn_id, espn_ids)
+        nba_ids = await run_db("lineup.nba_ids", facts_of(league_info).player_ids, espn_ids)
     except Exception as exc:
         log.warning("lineup_nba_ids_failed", team_id=team_id, error=str(exc))
         nba_ids = {}
@@ -323,8 +317,11 @@ class LineupReadService:
         if payload is None:
             league_now = None
             payload = await _ask_espn(team_id, league_info, scoring_period_id)
+        facts = facts_of(league_info)
+        sport = facts.sport
         parsed = parse_espn_lineup(
             payload,
+            sport=sport,
             team_name=league_info.team_name,
             espn_team_id=league_info.espn_team_id,
             swid=league_info.swid,
@@ -335,21 +332,20 @@ class LineupReadService:
 
         now_et = (now or datetime.now(EASTERN)).astimezone(EASTERN)
         if scoring_period_id is None:
-            period, source, nba_date = LineupReadService._resolve_period(parsed.scoring_period_id)
+            period, source, nba_date = LineupReadService._resolve_period(parsed.scoring_period_id, facts)
             current = period
         else:
             # The payload's top-level period is the echo of our request; today is in `status`.
-            current, source, today = LineupReadService._resolve_period(parsed.current_scoring_period_id)
+            current, source, today = LineupReadService._resolve_period(parsed.current_scoring_period_id, facts)
             period, nba_date = LineupReadService._requested_period(
-                scoring_period_id, current, today, parsed.final_scoring_period_id)
+                scoring_period_id, current, today, parsed.final_scoring_period_id, facts)
 
         team_game_map: dict[str, Any] = {}
-        first_tip: Optional[time] = None
+        first_tip: Optional[datetime] = None
         if nba_date is not None:
-            games = await run_db("lineup.games", _games_on, nba_date)
+            games = await run_db("lineup.games", facts.games_on, nba_date)
             _, team_game_map = index_games(games)
-            tips = [g.start_time_et for g in games if g.start_time_et]
-            first_tip = min(tips) if tips else None
+            first_tip = min((tip for g in games if (tip := starts_at(g, nba_date)) is not None), default=None)
 
         prices = None
         if with_values:
@@ -362,9 +358,8 @@ class LineupReadService:
             started = False
             if game is not None:
                 opponent = f"vs {game.away_team_id}" if game.home_team_id == e.pro_team else f"@ {game.home_team_id}"
-                if game.start_time_et:
-                    game_time = game.start_time_et.strftime("%H:%M")
-                    tip = EASTERN.localize(datetime.combine(nba_date, game.start_time_et))
+                if (tip := starts_at(game, nba_date)) is not None:
+                    game_time = tip.strftime("%H:%M")
                     started = tip <= now_et
             is_out = (e.injury_status or "ACTIVE").upper() in OUT_STATUSES
             players.append(LineupPlayer(
@@ -372,9 +367,9 @@ class LineupReadService:
                 name=e.name,
                 team=e.pro_team,
                 lineup_slot_id=e.lineup_slot_id,
-                lineup_slot=POSITION_MAP.get(e.lineup_slot_id, str(e.lineup_slot_id)),
+                lineup_slot=sport.slot_names.get(e.lineup_slot_id, str(e.lineup_slot_id)),
                 eligible_slot_ids=list(e.eligible_slot_ids),
-                eligible_slots=[POSITION_MAP.get(s, str(s)) for s in e.eligible_slot_ids],
+                eligible_slots=[sport.slot_names.get(s, str(s)) for s in e.eligible_slot_ids],
                 injured=e.injured,
                 injury_status=e.injury_status if e.injury_status and e.injury_status != "ACTIVE" else None,
                 default_position_id=e.default_position_id,
@@ -382,6 +377,7 @@ class LineupReadService:
                 has_game_today=game is not None,
                 opponent=opponent,
                 game_time_et=game_time,
+                game_date=game_date(e.pro_team, team_game_map, nba_date),
                 game_started=started,
                 locked=e.lineup_locked or started,
                 playable=game is not None and not is_out,
@@ -391,6 +387,7 @@ class LineupReadService:
         can_write, reason = LineupReadService._write_gate(league_info, period, parsed)
         state = LineupState(
             provider=league_info.provider,
+            sport=sport.key,
             team_name=parsed.team_name,
             espn_team_id=parsed.espn_team_id,
             nba_date=nba_date.isoformat() if nba_date else None,
@@ -399,8 +396,9 @@ class LineupReadService:
             current_scoring_period_id=current,
             final_scoring_period_id=parsed.final_scoring_period_id,
             first_game_time_et=first_tip.strftime("%H:%M") if first_tip else None,
+            first_game_date=first_tip.date().isoformat() if first_tip and first_tip.date() != nba_date else None,
             slot_counts={str(k): v for k, v in sorted(parsed.slot_counts.items())},
-            slots=slot_rows(parsed.slot_counts),
+            slots=slot_rows(parsed.slot_counts, sport),
             position_limits={str(k): v for k, v in sorted(parsed.position_limits.items())},
             lock_type=parsed.lock_type,
             players=players,
@@ -409,7 +407,7 @@ class LineupReadService:
             roster_version=roster_version(period, players),
             fetched_at=(league_now.checked_at.astimezone(EASTERN) if league_now is not None else now_et)
             .isoformat(timespec="seconds"),
-            acquisitions=await _with_matchup_dates(parsed.acquisitions, payload, league_info.year),
+            acquisitions=await _with_matchup_dates(parsed.acquisitions, payload, league_info.year, facts),
         )
 
         renamed = (league_info.team_name or "").strip() != (parsed.team_name or "").strip()
@@ -432,15 +430,15 @@ class LineupReadService:
         return state.model_copy(update={"players": players})
 
     @staticmethod
-    def _resolve_period(provider_period: Optional[int]):
+    def _resolve_period(provider_period: Optional[int], facts: SportFacts = BASKETBALL):
         """(scoring_period_id, source, nba_date) — ESPN's period first, the calendar second."""
-        fantasy_today = schedule_service.get_nba_today()
-        calendar_period = schedule_service.season_day(fantasy_today)
+        fantasy_today = facts.today()
+        calendar_period = facts.period_of(fantasy_today)
         if provider_period:
             if calendar_period and calendar_period != provider_period:
                 log.info("lineup_period_mismatch", provider=provider_period, calendar=calendar_period)
             try:
-                nba_date = schedule_service.date_for_espn_scoring_period(provider_period)
+                nba_date = facts.day_of(provider_period)
             except Exception:
                 nba_date = fantasy_today
             return provider_period, "provider", nba_date
@@ -451,6 +449,7 @@ class LineupReadService:
     @staticmethod
     def _requested_period(
         requested: int, current: Optional[int], today: Optional[date], final: Optional[int],
+        facts: SportFacts = BASKETBALL,
     ) -> tuple[int, Optional[date]]:
         """(scoring_period_id, nba_date) for a day the caller asked for.
 
@@ -471,7 +470,7 @@ class LineupReadService:
         if reason:
             raise BadRequestError("SCORING_PERIOD_OUT_OF_RANGE", reason)
         try:
-            nba_date = schedule_service.date_for_espn_scoring_period(requested)
+            nba_date = facts.day_of(requested)
         except Exception:
             nba_date = today + timedelta(days=requested - current) if today else None
         return requested, nba_date
@@ -480,6 +479,8 @@ class LineupReadService:
     def _write_gate(league_info: LeagueInfo, period: Optional[int], parsed: ParsedLineup) -> tuple[bool, Optional[WriteBlockedReason]]:
         if league_info.provider != FantasyProvider.ESPN:
             return False, "provider_not_supported"
+        if not espn_capabilities(league_info.sport).lineup_write:
+            return False, "sport_not_supported"
         if not (league_info.espn_s2 and league_info.swid):
             return False, "no_credentials"
         if not settings.roster_writes_enabled:
