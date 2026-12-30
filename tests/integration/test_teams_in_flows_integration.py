@@ -94,8 +94,11 @@ def test_while_a_check_in_runs_the_team_is_looked_at_when_it_would_be_given_up_o
     mine = _running(me, team, timedelta(minutes=10))
     # What an ask runs on a team whose check-ins are off is swept by the same look
     other = _running(me, resting, timedelta(minutes=5))
-    assert _look(team).due_at == mine.stale_at
-    assert _timers() == {str(team.team_id): mine.stale_at, str(resting.team_id): other.stale_at}
+    got = _look(team)
+    # The look plans the next regular check-in on the real clock, which can come before the ten minutes are over
+    due = min(mine.stale_at, Autopilot.get(Autopilot.team_id == team.team_id).next_checkin_at)
+    assert got.due_at == due
+    assert _timers() == {str(team.team_id): due, str(resting.team_id): other.stale_at}
 
     run(checkins._settle(mine.id, "done", None, None, 0, _now()))
     assert _look(team).due_at == Autopilot.get(Autopilot.team_id == team.team_id).next_checkin_at != mine.stale_at
