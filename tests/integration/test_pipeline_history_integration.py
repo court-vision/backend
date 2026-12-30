@@ -96,6 +96,15 @@ def test_a_day_s_totals_and_how_far_back_the_points_go():
     ]
 
 
+def test_a_pipeline_that_runs_all_day_brings_its_newest_200():
+    for minutes in range(203):
+        _ran(NOON - timedelta(minutes=minutes))
+    _ran(NOON - DAY, pipeline="team_stats")
+    _run()
+    assert [at for at, *_ in _points()] == [NOON - DAY] + [NOON - timedelta(minutes=minutes) for minutes in reversed(range(200))]
+    assert [day[:3] for day in _days()] == [(TODAY - DAY, "team_stats", 1), (TODAY, "news_feed", 203)]
+
+
 def test_what_data_platform_sent_itself_is_kept_and_given_the_run_it_was_of():
     """From one noon on it sent a point as each row was saved. That day's total had only what came after."""
     began, saved = NOON - 2 * DAY, timedelta(milliseconds=4)
