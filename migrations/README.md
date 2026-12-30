@@ -11,16 +11,17 @@ The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_on
 | Schema | What is in it | Who writes it |
 |---|---|---|
 | `nba` | the NBA's facts, and what we make of them | data-platform |
+| `nfl` | the NFL's facts | data-platform |
 | `league` | facts about fantasy leagues, as ESPN and Yahoo say them | data-platform |
 | `usr` | people, their teams, and what was done for them | backend (and gofer's notifier drops a device that is gone) |
 | `ops` | what we measure | moxie, with a login of its own |
 
-- The backend and data-platform read all four. The features engine reads `nba` and nothing else.
+- The backend and data-platform read all five. The features engine reads `nba` and `nfl`, and nothing else.
 - Each of the three has a role of its name, and takes it as its connection opens (`-c role=backend`; cv-core's
   `service_role.py`). Nobody signs in with one, so there is no password to keep. The migrations run as the login itself, which
   owns the tables. Until a service takes its role, nothing is refused to it.
 - A new table needs no grant: what may be done to it comes with its schema. So put it in the schema of the service that writes
-  it. A new schema needs its `GRANT`s and its `ALTER DEFAULT PRIVILEGES`, as in 0102.
+  it. A new schema needs its `GRANT`s and its `ALTER DEFAULT PRIVILEGES`. A new sport: copy 0115's last seven lines.
 - What still crosses the line is listed in 0102, each with what ends it. A new exception is a `GRANT` in a migration that says
   why, so it is seen in a review. First ask the service that owns the table to do it.
 - What only the owner or a superuser may do is a function that does just that, and one service may call it: the rankings'
@@ -83,6 +84,8 @@ psql. gofer's and features' CI do.
 - The event bus of 0066 to 0083 (`ops.events`, its triggers and functions) went in 0095.
   Its rollback puts back only what older builds of gofer and data-platform name; the test
   fixture `event_bus` uses it where a test rolls back a migration from the bus's days.
+- Never roll back 0096 (nor 0094) past 0098. Their rollbacks delete points and totals because the old tables still
+  had them; since 0098 those tables are gone, and the points are the only record.
 - **Dropping a column takes two releases.** Both services write the `nba.*` tables
   from their own copy of the Peewee models, and only the backend applies
   migrations — at startup. A drop shipped alongside the code that stopped writing
