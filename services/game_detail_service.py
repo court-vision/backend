@@ -128,7 +128,8 @@ def line_score(game: Mapping) -> tuple[list[int], list[int]]:
 
     The plays and the score are read a few seconds apart, and either can be the newer one. So the line ends with
     the period of the score, whatever the plays have after it, and that period is what the score has beyond the
-    ones before it: the line always adds up to the score beside it.
+    ones before it. A line that still doesn't add up to the score beside it is left out: plays that stopped more
+    than a period ago, which would leave a final game with an empty quarter for good.
     """
     rows = GamePlay.select(GamePlay.period, GamePlay.team, fn.SUM(GamePlay.points)).where(
         (GamePlay.game_id == game["game_id"]) & (GamePlay.points > 0)).group_by(GamePlay.period, GamePlay.team).tuples()
@@ -142,7 +143,8 @@ def line_score(game: Mapping) -> tuple[list[int], list[int]]:
         before = points[:on - 1]
         return [*before, score - sum(before)]
 
-    return side(game["home_team"], game["home_score"]), side(game["away_team"], game["away_score"])
+    home, away = side(game["home_team"], game["home_score"]), side(game["away_team"], game["away_score"])
+    return (home, away) if (sum(home), sum(away)) == (game["home_score"], game["away_score"]) else ([], [])
 
 
 def as_played(game: Mapping) -> dict:

@@ -91,6 +91,7 @@ def test_a_past_game_is_the_settled_game_log_with_the_score_by_period_from_its_p
 
 def test_the_score_by_period_goes_by_the_plays_own_points_and_ends_with_the_last_period_anybody_scored_in():
     """The league files some plays after the period's end, and one night's closing entry under a fifth period."""
+    Game.update(status="final", home_score=2, away_score=4).where(Game.game_id == GAME).execute()
     plays((1, "DET", 3, 2), (2, "BOS", 1, 3), (1, "BOS", 1, 1), (2, None, None, 0), (5, None, None, 0))
 
     data = get().data
@@ -102,9 +103,9 @@ def test_the_score_by_period_goes_by_the_plays_own_points_and_ends_with_the_last
     (1, [11], [9]),                 # the plays are the newer ones: the line ends where the score does
     (2, [2, 9], [4, 5]),            # the plays trail the score by a few seconds: the period that is on makes up for it
     (3, [2, 3, 6], [4, 1, 4]),      # a period with no play yet
-    (4, [2, 3], [4, 1]),            # the plays are a period behind: what they have, and nothing in the wrong place
+    (4, [], []),                    # the plays stopped more than a period ago: no line, rather than one with holes
 ])
-def test_the_period_line_of_a_game_that_is_on_adds_up_to_its_score(period, home, away):
+def test_the_period_line_adds_up_to_the_score_or_is_left_out(period, home, away):
     snap(60, 11, 9, period=period)
     plays((1, "DET", 3, 2), (1, "BOS", 1, 4), (2, "DET", 3, 3), (2, "BOS", 1, 1))
 
