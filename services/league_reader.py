@@ -6,6 +6,7 @@ A fantasy league as ESPN has it now, read from our own copy of it (Backboard row
     await league.day(67, team)                  the same with the team's roster of a later scoring period in it
     await league.with_days(periods, team)       several of them, read together
     league.most_owned(100)                      the free agents
+    await league_reader.version(team)           the version of the copy, without reading it
 
 The data platform keeps the copy (its services/league_copy.py) and asks ESPN every ten seconds whether a league that
 somebody has open has changed. So a page that draws from the copy makes no read of ESPN itself.
@@ -24,6 +25,10 @@ is the same read of ESPN, with the flows and the data platform in between. The p
 ESPN's own answers can trail a move by a second or so. So for a few seconds after a write (JUST_MOVED) every page
 reads ESPN itself, as services/write_readback.py does to confirm the move: a look made then could keep the league as it
 was before the move, and what is kept of it (services/matchup_hold.py) is shown on several desks.
+
+**An open page is told when the copy has moved on** to another version (gofer's live wire), and reads its league again.
+So whatever is kept between requests of what was drawn from a league is kept for the version it was drawn from, and the
+page that was told never gets it from before the change.
 
 Who gets it: an account's own team in the league, when the copy was last read with a sign-in of that same user, so
 nobody sees a league that their own sign-in no longer opens. Anyone else in the league reads ESPN with their own.
@@ -46,6 +51,8 @@ from metrics_client import in_a_row, metric
 
 from core.inflight import last_write, observe_shared_writes, write_epoch
 from cv_core.db import league_copy
+from cv_core.db.models.league_copies import LeagueCopy
+from cv_core.db.models.teams import Team
 from cv_core.logging import get_logger
 from db.base import run_db
 from schemas.league import LeagueSummary
@@ -162,3 +169,18 @@ async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow
     if copy.user_id != user_id:         # a look with another member's sign-in came in between
         return None, OTHERS
     return LeagueNow(league.id, user_id, copy.answer, copy.free_agents, copy.version, copy.checked_at, epoch), ""
+
+
+async def versions(user_id: int) -> dict[int, int]:
+    """The version our copy of each league the user has a team in is at. A league we keep no copy of isn't there."""
+    return await run_db("league_reader.versions", _versions, user_id)
+
+
+async def version(team: OwnedTeamContext) -> Optional[int]:
+    """The one the team's league is at, for whatever is kept of it. None when we keep no copy of it."""
+    return (await versions(team.user_id)).get(team.league_id) if team.league_id is not None else None
+
+
+def _versions(user_id: int) -> dict[int, int]:
+    return dict(LeagueCopy.select(LeagueCopy.league_id, LeagueCopy.version)
+                .join(Team, on=(Team.league == LeagueCopy.league)).where(Team.user_id == user_id).tuples())

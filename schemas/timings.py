@@ -33,6 +33,8 @@ class BrowserTiming(BaseModel):
     """the request leaving to the reply's last byte, less the api's own time: the trip both ways"""
     queued_ms: Milliseconds
     """the fetch starting to the request leaving, less setup: the browser's queue and any CORS preflight"""
+    route: Annotated[Optional[str], Field(max_length=300), WrapValidator(or_unknown)] = None
+    """what the `route` entry of that header says, as it is; left out when there is none"""
     protocol: Annotated[Optional[str], Field(pattern=r"^[a-z0-9./-]{1,16}$"), WrapValidator(or_unknown)]
     """as the browser names it (h2, h3); null when it doesn't say"""
 

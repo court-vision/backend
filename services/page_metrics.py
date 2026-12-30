@@ -4,7 +4,8 @@ and how fast the pages were for them (Backboard row `website-analytics`).
 
 Each page says so itself, in a beacon (schemas/pages.py, the frontend's src/lib/page-visits.ts). Anyone can post one, so
 nothing trusts it: the pages, the sites and the devices are closed lists, because what a point is about (its subject) is kept for
-good in the daily totals. Its labels go with the point after 30 days.
+good in the daily totals. Its labels go with the point after 30 days. One of them is somebody else's word, the name of a site
+that we have no word of our own for (James, 2026-12-30): it says which site, never who came from it, and the privacy page says so.
 
 A person who is signed in is counted here like any other visitor. Which account used which desk is the business of
 services/request_metrics.py.
@@ -27,7 +28,8 @@ SPEED = metric("page.speed", "How long a page took for somebody, one of the web 
 SHIFT = metric("page.shift", "How much a page jumped around while somebody had it open (CLS, a web vital)", subject="page")
 
 DIRECT = "direct"           # typed in, a bookmark, an app that doesn't say, or a page of our own
-ANOTHER = "another site"    # never which: a browser can claim any text as the page before
+ANOTHER = "another site"
+ANOTHER_SEARCH = "another search"
 # Read from the top: an address of Google's may be its mail, its AI or its store
 _SITES = {site: re.compile(rf"(?:.+\.)?(?:{hosts})") for site, hosts in {
     DIRECT: r"courtvision\.dev|courtvisionaries\.live|accounts\.google\.com|localhost",      # signing in goes by Google and back
@@ -37,7 +39,7 @@ _SITES = {site: re.compile(rf"(?:.+\.)?(?:{hosts})") for site, hosts in {
     "google": r"google\.[a-z]{2,3}(?:\.[a-z]{2})?|com\.google\.android\.googlequicksearchbox",
     "bing": r"bing\.com",
     "duckduckgo": r"duckduckgo\.com",
-    "another search": r"search\.brave\.com|search\.yahoo\.com|ecosia\.org|startpage\.com|kagi\.com|baidu\.com|so\.com|yandex\.[a-z]{2,3}|qwant\.com",
+    ANOTHER_SEARCH: r"search\.brave\.com|search\.yahoo\.com|ecosia\.org|startpage\.com|kagi\.com|baidu\.com|so\.com|yandex\.[a-z]{2,3}|qwant\.com",
     "reddit": r"reddit\.com|redd\.it|com\.reddit\.frontpage",
     "x": r"x\.com|twitter\.com|t\.co",
     "bluesky": r"bsky\.app",
@@ -55,12 +57,19 @@ _SITES = {site: re.compile(rf"(?:.+\.)?(?:{hosts})") for site, hosts in {
 }.items()}
 
 
-def source_of(host: Optional[str]) -> str:
-    """The word for the site that led somebody here."""
+# A name that a site on the internet can have. Anything else that a program claims has none, and neither has a machine
+# in somebody's home or office.
+_NAME = re.compile(r"(?=.{4,100}$)(?!.*\.(?:local|localhost|lan|home|corp|internal|arpa)$)"
+                   r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]*[a-z0-9])")
+
+
+def source_of(host: Optional[str]) -> tuple[str, Optional[str]]:
+    """The word for the site that led somebody here, and the site's own name where that word stands for many."""
     if not host:
-        return DIRECT
-    host = host.lower()
-    return next((site for site, hosts in _SITES.items() if hosts.fullmatch(host)), ANOTHER)
+        return DIRECT, None
+    host = re.sub(r":\d+$", "", host.lower()).removeprefix("www.")
+    source = next((site for site, hosts in _SITES.items() if hosts.fullmatch(host)), ANOTHER)
+    return source, host if source in (ANOTHER, ANOTHER_SEARCH) and _NAME.fullmatch(host) else None
 
 
 def measure(seen: PagesSeen, visitor: str) -> None:
@@ -69,11 +78,10 @@ def measure(seen: PagesSeen, visitor: str) -> None:
     if seen.opened:
         OPENED.ok(page=seen.opened, **labels)
         # With every page they open: the first one of the day is kept
-        source = source_of(seen.came_from)
-        VISITORS.ok(source=f"{source} {seen.device}", once=visitor, who=seen.who, country=seen.country)
+        source, site = source_of(seen.came_from)
+        VISITORS.ok(source=f"{source} {seen.device}", once=visitor, who=seen.who, country=seen.country, site=site)
     for speed in seen.speeds:
         if speed.vital == "cls":
             SHIFT.ok(value=speed.value, page=speed.page, **labels)
         else:
-            SPEED.ok(value=speed.value, vital=f"{speed.vital} {seen.device}", page=speed.page, who=seen.who,
-                     country=seen.country)
+            SPEED.ok(value=speed.value, vital=f"{speed.vital} {seen.device}", of=speed.vital, page=speed.page, **labels)

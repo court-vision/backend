@@ -73,9 +73,9 @@ def test_no_point_says_who_it_was(post, monkeypatch):
     codes = []
     code_of = visitors.code_of
     monkeypatch.setattr(visitors, "code_of", lambda request: codes.append(code_of(request)) or codes[-1])
-    said = json.dumps(post(_seen(came_from="janes-own-site.example", speeds=[{"page": "/", "vital": "lcp", "value": 1}])))
+    said = json.dumps(post(_seen(came_from="someblog.com", speeds=[{"page": "/", "vital": "lcp", "value": 1}])))
     assert len(codes) == 1 and codes[0] not in said
-    assert "testclient" not in said and "iPhone" not in said and "jane" not in said
+    assert "testclient" not in said and "iPhone" not in said
 
 
 def test_how_fast_it_was_is_kept_apart_by_device_and_how_much_it_moved_by_page(post):
@@ -83,7 +83,7 @@ def test_how_fast_it_was_is_kept_apart_by_device_and_how_much_it_moved_by_page(p
         {"page": "/", "vital": "lcp", "value": 1834.5}, {"page": "/week", "vital": "cls", "value": 0.02}]))
     assert [(p["metric"], p["subject"], p["value"]) for p in points] == [
         ("page.speed", "lcp phone", 1834.5), ("page.shift", "/week", 0.02)]
-    assert points[0]["labels"] == {"page": "/", "who": "visitor", "country": "US"}
+    assert points[0]["labels"] == {"page": "/", "of": "lcp", "who": "visitor", "device": "phone", "country": "US"}
 
 
 @pytest.mark.parametrize("speed", [
@@ -100,7 +100,7 @@ def test_what_somebody_makes_up_gets_no_place_of_its_own(post):
     assert post(_seen(opened="/made-up")) == []
     odd = post(_seen(country="United States", came_from="<script>"))
     assert odd[0]["labels"] == {"who": "visitor", "device": "phone"}
-    assert odd[1]["subject"] == "another site phone"
+    assert (odd[1]["subject"], odd[1]["labels"]) == ("another site phone", {"who": "visitor"})
     assert post(_seen(came_from="x" * 300))[1]["subject"] == "direct phone"
     assert len(post(_seen(opened=None, speeds=[{"page": "/", "vital": "lcp", "value": 1}] * 50))) == 10
 
@@ -134,6 +134,21 @@ def test_in_production_only_the_website_itself_counts(post, monkeypatch):
     ("gemini.google.com", "ai chat"), ("chatgpt.com", "ai chat"), ("chromewebstore.google.com", "chrome web store"),
     ("old.reddit.com", "reddit"), ("t.co", "x"), ("x.com", "x"), ("fedex.com", "another site"),
     ("notreddit.com", "another site"), ("google.com.evil.example", "another site"), ("m.baidu.com", "another search"),
+    ("localhost:3000", "direct"),
 ])
 def test_where_somebody_came_from_is_one_of_a_few_words(host, site):
-    assert source_of(host) == site
+    assert source_of(host)[0] == site
+
+
+@pytest.mark.parametrize("host,name", [
+    ("someblog.com", "someblog.com"), ("WWW.Someblog.com:8443", "someblog.com"), ("someone.substack.com", "someone.substack.com"),
+    ("xn--bcher-kva.example", "xn--bcher-kva.example"), ("shop.xn--p1ai", "shop.xn--p1ai"), ("www.so.com", "so.com"),
+    ("www.google.com", None), ("old.reddit.com", None), ("chatgpt.com", None),      # their word says it
+    ("192.168.1.7:8080", None), ("[::1]", None), ("nas.local", None), ("wiki.corp", None), ("intranet", None),
+    ("some blog.com", None), ("<b>.com", None), ("-a.com", None), ("a..com", None), ("a" * 97 + ".com", None),
+])
+def test_a_site_without_a_word_of_its_own_keeps_its_name(post, host, name):
+    page, visitor = post(_seen(came_from=host))
+    assert visitor["labels"].get("site") == name
+    # Only the visitor's labels, which go after 30 days: what the totals are kept by is still one of a few words
+    assert "site" not in page["labels"] and (name is None or name not in visitor["subject"])

@@ -34,7 +34,7 @@ from typing import Any, Optional
 from core import shared_state
 from core.inflight import write_stamp
 
-# The desk reads on its own at least every 10 minutes (the lineup timer's slow beat).
+# The desk reads on its own at least every 5 minutes (the lineup timer).
 TTL_S = 15 * 60.0
 # Without Redis: one entry a thing kept, for the teams somebody had open lately.
 MAX_OWN = 64
