@@ -14,9 +14,9 @@ THE_LEAGUE_S = ("league_copies", "league_copy_days", "lineup_snapshots", "lineup
                 "daily_matchup_scores")
 
 
-def as_the_service(sql: str) -> list[tuple]:
-    """Sends it on a connection in the backend's role."""
-    connection = psycopg2.connect(os.environ["DATABASE_URL"], options=as_role("backend"))
+def as_the_service(sql: str, role: str = "backend") -> list[tuple]:
+    """Sends it on a connection in the service's role."""
+    connection = psycopg2.connect(os.environ["DATABASE_URL"], options=as_role(role))
     try:
         cursor = connection.cursor()
         cursor.execute(sql)
@@ -70,3 +70,14 @@ def test_every_table_has_its_one_writer():
 def test_what_features_may_do():
     assert as_the_owner("SELECT has_schema_privilege('features', 'usr', 'USAGE'), has_schema_privilege('features', 'league', 'USAGE'), "
                         "has_table_privilege('features', 'nba.players', 'SELECT')") == [(False, False, True)]
+
+
+def test_the_database_reads_only_what_says_how_much_its_machine_takes():
+    (memory,), = as_the_service("SELECT ops.machine_file('/proc/meminfo')", "data_platform")
+    assert memory.startswith("MemTotal:")
+    assert as_the_service("SELECT ops.machine_file('/sys/fs/cgroup/no.such.file')", "data_platform") == [(None,)]
+    for path in ("/etc/passwd", "/proc/self/environ", "/sys/fs/cgroup/../../../etc/passwd", "PG_VERSION"):
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege, match="none of the files"):
+            as_the_service(f"SELECT ops.machine_file('{path}')", "data_platform")
+    with pytest.raises(psycopg2.errors.InsufficientPrivilege, match="permission denied for function"):
+        as_the_service("SELECT ops.machine_file('/proc/meminfo')")

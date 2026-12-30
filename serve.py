@@ -33,7 +33,7 @@ import logging
 import multiprocessing
 import os
 import signal
-import socket
+import socket  # noqa: TID251 the ones the api itself listens on
 import sys
 
 import uvicorn
