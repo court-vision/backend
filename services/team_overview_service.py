@@ -746,9 +746,11 @@ class _MatchupRead:
     days: Optional[Sequence[Any]]                # the weekly matchup's days; None when they couldn't be built
 
 
-async def _matchup(team: OwnedTeamContext, league_now: Optional[LeagueNow] = None) -> Optional[_MatchupRead]:
+async def _matchup(team: OwnedTeamContext, league_now: Optional[LeagueNow] = None, version: Optional[int] = None
+                   ) -> Optional[_MatchupRead]:
     """One provider read of the matchup, under tonight's box scores and the week's days. None when
-    the team has no matchup now (a bye, the offseason)."""
+    the team has no matchup now (a bye, the offseason). `version` is the one our copy of the league was at
+    before the read, which may well be ESPN's own (`league_now` None)."""
     user_id, team_id = team.user_id, team.team_id
     epoch = matchup_hold.reading() if league_now is None else league_now.epoch
     matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season", league_now=league_now)
@@ -764,8 +766,8 @@ async def _matchup(team: OwnedTeamContext, league_now: Optional[LeagueNow] = Non
         # next matchup period: the days of the one before aren't this score's
         return _MatchupRead(live=live.data, days=None)
     # kept for the matchup period and the day the week calls today, so ESPN's day turning ends it, and for
-    # the version of our copy it was drawn from
-    key = (live.data.matchup_period, matchup_today(matchup.data), league_now.version if league_now else None)
+    # the version the league is at: the page is told of a new one, whichever of the two this was drawn from
+    key = (live.data.matchup_period, matchup_today(matchup.data), league_now.version if league_now else version)
     held = _weeks.get(team_id)
     if held is not None and held.value[0] == key:
         days = held.value[1]
@@ -930,8 +932,9 @@ def _names(team: OwnedTeamContext) -> dict[str, Any]:
     }
 
 
-async def team_overview(team: OwnedTeamContext, acct: Account) -> TeamOverview:
-    """One team's line of the overview. Never raises: a team that can't be read says so itself."""
+async def team_overview(team: OwnedTeamContext, acct: Account, version: Optional[int]) -> TeamOverview:
+    """One team's line of the overview, with its league at `version` (None: we keep no copy of it).
+    Never raises: a team that can't be read says so itself."""
     team_id, now = team.team_id, acct.now
     try:
         league_info = await load_owned_league_info(team)
@@ -954,7 +957,7 @@ async def team_overview(team: OwnedTeamContext, acct: Account) -> TeamOverview:
         league_now = await league_reader.read(team)
         return await asyncio.gather(
             board(league_now),
-            _soft("matchup", team_id, lambda: _matchup(team, league_now)),
+            _soft("matchup", team_id, lambda: _matchup(team, league_now, version)),
             _soft("season", team_id, lambda: _season(team, league_info, league_now)),
         )
 
@@ -1095,7 +1098,7 @@ def summarize(teams: list[TeamOverview], now: datetime) -> TeamsOverviewData:
                              teams=sorted(teams, key=lambda t: order_of(t, now)))
 
 
-async def _build(user_id: int, now: datetime) -> TeamsOverviewData:
+async def _build(user_id: int, now: datetime, leagues: Mapping[int, int]) -> TeamsOverviewData:
     started = clock.perf_counter()         # the account's own reads count toward the build's time
     teams = await run_db("teams_overview.teams", _owned_teams, user_id)
     if not teams:
@@ -1108,7 +1111,8 @@ async def _build(user_id: int, now: datetime) -> TeamsOverviewData:
         async with room:
             began = clock.perf_counter()
             try:
-                return await team_overview(team, acct)
+                version = leagues.get(team.league_id) if team.league_id is not None else None
+                return await team_overview(team, acct, version)
             except Exception as exc:       # nothing above should raise; if it does, it is this team's alone
                 log.exception("teams_overview_team_failed", team_id=team.team_id)
                 return TeamOverview(**_names(team), state="cant_read", error=_error_of(exc))
@@ -1131,7 +1135,7 @@ async def overview(user_id: int, now: Optional[datetime] = None) -> TeamsOvervie
 
     async def build(_seal: Any) -> TeamsOverviewData:
         epoch = write_epoch()
-        data = await _build(user_id, now or datetime.now(timezone.utc))
+        data = await _build(user_id, now or datetime.now(timezone.utc), leagues)
         _overviews.put(user_id, (leagues, data), OVERVIEW_TTL, epoch)
         return data
 
