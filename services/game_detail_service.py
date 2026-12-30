@@ -126,8 +126,9 @@ def line_score(game: Mapping) -> tuple[list[int], list[int]]:
     end, since the league files some free throws after it. A closing entry the league filed under a fifth period
     (GSW at PHX, 2026-10-24) has no points, and draws no overtime.
 
-    The plays are read a few seconds after the score, so the period that is on, or was the last, is what the
-    score has beyond the periods before it: the line always adds up to the score beside it.
+    The plays and the score are read a few seconds apart, and either can be the newer one. So the line ends with
+    the period of the score, whatever the plays have after it, and that period is what the score has beyond the
+    ones before it: the line always adds up to the score beside it.
     """
     rows = GamePlay.select(GamePlay.period, GamePlay.team, fn.SUM(GamePlay.points)).where(
         (GamePlay.game_id == game["game_id"]) & (GamePlay.points > 0)).group_by(GamePlay.period, GamePlay.team).tuples()
@@ -136,7 +137,7 @@ def line_score(game: Mapping) -> tuple[list[int], list[int]]:
 
     def side(team: str, score: int) -> list[int]:
         points = [scored.get((period, team), 0) for period in range(1, played + 1)]
-        if on == 0 or on not in (played, played + 1):
+        if on == 0 or on > played + 1:
             return points                       # no snapshot, or plays that are a period behind
         before = points[:on - 1]
         return [*before, score - sum(before)]

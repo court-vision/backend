@@ -99,6 +99,7 @@ def test_the_score_by_period_goes_by_the_plays_own_points_and_ends_with_the_last
 
 
 @pytest.mark.parametrize(("period", "home", "away"), [
+    (1, [11], [9]),                 # the plays are the newer ones: the line ends where the score does
     (2, [2, 9], [4, 5]),            # the plays trail the score by a few seconds: the period that is on makes up for it
     (3, [2, 3, 6], [4, 1, 4]),      # a period with no play yet
     (4, [2, 3], [4, 1]),            # the plays are a period behind: what they have, and nothing in the wrong place
