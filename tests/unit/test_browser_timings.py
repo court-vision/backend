@@ -74,7 +74,7 @@ def test_an_odd_protocol_is_dropped_but_the_timing_kept():
     (route_word(KEY, "GET /v1/players/{player_id}/stats"), "GET /v1/players/{player_id}/stats"),
     (route_word(key_of(0x11F1A2B3C4D5E6F7), "GET /v1/rankings"), ""),   # said of another request
     ("GET /v1/rankings", ""), ("", ""), (None, ""), (7, ""), ("x" * 400, ""),
-])
+], ids=["ours", "another request's", "no mark", "empty", "null", "a number", "too long"])   # a mark is new in each process
 def test_a_trip_is_of_the_route_that_we_said_it_was(beacon, measured, word, subject):
     beacon.post("/v1/timings/browser", content=_body(_entry(route=word)))
     assert [point.get("subject", "") for point in measured] == [subject]
