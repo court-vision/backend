@@ -27,7 +27,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import date
 
-from peewee import fn
+from peewee import Case, fn
 
 from cv_core.logging import get_logger
 from db.base import DB_RUNTIME_ERRORS, run_db
@@ -128,25 +128,25 @@ def line_score(game: Mapping) -> tuple[list[int], list[int]]:
 
     The plays and the score are read a few seconds apart, and either can be the newer one. So the line ends with
     the period of the score, whatever the plays have after it, and that period is what the score has beyond the
-    ones before it. A period with no play yet has just begun, unless the game is over: then the plays stopped
-    before it, and the one they stopped in is short too. A line that doesn't add up to the score beside it, as
-    from plays that stopped a while ago, is left out.
+    ones before it. For that those have to be over in the plays: where the plays stopped earlier, there is no
+    line. There is none either where it doesn't add up to the score beside it.
     """
+    plays = GamePlay.game_id == game["game_id"]
     rows = GamePlay.select(GamePlay.period, GamePlay.team, fn.SUM(GamePlay.points)).where(
-        (GamePlay.game_id == game["game_id"]) & (GamePlay.points > 0)).group_by(GamePlay.period, GamePlay.team).tuples()
+        plays & (GamePlay.points > 0)).group_by(GamePlay.period, GamePlay.team).tuples()
     scored = {(period, team): points for period, team, points in rows}
-    played, on = max((period for period, _ in scored), default=0), game["period"] or 0
-    newest = played if game["status"] == "final" else played + 1
+    over = (GamePlay.kind == "period") & (GamePlay.clock == "PT00M00.00S")
+    reached = GamePlay.select(fn.MAX(GamePlay.period + Case(None, [(over, 1)], 0))).where(plays).scalar() or 1
+    on = game["period"] or 0
+    before = on - 1 if on else max((period for period, _ in scored), default=0)     # no snapshot: what the plays have
 
     def side(team: str, score: int) -> list[int]:
-        points = [scored.get((period, team), 0) for period in range(1, played + 1)]
-        if on == 0 or on > newest:
-            return points                       # no snapshot, or plays that stopped a while ago
-        before = points[:on - 1]
-        return [*before, score - sum(before)]
+        points = [scored.get((period, team), 0) for period in range(1, before + 1)]
+        return [*points, score - sum(points)] if on else points
 
     home, away = side(game["home_team"], game["home_score"]), side(game["away_team"], game["away_score"])
-    return (home, away) if (sum(home), sum(away)) == (game["home_score"], game["away_score"]) else ([], [])
+    adds_up = (sum(home), sum(away)) == (game["home_score"], game["away_score"]) and min(home + away, default=0) >= 0
+    return (home, away) if on <= reached and adds_up else ([], [])
 
 
 def as_played(game: Mapping) -> dict:

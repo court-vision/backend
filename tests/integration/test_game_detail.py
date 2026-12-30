@@ -37,9 +37,12 @@ def night(clean_tables, monkeypatch):
         Player.create(id=pid, espn_id=9000 + pid, name=name, name_normalized=name.lower(), position="F")
 
 
-def plays(*scored):
-    """The game's plays, in the league's order: (period, team, player, points) each."""
+def plays(*scored, over=0):
+    """The game's plays, in the league's order: (period, team, player, points) each. `over`: a period whose end is in too."""
     GamePlayFeed.create(game_id=GAME, game_date=NIGHT, rev=1, final=True)
+    if over:
+        GamePlay.create(game_id=GAME, play_id=900, position=90_000, period=over, clock="PT00M00.00S", kind="period",
+                        words="", points=0, home_score=0, away_score=0)
     for n, (period, team, player, points) in enumerate(scored, 1):
         GamePlay.create(game_id=GAME, play_id=n, position=n * 100, period=period, clock="PT05M00.00S", kind="2pt",
                         team=team, player_id=player, words="", points=points, home_score=0, away_score=0)
@@ -99,32 +102,29 @@ def test_the_score_by_period_goes_by_the_plays_own_points_and_ends_with_the_last
     assert (data.home_periods, data.away_periods) == ([2, 0], [1, 3])
 
 
-@pytest.mark.parametrize(("period", "home", "away"), [
-    (1, [11], [9]),                 # the plays are the newer ones: the line ends where the score does
-    (2, [2, 9], [4, 5]),            # the plays trail the score by a few seconds: the period that is on makes up for it
-    (3, [2, 3, 6], [4, 1, 4]),      # a period with no play yet
-    (4, [], []),                    # the plays stopped more than a period ago: no line, rather than one with holes
+@pytest.mark.parametrize("status", [2, 3])
+@pytest.mark.parametrize(("period", "over", "home", "away"), [
+    (1, 0, [11], [9]),              # the plays are the newer ones: the line ends where the score does
+    (2, 0, [2, 9], [4, 5]),         # they trail the score by a few seconds: the last period makes up for it
+    (3, 2, [2, 3, 6], [4, 1, 4]),   # a period with no play yet
+    (3, 0, [], []),                 # they stopped before the period before it was over, so that one may be short
+    (4, 2, [], []),                 # they stopped a whole period ago
 ])
-def test_the_period_line_adds_up_to_the_score_or_is_left_out(period, home, away):
-    snap(60, 11, 9, period=period)
-    plays((1, "DET", 3, 2), (1, "BOS", 1, 4), (2, "DET", 3, 3), (2, "BOS", 1, 1))
+def test_the_period_line_adds_up_to_the_score_or_is_left_out(status, period, over, home, away):
+    snap(60, 11, 9, status=status, period=period)
+    plays((1, "DET", 3, 2), (1, "BOS", 1, 4), (2, "DET", 3, 3), (2, "BOS", 1, 1), over=over)
 
     data = get().data
 
     assert (data.home_periods, data.away_periods) == (home, away)
 
 
-@pytest.mark.parametrize(("period", "home", "away"), [
-    (2, [2, 9], [4, 5]),            # the last plays are still on their way
-    (3, [], []),                    # they stopped a period early, so the one they stopped in is short
-])
-def test_a_final_has_a_period_line_once_its_plays_reach_the_last_period(period, home, away):
-    snap(130, 11, 9, status=3, period=period)
-    plays((1, "DET", 3, 2), (1, "BOS", 1, 4), (2, "DET", 3, 3), (2, "BOS", 1, 1))
+def test_a_period_never_has_fewer_points_than_none():
+    """The plays have a basket at the end of the first period that the score hasn't: the score still says 1."""
+    snap(60, 1, 4, period=2)
+    plays((1, "DET", 3, 2), (1, "BOS", 1, 4), over=1)
 
-    data = get().data
-
-    assert (data.home_periods, data.away_periods) == (home, away)
+    assert get().data.home_periods == []
 
 
 def test_the_game_log_closes_a_game_the_live_pipeline_never_saw_the_end_of():

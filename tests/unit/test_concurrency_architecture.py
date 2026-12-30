@@ -127,5 +127,5 @@ MAY_NAME_THE_NBA = {"scripts/build_season_calendar.py", "utils/nba_cdn_headers.p
 @pytest.mark.unit
 def test_nothing_here_reads_the_nba():
     ours = (path.relative_to(ROOT) for path in ROOT.rglob("*.py") if not path.relative_to(ROOT).parts[0].startswith((".", "tests")))
-    named = {str(path) for path in ours if re.search(r"nba_api\b.*import|import nba_api|(cdn|stats)\.nba\.com", (ROOT / path).read_text())}
+    named = {str(path) for path in ours if re.search(r"(?m)^\s*(from|import)\b.*\bnba_api\b|(cdn|stats)\.nba\.com", (ROOT / path).read_text())}
     assert named == MAY_NAME_THE_NBA
