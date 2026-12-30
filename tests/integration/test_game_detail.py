@@ -114,6 +114,19 @@ def test_the_period_line_adds_up_to_the_score_or_is_left_out(period, home, away)
     assert (data.home_periods, data.away_periods) == (home, away)
 
 
+@pytest.mark.parametrize(("period", "home", "away"), [
+    (2, [2, 9], [4, 5]),            # the last plays are still on their way
+    (3, [], []),                    # they stopped a period early, so the one they stopped in is short
+])
+def test_a_final_has_a_period_line_once_its_plays_reach_the_last_period(period, home, away):
+    snap(130, 11, 9, status=3, period=period)
+    plays((1, "DET", 3, 2), (1, "BOS", 1, 4), (2, "DET", 3, 3), (2, "BOS", 1, 1))
+
+    data = get().data
+
+    assert (data.home_periods, data.away_periods) == (home, away)
+
+
 def test_the_game_log_closes_a_game_the_live_pipeline_never_saw_the_end_of():
     snap(60, 80, 77, period=3)
     Game.update(status="final", home_score=121, away_score=113).where(Game.game_id == GAME).execute()
