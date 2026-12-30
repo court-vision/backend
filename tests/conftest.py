@@ -229,7 +229,7 @@ def no_espn_pro_schedule(monkeypatch):
     ESPN can't be read), unless a test stubs `espn_game_days` itself."""
     from services import acquisitions
 
-    async def unread(year):
+    async def unread(year, sport=None):
         return None
 
     monkeypatch.setattr(acquisitions, "espn_game_days", unread)

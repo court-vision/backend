@@ -39,6 +39,7 @@ from peewee import IntegrityError
 
 from cv_core.errors import AppError, NotFoundError
 from cv_core.logging import get_logger
+from cv_core.sports import NBA
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.lineup_editor import LineupPlayer
@@ -415,7 +416,7 @@ async def seed(team, league_info: LeagueInfo, *, n: Optional[int] = None,
     from services.providers.http import provider_get
     from services.espn_service import EspnService
     from services.roster_transaction_service import next_day_period
-    from utils.constants import ESPN_FANTASY_ENDPOINT
+    from utils.constants import espn_league_url
 
     n = settings.autopilot_seed_protected if n is None else n
     now = now or datetime.now(timezone.utc)
@@ -424,7 +425,7 @@ async def seed(team, league_info: LeagueInfo, *, n: Optional[int] = None,
     adapter, slots = get_provider_adapter(league_info.provider), _roster_slots(team)
     board = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=slots)
     payload = await provider_get(
-        "espn", ESPN_FANTASY_ENDPOINT.format(int(league_info.year), int(league_info.league_id)),
+        "espn", espn_league_url(league_info),
         params={"view": ["mDraftDetail", "mSettings"]}, cookies=EspnService._cookies(league_info),
         expect_key="settings")
     rostered = {p.player_id: p for p in board.players}
@@ -454,8 +455,8 @@ async def seed(team, league_info: LeagueInfo, *, n: Optional[int] = None,
 
 async def seed_for(team_id: int, user_id: int) -> list[str]:
     """`seed` for a team by id, with its owner's league credentials (a check-in's start)."""
-    from api.deps import ensure_team_owned, load_owned_league_info
+    from api.deps import ensure_team_owned, load_owned_league_info, sport_played
     team = await run_db("ai.owned_team", ensure_team_owned, team_id, user_id)
-    if team is None:
+    if team is None or sport_played(team) is not NBA:
         return []
     return await seed(team, await load_owned_league_info(team))

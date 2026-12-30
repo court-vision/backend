@@ -261,6 +261,16 @@ def _team(user, league):
     )
 
 
+@pytest.mark.parametrize("kind", ["live", "manual", "mock"])
+async def test_a_football_team_opens_no_room(user, kind):
+    """The board is the NBA's, and ESPN counts each sport's leagues on their own: the same number is another draft."""
+    team = _team(user, _espn_league(sport="nfl"))
+    with pytest.raises(BadRequestError) as refused:
+        await DraftService.create_session(user.user_id, DraftSessionCreate(kind=kind, team_id=team.team_id, my_slot=3))
+    assert refused.value.error_code == "SPORT_NOT_SUPPORTED"
+    assert DraftSession.select().count() == 0
+
+
 async def test_a_live_room_is_linked_to_its_league_at_creation_and_is_exclusive(user):
     team = _team(user, _espn_league())
     live = DraftSessionCreate(kind="live", team_id=team.team_id, my_slot=3)

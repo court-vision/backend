@@ -13,11 +13,12 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-from typing import Any, Literal, Optional
+from typing import Any, Collection, Literal, Optional
 
 from cv_core import crypto
 from cv_core.errors import BadRequestError, NotFoundError, ProviderAuthError, ServiceUnavailableError
 from cv_core.logging import get_logger
+from cv_core.sports import SportKey, by_espn_game, get_sport
 from db.base import run_db
 from schemas.common import ApiStatus
 from schemas.connections import (
@@ -34,6 +35,7 @@ from services import credential_service
 from services.espn_service import ESPN_ACCOUNT_NOT_FOUND, EspnService
 from services.team_service import _season_of
 from services.providers.http import LEAGUE_NOT_FOUND_CODE
+from services.sports import on_offer
 
 log = get_logger("connections")
 
@@ -79,16 +81,17 @@ def _adopted_note(n: int) -> str:
 # ---- the account as ESPN's fan API describes it ------------------------------
 
 def _fan_entries(payload: dict) -> list[dict]:
-    """The account's fantasy basketball entries -- one per team -- in a fan payload.
+    """The account's fantasy entries -- one per team, in the sports we have -- in a fan payload.
 
-    Each preference of type "fantasy" is a team; `abbrev` "FBA" is fantasy
-    basketball (the `fba` of the league endpoint), and its one group is the
-    league. `lobby` marks ESPN's public draft-lobby leagues.
+    Each preference of type "fantasy" is a team; `abbrev` is the game it is in, as
+    the league endpoint names it ("FBA" basketball, "FFL" football), and its one
+    group is the league. `lobby` marks ESPN's public draft-lobby leagues.
     """
     entries = []
     for preference in payload.get("preferences") or []:
         entry = ((preference.get("metaData") or {}).get("entry")) or {}
-        if (preference.get("type") or {}).get("code") != "fantasy" or str(entry.get("abbrev", "")).upper() != "FBA":
+        sport = by_espn_game(str(entry.get("abbrev", "")).lower())
+        if (preference.get("type") or {}).get("code") != "fantasy" or sport is None:
             continue
         meta = entry.get("entryMetadata") or {}
         group = (entry.get("groups") or [None])[0] or {}
@@ -97,6 +100,7 @@ def _fan_entries(payload: dict) -> list[dict]:
         except (KeyError, TypeError, ValueError):
             continue
         entries.append({
+            "sport": sport.key,
             "league_id": league_id,
             "season": season,
             "espn_team_id": espn_team_id,
@@ -111,7 +115,7 @@ def _fan_entries(payload: dict) -> list[dict]:
 
 
 def espn_fan_teams(payload: dict) -> list[EspnAccountTeam]:
-    """The account's fantasy basketball teams, newest season first."""
+    """The account's fantasy teams, newest season first."""
     teams = [
         EspnAccountTeam(**{k: v for k, v in entry.items() if k != "lobby"})
         for entry in _fan_entries(payload)
@@ -119,21 +123,23 @@ def espn_fan_teams(payload: dict) -> list[EspnAccountTeam]:
     return sorted(teams, key=lambda t: (-t.season, t.league_name or "", t.espn_team_id))
 
 
-def _probe_leagues(payload: dict) -> list[tuple[int, int]]:
-    """(season, league_id) pairs to read when confirming cookies: one per league,
+def _probe_leagues(payload: dict) -> list[tuple[str, int, int]]:
+    """(sport, season, league_id) of the leagues to read when confirming cookies: one per league,
     the account's own leagues before public draft lobbies, newest season first."""
-    seen: set[tuple[int, int]] = set()
-    order: list[tuple[int, int]] = []
+    seen: set[tuple[str, int, int]] = set()
+    order: list[tuple[str, int, int]] = []
     for entry in sorted(_fan_entries(payload), key=lambda e: (e["lobby"], -e["season"])):
-        key = (entry["season"], entry["league_id"])
+        key = (entry["sport"], entry["season"], entry["league_id"])
         if key not in seen:
             seen.add(key)
             order.append(key)
     return order[:MAX_LEAGUE_PROBES]
 
 
-def _team_keys(league_id: Any, espn_team_id: Any, team_name: Optional[str]) -> list[tuple]:
+def _team_keys(sport: Optional[str], league_id: Any, espn_team_id: Any, team_name: Optional[str]) -> list[tuple]:
     """How a Court Vision team and an ESPN team are recognized as the same one.
+
+    Its sport first: ESPN numbers each sport's leagues on their own.
 
     ESPN's team id inside the league when known -- it survives renames -- and
     the name otherwise. No season: Court Vision's own identity for a team is
@@ -141,11 +147,12 @@ def _team_keys(league_id: Any, espn_team_id: Any, team_name: Optional[str]) -> l
     same team ESPN now lists under the league's renewal. Whether that team is
     on the renewal's season yet is `_mark_tracked`'s question.
     """
+    league = (sport or "nba", league_id)
     keys: list[tuple] = []
     if espn_team_id is not None:
-        keys.append(("id", league_id, espn_team_id))
+        keys.append(("id", *league, espn_team_id))
     if team_name and team_name.strip():
-        keys.append(("name", league_id, team_name.strip()))
+        keys.append(("name", *league, team_name.strip()))
     return keys
 
 
@@ -170,9 +177,9 @@ async def _check_espn_cookies(espn_s2: str, swid: str) -> tuple[CookieVerdict, d
     if fan.get("anon") is True:
         return "refused", fan
 
-    for season, league_id in _probe_leagues(fan):
+    for sport, season, league_id in _probe_leagues(fan):
         try:
-            settings = await EspnService.fetch_league_settings(espn_s2, swid, season, league_id)
+            settings = await EspnService.fetch_league_settings(espn_s2, swid, season, league_id, get_sport(sport))
         except ProviderAuthError:
             return "refused", fan
         except BadRequestError as exc:
@@ -253,12 +260,12 @@ def _mark_tracked(teams: list[EspnAccountTeam], tracked: list[tuple[int, dict]])
     """
     index: dict[tuple, list[tuple[int, Optional[int]]]] = {}
     for team_id, info in tracked:
-        for key in _team_keys(info.get("league_id"), info.get("espn_team_id"), info.get("team_name")):
+        for key in _team_keys(info.get("sport"), info.get("league_id"), info.get("espn_team_id"), info.get("team_name")):
             index.setdefault(key, []).append((team_id, _season_of(info)))
     marked = []
     for team in teams:
         # ESPN's id before the name: the name is only the fallback when no saved team has the id
-        keys = _team_keys(team.league_id, team.espn_team_id, team.team_name)
+        keys = _team_keys(team.sport, team.league_id, team.espn_team_id, team.team_name)
         group = next((group for group in (index.get(key) for key in keys) if group), [])
         current = next((team_id for team_id, season in group if season is None or season >= team.season), None)
         older = [(season, team_id) for team_id, season in group if season is not None and season < team.season]
@@ -284,7 +291,7 @@ def _adopt_account_teams(user_id: int, connection_id: int, account_teams: list[E
     from cv_core.db.models.teams import Team
 
     account_keys = {
-        key for team in account_teams for key in _team_keys(team.league_id, team.espn_team_id, team.team_name)
+        key for team in account_teams for key in _team_keys(team.sport, team.league_id, team.espn_team_id, team.team_name)
     }
     adopted: list[int] = []
     unlinked = (
@@ -296,7 +303,8 @@ def _adopt_account_teams(user_id: int, connection_id: int, account_teams: list[E
         info = json.loads(team.league_info)
         if info.get("provider", "espn") != "espn":
             continue
-        if not account_keys.intersection(_team_keys(info.get("league_id"), info.get("espn_team_id"), info.get("team_name"))):
+        if not account_keys.intersection(_team_keys(
+                info.get("sport"), info.get("league_id"), info.get("espn_team_id"), info.get("team_name"))):
             continue
         public, _ = credential_service.split_secrets(info)
         team.league_info = json.dumps(public)
@@ -421,9 +429,10 @@ class ConnectionService:
         return ProviderConnectionResp(status=ApiStatus.SUCCESS, message=message, data=view)
 
     @staticmethod
-    async def espn_teams(user_id: int, connection_id: int) -> EspnAccountTeamsResp:
-        """The fantasy basketball teams on a connected ESPN account, as ESPN lists
-        them, each marked with the Court Vision team already tracking it."""
+    async def espn_teams(user_id: int, connection_id: int, sports: Collection[SportKey] = ("nba",)) -> EspnAccountTeamsResp:
+        """The fantasy teams of these sports on a connected ESPN account, as ESPN lists
+        them, each marked with the Court Vision team already tracking it. A sport that
+        isn't on offer yet is left out, so nobody picks a team that can't be added."""
         _require_store()
         secrets = await run_db(
             "connections.load", credential_service.load_provider_tokens,
@@ -434,7 +443,7 @@ class ConnectionService:
 
         fan = await EspnService.fetch_fan(secrets.get("espn_s2", ""), secrets.get("swid", ""))
         tracked = await run_db("connections.tracked_teams", _tracked_espn_teams, user_id)
-        teams = _mark_tracked(espn_fan_teams(fan), tracked)
+        teams = _mark_tracked([t for t in espn_fan_teams(fan) if t.sport in sports and on_offer(t.sport)], tracked)
         return EspnAccountTeamsResp(
             status=ApiStatus.SUCCESS, message=f"Found {len(teams)} ESPN teams", data=teams
         )

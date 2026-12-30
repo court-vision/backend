@@ -70,7 +70,6 @@ from cv_core.db.league_copy import FREE_AGENTS
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN
 from db.base import run_db
-from cv_core.db.models.nba.games import FANTASY_SEASON_TYPES, Game
 from schemas.common import ApiStatus, BaseResponse, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq
 from schemas.roster_transaction import RosterTransactionReq
@@ -117,6 +116,7 @@ from services.past_week_service import NOT_FINISHED, NOT_STORED, PastWeekService
 from services.roster_protection import RosterProtectionService
 from services.roster_transaction_service import RosterTransactionService
 from services.scheduled_pickup_service import ScheduledPickupService
+from services.sports import SportFacts, facts_for, facts_of
 from services.stream_lane_service import StreamLaneService
 from services.streamer_service import StreamerService
 from services.upcoming_week_service import UpcomingWeekService
@@ -303,13 +303,18 @@ def dates_of(week: Week) -> list[date]:
     return [date.fromisoformat(d["date"]) for d in days]
 
 
+def facts_of_week(week: Week) -> SportFacts:
+    """What the week's sport answers."""
+    return facts_for(week.body["week"].get("sport"))
+
+
 def _periods(week: Week) -> list[Optional[int]]:
     """ESPN's number for each day, counted from a board that knows its own."""
-    dates = dates_of(week)
+    dates, facts = dates_of(week), facts_of_week(week)
     for board in week.body["boards"] or ():
         if board and board["scoring_period_id"] is not None and board["nba_date"]:
             at = date.fromisoformat(board["nba_date"])
-            return [board["scoring_period_id"] + (d - at).days for d in dates]
+            return [board["scoring_period_id"] + facts.steps(at, d) for d in dates]
     return [None] * len(dates)
 
 
@@ -324,14 +329,14 @@ def _playing(week: Week) -> bool:
 # ------------------------------- the desk's own facts ------------------------------- #
 
 
-def _games(teams: Sequence[str], start: date, end: date) -> dict[str, list[features.TeamGame]]:
-    """Each team's games from `start` to `end`: who they play, and whether it has tipped."""
+def _games(facts: SportFacts, teams: Sequence[str], days: Sequence[date]) -> dict[str, list[features.TeamGame]]:
+    """Each team's games of these lineup days: who they play, and whether it has started."""
     out: dict[str, list[features.TeamGame]] = {t: [] for t in teams}
-    for g in Game.get_teams_games([t.upper() for t in teams], start, end, FANTASY_SEASON_TYPES):
+    for day, g in facts.team_games([t.upper() for t in teams], days):
         for t in teams:
             if t.upper() in (g.home_team_id, g.away_team_id):
                 home = g.home_team_id == t.upper()
-                out[t].append({"date": g.game_date.isoformat(), "home": home, "status": g.status,
+                out[t].append({"date": day.isoformat(), "home": home, "status": g.status,
                                "opponent": g.away_team_id if home else g.home_team_id})
     return out
 
@@ -368,7 +373,7 @@ async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase,
     teams = sorted({t for t in [*(f.team for f in ask.free_agents), *(f["team"] for f in pool)] if t})
 
     async def games() -> dict[str, list[features.TeamGame]]:
-        return await run_db("week_desk.games", _games, teams, dates[0], dates[-1]) if teams else {}
+        return await run_db("week_desk.games", _games, facts_of_week(week), teams, dates) if teams else {}
 
     lanes, pickups, protected, schedules = await asyncio.gather(
         StreamLaneService.list_for_team(team), ScheduledPickupService.list_for_team(team),
@@ -474,13 +479,16 @@ async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
     """The free agents a market lists: the week's, or a day's. Kept for POOL_TTL_S, as the search
     prices every one of them, and only for the version our copy of the league is at: a player somebody
     else has taken since is on no list."""
+    league_info = await load_owned_league_info(team)
+    if facts_of(league_info).sport.lineup_period == "week":
+        day = None                  # his week is his day: one list, whichever is asked for
     stamp = write_stamp()
     what = f"pool:{'week' if day is None else day}:{await league_reader.version(team)}"
     kept = await week_hold.take(team.user_id, team.team_id, what)
     if kept is not None:
         return kept
     found = await StreamerService.find_streamers(
-        league_info=await load_owned_league_info(team), fa_count=POOL_SIZE, exclude_injured=True,
+        league_info=league_info, fa_count=POOL_SIZE, exclude_injured=True,
         mode=StreamerMode.WEEK if day is None else StreamerMode.DAILY, target_day=day, team_id=team.team_id,
         league_now=await league_reader.read(team))
     rows = [dumped(f) for f in (found.data.streamers if found.data else [])]
@@ -505,6 +513,18 @@ def _market_ask(ask: WeekDeskMarketReq) -> features.PoolAsk:
 def pool_of(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """Free agents as a market lists them, with what the browser compares them by."""
     return {"id": _digest(rows), "rows": rows}
+
+
+def in_week(week: Week, pool: dict[str, Any]) -> dict[str, Any]:
+    """`pool` with its days counted from the matchup's first. A list counts them from the calendar's week, which is the
+    matchup's own but in a football playoff round, where it is one of the round's two."""
+    facts, dates = facts_of_week(week), dates_of(week)
+    if facts.sport.lineup_period != "week" or not dates:
+        return pool
+    ahead = facts.steps(dates[0], facts.today())
+    if ahead <= 0:
+        return pool
+    return pool_of([{**row, "game_days": [d + ahead for d in row["game_days"]]} for row in pool["rows"]])
 
 
 async def weigh(week: Week, facts: features.DeskFacts, pool: Mapping[str, Any], ask: WeekDeskMarketReq,
@@ -546,6 +566,7 @@ async def with_pool(team: OwnedTeamContext, read: Read, ask: Optional[WeekDeskBa
     week, (pool, pool_error) = await asyncio.gather(_week(team, read), listed())
     if isinstance(week, NoWeek):
         return week
+    pool = in_week(week, pool)
     return WithPool(week, await _facts(team, week, ask or WeekDeskBase(), pool["rows"]), pool, pool_error)
 
 

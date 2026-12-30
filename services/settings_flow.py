@@ -40,6 +40,8 @@ from db.base import db, run_db
 from db.models.autopilot import Autopilot
 from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from cv_core.db.models.teams import Team
+from cv_core.db.saved_teams import plays
+from cv_core.sports import NBA
 from schemas.flows import (
     ACCOUNT_SAVE, CALENDAR_LOOK, TEAM_LOOK, Look, SaveSettings, SettingsAnswer, SettingsKind, SettingsRefusal, Timer,
 )
@@ -132,6 +134,9 @@ def write(user_id: int, req: SaveSettings, good_until: Optional[datetime] = None
         if team_id is None or not Team.select().where(Team.team_id == team_id, Team.user_id == user_id).exists():
             return SettingsAnswer(outcome="refused", timed=[], error=SettingsRefusal(
                 status_code=404, error_code="TEAM_NOT_FOUND", message="Team not found"))
+        if req.kind == "dime" and not Team.select().where(Team.team_id == team_id, plays(NBA)).exists():
+            return SettingsAnswer(outcome="refused", timed=[], error=SettingsRefusal(
+                status_code=400, error_code="SPORT_NOT_SUPPORTED", message="Dime only runs basketball teams so far."))
         write_kind = {"team": _team, "team_default": _team_default, "dime": _dime}[req.kind]
         return _saved(user_id, req, write_kind(user_id, team_id, req))
 

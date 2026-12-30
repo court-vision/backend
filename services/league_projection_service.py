@@ -45,12 +45,13 @@ from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
-from cv_core import schedule_service
 from services import fantasy_client, league_overview, live_projection
 from services import league_projection as lp
 from services.league_overview import _int
 from services.fantasy_weeks import NON_STARTING_SLOTS, week_from_calendar
+from services.sports import BASKETBALL, SportFacts, facts_of
 from cv_core.espn_vocab import POSITION_MAP
+from cv_core.sports import NBA, Sport
 
 if TYPE_CHECKING:
     from services.league_reader import LeagueNow
@@ -70,12 +71,12 @@ class LeagueProjectionUnavailable(BadRequestError):
     """The league can't be projected yet (not ESPN, not points)."""
 
 
-def roster_slots(payload: Mapping[str, Any]) -> dict[str, int]:
+def roster_slots(payload: Mapping[str, Any], sport: Sport = NBA) -> dict[str, int]:
     """The league's lineup slots by ESPN name, bench and IR included."""
     counts = (((payload.get("settings") or {}).get("rosterSettings") or {}).get("lineupSlotCounts") or {})
     out: dict[str, int] = {}
     for slot_id, count in counts.items():
-        name = POSITION_MAP.get(_int(slot_id)) if _int(slot_id) is not None else None
+        name = sport.slot_names.get(sid) if (sid := _int(slot_id)) is not None else None
         n = _int(count) or 0
         if name and n > 0:
             out[name] = out.get(name, 0) + n
@@ -95,30 +96,34 @@ def matchup_periods(payload: Mapping[str, Any]) -> dict[int, tuple[int, ...]]:
     return out
 
 
-def dated_calendar() -> Optional[tuple[lp.DatedWeek, ...]]:
+def dated_calendar(facts: SportFacts = BASKETBALL) -> Optional[tuple[lp.DatedWeek, ...]]:
     """The season's calendar weeks with their first day; None when the season has no
     calendar file (which is not a season with no games left)."""
     try:
         return tuple(
             lp.DatedWeek.of(w["start_date"], week_from_calendar(w["matchup_number"], w["game_span"], w["games"]))
-            for w in schedule_service.iter_weeks()
+            for w in facts.weeks()
         )
     except FileNotFoundError:
         return None
 
 
-def settled_scores(payload: Mapping[str, Any]) -> dict[int, float]:
-    """Each team's current-matchup score as ESPN settled it overnight (`totalPoints`,
-    through yesterday). Tonight's points come from our box scores (`tonight_scored`)."""
-    current = _int((payload.get("status") or {}).get("currentMatchupPeriod"))
+def settled_scores(payload: Mapping[str, Any], facts: SportFacts = BASKETBALL) -> dict[int, float]:
+    """Each team's current-matchup score before the lineup day under way: as ESPN settled it overnight
+    (`totalPoints`, through yesterday), or as its scores by scoring period say (`facts.settled`).
+    Tonight's points come from our box scores (`tonight_scored`), or those too (`facts.scored`)."""
+    status = payload.get("status") or {}
+    current, period = _int(status.get("currentMatchupPeriod")), _int(status.get("latestScoringPeriod"))
     out: dict[int, float] = {}
     for m in payload.get("schedule") or []:
         if current is None or _int(m.get("matchupPeriodId")) != current:
             continue
         for side in (m.get("home") or {}, m.get("away") or {}):
-            tid, points = _int(side.get("teamId")), side.get("totalPoints")
+            tid, points = _int(side.get("teamId")), facts.settled(side, period)
+            if points is None:
+                points = side.get("totalPoints")
             if tid is not None and isinstance(points, (int, float)):
-                out[tid] = round(float(points), 1)
+                out[tid] = round(float(points), facts.score_decimals)
     return out
 
 
@@ -148,6 +153,21 @@ def tonight_scored(rosters: list, league_info: LeagueInfo, today: date,
                 continue
             total += score_stat_row(row, scoring)
         out[tid] = round(total, 1)
+    return out
+
+
+def scored_there(payload: Mapping[str, Any], facts: SportFacts) -> dict[int, float]:
+    """`tonight_scored` in a sport whose live scores ESPN sends with the league: each team's points in the
+    lineup day under way."""
+    status = payload.get("status") or {}
+    current, period = _int(status.get("currentMatchupPeriod")), _int(status.get("latestScoringPeriod"))
+    out: dict[int, float] = {}
+    for m in payload.get("schedule") or []:
+        if current is not None and _int(m.get("matchupPeriodId")) == current:
+            for side in (m.get("home") or {}, m.get("away") or {}):
+                tid = _int(side.get("teamId"))
+                if tid is not None:
+                    out[tid] = facts.scored(side, period) or 0.0
     return out
 
 
@@ -239,9 +259,12 @@ def read_live(left: Mapping[str, float], games: Iterable[Any], fresh: set[str]) 
     return {t: v for t, v in left.items() if t in live_teams}
 
 
-async def games_left_today(today: date, now: Optional[datetime] = None) -> Optional[dict[str, float]]:
+async def games_left_today(today: date, now: Optional[datetime] = None, *,
+                           facts: SportFacts = BASKETBALL) -> Optional[dict[str, float]]:
     """`today_left` for the fantasy day, kept to the games with fresh box scores
-    (`read_live`); None when the day's games can't be read."""
+    (`read_live`); None when the day's games can't be read. Another sport answers it itself."""
+    if facts is not BASKETBALL:
+        return await run_db("league_projection.games_left", facts.shares_left, today)
     from schemas.common import ApiStatus
     from services.games_service import GamesService
 
@@ -265,13 +288,14 @@ async def games_left_today(today: date, now: Optional[datetime] = None) -> Optio
     return kept
 
 
-def parse_inputs(payload: Mapping[str, Any], mine: Optional[int]) -> tuple[list, list, list]:
+def parse_inputs(payload: Mapping[str, Any], mine: Optional[int],
+                 facts: SportFacts = BASKETBALL) -> tuple[list, list, list]:
     """(standings, pairings, rosters as (league team id, name, entries)) off one league read."""
     from services.lineup_read_service import parse_espn_lineup
 
     rows = league_overview.standings(payload, mine, categories=False)
     current = _int((payload.get("status") or {}).get("currentMatchupPeriod"))
-    settled = settled_scores(payload)
+    settled = settled_scores(payload, facts)
     standings = [lp.Standing(
         league_team_id=r["league_team_id"], team_name=r["team_name"], rank=r["rank"],
         wins=r["wins"], losses=r["losses"], ties=r["ties"],
@@ -289,31 +313,30 @@ def parse_inputs(payload: Mapping[str, Any], mine: Optional[int]) -> tuple[list,
                                    away_score=away, winner=g.winner))
     rosters = []
     for r in rows:
-        parsed = parse_espn_lineup(dict(payload), team_name="", espn_team_id=r["league_team_id"])
+        parsed = parse_espn_lineup(dict(payload), team_name="", espn_team_id=r["league_team_id"], sport=facts.sport)
         rosters.append((r["league_team_id"], r["team_name"], parsed.entries))
     return standings, pairings, rosters
 
 
-def value_players(rosters: list, today: date):
+def value_players(rosters: list, today: date, facts: SportFacts = BASKETBALL):
     """Every rostered player as a ProjPlayer: one the morning's snapshot doesn't carry plays no
-    games (the engine prices whom it carries now, `projected` is the snapshot's word). Sync: runs
-    through run_db."""
-    from services.providers.identity import nba_ids_by_espn_id
-
+    games (the engine prices whom it carries now, `projected` is the snapshot's word; the snapshot is
+    basketball's, and in another sport the engine has the only word). Sync: runs through run_db."""
     espn_ids = sorted({e.player_id for _, _, entries in rosters for e in entries})
-    nba_ids = nba_ids_by_espn_id(espn_ids)
-    snapshot = live_projection.load(settings.nba_season, today)
+    nba_ids = facts.player_ids(espn_ids)
+    names = facts.sport.slot_names
+    snapshot = live_projection.load(settings.nba_season, today) if facts is BASKETBALL else None
     live = snapshot.players if snapshot is not None else {}
 
     out = []
     for tid, name, entries in rosters:
         players = []
         for e in entries:
-            slots = frozenset(POSITION_MAP[s] for s in e.eligible_slot_ids if POSITION_MAP.get(s))
+            slots = frozenset(names[s] for s in e.eligible_slot_ids if names.get(s))
             nba = nba_ids.get(e.player_id)
             row = live.get(nba) if nba is not None else None
             espn_team = e.pro_team if e.pro_team and e.pro_team != "FA" else None
-            slot = POSITION_MAP.get(e.lineup_slot_id)
+            slot = names.get(e.lineup_slot_id)
             if row is not None:
                 players.append(lp.ProjPlayer(
                     name=e.name, team=row.team or espn_team, slots=slots, player_id=nba,
@@ -322,20 +345,20 @@ def value_players(rosters: list, today: date):
             else:
                 players.append(lp.ProjPlayer(
                     name=e.name, team=espn_team, slots=slots, player_id=nba,
-                    projected=False, slot=slot, espn_id=e.player_id,
+                    projected=facts is not BASKETBALL, slot=slot, espn_id=e.player_id,
                 ))
         out.append(lp.Roster(league_team_id=tid, team_name=name, players=tuple(players)))
     return tuple(out), snapshot
 
 
 def notes_for(result: features.LeagueProjection, snapshot_as_of: Optional[date], mine: Optional[int],
-              divisions: int = 1, tiebreaker: Optional[str] = None) -> list[str]:
+              divisions: int = 1, tiebreaker: Optional[str] = None, sport: Sport = NBA) -> list[str]:
     notes = []
     gaps = [w for w in result["incomplete_weeks"]
             if any(w in m["weeks"] and m["status"] != "final" for m in result["matchups"])]
     if gaps:
         weeks = " and ".join(str(w) for w in gaps) if len(gaps) <= 2 else ", ".join(str(w) for w in gaps)
-        notes.append(f"The calendar is missing games in week{'s' if len(gaps) > 1 else ''} {weeks} that the NBA "
+        notes.append(f"The calendar is missing games in week{'s' if len(gaps) > 1 else ''} {weeks} that the {sport.league} "
                      "hasn't scheduled yet, so every roster is undercounted there; the weekly averages leave "
                      "them out.")
     if snapshot_as_of is None:
@@ -370,7 +393,7 @@ async def read_points_league(league_info: LeagueInfo, *, league_now: Optional[Le
 
     ensure_espn(league_info)
     payload = league_now.payload if league_now is not None else await EspnService.fetch_league(
-        league_info, [*league_overview.LEAGUE_VIEWS, league_overview.ROSTER_VIEW])
+        league_info, [*league_overview.LEAGUE_VIEWS, league_overview.ROSTER_VIEW, *facts_of(league_info).score_views])
     if league_overview.league_format(payload) != "points":
         raise LeagueProjectionUnavailable(
             "LEAGUE_PROJECTION_POINTS_ONLY", "League projections are for points leagues for now; "
@@ -393,6 +416,7 @@ class LeagueRead:
     today: date
     tiebreaker: Optional[str]
     divisions: int
+    facts: SportFacts = BASKETBALL
 
 
 async def read_league(league_info: LeagueInfo, today: date, *,
@@ -401,6 +425,7 @@ async def read_league(league_info: LeagueInfo, today: date, *,
     read already made with `read_points_league`."""
     from services.espn_service import EspnService
 
+    facts = facts_of(league_info)
     payload = payload if payload is not None else await read_points_league(league_info)
     me = EspnService.resolve_team(league_info, payload.get("teams") or [])
     mine = _int(me.get("id")) if me else None
@@ -412,30 +437,32 @@ async def read_league(league_info: LeagueInfo, today: date, *,
 
     rule = sched.get("playoffSeedingRule")
     tiebreaker = league_overview.TIEBREAKERS.get(str(rule), str(rule).lower()) if rule else None
-    standings, pairings, entries = parse_inputs(payload, mine)
+    standings, pairings, entries = parse_inputs(payload, mine, facts)
     if any(p.matchup == current and (p.home_score is None or (p.away is not None and p.away_score is None))
            for p in pairings):
         # a side without its score so far would skew the matchup and the odds, so no projection
         raise ProviderError("espn", "ESPN didn't send this matchup's scores so far; try again in a minute",
                             error_code="LEAGUE_PROJECTION_NO_SETTLED_SCORE")
-    rosters, snapshot = await run_db("league_projection.values", value_players, entries, today)
-    weeks = await run_db("league_projection.calendar", dated_calendar)
+    rosters, snapshot = await run_db("league_projection.values", value_players, entries, today, facts)
+    weeks = await run_db("league_projection.calendar", dated_calendar, facts)
     if weeks is None:
         raise ServiceUnavailableError("LEAGUE_PROJECTION_NO_CALENDAR",
                                       "The season calendar isn't loaded, so the league can't be projected")
     # tonight's points as scored, and today only what's left of each game; else the settled
     # score with today whole
-    left = await games_left_today(today)
+    left = await games_left_today(today, facts=facts)
     tonight = None
-    if left is not None:
+    if left is not None and facts is not BASKETBALL:
+        tonight = scored_there(payload, facts)
+    elif left is not None:
         tonight = await run_db("league_projection.tonight", tonight_scored, entries, league_info, today,
                                frozenset(left)) if left else {}
     live = None
     if tonight is not None:
         settled = {s: v for p in pairings if p.matchup == current
                    for s, v in ((p.home, p.home_score), (p.away, p.away_score)) if s is not None}
-        live = with_live_scores(pairings, {t: round(v + tonight.get(t, 0.0), 1) for t, v in settled.items()
-                                           if v is not None}, current)
+        live = with_live_scores(pairings, {t: round(v + tonight.get(t, 0.0), facts.score_decimals)
+                                           for t, v in settled.items() if v is not None}, current)
     if live is not None:
         pairings = live
     else:
@@ -443,22 +470,20 @@ async def read_league(league_info: LeagueInfo, today: date, *,
     league = lp.League(
         rosters=rosters, standings=tuple(standings), schedule=tuple(pairings),
         periods=matchup_periods(payload), current_matchup=current, regular_season_matchups=regular,
-        playoff_teams=playoff_teams, roster_slots=roster_slots(payload),
+        playoff_teams=playoff_teams, roster_slots=roster_slots(payload, facts.sport),
         mine=mine, reseed=bool(sched.get("playoffReseed")), today_left=left,
     )
     # the same runs for the same league on the same day, so a reload doesn't move the odds
     seed = zlib.crc32(f"{league_info.league_id}:{league_info.year}:{today.isoformat()}".encode())
     return LeagueRead(payload=payload, league=league, weeks=weeks, snapshot=snapshot, entries=entries, seed=seed,
-                      today=today, tiebreaker=tiebreaker, divisions=len(sched.get("divisions") or []) or 1)
+                      today=today, tiebreaker=tiebreaker, divisions=len(sched.get("divisions") or []) or 1, facts=facts)
 
 
 async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = None,
                             runs: int = lp.SIMULATIONS, league_now: Optional[LeagueNow] = None) -> dict[str, Any]:
     """The league projected for one of the user's ESPN teams (see the module docstring)."""
-    from services.matchup_days import fantasy_today
-
     payload = await read_points_league(league_info, league_now=league_now)
-    today = today or fantasy_today()
+    today = today or facts_of(league_info).today()
     read = await read_league(league_info, today, payload=payload)
     league, rosters = read.league, read.league.rosters
     left, mine, tiebreaker = league.today_left, league.mine, read.tiebreaker
@@ -482,7 +507,7 @@ async def league_projection(league_info: LeagueInfo, *, today: Optional[date] = 
         "lineup_slots": {k: v for k, v in league.roster_slots.items() if k not in ("BE", "IR")},
         **shown(result),
         "notes": notes_for(result, date.fromisoformat(as_of), mine,
-                           divisions=read.divisions, tiebreaker=tiebreaker),
+                           divisions=read.divisions, tiebreaker=tiebreaker, sport=read.facts.sport),
     }
 
 
@@ -491,8 +516,10 @@ async def league_request(league: lp.League, weeks: Sequence[lp.DatedWeek], today
                          free_agents: Sequence[lp.ProjPlayer] = ()) -> features.LeagueRequest:
     """The league as the features service takes it, under its own weights (`fantasy_client.league_request`)."""
     weights = await run_db("league_projection.weights", fantasy_client.league_weights, league_info)
+    paid = None if facts_of(league_info) is BASKETBALL else await run_db(
+        "league_projection.paid", fantasy_client.league_paid, league_info)
     return fantasy_client.league_request(league, weeks, today, weights, seed=seed, runs=runs,
-                                         free_agents=free_agents)
+                                         free_agents=free_agents, paid=paid)
 
 
 async def rust_answer[Takes, Answers](route: Route[Takes, Answers], body: Takes, league_info: LeagueInfo, *,

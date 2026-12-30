@@ -13,7 +13,7 @@ The Yahoo row is what is built today.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Optional
 
 from cv_core.errors import BadRequestError
@@ -52,6 +52,23 @@ ESPN_CAPABILITIES = ProviderCapabilities(
     draft_sync=True,
     draft_import=True,
 )
+
+# A football league is read, and nothing is sent to it yet
+ESPN_FOOTBALL_CAPABILITIES = replace(
+    ESPN_CAPABILITIES,
+    lineup_write=False,
+    transactions=False,
+    daily_lineups=False,
+    draft_sync=False,
+    draft_import=False,
+)
+
+
+
+def espn_capabilities(sport: str = "nba") -> ProviderCapabilities:
+    """What ESPN's leagues of a sport can do here."""
+    return ESPN_CAPABILITIES if sport == "nba" else ESPN_FOOTBALL_CAPABILITIES
+
 
 YAHOO_CAPABILITIES = ProviderCapabilities(
     lineup_read=False,

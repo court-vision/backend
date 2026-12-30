@@ -68,8 +68,9 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from pydantic import ValidationError
 
-from api.deps import OwnedTeamContext
+from api.deps import OwnedTeamContext, sport_played
 from cv_core.logging import get_logger
+from cv_core.sports import NBA, Sport
 from db.base import run_db
 from schemas.common import ApiStatus
 from schemas.team_activity import (
@@ -85,6 +86,7 @@ from schemas.team_activity import (
 from services.espn_transactions import Transaction
 from services.lineup_editor_service import _slot_name
 from services.scheduled_pickup_service import to_schema as pickup_schema
+from services.sports import SportFacts, facts_for
 from services.stream_lane_service import event_schema
 
 log = get_logger(__name__)
@@ -117,7 +119,6 @@ ESPN_HOW = {"FREEAGENT": "free_agent", "WAIVER": "waiver", "ROSTER": "roster", "
 ESPN_DONE = "EXECUTED"
 # Days past today read for lineups set ahead on ESPN (they are filed under the day they are for)
 AHEAD_DAYS = 6
-BENCH_SLOT, IR_SLOT = 12, 13
 
 
 @dataclass(frozen=True)
@@ -135,6 +136,7 @@ class Found:
     lanes: Mapping[int, str] = field(default_factory=dict)                     # lane id -> whose spot it streams
     espn: Sequence[Transaction] = ()             # ESPN's own list for the team over the window, when asked
     espn_days: Mapping[int, date] = field(default_factory=dict)                # ESPN day -> its date
+    sport: Sport = NBA                           # whose slots the moves name
 
 
 def _aware(value: datetime) -> datetime:
@@ -144,7 +146,7 @@ def _aware(value: datetime) -> datetime:
 # ------------------------------- the read ------------------------------- #
 
 
-def _read(team_id: int, since: datetime) -> Found:
+def _read(team_id: int, since: datetime, facts: SportFacts) -> Found:
     from db.models.autopilot import AiCheckin, AutopilotAction
     from cv_core.db.models.nba.players import Player
     from cv_core.db.models.notifications import NotificationLog
@@ -195,7 +197,7 @@ def _read(team_id: int, since: datetime) -> Found:
             espn_ids.add(p.drop_player_id)
     for e in lane_events:
         espn_ids.update(i for i in (e.add_player_id, e.drop_player_id, e.projected_player_id) if i)
-    names = _names(sorted(espn_ids))
+    names = facts.named(sorted(espn_ids))
     trigger_ids = sorted({w.trigger_player_id for w in writes if w.trigger_player_id})
     triggers = ({r.id: r.name for r in Player.select(Player.id, Player.name).where(Player.id.in_(trigger_ids))}
                 if trigger_ids else {})
@@ -208,37 +210,28 @@ def _read(team_id: int, since: datetime) -> Found:
 
     return Found(writes=writes, pickups=pickups, lane_events=lane_events, checkins=checkins, emails=emails,
                  tallies=_tallies([c.id for c in checkins]), conversations=conversations, names=names,
-                 triggers=triggers, lanes=lanes)
-
-
-def _names(espn_ids: Sequence[int]) -> dict[int, tuple[Optional[int], str]]:
-    """ESPN id -> (NBA id, name), for the players nba.players knows."""
-    from cv_core.db.models.nba.players import Player
-
-    if not espn_ids:
-        return {}
-    return {r.espn_id: (r.id, r.name)
-            for r in Player.select(Player.id, Player.espn_id, Player.name).where(Player.espn_id.in_(list(espn_ids)))}
+                 triggers=triggers, lanes=lanes, sport=facts.sport)
 
 
 # ------------------------------- the rules (pure) ------------------------------- #
 
 
-def _move(kind: str, raw: Mapping[str, Any], names: Mapping[int, tuple[Optional[int], str]]) -> Optional[ActivityMove]:
+def _move(kind: str, raw: Mapping[str, Any], names: Mapping[int, tuple[Optional[int], str]],
+          sport: Sport = NBA) -> Optional[ActivityMove]:
     espn_id = raw.get("player_id") if isinstance(raw.get("player_id"), int) else None
     known = names.get(espn_id) if espn_id is not None else None
     name = raw.get("name") or (known[1] if known else None) or (str(espn_id) if espn_id is not None else None)
     action = raw.get("action") if kind == "transaction" else (raw.get("role") or "shift")
     if name is None or action not in MOVE_ACTIONS:
         return None
-    slots = ({"from_slot": _slot(raw.get("from_slot_id")), "to_slot": _slot(raw.get("to_slot_id"))}
+    slots = ({"from_slot": _slot(raw.get("from_slot_id"), sport), "to_slot": _slot(raw.get("to_slot_id"), sport)}
              if kind == "lineup" else {})
     return ActivityMove(player_id=espn_id, nba_player_id=known[0] if known else None, name=name, action=action,
                         note=raw.get("note") if kind == "lineup" else None, **slots)
 
 
-def _slot(slot_id: Any) -> Optional[str]:
-    return _slot_name(slot_id) if isinstance(slot_id, int) else None
+def _slot(slot_id: Any, sport: Sport) -> Optional[str]:
+    return _slot_name(slot_id, sport) if isinstance(slot_id, int) else None
 
 
 def _count(value: Any) -> int:
@@ -329,19 +322,19 @@ def espn_split(found: Found) -> tuple[list[Transaction], int, dict[str, int]]:
     return shown, ours, left_out
 
 
-def _espn_move(item: Any, names: Mapping[int, tuple[Optional[int], str]]) -> ActivityMove:
+def _espn_move(item: Any, names: Mapping[int, tuple[Optional[int], str]], sport: Sport = NBA) -> ActivityMove:
     known = names.get(item.player_id)
     if item.kind == "lineup":
         # Off the bench into a seat is a start, a seat to the bench a sit; IR and a trade of
         # seats stay a shift, which the slots say
-        seats = (item.from_slot_id, item.to_slot_id)
-        action = ("shift" if None in seats or IR_SLOT in seats or BENCH_SLOT not in seats or seats[0] == seats[1]
-                  else "start" if seats[0] == BENCH_SLOT else "bench")
+        seats, bench = (item.from_slot_id, item.to_slot_id), sport.bench_slot_id
+        action = ("shift" if None in seats or sport.ir_slot_id in seats or bench not in seats or seats[0] == seats[1]
+                  else "start" if seats[0] == bench else "bench")
     else:
         action = item.kind
     return ActivityMove(player_id=item.player_id, nba_player_id=known[0] if known else None,
                         name=known[1] if known else str(item.player_id), action=action,
-                        from_slot=_slot(item.from_slot_id), to_slot=_slot(item.to_slot_id))
+                        from_slot=_slot(item.from_slot_id, sport), to_slot=_slot(item.to_slot_id, sport))
 
 
 def is_change(entry: ActivityEntry) -> bool:
@@ -370,7 +363,7 @@ def entries_of(found: Found, *, now: datetime, limit: int = DEFAULT_LIMIT,
         in_flight = w.status == "failed" and w.error == IN_FLIGHT
         if in_flight and now - at < IN_FLIGHT_GRACE:
             continue
-        moves = [m for m in (_move(w.kind, raw, found.names) for raw in (w.moves or [])
+        moves = [m for m in (_move(w.kind, raw, found.names, found.sport) for raw in (w.moves or [])
                              if isinstance(raw, dict)) if m is not None]
         entry = _entry(f"w:{w.id}", lambda: ActivityEntry(
             id=f"w:{w.id}", at=at, nba_date=w.nba_date, by=SOURCE_BY[w.source], kind="write",
@@ -423,7 +416,7 @@ def entries_of(found: Found, *, now: datetime, limit: int = DEFAULT_LIMIT,
         out.append(_entry(f"x:{t.id}", lambda: ActivityEntry(
             id=f"x:{t.id}", at=t.at, nba_date=found.espn_days.get(t.scoring_period_id), by="espn", kind="espn",
             espn=ActivityEspn(transaction_id=t.id, how=ESPN_HOW[t.type],
-                              moves=[_espn_move(i, found.names) for i in t.items]))))
+                              moves=[_espn_move(i, found.names, found.sport) for i in t.items]))))
 
     entries = [entry for entry in out if entry is not None and (not changes or is_change(entry))]
     entries.sort(key=lambda entry: (entry.at, entry.id), reverse=True)
@@ -441,21 +434,20 @@ class EspnSide:
     read: bool = True
 
 
-async def _espn_side(team: OwnedTeamContext, *, since: datetime, now: datetime) -> Optional[EspnSide]:
+async def _espn_side(team: OwnedTeamContext, facts: SportFacts, *, since: datetime, now: datetime) -> Optional[EspnSide]:
     """The team's part of ESPN's transaction list for the window. None when the team has no
     ESPN side to read (another provider's, another season's). Never raises: whatever goes
     wrong costs ESPN's side only, and is said (`read` false)."""
     from api.deps import load_owned_league_info
     from cv_core.nba_calendar import fantasy_day
     from schemas.common import FantasyProvider
-    from cv_core import schedule_service
     from services import espn_transactions, league_reader
 
     try:
         league_info = await load_owned_league_info(team)
         if league_info.provider != FantasyProvider.ESPN:
             return None
-        bounds = schedule_service.get_season_bounds()
+        bounds = facts.calendar.bounds()
         if int(league_info.year) != bounds.espn_year:
             return None
         if league_info.espn_team_id is None:
@@ -463,19 +455,19 @@ async def _espn_side(team: OwnedTeamContext, *, since: datetime, now: datetime) 
             log.info("team_activity_espn_no_team_id", team_id=team.team_id)
             return EspnSide(read=False)
 
-        def period_of(stamp: datetime) -> int:
-            return (fantasy_day(stamp) - bounds.opening_night).days + 1
+        def period_on(day: date) -> int:
+            return facts.steps(bounds.opening_night, facts.sport.lineup_day(day)) + 1
 
-        today = period_of(now)
-        last = (bounds.regular_season_end - bounds.opening_night).days + 1
-        periods = range(max(1, period_of(since)), min(today + AHEAD_DAYS, last) + 1)
+        today, last = period_on(fantasy_day(now)), period_on(bounds.regular_season_end)
+        ahead = period_on(fantasy_day(now) + timedelta(days=AHEAD_DAYS))
+        periods = range(max(1, period_on(fantasy_day(since))), min(ahead, last) + 1)
         listed, read = await espn_transactions.read_days(league_info, periods, today=today,
                                                          version=await league_reader.version(team))
         # A write just before the window's start isn't among the rows read, so a transaction in
         # the window's first minutes can't be told from ours: left out
         mine = [t for t in listed
                 if t.team_id == league_info.espn_team_id and since + JOIN_WINDOW <= t.at <= now + JOIN_WINDOW]
-        days = {p: bounds.opening_night + timedelta(days=p - 1) for p in {t.scoring_period_id for t in mine}}
+        days = {p: facts.day_of(p) for p in {t.scoring_period_id for t in mine}}
         return EspnSide(transactions=mine, days=days, read=read)
     except Exception as exc:
         log.warning("team_activity_espn_failed", team_id=team.team_id, error=f"{type(exc).__name__}: {exc}")
@@ -492,15 +484,16 @@ class TeamActivityService:
                        espn: bool = False, changes: bool = False, now: Optional[datetime] = None) -> TeamActivityResp:
         now = now or datetime.now(timezone.utc)
         since = now - timedelta(days=days)
-        rows = run_db("team_activity.read", _read, team.team_id, since)
+        facts = facts_for(sport_played(team))
+        rows = run_db("team_activity.read", _read, team.team_id, since, facts)
         side: Optional[EspnSide] = None
         if espn:
-            found, side = await asyncio.gather(rows, _espn_side(team, since=since, now=now))
+            found, side = await asyncio.gather(rows, _espn_side(team, facts, since=since, now=now))
         else:
             found = await rows
         if side is not None and side.transactions:
             unnamed = sorted({i.player_id for t in side.transactions for i in t.items} - set(found.names))
-            names = await run_db("team_activity.espn_names", _names, unnamed) if unnamed else {}
+            names = await run_db("team_activity.espn_names", facts.named, unnamed) if unnamed else {}
             found = replace(found, espn=side.transactions, espn_days=side.days, names={**found.names, **names})
         if side is not None:
             shown, ours, left_out = espn_split(found)

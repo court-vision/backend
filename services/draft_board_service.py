@@ -90,7 +90,7 @@ from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
 from services.scoring.points import DEFAULT_POINTS
 from services.scoring.pool import baseline_season, load_baseline_pool
-from services.scoring.providers.espn_settings import POSITION_ID_MAP
+from cv_core.sports import NBA
 from cv_core.espn_vocab import POSITION_MAP
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -532,7 +532,7 @@ class DraftBoardService:
         """
         out: dict[int, str] = {}
         for pid, market in facts.market.items():
-            name = POSITION_ID_MAP.get(market.get("default_position_id") or 0)
+            name = NBA.position(market.get("default_position_id"))
             if name:
                 out[pid] = name
         return out

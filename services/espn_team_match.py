@@ -9,6 +9,16 @@ import json
 from typing import Optional
 
 
+def team_identifier(sport: Optional[str], league_id: object, team_name: Optional[str]) -> str:
+    """How adding the same team again is recognised: its league and its name.
+
+    ESPN numbers each sport's leagues on their own, so another sport's say which it is; basketball's
+    stay as they were saved before there was one.
+    """
+    league = f"{league_id}{team_name or ''}"
+    return league if sport in (None, "", "nba") else f"{sport}:{league}"
+
+
 def persist_espn_identity(team_id: int, espn_team_id: Optional[int], team_name: Optional[str]) -> bool:
     """Record ESPN's team id and current name on the STORED json (never the hydrated copy).
 
@@ -29,7 +39,7 @@ def persist_espn_identity(team_id: int, espn_team_id: Optional[int], team_name: 
     name = (team_name or "").strip()
     if name and stored.get("team_name") != name:
         stored["team_name"] = name
-        team.team_identifier = str(stored.get("league_id", "")) + name
+        team.team_identifier = team_identifier(stored.get("sport"), stored.get("league_id", ""), name)
         fields.append(Team.team_identifier)
     if stored == before:
         return False

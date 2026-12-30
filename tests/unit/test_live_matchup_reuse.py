@@ -50,7 +50,7 @@ GUARD, WING, CENTER = 101, 102, 103          # ESPN ids
 
 
 def line(espn_id: int, fpts: int, age: float = 1.0, status: int = 2) -> SimpleNamespace:
-    """A player's row of nba.live_player_stats as `_live_stat_snapshot` hands it over."""
+    """A player's row of nba.live_player_stats as `Basketball.live_rows` hands it over."""
     return SimpleNamespace(
         player_id=espn_id - 100, espn_id=espn_id, name_normalized=f"p{espn_id}", game_status=status,
         game_clock="PT04M41.00S", period=2, last_updated=NOW - timedelta(seconds=age), fpts=fpts,
@@ -79,8 +79,8 @@ class Desk:
         async def run_db(name, fn, *args):
             if fn.__name__ == "_baseline_snapshot":
                 return None
-            if fn.__name__ == "_live_stat_maps":
-                return dict(self.lines), {}
+            if fn.__name__ == "_live_rows":
+                return dict(self.lines)
             assert fn.__name__ == "resolve_scoring_for_team"
             return resolve_scoring(None)
 

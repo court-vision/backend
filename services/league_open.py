@@ -18,6 +18,7 @@ from typing import Optional, TypeGuard
 
 from core import guests
 from core.settings import settings
+from cv_core.sports import NBA, sport_of
 from schemas.flows import LEAGUE_OPEN, OpenLeague
 from schemas.league import LeagueSummary
 from services import flows_client
@@ -32,8 +33,10 @@ _telling: set[asyncio.Task] = set()
 
 
 def has_copy(league: Optional[LeagueSummary]) -> TypeGuard[LeagueSummary]:
-    """Whether it is one we keep a copy of, for whoever is asking: this season's ESPN leagues, and no guest's."""
-    return league is not None and league.provider == "espn" and league.season == settings.espn_year and not guests.asking()
+    """Whether it is one we keep a copy of, for whoever is asking: this season's ESPN basketball leagues, and no guest's.
+    The data platform's looks read basketball's alone so far."""
+    return (league is not None and league.provider == "espn" and sport_of(league) is NBA
+            and league.season == settings.espn_year and not guests.asking())
 
 
 def opened(league: Optional[LeagueSummary]) -> None:

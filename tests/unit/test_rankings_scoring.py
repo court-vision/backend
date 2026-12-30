@@ -35,8 +35,8 @@ NINE_CAT = [
 def _league(**overrides):
     """A League-shaped row, as stored (categories are JSONB dicts)."""
     base = dict(
-        id=3, provider="espn", provider_league_id="99", season=2027, name="Dunk Dynasty",
-        scoring_type="points", category_win_mode=None, categories=[], point_weights={"pts": 2.0},
+        id=3, provider="espn", sport="nba", provider_league_id="99", season=2027, name="Dunk Dynasty",
+        scoring_type="points", category_win_mode=None, categories=[], point_weights={"pts": 2.0}, position_weights={},
         matchup_periods={}, roster_slots={}, position_limits={}, draft_settings={}, raw_settings={"_sync": {"unsupported": [], "warnings": []}},
         settings_synced_at=date(2026, 8, 24), settings_synced=True,
     )
