@@ -52,6 +52,11 @@ def test_the_facts_about_leagues_stand_together():
     assert {name for name, in as_the_owner("SELECT tablename FROM pg_tables WHERE schemaname = 'league'")} == set(THE_LEAGUE_S)
 
 
+def test_features_reads_every_sport_s_facts():
+    assert as_the_owner("SELECT relname FROM pg_class WHERE relnamespace = 'nfl'::regnamespace AND relkind = 'r' "
+                        "AND NOT has_table_privilege('features', oid, 'SELECT')") == []
+
+
 def test_every_table_has_its_one_writer():
     """In every schema there is, so a new one without its grants fails here by itself, and so does a table made in another
     way than by a migration. `ops` is moxie's, `stats_s2` holds old names, and `public` is yoyo's."""
@@ -68,5 +73,4 @@ def test_every_table_has_its_one_writer():
 
 def test_what_features_may_do():
     assert as_the_owner("SELECT has_schema_privilege('features', 'usr', 'USAGE'), has_schema_privilege('features', 'league', 'USAGE'), "
-                        "has_table_privilege('features', 'nba.players', 'SELECT'), "
-                        "has_table_privilege('features', 'nfl.players', 'SELECT')") == [(False, False, True, True)]
+                        "has_table_privilege('features', 'nba.players', 'SELECT')") == [(False, False, True)]
