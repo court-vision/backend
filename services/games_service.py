@@ -4,23 +4,24 @@ Service for game-related operations.
 Today's slate carries each game's live score, status, period and clock. They
 come from the live pipeline's newest score snapshot of the game
 (nba.live_game_score_snapshots), which is the game as its live box score had it
-within the last 15 seconds. They used to be read from the NBA's scoreboard file
+within the last few seconds. They used to be read from the NBA's scoreboard file
 on every request, and that file moves about once in ten minutes (the median
 gap between changes was 600 s in every game of 2026-11-09), so the slate still
 showed a tip time for minutes after the tip and held each score for ten.
 
-The scoreboard is still asked when the snapshots cannot answer: before the
-pipeline's window opens there are none, and one that has stopped moving for a
-game not yet final means the pipeline is not running. Then each game takes
-whichever of the two is further along. Neither is taken over a stored row that
+The scoreboard is still asked when the snapshots cannot answer: a game that
+should have begun has none, or one that has stopped moving with the game not
+yet final, which means the pipeline is not reading it. Then each game takes
+whichever of the two is further along. Before a game's own tip there is nothing
+to ask: the pipeline starts on each game half an hour before it. Neither is taken over a stored row that
 is further along than both: a final the game log has written since stands.
 
 Today's slate also says how old the newest of those snapshots is (`live_age_ms`,
 core/live_age.py), so a screen can time its next read to the next write.
 """
 
-from collections.abc import Mapping
-from datetime import date, datetime
+from collections.abc import Iterable, Mapping
+from datetime import date, datetime, time, timezone
 
 
 from cv_core.schedule_service import get_upcoming_games_on_date
@@ -35,31 +36,42 @@ from schemas.games import GamesOnDateResp, GamesOnDateData, GameInfo
 
 
 # The shared 6 AM ET rule; the alias keeps this module's historical name.
-from cv_core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
+from cv_core.nba_calendar import EASTERN, nba_date_et as _get_nba_today  # noqa: E402
 
 
 _GAME_STATUS_MAP = {1: "scheduled", 2: "in_progress", 3: "final"}
 
-# The live pipeline snapshots every game it reads each 15 s. A game not yet
-# final whose newest snapshot is older than this has gone twelve polls without
-# one: the pipeline is down or cannot read it, and the scoreboard is asked.
+# The live pipeline snapshots every game it reads, every five seconds. A game
+# not yet final whose newest snapshot is older than this has gone 36 reads
+# without one: the pipeline is down or cannot read it, and the scoreboard is asked.
 SNAPSHOT_FRESH_SECONDS = 180
 
 
-def needs_scoreboard(game_ids: list[str], snapshots: Mapping[str, LatestSnapshot], now: datetime) -> bool:
+def needs_scoreboard(games: Iterable[Mapping], snapshots: Mapping[str, LatestSnapshot], now: datetime) -> bool:
     """Whether the stored snapshots leave any of these games without a current word.
 
-    `now` is UTC and naive, like `captured_at`. A final game's snapshot does
-    not age: the pipeline stops reading a game once its final box score is
-    stored, and the last snapshot taken is the final score.
+    `games` are stored ones (`_stored_games`), and `now` is UTC and naive, like
+    `captured_at`. A final game's snapshot does not age: the pipeline stops
+    reading a game once its final box score is stored, and the last snapshot
+    taken is the final score. A game before its tip needs no word at all.
     """
-    for game_id in game_ids:
-        snapshot = snapshots.get(game_id)
+    for game in games:
+        snapshot = snapshots.get(game["game_id"])
+        if (snapshot is None or snapshot.game_status == 1) and _still_ahead(game, now):
+            continue
         if snapshot is None:
             return True
         if snapshot.game_status != 3 and (now - snapshot.captured_at).total_seconds() > SNAPSHOT_FRESH_SECONDS:
             return True
     return False
+
+
+def _still_ahead(game: Mapping, now: datetime) -> bool:
+    """Whether a stored game's tip is yet to come. One with no time set may have begun."""
+    if not game["start_time_et"]:
+        return False
+    tip = datetime.combine(date.fromisoformat(game["game_date"]), time.fromisoformat(game["start_time_et"]))
+    return now < EASTERN.localize(tip).astimezone(timezone.utc).replace(tzinfo=None)
 
 
 def _progress(status, period, home, away) -> tuple[int, int, int]:
@@ -178,7 +190,7 @@ class GamesService:
 
             if stored:
                 scoreboard: dict[str, dict] = {}
-                if today and needs_scoreboard([g["game_id"] for g in stored], snapshots, datetime.utcnow()):
+                if today and needs_scoreboard(stored, snapshots, datetime.utcnow()):
                     from pipelines.extractors.nba_api import NBAApiExtractor
                     try:
                         extractor = NBAApiExtractor()
