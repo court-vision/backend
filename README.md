@@ -211,7 +211,7 @@ refused.
 | `YAHOO_CLIENT_ID` | No | — | Yahoo OAuth app client ID |
 | `YAHOO_CLIENT_SECRET` | No | — | Yahoo OAuth app client secret |
 | `YAHOO_REDIRECT_URI` | No | `http://localhost:8000/v1/internal/yahoo/callback` | Yahoo OAuth redirect URI |
-| `REDIS_URL` | On Railway | — | Shared Redis storage for rate-limit counters (local development falls back to memory) |
+| `REDIS_URL` | On Railway | — | Shared Redis storage for rate-limit counters (local development counts in memory, and so does each worker while Redis can't be reached) |
 | `FRONTEND_URL` | No | `http://localhost:3000` | Frontend URL (used for OAuth redirects) |
 | `NOTIFIER_URL`, `NOTIFIER_TOKEN` | No | — | The notification service ([gofer](https://github.com/court-vision/gofer)'s `notifier`), over private networking on Railway, and the token it takes. It sends every email and push (`services/notifier_client.py`) and has the key that browsers subscribe to pushes with. Unset, nothing is sent and push can't be turned on |
 | `LOG_LEVEL` | No | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
@@ -370,6 +370,12 @@ The `clerk_user_id` is used to look up or lazily create a local `User` row via `
 
 `api.deps.get_db_user` is the one place that takes it, and only for the routes in `core/cv_tokens.py`: everything under `/v1/internal/terminal/`, the list of teams, and Dime. Anywhere else it is a 403 `CV_TOKEN_NOT_ALLOWED` (or a 401, where a route asks Clerk directly). A new route the terminal needs goes under `/v1/internal/terminal/`.
 
+### The iPhone app's key
+
+The app opens Court Vision's `/app/sign-in` page in the system's sign-in sheet, with the hash of a secret it just made (OAuth's shape for an app on a phone, RFC 7636 and 8252). The person says yes there, the page goes to the app's own address with a code, and the app trades the code and the secret at `POST /v1/app/key` for a key (`cva_…`). A code is good once, for two minutes, and is worth nothing without the secret.
+
+`api.deps.signed_in_user` is the one place that takes the key, and only for the routes in `core/app_keys.py`: a new screen's routes are added there, and none is taken away while a version of the app that calls it is in use. Anywhere else it is a 403 `APP_KEY_NOT_ALLOWED`. Keys are kept as hashes in `usr.cv_tokens` beside the terminals' (`kind`), and end the same way.
+
 ### Guests (a league without an account)
 
 Anybody may paste a link to a public ESPN league and look at a team in it. `services/guests.py` gives them a user and a team like everybody else's, marked by a row in `usr.guests`, and a key (`cvg_…`) their browser sends as `Authorization: Bearer`. The database keeps only its hash.
@@ -480,7 +486,7 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
                                               │  reads
                                    ┌──────────▼──────────┐
                                    │     PostgreSQL        │
-                                   │  nba.* + stats_s2.*  │
+                                   │ nba league usr ops   │
                                    └──────────▲──────────┘
                                               │  writes
                                    ┌──────────┴──────────┐

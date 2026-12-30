@@ -12,6 +12,9 @@ Court Vision, signed in there, and the terminal trades the long one for its toke
   unused.
 - What an approved token may then do is core/cv_tokens.py.
 
+The iPhone app signs in another way (services/app_sign_in.py), and its keys are kept here beside the terminals',
+told apart by `kind`: each is a device that the account's person can sign out.
+
 Every function here is one materialized DB operation; call it through `run_db`.
 """
 
@@ -21,7 +24,7 @@ import hashlib
 import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Literal, Optional
 
 from peewee import IntegrityError
 
@@ -45,6 +48,10 @@ USED_EVERY = timedelta(minutes=5)
 CODE_LETTERS = "BCDFGHJKLMNPQRSTVWXZ"
 CODE_LENGTH = 8
 NAME_LENGTH = 60
+
+
+# What is signed in: a terminal (cv) or a phone (the app)
+Kind = Literal["terminal", "app"]
 
 
 @dataclass(frozen=True)
@@ -82,11 +89,11 @@ def clean_code(typed: str) -> str:
     return f"{letters[:4]}-{letters[4:]}" if len(letters) == CODE_LENGTH else typed[:9]
 
 
-def clean_name(name: str) -> str:
-    """The computer's name as the approve page shows it. It comes from whoever started the login,
+def clean_name(name: str, unnamed: str = "A terminal") -> str:
+    """The device's name as the approve page shows it. It comes from whoever started the login,
     so what would break the line or reorder it is dropped."""
     words = "".join(ch if ch.isprintable() else " " for ch in name).split()
-    return " ".join(words)[:NAME_LENGTH].strip() or "A terminal"
+    return " ".join(words)[:NAME_LENGTH].strip() or unnamed
 
 
 def _drop_stale(now: datetime) -> None:
@@ -130,11 +137,16 @@ def claim(device_code: str) -> tuple[str, Optional[str]]:
         if login.status != "approved":
             return login.status, None
         login.delete_instance()
-        new_token = f"{TOKEN_PREFIX}{secrets.token_urlsafe(32)}"
-        row = CvToken.create(user=login.user_id, token_hash=_hash(new_token), name=login.name,
-                             created_at=now, last_used_at=now)
-    log.info("cv_token_issued", user_id=login.user_id, cv_token_id=row.id)
-    return "approved", new_token
+        return "approved", issue(login.user_id, login.name, "terminal", TOKEN_PREFIX)
+
+
+def issue(user_id: int, name: str, kind: Kind, prefix: str) -> str:
+    """A new device's token, once: only its hash is kept."""
+    now = _now()
+    token = f"{prefix}{secrets.token_urlsafe(32)}"
+    row = CvToken.create(user=user_id, token_hash=_hash(token), name=name, kind=kind, created_at=now, last_used_at=now)
+    log.info("cv_token_issued", user_id=user_id, cv_token_id=row.id, kind=kind)
+    return token
 
 
 # ---- The person's side, signed in on Court Vision ----
@@ -171,22 +183,22 @@ def answer(code: str, user_id: int, approve: bool) -> CvLogin:
     return login
 
 
-def tokens(user_id: int) -> list[CvToken]:
-    """The terminals signed in to this account, the newest first."""
+def tokens(user_id: int, kind: Kind = "terminal") -> list[CvToken]:
+    """The terminals, or the phones, signed in to this account, the newest first."""
     return list(CvToken.select()
-                .where((CvToken.user == user_id) & (CvToken.last_used_at > _now() - TOKEN_IDLE))
+                .where((CvToken.user == user_id) & (CvToken.kind == kind) & (CvToken.last_used_at > _now() - TOKEN_IDLE))
                 .order_by(CvToken.created_at.desc(), CvToken.id.desc()))
 
 
-def revoke(token_id: int, user_id: int) -> None:
-    """Sign a terminal out."""
-    gone = CvToken.delete().where((CvToken.id == token_id) & (CvToken.user == user_id)).execute()
+def revoke(token_id: int, user_id: int, kind: Kind = "terminal") -> None:
+    """Sign a terminal, or a phone, out."""
+    gone = CvToken.delete().where((CvToken.id == token_id) & (CvToken.user == user_id) & (CvToken.kind == kind)).execute()
     if not gone:
-        raise NotFoundError("CV_TOKEN_NOT_FOUND", "That terminal is already signed out")
+        raise NotFoundError("CV_TOKEN_NOT_FOUND", f"That {'phone' if kind == 'app' else 'terminal'} is already signed out")
     log.info("cv_token_revoked", user_id=user_id, cv_token_id=token_id)
 
 
-# ---- Every call a signed-in terminal makes ----
+# ---- Every call a signed-in device makes ----
 
 def user_of(token: str) -> Optional[CvUser]:
     """Whose token this is, or None for one that was revoked, went unused or never was."""
@@ -203,6 +215,6 @@ def user_of(token: str) -> Optional[CvUser]:
 
 
 def me(token_id: int) -> Optional[tuple[CvToken, str]]:
-    """This terminal, and the email of the account it is signed in to."""
+    """This device, and the email of the account it is signed in to."""
     row = CvToken.select(CvToken, User).join(User).where(CvToken.id == token_id).first()
     return (row, row.user.email) if row else None

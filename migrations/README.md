@@ -1,9 +1,37 @@
 # Schema migrations
 
-This directory is the **single source of truth for the shared PostgreSQL schema** —
-`usr.*`, `nba.*`, `stats_s2.*`, and `ops.*` (the services' own operational data). The backend and data-platform services share one
-database; data-platform reads and writes these tables but never alters schema. Any
-schema change for either service lands here as a new migration.
+This directory is the **single source of truth for the shared PostgreSQL schema**. The backend and data-platform services
+share one database; data-platform reads and writes these tables but never alters schema. Any schema change for either service
+lands here as a new migration.
+
+## Who writes what
+
+The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_one_writer.sql`):
+
+| Schema | What is in it | Who writes it |
+|---|---|---|
+| `nba` | the NBA's facts, and what we make of them | data-platform |
+| `league` | facts about fantasy leagues, as ESPN and Yahoo say them | data-platform |
+| `usr` | people, their teams, and what was done for them | backend (and gofer's notifier drops a device that is gone) |
+| `ops` | what we measure | moxie, with a login of its own |
+
+- The backend and data-platform read all four. The features engine reads `nba` and nothing else.
+- Each of the three has a role of its name, and takes it as its connection opens (`-c role=backend`; cv-core's
+  `service_role.py`). Nobody signs in with one, so there is no password to keep. The migrations run as the login itself, which
+  owns the tables. Until a service takes its role, nothing is refused to it.
+- A new table needs no grant: what may be done to it comes with its schema. So put it in the schema of the service that writes
+  it. A new schema needs its `GRANT`s and its `ALTER DEFAULT PRIVILEGES`, as in 0102.
+- What still crosses the line is listed in 0102, each with what ends it. A new exception is a `GRANT` in a migration that says
+  why, so it is seen in a review. First ask the service that owns the table to do it.
+- What only the owner or a superuser may do is a function that does just that, and one service may call it: the rankings'
+  refresh (`nba.refresh_rankings`), and the files that say what the database's machine takes (`ops.machine_file`).
+- In the integration tests a service's own code runs in its role, and what the test itself sends runs as the owner. A
+  `permission denied for table …` there is the boundary, not the test.
+- The roles belong to the database server, and a dump leaves them out: before one is restored on another server, run
+  `CREATE ROLE backend NOLOGIN; CREATE ROLE data_platform NOLOGIN; CREATE ROLE features NOLOGIN;`.
+- `stats_s2`, and the views in `usr` that carry the name of a table in `league`, are left from before 0102 for builds that
+  still use them, and go in a later migration. Until then, a column added to one of those tables needs its view made again,
+  with `CREATE OR REPLACE VIEW`: that keeps the view's rights, where `DROP` and `CREATE` would give it those of a table in `usr`.
 
 Migrations are plain SQL run by [yoyo-migrations](https://ollycope.com/software/yoyo/).
 They are applied automatically at backend startup (`db.migrate.apply_migrations`, called
@@ -24,6 +52,9 @@ A failing migration aborts startup — Railway keeps the previous deployment ser
 Only the schema version table lives in `public` (`_yoyo_migration`, `_yoyo_log`,
 `_yoyo_version`, `yoyo_lock`). Never point a second migration chain at this database.
 
+A service that isn't written in Python makes its test database with `make_database.sh <url>`: every migration, with nothing but
+psql. gofer's and features' CI do.
+
 ## Notes
 
 - `0001__baseline.sql` is a cleaned `pg_dump --schema-only` of production taken on
@@ -39,8 +70,10 @@ Only the schema version table lives in `public` (`_yoyo_migration`, `_yoyo_log`,
   `DROP INDEX CONCURRENTLY IF EXISTS`, then creates it.
 - One that locks several tables both services write all day starts with `-- transactional: false` too: each
   statement then commits by itself, so it never holds one table while it waits for the next. When it gives up on
-  a lock, the next start goes on from there, so every statement has to be safe to run again.
-  `0095__delete_the_event_bus.sql` is the worked example.
+  a lock, yoyo undoes the statements before it, and pairs them with the rollback file's by counting from that file's end:
+  write the rollback as the mirror of the migration, one statement for one, or leave it out. A start that is killed undoes
+  nothing and the next one goes on from there, so every statement has to be safe to run again.
+  `0102__a_schema_has_one_writer.sql` is the worked example.
 - **A migration waits 5 s for a lock, then gives up** (`LOCK_TIMEOUT` in `db/migrate.py`). It runs while
   the previous build still serves, games included, and a statement that waits for a busy table makes
   every query after it wait too. The new build then doesn't start and Railway keeps the previous one:

@@ -12,7 +12,6 @@ from cv_core.db.models.league_copies import LeagueCopy, LeagueCopyDay
 from cv_core.db.models.leagues import League
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from schemas.flows import Told
 from services import league_open, league_reader
 
 pytestmark = pytest.mark.integration
@@ -32,26 +31,25 @@ def test_a_team_s_league_is_read_from_the_copy_once_a_look_has_stored_it(clean_t
     LeagueCopyDay.create(league=league, scoring_period_id=72, starts_on=date(2026, 12, 30), version=1,
                          teams=[{"id": 3, "roster": roster}])
 
-    async def a_look(command, key, message, *, seconds):
-        # as the data platform stores what a page waited for: the periods ahead are owed (days_checked_at null)
-        LeagueCopy.insert(league=league, version=2, scoring_period_id=70, answer={"teams": [{"id": 3, "name": "Goblins"}, {"id": 4}]},
-                          read_as=team, checked_at=datetime.now(timezone.utc), days_checked_at=None,
-                          free_agents=[{"id": 9, "status": "FREEAGENT"}], free_agents_etag='W/"1"').execute()
-        return Told(due_at=datetime.now(timezone.utc))
-
-    monkeypatch.setattr(league_reader.flows_client, "ask", a_look)
     monkeypatch.setattr(league_open.settings, "espn_year", 2027)
     monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(hours=1))   # no write a moment ago
-    league_reader.clear()
     owned = SimpleNamespace(user_id=user.user_id, team_id=team.team_id,
                             league=SimpleNamespace(id=league.id, provider="espn", season=2027))
 
-    async def two_pages():
-        first, second = await league_reader.read(owned), await league_reader.read(owned)     # which waits for no look
-        return first, second, [await first.day(period, 3) for period in (70, 71, 72, 73)]
+    assert asyncio.run(league_reader.read(owned)) is None       # nobody had it open: the page reads ESPN itself
 
-    first, second, [today, tomorrow, owed, unkept] = asyncio.run(two_pages())
-    assert first == second and first.version == 2 and first.most_owned(1) == [{"id": 9, "status": "FREEAGENT"}]
+    # as the data platform stores a look that found a manager's move: the periods ahead are owed (days_checked_at null)
+    LeagueCopy.insert(league=league, version=2, scoring_period_id=70, answer={"teams": [{"id": 3, "name": "Goblins"}, {"id": 4}]},
+                      read_as=team, checked_at=datetime.now(timezone.utc), days_checked_at=None,
+                      free_agents=[{"id": 9, "status": "FREEAGENT"}], free_agents_etag='W/"1"').execute()
+
+    async def a_page():
+        league = await league_reader.read(owned)
+        assert league is not None
+        return league, [await league.day(period, 3) for period in (70, 71, 72, 73)]
+
+    first, [today, tomorrow, owed, unkept] = asyncio.run(a_page())
+    assert first.version == 2 and first.most_owned(1) == [{"id": 9, "status": "FREEAGENT"}]
     assert today == first.payload == {"scoringPeriodId": 70, "teams": [{"id": 3, "name": "Goblins", "roster": roster}, {"id": 4}]}
     assert tomorrow == {"scoringPeriodId": 71, "teams": [{"id": 3, "name": "Goblins", "roster": {"entries": []}}, {"id": 4}]}
     assert owed is None and unkept is None

@@ -88,7 +88,11 @@ def test_a_look_answers_when_the_next_check_in_opens(me):
     assert _timers() == {str(team.team_id): got.due_at} and _look(team).due_at == got.due_at
 
 
-def test_while_a_check_in_runs_the_team_is_looked_at_when_it_would_be_given_up_on(me):
+def test_while_a_check_in_runs_the_team_is_looked_at_when_it_would_be_given_up_on(me, monkeypatch):
+    # No check-in opens within the hour, whatever the clock says: one that opened first would be the next look
+    slots_for = checkins.slots_for
+    monkeypatch.setattr(checkins, "slots_for", lambda *day: [
+        s for s in slots_for(*day) if not _now() < s.due_at < _now() + timedelta(hours=1)])
     team, resting = _team(me), _team(me, "Asks only")
     _dime(me, team, due=_now() + timedelta(days=1))
     mine = _running(me, team, timedelta(minutes=10))
