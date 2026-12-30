@@ -461,9 +461,9 @@ class Espn:
         from api import deps
         from schemas.common import LeagueInfo
         from cv_core import schedule_service
-        from services import espn_transactions
+        from services import espn_transactions, league_reader
 
-        self.asked, self.named, self.hydrated = [], [], 0
+        self.asked, self.named, self.hydrated, self.versions = [], [], 0, []
         league = {"league_id": 99, "team_name": "A team", "year": 2027, "espn_s2": "s2", "swid": "{me}",
                   "espn_team_id": 4, **(league or {})}
 
@@ -471,8 +471,12 @@ class Espn:
             self.hydrated += 1
             return LeagueInfo(**league)
 
-        async def read_days(league_info, periods, *, today):
+        async def version(team):
+            return 12
+
+        async def read_days(league_info, periods, *, today, version):
             self.asked.append((list(periods), today))
+            self.versions.append(version)
             if raises:
                 raise raises
             return list(listed), read
@@ -486,6 +490,7 @@ class Espn:
 
         monkeypatch.setattr(deps, "load_owned_league_info", load)
         monkeypatch.setattr(espn_transactions, "read_days", read_days)
+        monkeypatch.setattr(league_reader, "version", version)
         monkeypatch.setattr(schedule_service, "get_season_bounds", lambda season=None: BOUNDS)
         monkeypatch.setattr(svc, "run_db", run_db)
         monkeypatch.setattr(svc, "_read", lambda team_id, since: svc.Found(**(rows or {})))
@@ -501,7 +506,7 @@ def test_espn_s_days_are_read_from_the_window_s_first_through_the_days_ahead(mon
 
     data = side.log()
 
-    assert side.asked == [(list(range(24, 31 + svc.AHEAD_DAYS + 1)), 31)]
+    assert side.asked == [(list(range(24, 31 + svc.AHEAD_DAYS + 1)), 31)] and side.versions == [12]
     assert (ids(data.entries), data.espn_read) == (["x:t-1"], True)
     assert data.entries[0].nba_date == DAY
     assert [m.name for m in data.entries[0].espn.moves] == ["Player 501", "Player 502"]

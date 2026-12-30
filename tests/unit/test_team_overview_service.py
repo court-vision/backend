@@ -645,6 +645,7 @@ class Harness:
     def __init__(self, monkeypatch, teams, acct):
         self.boards, self.matchups, self.plans, self.seasons = {}, {}, {}, {}
         self.leagues, self.drawn_from = {}, []          # our copy of each team's league, and what read it
+        self.versions = {4: 12}                         # the version each league is at in it
         self.rulings = []
         self.builds = 0
 
@@ -660,6 +661,9 @@ class Harness:
 
         async def the_league(team):
             return self.leagues.get(team.team_id)
+
+        async def versions(user_id):
+            return dict(self.versions)
 
         async def read(team, league_info, league_now=None):
             self.drawn_from.append(("board", team.team_id, league_now))
@@ -693,6 +697,7 @@ class Harness:
         monkeypatch.setattr(svc, "_account", the_account)
         monkeypatch.setattr(svc, "load_owned_league_info", creds)
         monkeypatch.setattr(svc.league_reader, "read", the_league)
+        monkeypatch.setattr(svc.league_reader, "versions", versions)
         monkeypatch.setattr(svc.DailyActionsService, "read", staticmethod(read))
         monkeypatch.setattr(svc, "_matchup", matchup)
         monkeypatch.setattr(svc, "_plan", plan)
@@ -909,6 +914,30 @@ def test_the_answer_is_kept_briefly_and_never_across_a_write(monkeypatch):
     svc._overviews._rows[11] = svc._Kept(kept.value, kept.at - svc.OVERVIEW_TTL - 1, kept.epoch, kept.ttl)
     h.overview()                                                    # older than the keep: read again
     assert h.builds == 3
+
+
+def test_a_page_told_that_a_league_has_changed_never_gets_the_answer_from_before(monkeypatch):
+    h = Harness(monkeypatch, [team_ctx(23)], account())
+    h.boards = {23: _actions()}
+    first = h.overview()
+    h.versions[4] = 13                                              # somebody made a move in ESPN
+    second = h.overview()
+    assert second is not first and h.builds == 2
+    assert h.overview() is second
+
+
+def test_a_read_after_a_change_does_not_join_one_that_began_before_it(monkeypatch):
+    h = Harness(monkeypatch, [team_ctx(23)], account())
+    h.boards = {23: _actions()}
+
+    async def both():
+        before = asyncio.create_task(svc.overview(11, NOW))
+        await asyncio.sleep(0)
+        h.versions[4] = 13
+        return await asyncio.gather(before, svc.overview(11, NOW))
+
+    before, after = asyncio.run(both())
+    assert before is not after and h.builds == 2
 
 
 def test_a_team_is_drawn_from_our_copy_of_its_league_and_one_without_from_the_provider(monkeypatch):

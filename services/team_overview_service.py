@@ -54,7 +54,8 @@ What keeps it honest and cheap:
   team took (`teams_overview_built`).
 - **Kept briefly.** The whole answer is kept OVERVIEW_TTL per user and each team's week
   WEEK_TTL, both dropped by any provider write (core/inflight.py's write epoch), so a move
-  sent from a desk shows on the next read. A league projection is kept SEASON_TTL and
+  sent from a desk shows on the next read, and by a new version of our copy of a league, so
+  one made in ESPN shows to the page that was told of it. A league projection is kept SEASON_TTL and
   handed to the other worker processes through Redis (`_share_season`), so a reload that
   lands on another process finds it instead of making it again; without Redis each process
   keeps its own.
@@ -741,8 +742,9 @@ async def _matchup(team: OwnedTeamContext, league_now: Optional[LeagueNow] = Non
         # a write dropped the read just kept and the live score read the provider again, into the
         # next matchup period: the days of the one before aren't this score's
         return _MatchupRead(live=live.data, days=None)
-    # kept for the matchup period and the day the week calls today, so ESPN's day turning ends it
-    key = (live.data.matchup_period, matchup_today(matchup.data))
+    # kept for the matchup period and the day the week calls today, so ESPN's day turning ends it, and for
+    # the version of our copy it was drawn from
+    key = (live.data.matchup_period, matchup_today(matchup.data), league_now.version if league_now else None)
     held = _weeks.get(team_id)
     if held is not None and held.value[0] == key:
         days = held.value[1]
@@ -1095,15 +1097,16 @@ async def _build(user_id: int, now: datetime) -> TeamsOverviewData:
 
 async def overview(user_id: int, now: Optional[datetime] = None) -> TeamsOverviewData:
     """Every team of the account, each with its state. Kept OVERVIEW_TTL, and never across a
-    provider write (the fence reaches every process: core/inflight.py)."""
+    provider write (the fence reaches every process: core/inflight.py) or a change of one of its leagues."""
+    leagues = await league_reader.versions(user_id)
     kept = _overviews.get(user_id)
-    if kept is not None:
-        return kept.value
+    if kept is not None and kept.value[0] == leagues:
+        return kept.value[1]
 
     async def build(_seal: Any) -> TeamsOverviewData:
         epoch = write_epoch()
         data = await _build(user_id, now or datetime.now(timezone.utc))
-        _overviews.put(user_id, data, OVERVIEW_TTL, epoch)
+        _overviews.put(user_id, (leagues, data), OVERVIEW_TTL, epoch)
         return data
 
-    return await _building.run((user_id, write_epoch()), build)
+    return await _building.run((user_id, write_epoch(), *sorted(leagues.items())), build)

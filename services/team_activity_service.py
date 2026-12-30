@@ -449,7 +449,7 @@ async def _espn_side(team: OwnedTeamContext, *, since: datetime, now: datetime) 
     from cv_core.nba_calendar import fantasy_day
     from schemas.common import FantasyProvider
     from cv_core import schedule_service
-    from services import espn_transactions
+    from services import espn_transactions, league_reader
 
     try:
         league_info = await load_owned_league_info(team)
@@ -469,7 +469,8 @@ async def _espn_side(team: OwnedTeamContext, *, since: datetime, now: datetime) 
         today = period_of(now)
         last = (bounds.regular_season_end - bounds.opening_night).days + 1
         periods = range(max(1, period_of(since)), min(today + AHEAD_DAYS, last) + 1)
-        listed, read = await espn_transactions.read_days(league_info, periods, today=today)
+        listed, read = await espn_transactions.read_days(league_info, periods, today=today,
+                                                         version=await league_reader.version(team))
         # A write just before the window's start isn't among the rows read, so a transaction in
         # the window's first minutes can't be told from ours: left out
         mine = [t for t in listed

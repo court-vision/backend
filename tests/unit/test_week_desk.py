@@ -504,6 +504,21 @@ def test_the_market_searches_once_and_weighs_on_every_ask(desk):
     assert desk.sent[-1][1]["choices"]["drops"] == [BENCH] and desk.sent[-1][1]["ask"] == {"ask": "week"}
 
 
+def test_the_free_agents_are_searched_again_once_the_league_has_changed(desk, monkeypatch):
+    at = {"version": 12}
+
+    async def version(team):
+        return at["version"]
+
+    monkeypatch.setattr(svc.league_reader, "version", version)
+    for _ in range(2):
+        desk.search()
+    assert len(desk.asked["streamers"]) == 1
+    at["version"] = 13                      # somebody else took one of them
+    desk.search()
+    assert len(desk.asked["streamers"]) == 2
+
+
 def test_the_week_can_be_read_with_its_free_agents_for_a_reader_that_weighs_them_itself(desk):
     """Dime's board and weigh_pickups: one read of the week, the lanes, pickups and protections beside it."""
     found = asyncio.run(svc.with_pool(TEAM, "all"))

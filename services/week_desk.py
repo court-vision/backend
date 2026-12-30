@@ -472,9 +472,10 @@ async def desk(team: OwnedTeamContext, ask: WeekDeskReq) -> WeekDeskResp:
 
 async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
     """The free agents a market lists: the week's, or a day's. Kept for POOL_TTL_S, as the search
-    prices every one of them."""
+    prices every one of them, and only for the version our copy of the league is at: a player somebody
+    else has taken since is on no list."""
     stamp = write_stamp()
-    what = "pool" if day is None else f"pool:{day}"
+    what = f"pool:{'week' if day is None else day}:{await league_reader.version(team)}"
     kept = await week_hold.take(team.user_id, team.team_id, what)
     if kept is not None:
         return kept

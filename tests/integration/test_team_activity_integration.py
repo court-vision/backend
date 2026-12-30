@@ -237,7 +237,7 @@ class TestTheLog:
         ]
         asked = []
 
-        async def read_days(league_info, periods, *, today):
+        async def read_days(league_info, periods, *, today, version):
             periods = list(periods)
             asked.append((league_info.league_id, league_info.espn_team_id, periods[0], periods[-1], today))
             return listed, True

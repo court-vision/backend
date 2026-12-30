@@ -24,8 +24,10 @@ been seen yet, so the parse keeps what it knows and drops the rest without faili
 
 Nothing is stored. A day's list is kept in this process (`read_day`): a day ESPN has moved
 past for hours, since nothing is filed under it any more, today's for a minute, a day ahead
-for a few. A league whose read just failed is left alone for half a minute, so a page that
-asks again doesn't wait on ESPN again.
+for a few. Those last two only while our copy of the league is at the same version
+(services/league_reader.py), so a page that was told of a move reads the list with it. A
+league whose read just failed is left alone for half a minute, so a page that asks again
+doesn't wait on ESPN again.
 """
 
 from __future__ import annotations
@@ -131,9 +133,13 @@ def _league_key(league_info: LeagueInfo) -> tuple:
     return (int(league_info.year), int(league_info.league_id), who)
 
 
-def _ttl(period: int, today: int) -> float:
+def _settled(period: int, today: int) -> bool:
     # The day before today's is still today's on ESPN until its day turns (3 AM ET)
-    if period < today - 1:
+    return period < today - 1
+
+
+def _ttl(period: int, today: int) -> float:
+    if _settled(period, today):
         return SETTLED_TTL_S
     return TODAY_TTL_S if period <= today else AHEAD_TTL_S
 
@@ -147,15 +153,20 @@ def _keep(key: tuple, until: float, found: tuple[Transaction, ...], now: float) 
     _kept[key] = (until, found)
 
 
-async def read_day(league_info: LeagueInfo, period: int, *, today: int) -> tuple[Transaction, ...]:
-    """The league's transactions filed under one ESPN day, kept as the module says. Raises what
-    the provider read raises (a refused cookie, an outage, a full queue)."""
+def _day_key(league: tuple, period: int, today: int, version: Optional[int]) -> tuple:
+    return (*league, period, None if _settled(period, today) else version)
+
+
+async def read_day(league_info: LeagueInfo, period: int, *, today: int, version: Optional[int] = None
+                   ) -> tuple[Transaction, ...]:
+    """The league's transactions filed under one ESPN day, kept as the module says. `version`: the one our
+    copy of the league is at. Raises what the provider read raises (a refused cookie, an outage, a full queue)."""
     from services.espn_service import EspnService
     from services.providers.http import provider_get
     from utils.constants import ESPN_FANTASY_ENDPOINT
 
     league = _league_key(league_info)
-    key, now = (*league, int(period)), time.monotonic()
+    key, now = _day_key(league, int(period), today, version), time.monotonic()
     kept = _kept.get(key)
     if kept is not None and now < kept[0]:
         return kept[1]
@@ -168,7 +179,7 @@ async def read_day(league_info: LeagueInfo, period: int, *, today: int) -> tuple
     return found
 
 
-async def read_days(league_info: LeagueInfo, periods: Iterable[int], *, today: int
+async def read_days(league_info: LeagueInfo, periods: Iterable[int], *, today: int, version: Optional[int] = None
                     ) -> tuple[list[Transaction], bool]:
     """The league's transactions filed under `periods`, and whether every day was read. A day
     that failed, or wasn't in by the deadline, is left out and the read says so; one day's
@@ -178,7 +189,7 @@ async def read_days(league_info: LeagueInfo, periods: Iterable[int], *, today: i
     found: list[Transaction] = []
     missing: list[int] = []
     for period in wanted:
-        kept = _kept.get((*league, period))
+        kept = _kept.get(_day_key(league, period, today, version))
         if kept is not None and now < kept[0]:
             found.extend(kept[1])
         else:
@@ -191,7 +202,7 @@ async def read_days(league_info: LeagueInfo, periods: Iterable[int], *, today: i
 
     async def one(period: int) -> tuple[Transaction, ...]:
         async with gate:
-            return await read_day(league_info, period, today=today)
+            return await read_day(league_info, period, today=today, version=version)
 
     tasks = {asyncio.ensure_future(one(p)): p for p in missing}  # noqa: TID251 reads side by side, stopped at the deadline
     done, late = await asyncio.wait(tasks, timeout=DEADLINE_S)
