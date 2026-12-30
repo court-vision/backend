@@ -1,0 +1,22 @@
+name: The other services on these tables
+
+# A migration changes the tables of every service, and the others find out when it is live. So each of them runs its own
+# database tests here, as its main is now, on the tables that this pull request makes.
+on:
+  pull_request:
+    paths: ["migrations/**", ".github/workflows/readers.yml"]
+
+concurrency:
+  group: readers-${{ github.head_ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  data-platform:
+    uses: court-vision/data-platform/.github/workflows/tables.yml@main
+  features:
+    uses: court-vision/features/.github/workflows/engine-tables.yml@main
+  notifier:
+    uses: court-vision/gofer/.github/workflows/notifier-tables.yml@main

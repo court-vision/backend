@@ -169,6 +169,7 @@ def test_the_route_reads_stored_rows_only(authed_client, owned, monkeypatch):
         seen.append(team_id)
         return svc.Found()
     monkeypatch.setattr(svc, "_read", read)
+    monkeypatch.setattr(svc, "run_db", deps.run_db)      # which takes no connection here (conftest.py)
     monkeypatch.setattr(deps, "load_owned_league_info", MagicMock(side_effect=AssertionError("no credentials")))
 
     r = authed_client.get("/v1/internal/teams/7/activity")

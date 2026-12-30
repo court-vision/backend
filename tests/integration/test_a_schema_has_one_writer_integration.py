@@ -44,6 +44,12 @@ def test_a_write_to_another_service_s_tables_is_refused(sql):
         as_the_service(sql)
 
 
+def test_the_service_s_own_connection_is_in_its_role():
+    cursor = db.cursor()
+    cursor.execute("SELECT current_user")
+    assert cursor.fetchone() == ("backend",)
+
+
 def test_it_writes_its_own_and_reads_the_others():
     as_the_service("DELETE FROM usr.team_holds WHERE false")
     for table in ("nba.players", "league.move_outcomes"):

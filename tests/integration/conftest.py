@@ -12,7 +12,8 @@ import os
 from pathlib import Path
 
 import pytest
-from peewee import OperationalError
+from cv_core.service_role import owner_for_tests
+from psycopg2 import OperationalError
 
 from db.base import db
 from db.migrate import MIGRATIONS_DIR, apply_migrations
@@ -21,20 +22,23 @@ from db.migrate import MIGRATIONS_DIR, apply_migrations
 @pytest.fixture(scope="session")
 def integration_db():
     """
-    Session-scoped: connect to the test DB and apply backend/migrations.
+    Session-scoped: apply backend/migrations to the test DB and connect to it.
+
+    The service's code works on it as in production, in the role that may write only its own tables. What a test itself
+    sends may write any.
 
     Skips the entire session if the database is unavailable.
     """
     try:
-        db.connect(reuse_if_open=True)
+        apply_migrations(os.environ["DATABASE_URL"])
     except OperationalError as exc:
         if os.environ.get("CI"):
             raise               # skipped, the whole run would be green without a test
         pytest.skip(f"Integration DB unavailable: {exc}")
 
-    apply_migrations(os.environ["DATABASE_URL"])
-
-    yield db
+    db.connect(reuse_if_open=True)
+    with owner_for_tests(db, "backend", Path(__file__).parents[2], wrappers=("db/base.py", "core/tracing.py")):
+        yield db
 
     if not db.is_closed():
         db.close()
