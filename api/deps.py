@@ -16,7 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.security import HTTPAuthorizationCredentials
 from peewee import JOIN
 
-from core import cv_tokens, guests as guest_key, rate_limit
+from core import app_keys, cv_tokens, guests as guest_key, rate_limit
 from core.clerk_auth import get_current_user, refuse_app_map_writes, security
 from cv_core.errors import AuthenticationError, BadRequestError, NotFoundError
 from cv_core.sports import NBA, Sport, get_sport, sport_of
@@ -84,14 +84,16 @@ def _get_or_create_user_context(clerk_user_id: str | None, email: str | None) ->
 async def signed_in_user(
     request: Request, credentials: Optional[HTTPAuthorizationCredentials] = Depends(security),
 ) -> dict:
-    """Who is signed in: a browser with Clerk's session token, or a terminal with cv's own. Or nobody,
-    but a guest with the key to one league.
+    """Who is signed in: a browser with Clerk's session token, a terminal with cv's own, or the iPhone app
+    with its key. Or nobody, but a guest with the key to one league.
 
-    The only place a cv token or a guest's key is taken, and only for the routes that the terminal
-    (core/cv_tokens.py) or a guest (core/guests.py) uses.
+    The only place a cv token, the app's key or a guest's key is taken, and only for the routes that the
+    terminal (core/cv_tokens.py), the app (core/app_keys.py) or a guest (core/guests.py) uses.
     """
     if credentials is not None and guest_key.is_guest_token(credentials.credentials):
         return await _guest(request, credentials.credentials)
+    if credentials is not None and app_keys.is_app_key(credentials.credentials):
+        return await _app(request, credentials.credentials)
     if credentials is None or not cv_tokens.is_cv_token(credentials.credentials):
         return await run_in_threadpool(get_current_user, credentials, request)
     # Who it is comes first, so a token that is no good learns nothing about the routes.
@@ -104,6 +106,18 @@ async def signed_in_user(
     structlog.contextvars.bind_contextvars(cv_token_id=cv_user.token_id)
     request.state.cv_token_id = cv_user.token_id
     return {"clerk_user_id": cv_user.clerk_user_id, "email": None, "user_id": cv_user.user_id}
+
+
+async def _app(request: Request, key: str) -> dict:
+    # In the order cv's token is looked at, and for the same reasons.
+    phone = await run_db("auth.app_key", cv_sign_in.user_of, key)
+    if phone is None:
+        raise AuthenticationError("APP_KEY_INVALID", "This phone is signed out. Sign in again.")
+    app_keys.refuse_other_routes(request.method, request.scope["path"])
+    refuse_app_map_writes(request)
+    structlog.contextvars.bind_contextvars(app_key_id=phone.token_id)
+    request.state.app_key_id = phone.token_id
+    return {"clerk_user_id": phone.clerk_user_id, "email": None, "user_id": phone.user_id}
 
 
 async def _guest(request: Request, token: str) -> dict:
@@ -124,7 +138,7 @@ async def _guest(request: Request, token: str) -> dict:
 
 
 async def get_db_user(request: Request, current_user: dict = Depends(signed_in_user)) -> UserContext:
-    if current_user.get("user_id") is not None:   # a cv token or a guest's key names its user's row
+    if current_user.get("user_id") is not None:   # a cv token, the app's key or a guest's names its user's row
         user = UserContext(user_id=current_user["user_id"])
     else:
         user = await run_db(

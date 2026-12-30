@@ -23,6 +23,8 @@ The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_on
   it. A new schema needs its `GRANT`s and its `ALTER DEFAULT PRIVILEGES`, as in 0102.
 - What still crosses the line is listed in 0102, each with what ends it. A new exception is a `GRANT` in a migration that says
   why, so it is seen in a review. First ask the service that owns the table to do it.
+- What only the owner or a superuser may do is a function that does just that, and one service may call it: the rankings'
+  refresh (`nba.refresh_rankings`), and the files that say what the database's machine takes (`ops.machine_file`).
 - In the integration tests a service's own code runs in its role, and what the test itself sends runs as the owner. A
   `permission denied for table …` there is the boundary, not the test.
 - The roles belong to the database server, and a dump leaves them out: before one is restored on another server, run
