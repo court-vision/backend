@@ -16,7 +16,7 @@ from schemas.beacon import Beacon, or_unknown
 # website goes in here first; the frontend's test of its pages (src/lib/__tests__/page-visits.test.ts) says when one is missing.
 Page = Literal[
     "/", "/home", "/week", "/draft", "/draft/room", "/draft/recap", "/scout", "/team", "/ai", "/developer", "/account",
-    "/sign-in", "/sign-up", "/cv", "/privacy", "not found",
+    "/sign-in", "/sign-up", "/cv", "/app/sign-in", "/privacy", "not found",
     # On sample data, which opens signed out
     "/home?demo", "/week?demo", "/draft?demo", "/draft/room?demo", "/draft/recap?demo", "/scout?demo", "/team?demo",
     "/ai?demo", "/developer?demo", "/account?demo",
