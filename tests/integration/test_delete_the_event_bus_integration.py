@@ -31,8 +31,9 @@ def tables():
 
 
 def functions():
+    """But for the one that reads the machine's files (0105), which has nothing to do with the bus."""
     return {f for (f,) in rows("SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace"
-                               " WHERE n.nspname = 'ops' AND p.proname !~ '^metric'")}
+                               " WHERE n.nspname = 'ops' AND p.proname <> 'machine_file' AND p.proname !~ '^metric'")}
 
 
 def triggers():
