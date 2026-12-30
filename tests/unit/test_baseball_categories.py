@@ -2,7 +2,7 @@
 sport's, its rates are counted per what they are (nine innings, or two rates added up), and what the
 features service is asked says which sport it is about. Baseball isn't on offer: nobody has such a team yet."""
 
-from datetime import datetime
+from datetime import date, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +10,7 @@ import pytest
 from cv_core.sports import MLB, NFL
 from schemas.common import LeagueInfo
 from services import fantasy_client as fc
+from services import matchup_whatif
 from services.league_service import LeagueService
 from services.scoring.categories import CategoryScoring
 from services.scoring.category_value import rankable_categories
@@ -97,6 +98,17 @@ def test_the_service_is_told_the_sport_and_what_each_rate_is_counted_per():
     assert era == {"key": "era", "higher_is_better": False, "numerator": "er", "denominator": "outs", "per": 27.0}
     assert (ops["numerator"], ops["denominator"]) == ("on_base", "on_base_pa") and "per" not in ops
     assert ops["plus"] == {"numerator": "tb", "denominator": "ab", "per": 1.0}
+
+
+def test_a_matchups_odds_are_asked_for_its_own_sport():
+    def asked(scoring: fc.Scoring):
+        return matchup_whatif.request(start=date(2026, 6, 1), today=date(2026, 6, 2), last_day=6, scoring=scoring,
+                                      current=(0.0, 0.0), you=[], opponent=[])
+
+    body = asked(fc.scoring_body(resolve_scoring(a_league(categories=[CategoryDef.for_key("era", sport=MLB).to_json()]))))
+    assert (body["sport"], body["position_weights"]) == ("mlb", {})
+    # basketball's question names none, as before
+    assert not {"sport", "position_weights"} & set(asked(fc.scoring_body(resolve_scoring(None))))
 
 
 def test_a_value_is_made_of_the_leagues_categories_or_its_sports():
