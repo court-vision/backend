@@ -26,7 +26,8 @@ def _live(stat: Any) -> SimpleNamespace:
     """A live row read whole, so nothing is read off it outside the database's threads."""
     return SimpleNamespace(
         player_id=stat.player_id, name_normalized=stat.player.name_normalized,
-        **{k: getattr(stat, k) for k in ("game_status", "game_clock", "last_updated", "period", "fpts", *STAT_FIELDS)},
+        **{k: getattr(stat, k) for k in ("game_status", "game_clock", "on_court", "last_updated", "period", "fpts",
+                                         *STAT_FIELDS)},
     )
 
 
