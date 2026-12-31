@@ -167,7 +167,7 @@ def build_past_roster(roster: Iterable[Any], resolve: Callable[[Any], Optional[i
     for p in roster:
         nba_id = resolve(p)
         stats = nba_id_to_stats.get(nba_id) if nba_id else None
-        slot_id = getattr(p, "lineup_slot_id", None) if with_slots else None
+        slot_id = getattr(p, "lineup_slot_id", slot_ids.get(getattr(p, "lineup_slot", None))) if with_slots else None
         if stats:       # what of it counts in the slot he had, or has now where that day's isn't known
             stats = facts.counted(stats, slot_id if with_slots else slot_ids.get(getattr(p, "lineup_slot", None)))
         opponent, game_time = game_words(p.team, team_game_map)
@@ -298,14 +298,17 @@ def build_day(md: MatchupData, target_date: date, today: date, period_start: dat
     if day_type in ("past", "today"):
         your_players = sides.your.players if sides.your.players is not None else md.your_team.roster
         opp_players = sides.opp.players if sides.opp.players is not None else md.opponent_team.roster
+        # Today's roster is in today's slots. Basketball's day has always counted everybody on it, and its desk
+        # lays the live read over that
+        slotted = day_type == "today" and scoring.sport is not NBA
         your_roster = build_past_roster(your_players, resolve, team_game_map, nba_id_to_stats, scoring,
-                                        with_slots=sides.your.dated, day=target_date, starters=starters,
+                                        with_slots=sides.your.dated or slotted, day=target_date, starters=starters,
                                         used_up=used_up[0])
         opp_roster = build_past_roster(opp_players, resolve, team_game_map, nba_id_to_stats, scoring,
-                                       with_slots=sides.opp.dated, day=target_date, starters=starters,
+                                       with_slots=sides.opp.dated or slotted, day=target_date, starters=starters,
                                        used_up=used_up[1])
-        your_total, your_cats = team_day_totals(your_roster, scoring, active_only=sides.your.dated)
-        opp_total, opp_cats = team_day_totals(opp_roster, scoring, active_only=sides.opp.dated)
+        your_total, your_cats = team_day_totals(your_roster, scoring, active_only=sides.your.dated or slotted)
+        opp_total, opp_cats = team_day_totals(opp_roster, scoring, active_only=sides.opp.dated or slotted)
         if your_cats is not None and opp_cats is not None and scoring.categories is not None:
             comparison = comparison_to_schema(scoring.categories.compare(your_cats, opp_cats))
         your_team = DailyMatchupTeam(team_name=md.your_team.team_name, team_id=md.your_team.team_id,

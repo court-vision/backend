@@ -94,7 +94,7 @@ def espn(monkeypatch):
     monkeypatch.setattr(stream_rank, "roster_prices", prices)
     monkeypatch.setattr(MatchupService, "get_matchup_by_team_id", staticmethod(matchup))
     monkeypatch.setattr(Baseball, "games", lambda self, days: bl.games(days))
-    monkeypatch.setattr(Baseball, "starters", lambda self, days: bl.starters(days))
+    monkeypatch.setattr(Baseball, "_named_to_start", lambda self, days: bl.named_to_start(days))
     monkeypatch.setattr(Baseball, "averages", lambda self, ids, days=None: {
         102: Counts(ab=4.0, h=1.0, r=0.5, k=9.0), 107: Counts(gs=0.2, outs=4.0, k=1.0, er=0.5)})
     monkeypatch.setattr(Baseball, "box_scores", lambda self, ids, days: {
@@ -192,6 +192,11 @@ def test_a_start_past_the_limit_counts_nothing(espn):
     assert by_id(data.opponent_team)[201].live.live_fpts == 18.0
 
 
+def test_todays_starts_are_none_of_next_weeks(espn):
+    md = asyncio.run(EspnService.get_matchup_data(INFO, scoring=resolve_scoring(league("points")), ahead=7)).data
+    assert (md.matchup_period_start, md.limit.you.before, md.limit.you.today) == ("2026-05-11", 0.0, 0.0)
+
+
 def test_rates_and_innings_move_with_the_games(espn):
     espn.kind = "categories"
     data = live()
@@ -212,6 +217,9 @@ def test_what_is_left_of_a_day_goes_by_what_a_player_does(espn):
     assert left[102] == 0.5                                         # one of his two games is over
     assert left[103] == pytest.approx(game)
     assert left[104] == pytest.approx(1 - (1 - game) / 0.6)         # a starter is done sooner
+    assert left[201] == 0.0                                         # he started the first of his team's two
+    second = SimpleNamespace(player_id=210, position="SP", team="CLE")
+    assert BASEBALL.work_left([second], bl.TODAY, {}) == {210: 1.0}  # and he starts the second
     assert left[202] == 1.0                                         # a reliever comes in at the end
     in_already = {202: StatRow(202, {"p_g": 1})}                    # and only once
     assert BASEBALL.work_left([SimpleNamespace(player_id=202, position="RP", team="SF")], bl.TODAY, in_already) == {202: 0.0}
@@ -269,7 +277,33 @@ def test_past_days_are_read_from_espns_history_once(espn):
     assert today.day_type == "today" and by_id(today.your_team)[101].fpts == 8.0
     assert {p.player_id for p in sunday.your_team.roster if p.starts} == {105}
     asyncio.run(MatchupService.weekly_of(1, md))
-    assert len(espn.asked) == 5                                     # a finished day doesn't change
+    assert len(espn.asked) == 5                                     # kept
+
+
+def test_todays_total_leaves_out_the_bench(espn):
+    md = asyncio.run(EspnService.get_matchup_data(INFO, scoring=resolve_scoring(league("points")))).data
+    today = asyncio.run(MatchupService.weekly_of(1, md)).data.days[5].your_team
+    assert (by_id(today)[105].lineup_slot, by_id(today)[105].fpts) == ("BE", 26.0)
+    assert 160.0 - 15.0 + today.total_fpts == live().your_team.current_score
+
+
+def test_a_day_is_read_again_while_espn_may_still_correct_it(espn, monkeypatch):
+    def monday(hits):
+        espn.history = {41: [[bl.entry(101, bl.C, 0, "BOS", bl.game_line(41, h=hits, _total=float(hits)))], []]}
+        found = asyncio.run(lineup_snapshot_service._finished_day(INFO, {1: "Mine"}, bl.MONDAY))
+        return found[1].players[0]._sent[bl.MONDAY].official
+
+    assert monday(1) == 1.0 and monday(2) == 1.0
+    with freeze_time(bl.NOW + dt.timedelta(hours=2)):
+        assert monday(2) == 2.0
+        with monkeypatch.context() as down:
+            down.setattr("services.espn_service.provider_get", None)
+            down.setattr(lineup_snapshot_service, "FRESH", dt.timedelta(0))
+            assert monday(3) == 2.0                              # the one kept, when ESPN can't be read
+    with freeze_time(bl.NOW + dt.timedelta(days=20)):
+        assert monday(3) == 3.0
+    with freeze_time(bl.NOW + dt.timedelta(days=30)):
+        assert monday(4) == 3.0                                  # settled
 
 
 def test_a_day_that_begins_with_no_starts_left_counts_no_more_of_them(espn):
@@ -302,6 +336,14 @@ def test_finished_weeks_have_espns_own_finals(espn, team):
         198.5, 210.0, "loss", "provider")
     params, headers = espn.asked[-1]
     assert params["rosterForTeamId"] == [1] and "filterTeamIds" in headers["x-fantasy-filter"]
+
+
+def test_a_close_final_keeps_its_decimals_and_espns_winner(espn, team, monkeypatch):
+    week_5 = {"home": bl.side(3, 100.04), "away": bl.side(1, 100.02)}
+    monkeypatch.setitem(bl.WEEK_5, "home", week_5["home"])
+    monkeypatch.setitem(bl.WEEK_5, "away", week_5["away"])
+    (week,) = asyncio.run(past_week_service.PastWeekService.weeks(team("points"))).data.weeks
+    assert (week.final.your_score, week.final.opponent_score, week.final.result) == (100.0, 100.0, "loss")
 
 
 def test_a_side_short_of_its_innings_has_lost_its_pitching(espn, team):
@@ -399,11 +441,11 @@ def test_the_games_left_count_both_of_a_day():
 
 
 def test_a_day_is_over_when_both_games_are(monkeypatch):
-    games = [bl.game("MIN", "CLE", FINAL, 13), bl.game("MIN", "CLE", TO_COME, 18)]
+    games = [bl.game(1, "MIN", "CLE", FINAL, 13), bl.game(2, "MIN", "CLE", TO_COME, 18)]
     monkeypatch.setattr(Baseball, "games", lambda self, days: {bl.TODAY: games})
     monkeypatch.setattr(Baseball, "box_scores", lambda self, ids, days: {(1, bl.TODAY): StatRow(1, {"ab": 4})})
     players = [SimpleNamespace(player_id=1, team="CLE", position="SS"), SimpleNamespace(player_id=2, team="CLE", position="C")]
     assert {i: r.game_status for i, r in BASEBALL.live_rows(players, bl.TODAY).items()} == {1: ON, 2: ON}
-    games[1] = bl.game("MIN", "CLE", FINAL, 18)
+    games[1] = bl.game(2, "MIN", "CLE", FINAL, 18)
     # the one who sat out both has no line
     assert {i: r.game_status for i, r in BASEBALL.live_rows(players, bl.TODAY).items()} == {1: FINAL}

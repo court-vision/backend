@@ -138,27 +138,29 @@ def payload(kind: str = "points") -> dict[str, Any]:
     }
 
 
-def game(away: str, home: str, status: int, hour: int, minute: int = 0, *, day: dt.date = TODAY, meetings: int = 1) -> ProGame:
+def game(number: int, away: str, home: str, status: int, hour: int, minute: int = 0, *, day: dt.date = TODAY,
+         meetings: int = 1) -> ProGame:
     """A game by when it starts, Eastern."""
     starts = dt.datetime.combine(day, dt.time(hour, minute))
     return ProGame(home, away, day, starts.time(), STATUS[status], status,
-                   starts_at=(starts + dt.timedelta(hours=4)).replace(tzinfo=dt.timezone.utc), meetings=meetings)
+                   starts_at=(starts + dt.timedelta(hours=4)).replace(tzinfo=dt.timezone.utc), meetings=meetings, id=number)
 
 
 GAMES = {
-    MONDAY: [game("BOS", "TB", FINAL, 19, day=MONDAY), game("LAD", "SF", FINAL, 22, day=MONDAY)],
-    TODAY: [game("TB", "BOS", FINAL, 13), game("MIN", "CLE", FINAL, 13, 10, meetings=2),
-            game("SF", "LAD", ON, 16, 10), game("MIN", "CLE", TO_COME, 18, 40, meetings=2), game("SEA", "HOU", TO_COME, 19, 10)],
-    SUNDAY: [game("TB", "BOS", TO_COME, 13, day=SUNDAY), game("MIN", "CLE", TO_COME, 13, 10, day=SUNDAY),
-             game("SEA", "HOU", TO_COME, 14, day=SUNDAY)],
+    MONDAY: [game(1, "BOS", "TB", FINAL, 19, day=MONDAY), game(2, "LAD", "SF", FINAL, 22, day=MONDAY)],
+    TODAY: [game(3, "TB", "BOS", FINAL, 13), game(4, "MIN", "CLE", FINAL, 13, 10, meetings=2),
+            game(5, "SF", "LAD", ON, 16, 10), game(6, "MIN", "CLE", TO_COME, 18, 40, meetings=2),
+            game(7, "SEA", "HOU", TO_COME, 19, 10)],
+    SUNDAY: [game(8, "TB", "BOS", TO_COME, 13, day=SUNDAY), game(9, "MIN", "CLE", TO_COME, 13, 10, day=SUNDAY),
+             game(10, "SEA", "HOU", TO_COME, 14, day=SUNDAY)],
 }
-#: Whom ESPN names to start
-STARTERS = {TODAY: {104, 105, 107, 201}, SUNDAY: {105}}
+#: Whom ESPN names to start, and in which game
+STARTERS = {TODAY: {104: 5, 105: 3, 107: 7, 201: 4, 210: 6}, SUNDAY: {105: 8}}
 
 
 def games(days: Any) -> dict[dt.date, list[ProGame]]:
     return {d: GAMES[d] for d in days if d in GAMES}
 
 
-def starters(days: Any) -> dict[dt.date, set[int]]:
-    return {d: STARTERS[d] for d in days if d in STARTERS}
+def named_to_start(days: Any) -> list[tuple[dt.date, int, int]]:
+    return [(d, number, player) for d in days for player, number in STARTERS.get(d, {}).items()]

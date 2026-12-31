@@ -46,6 +46,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from typestry import features
 
 from cv_core.logging import get_logger
+from cv_core.sports import NBA, Sport
 from db.base import run_db
 from schemas.common import FantasyProvider
 from schemas.matchup import MatchupLimit, MatchupMinimum
@@ -90,8 +91,11 @@ def _week_of(facts: SportFacts, md: Any, today: date) -> Optional[dict[str, Any]
     return {"start_date": start, "end_date": end, "games": games, "current_day_index": facts.steps(start, today)}
 
 
-def counts(p: Any, provider: FantasyProvider) -> bool:
-    """Whether the projection counts a roster player: off IR and not injured (the provider builds' rule)."""
+def counts(p: Any, provider: FantasyProvider, sport: Sport = NBA) -> bool:
+    """Whether the projection counts a roster player: off IR and not injured (the provider builds' rule).
+    Where a lineup is for the whole week, whoever is on its bench stays there."""
+    if sport.lineup_period == "week":
+        return sport.slot_ids.get(p.lineup_slot) in sport.active_slot_ids
     benched = ("IR", "IL", "IL+", "BE") if provider == FantasyProvider.YAHOO else ("IR", "")
     return p.lineup_slot not in benched and not p.injured
 
@@ -112,7 +116,7 @@ def share_left(overlay: Any) -> float:
 
 
 def side_of(roster: Iterable[Any], week: Mapping[str, Any], today_index: int, provider: FantasyProvider, *,
-            live: bool = False) -> list[SidePlayer]:
+            live: bool = False, sport: Sport = NBA) -> list[SidePlayer]:
     """A matchup read's roster as the projection sees it. `live`: the roster carries today's box
     scores (`LiveMatchupPlayer.live`), and the score so far counts them, so a player whose game is
     final doesn't count tonight again, and one whose game is in progress counts what is left of it
@@ -130,8 +134,8 @@ def side_of(roster: Iterable[Any], week: Mapping[str, Any], today_index: int, pr
         elif overlay is not None and overlay.game_status == IN_PROGRESS and today_index in days:
             tonight_left = share_left(overlay)
         # `avg_points`: the engine's per-game price, 0 when it doesn't price him (step 7e); no line
-        out.append(SidePlayer(p.nba_player_id, p.name, p.team, float(p.avg_points or 0.0), days, counts(p, provider),
-                              None, tonight_left))
+        out.append(SidePlayer(p.nba_player_id, p.name, p.team, float(p.avg_points or 0.0), days,
+                              counts(p, provider, sport), None, tonight_left))
     return out
 
 
@@ -346,8 +350,8 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
         today_index = int(week["current_day_index"])
         # today's box scores count in the score so far only when they are today's
         live = live and getattr(md, "game_date", None) == today.isoformat()
-        you = side_of(md.your_team.roster, week, today_index, provider, live=live)
-        opponent = side_of(md.opponent_team.roster, week, today_index, provider, live=live)
+        you = side_of(md.your_team.roster, week, today_index, provider, live=live, sport=facts.sport)
+        opponent = side_of(md.opponent_team.roster, week, today_index, provider, live=live, sport=facts.sport)
         current = (float(md.your_team.current_score or 0.0), float(md.opponent_team.current_score or 0.0))
         body = request(start=week["start_date"], today=today, last_day=facts.steps(week["start_date"], week["end_date"]),
                        scoring=scoring, current=current, you=you, opponent=opponent, base=base,

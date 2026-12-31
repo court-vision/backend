@@ -4,6 +4,7 @@ of them on a day, who is named to start, and what a player did."""
 from __future__ import annotations
 
 import datetime as dt
+from types import SimpleNamespace
 
 import pytest
 from freezegun import freeze_time
@@ -67,8 +68,16 @@ def test_a_starter_is_whom_espn_named_last():
                                     (12, at(1), None), (12, at(2), "PROBABLE")]:
         Starter.create(game_id=4, player_id=player, said_at=said_at, status=status)
     Starter.create(game_id=7, player_id=13, said_at=at(1), status="PROBABLE")
+    Starter.create(game_id=6, player_id=14, said_at=at(1), status="PROBABLE")       # rained out
     assert BASEBALL.starters([DAY, NEXT]) == {DAY: {10, 12}, NEXT: {13}}
     assert BASEBALL.starters([NEXT]) == {NEXT: {13}}
+
+
+def test_a_starters_day_is_his_own_game_of_the_two():
+    for player, number in [(20, 2), (21, 3)]:
+        Starter.create(game_id=number, player_id=player, said_at=at(1), status="PROBABLE")
+    team = [SimpleNamespace(player_id=i, position=position, team="CLE") for i, position in [(20, "SP"), (21, "SP"), (22, "C")]]
+    assert BASEBALL.work_left(team, DAY, {}) == pytest.approx({20: 0.0, 21: 1.0, 22: 0.5})
 
 
 def test_a_day_adds_up_a_players_two_games():
@@ -97,3 +106,16 @@ def test_an_average_is_per_game_of_his_team_since_his_first():
     lately = BASEBALL.averages([10, 11], 5)                     # from the 4th on: he played on the 5th
     assert dict(lately[10]) == pytest.approx({"ab": 4 / 3, "h": 1 / 3})
     assert BASEBALL.averages([]) == {}
+
+
+def test_a_traded_players_average_goes_by_the_games_of_the_team_he_was_on():
+    first = dt.date(2026, 5, 1)
+    for i in range(6):
+        day = first + dt.timedelta(days=i)
+        game(100 + i, "TB", "BOS", None, FINAL, day)
+        game(200 + i, "SF", "LAD", None, FINAL, day)
+        if i % 2 == 0:                                          # traded on the 3rd
+            team, number = ("BOS", 100 + i) if i < 2 else ("LAD", 200 + i)
+            PlayerGame.create(player_id=10, game_id=number, day=day, team=team, line={"ab": 4, "h": 1})
+    # two of Boston's, and Los Angeles' four since the 3rd
+    assert dict(BASEBALL.averages([10])[10]) == pytest.approx({"ab": 12 / 6, "h": 3 / 6})

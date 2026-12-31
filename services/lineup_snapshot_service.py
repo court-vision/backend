@@ -10,7 +10,8 @@ answers with every team's roster AS OF day N) and returns it as
 `source="provider_history"`. The backend never writes the table.
 
 Only basketball's lineups are captured. In another sport every finished day is
-read from ESPN's history and kept a while: it doesn't change any more.
+read from ESPN's history and kept: for good once ESPN is done correcting its stats,
+and for an hour before that.
 
 Rows are keyed by the provider's ids (league, season, team), so a caller may
 read another team in the SAME league — the opponent — and nothing else: the
@@ -29,7 +30,7 @@ import asyncio
 import json
 from collections import OrderedDict
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Optional
 
 from api.deps import OwnedTeamContext, load_owned_league_info
@@ -289,23 +290,33 @@ async def _history_from_espn(league_info: LeagueInfo, target: date, sides: dict[
 
 # The newest read lineups of finished days in the sports nobody captures them for: (sport, league, season, day, team)
 _KEPT_DAYS = 512
-_kept: OrderedDict[tuple[str, LeagueRef, date, int], LineupSnapshot] = OrderedDict()
+#: ESPN corrects a game's stats for up to a week, and a football week's last game is six days after the day it is
+#: filed under. A day newer than that is read again after an hour
+CORRECTED, FRESH = timedelta(days=14), timedelta(hours=1)
+_kept: OrderedDict[tuple[str, LeagueRef, date, int], tuple[LineupSnapshot, datetime]] = OrderedDict()
+
+
+def _still_good(day: date, read_at: datetime, now: datetime) -> bool:
+    return read_at.date() - day > CORRECTED or now - read_at < FRESH
 
 
 async def _finished_day(league_info: LeagueInfo, sides: dict[int, str], day: date) -> dict[int, LineupSnapshot]:
-    """The sides' rosters on a finished day from ESPN's history, kept once read. A read that fails
-    leaves them out, and the caller shows today's roster for them."""
+    """The sides' rosters on a finished day from ESPN's history, kept once read (`_still_good`). When a read
+    fails, one kept before stands, and a side with none is left out: the caller shows today's roster for it."""
     ref, sport = league_ref(league_info), facts_of(league_info).sport.key
-    found = {tid: _kept[sport, ref, day, tid] for tid in sides if (sport, ref, day, tid) in _kept}
+    now = datetime.now(timezone.utc)
+    kept = {tid: _kept[sport, ref, day, tid] for tid in sides if (sport, ref, day, tid) in _kept}
+    found = {tid: lineup for tid, (lineup, read_at) in kept.items() if _still_good(day, read_at, now)}
     missing: dict[Optional[int], Optional[str]] = {tid: name for tid, name in sides.items() if tid not in found}
     if missing:
         try:
             read = await _history_from_espn(league_info, day, missing)
         except Exception as exc:  # a failed history read must not take the day down
             log.warning("lineup_history_read_failed", date=str(day), error=str(exc))
-            return found
+            return {tid: lineup for tid, (lineup, _) in kept.items()}
         for tid, lineup in read.items():
-            _kept[sport, ref, day, tid] = lineup
+            _kept[sport, ref, day, tid] = lineup, now
+            _kept.move_to_end((sport, ref, day, tid))
         while len(_kept) > _KEPT_DAYS:
             _kept.popitem(last=False)
         found |= read

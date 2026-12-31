@@ -32,15 +32,19 @@ _SUMS = """
     where pg.player_id = any(%s) and pg.day >= %s and g.status = %s
     group by pg.player_id, stat.key
 """
-# From his first game in that time on: one called up in June didn't sit out April
+# From his first game in that time on: one called up in June didn't sit out April. One who was traded has the
+# games of his old team until his first with the new one
 _TEAM_GAMES = """
-    with his as (
-        select distinct on (player_id) player_id, team, min(day) over (partition by player_id) as since
+    with teams as (
+        select player_id, team, min(day) as since
         from mlb.player_games where player_id = any(%s) and day >= %s
-        order by player_id, day desc
+        group by player_id, team
+    ), his as (
+        select *, lead(since) over (partition by player_id order by since) as until from teams
     )
     select his.player_id, count(*)
-    from his join mlb.games g on his.team in (g.home_team, g.away_team) and g.day >= his.since and g.status = %s
+    from his join mlb.games g on his.team in (g.home_team, g.away_team) and g.status = %s
+        and g.day >= his.since and (his.until is null or g.day < his.until)
     group by his.player_id
 """
 
@@ -97,7 +101,7 @@ class Baseball(EspnSport):
             out.setdefault(g.day, []).append(ProGame(
                 g.home_team, g.away_team, start.date() if start else g.day,
                 start.time().replace(tzinfo=None) if start else None, STATUS[status], status,
-                starts_at=g.starts_at, meetings=meetings[g.day, frozenset((g.home_team, g.away_team))]))
+                starts_at=g.starts_at, meetings=meetings[g.day, frozenset((g.home_team, g.away_team))], id=g.id))
         return out
 
     def _by_team(self, day: date) -> dict[str, list[Any]]:
@@ -114,19 +118,28 @@ class Baseball(EspnSport):
 
     def work_left(self, roster: Iterable[Any], day: date, live: Mapping[int, Any]) -> dict[int, float]:
         shares = self.shares_left(day) or {}
-        return {p.player_id: _his_share(p.position, live.get(p.player_id), shares[p.team])
+        if not shares:
+            return {}
+        # who starts one of a day's two games has nothing to do in the other
+        now, games = datetime.now(timezone.utc), {g.id: g for g in self.games_on(day)}
+        own = {player: _share_left(games[game], now) for _, game, player in self._named_to_start([day]) if game in games}
+        return {p.player_id: _his_share(p.position, live.get(p.player_id), own.get(p.player_id, shares[p.team]))
                 for p in roster if p.team in shares}
 
-    def starters(self, days: Sequence[date]) -> dict[date, set[int]]:
-        """ESPN names them some days ahead, and changes its mind."""
+    def _named_to_start(self, days: Sequence[date]) -> list[tuple[date, int, int]]:
+        """The day, the game and the player. ESPN names them some days ahead, and changes its mind."""
         from cv_core.db.models.mlb import Game, Starter
+        from cv_core.db.models.mlb.games import OFF
         from cv_core.db.models.mlb.starters import PROBABLE
 
-        on = dict(Game.select(Game.id, Game.day).where(Game.day.in_(list(days))).tuples())
+        on = dict(Game.select(Game.id, Game.day).where(Game.day.in_(list(days)) & (Game.status != OFF)).tuples())
+        said = Starter.latest().where(Starter.game_id.in_(list(on))) if on else ()
+        return [(on[s.game_id], s.game_id, s.player_id) for s in said if s.status == PROBABLE]
+
+    def starters(self, days: Sequence[date]) -> dict[date, set[int]]:
         out: dict[date, set[int]] = {}
-        for s in Starter.latest().where(Starter.game_id.in_(list(on))) if on else ():
-            if s.status == PROBABLE:
-                out.setdefault(on[s.game_id], set()).add(s.player_id)
+        for day, _, player in self._named_to_start(days):
+            out.setdefault(day, set()).add(player)
         return out
 
     def _names(self, ids: Sequence[int]) -> dict[int, str]:

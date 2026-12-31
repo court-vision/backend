@@ -37,6 +37,7 @@ class ProGame:
     clock: Optional[str] = None
     starts_at: Optional[datetime] = None
     meetings: int = 1               # how many games these two play that day
+    id: Optional[int] = None        # in the sport's own table
 
 
 @dataclass(frozen=True)

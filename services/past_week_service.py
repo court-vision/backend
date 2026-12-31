@@ -241,12 +241,16 @@ def points_final(you_name: str, opp_name: str, you: float, opp: float, source: s
     )
 
 
+def _outcome(won: Optional[bool]) -> str:
+    return "tie" if won is None else "win" if won else "loss"
+
+
 def category_final(you_name: str, opp_name: str, cmp: CategoryComparisonData, won: Optional[bool],
                    source: str) -> WeekFinal:
     return WeekFinal(
         your_team_name=you_name, opponent_team_name=opp_name,
         your_score=float(cmp.wins), opponent_score=float(cmp.losses),
-        result="tie" if won is None else "win" if won else "loss",
+        result=_outcome(won),
         scoring_format="categories", category_comparison=comparison_to_schema(cmp), score_source=source,
     )
 
@@ -407,11 +411,13 @@ class Scheduled:
     your_name: str
     opponent_name: str
     won: Optional[bool]                 # None: a tie
+    decimals: int                       # of its sport's scores
 
     def final(self, scoring: ResolvedScoring) -> WeekFinal:
         if scoring.categories is None:
-            you, opp = (round(float(side.get("totalPoints") or 0.0), 1) for side in (self.you, self.opponent))
-            return points_final(self.your_name, self.opponent_name, you, opp, "provider")
+            you, opp = (round(float(side.get("totalPoints") or 0.0), self.decimals) for side in (self.you, self.opponent))
+            final = points_final(self.your_name, self.opponent_name, you, opp, "provider")
+            return final.model_copy(update={"result": _outcome(self.won)})
         cmp = espn_comparison(self.you, self.opponent, scoring.categories, scoring.sport)
         return category_final(self.your_name, self.opponent_name, cmp, self.won, "provider")
 
@@ -433,7 +439,7 @@ def scheduled(payload: Mapping[str, Any], mine: int, facts: SportFacts) -> list[
         out.append(Scheduled(
             period=int(m["matchupPeriodId"]), start=span[0], end=span[1], you=you, opponent=opponent,
             your_name=names.get(mine) or "", opponent_name=names.get(opponent["teamId"]) or "Opponent",
-            won=None if winner == "TIE" else (winner == "HOME") == (you is home)))
+            won=None if winner == "TIE" else (winner == "HOME") == (you is home), decimals=facts.score_decimals))
     return sorted(out, key=lambda week: week.period)
 
 

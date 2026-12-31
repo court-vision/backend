@@ -708,8 +708,9 @@ class EspnService:
 
         most, least = most_of(league_settings, sport), least_of(league_settings, sport)
         if most is not None and span is not None:
-            matchup_data.limit = matchup_limit(most, sport, len(facts.days(*span)), (our_side, opponent_side),
-                                               [used_today(facts, side, today, most.stat) for side in (our_roster, opponent_roster)])
+            on = span[0] <= today <= span[1]        # today's starts are none of a later week's
+            matchup_data.limit = matchup_limit(most, sport, len(facts.days(*span)), (our_side, opponent_side), [
+                used_today(facts, side, today, most.stat) if on else 0.0 for side in (our_roster, opponent_roster)])
         if least is not None and scoring.is_categories:
             matchup_data.minimum = matchup_minimum(least, scoring, (so_far(your_cat, least.stat), so_far(opp_cat, least.stat)))
         matchup_data.your_team._settled = our_settled

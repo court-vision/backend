@@ -18,6 +18,7 @@ from services.espn_service import EspnService
 from services.lineup_read_service import parse_espn_lineup, slot_rows
 from services.matchup_days import build_day
 from services.matchup_service import MatchupService
+from services.matchup_whatif import counts
 from services.providers.vocab import espn_injury_status
 from services.scoring.providers.espn_settings import parse_espn_settings
 from services.scoring.resolver import resolve_scoring
@@ -235,6 +236,12 @@ def test_the_live_matchup_lays_the_week_over_the_last_one(espn):
     assert (mine[103].opponent, mine[103].game_date) == ("@ NYJ", "2026-12-31")
 
 
+def test_a_weeks_bench_is_not_in_the_chance():
+    who = [SimpleNamespace(lineup_slot=slot, injured=False) for slot in ("QB", "FLEX", "BE", "IR")]
+    assert [counts(p, FantasyProvider.ESPN, NFL) for p in who] == [True, True, False, False]
+    assert counts(who[2], FantasyProvider.ESPN)                 # a day's bench plays the next
+
+
 # ---- the weeks behind and ahead ----------------------------------------------------------------
 
 
@@ -247,6 +254,14 @@ def test_finished_weeks_come_from_espns_schedule():
     assert (first.final.your_score, first.final.opponent_score, first.final.result, first.final.score_source) == (
         101.0, 100.5, "win", "provider")
     assert (last.start_date, last.end_date, last.days) == ("2026-12-08", "2026-12-15", 2)
+
+
+def test_a_final_is_told_to_the_hundredth():
+    body = fl.payload()
+    body["schedule"][0] = {**body["schedule"][0], "home": fl.side(1, 100.04), "away": fl.side(3, 100.02)}
+    final = past_week_service.scheduled_finals(past_week_service.scheduled(body, 1, FOOTBALL), resolve_scoring(league()),
+                                               FOOTBALL)[0].final
+    assert (final.your_score, final.opponent_score, final.result) == (100.04, 100.02, "win")
 
 
 def test_the_weeks_ahead_are_the_leagues_own():
