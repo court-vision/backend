@@ -535,7 +535,7 @@ def test_a_category_projection_adds_each_player_s_own_average_for_each_game_left
 
 
 def a_league_now(payload, free_agents=None) -> LeagueNow:
-    return LeagueNow(1, 11, payload, free_agents, version=7, checked_at=datetime(2026, 10, 24, 22, tzinfo=timezone.utc), epoch=0)
+    return LeagueNow(1, payload, free_agents, version=7, checked_at=datetime(2026, 10, 24, 22, tzinfo=timezone.utc), epoch=0)
 
 
 def refuse_espn(monkeypatch):

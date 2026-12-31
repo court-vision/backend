@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from core import inflight
-from cv_core.db.models.league_copies import LeagueCopy, LeagueCopyDay
+from cv_core.db.models.league_copies import LeagueCopy, LeagueCopyDay, LeagueReader
 from cv_core.db.models.leagues import League
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
@@ -65,3 +65,31 @@ def test_a_team_s_league_is_read_from_the_copy_once_a_look_has_stored_it(clean_t
     LeagueCopy.update(days_checked_at=datetime.now(timezone.utc)).execute()      # ESPN has been asked about the days ahead
     later = asyncio.run(first.day(72, 3))
     assert later is not None and later["teams"] == [{"id": 3, "name": "Goblins", "roster": roster}, {"id": 4}]
+
+
+@pytest.mark.parametrize("reads, ago, drawn", [
+    (None, None, False),                    # nobody has asked ESPN about their sign-in yet
+    (True, timedelta(minutes=59), True),
+    (True, timedelta(minutes=61), False),   # too long ago to go by
+    (False, timedelta(minutes=1), False),
+])
+def test_another_account_in_the_league_gets_the_copy_once_espn_took_its_sign_in(clean_tables, monkeypatch, reads, ago, drawn):
+    now = datetime.now(timezone.utc)
+    monkeypatch.setattr(league_open.settings, "espn_year", 2027)
+    monkeypatch.setattr(inflight, "_learned_at", now - timedelta(hours=1))
+    league = League.create(provider="espn", provider_league_id="1", season=2027, name="L", scoring_type="points", categories=[],
+                           point_weights={}, matchup_periods={}, roster_slots={}, raw_settings={},
+                           settings_synced_at=datetime.utcnow())
+    theirs, ours = [Team.create(user_id=User.create(email=f"{who}@courtvision.dev", clerk_user_id=who, created_at=datetime.utcnow()),
+                                team_identifier=who, league_info="{}", league=league) for who in ("theirs", "ours")]
+    LeagueCopyDay.create(league=league, scoring_period_id=70, starts_on=date(2026, 12, 28), version=1, teams=[])
+    LeagueCopy.insert(league=league, version=1, scoring_period_id=70, answer={"teams": []}, read_as=theirs, checked_at=now).execute()
+    if reads is not None:
+        LeagueReader.insert(team=ours, league=league, reads=reads, asked_at=now - ago).execute()
+
+    def page(team):
+        return asyncio.run(league_reader.read(SimpleNamespace(
+            user_id=team.user_id_id, team_id=team.team_id, league_id=league.id,
+            league=SimpleNamespace(id=league.id, provider="espn", season=2027))))
+
+    assert page(theirs) is not None and (page(ours) is not None) == drawn
