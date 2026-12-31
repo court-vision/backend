@@ -23,23 +23,8 @@ jobs:
   test:
     runs-on: ubuntu-latest
 
-    services:
-      postgres:
-        image: postgres:16
-        env:
-          POSTGRES_DB: cv_test
-          POSTGRES_USER: cv
-          POSTGRES_PASSWORD: cv
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd="pg_isready -U cv -d cv_test"
-          --health-interval=10s
-          --health-timeout=5s
-          --health-retries=5
-
     env:
-      DATABASE_URL: postgresql://cv:cv@127.0.0.1:5432/cv_test
+      DATABASE_URL: postgresql://cv:cv@127.0.0.1:5432/cv_test # never connected to
       PIPELINE_API_TOKEN: ci-test-token
       # Fake Clerk values — sufficient for unit/api tests (no real JWT validation)
       CLERK_JWKS_URL: https://fake.clerk.dev/.well-known/jwks.json

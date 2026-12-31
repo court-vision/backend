@@ -10,6 +10,7 @@ from typing import Any, Callable, TypeVar
 
 import sentry_sdk
 from cv_core.db import BaseModel, use_database  # noqa: F401 (this service's own tables sit on BaseModel)
+from cv_core.service_role import as_role
 from peewee import InterfaceError, OperationalError
 from playhouse.db_url import parse
 from playhouse.pool import PooledPostgresqlExtDatabase
@@ -29,6 +30,9 @@ DATABASE_URL = settings.database_url
 parsed_url = parse(DATABASE_URL)
 db_name = parsed_url.pop('database')
 
+# Every connection works in the role `backend`. It may write `usr`, and no other schema: Postgres refuses the rest (migration 0102)
+OPTIONS = as_role("backend", "-c statement_timeout=30000 -c idle_in_transaction_session_timeout=30000")
+
 db = PooledPostgresqlExtDatabase(
     db_name,
     max_connections=settings.db_pool_max_connections,
@@ -44,7 +48,7 @@ db = PooledPostgresqlExtDatabase(
     keepalives_idle=30,
     keepalives_interval=10,
     keepalives_count=3,
-    options="-c statement_timeout=30000 -c idle_in_transaction_session_timeout=30000",
+    options=OPTIONS,
     **parsed_url
 )
 

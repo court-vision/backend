@@ -21,7 +21,7 @@ The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_on
 - Only moxie reads `ops` (0122). Whoever wants to know what was measured asks moxie, as the ops page does.
 - Each of the three has a role of its name, and takes it as its connection opens (`-c role=backend`; cv-core's
   `service_role.py`). Nobody signs in with one, so there is no password to keep. The migrations run as the login itself, which
-  owns the tables. Until a service takes its role, nothing is refused to it.
+  owns the tables.
 - A new table needs no grant: what may be done to it comes with its schema. So put it in the schema of the service that writes
   it. A new schema needs its `GRANT`s and its `ALTER DEFAULT PRIVILEGES`. A new sport: copy 0115's last seven lines.
 - What still crosses the line is listed in 0102, each with what ends it. A new exception is a `GRANT` in a migration that says
@@ -32,9 +32,12 @@ The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_on
   `permission denied for table …` there is the boundary, not the test.
 - The roles belong to the database server, and a dump leaves them out: before one is restored on another server, run
   `CREATE ROLE backend NOLOGIN; CREATE ROLE data_platform NOLOGIN; CREATE ROLE features NOLOGIN;`.
-- `stats_s2`, and the views in `usr` that carry the name of a table in `league`, are left from before 0102 for builds that
-  still use them, and go in a later migration. Until then, a column added to one of those tables needs its view made again,
-  with `CREATE OR REPLACE VIEW`: that keeps the view's rights, where `DROP` and `CREATE` would give it those of a table in `usr`.
+- `stats_s2` is left from before 0102. No service reads or writes it, but the Developer desk's query tool may read it: look
+  there before you drop it.
+
+A pull request that changes a migration also runs the database tests of data-platform, features and gofer's notifier on the
+tables it makes, with the code on their `main` (`.github/workflows/readers.yml`). Red there means that a service in production
+would break, so its change goes first.
 
 Migrations are plain SQL run by [yoyo-migrations](https://ollycope.com/software/yoyo/).
 They are applied automatically at backend startup (`db.migrate.apply_migrations`, called

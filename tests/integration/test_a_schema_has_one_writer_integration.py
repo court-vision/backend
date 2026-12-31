@@ -7,8 +7,9 @@ import psycopg2
 import pytest
 from cv_core.service_role import as_role
 
+from db import base
 from db.base import db
-from db.migrate import MIGRATIONS_DIR
+from db.migrate import MIGRATIONS_DIR, apply_migrations
 
 pytestmark = pytest.mark.integration
 
@@ -43,6 +44,18 @@ def as_the_owner(sql: str) -> list[tuple]:
 def test_a_write_to_another_service_s_tables_is_refused(sql):
     with pytest.raises(psycopg2.errors.InsufficientPrivilege):
         as_the_service(sql)
+
+
+def test_the_service_s_own_connection_is_in_its_role():
+    cursor = db.cursor()
+    cursor.execute("SELECT current_user")
+    assert cursor.fetchone() == ("backend",)
+
+
+def test_a_build_that_cant_take_its_role_doesnt_start(monkeypatch):
+    monkeypatch.setattr(base, "OPTIONS", as_role("nobody_made_this_role"))
+    with pytest.raises(psycopg2.OperationalError, match="nobody_made_this_role"):
+        apply_migrations(os.environ["DATABASE_URL"])
 
 
 def test_it_writes_its_own_and_reads_the_others():
