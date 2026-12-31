@@ -16,6 +16,7 @@ from tests.api.test_cv_sign_in import _filled, _internal_routes
 pytestmark = [pytest.mark.api]
 
 BEARER = {"Authorization": "Bearer cva_of-a-phone"}
+MOVER = {"Authorization": "Bearer cva_that-may-move"}
 CHALLENGE = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 SECRET = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
 
@@ -33,9 +34,11 @@ def fresh_limits():
 
 @pytest.fixture
 def phone(monkeypatch):
-    """A client whose every call goes through the real sign-in check, with a good key."""
-    monkeypatch.setattr(cv_sign_in, "user_of", lambda key: CvUser(token_id=5, user_id=11, clerk_user_id="user_11")
-                        if key == "cva_of-a-phone" else None)
+    """A client whose every call goes through the real sign-in check, with a good key: one that only reads, or one that
+    may move too."""
+    keys = {"cva_of-a-phone": False, "cva_that-may-move": True}
+    monkeypatch.setattr(cv_sign_in, "user_of", lambda key: CvUser(token_id=5, user_id=11, clerk_user_id="user_11",
+                                                                  may_move=keys[key]) if key in keys else None)
     app = make_test_app()
     app.dependency_overrides.clear()
     return TestClient(app, raise_server_exceptions=False)
@@ -83,57 +86,104 @@ def test_a_signed_out_phone_is_401_wherever_it_calls(phone):
         assert (r.status_code, r.json()["error_code"]) == (401, "APP_KEY_INVALID")
 
 
-def test_every_other_internal_route_refuses_a_good_key(phone):
-    """The whole API, route by route: the key opens what APP_ROUTES names and nothing more."""
+READS = [
+    "DELETE /v1/internal/app/me",
+    "GET /v1/internal/ai/checkins",
+    "GET /v1/internal/ai/usage",
+    "GET /v1/internal/app/me",
+    "GET /v1/internal/matchups/live/{team_id}",
+    "GET /v1/internal/matchups/past-weeks/{team_id}",
+    "GET /v1/internal/matchups/upcoming-weeks/{team_id}",
+    "GET /v1/internal/streamers/breakout",
+    "GET /v1/internal/teams/",
+    "GET /v1/internal/teams/overview",
+    "GET /v1/internal/teams/{team_id}/activity",
+    "GET /v1/internal/teams/{team_id}/holds",
+    "GET /v1/internal/teams/{team_id}/lineup",
+    "GET /v1/internal/teams/{team_id}/pickups",
+    "GET /v1/internal/teams/{team_id}/player-lines",
+    "GET /v1/internal/teams/{team_id}/protections",
+    "GET /v1/internal/teams/{team_id}/stream-lanes",
+    "POST /v1/internal/teams/{team_id}/desk",
+    "POST /v1/internal/teams/{team_id}/desk/market",
+]
+MOVES = [
+    "DELETE /v1/internal/teams/{team_id}/holds/{hold_id}",
+    "DELETE /v1/internal/teams/{team_id}/pickups/{pickup_id}",
+    "DELETE /v1/internal/teams/{team_id}/protections/{player_id}",
+    "DELETE /v1/internal/teams/{team_id}/stream-lanes/{lane_id}",
+    "PATCH /v1/internal/teams/{team_id}/stream-lanes/{lane_id}",
+    "POST /v1/internal/teams/{team_id}/lineup/moves",
+    "POST /v1/internal/teams/{team_id}/pickups",
+    "POST /v1/internal/teams/{team_id}/roster/transactions",
+    "POST /v1/internal/teams/{team_id}/stream-lanes",
+    "POST /v1/internal/teams/{team_id}/stream-lanes/plan",
+    "PUT /v1/internal/teams/{team_id}/protections/{player_id}",
+]
+
+
+@pytest.mark.parametrize("key,opens", [(BEARER, READS), (MOVER, READS + MOVES)], ids=["reads", "moves"])
+def test_every_other_internal_route_refuses_a_good_key(phone, key, opens):
+    """The whole API, route by route: a key opens what core/app_keys.py names for it and nothing more."""
     routes = _internal_routes(phone.app)
     assert len(routes) > 80, "the route walk is broken"
     opened = []
     for method, path in routes:
-        if app_keys.reaches(method, _filled(path)):
+        if app_keys.reaches(method, _filled(path), may_move=key is MOVER):
             opened.append(f"{method} {path}")
             continue
-        r = phone.request(method, _filled(path), headers=BEARER)
-        assert r.json()["error_code"] in REFUSALS, f"{method} {path} answered {r.status_code}"
-    assert sorted(opened) == [
-        "DELETE /v1/internal/app/me",
-        "GET /v1/internal/ai/checkins",
-        "GET /v1/internal/ai/usage",
-        "GET /v1/internal/app/me",
-        "GET /v1/internal/matchups/live/{team_id}",
-        "GET /v1/internal/matchups/past-weeks/{team_id}",
-        "GET /v1/internal/matchups/upcoming-weeks/{team_id}",
-        "GET /v1/internal/streamers/breakout",
-        "GET /v1/internal/teams/",
-        "GET /v1/internal/teams/overview",
-        "GET /v1/internal/teams/{team_id}/activity",
-        "GET /v1/internal/teams/{team_id}/holds",
-        "GET /v1/internal/teams/{team_id}/pickups",
-        "GET /v1/internal/teams/{team_id}/player-lines",
-        "GET /v1/internal/teams/{team_id}/protections",
-        "GET /v1/internal/teams/{team_id}/stream-lanes",
-        "POST /v1/internal/teams/{team_id}/desk",
-        "POST /v1/internal/teams/{team_id}/desk/market",
-    ]
+        r = phone.request(method, _filled(path), headers=key)
+        expected = {"APP_KEY_READ_ONLY"} if f"{method} {path}" in MOVES else REFUSALS
+        assert r.json()["error_code"] in expected, f"{method} {path} answered {r.status_code}"
+    assert sorted(opened) == sorted(opens)
+
+
+@pytest.mark.parametrize("route", MOVES)
+def test_a_move_is_for_the_persons_own_team(phone, monkeypatch, route):
+    """Each of them takes the key, and looks whose team it is before anything else."""
+    asked = []
+    monkeypatch.setattr(deps, "_owned_team", lambda team_id, user_id: asked.append((team_id, user_id)))
+    method, path = route.split()
+    r = phone.request(method, _filled(path), headers=MOVER)
+    assert (r.status_code, r.json()["error_code"]) == (404, "TEAM_NOT_FOUND")
+    assert asked == [(7, 11)]
+
+
+def test_a_key_that_only_reads_is_told_how_to_get_one_that_moves(phone, monkeypatch):
+    monkeypatch.setattr(deps, "_owned_team", lambda *_: pytest.fail("it got past the key"))
+    r = phone.post("/v1/internal/teams/7/lineup/moves", headers=BEARER)
+    assert (r.status_code, r.json()["error_code"]) == (403, "APP_KEY_READ_ONLY")
+    assert r.json()["message"] == "Sign in again on this phone to make moves."
 
 
 def test_the_app_maps_crawl_writes_nothing_with_the_key_either(phone):
-    r = phone.delete("/v1/internal/app/me", headers={**BEARER, "X-App-Map-Crawl": "1"})
-    assert (r.status_code, r.json()["error_code"]) == (403, "APP_MAP_READ_ONLY")
+    for method, path in (("DELETE", "/v1/internal/app/me"), ("POST", "/v1/internal/teams/7/lineup/moves")):
+        r = phone.request(method, path, headers={**MOVER, "X-App-Map-Crawl": "1"})
+        assert (r.status_code, r.json()["error_code"]) == (403, "APP_MAP_READ_ONLY")
 
 
-def test_saying_yes_sends_the_page_to_the_app(signed_in, no_db, monkeypatch):
+@pytest.mark.parametrize("asked,door", [({}, "scheme"), ({"door": "scheme"}, "scheme"), ({"door": "link"}, "link")])
+def test_saying_yes_sends_the_page_to_the_app(signed_in, no_db, monkeypatch, asked, door):
+    """The website from before there were two ways names none, and goes back by the scheme."""
     allowed = []
 
-    def allow(user_id, challenge, name):
-        allowed.append((user_id, challenge, name))
-        return "cvc_one+time"
+    def allow(*args):
+        allowed.append(args)
+        return "the-apps-address?code=cvc_x"
 
     monkeypatch.setattr(app_sign_in, "allow", allow)
-    r = signed_in.post("/v1/internal/app/sign-ins", json={"challenge": CHALLENGE, "name": "iPhone"})
+    r = signed_in.post("/v1/internal/app/sign-ins", json={"challenge": CHALLENGE, "name": "iPhone", **asked})
     assert r.status_code == 200
     assert r.headers["cache-control"] == "no-store"
-    assert r.json()["data"] == {"return_to": "visionapp://signed-in?code=cvc_one%2Btime"}
-    assert allowed == [(11, CHALLENGE, "iPhone")]
+    assert r.json()["data"] == {"return_to": "the-apps-address?code=cvc_x"}
+    assert allowed == [(11, CHALLENGE, "iPhone", door)]
+
+
+@pytest.mark.parametrize("door", ["", "https", "https://evil.example/signed-in", None, ["link"]])
+def test_a_way_back_that_isnt_one_of_ours_is_refused(signed_in, no_db, monkeypatch, door):
+    monkeypatch.setattr(app_sign_in, "allow", lambda *_: pytest.fail("no code is made for it"))
+    r = signed_in.post("/v1/internal/app/sign-ins", json={"challenge": CHALLENGE, "door": door})
+    assert r.status_code == 422
 
 
 @pytest.mark.parametrize("challenge", ["", CHALLENGE[:-1], CHALLENGE + "A", CHALLENGE[:-1] + "=", CHALLENGE + "\n"])

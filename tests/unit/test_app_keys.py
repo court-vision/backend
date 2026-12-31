@@ -16,11 +16,33 @@ pytestmark = [pytest.mark.unit]
     ("GET", "/v1/internal/matchups/live/21"),
     ("GET", "/v1/internal/ai/usage"),
     ("GET", "/v1/internal/ai/checkins"),
+    ("GET", "/v1/internal/teams/21/lineup"),
     ("GET", "/v1/internal/app/me"),
     ("DELETE", "/v1/internal/app/me"),
 ])
-def test_what_the_app_uses_is_open(method, path):
-    app_keys.refuse_other_routes(method, path)
+@pytest.mark.parametrize("may_move", [False, True])
+def test_what_the_app_reads_is_open_to_every_key(method, path, may_move):
+    app_keys.refuse_other_routes(method, path, may_move)
+
+
+@pytest.mark.parametrize("method,path", [
+    ("POST", "/v1/internal/teams/21/lineup/moves"),
+    ("POST", "/v1/internal/teams/21/roster/transactions"),
+    ("POST", "/v1/internal/teams/21/pickups"),
+    ("DELETE", "/v1/internal/teams/21/pickups/3"),
+    ("POST", "/v1/internal/teams/21/stream-lanes/plan"),
+    ("POST", "/v1/internal/teams/21/stream-lanes"),
+    ("PATCH", "/v1/internal/teams/21/stream-lanes/3"),
+    ("DELETE", "/v1/internal/teams/21/stream-lanes/3"),
+    ("PUT", "/v1/internal/teams/21/protections/5104157"),
+    ("DELETE", "/v1/internal/teams/21/protections/5104157"),
+    ("DELETE", "/v1/internal/teams/21/holds/3"),
+])
+def test_a_move_takes_a_key_that_may_move(method, path):
+    app_keys.refuse_other_routes(method, path, True)
+    with pytest.raises(AuthorizationError) as refused:
+        app_keys.refuse_other_routes(method, path, False)
+    assert refused.value.error_code == "APP_KEY_READ_ONLY"
 
 
 @pytest.mark.parametrize("method,path", [
@@ -29,6 +51,11 @@ def test_what_the_app_uses_is_open(method, path):
     ("DELETE", "/v1/internal/teams/remove"),
     ("GET", "/v1/internal/teams/21"),
     ("PUT", "/v1/internal/ai/settings"),
+    # Setting a hold is Dime's, applied on the AI desk
+    ("POST", "/v1/internal/teams/21/holds"),
+    ("GET", "/v1/internal/teams/21/lineup/plan"),
+    ("POST", "/v1/internal/teams/21/league/moves/test"),
+    ("POST", "/v1/internal/teams/21/lineup/moves\n"),
     # Another phone, or the list of them, is the person's on Court Vision
     ("POST", "/v1/internal/app/sign-ins"),
     ("GET", "/v1/internal/app/phones"),
@@ -40,9 +67,10 @@ def test_what_the_app_uses_is_open(method, path):
     ("GET", "/x/v1/internal/teams/"),
     ("GET", "/v1/internal/teams/\n"),
 ])
-def test_everything_else_is_refused(method, path):
+@pytest.mark.parametrize("may_move", [False, True])
+def test_everything_else_is_refused_whatever_the_key(method, path, may_move):
     with pytest.raises(AuthorizationError) as refused:
-        app_keys.refuse_other_routes(method, path)
+        app_keys.refuse_other_routes(method, path, may_move)
     assert refused.value.error_code == "APP_KEY_NOT_ALLOWED"
 
 

@@ -67,6 +67,7 @@ class CvUser:
     token_id: int
     user_id: int
     clerk_user_id: Optional[str]
+    may_move: bool = False      # a phone's alone (core/app_keys.py)
 
 
 def _now() -> datetime:
@@ -140,12 +141,13 @@ def claim(device_code: str) -> tuple[str, Optional[str]]:
         return "approved", issue(login.user_id, login.name, "terminal", TOKEN_PREFIX)
 
 
-def issue(user_id: int, name: str, kind: Kind, prefix: str) -> str:
+def issue(user_id: int, name: str, kind: Kind, prefix: str, *, may_move: bool = False) -> str:
     """A new device's token, once: only its hash is kept."""
     now = _now()
     token = f"{prefix}{secrets.token_urlsafe(32)}"
-    row = CvToken.create(user=user_id, token_hash=_hash(token), name=name, kind=kind, created_at=now, last_used_at=now)
-    log.info("cv_token_issued", user_id=user_id, cv_token_id=row.id, kind=kind)
+    row = CvToken.create(user=user_id, token_hash=_hash(token), name=name, kind=kind, may_move=may_move,
+                         created_at=now, last_used_at=now)
+    log.info("cv_token_issued", user_id=user_id, cv_token_id=row.id, kind=kind, may_move=may_move)
     return token
 
 
@@ -203,7 +205,7 @@ def revoke(token_id: int, user_id: int, kind: Kind = "terminal") -> None:
 def user_of(token: str) -> Optional[CvUser]:
     """Whose token this is, or None for one that was revoked, went unused or never was."""
     now = _now()
-    row = (CvToken.select(CvToken.id, CvToken.last_used_at, User.user_id, User.clerk_user_id)
+    row = (CvToken.select(CvToken.id, CvToken.last_used_at, CvToken.may_move, User.user_id, User.clerk_user_id)
            .join(User)
            .where((CvToken.token_hash == _hash(token)) & (CvToken.last_used_at > now - TOKEN_IDLE))
            .first())
@@ -211,7 +213,7 @@ def user_of(token: str) -> Optional[CvUser]:
         return None
     if row.last_used_at < now - USED_EVERY:
         CvToken.update(last_used_at=now).where(CvToken.id == row.id).execute()
-    return CvUser(token_id=row.id, user_id=row.user.user_id, clerk_user_id=row.user.clerk_user_id)
+    return CvUser(token_id=row.id, user_id=row.user.user_id, clerk_user_id=row.user.clerk_user_id, may_move=row.may_move)
 
 
 def me(token_id: int) -> Optional[tuple[CvToken, str]]:
