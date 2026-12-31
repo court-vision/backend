@@ -79,6 +79,14 @@ class SportFacts(ABC):
         """A matchup's first and last days, from the league's `matchupPeriods`."""
         return self.calendar.matchup_dates(periods, matchup_period, latest)
 
+    def matchup_on(self, periods: Optional[Mapping[str, Any]], day: date) -> Optional[tuple[int, date, date]]:
+        """The league's matchup a day is in, and its first and last days."""
+        for period in periods or {}:
+            span = self.matchup_dates(dict(periods or {}), int(period), None)
+            if span is not None and span[0] <= day <= span[1]:
+                return int(period), *span
+        return None
+
     def week_of(self, day: date) -> Optional[dict]:
         """The calendar's week a day is in: its `matchup_number`, `start_date` and `end_date`."""
         return self.calendar.week_containing(day)

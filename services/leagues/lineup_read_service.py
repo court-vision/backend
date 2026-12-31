@@ -57,7 +57,7 @@ from services.leagues.espn_team_match import persist_espn_identity
 from services.leagues.espn_service import EspnService
 from services.leagues.lineup_planner import OUT_STATUSES
 from services.leagues.matchup_days import game_date, index_games, opponent_of, starts_at
-from services.scoring.limits import matchup_on, most_of, used_in
+from services.scoring.limits import most_of, used_in
 from services.sports import BASKETBALL, SportFacts, facts_of
 from cv_core.sports import NBA, Sport
 from services.leagues import espn_trim
@@ -320,7 +320,7 @@ async def _board_limit(payload: Mapping[str, Any], espn_team_id: int, facts: Spo
     since a later day's has the slots of that day."""
     settings = payload.get("settings") or {}
     most = most_of(settings, facts.sport)
-    found = matchup_on(facts, (settings.get("scheduleSettings") or {}).get("matchupPeriods"), day) if most and day else None
+    found = facts.matchup_on((settings.get("scheduleSettings") or {}).get("matchupPeriods"), day) if most and day else None
     if most is None or found is None:
         return None
     period, first, last = found

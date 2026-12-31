@@ -27,9 +27,10 @@ from schemas.matchup import (
 from cv_core.nba_calendar import EASTERN, nba_date_et
 from cv_core import schedule_service
 from cv_core.sports import NBA, Sport
+from services.scoring.limits import used_in
 from services.scoring.models import CategoryComparisonData, Counts, Line, StatLine
 from services.scoring.resolver import ResolvedScoring
-from services.sports import facts_for, facts_of
+from services.sports import SportFacts, facts_for, facts_of
 from services.sports.basketball import STAT_FIELDS
 from cv_core.espn_vocab import BENCH_SLOT_ID  # noqa: F401  (team_overview imports it here)
 
@@ -263,6 +264,14 @@ def used_on(day: DailyMatchupData, stat: str, sport: Sport) -> tuple[float, floa
         return sum((p.stats or {}).get(stat, 0.0) for p in counted_rows(rows, sport, active_only=True))
 
     return of(day.your_team), of(day.opponent_team)
+
+
+def used_today(facts: SportFacts, roster: Iterable[Any], today: date, stat: str) -> float:
+    """What a side has used of it today, by what ESPN's read says its players did in the slots they are in."""
+    slots = facts.sport.slot_ids
+    rows = ((p._sent.get(today), slots.get(p.lineup_slot)) for p in roster)
+    return used_in((facts.line(facts.counted(row, slot)) for row, slot in rows
+                    if row is not None and slot in facts.sport.active_slot_ids), stat)
 
 
 def comparison_to_schema(cmp: CategoryComparisonData) -> CategoryComparison:

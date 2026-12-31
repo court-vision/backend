@@ -16,11 +16,10 @@ from cv_core import schedule_service
 from cv_core.errors import BadRequestError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from services.leagues import espn_service
-from services.nba import player_lines_service
 from services.leagues.espn_service import EspnService
 from services.leagues.league_reader import LeagueNow
 from services.leagues.providers import identity
-from services.sports import BASKETBALL
+from services.sports import BASKETBALL, basketball_totals
 from services.scoring.models import StatLine
 from services.numbers import optimizer_client, stream_rank
 from services.scoring.player_value_service import PlayerValueService
@@ -520,7 +519,7 @@ def test_a_category_projection_adds_each_player_s_own_average_for_each_game_left
         asked.append((nba_ids, days))
         return {101: StatLine(pts=30, reb=11, gp=1), 104: StatLine(pts=12, reb=4, gp=1)}
 
-    monkeypatch.setattr(player_lines_service, "averages", averages)
+    monkeypatch.setattr(basketball_totals, "averages", averages)
     matchup["nba_ids"] = {1: 101, 2: 102, 4: 104}
 
     data = asyncio.run(EspnService.get_matchup_data(LEAGUE, scoring=CATEGORY)).data

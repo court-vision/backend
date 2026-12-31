@@ -163,9 +163,9 @@ class Basketball(SportFacts):
         return {**{i: row for i, row in named.items() if row is not None}, **rows}
 
     def averages(self, ids: Sequence[int], days: Optional[int] = None) -> dict[int, Line]:
-        from services.nba import player_lines_service
+        from services.sports import basketball_totals
 
-        return dict(player_lines_service.averages(ids, days))
+        return dict(basketball_totals.averages(ids, days))
 
     def line(self, row: Any) -> Line:
         return StatLine.from_row(row)

@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
 from typing import Any, Optional
 
 from typestry import features
@@ -24,7 +23,6 @@ from cv_core.sports import Sport
 from schemas.matchup import CategoryTeamScore, MatchupLimit, MatchupMinimum, StatUse
 from services.scoring.models import CategoryTeamScoreData, Line
 from services.scoring.resolver import ResolvedScoring
-from services.sports import SportFacts, facts_of
 
 
 @dataclass(frozen=True)
@@ -78,26 +76,9 @@ def least_of(settings: Optional[Mapping[str, Any]], sport: Sport) -> Optional[Le
     return Least(stat, amount) if stat is not None and amount > 0 else None
 
 
-def matchup_on(facts: SportFacts, periods: Optional[Mapping[str, Any]], day: date) -> Optional[tuple[int, date, date]]:
-    """The league's matchup a day is in, and its first and last days."""
-    for period in periods or {}:
-        span = facts.matchup_dates(dict(periods or {}), int(period), None)
-        if span is not None and span[0] <= day <= span[1]:
-            return int(period), *span
-    return None
-
-
 def used_in(lines: Iterable[Line], stat: str) -> float:
     """What these lines, each of them what counts in its slot, use of a limited stat."""
     return sum(line.get(stat) for line in lines)
-
-
-def used_today(facts: SportFacts, roster: Iterable[Any], today: date, stat: str) -> float:
-    """What a side has used of it today, by what ESPN's read says its players did in the slots they are in."""
-    slots = facts.sport.slot_ids
-    rows = ((p._sent.get(today), slots.get(p.lineup_slot)) for p in roster)
-    return used_in((facts.line(facts.counted(row, slot)) for row, slot in rows
-                    if row is not None and slot in facts.sport.active_slot_ids), stat)
 
 
 def so_far(score: Optional[CategoryTeamScore | CategoryTeamScoreData], stat: str) -> float:
@@ -144,12 +125,6 @@ def board_limit(state: Any) -> Optional[features.LimitAhead]:
     return None if limit is None else {
         "limit": {"stat": limit.stat, "most": limit.most, "before": limit.before, "today": limit.today},
         "last_day": limit.last_day.isoformat()}
-
-
-def staff(state: Any) -> list[features.StaffIn]:
-    """Whose starts a team's limit is kept for: everybody on its board, and whether his game has begun."""
-    ids = facts_of(state).player_ids([p.player_id for p in state.players])
-    return [{"nba_id": ids[p.player_id], "begun": bool(p.game_started)} for p in state.players if p.player_id in ids]
 
 
 def minimum(least: Optional[MatchupMinimum]) -> Optional[features.StatMinimum]:

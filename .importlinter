@@ -71,11 +71,9 @@ ignored_imports =
     services.numbers.bench_points -> services.desks.past_week_service
     services.numbers.league_moves_service -> services.moves.roster_protection
     services.numbers.stream_rank -> services.moves.daily_actions_service
-    services.scoring.limits -> services.sports
     services.scoring.player_value_service -> services.nba.player_service
     services.scoring.player_value_service -> services.numbers.category_scores_engine
     services.scoring.providers.yahoo_settings -> services.leagues.providers.http
     services.scoring.providers.yahoo_settings -> services.leagues.yahoo.oauth
     services.scoring.resolver -> services.leagues.league_service
     services.sports.basketball -> services.leagues.providers.identity
-    services.sports.basketball -> services.nba.player_lines_service

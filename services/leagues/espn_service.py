@@ -9,11 +9,11 @@ from cv_core.sports import NBA, Sport, get_sport
 from db.base import run_db
 from services.leagues import espn_trim
 from cv_core.espn_vocab import find_espn_team
-from services.leagues.matchup_days import comparison_to_schema
+from services.leagues.matchup_days import comparison_to_schema, used_today
 from services.leagues.providers.http import provider_get
 from services.leagues.providers.vocab import espn_injury_status
 from services.scoring.player_value_service import PlayerValueService
-from services.scoring.limits import least_of, matchup_limit, matchup_minimum, most_of, so_far, used_today
+from services.scoring.limits import least_of, matchup_limit, matchup_minimum, most_of, so_far
 from services.scoring.models import CategoryTeamScoreData, Counts
 from services.scoring.providers.espn_settings import parse_espn_category_score
 from services.scoring.resolver import ResolvedScoring, resolve_scoring

@@ -48,7 +48,7 @@ from db.base import run_db
 from schemas.lineup_editor import LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from services.numbers import fantasy_client
-from services.scoring.limits import board_limit, staff
+from services.scoring.limits import board_limit
 from services.sports import facts_for, facts_of
 from services.moves.daily_actions_service import (
     MIN_SAMPLE_GAMES,
@@ -103,10 +103,16 @@ class _Limited(TypedDict, total=False):
     staff: list[features.StaffIn]
 
 
+def _staff(state: Any) -> list[features.StaffIn]:
+    """Whose starts a team's limit is kept for: everybody on its board, and whether his game has begun."""
+    ids = facts_of(state).player_ids([p.player_id for p in state.players])
+    return [{"nba_id": ids[p.player_id], "begun": bool(p.game_started)} for p in state.players if p.player_id in ids]
+
+
 def _limited(state: Optional[LineupState]) -> _Limited:
     """The league's limit and whose starts it is kept for; nothing where it has none."""
     limit = board_limit(state) if state is not None else None
-    return {} if limit is None else {"limit": limit, "staff": staff(state)}
+    return {} if limit is None else {"limit": limit, "staff": _staff(state)}
 
 
 # A free agent as the service listed him
