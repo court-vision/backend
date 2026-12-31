@@ -40,6 +40,8 @@ def test_its_webhooks_are_the_commands_sent(doc):
     assert {(name, _ref(hook["post"]["requestBody"]["content"]), _ref(hook["post"]["responses"]["200"]["content"]))
             for name, hook in doc["webhooks"].items()} == {
         (f"{c.object}/{c.handler}", c.takes.__name__, c.answers.__name__) for c in commands}
+    assert {name for name, hook in doc["webhooks"].items() if hook["post"].get("deprecated")} == {
+        f"{c.object}/{c.handler}" for c in flows.GOING}
 
 
 @pytest.mark.api
