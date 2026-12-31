@@ -3,15 +3,19 @@ What the iPhone app's key is, and what it reaches.
 
 The app never holds a Clerk session. Signing in (services/accounts/app_sign_in.py) gets it a key of its own, which it
 keeps in the phone's Keychain and sends where a browser sends its session: `Authorization: Bearer cva_…`.
-The key lives for months, so it reaches only what the app's screens use: `APP_ROUTES` is the whole of it, and
-every other route answers 403. A stolen key can't make API keys, connect or read a fantasy account, or let
-another device in.
+The key lives for months, so it reaches only what the app's screens use, and every other route answers 403. A
+stolen key can't make API keys, connect or read a fantasy account, or let another device in.
+
+- Every key reads: `APP_ROUTES`.
+- A key may move only when its sign-in came back to the app through the address that iOS gives to our app alone
+  (services/accounts/app_sign_in.py): `MOVE_ROUTES`. Any app can claim the other way back, the scheme, so a key handed out
+  that way only reads, for good, and so does every key from before there were two ways.
 
 It is accepted in one place, `api.deps.signed_in_user`. A route guarded by Clerk's own dependencies
 (`core.clerk_auth`) takes it for a broken Clerk token, a 401, so nothing is open by omission.
 
-A new screen's routes get a line here. Never take one away while a version of the app that calls it is in use: an
-app on a phone is not the newest until its person updates it.
+A new screen's routes get a line here, and one that changes a team gets it in `MOVE_ROUTES`. Never take one away
+while a version of the app that calls it is in use: an app on a phone is not the newest until its person updates it.
 """
 
 import re
@@ -28,21 +32,39 @@ CODE_PREFIX = "cvc_"
 
 _GET = frozenset({"GET"})
 _POST = frozenset({"POST"})
+_DELETE = frozenset({"DELETE"})
 
-APP_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
+Routes = tuple[tuple[frozenset[str], re.Pattern[str]], ...]
+
+APP_ROUTES: Routes = (
     # Home: every team, the picked one's log and its matchup tonight, and Dime's last check-ins
     (_GET, re.compile(r"/v1/internal/teams/(overview)?")),
     (_GET, re.compile(r"/v1/internal/teams/\d+/activity")),
     (_GET, re.compile(r"/v1/internal/matchups/live/\d+")),
     (_GET, re.compile(r"/v1/internal/ai/(usage|checkins)")),
     # Week: the desk and its market, which are POSTs for what they are asked with and send nothing, the averages of
-    # its free agents, what is set to run on the team, and the other weeks
+    # its free agents, a day's lineup, what is set to run on the team, and the other weeks
     (_POST, re.compile(r"/v1/internal/teams/\d+/desk(/market)?")),
-    (_GET, re.compile(r"/v1/internal/teams/\d+/(player-lines|pickups|stream-lanes|protections|holds)")),
+    (_GET, re.compile(r"/v1/internal/teams/\d+/(player-lines|lineup|pickups|stream-lanes|protections|holds)")),
     (_GET, re.compile(r"/v1/internal/matchups/(past|upcoming)-weeks/\d+")),
     (_GET, re.compile(r"/v1/internal/streamers/breakout")),
     # Whose key it is, and signing out: this key itself
     (frozenset({"GET", "DELETE"}), re.compile(r"/v1/internal/app/me")),
+)
+
+# What the Week desk does to a team
+MOVE_ROUTES: Routes = (
+    # Now, on ESPN: a day's lineup, and an add or a drop
+    (_POST, re.compile(r"/v1/internal/teams/\d+/lineup/moves")),
+    (_POST, re.compile(r"/v1/internal/teams/\d+/roster/transactions")),
+    # Later, by itself: a pickup, and a spot that streams. What a lane would do is asked right before one is started
+    (_POST, re.compile(r"/v1/internal/teams/\d+/pickups")),
+    (_DELETE, re.compile(r"/v1/internal/teams/\d+/pickups/\d+")),
+    (_POST, re.compile(r"/v1/internal/teams/\d+/stream-lanes(/plan)?")),
+    (frozenset({"PATCH", "DELETE"}), re.compile(r"/v1/internal/teams/\d+/stream-lanes/\d+")),
+    # What holds those back: who is never dropped, and a hold of Dime's, which a person only clears
+    (frozenset({"PUT", "DELETE"}), re.compile(r"/v1/internal/teams/\d+/protections/\d+")),
+    (_DELETE, re.compile(r"/v1/internal/teams/\d+/holds/\d+")),
 )
 
 
@@ -50,14 +72,21 @@ def is_app_key(token: str) -> bool:
     return token.startswith(TOKEN_PREFIX)
 
 
-def reaches(method: str, path: str) -> bool:
-    """Whether the app may call this route. `path` is the one the router matched on."""
-    return any(method in methods and pattern.fullmatch(path) for methods, pattern in APP_ROUTES)
+def _named(routes: Routes, method: str, path: str) -> bool:
+    return any(method in methods and pattern.fullmatch(path) for methods, pattern in routes)
 
 
-def refuse_other_routes(method: str, path: str) -> None:
-    """403 for a route the app has no screen for."""
-    if reaches(method, path):
+def reaches(method: str, path: str, may_move: bool) -> bool:
+    """Whether the app may call this route with such a key. `path` is the one the router matched on."""
+    return _named(APP_ROUTES, method, path) or (may_move and _named(MOVE_ROUTES, method, path))
+
+
+def refuse_other_routes(method: str, path: str, may_move: bool) -> None:
+    """403 for a route the app has no screen for, and for a move with a key that only reads. That one is said apart:
+    signing in again gets the phone a key that moves."""
+    if reaches(method, path, may_move):
         return
-    log.warning("app_key_route_refused", method=method, path=path)
+    log.warning("app_key_route_refused", method=method, path=path, may_move=may_move)
+    if _named(MOVE_ROUTES, method, path):
+        raise AuthorizationError("APP_KEY_READ_ONLY", "Sign in again on this phone to make moves.")
     raise AuthorizationError("APP_KEY_NOT_ALLOWED", "The app can't do this. Do it on courtvision.dev.")

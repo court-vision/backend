@@ -77,7 +77,7 @@ async def _app(request: Request, key: str) -> dict:
     phone = await run_db("auth.app_key", cv_sign_in.user_of, key)
     if phone is None:
         raise AuthenticationError("APP_KEY_INVALID", "This phone is signed out. Sign in again.")
-    app_keys.refuse_other_routes(request.method, request.scope["path"])
+    app_keys.refuse_other_routes(request.method, request.scope["path"], phone.may_move)
     refuse_app_map_writes(request)
     structlog.contextvars.bind_contextvars(app_key_id=phone.token_id)
     request.state.app_key_id = phone.token_id

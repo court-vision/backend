@@ -1,12 +1,12 @@
 """
 usr.cv_logins and usr.cv_tokens (migration 0082): signing in to cv, the terminal as a
 program of its own. services/accounts/cv_sign_in.py is the one place that reads and writes them.
-The iPhone app's keys are in usr.cv_tokens too (migration 0120, services/accounts/app_sign_in.py).
+The iPhone app's keys are in usr.cv_tokens too (migrations 0120 and 0126, services/accounts/app_sign_in.py).
 """
 
 from datetime import datetime, timezone
 
-from peewee import AutoField, CharField, ForeignKeyField
+from peewee import AutoField, BooleanField, CharField, ForeignKeyField
 from playhouse.postgres_ext import DateTimeTZField
 
 from db.base import BaseModel
@@ -42,6 +42,7 @@ class CvToken(BaseModel):
     token_hash = CharField(max_length=64, unique=True)
     name = CharField(max_length=60)
     kind = CharField(max_length=8, default="terminal")   # terminal | app
+    may_move = BooleanField(default=False)               # a phone's alone: whether it can change a team
     created_at = DateTimeTZField(default=_now)
     last_used_at = DateTimeTZField(default=_now)
 

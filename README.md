@@ -369,9 +369,9 @@ The `clerk_user_id` is used to look up or lazily create a local `User` row via `
 
 ### The iPhone app's key
 
-The app opens Court Vision's `/app/sign-in` page in the system's sign-in sheet, with the hash of a secret it just made (OAuth's shape for an app on a phone, RFC 7636 and 8252). The person says yes there, the page goes to the app's own address with a code, and the app trades the code and the secret at `POST /v1/app/key` for a key (`cva_…`). A code is good once, for two minutes, and is worth nothing without the secret.
+The app opens Court Vision's `/app/sign-in` page in the system's sign-in sheet, with the hash of a secret it just made (OAuth's shape for an app on a phone, RFC 7636 and 8252). The person says yes there, the page goes to an address of the app's own with a code, and the app trades the code and the secret at `POST /v1/app/key` for a key (`cva_…`). A code is good once, for two minutes, and is worth nothing without the secret.
 
-`api.deps.signed_in_user` is the one place that takes the key, and only for the routes in `core/app_keys.py`: a new screen's routes are added there, and none is taken away while a version of the app that calls it is in use. Anywhere else it is a 403 `APP_KEY_NOT_ALLOWED`. Keys are kept as hashes in `usr.cv_tokens` beside the terminals' (`kind`), and end the same way.
+`api.deps.signed_in_user` is the one place that takes the key, and only for the routes in `core/app_keys.py`: a new screen's routes are added there, and none is taken away while a version of the app that calls it is in use. Anywhere else it is a 403 `APP_KEY_NOT_ALLOWED`. The routes that change a team (`MOVE_ROUTES`) open only for a key whose code went to `https://www.courtvision.dev/app/signed-in`, which iOS hands to our app alone. One whose code went to `visionapp://`, which any app can claim, only reads: a move with it is a 403 `APP_KEY_READ_ONLY`. Keys are kept as hashes in `usr.cv_tokens` beside the terminals' (`kind`), and end the same way.
 
 ### Guests (a league without an account)
 
