@@ -1002,14 +1002,16 @@ class DraftService:
 
     @staticmethod
     @db_operation("drafts.remove_pick")
-    def remove_pick(session_id: int, overall_pick: int) -> DraftPickDeleteResponse:
+    def remove_pick(session_id: int, overall_pick: int, undone_on_espn: bool = False) -> DraftPickDeleteResponse:
+        """`undone_on_espn`: the room is following an undo that happened in ESPN's draft room,
+        so ESPN's own pick goes too. Without it such a pick is refused (`pick_is_undoable`)."""
         pick = DraftPick.get_or_none(
             (DraftPick.session == session_id) & (DraftPick.overall_pick == overall_pick)
         )
         if pick is None:
             raise NotFoundError("DRAFT_PICK_NOT_FOUND", f"Pick {overall_pick} is not recorded")
         session = DraftService._session_or_404(session_id)
-        if not pick_is_undoable(session, pick):
+        if not (undone_on_espn or pick_is_undoable(session, pick)):
             raise BadRequestError(
                 "DRAFT_PICK_NOT_UNDOABLE",
                 "ESPN recorded this pick, so this room cannot unrecord it: the draft is ESPN's "

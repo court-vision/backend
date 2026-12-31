@@ -365,6 +365,19 @@ async def test_a_tracked_room_refuses_to_undo_espns_own_pick(user, players):
     assert (await DraftService.get_session(session.id)).data.pick_count == 1
 
 
+async def test_a_tracked_room_follows_an_undo_made_on_espn(user, players):
+    """The commissioner undid it there, so ESPN's own pick goes, and the number is free for
+    whoever is picked instead."""
+    session = await _session(user, kind="mock")
+    await DraftService.update_session(session.id, DraftSessionUpdate(espn_league_id=426893740))
+    await DraftService.add_pick(session.id, DraftPickCreate(player_id=1, source="espn_sync"))
+
+    assert (await DraftService.remove_pick(session.id, 1, undone_on_espn=True)).data == 1
+    assert (await DraftService.get_session(session.id)).data.pick_count == 0
+    again = await DraftService.add_pick(session.id, DraftPickCreate(player_id=2, overall_pick=1, source="espn_sync"))
+    assert again.data.overall_pick == 1 and again.data.player_id == 2
+
+
 async def test_a_tracked_room_still_undoes_a_pick_it_recorded_by_hand(user, players):
     """The other half of the rule, and the reason it is not a blanket ban: the
     manual input is the fallback when the tap misses a frame, so a pick entered
