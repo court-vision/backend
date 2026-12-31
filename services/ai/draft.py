@@ -190,11 +190,14 @@ GET_DRAFT_RECAP: dict[str, Any] = {
         "One of the user's draft rooms graded after the fact (a finished draft, or one still running): each "
         "seat's grade (A-F, against the other seats in this room only), its place, its value over slot (what "
         "its picks were worth against the player the board ranked at each pick number), and how it drafted "
-        "against ESPN's ADP: reach (how many picks ahead of ADP its players went, on average; negative means "
-        "it waited) with its biggest reaches and steals. In a category league each seat's strongest and "
+        "against ESPN: reach (how many picks ahead of where ESPN had them its players went, on average; "
+        "negative means it waited) with its biggest reaches and steals. Where ESPN had them (measured_by) is "
+        "adp, the crowd's, for a draft before the season, and espn_rank, ESPN's own list of the draft's day "
+        "(espn_ranks_as_of), for one held during it. In a category league each seat's strongest and "
         "weakest categories as drafted; in a points league its projected season value and rank. Then the "
-        "user's own picks with each one's ADP and value over slot, and which of them Dime made (by_dime). "
-        "league_team_id matches get_league's. Who drafts by ADP and who reaches, and where a roster starts."
+        "user's own picks with each one's place at ESPN and value over slot, and which of them Dime made "
+        "(by_dime). league_team_id matches get_league's. Who drafts by ESPN's list and who reaches, and "
+        "where a roster starts."
     ),
     "input_schema": {
         "type": "object",
@@ -647,14 +650,14 @@ def _season_words(board: Optional[dict[str, Any]]) -> str:
             "his minutes for who is out on his team, and the games he is expected to play from "
             f"{found.get('games_from')} on), a game he misses costs the gap to a replacement, and its injury "
             "flags are today's. season_gp and season_fpts_avg are what he has done so far. ADP is the "
-            "preseason crowd's." + _live_words(found) + " Weigh a hot or cold start by your playbook's draft "
-            "rules.\n\n"
+            "preseason crowd's, so don't time a pick by it." + _live_words(found) + " Weigh a hot or cold "
+            "start by your playbook's draft rules.\n\n"
         )
     return (
         "This draft is held during the season: the board's values blend this season's games (season_gp, "
         f"season_fpts_avg) with the projection, count only the games from {found.get('games_from')} on, and "
-        "its injury flags are today's. ADP is the preseason crowd's." + _live_words(found) + " Weigh a hot or "
-        "cold start by your playbook's draft rules.\n\n"
+        "its injury flags are today's. ADP is the preseason crowd's, so don't time a pick by it."
+        + _live_words(found) + " Weigh a hot or cold start by your playbook's draft rules.\n\n"
     )
 
 
@@ -670,8 +673,10 @@ def _live_words(found: dict[str, Any]) -> str:
         )
     if found.get("espn_ranks_as_of"):
         words += (
-            f" market_rank is ESPN's rank of {found.get('espn_ranks_as_of')}, and espn_rank_since the day ESPN "
-            "last changed it: a rank ESPN has left alone through a player's rise or fall is a stale one."
+            f" market_rank is ESPN's rank of {found.get('espn_ranks_as_of')}, the list the room's managers "
+            "draft from: availability goes by it, and so should you when you judge who will last. "
+            "espn_rank_since is the day ESPN last changed it: a rank ESPN has left alone through a player's "
+            "rise or fall is a stale one."
         )
     return words
 
@@ -703,10 +708,12 @@ def _real(room: OwnedDraftSessionContext) -> bool:
     return room.kind != "mock" and room.team_id is not None
 
 
-def _following_line(following: Optional[int]) -> str:
+def _following_line(following: Optional[int], board: Optional[dict[str, Any]] = None) -> str:
+    """What of ESPN's says who is still there then: its rank once the season runs, the crowd's ADP before."""
     if following is None:
         return "It is the user's last pick.\n\n"
-    return (f"The user's pick after this one is #{following}: a player whose adp is well after #{following} "
+    listed = "market_rank" if (board or {}).get("in_season") else "adp"
+    return (f"The user's pick after this one is #{following}: a player whose {listed} is well after #{following} "
             "will likely still be there then, so taking him now needs a reason.\n\n")
 
 
@@ -750,7 +757,7 @@ def brief(kind: str, room: OwnedDraftSessionContext, detail: Any, *, board: Opti
             + _season_words(board) +
             "The room's board, read just now (get_draft_board's result; cite these numbers):\n"
             f"{_board_block(board or {})}\n\n"
-            + _following_line(following) +
+            + _following_line(following, board) +
             "Make the pick:\n"
             "- Take who the plan and the board say. Going past the top recommendations needs a reason the board "
             "shows (a position run, a punt, a cap), and so does taking a player who will likely last.\n"
@@ -772,7 +779,7 @@ def brief(kind: str, room: OwnedDraftSessionContext, detail: Any, *, board: Opti
             + _season_words(board) +
             "The room's board, read just now (get_draft_board's result; cite these numbers):\n"
             f"{_board_block(board or {})}\n\n"
-            + _following_line(following) +
+            + _following_line(following, board) +
             "Choose one player for this pick:\n"
             "- Weigh the user's roster so far (roster, and category_need in a category league) against the "
             "recommendations: who fills what this team lacks, at a value the board backs. availability says "
@@ -792,7 +799,7 @@ def brief(kind: str, room: OwnedDraftSessionContext, detail: Any, *, board: Opti
         "note on that team (where the roster is thin, which categories it should win, the picks to watch), with "
         "a recheck day two weeks into the season.\n"
         "- For each league-mate whose picks show a habit (several reaches at one position, drafting strictly by "
-        "ADP, waiting on centers), remember it as an opponent note naming the league_team_id; only where several "
+        "ESPN's list, waiting on centers), remember it as an opponent note naming the league_team_id; only where several "
         "picks show it.\n"
         "- If you made the user's picks (by_dime), say what you'd do differently.\n"
         if real else
@@ -802,7 +809,7 @@ def brief(kind: str, room: OwnedDraftSessionContext, detail: Any, *, board: Opti
     )
     return (
         f"[Draft recap for {where}. The user asked for it from the Draft desk.]\n\n"
-        "- get_draft_recap for the room: every seat's grade, its value over slot, how it drafted against ADP, "
+        "- get_draft_recap for the room: every seat's grade, its value over slot, how it drafted against ESPN, "
         "and the user's picks.\n"
         + steps +
         "\nEnd with a short recap for the user beside the board: the grade and place, the best and worst pick, "
@@ -1380,7 +1387,7 @@ async def recommend_pick(user_id: int, note_id: Optional[int], args: RecommendPi
 
 # ------------------------------- get_draft_recap ------------------------------- #
 
-# A pick taken this many picks ahead of (or after) ESPN's ADP is a reach (or a steal)
+# A pick taken this many picks ahead of (or after) where ESPN had him is a reach (or a steal)
 REACH_PICKS = 10
 
 
@@ -1391,24 +1398,31 @@ def _r(value: Optional[float], places: int = 1) -> Optional[float]:
 def recap_of(recap: Any, *, league_team_ids: tuple[int, ...] = (),
              dime_picks: frozenset[int] = frozenset()) -> dict[str, Any]:
     """get_draft_recap's result from the room's recap (services/draft_recap_service.py): pure.
-    `dime_picks` are the overall picks Dime made on ESPN, whose source is ESPN's."""
+    `dime_picks` are the overall picks Dime made on ESPN, whose source is ESPN's.
+
+    Where ESPN had a player is the crowd's ADP in a draft before the season. In one held during it that
+    is weeks old, so it is ESPN's rank of the draft's day, and `measured_by` says which."""
     meta = recap.meta
     picks = list(recap.data or [])
+    ranks_of = getattr(meta, "espn_ranks_as_of", None)
+    place = "espn_rank" if ranks_of is not None else "adp"
     by_slot: dict[int, list[Any]] = {}
     for p in picks:
         if p.slot is not None:
             by_slot.setdefault(p.slot, []).append(p)
     standings = {s.slot: s for s in (recap.standings or [])}
 
+    def espn_had(p: Any) -> Optional[float]:
+        return p.market_rank if ranks_of is not None else p.adp
+
     def named(p: Any) -> dict[str, Any]:
-        return {"pick": p.overall_pick, "name": p.player_name, "adp": _r(p.adp)}
+        return {"pick": p.overall_pick, "name": p.player_name, place: _r(espn_had(p))}
 
     seats = []
     for seat in recap.seats or []:
         mine = by_slot.get(seat.slot, [])
-        # How many picks ahead of ESPN's ADP each pick was made (negative: after it), from the pick
-        # and the ADP themselves
-        ahead = [(p, p.adp - p.overall_pick) for p in mine if p.adp is not None]
+        # How many picks ahead of where ESPN had him each pick was made (negative: after it)
+        ahead = [(p, had - p.overall_pick) for p in mine if (had := espn_had(p)) is not None]
         gaps = [gap for _, gap in ahead]
         reaches = [p for p, gap in sorted(ahead, key=lambda x: -x[1]) if gap >= REACH_PICKS]
         steals = [p for p, gap in sorted(ahead, key=lambda x: x[1]) if gap <= -REACH_PICKS]
@@ -1421,7 +1435,7 @@ def recap_of(recap: Any, *, league_team_ids: tuple[int, ...] = (),
             "grade": seat.grade,
             "place": seat.position,
             "value_over_slot": _r(seat.value_over_slot),
-            # Positive: its players went that many picks ahead of ESPN's ADP on average
+            # Positive: its players went that many picks ahead of where ESPN had them on average
             "reach": _r(sum(gaps) / len(gaps)) if gaps else None,
             "reaches": [named(p) for p in reaches[:2]],
             "steals": [named(p) for p in steals[:2]],
@@ -1442,10 +1456,12 @@ def recap_of(recap: Any, *, league_team_ids: tuple[int, ...] = (),
         "picks_made": meta.picks_made if meta else len(picks),
         "my_slot": meta.my_slot if meta else None,
         "graded_by": meta.graded_by if meta else None,
+        "measured_by": place,
+        **({"espn_ranks_as_of": ranks_of.isoformat()} if ranks_of is not None else {}),
         "seats": seats,
         "my_picks": [
             {"pick": p.overall_pick, "round": p.round, "player_id": p.player_id, "name": p.player_name,
-             "adp": _r(p.adp), "value_over_slot": _r(p.value_over_slot),
+             place: _r(espn_had(p)), "value_over_slot": _r(p.value_over_slot),
              "by_dime": _status(p.source) == "dime" or p.overall_pick in dime_picks}
             for p in picks if p.by_me
         ],

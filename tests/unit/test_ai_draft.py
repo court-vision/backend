@@ -9,6 +9,7 @@ tests/integration/test_dime_draft_integration.py.
 
 import asyncio
 import json
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -126,6 +127,8 @@ class TestBriefs:
             {"label": "Value over replacement", "value": 40.1, "in_score": True}]
         assert board["category_need"][0]["category"] == "blk"
         assert "draft_pick" not in text
+        # Before the season the crowd's ADP says who is still there by then
+        assert "a player whose adp is well after #14" in text
         # The user's last pick has no pick after it
         assert "It is the user's last pick." in draft.brief(draft.PICK, _room(), _detail(), board=_board(),
                                                             for_pick=11)
@@ -133,9 +136,11 @@ class TestBriefs:
     def test_a_note_in_season_says_what_the_board_s_numbers_carry(self):
         board = _board(in_season={"games_from": "2026-11-15", "prior_games": 10, "adp_as_of": "2026-10-31"})
         for seat in (False, True):
-            text = draft.brief(draft.PICK, _room(), _detail(), board=board, seat=seat, for_pick=11)
+            text = draft.brief(draft.PICK, _room(), _detail(), board=board, seat=seat, for_pick=11, following=14)
             assert "This draft is held during the season" in text
             assert "count only the games from 2026-11-15 on" in text and "playbook's draft rules" in text
+            # ADP is October's: ESPN's rank this morning says who is still there at the next pick
+            assert "don't time a pick by it" in text and "a player whose market_rank is well after #14" in text
             carried = json.loads(text.split("cite these numbers):\n", 1)[1].split("\n\n", 1)[0])
             assert carried["in_season"]["games_from"] == "2026-11-15"
         # Before the season the brief says nothing of it
@@ -162,6 +167,7 @@ class TestBriefs:
         text = draft.brief(draft.PICK, _room(), _detail(), board=board, for_pick=11)
         assert "places a player gained on Court Vision's standard points board" in text
         assert "market_rank is ESPN's rank of 2026-11-23" in text and "playbook's draft rules" in text
+        assert "availability goes by it" in text
         carried = json.loads(text.split("cite these numbers):\n", 1)[1].split("\n\n", 1)[0])
         first, second = carried["recommendations"][:2]
         assert (first["move_7d"], first["rank_reason"], first["espn_rank_since"]) == (
@@ -258,9 +264,9 @@ class TestSeatable:
 # ------------------------------- the recap ------------------------------- #
 
 
-def _pick(n, slot, adp, *, by_me=False, source="mock", vos=0.0):
+def _pick(n, slot, adp, *, by_me=False, source="mock", vos=0.0, rank=None):
     return SimpleNamespace(overall_pick=n, round=(n - 1) // 4 + 1, slot=slot, by_me=by_me, source=source,
-                           player_id=100 + n, player_name=f"P{n}", adp=adp,
+                           player_id=100 + n, player_name=f"P{n}", adp=adp, market_rank=rank,
                            surplus_market=(adp - n) if adp is not None else None, value_over_slot=vos)
 
 
@@ -277,7 +283,7 @@ class TestRecap:
                                      season_value=None if categories else 900.0 - s, value_rank=float(s))
                      for s in (1, 2, 3, 4)]
         meta = SimpleNamespace(format="categories" if categories else "points", complete=False, picks_made=8,
-                               my_slot=3, graded_by="value_over_slot")
+                               my_slot=3, graded_by="value_over_slot", espn_ranks_as_of=None)
         return SimpleNamespace(data=picks, seats=seats, standings=standings, meta=meta, message="")
 
     def test_each_seat_says_how_far_it_reached_ahead_of_adp(self):
@@ -300,6 +306,24 @@ class TestRecap:
         assert seat["steals"] == [{"pick": 14, "name": "P14", "adp": 2.0}]
         assert [p["pick"] for p in seat["reaches"]] == [2]
         assert seat["reach"] == -1.3             # (13 - 5 - 12) / 3: it waited a pick on average
+
+    def test_a_draft_held_in_season_is_measured_on_espns_ranks_of_that_day(self):
+        recap = self._recap()
+        recap.meta.espn_ranks_as_of = date(2026, 12, 31)
+        # Taken at 17 with October's ADP at 33 and ESPN's rank at 10 that morning: a steal's half, no reach
+        recap.data = [_pick(17, 3, 33.0, by_me=True, source="dime", rank=10), _pick(18, 4, 20.0, rank=31),
+                      _pick(19, 2, 2.0)]
+        out = draft.recap_of(recap)
+        by = {s["slot"]: s for s in out["seats"]}
+        assert (out["measured_by"], out["espn_ranks_as_of"]) == ("espn_rank", "2026-12-31")
+        assert by[3]["reach"] == -7.0 and by[3]["reaches"] == [] == by[3]["steals"]
+        assert by[4]["reaches"] == [{"pick": 18, "name": "P18", "espn_rank": 31}]
+        # Not on ESPN's list that day: left out of the average, whatever October said
+        assert by[2]["reach"] is None and by[2]["steals"] == []
+        assert out["my_picks"][0]["espn_rank"] == 10 and "adp" not in out["my_picks"][0]
+        # Before the season it is the crowd's ADP
+        assert draft.recap_of(self._recap())["measured_by"] == "adp"
+        assert "espn_ranks_as_of" not in draft.recap_of(self._recap())
 
     def test_category_leagues_name_each_seat_s_strongest_and_weakest(self):
         seat = draft.recap_of(self._recap())["seats"][0]

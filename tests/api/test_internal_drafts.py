@@ -539,7 +539,7 @@ def draft_mock_service(monkeypatch):
             data=MockAdvanceResp(
                 session=SESSION, picks_made=2, until="my_turn", from_pick=1, stopped_at=3,
                 stopped_reason="my_turn", completed=False, fallback=False,
-                market_as_of=date(2026, 9, 1),
+                market_as_of=date(2026, 9, 1), drafted_by="adp",
             ),
         )
 
