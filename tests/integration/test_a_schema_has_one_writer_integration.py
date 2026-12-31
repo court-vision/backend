@@ -1,12 +1,14 @@
 """The name of a schema says who writes it, and Postgres refuses the rest (migration 0102, cv_core/service_role.py)."""
 
 import os
+from pathlib import Path
 
 import psycopg2
 import pytest
 from cv_core.service_role import as_role
 
 from db.base import db
+from db.migrate import MIGRATIONS_DIR
 
 pytestmark = pytest.mark.integration
 
@@ -44,8 +46,35 @@ def test_a_write_to_another_service_s_tables_is_refused(sql):
 
 def test_it_writes_its_own_and_reads_the_others():
     as_the_service("DELETE FROM usr.team_holds WHERE false")
-    for table in ("nba.players", "league.move_outcomes", "ops.metric_days"):
+    for table in ("nba.players", "league.move_outcomes"):
         as_the_service(f"SELECT * FROM {table} LIMIT 1")
+
+
+def test_only_moxie_reads_what_we_measure():
+    """Tomorrow's table of points and one made later by hand among them: neither has a grant that anybody wrote."""
+    as_the_owner("SELECT ops.metric_points_day(current_date + 1)")
+    db.execute_sql("CREATE TABLE ops.made_later (id int)")
+    try:
+        assert as_the_owner("""
+            SELECT role, relname FROM pg_class, unnest(ARRAY['backend', 'data_platform', 'features']) role
+            WHERE relnamespace = 'ops'::regnamespace AND relkind IN ('r', 'p', 'v', 'm')
+              AND has_table_privilege(role, pg_class.oid, 'SELECT, INSERT, UPDATE, DELETE')""") == []
+    finally:
+        db.execute_sql("DROP TABLE ops.made_later")
+    for role in ("backend", "data_platform"):
+        for table in ("metrics", "metric_points", "metric_days", "alerts"):
+            with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+                as_the_service(f"SELECT * FROM ops.{table} LIMIT 1", role)
+
+
+def test_the_way_back_lets_them_read_it_again(integration_db):
+    migrations = Path(MIGRATIONS_DIR)
+    db.execute_sql((migrations / "0122__only_moxie_reads_what_we_measure.rollback.sql").read_text())
+    try:
+        for role in ("backend", "data_platform"):
+            as_the_service("SELECT * FROM ops.metric_days LIMIT 1", role)
+    finally:
+        db.execute_sql((migrations / "0122__only_moxie_reads_what_we_measure.sql").read_text())
 
 
 def test_the_facts_about_leagues_stand_together():
