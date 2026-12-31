@@ -555,15 +555,6 @@ class OpenLeague(Message):
     """how long that holds; said again while they do"""
 
 
-class RefreshLeague(Message):
-    """Somebody is about to draw a league, and waits for it to be as ESPN has it."""
-
-    asked_at: AwareDatetime
-    """since when they wait: a look at the league made after it answers them too"""
-    until: AwareDatetime
-    """how long the league is open for, as if that had been said"""
-
-
 # ------------------------------- the calendar ------------------------------- #
 
 
@@ -693,15 +684,7 @@ CALENDAR_LOOK = Command("Calendar", "look", Look, Told, "Have a job of the calen
 LEAGUE_OPEN = Command("League", "open", OpenLeague, Told,
                       "Somebody has the league open: ask ESPN whether it has changed every few seconds until then. The "
                       "key is the league's id.")
-# Going away, and nothing sends it: no page waits for a look (services/league_reader.py)
-LEAGUE_REFRESH = Command("League", "refresh", RefreshLeague, Told,
-                         "Somebody is about to draw the league, and waits: ask ESPN now whether it has changed, and count "
-                         "the league as open. Once this answers, our copy says when it was last checked. The key is the "
-                         "league's id.")
 
 # Every command the backend sends, for the contract.
 COMMANDS: tuple[Command, ...] = (PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE, ASK_SCHEDULE, ASK_CANCEL,
-                                 ASK_LOOK, TEAM_LOOK, CHECKIN_RUN, ACCOUNT_SAVE, CALENDAR_LOOK, LEAGUE_OPEN,
-                                 LEAGUE_REFRESH)
-# Those that are going away: marked `deprecated` in the contract, and deleted once gofer has let go of them.
-GOING: tuple[Command, ...] = (LEAGUE_REFRESH,)
+                                 ASK_LOOK, TEAM_LOOK, CHECKIN_RUN, ACCOUNT_SAVE, CALENDAR_LOOK, LEAGUE_OPEN)
