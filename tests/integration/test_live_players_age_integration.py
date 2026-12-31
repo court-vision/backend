@@ -1,6 +1,7 @@
 """
 GET /v1/live/players/today says how old the newest of its lines is
-(`live_age_ms`, core/live_age.py), read off the rows the live pipeline stamps.
+(`live_age_ms`, core/live_age.py), read off the rows the live pipeline stamps,
+and who of them is on the court.
 """
 
 import inspect
@@ -28,11 +29,12 @@ def leaders() -> LivePlayersResp:
         return LivePlayersResp(**inspect.unwrap(live.get_live_players_today)(None))
 
 
-def written(player_id: int, game_id: str, seconds_ago: float, day: date = TONIGHT, status: int = 2) -> None:
+def written(player_id: int, game_id: str, seconds_ago: float, day: date = TONIGHT, status: int = 2,
+            on_court: bool = False) -> None:
     Player.get_or_create(id=player_id, defaults={"espn_id": 9000 + player_id, "name": f"P{player_id}",
                                                  "name_normalized": f"p{player_id}"})
     LivePlayerStats.create(player=player_id, game_id=game_id, game_date=day, game_status=status, fpts=30,
-                           last_updated=NOW - timedelta(seconds=seconds_ago), **LINE)
+                           on_court=on_court, last_updated=NOW - timedelta(seconds=seconds_ago), **LINE)
 
 
 def test_the_age_is_the_newest_line_of_tonights(integration_db):
@@ -44,6 +46,12 @@ def test_the_age_is_the_newest_line_of_tonights(integration_db):
     data = leaders().data
     assert data.player_count == 3
     assert data.live_age_ms == 1200
+
+
+def test_each_line_says_whether_he_is_on_the_court(integration_db):
+    written(1, "0022600236", 1.6, on_court=True)
+    written(2, "0022600236", 1.6)
+    assert {p.player_id: p.on_court for p in leaders().data.players} == {1: True, 2: False}
 
 
 def test_no_lines_tonight_no_age(integration_db):
