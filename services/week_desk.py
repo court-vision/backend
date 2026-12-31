@@ -830,7 +830,7 @@ async def _asked(team: OwnedTeamContext, op: Mapping[str, Any], day: Optional[in
         moved = {"kind": "set", "moves": [[m.player_id, m.to_slot_id] for m in proposals.row_moves(row)]}
     elif row.kind in (proposals.TRANSACTION, proposals.SCHEDULED) and row.add_player_id is not None:
         moved = {"kind": "add", "fa": row.add_player_id, "drop": row.drop_player_id,
-                 "bench": not proposals.starts_over_idle(row)}
+                 "bench": op.get("bench", True) or not proposals.starts_over_idle(row)}
     elif row.kind == proposals.TRANSACTION and row.drop_player_id is not None:
         moved = {"kind": "drop", "p": row.drop_player_id}
     else:

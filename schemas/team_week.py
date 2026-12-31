@@ -156,6 +156,9 @@ class OpChip(ApiModel):
     for a later day, a day's lineup), planned on the chip's own day as the terminal's other writes are."""
     kind: Literal["chip"]
     proposal: int = Field(gt=0, description="The chip's proposal_id")
+    bench: bool = Field(default=True, description=(
+        "As an add's: a pickup for a day with a full lineup joins the bench. False: as Dime proposed it, and the plan "
+        "says who sits. A `cv` too old to show who sits leaves it out"))
 
 
 TerminalOp = Annotated[Union[OpSwap, OpOne, OpMove, OpProtect, OpAdd, OpAuto, OpCancel, OpChip],

@@ -344,6 +344,20 @@ def without_tags(state: LineupState) -> LineupState:
         p.model_copy(update={"injury_status": None}) if p.has_game_today else p for p in state.players]})
 
 
+Verdicts = dict[int, tuple[str, Optional[str]]]                # NBA id -> (our verdict, the one before it)
+
+
+def starters_stand(state: LineupState, verdicts: Optional[Verdicts]) -> tuple[LineupState, Optional[Verdicts]]:
+    """`state` and our `verdicts` with nothing said against a starter whose team plays, so that only one with
+    no game may sit: what the box on the desk's tray promises. Without auto-lineup nobody would put a starter
+    back who is cleared after all. The others keep theirs, the pickup himself among them."""
+    stand = [p for p in state.players if p.has_game_today and p.lineup_slot_id in ACTIVE_SLOT_IDS]
+    ids, known = {p.player_id for p in stand}, {p.nba_player_id for p in stand}
+    players = [p.model_copy(update={"injury_status": None}) if p.player_id in ids else p for p in state.players]
+    left = {nba_id: verdict for nba_id, verdict in (verdicts or {}).items() if nba_id not in known}
+    return state.model_copy(update={"players": players}), left or None
+
+
 # ------------------------------- DB (run in the executor) ------------------------------- #
 
 
@@ -578,20 +592,18 @@ class ScheduledPickupService:
         blocked = budget_block(state.acquisitions, nba_date)
         if blocked:
             raise _invalid("acquisition_limit", blocked)
-        starts = req.start_over_idle
         if req.proposal_id is not None:
             # An AI desk chip: the same move it shows, still proposed, before the pickup is stored
             from services.ai import proposals  # the proposals module checks moves with this one
-            chip = await proposals.for_send(req.proposal_id, team.user_id, team.team_id, kind=proposals.SCHEDULED,
-                                            add=add, drop=drop, scoring_period_id=day)
-            starts = proposals.starts_over_idle(chip) if starts is None else starts
+            await proposals.for_send(req.proposal_id, team.user_id, team.team_id, kind=proposals.SCHEDULED,
+                                     add=add, drop=drop, scoring_period_id=day)
 
         window = await run_db("pickup.window", _window_for, nba_date)
         fields = dict(
             add_player_id=add, drop_player_id=drop, add_name=pool_entry.name, add_team=pool_entry.pro_team,
             drop_name=holder.name if holder else None, drop_team=holder.team if holder else None,
             scoring_period_id=day, nba_date=nba_date, not_before_at=window.not_before_at,
-            deadline_at=window.deadline_at, made_by_autopilot=by_autopilot, start_over_idle=bool(starts),
+            deadline_at=window.deadline_at, made_by_autopilot=by_autopilot, start_over_idle=req.start_over_idle,
         )
         # The Pickup object stores the row and times its attempts
         from services import pickup_flow
@@ -599,7 +611,7 @@ class ScheduledPickupService:
                                             before_send)
         log.info("scheduled_pickup_created", team_id=team.team_id, pickup_id=stored.id, add=add, drop=drop,
                  day=day, nba_date=nba_date.isoformat(), rule=window.rule,
-                 not_before_at=window.not_before_at.isoformat(), start_over_idle=bool(starts))
+                 not_before_at=window.not_before_at.isoformat(), start_over_idle=req.start_over_idle)
         if req.proposal_id is not None:
             from services.ai import proposals
             await proposals.mark_sent(req.proposal_id, pickup_id=stored.id)
@@ -994,14 +1006,16 @@ class ScheduledPickupService:
         him on the bench. ESPN carries a day's lineup into the days after it, so somebody has to put the
         starter who sat back for his own next game. A stream lane's pickup starts where auto-lineup does
         that, and one the owner scheduled where they said so (`start_over_idle`, the box on the desk's
-        tray, which says who sits); any other joins the bench. Raises when the features service can't plan."""
+        tray, which says who sits): then only a starter with no game may, unless auto-lineup is on and
+        its time has come. One that Dime scheduled by itself showed the owner nothing, so it goes as a
+        lane's does. Any other joins the bench. Raises when the features service can't plan."""
         from services import pre_game   # here: it reads this module's clock
 
         asked, lane = bool(getattr(row, "start_over_idle", False)), getattr(row, "lane_id", None) is not None
         if not (asked or lane):
             return []
         on = await run_db("pickup.automation", _automation, row.user_id, row.team_id)
-        if not (asked or on.auto_lineup):
+        if not (on.auto_lineup or (asked and not getattr(row, "made_by_autopilot", False))):
             return []
         context = {"team_id": row.team_id, "caller": "lane_pickup" if lane else "pickup"}
         window = (pre_game.windows(on, row.deadline_at).get(pre_game.LINEUP)
@@ -1010,6 +1024,8 @@ class ScheduledPickupService:
             board, verdicts = without_tags(board), None        # auto-lineup is still to come, with the day's own
         else:
             verdicts = await board_verdicts(board, row.nba_date, context=context)
+            if not on.auto_lineup:
+                board, verdicts = starters_stand(board, verdicts)
         planned = await day_plan.plan(board, league_info, day=row.nba_date, verdicts=verdicts,
                                       reaction=row.add_player_id, reaction_on="verdicts", context=context)
         assert planned.reaction is not None

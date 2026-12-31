@@ -74,7 +74,7 @@ from schemas.ai import AiCancelPickupAction, AiLaneAction, AiSteerAction
 from schemas.common import ApiModel, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from cv_core import schedule_service
-from services import day_plan, flagged_drops, roster_protection, steering
+from services import automation_settings, day_plan, flagged_drops, roster_protection, steering
 from services.acquisitions import budget_block
 from services.ai import prices as ai_prices
 from services.ai.fantasy import MoveInput, ProjectMatchupInput, _first_open_day, _identities, project_matchup
@@ -704,6 +704,10 @@ async def _board(team: Any, league_info: LeagueInfo, scoring_period_id: Optional
 # ------------------------------- propose_move ------------------------------- #
 
 
+def _auto_lineup(user_id: int, team_id: int) -> bool:
+    return automation_settings.read([user_id]).of(user_id, team_id).auto_lineup
+
+
 async def _start(team: Any, add: _Who, drop: Optional[_Who], nba_date: date, *, bench: bool) -> Optional[dict[str, Any]]:
     """The choice a scheduled chip offers, for the row's `action`: his day's lineup is full as the Week desk sees
     it now, and he can start over a starter with no game (`over`, none when others only shift). None when there
@@ -724,11 +728,12 @@ async def _start(team: Any, add: _Who, drop: Optional[_Who], nba_date: date, *, 
 
 async def propose_move(user_id: int, conversation_id: int, team: Any, league_info: LeagueInfo,
                        args: ProposeMoveInput, now: Optional[datetime] = None, *,
-                       shadow: bool = False) -> dict[str, Any]:
+                       shadow: bool = False, by_dime: bool = False) -> dict[str, Any]:
     """Check the move and store it; returns the model's view of the proposal, with the frontend's
     chip under `CHIP_KEY` for the turn loop to lift off. Raises `AppError` (which the tool runner
     hands the model as a readable refusal) for a move that can't be made. `shadow` (a check-in's
-    proposal) stores it checked the same way, as what Dime would have done, never sendable."""
+    proposal) stores it checked the same way, as what Dime would have done, never sendable. `by_dime`:
+    Dime may send it with nobody there, as in a check-in and in an ask the user timed."""
     now = now or datetime.now(timezone.utc)
     state = await _board(team, league_info)
 
@@ -804,7 +809,12 @@ async def propose_move(user_id: int, conversation_id: int, team: Any, league_inf
 
     action: Optional[dict[str, Any]] = None
     if kind == SCHEDULED and add is not None:
-        action, _ = await asyncio.gather(_start(team, add, drop, nba_date, bench=args.bench), projected())
+        # What Dime sends by itself sits nobody without auto-lineup, which would start him again
+        bench = args.bench or (by_dime and not await run_db("ai.auto_lineup", _auto_lineup, user_id, team.team_id))
+        action, _ = await asyncio.gather(_start(team, add, drop, nba_date, bench=bench), projected())
+        if action is not None and bench and projection is not None:
+            notes.append("The matchup projection counts his game that day, which a player on the bench doesn't score; "
+                         "the chip shows no change.")
     else:
         await projected()
 
