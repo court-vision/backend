@@ -36,6 +36,7 @@ from cv_core.db.models.nba.daily_rankings import (
     SOURCE_ESPN,
     DailyRanking,
 )
+from cv_core.db.models.nba.player_injuries import PlayerInjury
 from cv_core.db.models.nba.player_profiles import PlayerProfile
 from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus
@@ -187,6 +188,7 @@ class LiveRankingsService:
             for rec in Player.select(Player.id, Player.name, Player.position).where(Player.id.in_(list(ids)))
         } if ids else {}
         teams = _teams(ids)
+        back = {hurt.player_id: hurt.expected_return for hurt in PlayerInjury.get_injured_players()}
 
         places: dict[int, dict[str, LiveBoardPlace]] = {}
         facts: dict[int, DailyRanking] = {}
@@ -211,6 +213,7 @@ class LiveRankingsService:
                 team=teams.get(pid),
                 position=identity[pid].position,
                 injury_status=facts[pid].injury_status,
+                expected_return=back.get(pid) if facts[pid].injury_status else None,
                 season_gp=facts[pid].season_gp,
                 games=_number(facts[pid].games),
                 points=by_board.get(BOARD_POINTS),

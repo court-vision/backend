@@ -100,6 +100,9 @@ class _Names:
 
 
 def _note(player_id: int, today: date) -> Optional[dict[str, Any]]:
+    from cv_core.db.models.nba.player_injuries import PlayerInjury
+    from cv_core.schedule_service import get_season_bounds
+
     from core.settings import settings
     from services import live_projection
     from services.draft_live import reason_of
@@ -108,7 +111,10 @@ def _note(player_id: int, today: date) -> Optional[dict[str, Any]]:
     player = snap.players.get(player_id) if snap is not None else None
     if player is None:
         return None
-    reason = reason_of(player.parts, today, names=_Names(snap.players))  # type: ignore[arg-type]
+    hurt = PlayerInjury.get_current_status(player_id, today)
+    reason = reason_of(player.parts, today, names=_Names(snap.players),  # type: ignore[arg-type]
+                       espn_back=hurt.expected_return if hurt is not None else None,
+                       season_end=get_season_bounds(settings.nba_season).regular_season_end)
     return {"as_of": snap.as_of.isoformat(), "reason": reason} if reason else None
 
 
