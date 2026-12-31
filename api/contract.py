@@ -18,7 +18,7 @@ from fastapi import FastAPI
 
 from api.v1.internal import flows, jobs
 from cv_core.flows import Command
-from schemas.flows import COMMANDS, GOING
+from schemas.flows import COMMANDS
 
 
 def _send(app: FastAPI, command: Command) -> None:
@@ -27,7 +27,7 @@ def _send(app: FastAPI, command: Command) -> None:
     app.webhooks.add_api_route(f"{command.object}/{command.handler}", sent, methods=["POST"],
                                operation_id=f"{command.object}_{command.handler}".lower(),
                                summary=f"{command.object}.{command.handler}", description=command.says,
-                               response_model=command.answers, deprecated=command in GOING or None)
+                               response_model=command.answers)
 
 
 def _app(title: str, says: str, *, always_there: bool) -> FastAPI:
