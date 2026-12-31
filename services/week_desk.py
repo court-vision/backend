@@ -26,6 +26,7 @@ What goes with each ask (`typestry.features.DeskFacts`, beside the week's own fa
   made, the players the user protected.
 - **The free agents the ask names**, as the searches gave them to the browser, with their teams'
   games over the week for who they play.
+- **A category league's categories**, with the makes and attempts of each rate.
 - **Today's moves on screen**, as the browser was given them: staging one is the service's to do.
 
 The terminal's macros (`@fa:5`, `@worst`, `@out`, `@idle`, `@bench`, `@opp`; the terminal's step 2b)
@@ -116,6 +117,7 @@ from services.past_week_service import NOT_FINISHED, NOT_STORED, PastWeekService
 from services.roster_protection import RosterProtectionService
 from services.roster_transaction_service import RosterTransactionService
 from services.scheduled_pickup_service import ScheduledPickupService
+from services.scoring.resolver import resolve_scoring
 from services.sports import SportFacts, facts_for, facts_of
 from services.stream_lane_service import StreamLaneService
 from services.streamer_service import StreamerService
@@ -366,6 +368,13 @@ def ahead_facts(*, now: datetime, protected: Collection[int]) -> features.DeskFa
             "protected": sorted(protected)}
 
 
+def categories_facts(team: OwnedTeamContext) -> features.DeskFacts:
+    """A category league's categories, with the makes and attempts of each rate: the service works out what each day
+    and the week come to stat by stat with them. Nothing for a points league."""
+    scoring = resolve_scoring(team.league)
+    return {"categories": fantasy_client.categories_of(scoring)} if scoring.is_categories else {}
+
+
 async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase,
                  pool: Sequence[Mapping[str, Any]] = ()) -> features.DeskFacts:
     """`pool`: the market's free agents, whose schedules are read with those of the ones named."""
@@ -467,10 +476,12 @@ async def desk(team: OwnedTeamContext, ask: WeekDeskReq) -> WeekDeskResp:
         week, today, plan_error = await _today_plan(team, week)
     if isinstance(week, NoWeek):
         return WeekDeskResp(status=week.status, message=week.message, data=None)
-    if ahead:
-        facts = ahead_facts(now=datetime.now(EASTERN), protected=await roster_protection.ids(team.team_id))
+    if period is not None and not ahead:
+        facts = FINISHED
     else:
-        facts = FINISHED if period is not None else await _facts(team, week, ask)
+        facts = (ahead_facts(now=datetime.now(EASTERN), protected=await roster_protection.ids(team.team_id)) if ahead
+                 else await _facts(team, week, ask))
+        facts.update(categories_facts(team))
     return WeekDeskResp(status=ApiStatus.SUCCESS, message="Week fetched",
                         data=await draw(week, facts, ask, act_of(ask, today), {"team_id": team.team_id}, plan_error))
 
