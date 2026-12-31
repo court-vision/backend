@@ -18,7 +18,8 @@ T, M = "/v1/internal/teams/{team_id}", "/v1/internal/matchups"
 ANY_SPORT = {
     ("GET", f"{T}/league"), ("POST", f"{T}/league/sync"), ("GET", f"{T}/league/projections"),
     ("GET", f"{T}/league/values"), ("GET", f"{T}/league/trades"), ("POST", f"{T}/league/moves/test"),
-    ("GET", f"{T}/lineup"), ("GET", f"{T}/lineup/plan"), ("POST", f"{T}/lineup/moves"), ("GET", f"{T}/actions"),
+    ("GET", f"{T}/lineup"), ("GET", f"{T}/lineup/plan"), ("POST", f"{T}/lineup/moves"), ("POST", f"{T}/lineups"),
+    ("GET", f"{T}/actions"),
     ("GET", f"{T}/activity"), ("POST", f"{T}/week"), ("POST", f"{T}/desk"), ("POST", f"{T}/desk/market"),
     ("GET", f"{M}/current/{{team_id}}"), ("GET", f"{M}/live/{{team_id}}"), ("GET", f"{M}/week/{{team_id}}"),
     ("GET", f"{M}/past-weeks/{{team_id}}"), ("GET", f"{M}/upcoming-weeks/{{team_id}}"),

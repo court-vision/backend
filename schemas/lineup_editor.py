@@ -13,9 +13,9 @@ late-scratch swap after a verdict change. Slot ids are ESPN's
 from __future__ import annotations
 
 from datetime import date, datetime
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Any, Literal, Optional
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from cv_core.flows import Words
 from cv_core.sports import SportKey
@@ -225,6 +225,68 @@ class ApplyLineupMovesData(ApiModel):
 
 class ApplyLineupMovesResp(BaseResponse):
     data: Optional[ApplyLineupMovesData] = None
+
+
+# ------------------------------- Several days in one send ------------------------------- #
+
+
+class LineupSlotReq(ApiModel):
+    player_id: int = Field(gt=0)
+    to_slot_id: int = Field(ge=0, le=25)         # ESPN's highest, in football
+
+
+class LineupDayReq(ApiModel):
+    """Who goes where on one ESPN day, from wherever ESPN has him by then. Who isn't named stays where he is."""
+    scoring_period_id: int = Field(gt=0)
+    slots: list[LineupSlotReq] = Field(max_length=60)
+    # Of the board the page shows for the day. It is checked until something of this send is made, because ESPN carries a
+    # day's lineup into the days after it. None: nobody looked at a board (the roster has just been changed, say).
+    roster_version: Optional[str] = Field(default=None, min_length=1, max_length=64)
+    # The AI desk's lineup chip the day sends, as `ApplyLineupMovesReq.proposal_id`
+    proposal_id: Optional[int] = Field(default=None, gt=0)
+
+
+class SendLineupsReq(ApiModel):
+    days: list[LineupDayReq] = Field(min_length=1, max_length=21)       # soonest first; ESPN's longest matchup has three weeks
+    # A drop these lineups count on wasn't made: a day that is only short of a place is left (`waits`), and the days
+    # after it still go
+    leave_full_days: bool = False
+
+    @model_validator(mode="after")
+    def _soonest_first(self) -> "SendLineupsReq":
+        periods = [d.scoring_period_id for d in self.days]
+        if any(b <= a for a, b in zip(periods, periods[1:])):
+            raise ValueError("days go soonest first, each once")
+        return self
+
+
+# sent: made. had_it: ESPN had it so, and nothing was sent. waits: short of a place, and left (`leave_full_days`).
+# refused: not made, with why; it ends the send. not_sent: a day after the one that ended it.
+DayOutcome = Literal["sent", "had_it", "waits", "refused", "not_sent"]
+
+
+class DayRefusal(ApiModel):
+    """Why a day wasn't made: what the answer would be, were it the only day."""
+    status_code: int
+    code: str
+    message: str
+    data: Optional[dict[str, Any]] = None
+
+
+class DaySent(ApiModel):
+    scoring_period_id: int
+    outcome: DayOutcome
+    lineup: Optional[LineupState] = None         # a day that was sent: its board, read again after the write
+    verified: bool = False                       # that board shows every move
+    refusal: Optional[DayRefusal] = None         # waits and refused
+
+
+class SendLineupsData(ApiModel):
+    days: list[DaySent]                       # one for each day asked for, in the same order
+
+
+class SendLineupsResp(BaseResponse):
+    data: Optional[SendLineupsData] = None
 
 
 # ------------------------------- Pipeline route ------------------------------- #
