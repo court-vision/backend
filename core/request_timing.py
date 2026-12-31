@@ -3,7 +3,7 @@ Where each request's time went.
 
 Every API request runs inside one OpenTelemetry server span (core/tracing.py),
 and each place it waits on something other than our own Python carries a child
-span naming its bucket in `cv.bucket`: an ESPN, Yahoo or NBA call
+span naming its bucket in `cv.bucket`: an ESPN or Yahoo call
 (services/leagues/providers), the Claude API (services/dime), one of our internal
 services (features, sqlmate, fantasy-writer), a Postgres query, a Redis
 command, Clerk, or a queue for a free DB, CPU or provider slot ("wait").

@@ -30,7 +30,7 @@ RETRY_MAX_ATTEMPTS = 2
 RETRY_BASE_DELAY = 0.5
 DEFAULT_AUTH_STATUSES = (401, 403)
 
-_LABELS = {"espn": "ESPN", "yahoo": "Yahoo", "nba": "NBA"}
+_LABELS = {"espn": "ESPN", "yahoo": "Yahoo"}
 # How long an idle connection to a provider stays open for the next call. httpx's
 # default is 5 s, past which the next read pays a new TCP and TLS handshake. One
 # process saw enough traffic to keep its ESPN connections warm; each of four
@@ -41,17 +41,16 @@ _BODY_PREVIEW = 200
 
 
 READS = metric(
-    "provider.read", "A read of ESPN, Yahoo or the NBA that something here waited for", subject="provider", unit="ms",
+    "provider.read", "A read of ESPN or Yahoo that something here waited for", subject="provider", unit="ms",
     alert=[
-        often(10, of=50, level="warning", title="ESPN, Yahoo or the NBA often doesn't answer",
+        often(10, of=50, level="warning", title="ESPN or Yahoo often doesn't answer",
               do="PROVIDER_TIMEOUT and PROVIDER_UNAVAILABLE are most likely theirs, and pass. PROVIDER_BAD_RESPONSE: it answers "
                  "something else than it used to, so our reader of it needs a change. The log line provider_call_failed has "
-                 "the address and the start of the answer. The NBA's reads give the error's name for a reason."),
+                 "the address and the start of the answer."),
         # A read of ESPN takes 0.1 to 0.6 s
-        over(2000, count=25, of=50, level="warning", title="ESPN, Yahoo or the NBA is slow",
+        over(2000, count=25, of=50, level="warning", title="ESPN or Yahoo is slow",
              do="Every desk waits for it. If their own app is as slow, there is nothing to do. If not, look for "
-                "provider_queue_slow (the NBA: blocking_provider_operation_slow) in the api's log: then our own reads wait "
-                "for each other."),
+                "provider_queue_slow in the api's log: then our own reads wait for each other."),
     ])
 
 
@@ -81,11 +80,7 @@ _reads = InFlight("provider_get")
 
 
 def _limit_for(provider: str) -> int:
-    return {
-        "espn": settings.espn_max_in_flight,
-        "yahoo": settings.yahoo_max_in_flight,
-        "nba": settings.nba_max_in_flight,
-    }.get(provider, settings.nba_max_in_flight)
+    return {"espn": settings.espn_max_in_flight, "yahoo": settings.yahoo_max_in_flight}[provider]
 
 
 def _limits(provider: str) -> httpx.Limits:
@@ -116,7 +111,6 @@ def start_provider_runtime() -> None:
         espn_max_in_flight=settings.espn_max_in_flight,
         espn_guest_max_in_flight=settings.espn_guest_max_in_flight,
         yahoo_max_in_flight=settings.yahoo_max_in_flight,
-        nba_max_in_flight=settings.nba_max_in_flight,
         queue_timeout_s=settings.provider_queue_timeout_seconds,
     )
 

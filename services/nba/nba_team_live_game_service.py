@@ -1,10 +1,8 @@
-"""NBA team live/upcoming game data with isolated DB and provider boundaries."""
+"""An NBA team's game: tonight's as our tables last had it, else its next one, else its last."""
 
 from __future__ import annotations
 
 from datetime import date
-from types import SimpleNamespace
-
 
 from cv_core.logging import get_logger
 from cv_core.season import previous_season
@@ -15,20 +13,16 @@ from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.live_player_stats import LivePlayerStats
-from cv_core.db.models.nba.live_game_score_snapshots import LiveGameScoreSnapshot
 from cv_core.db.models.nba.player_injuries import PlayerInjury
 from schemas.common import ApiStatus
 from schemas.teams import (
     NBATeamLiveGameResp,
     NBATeamLiveGameData,
-    GameScoreSnapshot,
     TopPerformer,
     InjuredPlayer,
 )
 from services.nba.game_chance import with_chances
-from services.nba.game_detail_service import score_history as score_history_for
-from services.nba.games_service import _GAME_STATUS_MAP
-from services.clients.blocking import run_blocking_provider
+from services.nba.game_detail_service import as_played
 
 
 from cv_core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
@@ -105,7 +99,6 @@ class NBATeamLiveGameService:
         team = NBATeam.get_or_none(NBATeam.id == team_id)
         if team is None:
             return None
-        player_ids = _get_team_player_ids(team_id)
         today_games = Game.get_team_games(team_id=team_id, start_date=nba_today, end_date=nba_today)
         # This season and last: nba.games holds every season since 2012-13.
         all_games = [] if today_games else Game.get_team_games(
@@ -113,38 +106,24 @@ class NBATeamLiveGameService:
         )
         return {
             "team_name": team.name,
-            "player_ids": player_ids,
-            "today_game": _game_dict(today_games[0]) if today_games else None,
+            "tonight": NBATeamLiveGameService._tonight(_game_dict(today_games[0])) if today_games else None,
             "all_games": [_game_dict(game) for game in all_games],
-            "injured": _get_injured_players(player_ids),
+            "injured": _get_injured_players(_get_team_player_ids(team_id)),
         }
 
     @staticmethod
-    def _latest_live_snapshot(game_id: str):
-        snapshot = LiveGameScoreSnapshot.get_latest_for_game(game_id)
-        if snapshot is None or not LiveGameScoreSnapshot.is_game_live(game_id):
-            return None
-        return SimpleNamespace(
-            home_score=snapshot.home_score,
-            away_score=snapshot.away_score,
-            period=snapshot.period,
-            game_clock=snapshot.game_clock,
-            game_status=snapshot.game_status,
-        )
+    def _tonight(game: dict) -> dict:
+        """Tonight's game as the live pipeline has stored it, with each side's best lines."""
+        played = as_played(game)
+        begun = played["game"]["status"] in ("in_progress", "final")
 
-    @staticmethod
-    def _live_extras(game: dict, status: str, player_ids: set[int]) -> dict:
-        home_performers: list[TopPerformer] = []
-        away_performers: list[TopPerformer] = []
-        if game["game_id"] and status in ("in_progress", "final"):
-            home_performers = _live_top_performers(game["game_id"], _get_team_player_ids(game["home_team"]))
-            away_performers = _live_top_performers(game["game_id"], _get_team_player_ids(game["away_team"]))
-        score_history: list[GameScoreSnapshot] = score_history_for(game["game_id"]) if game["game_id"] else []
+        def performers(team: str) -> list[TopPerformer]:
+            return _live_top_performers(game["game_id"], _get_team_player_ids(team)) if begun else []
+
         return {
-            "home_performers": home_performers,
-            "away_performers": away_performers,
-            "injured": _get_injured_players(player_ids) if status == "scheduled" else [],
-            "score_history": score_history,
+            **played,
+            "home_performers": performers(game["home_team"]),
+            "away_performers": performers(game["away_team"]),
         }
 
     @staticmethod
@@ -159,67 +138,27 @@ class NBATeamLiveGameService:
                     status=ApiStatus.NOT_FOUND, message=f"Team '{team_id}' not found", data=None
                 )
 
-            game = context["today_game"]
-            if game is not None:
-                home_score, away_score = game["home_score"], game["away_score"]
-                status = game["status"]
-                period = game_clock = None
-                home_periods: list[int] = []
-                away_periods: list[int] = []
-                if status in ("in_progress", "scheduled"):
-                    try:
-                        from pipelines.extractors.nba_api import NBAApiExtractor
-
-                        box = await run_blocking_provider(
-                            "nba", "live_box_score", NBAApiExtractor().get_live_box_score, game["game_id"]
-                        )
-                        if box:
-                            home = box.get("homeTeam", {})
-                            away = box.get("awayTeam", {})
-                            home_score = home.get("score", home_score)
-                            away_score = away.get("score", away_score)
-                            period = box.get("period")
-                            game_clock = box.get("gameClock")
-                            status = _GAME_STATUS_MAP.get(box.get("gameStatus", 1), status)
-                            home_periods = [row.get("score", 0) for row in home.get("periods", [])]
-                            away_periods = [row.get("score", 0) for row in away.get("periods", [])]
-                    except DB_RUNTIME_ERRORS:
-                        raise
-                    except Exception as exc:
-                        log.warning("live_box_score_fetch_failed", error=str(exc), game_id=game["game_id"])
-                        box = None
-                    if not box:
-                        snapshot = await run_db(
-                            "nba_team.live_snapshot", NBATeamLiveGameService._latest_live_snapshot, game["game_id"]
-                        )
-                        if snapshot:
-                            home_score, away_score = snapshot.home_score, snapshot.away_score
-                            period, game_clock = snapshot.period, snapshot.game_clock
-                            status = _GAME_STATUS_MAP.get(snapshot.game_status, status)
-
-                extras = await run_db(
-                    "nba_team.live_extras", NBATeamLiveGameService._live_extras,
-                    game, status, context["player_ids"],
-                )
-                score_history = extras["score_history"]
-                if game["game_id"]:
-                    score_history = await with_chances(score_history, game_id=game["game_id"],
-                                                       game_date=game["game_date"], home=game["home_team"],
-                                                       away=game["away_team"])
+            tonight = context["tonight"]
+            if tonight is not None:
+                game = tonight["game"]
+                home_periods, away_periods = tonight["line_score"]
                 return NBATeamLiveGameResp(
                     status=ApiStatus.SUCCESS,
                     message=f"Today's game for {context['team_name']}",
                     data=NBATeamLiveGameData(
                         game_id=game["game_id"], game_date=game["game_date"].isoformat(),
                         home_team=game["home_team"], away_team=game["away_team"],
-                        home_score=home_score, away_score=away_score, status=status,
-                        period=period, game_clock=game_clock,
+                        home_score=game["home_score"], away_score=game["away_score"], status=game["status"],
+                        period=game["period"], game_clock=game["game_clock"],
                         start_time_et=game["start_time_et"].strftime("%H:%M") if game["start_time_et"] else None,
                         arena=game["arena"], home_periods=home_periods, away_periods=away_periods,
-                        home_top_performers=extras["home_performers"],
-                        away_top_performers=extras["away_performers"],
-                        injured_players=extras["injured"], is_today=True,
-                        is_upcoming=status == "scheduled", score_history=score_history,
+                        home_top_performers=tonight["home_performers"],
+                        away_top_performers=tonight["away_performers"],
+                        injured_players=context["injured"] if game["status"] == "scheduled" else [], is_today=True,
+                        is_upcoming=game["status"] == "scheduled",
+                        score_history=await with_chances(
+                            tonight["score_history"], game_id=game["game_id"], game_date=game["game_date"],
+                            home=game["home_team"], away=game["away_team"]),
                     ),
                 )
 

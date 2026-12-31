@@ -17,9 +17,7 @@ Runs on port **8000** locally (port **8080** in Docker/Railway).
 | Auth | Clerk JWT (RS256 via JWKS) + scoped API keys |
 | Data validation | Pydantic v2, pydantic-settings |
 | Rate limiting | slowapi (100 req/min public, 1000 req/min API key) |
-| Resilience | tenacity (retries) + circuitbreaker |
 | Logging | structlog (JSON in production, console in dev) |
-| NBA data | nba_api 1.9 |
 | Emails and pushes | gofer's `notifier` |
 | Containerization | Docker (multi-stage, linux/amd64, non-root user) |
 
@@ -92,9 +90,6 @@ backend/
 │   ├── matchup.py
 │   ├── streamer.py
 │   └── ...
-│
-├── pipelines/               # Stub only — extractors used by live/games routes
-│   └── extractors/          # NBAApiExtractor (NBA CDN live data)
 │
 ├── static/                  # Static data files (NBA schedule JSON, etc.)
 ├── scripts/                 # One-off utility scripts
@@ -220,7 +215,6 @@ refused.
 | `NOTIFIER_URL`, `NOTIFIER_TOKEN` | No | — | The notification service ([gofer](https://github.com/court-vision/gofer)'s `notifier`), over private networking on Railway, and the token it takes. It sends every email and push (`services/clients/notifier_client.py`) and has the key that browsers subscribe to pushes with. Unset, nothing is sent and push can't be turned on |
 | `LOG_LEVEL` | No | `INFO` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 | `LOG_FORMAT` | No | `json` | Log format: `json` (production) or `console` (development) |
-| `RETRY_MAX_ATTEMPTS` | No | `3` | Max retry attempts for external API calls |
 | `HTTP_TIMEOUT` | No | `30` | HTTP client timeout in seconds |
 
 ---
@@ -259,7 +253,7 @@ No authentication required. Rate-limited to **100 requests/minute per endpoint p
 | `GET` | `/v1/ownership/trending` | Players with significant ownership changes (velocity-ranked) |
 | `GET` | `/v1/schedule/weeks` | All NBA schedule weeks with dates and current week |
 | `GET` | `/v1/live/players/today` | Live box score stats for all players with games today (~60s cadence) |
-| `GET` | `/v1/live/scoreboard` | Live scoreboard from NBA CDN (real-time game status) |
+| `GET` | `/v1/live/scoreboard` | Going away: `/v1/games/{game_date}` says all of it |
 | `POST` | `/v1/cv/login` | Start signing a terminal in (`cv login`): a short code to approve on Court Vision, and the terminal's own long one. 10 a minute |
 | `POST` | `/v1/cv/login/token` | How that login stands, and cv's token, once, when it was approved. 120 a minute |
 
@@ -459,11 +453,7 @@ See [the public API audit](docs/PUBLIC_API_AUDIT.md) for changes, validation, mi
 
 ## Resilience
 
-External API calls (nba_api, ESPN, Yahoo) are protected by:
-
-- **Retry with exponential backoff** (`@with_retry`) via tenacity — retries on `RetryableError` subclasses (rate limit, network, 5xx)
-- **Circuit breakers** (`nba_api_circuit`, `espn_api_circuit`) via circuitbreaker — opens after 5 failures, recovers after 60s
-- **`ResilientHTTPClient`** — composable HTTP client with both retry and circuit breaker support
+Every read of ESPN and Yahoo goes through `services/leagues/providers/http.py`: a bounded number at once, two attempts at one that failed for a reason that passes, and identical reads in flight share one request.
 
 Error classification: `RateLimitError` (429), `ServerError` (5xx), `NetworkError` (timeout/connection), `ClientError` (4xx, not retried).
 
@@ -511,13 +501,13 @@ Peewee work runs in bounded `run_db` workers, which acquire and release connecti
 - The Draft lab's board (`services/drafts/draft_board_engine.py`), the mock seats' picks, the draft recap and the category scores of a pool of stat lines (the stats rankings, a category league's streamer values, Dime's matchup values) are worked out there too: the backend reads the facts and lays the answer out
 - There is no Python fallback: a question the features service can't answer is an error (503 `PRICING_UNAVAILABLE`)
 - What those requests and answers look like is the features service's contract, read here as types from the registry (`from typestry import features`): a route's constant (`features.LEAGUE_VALUES`) carries its path and the types of its body and its answer, and `optimizer_client.post` reads every answer against them, so one that isn't the contract's is the same 503. Nothing of the service's is typed again here. To use a field features added or renamed, move the `typestry` pin in `requirements.txt` past it: until then the answer's new fields are dropped as it is read. The modules that build a request or read an answer are held to the types by pyright (`pyrightconfig.json`), in CI
-- What we measure goes to the metrics proxy ([court-vision/moxie](https://github.com/court-vision/moxie)), which keeps it, checks its rules and alerts. A metric or a little check is declared at the top of the module it is about, with what to do when it goes wrong (`services/measures/move_metrics.py`: every move sent to ESPN; and one each in `services/dime/service.py`, `services/leagues/league_service.py`, `services/leagues/yahoo/oauth.py`, `services/steps/late_scratch_flow.py` and `services/moves/scheduled_pickup_service.py`). `services/measures/request_metrics.py` sends how long every request took and where the time went, who used the app that day and which desks (the web app names its desk in `X-Desk`; the totals that are kept for good hold how many, never who); `services/measures/browser_timings.py` the way there and back as the browser saw it; `services/measures/page_metrics.py` which pages of the website were opened, by how many people that day, where they came from and how fast the pages were (each page says so to `POST /v1/pages/seen`; who it was is never kept, see `core/visitors.py`); `services/measures/signup_steps.py` how many got from a look at their league to an account, a team, ESPN and a first move; `services/numbers/optimizer_client.py` every question to the features service. `services/leagues/providers/http.py` every read of ESPN, Yahoo and the NBA (the NBA's go through `services/clients/blocking.py`). How much memory and processor the container takes is read each time gofer's clock asks for it, at `POST /hardware` with `METRICS_TOKEN`. What matters most also warns when it often fails or gets slow, by the rules `often` and `over` (moxie's README has all four). An ordinary no is `refused`, which no rule counts; only what went wrong is `failed`. A point holds ids and fixed words, never a name or what a provider said. Recording one returns at once and never raises, and no code here may read one back to decide anything. Without `METRICS_URL` and `METRICS_TOKEN` nothing is kept
+- What we measure goes to the metrics proxy ([court-vision/moxie](https://github.com/court-vision/moxie)), which keeps it, checks its rules and alerts. A metric or a little check is declared at the top of the module it is about, with what to do when it goes wrong (`services/measures/move_metrics.py`: every move sent to ESPN; and one each in `services/dime/service.py`, `services/leagues/league_service.py`, `services/leagues/yahoo/oauth.py`, `services/steps/late_scratch_flow.py` and `services/moves/scheduled_pickup_service.py`). `services/measures/request_metrics.py` sends how long every request took and where the time went, who used the app that day and which desks (the web app names its desk in `X-Desk`; the totals that are kept for good hold how many, never who); `services/measures/browser_timings.py` the way there and back as the browser saw it; `services/measures/page_metrics.py` which pages of the website were opened, by how many people that day, where they came from and how fast the pages were (each page says so to `POST /v1/pages/seen`; who it was is never kept, see `core/visitors.py`); `services/measures/signup_steps.py` how many got from a look at their league to an account, a team, ESPN and a first move; `services/numbers/optimizer_client.py` every question to the features service. `services/leagues/providers/http.py` every read of ESPN and Yahoo. How much memory and processor the container takes is read each time gofer's clock asks for it, at `POST /hardware` with `METRICS_TOKEN`. What matters most also warns when it often fails or gets slow, by the rules `often` and `over` (moxie's README has all four). An ordinary no is `refused`, which no rule counts; only what went wrong is `failed`. A point holds ids and fixed words, never a name or what a provider said. Recording one returns at once and never raises, and no code here may read one back to decide anything. Without `METRICS_URL` and `METRICS_TOKEN` nothing is kept
 - A scheduled pickup, a stream lane and something a user asks Dime to do at a time are durable flows: the backend checks what is asked and sends a command to Restate (`services/clients/flows_client.py`), gofer's `flows` service holds the timer and calls the step back here (`api/v1/internal/flows.py`; `services/steps/pickup_flow.py`, `lane_flow.py`, `ask_flow.py`). Nothing scans for due rows. Without `RESTATE_INGRESS_URL` a development backend runs the step itself, so the row is stored and nothing times it
 - A save of settings, a late scratch's swap and a look at a team Dime runs are steps of durable flows too (`services/steps/settings_flow.py`, `late_scratch_flow.py`, `team_flow.py`): what is due on a team follows from what was saved, a verdict change is answered once per team, and a team is looked at when its next check-in opens or something comes in about its players. Settings are written directly when the flows don't answer, so a save never fails because of them, and each save is stored once (`usr.settings_saves`), so one that is tried again never undoes a later one
 - One of Dime's check-ins (or a timed ask) is a flow of its own whose one step is the whole turn (`services/steps/checkin_flow.py`). A deploy lets it finish; when its process dies, Restate asks again at once and it runs a second time, told what the first run had decided, so nothing is sent twice. A lock in Postgres (`core/locks.py`) makes a repeated call wait for a run that is still going. Without Restate it runs in the process that started it
 - What other services call here, and the commands sent to them, is in two contracts: `backend`, which gofer's flows read (`schemas/flows.py`), and `backend-jobs`, the seven job routes the data platform calls (`api/v1/internal/jobs.py`). `api/contract.py` writes both from the routes and models, and CI publishes them to the type registry ([court-vision/typestry](https://github.com/court-vision/typestry)), which generates the other side's types. A change to one is made here and nowhere else; the registry's README has the rules for one
 
-The backend has no pipeline or ETL code — it is a pure read API. The `pipelines/extractors/` stub exists only for the live scoreboard and games endpoints that need direct NBA CDN access without going through the data-platform pipeline.
+The backend has no pipeline or ETL code, and it never asks the NBA for anything: the data platform is the only service that does (`ruff.toml` and `tests/unit/test_concurrency_architecture.py` hold it to that). A page about games reads the tables the data platform fills, so it is as fresh as the live pipeline.
 
 ---
 

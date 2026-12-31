@@ -24,7 +24,6 @@ WORKER_SHARED_LIMITS = (
     "espn_max_in_flight",
     "espn_guest_max_in_flight",
     "yahoo_max_in_flight",
-    "nba_max_in_flight",
     "sqlmate_max_in_flight",
     "fantasy_writer_max_in_flight",
 )
@@ -37,7 +36,7 @@ class Settings(BaseSettings):
     # was. With more, every limit in WORKER_SHARED_LIMITS below is the service's
     # total and each process takes its share (`share_limits_across_workers`), so
     # the API as a whole holds no more Postgres connections and sends ESPN,
-    # Yahoo, NBA and our own services no more calls at once than one process
+    # Yahoo and our own services no more calls at once than one process
     # did. cpu_max_in_flight stays per process: each has its own GIL. What the
     # processes must agree on (the write fence, the late-scratch lock, the
     # check-in leader) goes through Redis: core/shared_state.py.
@@ -116,16 +115,12 @@ class Settings(BaseSettings):
     espn_league_id: int = 993431466
 
     # Resilience
-    retry_max_attempts: int = 3
-    retry_base_delay: float = 2.0
-    retry_max_delay: float = 30.0
     http_timeout: int = 30
     provider_queue_timeout_seconds: float = 5.0
     espn_max_in_flight: int = 8
     # How many of those guests (core/guests.py) may hold at once, so they never keep an account waiting
     espn_guest_max_in_flight: int = 4
     yahoo_max_in_flight: int = 8
-    nba_max_in_flight: int = 4
     # Concurrent identical provider GETs share one upstream request (core/inflight.py):
     # a Week open fired 11 ESPN reads at once, and 3 of them repeated one in flight.
     # In flight only (nothing is cached), never across credentials, and never across
@@ -439,7 +434,6 @@ class Settings(BaseSettings):
             "espn_max_in_flight": self.espn_max_in_flight,
             "espn_guest_max_in_flight": self.espn_guest_max_in_flight,
             "yahoo_max_in_flight": self.yahoo_max_in_flight,
-            "nba_max_in_flight": self.nba_max_in_flight,
             "sqlmate_max_in_flight": self.sqlmate_max_in_flight,
             "fantasy_writer_max_in_flight": self.fantasy_writer_max_in_flight,
         }

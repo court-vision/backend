@@ -220,19 +220,3 @@ def test_streamer_bad_request_is_400(authed_client, owned, monkeypatch):
           BadRequestError("TARGET_DAY_OUT_OF_RANGE", "Day 9 is out of bounds. Matchup has 7 days (0-6)."))
     res = authed_client.post("/v1/internal/teams/7/streamers/find", json={"mode": "daily", "target_day": 9})
     assert res.status_code == 400 and res.json()["error_code"] == "TARGET_DAY_OUT_OF_RANGE"
-
-
-@pytest.mark.api
-def test_live_scoreboard_failure_is_a_502_provider_error(client, monkeypatch):
-    from api.v1.public import live
-
-    class Broken:
-        def get_scoreboard_games(self, game_date):
-            raise RuntimeError("cdn exploded: secret detail")
-
-    monkeypatch.setattr(live, "NBAApiExtractor", Broken)
-    res = client.get("/v1/live/scoreboard")
-    assert res.status_code == 502
-    body = res.json()
-    assert body["error_code"] == "PROVIDER_UNAVAILABLE" and body["data"]["provider"] == "nba"
-    assert "secret detail" not in res.text

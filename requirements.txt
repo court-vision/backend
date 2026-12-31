@@ -26,18 +26,11 @@ psycopg2-binary==2.9.11
 yoyo-migrations==9.0.0
 
 # Data processing
-numpy==2.3.4
 # ESPN bodies parse 2-3x faster than with json (services/leagues/providers/http.py)
 orjson==3.13.0
-pandas==2.2.3
 python-dateutil==2.9.0.post0
 pytz==2025.2
 tzdata==2025.3
-
-
-# NBA data
-nba_api==1.9.0
-curl_cffi==0.7.4
 
 # Auth / Security
 cv-core @ https://github.com/court-vision/cv-core/archive/993ec1baba15a4a86fd77e56a75b655614f3420e.tar.gz

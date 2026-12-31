@@ -36,7 +36,6 @@ ignored_imports =
     core.api_key_auth -> db.models.api_keys
     core.health -> db.base
     core.warmup -> db.base
-    services.clients.blocking -> services.leagues.providers.http
     services.desks.team_activity_service -> services.dime.checkins
     services.desks.team_overview_service -> services.dime.checkins
     services.desks.week_desk -> services.dime.proposals

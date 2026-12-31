@@ -33,7 +33,7 @@ async def http(monkeypatch):
 
     await provider_http.stop_provider_runtime()
     monkeypatch.setattr(provider_http, "RETRY_BASE_DELAY", 0)
-    for provider in ("espn", "yahoo", "nba"):
+    for provider in ("espn", "yahoo"):
         provider_http._clients[provider] = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         provider_http._capacity[provider] = asyncio.Semaphore(provider_http._limit_for(provider))
     yield state
@@ -489,8 +489,8 @@ async def test_provider_clients_have_explicit_lifecycle(monkeypatch):
 
     monkeypatch.setattr(provider_http, "_make_client", make_client)
     provider_http.start_provider_runtime()
-    assert set(provider_http._clients) == {"espn", "yahoo", "nba"}
-    assert len(created) == 3 and all(not client.is_closed for client in created)
+    assert set(provider_http._clients) == {"espn", "yahoo"}
+    assert len(created) == 2 and all(not client.is_closed for client in created)
     await provider_http.stop_provider_runtime()
     assert all(client.is_closed for client in created)
 
@@ -528,7 +528,7 @@ async def gated(monkeypatch):
     await provider_http.stop_provider_runtime()
     monkeypatch.setattr(provider_http, "RETRY_BASE_DELAY", 0)
     monkeypatch.setattr(provider_http.settings, "provider_read_coalescing", True)
-    for provider in ("espn", "yahoo", "nba"):
+    for provider in ("espn", "yahoo"):
         provider_http._clients[provider] = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         provider_http._capacity[provider] = asyncio.Semaphore(provider_http._limit_for(provider))
     yield state

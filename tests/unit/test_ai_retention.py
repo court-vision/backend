@@ -60,11 +60,11 @@ def test_a_startup_no_longer_sweeps(monkeypatch):
         return None
     monkeypatch.setattr(questions, "_sweep", sweep)
     for name in ("setup_logging", "init_db", "start_db_runtime", "start_cpu_runtime", "start_provider_runtime",
-                 "start_blocking_provider_runtime", "start_sqlmate_runtime", "start_fantasy_writer_runtime",
+                 "start_sqlmate_runtime", "start_fantasy_writer_runtime",
                  "assert_calendar_available", "close_db"):
         monkeypatch.setattr(main, name, lambda *args, **kwargs: None)
     for name in ("stop_sqlmate_runtime", "stop_fantasy_writer_runtime", "stop_provider_runtime",
-                 "stop_blocking_provider_runtime", "stop_cpu_runtime", "stop_db_runtime"):
+                 "stop_cpu_runtime", "stop_db_runtime"):
         monkeypatch.setattr(main, name, stopped)
     monkeypatch.setattr(main, "warm_request_path", lambda *args, **kwargs: stopped())
     monkeypatch.setattr(main, "start_loop_watchdog", lambda loop, stall: SimpleNamespace(stop=lambda: None))
