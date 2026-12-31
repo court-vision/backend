@@ -62,36 +62,17 @@ def rows(nba_ids: Sequence[int], start: date, end: date) -> list[Verdict]:
     ]
 
 
-# How far back ESPN's injury list is looked for: it is stored again on every date
-_LIST_WITHIN = timedelta(days=2)
-
-
-def espn_list(nba_ids: Sequence[int], today: date) -> dict[int, tuple[Optional[str], Optional[date]]]:
-    """Blocking: what ESPN's injury list last said of each of these players: the injury and the day it
-    has him back. Read from the report log, since a verdict keeps only the words of the source that
-    decided it, and the NBA's report, which decides most, gives no day."""
-    from cv_core.db.models.nba.availability import AvailabilityReport as Report
-    ids = sorted({int(i) for i in nba_ids})
-    if not ids:
-        return {}
-    found = (Report.select(Report.player, Report.reason, Report.expected_return)
-             .where(Report.player.in_(ids) & (Report.source == "espn_injuries")
-                    & (Report.game_date >= today - _LIST_WITHIN) & (Report.game_date <= today + timedelta(days=1)))
-             .distinct([Report.player])
-             .order_by(Report.player, Report.observed_at.desc(), Report.id.desc()))
-    return {int(r.player_id): (r.reason, r.expected_return) for r in found}
-
-
 def returns(nba_ids: Sequence[int], start: date, end: date, today: date) -> list[Verdict]:
     """Blocking: what being out now says about each of these players on the days from `start` to `end`.
     The pipeline rules on the games at hand, so a week further ahead has no verdict of its own. From
     the day ESPN's injury list has him back he is "day_to_day", as the pipeline reads that day too;
     before it nothing is said, so he stays out. With no such day, or one that has passed, nobody
     knows: he is "questionable" all along. Either way his price carries the chance that he is back."""
-    listed = espn_list(nba_ids, today)
+    from cv_core.db.models.nba.availability import AvailabilityReport
+    listed = AvailabilityReport.espn_list(today, nba_ids)
     out: list[Verdict] = []
     for pid in sorted({int(i) for i in nba_ids}):
-        injury, back = listed.get(pid, (None, None))
+        _status, injury, back = listed.get(pid, (None, None, None))
         if back is not None and back >= today:
             first = max(start, back)
             said = Verdict(nba_player_id=pid, game_date=first.isoformat(), verdict="day_to_day",

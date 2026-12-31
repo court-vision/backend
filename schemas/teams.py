@@ -2,6 +2,7 @@
 Schemas for team-related API responses.
 """
 
+from datetime import date
 from typing import Optional
 from pydantic import Field
 from schemas.common import ApiModel, BaseResponse
@@ -95,6 +96,8 @@ class NBATeamRosterPlayer(ApiModel):
     fg3_pct: Optional[float] = None
     ft_pct: Optional[float] = None
     injury_status: Optional[str] = None
+    expected_return: Optional[date] = Field(
+        default=None, description="The day ESPN expects him back, while he is hurt; null when it gives none")
 
 
 class NBATeamRosterData(ApiModel):
