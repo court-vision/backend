@@ -85,22 +85,32 @@ class BoardFacts:
     current_team: dict[int, Optional[str]] = field(default_factory=dict)
     # The whole season, dated. Empty when the calendar could not be read.
     calendar: tuple[draft_in_season.DatedWeek, ...] = ()
-    # A draft held in season: its first day, this season's rows, today's injuries and the stored
-    # daily boards (never the stored live projection). None for the preseason valuation.
+    # A draft held in season: its first day, this season's rows and today's injuries (never the
+    # stored live projection). None for the preseason valuation.
     reads: Optional[_SeasonReads] = None
+    # The stored daily boards of a draft held in season, ESPN's ranks and auction values among them:
+    # this morning's, or for a recap those of the day it was drafted.
+    ranks: Optional[draft_live.StoredRanks] = None
 
 
-def fetch_facts(my_ids: frozenset[int], session_id: Optional[int] = None) -> BoardFacts:
-    """One trip to the database. Sync: call through `run_db`."""
+def fetch_facts(my_ids: frozenset[int], session_id: Optional[int] = None, *, graded: bool = False) -> BoardFacts:
+    """One trip to the database. Sync: call through `run_db`. `graded` is for the recap: ESPN's list is
+    then the one the room was drafted off, not this morning's."""
     season = settings.nba_season
     picks = DraftBoardService._read_picks(session_id)
     priors = DraftBoardService._read_priors(season)
     reads = DraftBoardService._season_reads(session_id, season)
     market, market_as_of = DraftBoardService._read_market(season)
+    ranks_day = reads.first_day if reads is not None else None
+    if graded and session_id is not None:
+        ranks_day = DraftBoardService._draft_day(session_id, season)
+    ranks = draft_live.load(season, ranks_day) if ranks_day is not None else None
 
     # Everyone the board may show: the pool, this season's players, whoever the pricing engine
     # values this morning, everyone ESPN ranks, and everyone drafted
     wanted = set(priors.pool) | set(my_ids) | set(market) | picks.session_picked
+    if ranks is not None:
+        wanted |= {pid for board in ranks.boards.values() for pid in board.espn}
     if reads is not None:
         wanted |= {row.id for row in reads.rows if int(row.gp or 0) >= 1}
         if reads.calendar:
@@ -110,7 +120,7 @@ def fetch_facts(my_ids: frozenset[int], session_id: Optional[int] = None) -> Boa
         season=season, picks=picks, priors=priors, market=market, market_as_of=market_as_of,
         positions=positions, names=names, current_team=current_team,
         calendar=reads.calendar if reads is not None else DraftBoardService._dated_calendar(),
-        reads=reads,
+        reads=reads, ranks=ranks,
     )
 
 
@@ -119,12 +129,12 @@ def fetch_facts(my_ids: frozenset[int], session_id: Optional[int] = None) -> Boa
 
 def _stored(scoring: "ResolvedScoring", facts: BoardFacts) -> draft_live.BoardRanks:
     """The stored daily board of this league's format; an empty one before opening night."""
-    ranks = facts.reads.ranks if facts.reads is not None else None
-    return ranks.board(scoring.is_categories) if ranks is not None else draft_live.BoardRanks()
+    return facts.ranks.board(scoring.is_categories) if facts.ranks is not None else draft_live.BoardRanks()
 
 
 def _espn_now(scoring: "ResolvedScoring", facts: BoardFacts) -> Optional[Mapping[int, draft_live.EspnNow]]:
-    """ESPN's ranks this morning, which take the place of the preseason snapshot's in season."""
+    """ESPN's ranks and auction values this morning (for a recap, the morning of the draft), which take
+    the place of the preseason snapshot's in season."""
     stored = _stored(scoring, facts)
     return stored.espn if stored.espn_as_of is not None else None
 
@@ -133,6 +143,15 @@ def _espn_rank(player_id: int, market: Mapping, espn_now: Optional[Mapping], ran
     if espn_now is None:
         return market_rank_of(market, rank_type)
     return espn_now[player_id].rank if player_id in espn_now else None
+
+
+def _espn_auction(
+    player_id: int, market: Mapping, espn_now: Optional[Mapping], rank_type: str,
+) -> Optional[float]:
+    """His auction value on the list his rank is from (`_espn_rank`)."""
+    if espn_now is None:
+        return market_auction_of(market, rank_type)
+    return espn_now[player_id].value if player_id in espn_now else None
 
 
 def _has_market(facts: BoardFacts, espn_now: Optional[Mapping], rank_type: str) -> bool:
@@ -187,8 +206,8 @@ def request_of(
     session: BoardSession, *, auction: bool = False,
 ) -> features.DraftRequest:
     """One room as the service takes it. `session` knows where the
-    draft has got to (`DraftBoardService._with_geometry`). `auction` adds the market snapshot's
-    auction value to each player ESPN ranks, which only the recap prices picks on."""
+    draft has got to (`DraftBoardService._with_geometry`). `auction` adds
+    ESPN's auction value to each player it ranks, which only the recap prices picks on."""
     priors, reads = facts.priors, facts.reads
     rank_type = rank_type_for(scoring.is_categories)
     espn_now = _espn_now(scoring, facts)
@@ -217,12 +236,11 @@ def request_of(
             "player_id": pid, "current_team": facts.current_team.get(pid), "coarse": facts.positions.get(pid),
             "in_market": pid in facts.market,
             "rank": _espn_rank(pid, market, espn_now, rank_type),
-            "snapshot_rank": market_rank_of(market, rank_type) if market else None,
             "adp": market.get("adp"), "primary": primary.get(pid), "slots": eligible.get(pid),
             "injury": DraftBoardService._injury_of(market),
         })
-        if auction and market:
-            people[-1]["auction"] = market_auction_of(market, rank_type)
+        if auction and (market or people[-1].get("rank") is not None):
+            people[-1]["auction"] = _espn_auction(pid, market, espn_now, rank_type)
 
     return {
         "season": facts.season,
@@ -286,11 +304,6 @@ def response_of(
     names = {pid: name for pid, (name, _espn_id) in facts.names.items()}
     espn_ids = {pid: espn_id for pid, (_name, espn_id) in facts.names.items()}
 
-    def espn_auction(player_id: int, market: Mapping) -> Optional[float]:
-        if espn_now is None:
-            return market_auction_of(market, rank_type)
-        return espn_now[player_id].value if player_id in espn_now else None
-
     def espn_since(player_id: int) -> tuple[Optional[date], bool]:
         now = espn_now.get(player_id) if espn_now is not None else None
         return (now.since, now.since_first_stored) if now is not None else (None, False)
@@ -341,7 +354,7 @@ def response_of(
             season_fpts_avg=p["season_fpts_avg"],
             market_rank=market_rank,
             adp=market.get("adp"),
-            auction_value=espn_auction(pid, market),
+            auction_value=_espn_auction(pid, market, espn_now, rank_type),
             market_delta=p["market_delta"],
             move_1d=move_1d,
             move_7d=move_7d,
@@ -397,7 +410,7 @@ def response_of(
             fpts_avg=None,
             market_rank=market_rank,
             adp=market.get("adp"),
-            auction_value=espn_auction(pid, market),
+            auction_value=_espn_auction(pid, market, espn_now, rank_type),
             market_delta=None,
             espn_rank_since=since,
             espn_rank_since_first_stored=since_first,
@@ -550,7 +563,7 @@ def _in_season(facts: BoardFacts, found: Optional[features.InSeasonOut]) -> Opti
 def _live_ranks(facts: BoardFacts, categories: bool) -> Optional[DraftLiveRanksResp]:
     """The stored boards the rows' moves and ESPN ranks were read from; None before opening night
     and while nothing near enough is stored."""
-    found = facts.reads.ranks if facts.reads is not None else None
+    found = facts.ranks
     if found is None:
         return None
     stored = found.board(categories)

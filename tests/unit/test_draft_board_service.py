@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from cv_core.db.models.nba.daily_rankings import BOARD_POINTS
 from schemas.draft import DraftBoardRow
 from services import draft_board_engine as engine
 from services import draft_board_service as module
@@ -82,7 +83,7 @@ def fake_tables(monkeypatch):
     state = {"players": players, "picks": [], "projections": [], "cv_projections": [], "market": [],
              "profiles": [], "baseline": [_row(1, fpts=50.0, gp=70, name="Victor Wembanyama", espn_id=101),
                                           _row(2, fpts=30.0, gp=60, name="Guard", espn_id=102)],
-             "season_reads": None, "carried": frozenset(), "wanted": None}
+             "season_reads": None, "carried": frozenset(), "wanted": None, "ranks": None, "ranks_asked": []}
 
     monkeypatch.setattr(engine.settings, "nba_season", SEASON, raising=False)
     monkeypatch.setattr(module, "load_baseline_pool", lambda walk_back=False: list(state["baseline"]))
@@ -107,6 +108,12 @@ def fake_tables(monkeypatch):
     monkeypatch.setattr(DraftBoardService, "_season_reads",
                         staticmethod(lambda session_id, season: state["season_reads"]))
     monkeypatch.setattr(engine.live_projection, "carried", lambda season, day: state["carried"])
+
+    def stored_boards(season, day):
+        state["ranks_asked"].append(day)
+        return state["ranks"]
+
+    monkeypatch.setattr(engine.draft_live, "load", stored_boards)
 
     read_people = DraftBoardService._read_people
 
@@ -334,27 +341,36 @@ def _season_reads(**overrides) -> _SeasonReads:
             draft_in_season.DatedWeek(date(2026, 11, 9), SampleWeek(4, tuple(frozenset({"DEN", "SAS"}) for _ in range(7)))),
             draft_in_season.DatedWeek(date(2026, 11, 16), SampleWeek(5, (frozenset({"DEN"}),) * 7)),
         ),
-        ranks=draft_live.StoredRanks(as_of=date(2026, 11, 15), day=date(2026, 11, 14), week=date(2026, 11, 8),
-                                     boards={}),
     )
     base.update(overrides)
     return _SeasonReads(**base)
+
+
+def _stored(day: date, *espn: int) -> draft_live.StoredRanks:
+    """The boards stored by `day`, ESPN's points board ranking `espn` in that order."""
+    board = draft_live.BoardRanks(espn_as_of=day, espn={
+        pid: draft_live.EspnNow(rank=n, value=None, since=day, since_first_stored=False)
+        for n, pid in enumerate(espn, start=1)})
+    return draft_live.StoredRanks(as_of=day, day=None, week=None, boards={BOARD_POINTS: board})
 
 
 def test_in_season_the_facts_carry_this_season_and_everyone_it_may_show(fake_tables):
     reads = _season_reads()
     fake_tables["season_reads"] = reads
     fake_tables["carried"] = frozenset({7})         # the pricing engine values him this morning
+    fake_tables["ranks"] = _stored(date(2026, 11, 15), 1, 8)      # ESPN ranks 8 now, and never in October
 
     facts = engine.fetch_facts(frozenset(), None)
 
     # this season's rows, today's injuries and the stored boards go on as they were read; the
     # service blends and prices them
     assert facts.reads is reads and facts.calendar == reads.calendar
+    assert facts.ranks is fake_tables["ranks"] and fake_tables["ranks_asked"] == [reads.first_day]
     # the pool is still the one before this season's games
     assert set(facts.priors.pool) == {1, 2} and facts.priors.pool[1].fpts_avg == 50.0
-    # names are read for this season's players with a game, and for whoever the engine carries
-    assert fake_tables["wanted"] == {1, 2, 9, 7}
+    # names are read for this season's players with a game, for whoever the engine carries, and for
+    # everyone ESPN ranks this morning
+    assert fake_tables["wanted"] == {1, 2, 9, 7, 8}
 
 
 def test_in_season_with_no_calendar_nobody_is_asked_whom_the_engine_carries(fake_tables, monkeypatch):
@@ -366,6 +382,26 @@ def test_in_season_with_no_calendar_nobody_is_asked_whom_the_engine_carries(fake
     assert fake_tables["wanted"] == {1, 2, 9}
 
 
+def test_a_recap_reads_the_boards_of_the_day_the_room_was_drafted(fake_tables, monkeypatch):
+    """Whatever day it is read on: in season, or after it, when the board itself is the preseason's."""
+    monkeypatch.setattr(DraftBoardService, "_draft_day", staticmethod(lambda session_id, season: date(2026, 11, 15)))
+    fake_tables["ranks"] = _stored(date(2026, 11, 15), 1)
+
+    for reads in (_season_reads(first_day=date(2027, 1, 20)), None):
+        fake_tables.update(season_reads=reads, ranks_asked=[])
+        assert engine.fetch_facts(frozenset(), 77, graded=True).ranks is fake_tables["ranks"]
+        assert fake_tables["ranks_asked"] == [date(2026, 11, 15)]
+
+
+def test_a_preseason_board_and_the_recap_of_a_preseason_draft_read_no_stored_boards(fake_tables, monkeypatch):
+    monkeypatch.setattr(DraftBoardService, "_draft_day", staticmethod(lambda session_id, season: None))
+
+    assert engine.fetch_facts(frozenset(), 77).ranks is None
+    # an October draft graded in December: the board prices nothing of today's into it either way
+    assert engine.fetch_facts(frozenset(), 77, graded=True).ranks is None
+    assert fake_tables["ranks_asked"] == []
+
+
 # ---- what a draft held in season reads on top --------------------------------------------------
 
 
@@ -373,10 +409,9 @@ def test_in_season_with_no_calendar_nobody_is_asked_whom_the_engine_carries(fake
 def season(monkeypatch):
     """Nov 15 of a season that opened Oct 20, with the in-season reads stood in for. `state["room"]`
     is the room's stored row."""
-    state = {"room": None, "today": date(2026, 11, 15), "asked": []}
+    state = {"room": None, "today": date(2026, 11, 15)}
     bounds = SimpleNamespace(opening_night=date(2026, 10, 20), regular_season_end=date(2027, 4, 11))
     rows = [_row(1, fpts=60.0, gp=10, name="Victor Wembanyama", team="SAS")]
-    ranks = draft_live.StoredRanks(as_of=date(2026, 11, 15), day=None, week=None, boards={})
     week = draft_in_season.DatedWeek(date(2026, 11, 9), SampleWeek(4, (frozenset({"SAS"}),)))
 
     monkeypatch.setattr(module.schedule_service, "get_nba_today", lambda: state["today"])
@@ -387,13 +422,7 @@ def season(monkeypatch):
     monkeypatch.setattr(module.draft_in_season, "load_live_injuries", lambda day: {1: draft_in_season.LiveInjury("DAY_TO_DAY", "Knee")})
     monkeypatch.setattr(module, "nba_date_et", lambda: date(2026, 11, 15))
     monkeypatch.setattr(DraftBoardService, "_dated_calendar", staticmethod(lambda: (week,)))
-
-    def load(season, first_day):
-        state["asked"].append((season, first_day))
-        return ranks
-
-    monkeypatch.setattr(module.draft_live, "load", load)
-    state.update(rows=rows, ranks=ranks, week=week)
+    state.update(rows=rows, week=week)
     return state
 
 
@@ -401,13 +430,12 @@ def _room(kind="live", status="active", started_at=None, created_at=datetime(202
     return SimpleNamespace(kind=kind, status=status, started_at=started_at, created_at=created_at)
 
 
-def test_a_draft_held_in_season_reads_this_season_todays_report_and_the_stored_boards(season):
+def test_a_draft_held_in_season_reads_this_season_and_todays_report(season):
     reads = DraftBoardService._season_reads(None, SEASON)
 
     assert reads == _SeasonReads(first_day=date(2026, 11, 15), rows=season["rows"], as_of=date(2026, 11, 14),
                                  injuries={1: draft_in_season.LiveInjury("DAY_TO_DAY", "Knee")},
-                                 calendar=(season["week"],), ranks=season["ranks"], season_end=date(2027, 4, 11))
-    assert season["asked"] == [(SEASON, date(2026, 11, 15))]
+                                 calendar=(season["week"],), season_end=date(2027, 4, 11))
 
     # a room drafting now reads the same
     season["room"] = _room()
@@ -427,7 +455,17 @@ def test_a_room_on_the_preseason_valuation_reads_nothing_more(season):
     assert DraftBoardService._season_reads(None, SEASON) is None
     season["today"] = date(2027, 5, 1)
     assert DraftBoardService._season_reads(None, SEASON) is None
-    assert season["asked"] == []
+
+
+def test_the_day_a_room_was_drafted_stays_when_today_moves_on(season):
+    # 7 PM ET on Nov 15, read in January and after the season
+    season["room"] = _room(status="completed", started_at=datetime(2026, 11, 16, 0))
+    for today in (date(2026, 11, 15), date(2027, 1, 20), date(2027, 5, 1)):
+        season["today"] = today
+        assert DraftBoardService._draft_day(77, SEASON) == date(2026, 11, 15)
+    # drafted in October
+    season["room"] = _room(status="completed", started_at=datetime(2026, 10, 12, 23))
+    assert DraftBoardService._draft_day(77, SEASON) is None
 
 
 def test_a_season_with_no_calendar_is_the_preseason_valuation(season, monkeypatch):
@@ -436,6 +474,8 @@ def test_a_season_with_no_calendar_is_the_preseason_valuation(season, monkeypatc
 
     monkeypatch.setattr(module.schedule_service, "get_season_bounds", missing)
     assert DraftBoardService._season_reads(None, SEASON) is None
+    season["room"] = _room()
+    assert DraftBoardService._draft_day(77, SEASON) is None
 
 
 def test_the_dated_calendar_reads_every_week_and_all_of_a_merged_one(monkeypatch):

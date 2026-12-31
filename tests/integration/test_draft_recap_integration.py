@@ -17,15 +17,21 @@ so the plain replay is a par draft: every seat took exactly the player ranked at
 """
 
 import copy
+from datetime import date, datetime
 
 import httpx
 import pytest
 from typestry import features
 
 from api import deps
+from core.settings import settings
+from cv_core import schedule_service
 from cv_core.errors import ServiceUnavailableError
 from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.daily_rankings import BOARD_POINTS, SOURCE_ESPN, DailyRanking
 from cv_core.db.models.nba.draft_market import DraftMarket
+from db.base import db
+from db.models.drafts import DraftSession
 from schemas.draft import DraftPickCreate
 from services.draft_recap_service import DraftRecapService
 from services.draft_service import DraftService
@@ -220,6 +226,32 @@ async def test_a_reach_and_a_steal_land_on_the_seats_that_made_them(team, board_
     assert by_slot[2].market_value_over_slot == by_slot[3].market_value_over_slot == 0.0
     assert all(s.unpriced == 0 for s in recap.seats)
     assert by_slot[4].position < by_slot[2].position == by_slot[3].position < by_slot[1].position
+
+
+async def test_a_draft_held_in_season_is_graded_on_the_ranks_of_its_day(team, board_players, replay, asked,
+                                                                        monkeypatch):
+    """Dec 11, with ESPN's list turned over since October: seat 1 takes that morning's first and is no
+    reach, whatever the snapshot says, and still isn't once ESPN has moved him again."""
+    drafted, later = date(2025, 12, 11), date(2025, 12, 20)
+    DraftMarket.update(auction_value=100 - DraftMarket.overall_rank).execute()
+    ids = [board_players[p["espn_player_id"]] for p in replay["picks"]]
+    swapped = [ids[-1], *ids[1:-1], ids[0]]
+    with db.atomic():
+        for day, order in ((drafted, swapped), (later, ids)):
+            DailyRanking.replace_day(day, settings.nba_season, SOURCE_ESPN, BOARD_POINTS, [
+                {"player_id": pid, "rank": n, "value": 200.0 - n} for n, pid in enumerate(order, start=1)])
+    session = await _replay_all(team, replay, board_players, picks=_swapped(replay))
+    # 7 PM ET on the 11th
+    DraftSession.update(started_at=datetime(2025, 12, 12, 0)).where(DraftSession.id == session.id).execute()
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: later)
+
+    recap = await _recap(session.id, team.user_id)
+
+    first, last = recap.data[0], recap.data[-1]
+    assert (first.player_name, first.market_rank, first.market_value) == ("Replay 52", 1, 199.0)
+    assert (last.player_name, last.market_rank, last.market_value) == ("Replay 01", 52, 148.0)
+    assert all(p.surplus_espn == 0 and p.market_value_over_slot == 0.0 for p in recap.data)
+    assert (recap.meta.espn_ranks_as_of, recap.meta.graded_by) == (drafted, "market_value_over_slot")
 
 
 async def test_an_unresolved_pick_is_sent_without_a_player_and_never_dropped(team, board_players, replay, asked):
