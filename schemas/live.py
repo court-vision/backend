@@ -45,6 +45,8 @@ class LivePlayerItem(ApiModel):
     fg3a: int
     ftm: int
     fta: int
+    # On the court when his game was last read, while it is in play
+    on_court: bool = False
     last_updated: Optional[str] = None
 
 

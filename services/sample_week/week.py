@@ -420,7 +420,7 @@ def _tonight(p: Player) -> Optional[dict[str, Any]]:
     box = _box(t["fpts"], 1 - _left(t) if live else 1.0)
     return {"nba_player_id": p["nba_id"], "live_fpts": t["fpts"], **{f"live_{k}": v for k, v in box.items()},
             "game_status": 2 if live else 3, "period": t["period"] if live else 4,
-            "game_clock": t["clock"] if live else None}
+            "game_clock": t["clock"] if live else None, "on_court": live and t.get("on_court", False)}
 
 
 def _live_side(name: str, players: Sequence[Player], seats: Mapping[int, int], before: float) -> dict[str, Any]:

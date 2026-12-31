@@ -160,6 +160,8 @@ class PlayerLiveStats(ApiModel):
     game_status: int               # 1=scheduled, 2=in_progress, 3=final
     period: Optional[int] = None
     game_clock: Optional[str] = None
+    # On the court when his game was last read. Only basketball's line says it.
+    on_court: bool = False
     last_updated: Optional[str] = None
 
 
