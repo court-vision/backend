@@ -1,9 +1,9 @@
 """
-services.stream_lane_service without ESPN, Postgres or the features service: the board, the pool,
+services.moves.stream_lane_service without ESPN, Postgres or the features service: the board, the pool,
 the schedule and the stream planner (`fake_plan`) are fakes, and every repository function is an
 in-memory stand-in recording what was written. The pickups' timing rule is the real one
 (`scheduled_pickup_service._window_for`) over the fake schedule, so the lane's decision times follow
-the pickups' whatever that rule becomes. The Lane object's steps (services/lane_flow.py) run right in
+the pickups' whatever that rule becomes. The Lane object's steps (services/steps/lane_flow.py) run right in
 the request, as they do in development with no Restate.
 
 Covers starting a lane (its gates and what is stored), the dry run, a decision's every branch
@@ -25,10 +25,11 @@ from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp, TeamDataResp
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.stream_lane import StreamLanePlanReq, StreamLaneStartReq, StreamLaneUpdateReq
-from services import lane_flow, stream_lane_service as svc
-from services.multi_stream_planner import MultiStreamPlan, Switch
-from services.stream_planner import Stretch
-from services.scheduled_pickup_service import et_at
+from services.steps import lane_flow
+from services.moves import stream_lane_service as svc
+from services.numbers.multi_stream_planner import MultiStreamPlan, Switch
+from services.numbers.stream_planner import Stretch
+from services.moves.scheduled_pickup_service import et_at
 
 PG, C, UT, BE, IR = 0, 4, 11, 12, 13
 LEAGUE = LeagueInfo(provider=FantasyProvider.ESPN, league_id=552315826, team_name="GloatingSoap369", year=2027,
@@ -763,7 +764,7 @@ def test_stop_cancels_the_lanes_pickup_unless_it_is_being_made(h, monkeypatch):
 @pytest.fixture
 def chip(monkeypatch):
     """Dime's lane chip, as `for_apply` hands it back once checked; `sent` is what was marked sent."""
-    from services.ai import proposals, steering as ai_steering
+    from services.dime import proposals, steering as ai_steering
     c = SimpleNamespace(row=SimpleNamespace(id=41, reason="Holder sits out the back-to-back"), asked=[], sent=[],
                         refuse=None)
 
@@ -903,7 +904,7 @@ def test_a_protected_holders_lane_waits_out_its_pending_pickup_first(h, protect)
 
 @pytest.mark.unit
 def test_no_decision_is_made_while_the_protections_cant_be_read(h, monkeypatch):
-    from services import roster_protection
+    from services.moves import roster_protection
 
     async def down(team_id):
         raise RuntimeError("db down")
@@ -920,8 +921,8 @@ def test_a_stop_for_a_protection_says_why(h, monkeypatch):
 
 
 def _problem():
-    from services.multi_stream_planner import Streamer
-    from services.stream_planner import DayPlayer
+    from services.numbers.multi_stream_planner import Streamer
+    from services.numbers.stream_planner import DayPlayer
     ut = 11
     return svc.LaneProblem([Streamer(1, (5.0, 0.0), frozenset({ut}))],
                            [Streamer(10, (20.0, 20.0), frozenset({ut}))],

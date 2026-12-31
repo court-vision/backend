@@ -14,7 +14,7 @@ from api.deps import OwnedTeamContext, get_owned_team
 from api.v1.internal.lineup_snapshots import CALENDAR_DAY, DATE_PATTERN
 from core.responses import respond
 from schemas.move_outcomes import MoveOutcomeListResp, MoveScope, MoveSource
-from services.move_ledger_service import MoveLedgerService
+from services.moves.move_ledger_service import MoveLedgerService
 
 router = APIRouter(prefix="/teams", tags=["move ledger"])
 

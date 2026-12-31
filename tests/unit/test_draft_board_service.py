@@ -1,8 +1,8 @@
 """
-services.draft_board_service with the tables stubbed (no database): what the backend reads for a
+services.drafts.draft_board_service with the tables stubbed (no database): what the backend reads for a
 Draft lab board, and where the draft has got to.
 
-The board itself is the features service's (Rust plan steps 5a and 5d). `services.draft_board_engine`
+The board itself is the features service's (Rust plan steps 5a and 5d). `services.drafts.draft_board_engine`
 asks for it, `tests/unit/test_draft_board_engine.py` covers the request and the layout, and the
 features repo checks the numbers (`fantasy/tests/draft.rs`). What is checked here is the backend's
 own part: the pool before this season's games (a projection over each player's last season), ESPN's
@@ -17,10 +17,10 @@ import pytest
 
 from cv_core.db.models.nba.daily_rankings import BOARD_POINTS
 from schemas.draft import DraftBoardRow
-from services import draft_board_engine as engine
-from services import draft_board_service as module
-from services import draft_in_season, draft_live
-from services.draft_board_service import (
+from services.drafts import draft_board_engine as engine
+from services.drafts import draft_board_service as module
+from services.drafts import draft_in_season, draft_live
+from services.drafts.draft_board_service import (
     DEFAULT_PLAYOFF_WEIGHT,
     DEFAULT_ROSTER_SLOTS,
     BoardSession,
@@ -29,7 +29,7 @@ from services.draft_board_service import (
     _SeasonReads,
     playoff_weight_of,
 )
-from services.fantasy_weeks import SampleWeek
+from services.scoring.fantasy_weeks import SampleWeek
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
 from services.scoring.resolver import resolve_scoring, resolve_scoring_for_room

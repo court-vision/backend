@@ -195,19 +195,19 @@ def game_detail(**game) -> GameDetailResp:
 
 
 ROUTES = [
-    ("/v1/players/203999/profile", "player_profile_service", "PlayerProfileService", "get_profile", PROFILE, "PLAYER_PROFILE"),
-    ("/v1/players/203999/projection", "public_market_service", "PublicMarketService", "get_projection", PROJECTION, "PLAYER_PROJECTION"),
-    ("/v1/players/stats?player_id=203999", "player_service", "PlayerService", "get_player_stats", STATS, "PLAYER_STATS"),
-    ("/v1/players/203999/trends", "trends_service", "TrendsService", "get_player_trends", TRENDS, "PLAYER_TRENDS"),
-    ("/v1/players/203999/percentiles", "player_service", "PlayerService", "get_player_percentiles", PERCENTILES, "PLAYER_PERCENTILES"),
-    ("/v1/teams/DEN/schedule?limit=82", "team_schedule_service", "TeamScheduleService", "get_team_schedule", SCHEDULE, "TEAM_SCHEDULE"),
-    ("/v1/teams/DEN/stats", "nba_team_stats_service", "NBATeamStatsService", "get_team_stats", TEAM_STATS, "TEAM_STATS"),
-    ("/v1/teams/DEN/roster", "nba_team_roster_service", "NBATeamRosterService", "get_team_roster", ROSTER, "TEAM_ROSTER"),
-    ("/v1/games/2026-03-04", "games_service", "GamesService", "get_games_on_date", GAMES, "GAMES_SETTLED"),
-    ("/v1/games/2026-03-02/0022500900", "game_detail_service", "GameDetailService", "get_game", GAME_DETAIL, "GAME_DETAIL_SETTLED"),
-    ("/v1/games/2026-03-02/0022500900/plays", "game_plays_service", "GamePlaysService", "get_plays", GAME_PLAYS, "GAME_PLAYS_SETTLED"),
-    ("/v1/rankings/live", "live_rankings_service", "LiveRankingsService", "get_board", LIVE_BOARD, "LIVE_RANKINGS"),
-    ("/v1/rankings/live/players/203999", "live_rankings_service", "LiveRankingsService", "get_player", LIVE_PLAYER, "LIVE_RANKING_PLAYER"),
+    ("/v1/players/203999/profile", "nba.player_profile_service", "PlayerProfileService", "get_profile", PROFILE, "PLAYER_PROFILE"),
+    ("/v1/players/203999/projection", "nba.public_market_service", "PublicMarketService", "get_projection", PROJECTION, "PLAYER_PROJECTION"),
+    ("/v1/players/stats?player_id=203999", "nba.player_service", "PlayerService", "get_player_stats", STATS, "PLAYER_STATS"),
+    ("/v1/players/203999/trends", "nba.trends_service", "TrendsService", "get_player_trends", TRENDS, "PLAYER_TRENDS"),
+    ("/v1/players/203999/percentiles", "nba.player_service", "PlayerService", "get_player_percentiles", PERCENTILES, "PLAYER_PERCENTILES"),
+    ("/v1/teams/DEN/schedule?limit=82", "nba.team_schedule_service", "TeamScheduleService", "get_team_schedule", SCHEDULE, "TEAM_SCHEDULE"),
+    ("/v1/teams/DEN/stats", "nba.nba_team_stats_service", "NBATeamStatsService", "get_team_stats", TEAM_STATS, "TEAM_STATS"),
+    ("/v1/teams/DEN/roster", "nba.nba_team_roster_service", "NBATeamRosterService", "get_team_roster", ROSTER, "TEAM_ROSTER"),
+    ("/v1/games/2026-03-04", "nba.games_service", "GamesService", "get_games_on_date", GAMES, "GAMES_SETTLED"),
+    ("/v1/games/2026-03-02/0022500900", "nba.game_detail_service", "GameDetailService", "get_game", GAME_DETAIL, "GAME_DETAIL_SETTLED"),
+    ("/v1/games/2026-03-02/0022500900/plays", "nba.game_plays_service", "GamePlaysService", "get_plays", GAME_PLAYS, "GAME_PLAYS_SETTLED"),
+    ("/v1/rankings/live", "nba.live_rankings_service", "LiveRankingsService", "get_board", LIVE_BOARD, "LIVE_RANKINGS"),
+    ("/v1/rankings/live/players/203999", "nba.live_rankings_service", "LiveRankingsService", "get_player", LIVE_PLAYER, "LIVE_RANKING_PLAYER"),
 ]
 ROUTE_IDS = [r[0] for r in ROUTES]
 
@@ -242,7 +242,7 @@ def pool_clock(monkeypatch):
     route keys its entries by the pool's ten-minute window, so on the real clock
     a MISS-then-HIT pair could straddle a window's end; this one starts at the
     beginning of a window and stays there."""
-    from services import player_service
+    from services.nba import player_service
 
     clock = SimpleNamespace(now=6000.0)
     monkeypatch.setattr(player_service, "time", SimpleNamespace(monotonic=lambda: clock.now))
@@ -319,10 +319,10 @@ def test_an_error_envelope_is_never_cached(
 
 
 @pytest.mark.parametrize("url,module,cls,method", [
-    ("/v1/players/stats?player_id=1", "player_service", "PlayerService", "get_player_stats"),
-    ("/v1/players/1/percentiles", "player_service", "PlayerService", "get_player_percentiles"),
-    ("/v1/players/1/projection", "public_market_service", "PublicMarketService", "get_projection"),
-    ("/v1/rankings/live/players/1", "live_rankings_service", "LiveRankingsService", "get_player"),
+    ("/v1/players/stats?player_id=1", "nba.player_service", "PlayerService", "get_player_stats"),
+    ("/v1/players/1/percentiles", "nba.player_service", "PlayerService", "get_player_percentiles"),
+    ("/v1/players/1/projection", "nba.public_market_service", "PublicMarketService", "get_projection"),
+    ("/v1/rankings/live/players/1", "nba.live_rankings_service", "LiveRankingsService", "get_player"),
 ])
 def test_a_raised_not_found_is_never_cached(client, monkeypatch, url, module, cls, method):
     service = AsyncMock(side_effect=NotFoundError("PLAYER_NOT_FOUND", "Player not found"))
@@ -378,7 +378,7 @@ def vary(res) -> set[str]:
 def test_a_cross_origin_copy_varies_on_the_origin(client, monkeypatch):
     """Cache-Control is public, and CORS echoes the caller's origin: a shared
     cache must key on Origin, which Starlette's CORSMiddleware says with Vary."""
-    stub(monkeypatch, "player_profile_service", "PlayerProfileService", "get_profile", PROFILE)
+    stub(monkeypatch, "nba.player_profile_service", "PlayerProfileService", "get_profile", PROFILE)
 
     res = client.get("/v1/players/203999/profile", headers={"Origin": "https://www.courtvision.dev"})
 
@@ -421,7 +421,7 @@ def misses(client, urls) -> list[str]:
 
 
 def test_stats_keys_separate_every_lookup_parameter(client, monkeypatch):
-    service = stub(monkeypatch, "player_service", "PlayerService", "get_player_stats", STATS)
+    service = stub(monkeypatch, "nba.player_service", "PlayerService", "get_player_stats", STATS)
     urls = [
         "/v1/players/stats?player_id=203999",
         "/v1/players/stats?espn_id=203999",             # the same number in the other id system
@@ -438,7 +438,7 @@ def test_stats_keys_separate_every_lookup_parameter(client, monkeypatch):
 
 
 def test_projection_keys_resolve_the_default_season_and_keep_as_of(client, monkeypatch):
-    service = stub(monkeypatch, "public_market_service", "PublicMarketService", "get_projection", PROJECTION)
+    service = stub(monkeypatch, "nba.public_market_service", "PublicMarketService", "get_projection", PROJECTION)
     monkeypatch.setattr(settings, "nba_season", "2025-26")
 
     assert client.get("/v1/players/1/projection").headers["x-cache"] == "MISS"
@@ -450,7 +450,7 @@ def test_projection_keys_resolve_the_default_season_and_keep_as_of(client, monke
 
 
 def test_percentile_keys_separate_players_and_floors(client, monkeypatch):
-    service = stub(monkeypatch, "player_service", "PlayerService", "get_player_percentiles", PERCENTILES)
+    service = stub(monkeypatch, "nba.player_service", "PlayerService", "get_player_percentiles", PERCENTILES)
     urls = ["/v1/players/1/percentiles", "/v1/players/1/percentiles?min_games=5", "/v1/players/2/percentiles"]
 
     assert misses(client, urls) == ["MISS"] * 3
@@ -463,7 +463,7 @@ def test_a_percentile_body_never_outlives_the_pool_it_was_built_from(client, mon
     A body built from a pool with ten seconds left is advertised for those ten
     seconds at most and is not served once that pool is replaced, so percentiles
     trail a pipeline write by the pool's ten minutes, never ten plus the TTL's five."""
-    from services import player_service
+    from services.nba import player_service
 
     pools: list[float] = []
 
@@ -489,7 +489,7 @@ def test_a_percentile_body_never_outlives_the_pool_it_was_built_from(client, mon
 
 
 def test_team_schedule_keys_separate_upcoming_limit_and_the_nba_date(client, monkeypatch, frozen_nba_date):
-    service = stub(monkeypatch, "team_schedule_service", "TeamScheduleService", "get_team_schedule", SCHEDULE)
+    service = stub(monkeypatch, "nba.team_schedule_service", "TeamScheduleService", "get_team_schedule", SCHEDULE)
     urls = ["/v1/teams/DEN/schedule", "/v1/teams/DEN/schedule?limit=82",
             "/v1/teams/DEN/schedule?upcoming=true&limit=7", "/v1/teams/LAL/schedule"]
 
@@ -504,8 +504,8 @@ def test_team_schedule_keys_separate_upcoming_limit_and_the_nba_date(client, mon
 
 
 @pytest.mark.parametrize("path,module,cls,method,response", [
-    ("stats", "nba_team_stats_service", "NBATeamStatsService", "get_team_stats", TEAM_STATS),
-    ("roster", "nba_team_roster_service", "NBATeamRosterService", "get_team_roster", ROSTER),
+    ("stats", "nba.nba_team_stats_service", "NBATeamStatsService", "get_team_stats", TEAM_STATS),
+    ("roster", "nba.nba_team_roster_service", "NBATeamRosterService", "get_team_roster", ROSTER),
 ])
 def test_team_sheet_keys_are_per_team_whatever_the_case(client, monkeypatch, path, module, cls, method, response):
     service = stub(monkeypatch, module, cls, method, response)
@@ -517,7 +517,7 @@ def test_team_sheet_keys_are_per_team_whatever_the_case(client, monkeypatch, pat
 
 
 def test_another_season_is_another_entry(client, monkeypatch):
-    service = stub(monkeypatch, "player_service", "PlayerService", "get_player_stats", STATS)
+    service = stub(monkeypatch, "nba.player_service", "PlayerService", "get_player_stats", STATS)
 
     assert client.get("/v1/players/stats?player_id=1").headers["x-cache"] == "MISS"
     monkeypatch.setattr(settings, "nba_season", "2026-27")
@@ -529,7 +529,7 @@ def test_another_season_is_another_entry(client, monkeypatch):
 
 
 def test_todays_games_are_never_cached(client, monkeypatch, frozen_nba_date):
-    service = stub(monkeypatch, "games_service", "GamesService", "get_games_on_date", GAMES)
+    service = stub(monkeypatch, "nba.games_service", "GamesService", "get_games_on_date", GAMES)
     frozen_nba_date(date(2026, 3, 4))
 
     first, second = client.get("/v1/games/2026-03-04"), client.get("/v1/games/2026-03-04")
@@ -548,7 +548,7 @@ def test_todays_games_are_never_cached(client, monkeypatch, frozen_nba_date):
     ("2013-01-15", "GAMES_SETTLED"),
 ])
 def test_other_dates_are_cached_by_how_settled_they_are(client, monkeypatch, frozen_nba_date, day, cache):
-    stub(monkeypatch, "games_service", "GamesService", "get_games_on_date", GAMES)
+    stub(monkeypatch, "nba.games_service", "GamesService", "get_games_on_date", GAMES)
     frozen_nba_date(date(2026, 3, 4))
 
     res = client.get(f"/v1/games/{day}")
@@ -564,7 +564,7 @@ def test_the_settled_ttl_is_longer_than_the_daily_one():
 
 
 def test_a_cached_date_is_not_served_once_it_becomes_today(client, monkeypatch, frozen_nba_date):
-    service = stub(monkeypatch, "games_service", "GamesService", "get_games_on_date", GAMES)
+    service = stub(monkeypatch, "nba.games_service", "GamesService", "get_games_on_date", GAMES)
     frozen_nba_date(date(2026, 3, 3))
     assert client.get("/v1/games/2026-03-04").headers["x-cache"] == "MISS"   # tomorrow, cached
 
@@ -585,7 +585,7 @@ def test_a_cached_date_is_not_served_once_it_becomes_today(client, monkeypatch, 
     ("2013-01-15", "GAME_DETAIL_SETTLED"),
 ])
 def test_a_final_game_is_cached_by_how_settled_its_night_is(client, monkeypatch, frozen_nba_date, day, cache):
-    stub(monkeypatch, "game_detail_service", "GameDetailService", "get_game", GAME_DETAIL)
+    stub(monkeypatch, "nba.game_detail_service", "GameDetailService", "get_game", GAME_DETAIL)
     frozen_nba_date(date(2026, 3, 4))
 
     res = client.get(f"/v1/games/{day}/0022500900")
@@ -601,7 +601,7 @@ def test_a_final_game_is_cached_by_how_settled_its_night_is(client, monkeypatch,
     game_detail(away_periods=[]),   # or gave only one side's
 ], ids=["in-progress", "scheduled", "final-without-periods", "final-with-one-sides-periods"])
 def test_a_game_still_moving_or_missing_its_period_line_is_not_cached(client, monkeypatch, frozen_nba_date, response):
-    service = stub(monkeypatch, "game_detail_service", "GameDetailService", "get_game", response)
+    service = stub(monkeypatch, "nba.game_detail_service", "GameDetailService", "get_game", response)
     frozen_nba_date(date(2026, 3, 4))
 
     first, second = client.get("/v1/games/2026-03-04/0022500900"), client.get("/v1/games/2026-03-04/0022500900")
@@ -614,9 +614,9 @@ def test_a_game_still_moving_or_missing_its_period_line_is_not_cached(client, mo
 
 
 def test_a_final_whose_win_chance_the_service_did_not_answer_is_asked_again(client, monkeypatch, frozen_nba_date):
-    from services import game_chance
+    from services.nba import game_chance
     monkeypatch.setattr(game_chance.optimizer_client, "enabled", lambda: True)
-    without = stub(monkeypatch, "game_detail_service", "GameDetailService", "get_game", GAME_DETAIL)
+    without = stub(monkeypatch, "nba.game_detail_service", "GameDetailService", "get_game", GAME_DETAIL)
     frozen_nba_date(date(2026, 3, 4))
 
     client.get("/v1/games/2026-03-04/0022500900"), client.get("/v1/games/2026-03-04/0022500900")
@@ -626,7 +626,7 @@ def test_a_final_whose_win_chance_the_service_did_not_answer_is_asked_again(clie
 
     snapshot = GAME_DETAIL.data.score_history[0].model_copy(update={"home_win_chance": 0.71})
     answered = GAME_DETAIL.model_copy(update={"data": GAME_DETAIL.data.model_copy(update={"score_history": [snapshot]})})
-    stub(monkeypatch, "game_detail_service", "GameDetailService", "get_game", answered)
+    stub(monkeypatch, "nba.game_detail_service", "GameDetailService", "get_game", answered)
     assert client.get("/v1/games/2026-03-04/0022500900").headers["x-cache"] == "MISS"
     assert caches.GAME_DETAIL.stats()["entries"] == 1
 
@@ -635,7 +635,7 @@ def test_a_final_whose_win_chance_the_service_did_not_answer_is_asked_again(clie
                          ids=["tonight", "last-night", "a-past-game-not-read-to-its-end"])
 def test_plays_that_can_still_change_are_not_cached(client, monkeypatch, frozen_nba_date, day, final):
     response = GAME_PLAYS.model_copy(update={"data": GAME_PLAYS.data.model_copy(update={"final": final})})
-    service = stub(monkeypatch, "game_plays_service", "GamePlaysService", "get_plays", response)
+    service = stub(monkeypatch, "nba.game_plays_service", "GamePlaysService", "get_plays", response)
     frozen_nba_date(date(2026, 3, 4))
 
     first, second = (client.get(f"/v1/games/{day}/0022500900/plays") for _ in range(2))
@@ -647,7 +647,7 @@ def test_plays_that_can_still_change_are_not_cached(client, monkeypatch, frozen_
 
 
 def test_game_keys_separate_games_and_nights(client, monkeypatch, frozen_nba_date):
-    service = stub(monkeypatch, "game_detail_service", "GameDetailService", "get_game", GAME_DETAIL)
+    service = stub(monkeypatch, "nba.game_detail_service", "GameDetailService", "get_game", GAME_DETAIL)
 
     for url in ("/v1/games/2026-03-02/0022500900", "/v1/games/2026-03-02/0022500901", "/v1/games/2026-03-01/0022500900"):
         assert client.get(url).headers["x-cache"] == "MISS"
@@ -659,11 +659,11 @@ def test_game_keys_separate_games_and_nights(client, monkeypatch, frozen_nba_dat
 
 
 @pytest.mark.parametrize("url,module,cls,method,response", [
-    ("/v1/players/1/status", "player_service", "PlayerService", "get_player_status",
+    ("/v1/players/1/status", "nba.player_service", "PlayerService", "get_player_status",
      PlayerStatusResp(status=ApiStatus.SUCCESS, message="No current injury report", data=None)),
-    ("/v1/players/1/ownership", "ownership_service", "OwnershipService", "get_player_ownership",
+    ("/v1/players/1/ownership", "nba.ownership_service", "OwnershipService", "get_player_ownership",
      PlayerOwnershipResp(status=ApiStatus.SUCCESS, message="ok", data=None)),
-    ("/v1/teams/DEN/live-game", "nba_team_live_game_service", "NBATeamLiveGameService", "get_live_game",
+    ("/v1/teams/DEN/live-game", "nba.nba_team_live_game_service", "NBATeamLiveGameService", "get_live_game",
      NBATeamLiveGameResp(status=ApiStatus.SUCCESS, message="ok", data=None)),
 ])
 def test_injury_status_ownership_and_live_reads_stay_uncached(client, monkeypatch, url, module, cls, method, response):

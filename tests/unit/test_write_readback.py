@@ -1,5 +1,5 @@
 """
-services.write_readback: a write chain reads the board again, a little later each
+services.leagues.write_readback: a write chain reads the board again, a little later each
 time, while ESPN's read still shows the board from before the write.
 """
 
@@ -9,8 +9,8 @@ import httpx
 import pytest
 
 from cv_core.errors import ProviderTimeout
-from services import write_readback
-from services.fantasy_writer_client import FantasyWriterUnavailable
+from services.leagues import write_readback
+from services.clients.fantasy_writer_client import FantasyWriterUnavailable
 
 
 def board(version):

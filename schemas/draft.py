@@ -16,14 +16,14 @@ PickSource = Literal["manual", "espn_sync", "import", "keeper", "mock", "dime"]
 # What a client may claim a pick's provenance is. `mock` is missing on purpose:
 # it asserts the autopicker made the pick, which the room's undo rules and the
 # recap both read, so it is written by the server or not at all. So is `dime`:
-# Dime made the pick in the user's mock seat (services/ai/draft.py).
+# Dime made the pick in the user's mock seat (services/dime/draft.py).
 ClientPickSource = Literal["manual", "espn_sync", "import", "keeper"]
 MockUntil = Literal["my_turn", "end"]
 ScoringFormat = Literal["points", "categories"]
 MockStopReason = Literal["my_turn", "end", "pool_exhausted", "cap_blocked"]
 # What the mock seats take players by
 MockQueue = Literal["adp", "espn_rank", "cv_value"]
-# Which of ESPN's two boards a rank or an auction value is read from (services.draft_market)
+# Which of ESPN's two boards a rank or an auction value is read from (services.drafts.draft_market)
 RankType = Literal["standard", "roto"]
 # What orders the pick cards, and whose projection the pool was valued from
 RankSource = Literal["cv", "espn"]

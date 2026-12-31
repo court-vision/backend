@@ -1,5 +1,5 @@
 """
-services/team_flow.py: a look at a team Dime runs, and the word that its check-in has ended. The check-ins, the
+services/steps/team_flow.py: a look at a team Dime runs, and the word that its check-in has ended. The check-ins, the
 events and Restate are stubbed; they run on a real Postgres in tests/integration/test_teams_in_flows_integration.py.
 """
 
@@ -10,8 +10,10 @@ from types import SimpleNamespace
 import pytest
 
 from schemas.flows import TEAM_LOOK, LookAtTeam, VerdictKey
-from services import ask_flow, flows_client, pre_game, team_flow
-from services.ai import checkins, events
+from services.steps import ask_flow, team_flow
+from services.clients import flows_client
+from services.moves import pre_game
+from services.dime import checkins, events
 
 pytestmark = [pytest.mark.unit]
 

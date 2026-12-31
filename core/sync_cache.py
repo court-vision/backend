@@ -3,7 +3,7 @@
 core/cache.py's ResponseCache coalesces misses on the event loop with an
 asyncio future. Some expensive reads are synchronous and already run on an
 executor thread (inside `run_db`), where there is no loop to await on: the
-category value pool is the first (services.player_value_service). This is the
+category value pool is the first (services.scoring.player_value_service). This is the
 same design for that world — TTL, single-flight, a bounded entry count — with a
 `threading.Lock` and an `Event` in place of the future.
 

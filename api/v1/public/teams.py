@@ -4,10 +4,10 @@ Public API routes for team information.
 
 from fastapi import APIRouter, Request, Path, Query
 from schemas.teams import TeamScheduleResp, NBATeamStatsResp, NBATeamRosterResp, NBATeamLiveGameResp
-from services.team_schedule_service import TeamScheduleService
-from services.nba_team_stats_service import NBATeamStatsService
-from services.nba_team_roster_service import NBATeamRosterService
-from services.nba_team_live_game_service import NBATeamLiveGameService
+from services.nba.team_schedule_service import TeamScheduleService
+from services.nba.nba_team_stats_service import NBATeamStatsService
+from services.nba.nba_team_roster_service import NBATeamRosterService
+from services.nba.nba_team_live_game_service import NBATeamLiveGameService
 from core import public_read_cache as caches
 from core.http_cache import serve_cached_envelope
 from cv_core.nba_calendar import nba_date_et

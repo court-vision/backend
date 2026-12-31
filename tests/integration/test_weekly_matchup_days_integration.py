@@ -16,8 +16,8 @@ from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
 from schemas.lineup_snapshots import LineupSnapshotPlayer
 from schemas.matchup import MatchupData, MatchupPlayerResp, MatchupTeamResp
-from services.matchup_days import DayRosters, RosterSide
-from services.matchup_history_service import MatchupHistoryService
+from services.leagues.matchup_days import DayRosters, RosterSide
+from services.desks.matchup_history_service import MatchupHistoryService
 
 pytestmark = pytest.mark.integration
 

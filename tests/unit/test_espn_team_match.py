@@ -4,7 +4,7 @@ resolving it brings the stored id and name up to date."""
 import pytest
 
 from schemas.common import LeagueInfo
-from services.espn_service import EspnService
+from services.leagues.espn_service import EspnService
 
 pytestmark = pytest.mark.unit
 

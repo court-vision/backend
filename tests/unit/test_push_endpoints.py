@@ -1,8 +1,8 @@
-"""services/push_endpoints.py: only a browser vendor's push service is an address for a push."""
+"""services/clients/push_endpoints.py: only a browser vendor's push service is an address for a push."""
 
 import pytest
 
-from services.push_endpoints import is_push_endpoint
+from services.clients.push_endpoints import is_push_endpoint
 
 pytestmark = pytest.mark.unit
 

@@ -14,7 +14,7 @@ from freezegun import freeze_time
 
 from cv_core.db.models.nba.player_injuries import PlayerInjury
 from cv_core.db.models.nba.players import Player
-from services.player_service import PlayerService
+from services.nba.player_service import PlayerService
 
 pytestmark = pytest.mark.integration
 

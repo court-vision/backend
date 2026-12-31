@@ -1,5 +1,5 @@
 """
-services.matchup_hold: the provider read behind the live matchup, kept for a
+services.leagues.matchup_hold: the provider read behind the live matchup, kept for a
 few seconds so a Week desk on the 15 s beat does not ask ESPN on every poll,
 and the rules that keep an old lineup from being handed back.
 """
@@ -10,7 +10,7 @@ import pytest
 from core.inflight import provider_write
 from schemas.common import ApiStatus
 from schemas.matchup import MatchupResp
-from services import matchup_hold
+from services.leagues import matchup_hold
 
 pytestmark = pytest.mark.unit
 

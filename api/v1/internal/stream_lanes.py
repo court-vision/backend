@@ -29,7 +29,7 @@ from schemas.stream_lane import (
     StreamLaneStartReq,
     StreamLaneUpdateReq,
 )
-from services.stream_lane_service import StreamLaneService
+from services.moves.stream_lane_service import StreamLaneService
 
 router = APIRouter(prefix="/teams", tags=["stream lanes"])
 

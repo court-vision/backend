@@ -13,7 +13,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from services.matchup_window import (
+from services.leagues.matchup_window import (
     DayWatermark,
     WatermarkSource,
     resolve_matchup_window,
@@ -248,7 +248,7 @@ from types import SimpleNamespace  # noqa: E402
 
 from freezegun import freeze_time  # noqa: E402
 
-from services.matchup_service import MatchupService  # noqa: E402
+from services.desks.matchup_service import MatchupService  # noqa: E402
 
 
 def _md(scoring_period_id, source="provider", start="2026-03-02", end="2026-03-08"):

@@ -1,6 +1,6 @@
 """
 Signing in to the iPhone app, from the person's side, and the phones signed in to their account
-(services/app_sign_in.py). All of it takes a Clerk session, but for `/app/me`, which the app calls with its
+(services/accounts/app_sign_in.py). All of it takes a Clerk session, but for `/app/me`, which the app calls with its
 own key: a phone can't let another one in (core/app_keys.py).
 """
 
@@ -11,7 +11,7 @@ from cv_core.errors import NotFoundError
 from db.base import run_db
 from schemas.app_sign_in import AppMe, AppMeResp, AppPhone, AppPhonesResp, AppSignInAllowed, AppSignInAllowedResp, AppSignInReq
 from schemas.common import ApiStatus, BaseResponse
-from services import app_sign_in, cv_sign_in
+from services.accounts import app_sign_in, cv_sign_in
 
 router = APIRouter(prefix="/app", tags=["app"])
 

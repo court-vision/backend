@@ -1,5 +1,5 @@
 """
-services.fantasy_writer_client over an httpx.MockTransport: the request the
+services.clients.fantasy_writer_client over an httpx.MockTransport: the request the
 private writer receives (bearer token, JSON payload) and how each of its answers
 maps to the typed errors — with exactly ONE request per call, whatever happens.
 """
@@ -12,7 +12,7 @@ import httpx
 import pytest
 from pydantic import SecretStr
 
-from services import fantasy_writer_client as fw
+from services.clients import fantasy_writer_client as fw
 
 PAYLOAD = {"season": 2027, "league_id": 1, "espn_team_id": 4, "member_id": "{S}",
            "credentials": {"espn_s2": "s2", "swid": "{S}"}, "scoring_period_id": 12,

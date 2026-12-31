@@ -27,9 +27,9 @@ from db.models.stream_lanes import StreamLane, StreamLaneEvent, active_lane_hold
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.stream_lane import StreamLaneUpdateReq
-from services import lane_flow
-from services import scheduled_pickup_service as pickups
-from services import stream_lane_service as svc
+from services.steps import lane_flow
+from services.moves import scheduled_pickup_service as pickups
+from services.moves import stream_lane_service as svc
 
 pytestmark = [pytest.mark.integration]
 

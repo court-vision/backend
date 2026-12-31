@@ -1,5 +1,5 @@
 """
-The AI layer's tool surface (services/ai/tools.py): what the model is allowed
+The AI layer's tool surface (services/dime/tools.py): what the model is allowed
 to see, and how a failed lookup comes back to it.
 
 Services are stubbed; the real ones are exercised by their own suites. What
@@ -25,10 +25,10 @@ from schemas.market import (
 )
 from schemas.player import PlayerStatusData, PlayerStatusResp
 from schemas.players_list import PlayerListItem, PlayersListData, PlayersListResp
-from services.ai import tools
-from services.player_service import PlayerService
-from services.players_list_service import PlayersListService
-from services.public_market_service import PublicMarketService
+from services.dime import tools
+from services.nba.player_service import PlayerService
+from services.nba.players_list_service import PlayersListService
+from services.nba.public_market_service import PublicMarketService
 
 # The tools are a cached prefix: each later step appends after the app map's find_in_app
 _APP = [t["name"] for t in tools.AGENT_TOOLS].index("find_in_app")
@@ -174,7 +174,7 @@ class TestGetPlayerStats:
 class TestGetPlayerStatus:
     @pytest.fixture(autouse=True)
     def no_news(self, monkeypatch):
-        from services import news_service
+        from services.nba import news_service
 
         async def none(*args, **kwargs):
             return None
@@ -250,7 +250,7 @@ class TestGetMyTeams:
         assert outcome.is_error
 
     def test_lists_the_callers_teams_and_only_the_fields_routing_needs(self, monkeypatch):
-        from services.team_service import TeamService
+        from services.leagues.team_service import TeamService
         seen = []
 
         async def fake(user_id):
@@ -274,7 +274,7 @@ class TestGetMyTeams:
 
     def test_each_team_lists_the_players_its_user_protected(self, monkeypatch, protect):
         """The roster lock: Dime reads who is never a drop with the teams, by NBA id and name."""
-        from services.team_service import TeamService
+        from services.leagues.team_service import TeamService
 
         async def fake(user_id):
             return SimpleNamespace(data=[_team(7, "Sengun Szn"), _team(9, "Punt FT%")])
@@ -342,7 +342,7 @@ def _cat(key, you, opp, winner):
 @pytest.mark.unit
 class TestAgentTeamTools:
     def test_someone_else_s_team_is_refused_before_any_provider_call(self, owns_22, monkeypatch):
-        from services.matchup_service import MatchupService
+        from services.desks.matchup_service import MatchupService
         called = []
 
         async def matchup(*a, **k):
@@ -355,7 +355,7 @@ class TestAgentTeamTools:
         assert called == [] and owns_22 == []
 
     def test_the_matchup_carries_nba_ids_and_merges_the_category_projection(self, owns_22, monkeypatch):
-        from services.matchup_service import MatchupService
+        from services.desks.matchup_service import MatchupService
 
         md = SimpleNamespace(
             matchup_period=1, matchup_period_start="2026-10-20", matchup_period_end="2026-10-26",
@@ -388,8 +388,8 @@ class TestAgentTeamTools:
     def test_a_points_matchups_win_chance_comes_from_the_engine_priced_finals(self, owns_22, monkeypatch):
         """Rust plan step 4c: both rosters' games left priced by the service, those finals beside the
         chance; without the service no chance (step 7d: no guess from the read's own projections)."""
-        from services import matchup_whatif
-        from services.matchup_service import MatchupService
+        from services.numbers import matchup_whatif
+        from services.desks.matchup_service import MatchupService
 
         md = SimpleNamespace(
             matchup_period=1, matchup_period_start="2026-10-20", matchup_period_end="2026-10-26",
@@ -431,7 +431,7 @@ class TestAgentTeamTools:
         assert "couldn't price" in body["projection_note"]
 
     def test_free_agents_are_cut_to_the_limit_with_nba_ids(self, owns_22, monkeypatch):
-        from services.streamer_service import StreamerService
+        from services.numbers.streamer_service import StreamerService
         seen = []
 
         def fa(espn_id, nba_id):
@@ -538,8 +538,8 @@ class TestMarketMovement:
 @pytest.mark.unit
 class TestQueryStats:
     def test_it_follows_the_read_tools_and_mirrors_the_spec(self):
-        from services.ai.stats.catalog import METRIC_NAMES
-        from services.ai.stats.compiler import GAME_METRICS, StatsSpec
+        from services.dime.stats.catalog import METRIC_NAMES
+        from services.dime.stats.compiler import GAME_METRICS, StatsSpec
 
         tool = next(t for t in tools.AGENT_TOOLS if t["name"] == "query_stats")
         assert tool is tools.AGENT_STATS_TOOLS[0]
@@ -561,7 +561,7 @@ class TestQueryStats:
         assert out.is_error and "unknown metric 'ppg'" in out.content
 
     def test_a_valid_spec_runs_the_query_and_a_spec_error_is_readable(self, monkeypatch):
-        from services.ai.stats.query import SpecError
+        from services.dime.stats.query import SpecError
 
         seen = {}
 
@@ -584,7 +584,7 @@ class TestQueryStats:
 
 @pytest.mark.unit
 class TestFantasyTools:
-    """The step 4 tools (services/ai/fantasy.py): appended after the stats query, so the cached
+    """The step 4 tools (services/dime/fantasy.py): appended after the stats query, so the cached
     prefix every earlier request built stays intact, and reached through the owned-team check."""
 
     def test_they_follow_the_stats_query_and_take_nba_ids_only(self):
@@ -632,7 +632,7 @@ class TestFantasyTools:
 
 @pytest.mark.unit
 class TestProposeMove:
-    """The step 5 tool (services/ai/proposals.py): appended after the fantasy tools, reached through the owned-team
+    """The step 5 tool (services/dime/proposals.py): appended after the fantasy tools, reached through the owned-team
     check, and tied to the conversation the turn belongs to."""
 
     def test_the_definition_takes_nba_ids_and_a_reason(self):
@@ -692,7 +692,7 @@ class TestProposeMove:
 
 @pytest.mark.unit
 class TestLineupTools:
-    """The lineup board read and the lineup chip (services/ai/proposals.py): appended after
+    """The lineup board read and the lineup chip (services/dime/proposals.py): appended after
     propose_move, reached through the owned-team check; the proposal needs a conversation."""
 
     def test_the_definitions_take_nba_ids_slot_names_and_a_reason(self):
@@ -761,7 +761,7 @@ def _app_map():
     from datetime import datetime, timezone
 
     from schemas.app_map import AppMapUpload
-    from services.ai.app_map import LoadedMap
+    from services.dime.app_map import LoadedMap
 
     def screen(id, desk, trail, tree, link=None):
         return {"id": id, "desk": desk, "title": id, "trail": [{"role": "button", "name": n} for n in trail],

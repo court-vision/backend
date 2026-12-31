@@ -1,5 +1,5 @@
 """
-The metric catalog behind query_stats (services/ai/stats/catalog.py): every
+The metric catalog behind query_stats (services/dime/stats/catalog.py): every
 stat the tool can name, and the SQL that computes it at each grain. The
 expressions are checked against the real views in
 tests/integration/test_ai_stats_views_integration.py; here it is the shape of
@@ -8,8 +8,8 @@ the catalog and what each kind of metric compiles to.
 
 import pytest
 
-from services.ai.stats import catalog
-from services.ai.stats.catalog import METRICS, Metric
+from services.dime.stats import catalog
+from services.dime.stats.catalog import METRICS, Metric
 
 
 @pytest.mark.unit

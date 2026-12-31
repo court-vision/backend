@@ -13,7 +13,7 @@ from schemas.player_profiles import (
     PlayerSearchItem,
     PlayerSearchResp,
 )
-from services.player_profile_service import PlayerProfileService
+from services.nba.player_profile_service import PlayerProfileService
 
 pytestmark = pytest.mark.api
 NOW = datetime(2026, 9, 7, 12, 30, tzinfo=timezone.utc)

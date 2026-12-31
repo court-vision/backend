@@ -1,7 +1,7 @@
 """
 Every team in the account in one read: what the Home desk shows at a glance.
 
-    GET /v1/internal/teams/overview  ->  services.team_overview_service.overview
+    GET /v1/internal/teams/overview  ->  services.desks.team_overview_service.overview
 
 Each team gets one state, so the question "do I need to do anything" has one
 answer per team:
@@ -122,7 +122,7 @@ class OverviewMatchup(ApiModel):
     scoring_format: ScoringFormat = "points"
     categories: Optional[OverviewCategories] = None   # categories leagues only
     # The chance the week is won: the league projection's (`season`) where it has one, else the pricing
-    # engine's (services/matchup_whatif.py). None when neither can price it.
+    # engine's (services/numbers/matchup_whatif.py). None when neither can price it.
     win_chance: Optional[float] = None
 
 

@@ -18,7 +18,7 @@ from pydantic import SecretStr
 from api.v1.internal import app_map
 from core import clerk_auth
 from core.settings import settings
-from services.yahoo_service import YahooService
+from services.leagues.yahoo_service import YahooService
 from tests.api.conftest import make_test_app
 
 URL = "/v1/internal/app-map/sign-in-token"

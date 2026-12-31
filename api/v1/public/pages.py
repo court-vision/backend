@@ -1,5 +1,5 @@
 """
-The website's pages, saying that they were opened and how fast they were (services/page_metrics.py): a beacon
+The website's pages, saying that they were opened and how fast they were (services/measures/page_metrics.py): a beacon
 (core/beacon.py), read by its model (schemas/pages.py). Nobody waits for the answer: it is a 204 whatever was kept.
 """
 
@@ -10,7 +10,7 @@ from core.beacon import BeaconRoute
 from core.rate_limit import limiter
 from core.settings import settings
 from schemas.pages import PagesSeen
-from services import page_metrics
+from services.measures import page_metrics
 
 # A page is one or two beacons. The day's limit is for whoever would fill the table, and leaves room for the many
 # phones behind one address of their carrier.

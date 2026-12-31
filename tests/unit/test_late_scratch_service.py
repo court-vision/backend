@@ -1,7 +1,7 @@
 """
-services.late_scratch_service without ESPN, the writer, the features service or Postgres:
+services.moves.late_scratch_service without ESPN, the writer, the features service or Postgres:
 the board read is a queue of prebuilt LineupStates, the writer a queue of results, the
-reaction's plan (services/day_plan.py, planned on the features service) is set by each
+reaction's plan (services/moves/day_plan.py, planned on the features service) is set by each
 test, and the team list, verdicts, today's swaps and the audit row are in-memory fakes.
 Which chain answers a change is the planner's (its tests are the features service's); here
 is what it is asked, and what each answer becomes.
@@ -19,12 +19,13 @@ import pytest
 
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupReactReq, LineupState
-from services import fantasy_writer_client, late_scratch_service as late, lineup_editor_service as svc
-from services import optimizer_client
-from services.day_plan import DayPlan
-from services.late_scratch_flow import retries
-from services.fantasy_writer_client import FantasyWriterRejected, WriterResult
-from services.lineup_planner import Move, Plan
+from services.clients import fantasy_writer_client
+from services.moves import late_scratch_service as late, lineup_editor_service as svc
+from services.numbers import optimizer_client
+from services.moves.day_plan import DayPlan
+from services.steps.late_scratch_flow import retries
+from services.clients.fantasy_writer_client import FantasyWriterRejected, WriterResult
+from services.leagues.lineup_planner import Move, Plan
 
 PG, UT, BE = 0, 11, 12
 COUNTS = {"0": 1, "11": 1, "12": 2}
@@ -433,7 +434,7 @@ def test_with_redis_down_the_swap_still_goes_out(h, shared_redis):
 
 @pytest.mark.unit
 def test_teams_an_earlier_pass_answered_are_left_alone(h):
-    """A second pass over a change (services/late_scratch_flow.py) answers only the teams the
+    """A second pass over a change (services/steps/late_scratch_flow.py) answers only the teams the
     first left open: the rest are not read, swapped or reported again."""
     h.teams = [(22, 7, "act"), (23, 8, "act")]
     h.reads = [board(), swapped()]

@@ -1,5 +1,5 @@
 """
-Signing in to cv, the terminal as a program of its own (services/cv_sign_in.py).
+Signing in to cv, the terminal as a program of its own (services/accounts/cv_sign_in.py).
 """
 
 from datetime import datetime

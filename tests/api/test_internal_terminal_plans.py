@@ -18,10 +18,10 @@ from typestry import features
 from cv_core.errors import AppError, ServiceUnavailableError
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupPlayer
-from services import week_desk as svc
-from services.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
-from services.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
-from services.scheduled_pickup_service import ScheduledPickupService
+from services.desks import week_desk as svc
+from services.moves.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
+from services.moves.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
+from services.moves.scheduled_pickup_service import ScheduledPickupService
 from tests.features_standin import serve, whole
 
 BODY = {"week": {"matchup_period": 10, "days": [{"day_index": 0, "date": "2026-12-22", "day_type": "today"}]},
@@ -42,7 +42,7 @@ def no_plans():
 def owned(monkeypatch):
     """The caller owns whichever team the path names; `.user_id` is who the caller is."""
     from api import deps
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     me = SimpleNamespace(user_id=42)
 
     def user(clerk_id, email):
@@ -360,7 +360,7 @@ def test_an_add_on_a_later_day_is_a_scheduled_pickup(authed_client, owned, week,
 @pytest.mark.api
 @pytest.mark.asyncio
 async def test_the_desk_says_for_a_chip_who_sits_for_a_scheduled_pickup(week, planner):
-    """`propose_move`'s question (`services/ai/proposals.py`): the date's own day of this week, or nothing."""
+    """`propose_move`'s question (`services/dime/proposals.py`): the date's own day of this week, or nothing."""
     team, tuesday = SimpleNamespace(team_id=7, user_id=42), date(2026, 12, 22)
     planner.later = 0
     planned = await svc.pickup_plan(team, 4432, 4066261, tuesday, bench=True)
@@ -778,7 +778,7 @@ def chips(monkeypatch):
     from datetime import date, datetime, timedelta, timezone
 
     from cv_core.errors import NotFoundError
-    from services.ai import proposals
+    from services.dime import proposals
 
     soon = datetime.now(timezone.utc) + timedelta(hours=1)
 

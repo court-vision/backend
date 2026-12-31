@@ -1,10 +1,10 @@
-"""services/sqlmate_client.py: a request that finds sqlmate asleep is sent again until its server listens."""
+"""services/clients/sqlmate_client.py: a request that finds sqlmate asleep is sent again until its server listens."""
 
 import httpx
 import pytest
 
 from cv_core.errors import ServiceUnavailableError
-from services import sqlmate_client
+from services.clients import sqlmate_client
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 

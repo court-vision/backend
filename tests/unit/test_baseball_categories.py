@@ -9,9 +9,9 @@ import pytest
 
 from cv_core.sports import MLB, NFL
 from schemas.common import LeagueInfo
-from services import fantasy_client as fc
-from services import matchup_whatif
-from services.league_service import LeagueService
+from services.numbers import fantasy_client as fc
+from services.numbers import matchup_whatif
+from services.leagues.league_service import LeagueService
 from services.scoring.categories import CategoryScoring
 from services.scoring.category_value import rankable_categories
 from services.scoring.models import CategoryDef, CategoryTeamScoreData, StatLine

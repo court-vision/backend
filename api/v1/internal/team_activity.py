@@ -2,7 +2,7 @@
 A saved team's activity log: what was done on the team, and by what (the desk, auto-lineup,
 late scratches, daily actions, scheduled pickups, stream lanes, Dime, the alert emails),
 newest first. Clerk-authenticated; ownership via `get_owned_team`. It reads rows Court Vision
-already stores (services/team_activity_service.py) and asks a provider only for `espn`: the
+already stores (services/desks/team_activity_service.py) and asks a provider only for `espn`: the
 moves made on ESPN itself, off ESPN's own transaction list.
 """
 
@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, Query
 from api.deps import OwnedTeamContext, get_team_of_any_sport
 from core.responses import respond
 from schemas.team_activity import TeamActivityResp
-from services.team_activity_service import DEFAULT_DAYS, DEFAULT_LIMIT, MAX_DAYS, MAX_LIMIT, TeamActivityService
+from services.desks.team_activity_service import DEFAULT_DAYS, DEFAULT_LIMIT, MAX_DAYS, MAX_LIMIT, TeamActivityService
 
 router = APIRouter(prefix="/teams", tags=["team activity"])
 

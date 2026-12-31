@@ -1,5 +1,5 @@
 """
-The public news read (GET /v1/players/{player_id}/news; services/news_service.py,
+The public news read (GET /v1/players/{player_id}/news; services/nba/news_service.py,
 docs/NEWS_AND_INJURY_PIPELINES_PLAN.md § 7). Items come from data-platform's news feed: ESPN's
 injury notes and player news, Rotowire and RealGM. A player's own news carries the blurb.
 """

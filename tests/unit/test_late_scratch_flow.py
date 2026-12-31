@@ -1,5 +1,5 @@
 """
-services/late_scratch_flow.py: one pass over a verdict change, as a step of the late scratch's flow. The swap,
+services/steps/late_scratch_flow.py: one pass over a verdict change, as a step of the late scratch's flow. The swap,
 the ledger's queries and the emails are stubbed here (the queries themselves: the integration tests).
 """
 
@@ -12,8 +12,8 @@ import pytest
 from schemas.common import ApiStatus
 from schemas.flows import ScratchedPlayer
 from schemas.lineup_editor import LineupMoveResult, LineupReactData, LineupReactResp, LineupReactTeam
-from services import late_scratch_flow as flow
-from services import late_scratch_service as late
+from services.steps import late_scratch_flow as flow
+from services.moves import late_scratch_service as late
 from tests.notifier_standin import stand_in
 
 WEMBY = 1641705

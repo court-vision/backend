@@ -9,7 +9,7 @@ from datetime import date, datetime, timezone
 import pytest
 
 from schemas.availability import Verdict
-from services import availability_service as svc
+from services.nba import availability_service as svc
 
 
 @pytest.fixture

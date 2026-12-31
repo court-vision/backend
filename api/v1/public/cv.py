@@ -1,5 +1,5 @@
 """
-`cv login`, from the terminal's side (services/cv_sign_in.py): nobody is signed in yet, so both
+`cv login`, from the terminal's side (services/accounts/cv_sign_in.py): nobody is signed in yet, so both
 routes are open to anyone. Starting a login gives nothing away until a person approves it on
 Court Vision, and the token goes only to whoever holds the login's long code.
 """
@@ -20,7 +20,7 @@ from schemas.cv_sign_in import (
     CvLoginStartReq,
     CvLoginStartResp,
 )
-from services import cv_sign_in
+from services.accounts import cv_sign_in
 
 router = APIRouter(prefix="/cv", tags=["cv"])
 

@@ -15,7 +15,7 @@ from api.v1.public import pages
 from core import visitors
 from core.rate_limit import limiter
 from core.settings import settings
-from services.page_metrics import source_of
+from services.measures.page_metrics import source_of
 
 pytestmark = pytest.mark.unit
 

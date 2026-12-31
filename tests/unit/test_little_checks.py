@@ -19,14 +19,15 @@ from metrics_client import recording
 from api.v1.internal import yahoo as yahoo_routes
 from api.v1.internal.yahoo import yahoo_callback
 from schemas.common import FantasyProvider, LeagueInfo
-from services import late_scratch_flow as flow
-from services import league_service, scheduled_pickup_service as svc
-from services.ai import agent, analyst, conversations
-from services.league_service import LeagueService
-from services.providers.http import SignInRefused
-from services.yahoo import oauth
-from services.yahoo.oauth import YahooOAuthService
-from services.yahoo_service import YahooService
+from services.steps import late_scratch_flow as flow
+from services.leagues import league_service
+from services.moves import scheduled_pickup_service as svc
+from services.dime import agent, analyst, conversations
+from services.leagues.league_service import LeagueService
+from services.leagues.providers.http import SignInRefused
+from services.leagues.yahoo import oauth
+from services.leagues.yahoo.oauth import YahooOAuthService
+from services.leagues.yahoo_service import YahooService
 from tests.api import test_internal_yahoo as callback
 from tests.unit import test_ai_agent as turns
 from tests.unit import test_ai_analyst as reads

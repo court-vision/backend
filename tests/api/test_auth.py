@@ -124,7 +124,7 @@ def test_internal_routes_reject_invalid_token(unauthed_client, path):
 @pytest.mark.api
 def test_public_rankings_accessible_without_auth(monkeypatch):
     """Public rankings endpoint must work without any auth header."""
-    from services import rankings_service
+    from services.nba import rankings_service
     from schemas.common import ApiStatus
     from schemas.rankings import RankingsResp
 

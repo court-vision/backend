@@ -35,12 +35,13 @@ from cv_core.errors import (
 from cv_core.sports import NBA, NFL
 from schemas.common import FantasyProvider, LeagueInfo, LeagueInfoPublic
 from schemas.connections import ConnectionTeamInfo, EspnAccountTeam, ProviderConnectionInfo
-from services import connection_service as cs
-from services import credential_service, sports
-from services.espn_service import ESPN_ACCOUNT_NOT_FOUND, EspnService
-from services.providers import http as provider_http
-from services.providers.http import LEAGUE_NOT_FOUND_CODE
-from services.team_service import TeamService
+from services.accounts import connection_service as cs
+from services.leagues import credential_service
+from services import sports
+from services.leagues.espn_service import ESPN_ACCOUNT_NOT_FOUND, EspnService
+from services.leagues.providers import http as provider_http
+from services.leagues.providers.http import LEAGUE_NOT_FOUND_CODE
+from services.leagues.team_service import TeamService
 
 SWID = "{3F2A9C1E-1B2C-4D5E-8F90-A1B2C3D4E5F6}"
 STORED = {"espn_s2": "AEB-STORED", "swid": SWID}

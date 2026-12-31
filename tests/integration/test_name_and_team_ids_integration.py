@@ -1,5 +1,5 @@
 """
-Integration: `services.providers.identity.nba_ids_by_name_and_team` on the real tables. Yahoo
+Integration: `services.leagues.providers.identity.nba_ids_by_name_and_team` on the real tables. Yahoo
 rosters reach the pricing engine by name (its ids share no namespace with ESPN's), so a name two
 players in play share is settled by the NBA team the roster gives, against each one's latest season
 row, as the stored-value lookups did before Rust plan step 7e. A shared name the team doesn't
@@ -14,7 +14,7 @@ from core.settings import settings
 from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
-from services.providers.identity import nba_ids_by_name, nba_ids_by_name_and_team
+from services.leagues.providers.identity import nba_ids_by_name, nba_ids_by_name_and_team
 
 pytestmark = pytest.mark.integration
 

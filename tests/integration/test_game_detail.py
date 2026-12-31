@@ -16,7 +16,7 @@ from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
 from schemas.common import ApiStatus
-from services.game_detail_service import GameDetailService
+from services.nba.game_detail_service import GameDetailService
 
 pytestmark = pytest.mark.integration
 

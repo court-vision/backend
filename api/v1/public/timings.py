@@ -1,5 +1,5 @@
 """
-The browser's own timing of api requests (services/browser_timings.py): a beacon (core/beacon.py), read by its model
+The browser's own timing of api requests (services/measures/browser_timings.py): a beacon (core/beacon.py), read by its model
 (schemas/timings.py). Nobody waits for the answer: it is a 204 whatever was kept.
 """
 
@@ -8,7 +8,7 @@ from fastapi import APIRouter, Request
 from core.beacon import BeaconRoute
 from core.rate_limit import limiter
 from schemas.timings import BrowserTimings
-from services import browser_timings
+from services.measures import browser_timings
 
 # A page sends one beacon every few seconds while it is busy.
 BEACON_RATE_LIMIT = "60/minute"

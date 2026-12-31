@@ -1,6 +1,6 @@
 """
 Integration: when Dime's teams are next looked at and when a running check-in counts as dead
-(usr.autopilot.next_checkin_at and usr.ai_checkins.stale_at, migration 0070; services/ai/checkins.py)
+(usr.autopilot.next_checkin_at and usr.ai_checkins.stale_at, migration 0070; services/dime/checkins.py)
 against the real schema.
 
 A look on the schedule writes the team's next one, switching check-ins on or starting to listen makes it
@@ -19,7 +19,8 @@ from db.base import db
 from db.models.autopilot import AiCheckin, Autopilot
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services.ai import checkins, levels
+from services.dime import checkins
+from services.moves import levels
 
 pytestmark = [pytest.mark.integration]
 

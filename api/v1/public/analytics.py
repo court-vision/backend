@@ -7,7 +7,7 @@ from typing import Optional
 from fastapi import APIRouter, Query, Request, Security
 
 from schemas.breakout import BreakoutResp
-from services.breakout_service import BreakoutService
+from services.numbers.breakout_service import BreakoutService
 from core.responses import respond
 from core.rate_limit import limiter, API_KEY_RATE_LIMIT
 from core.api_key_auth import require_scope

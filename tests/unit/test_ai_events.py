@@ -14,8 +14,8 @@ import pytest
 
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
-from services import checkin_flow
-from services.ai import agent, checkin_graph_runs, checkins, conversations, events, spend
+from services.steps import checkin_flow
+from services.dime import agent, checkin_graph_runs, checkins, conversations, events, spend
 
 pytestmark = [pytest.mark.unit]
 
@@ -367,7 +367,7 @@ class TestReceive:
 
 class TestRoster:
     def test_a_read_is_kept_for_a_while_and_the_last_one_serves_when_espn_fails(self, monkeypatch):
-        from services.ai import acting, proposals
+        from services.dime import acting, proposals
         monkeypatch.setattr(events, "_ROSTERS", {})
         calls, down = [], []
 
@@ -411,7 +411,7 @@ class TestRoster:
         assert events._ROSTERS == {}        # the next ask reads ESPN again
 
     def test_each_fresh_read_is_stored_for_the_bus_and_a_cached_or_failed_one_is_not(self, monkeypatch):
-        from services.ai import acting, proposals
+        from services.dime import acting, proposals
         monkeypatch.setattr(events, "_ROSTERS", {})
         monkeypatch.setattr(settings, "autopilot_event_roster_ttl_seconds", 600)
         stored, reads, down = [], [[1641705, 1630162]], []

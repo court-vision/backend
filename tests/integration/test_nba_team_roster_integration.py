@@ -1,4 +1,4 @@
-"""An NBA team's roster as Scout reads it, over a real database (services/nba_team_roster_service.py)."""
+"""An NBA team's roster as Scout reads it, over a real database (services/nba/nba_team_roster_service.py)."""
 
 from datetime import date, timedelta
 
@@ -10,7 +10,7 @@ from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
 from cv_core.nba_calendar import nba_date_et
-from services.nba_team_roster_service import NBATeamRosterService
+from services.nba.nba_team_roster_service import NBATeamRosterService
 
 pytestmark = pytest.mark.integration
 

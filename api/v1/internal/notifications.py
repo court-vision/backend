@@ -3,7 +3,7 @@ Notification API Routes
 
 Endpoints for managing notification preferences, and the devices that get alerts as push
 notifications (migration 0074: the Account desk turns push on in a browser, tests it, turns it off).
-A save of preferences goes through services/settings_flow.py, since what is due on a team rests on them.
+A save of preferences goes through services/steps/settings_flow.py, since what is due on a team rests on them.
 Uses Clerk authentication (same as teams, matchups, etc.).
 """
 
@@ -37,9 +37,9 @@ from schemas.notifications import (
     PushTestResp,
     PushTestResponse,
 )
-from services import settings_flow
-from services.notifier_client import NotifierUnavailable, can_send, push_key, push_key_if_read, try_device
-from services.push_endpoints import is_push_endpoint
+from services.steps import settings_flow
+from services.clients.notifier_client import NotifierUnavailable, can_send, push_key, push_key_if_read, try_device
+from services.clients.push_endpoints import is_push_endpoint
 
 # Devices an account keeps; turning push on in one more drops the oldest
 MAX_PUSH_DEVICES = 10
@@ -269,7 +269,7 @@ def add_push_device(req: PushDeviceReq, user: UserContext = Depends(get_db_user)
         PushSubscription.delete().where(others & PushSubscription.id.not_in(newest)).execute()
 
         # Both for an account that never picked: no row reads as lineup alerts off
-        # (services/automation_settings.py and the GET above), so the row made here says so and turning push
+        # (services/moves/automation_settings.py and the GET above), so the row made here says so and turning push
         # on changes nothing but the delivery. Conditional writes, so a choice saved meanwhile stands.
         NotificationPreference.insert(
             user=user_id, lineup_alerts_enabled=False, delivery="both", created_at=now, updated_at=now,

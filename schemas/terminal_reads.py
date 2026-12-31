@@ -1,4 +1,4 @@
-"""What the terminal reads to manage a team day to day (services/terminal_reads.py).
+"""What the terminal reads to manage a team day to day (services/desks/terminal_reads.py).
 
 The answers over a team's week are the features service's (`typestry.features.TerminalRead`), handed on
 as they come but for how long they took. The news and today's moves are read here.

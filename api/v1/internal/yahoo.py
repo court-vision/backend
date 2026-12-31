@@ -22,10 +22,10 @@ from core.clerk_auth import get_current_user
 from cv_core.logging import get_logger
 from core.settings import settings
 from schemas.common import ApiStatus, BaseResponse
-from services.yahoo_service import YahooService
-from services.yahoo.oauth import SIGN_INS, record_no_tokens, record_not_authorized, safe_return_path
-from services import credential_service
-from services.user_sync_service import UserSyncService
+from services.leagues.yahoo_service import YahooService
+from services.leagues.yahoo.oauth import SIGN_INS, record_no_tokens, record_not_authorized, safe_return_path
+from services.leagues import credential_service
+from services.accounts.user_sync_service import UserSyncService
 from api.deps import UserContext, get_db_user
 from cv_core.errors import AuthorizationError, BadRequestError, ProviderAuthError
 from db.base import run_db

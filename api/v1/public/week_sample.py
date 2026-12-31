@@ -1,4 +1,4 @@
-"""The sample week behind the Week desk's demo (services/sample_week): a real team's desk routes, on a
+"""The sample week behind the Week desk's demo (services/desks/sample_week): a real team's desk routes, on a
 made-up week, for anyone. Nothing is stored; each ask carries what was sent in the demo so far."""
 from fastapi import APIRouter, Body, Path, Query, Request
 
@@ -24,8 +24,8 @@ from schemas.stream_lane import StreamLanePlanResp
 from schemas.team_week import MacroName, TerminalMacroResp, TerminalWeekResp
 from schemas.terminal_reads import SampleRead, SampleReadReq, SampleReadResp
 from schemas.week_desk import WeekDeskMarketResp
-from services.sample_week import desk as sample_desk
-from services.sample_week import terminal as sample_terminal
+from services.desks.sample_week import desk as sample_desk
+from services.desks.sample_week import terminal as sample_terminal
 
 router = APIRouter(prefix="/week/sample", tags=["week"])
 

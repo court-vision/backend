@@ -13,10 +13,10 @@ from schemas.analyst import AnalystReadReq, AnalystReadResp, AnalystSpendResp
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyActionsRunReq, DailyActionsRunResp
 from schemas.lineup_editor import LineupEvaluateReq, LineupEvaluationResp
-from services import pre_game
-from services.ai import analyst, bill, spend_report
-from services.daily_actions_job import DailyActionsJob
-from services.lineup_editor_service import LineupEditorService
+from services.moves import pre_game
+from services.dime import analyst, bill, spend_report
+from services.moves.daily_actions_job import DailyActionsJob
+from services.moves.lineup_editor_service import LineupEditorService
 
 router = APIRouter(prefix="/jobs", tags=["internal jobs"], dependencies=[Security(verify_pipeline_token)])
 
@@ -26,7 +26,7 @@ async def evaluate_lineup(req: LineupEvaluateReq):
     """Plan today's fill-only moves for one team; apply them when `apply` is set.
 
     Called by data-platform's lineup-alerts pipeline until its look before the first tip is gone: a team's own
-    look here does the same (services/pre_game.py), and only one of the two has the team at a time.
+    look here does the same, and only one of the two has the team at a time.
     Business outcomes are reported in `data.outcome`, never raised.
     """
     async with pre_game.alone_on(req.team_id):

@@ -96,7 +96,7 @@ def resolve_scoring(
 
 def _preview_of(league_info_json: Optional[str]) -> Optional[str]:
     """`scoring_preview` from a team's serialized league_info, tolerant of old rows."""
-    from services.league_service import LeagueService
+    from services.leagues.league_service import LeagueService
 
     return LeagueService.preview_of(league_info_json)
 
@@ -133,7 +133,7 @@ def resolve_scoring_for_team(team_id: int | None, roto: bool = False) -> Resolve
 
 
 def resolve_scoring_for_league_info(league_info: "LeagueInfo") -> ResolvedScoring:
-    from services.league_service import LeagueService
+    from services.leagues.league_service import LeagueService
 
     preview = getattr(league_info, "scoring_preview", None)
     return resolve_scoring(LeagueService.get_league_for_league_info(league_info), preview)

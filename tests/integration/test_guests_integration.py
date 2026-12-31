@@ -25,9 +25,10 @@ from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from cv_core.db.saved_teams import of_an_account
 from db.base import db
-from services import guests, settings_flow
-from services.espn_service import EspnService
-from services.league_service import LeagueService
+from services.accounts import guests
+from services.steps import settings_flow
+from services.leagues.espn_service import EspnService
+from services.leagues.league_service import LeagueService
 from tests.api.conftest import make_test_app
 
 pytestmark = [pytest.mark.integration]

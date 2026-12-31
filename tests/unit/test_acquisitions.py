@@ -1,5 +1,5 @@
 """
-services.acquisitions: ESPN's add limits and a team's usage, from the mSettings / mTeam shapes
+services.leagues.acquisitions: ESPN's add limits and a team's usage, from the mSettings / mTeam shapes
 seen live on 2026-10-08 and 2026-11-15 (the settings fixtures carry the same
 `acquisitionSettings`), the matchup total a per-game-day limit comes to, and the budget rule the
 scheduled pickups apply.
@@ -14,10 +14,10 @@ import pytest
 
 from schemas.lineup_editor import AcquisitionState
 from core.settings import settings
-from services import acquisitions as mod
+from services.leagues import acquisitions as mod
 from cv_core import schedule_service
-from services.acquisitions import espn_game_days as REAL_ESPN_GAME_DAYS   # before the autouse stub
-from services.acquisitions import (
+from services.leagues.acquisitions import espn_game_days as REAL_ESPN_GAME_DAYS   # before the autouse stub
+from services.leagues.acquisitions import (
     budget_block,
     in_current_matchup,
     is_limit_refusal,
@@ -159,7 +159,7 @@ def test_espn_s_schedule_is_read_once_and_kept(monkeypatch):
         calls.append(url)
         return {"settings": {"proTeams": [{"proGamesByScoringPeriod": {"3": [{"id": 1}]}}]}}
 
-    import services.providers.http as http
+    import services.leagues.providers.http as http
     monkeypatch.setattr(http, "provider_get", provider_get)
     assert asyncio.run(REAL_ESPN_GAME_DAYS(2027)) == frozenset({3})
     assert asyncio.run(REAL_ESPN_GAME_DAYS(2027)) == frozenset({3})
@@ -174,7 +174,7 @@ def test_a_failed_read_of_espn_s_schedule_is_none_and_retried_later(monkeypatch)
     async def down(provider, url, **kw):
         raise RuntimeError("ESPN timed out")
 
-    import services.providers.http as http
+    import services.leagues.providers.http as http
     monkeypatch.setattr(http, "provider_get", down)
     assert asyncio.run(REAL_ESPN_GAME_DAYS(2027)) is None
     expires, days = mod._pro_schedule[("nba", 2027)]

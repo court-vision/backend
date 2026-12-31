@@ -1,6 +1,6 @@
 """
 usr.roster_protections -- the players a user protected on a team (migration 0048; the roster
-lock, services/roster_protection.py). A protected player is never dropped or suggested as a
+lock, services/moves/roster_protection.py). A protected player is never dropped or suggested as a
 drop by Court Vision until the user unprotects him, which deletes the row. Backend-only.
 """
 

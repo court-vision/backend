@@ -1,5 +1,5 @@
 """
-Dime in the Draft desk (the Dime autopilot plan, step 7; services/ai/draft.py).
+Dime in the Draft desk (the Dime autopilot plan, step 7; services/dime/draft.py).
 
 `/drafts/{session_id}/dime` is Dime's side of one draft room: its notes (its pick
 for the user's next pick, a recap), the room's Dime chat, and the user's seat, which
@@ -25,8 +25,8 @@ from schemas.dime_draft import (
     DimeDraftRoomResp,
     DimeDraftSeatReq,
 )
-from services.ai import draft as dime
-from services.ai.agent_service import AgentService
+from services.dime import draft as dime
+from services.dime.agent_service import AgentService
 
 router = APIRouter(prefix="/drafts", tags=["Drafts"])
 

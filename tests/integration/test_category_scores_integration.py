@@ -15,9 +15,9 @@ import pytest
 from typestry import features
 
 from cv_core.errors import ServiceUnavailableError
-from services.ai import fantasy
-from services.player_value_service import PlayerValueService, ValueResult
-from services.rankings_service import RankingsService
+from services.dime import fantasy
+from services.scoring.player_value_service import PlayerValueService, ValueResult
+from services.nba.rankings_service import RankingsService
 from services.scoring.resolver import resolve_scoring
 
 from tests import features_standin

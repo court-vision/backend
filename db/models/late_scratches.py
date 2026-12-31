@@ -1,7 +1,7 @@
 """
 usr.late_scratches and usr.late_scratch_teams (migration 0083): which verdict changes the late-scratch
 swap has answered, and for which teams, so a change is answered once however often it is brought
-(services/late_scratch_flow.py). Backend-only.
+(services/steps/late_scratch_flow.py). Backend-only.
 """
 
 from datetime import datetime, timezone

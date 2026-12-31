@@ -10,8 +10,8 @@ import pytest
 
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupEvaluationData, LineupEvaluationResp
-from services import lineup_editor_service as svc
-from services import pre_game
+from services.moves import lineup_editor_service as svc
+from services.moves import pre_game
 
 BODY = {"team_id": 21, "user_id": 11, "nba_date": "2026-10-20", "apply": False}
 
@@ -79,7 +79,7 @@ READ_BODY = {
 def analyst_stub(monkeypatch):
     """The analyst's read and month, answered from memory; returns what it was asked."""
     from schemas.analyst import AnalystProposal, AnalystReadData, AnalystSpendData, AnalystUsage
-    from services.ai import analyst
+    from services.dime import analyst
 
     asked = []
 
@@ -141,7 +141,7 @@ def test_an_analyst_read_refuses_a_request_it_cannot_read(client, token, analyst
 @pytest.mark.api
 def test_an_analyst_read_while_the_ai_layer_is_off_asks_nothing(client, token, monkeypatch):
     from core.settings import settings
-    from services.ai import service
+    from services.dime import service
 
     monkeypatch.setattr(settings, "ai_enabled", False)
     monkeypatch.setattr(service, "get_client", lambda: pytest.fail("no model call while off"))
@@ -173,7 +173,7 @@ def spend_stub(monkeypatch):
     from datetime import datetime, timezone
 
     from schemas.ai_spend import AiCapData, AiSpendApp, AiSpendLine, AiSpendReport
-    from services.ai import spend_report
+    from services.dime import spend_report
 
     asked = {"report": [], "set": []}
 
@@ -274,7 +274,7 @@ def test_the_bill_check_takes_the_pipeline_token_and_answers_its_state(client, t
     from datetime import datetime, timezone
 
     from schemas.ai_spend import AiBill
-    from services.ai import bill
+    from services.dime import bill
 
     reads = []
 

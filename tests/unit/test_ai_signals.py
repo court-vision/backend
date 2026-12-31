@@ -3,7 +3,7 @@ The audit's rows 5, 6 and 9 (James's pick, 2026-12-08), as Dime reads them:
 
 - roster % across ESPN on get_player_status and get_free_agents rows, and get_ownership_trends;
 - get_injury_beneficiaries, who absorbs an absent starter's minutes;
-- get_bench_points, points left on the bench in hindsight (services/bench_points.py), by day and week.
+- get_bench_points, points left on the bench in hindsight (services/numbers/bench_points.py), by day and week.
 
 The services are stubbed; the hindsight lineup is tested on its own below.
 """
@@ -16,9 +16,9 @@ from types import SimpleNamespace
 import pytest
 
 from cv_core.errors import AppError
-from services import bench_points as bp
-from services.ai import agent, signals, tools
-from services.past_week_service import TeamDay
+from services.numbers import bench_points as bp
+from services.dime import agent, signals, tools
+from services.desks.past_week_service import TeamDay
 
 pytestmark = pytest.mark.unit
 
@@ -91,9 +91,9 @@ def test_a_failed_roster_read_is_no_fields(monkeypatch):
 
 
 def test_player_status_carries_his_roster_share(monkeypatch):
-    from services.player_service import PlayerService
-    from services import news_service
-    from services.ai import prices as ai_prices
+    from services.nba.player_service import PlayerService
+    from services.nba import news_service
+    from services.dime import prices as ai_prices
 
     async def status(pid):
         return SimpleNamespace(data=None)
@@ -136,7 +136,7 @@ def test_trends_keep_the_direction_asked_for():
 
 
 def test_a_failed_trend_read_is_a_tool_error(monkeypatch):
-    from services.ownership_service import OwnershipService
+    from services.nba.ownership_service import OwnershipService
 
     async def failed(**k):
         return SimpleNamespace(data=None, message="Failed to fetch trending players")
@@ -176,7 +176,7 @@ def test_beneficiaries_name_who_they_fill_in_for_and_filter_by_either_player():
 
 
 def test_a_player_filter_reads_every_candidate(monkeypatch):
-    from services.breakout_service import BreakoutService
+    from services.numbers.breakout_service import BreakoutService
     seen = {}
 
     async def read(limit, team_filter):

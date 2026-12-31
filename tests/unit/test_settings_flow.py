@@ -1,5 +1,5 @@
 """
-services/settings_flow.py: a save of settings as a durable flow, and what happens when the flows don't answer.
+services/steps/settings_flow.py: a save of settings as a durable flow, and what happens when the flows don't answer.
 The rows are stubbed; each kind of save runs on a real Postgres in tests/integration/test_settings_flow_integration.py.
 """
 
@@ -12,8 +12,10 @@ import pytest
 from cv_core.errors import AppError
 from schemas.common import ApiStatus
 from schemas.flows import ACCOUNT_SAVE, TEAM_LOOK, SaveSettings, SettingsAnswer, SettingsRefusal, Timer
-from services import flows_client, pre_game, settings_flow
-from services.ai import levels
+from services.clients import flows_client
+from services.moves import pre_game
+from services.steps import settings_flow
+from services.moves import levels
 
 pytestmark = [pytest.mark.unit]
 
