@@ -324,7 +324,11 @@ class AgentService:
     @staticmethod
     async def set_features(user_id: int, *, memory: Optional[bool], draft_rooms: Optional[bool]) -> AiFeatures:
         ensure_access(user_id)
-        return AiFeatures(**(await ai_settings.update(user_id, memory=memory, draft_rooms=draft_rooms)).view())
+        now = await ai_settings.update(user_id, memory=memory, draft_rooms=draft_rooms)
+        if draft_rooms is False:
+            from services.ai import draft
+            await draft.hand_back_switched_off(user_id)
+        return AiFeatures(**now.view())
 
     @staticmethod
     async def decision_verdict(decision_id: int, user_id: int, verdict: Optional[str]) -> AiDecisionVerdictData:

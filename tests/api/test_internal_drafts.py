@@ -303,7 +303,10 @@ def test_a_pick_reaches_the_service_and_undo_takes_the_path_number(authed_client
 
     res = authed_client.delete("/v1/internal/drafts/12/picks/4")
     assert res.status_code == 200 and res.json()["data"] == 4
-    assert draft_service[1][0] == "remove_pick" and draft_service[1][1] == (12, 4)
+    assert draft_service[1][0] == "remove_pick" and draft_service[1][1] == (12, 4, None)
+
+    res = authed_client.delete("/v1/internal/drafts/12/picks/4", params={"undone_on_espn": 3202})
+    assert res.status_code == 200 and draft_service[2][1] == (12, 4, 3202)
 
 
 @pytest.mark.api
