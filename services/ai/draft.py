@@ -45,7 +45,7 @@ on AI_AGENT_USER_IDS, the room's view says so and every start is refused. The
 draft-only tools are in no tool list but a draft conversation's. The account's own
 switch (usr.ai_settings.draft_rooms, on by default) turns it off for one user: the
 view reports `switched_off`, a start is refused with 409, and a seat Dime holds is
-handed back before its next pick. With the account's memory off, a
+handed back: in an ESPN draft at once, in a mock before its next pick. With the account's memory off, a
 real draft's plan and recap stay in the room: the briefs ask for no recall or
 remember, and `set_draft_plan` saves nothing.
 """
@@ -68,7 +68,7 @@ from cv_core.nba_calendar import nba_date_et
 from core.settings import settings
 from db.base import db, db_operation, run_db
 from db.models.dime_draft import AiDraftNote, AiDraftRoom
-from db.models.drafts import DraftPick
+from db.models.drafts import DraftPick, DraftSession
 from schemas.draft import DraftPickCreate, DraftSessionUpdate, MockAdvanceRequest
 
 PLAN, PICK, RECAP = "plan", "pick", "recap"
@@ -88,6 +88,8 @@ VIEW_NOTES = 40
 _STALE_MARGIN = timedelta(seconds=60)
 # A seat loop touches its row before every step; one this quiet died with its process
 _SEAT_QUIET = timedelta(seconds=60)
+# How long after the seat is handed back a pick Dime sent to ESPN may still reach the room
+_ON_ITS_WAY = timedelta(seconds=5)
 # A 30-round, 20-team draft is 30 of the user's picks; the loop never runs past this many steps
 _SEAT_STEPS = 200
 # The seat's turn while another note is being written in the room: it looks again this often
@@ -325,10 +327,14 @@ def _mark_took(session_id: int) -> None:
     """In a room that follows an ESPN draft, the picks Dime made: while it holds the seat, one of its
     choices that ESPN names for the user's team at that very pick. Read off the picks as they are
     recorded, whether the room heard of one live or in ESPN's snapshot after a reload. A pick from
-    before the seat was handed over stays the user's, and one the commissioner took back is nobody's."""
-    room = AiDraftRoom.get_or_none(AiDraftRoom.session_id == session_id, AiDraftRoom.seat != SEAT_OFF)
-    if room is None:
-        return
+    before the seat was handed over stays the user's, and one the commissioner took back is nobody's.
+
+    Handed back, only a pick that was on its way at that moment is still Dime's: what was recorded
+    before is marked as the seat goes (`_hand_back`), and what comes later is the user's."""
+    room = AiDraftRoom.get_or_none(AiDraftRoom.session_id == session_id)
+    if room is None or (room.seat == SEAT_OFF and room.seat_reason is None):
+        return  # never handed over
+    until = room.updated_at + _ON_ITS_WAY if room.seat == SEAT_OFF else None
     picks = {p.overall_pick: p for p in
              DraftPick.select(DraftPick.overall_pick, DraftPick.round, DraftPick.player, DraftPick.created_at)
              .where(DraftPick.session == session_id, DraftPick.by_me == True)}  # noqa: E712
@@ -339,7 +345,7 @@ def _mark_took(session_id: int) -> None:
         made = picks.get(note.for_pick)
         if made is None or made.player_id != note.pick.get("player_id"):
             took = None
-        elif made.created_at >= room.updated_at:
+        elif made.created_at >= room.updated_at and (until is None or made.created_at < until):
             took = {**note.pick, "overall_pick": made.overall_pick, "round": made.round}
         else:
             continue
@@ -379,6 +385,29 @@ def _touch_seat(session_id: int) -> Optional[str]:
 def _seat_off(session_id: int, reason: str) -> None:
     (AiDraftRoom.update(seat=SEAT_OFF, seat_reason=reason, updated_at=_now())
      .where(AiDraftRoom.session_id == session_id).execute())
+
+
+@db_operation("ai.draft_seats_held_espn")
+def _held_on_espn(user_id: int) -> list[int]:
+    follows = DraftSession.select(DraftSession.id).where(DraftSession.espn_league_id.is_null(False))
+    return [row.session_id_id for row in AiDraftRoom.select(AiDraftRoom.session_id).where(
+        AiDraftRoom.user_id == user_id, AiDraftRoom.seat != SEAT_OFF, AiDraftRoom.session_id.in_(follows))]
+
+
+async def _hand_back(session_id: int, reason: str) -> None:
+    """The seat in a room that follows an ESPN draft is the user's again. One that is theirs already
+    keeps the time it was handed back."""
+    row = await _room(session_id)
+    if row is not None and row.seat != SEAT_OFF:
+        await _mark_took(session_id)
+        await _seat_off(session_id, reason)
+
+
+async def hand_back_switched_off(user_id: int) -> None:
+    """The account switched Dime in draft rooms off: the seats it holds in ESPN drafts are the user's
+    again, and stay so when it is switched on. A mock's loop sees the switch by itself."""
+    for session_id in await _held_on_espn(user_id):
+        await _hand_back(session_id, "switched_off")
 
 
 def _drop_undone_now(session_id: int) -> int:
@@ -1177,8 +1206,7 @@ async def set_seat(user_id: int, room: OwnedDraftSessionContext, on: bool) -> di
         elif await _take_seat(room.session_id, user_id, _quiet_before(now)):
             _keep(asyncio.create_task(seat_loop(user_id, room.session_id)))  # noqa: TID251 a loop that plays Dime's seat in a mock draft. A deploy cuts it: it should be a flow
     elif follows_espn(room):
-        await _mark_took(room.session_id)
-        await _seat_off(room.session_id, "stopped")
+        await _hand_back(room.session_id, "stopped")
     else:
         await _release_seat(room.session_id, _quiet_before(now))
     return await room_view(user_id, room)

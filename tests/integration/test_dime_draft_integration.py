@@ -736,6 +736,45 @@ async def test_the_picks_dime_made_on_espn_are_known_as_its_own(team, pool, monk
     assert [p["by_dime"] for p in recap["my_picks"]] == [False, True, False]
 
 
+async def test_a_pick_on_its_way_as_the_seat_goes_back_is_still_dime_s(team, pool, monkeypatch):
+    room = await _espn_room(team)
+    _choose_the_top(monkeypatch, room)
+    await draft.set_seat(team.user_id_id, room, True)
+    sent = await _settled(await draft.start(team.user_id_id, room, draft.PICK))
+    # Sent to ESPN, then the user takes the seat back before the room has heard of the pick
+    await draft.set_seat(team.user_id_id, room, False)
+    room = await _espn_pick(team, room, 3, sent.pick["player_id"], by_me=True)
+    # At pick 6 the user follows Dime's advice themselves, a while after
+    advice = await _settled(await draft.start(team.user_id_id, room, draft.PICK))
+    AiDraftRoom.update(updated_at=datetime.now(timezone.utc) - timedelta(seconds=30)).where(
+        AiDraftRoom.session_id == room.session_id).execute()
+    DraftPick.update(created_at=datetime.now(timezone.utc) - timedelta(seconds=29)).where(
+        DraftPick.session == room.session_id, DraftPick.overall_pick == 3).execute()
+    room = await _espn_pick(team, room, 6, advice.pick["player_id"], by_me=True)
+    # Pressing it again doesn't hand it back anew
+    await draft.set_seat(team.user_id_id, room, False)
+    took = {n["for_pick"]: n["took"] for n in (await draft.room_view(team.user_id_id, room))["notes"]}
+    assert took[3]["overall_pick"] == 3 and took[6] is None
+
+
+async def test_switching_dime_off_hands_back_the_seat_in_an_espn_draft(team, pool, monkeypatch):
+    from services.ai.agent_service import AgentService
+    room = await _espn_room(team)
+    _choose_the_top(monkeypatch, room)
+    await draft.set_seat(team.user_id_id, room, True)
+    note = await _settled(await draft.start(team.user_id_id, room, draft.PICK))
+    room = await _espn_pick(team, room, 3, note.pick["player_id"], by_me=True)
+    # Another switch leaves it be
+    await AgentService.set_features(team.user_id_id, memory=False, draft_rooms=None)
+    assert (await draft.room_view(team.user_id_id, room))["seat"]["live"] is True
+    await AgentService.set_features(team.user_id_id, memory=None, draft_rooms=False)
+    await AgentService.set_features(team.user_id_id, memory=None, draft_rooms=True)
+    # Switched on again, the seat is the user's until they hand it over again
+    view = await draft.room_view(team.user_id_id, room)
+    assert view["seat"] == {"state": "off", "reason": "switched_off", "live": False, "espn": True}
+    assert view["notes"][0]["took"]["overall_pick"] == 3
+
+
 async def test_a_pick_espn_took_back_is_no_longer_dime_s(team, pool, monkeypatch):
     room = await _espn_room(team)
     _choose_the_top(monkeypatch, room)
