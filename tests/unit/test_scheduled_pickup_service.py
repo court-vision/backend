@@ -980,6 +980,18 @@ def test_nobody_is_benched_for_a_pickup_unless_a_lane_or_its_owner_says_so(h, mo
 
 
 @pytest.mark.unit
+def test_dimes_own_pickup_sits_somebody_only_where_auto_lineup_starts_him_again(h, dime, monkeypatch):
+    """The owner saw no box: Dime scheduled it in a check-in, on a team that may have given it no lineup."""
+    arrange_full(h, monkeypatch)
+    h.auto_lineup = False
+    assert execute(h, row(start_over_idle=True, made_by_autopilot=True)).detail == "seat:no_open_slot"
+    assert h.planned == [] and h.lineup_calls == []
+    arrange_full(h, monkeypatch)
+    h.auto_lineup = True
+    assert execute(h, row(start_over_idle=True, made_by_autopilot=True)).seated_slot == "UT"
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("auto_lineup", [True, False])
 def test_a_scheduled_pickup_its_owner_ticked_starts_over_an_idle_starter(h, monkeypatch, auto_lineup):
     """The box on the desk's tray says that the one who sits stays benched without auto-lineup, so it isn't
@@ -1235,12 +1247,13 @@ def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(sched
     schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, proposal_id=32),
              by_autopilot=True, before_send=name)
     assert seen.named == [(7, 2)] and len(h.flow_writes) == 3
-    # It starts as the chip says, unless the user said otherwise on it; without a chip, only when asked
-    assert [w.start_over_idle for w in h.flow_writes] == [True, False, True]
-    schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, proposal_id=33,
-                               start_over_idle=False))
-    schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, start_over_idle=True))
-    assert [w.start_over_idle for w in h.flow_writes][3:] == [False, True]
+    # He starts over somebody only when the request says so: a page that didn't name who sits says nothing, and
+    # the chip doesn't answer for it
+    assert [w.start_over_idle for w in h.flow_writes] == [False, False, False]
+    for chip in (33, None):
+        schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, proposal_id=chip,
+                                   start_over_idle=True))
+    assert [w.start_over_idle for w in h.flow_writes][3:] == [True, True]
 
 
 @pytest.mark.unit

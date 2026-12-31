@@ -345,12 +345,14 @@ def proposing(checks, monkeypatch):
         return h.on_the_desk
     from services import week_desk
     monkeypatch.setattr(week_desk, "pickup_plan", pickup_plan)
+    h.auto_lineup = False
+    monkeypatch.setattr(mod, "_auto_lineup", lambda user_id, team_id: h.auto_lineup)
     return h
 
 
-def propose(**kw):
+def propose(shadow=False, **kw):
     args = mod.ProposeMoveInput(team_id=21, reason="4 games left at 2.4 blocks", **kw)
-    return run(mod.propose_move(11, 7, TEAM, LEAGUE, args, NOW))
+    return run(mod.propose_move(11, 7, TEAM, LEAGUE, args, NOW, shadow=shadow))
 
 
 @pytest.mark.unit
@@ -383,6 +385,14 @@ def test_a_move_for_a_later_day_is_scheduled_for_that_espn_day(proposing):
     assert f["summary"] == "Add Kawhi Leonard, drop Anthony Edwards, Fri 10/23. Scheduled: made for you ahead of Friday's games."
     assert out["kind"] == "scheduled" and out[mod.CHIP_KEY]["scoring_period_id"] == 4
     assert proposing.validate_args == (KAWHI, EDWARDS, True)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("auto_lineup", [False, True])
+def test_a_check_ins_pickup_sits_somebody_only_where_auto_lineup_starts_him_again(proposing, auto_lineup):
+    proposing.on_the_desk, proposing.auto_lineup = {"choice": True, "over": JOKIC_SITS, "benched": False}, auto_lineup
+    out = propose(shadow=True, add=NBA_KAWHI, drop=NBA_EDWARDS, day=4)
+    assert proposing.inserted[0]["action"]["start_over_idle"] is auto_lineup and out["start"]["bench"] is not auto_lineup
 
 
 JOKIC_SITS = {"who": {"espnId": JOKIC, "nbaId": NBA_JOKIC, "name": "Nikola Jokic"}, "team": "DEN"}

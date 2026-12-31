@@ -36,9 +36,9 @@ class SchedulePickupReq(ApiModel):
     drop_player_id: Optional[int] = Field(default=None, gt=0)  # ESPN player id to release; omit for an open seat
     scoring_period_id: int = Field(gt=0)                       # the ESPN day the pickup is for (after today)
     proposal_id: Optional[int] = Field(default=None, gt=0)     # the AI desk's chip this schedules (see RosterTransactionReq)
-    start_over_idle: Optional[bool] = Field(default=None, description=(
-        "On a full lineup he starts over a starter with no game that day; false: he joins the bench, as when it is "
-        "left out, but for a chip's pickup, which then goes as the chip says"))
+    start_over_idle: bool = Field(default=False, description=(
+        "On a full lineup he starts over a starter with no game that day; false: he joins the bench. Sent true only "
+        "by what showed the user who sits, a chip's pickup too"))
 
 
 class ScheduledPickupPlayer(ApiModel):

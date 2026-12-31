@@ -837,13 +837,21 @@ def test_a_lineup_chip_is_planned_as_its_moves_on_its_day_and_sent_as_the_chip(a
 def test_an_add_or_drop_chip_is_the_terminal_s_own_add_or_drop(authed_client, owned, week, planner, writes, chips,
                                                               chip, op, day, write):
     planner.later = 0 if write == "schedule" else 1
-    p = plan(authed_client, {"kind": "chip", "proposal": chip})
+    p = plan(authed_client, {"kind": "chip", "proposal": chip, "bench": False})
     asked = planner.asked[0][1]["ask"]
     assert (asked["op"], asked["day"]) == (op, day)
     assert sent(authed_client, p["id"])[0] is True
     [(kind, req)] = writes.made
     assert kind == write and req["proposal_id"] == chip
     assert write != "schedule" or req["start_over_idle"] is not op["bench"]
+
+
+@pytest.mark.api
+def test_a_cv_too_old_to_show_who_sits_never_sits_him_for_dimes_chip(authed_client, owned, week, planner, writes, chips):
+    planner.later = 0
+    p = plan(authed_client, {"kind": "chip", "proposal": 4})
+    assert planner.asked[0][1]["ask"]["op"]["bench"] is True
+    assert sent(authed_client, p["id"])[0] is True and writes.made[0][1]["start_over_idle"] is False
 
 
 @pytest.mark.api
