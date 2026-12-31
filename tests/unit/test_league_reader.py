@@ -34,21 +34,21 @@ class Flows:
     def __init__(self):
         self.look(ago=3)
         self.exists = True
-        self.read_as = JAMES
+        self.readers = frozenset({JAMES})
         self.opened, self.points, self.days_read = [], [], []
 
     def look(self, ago: float = 0.0):
         self.checked_at = datetime.now(timezone.utc) - timedelta(seconds=ago)
 
     def last_check(self, league_id):
-        return Check(self.checked_at, self.read_as) if self.exists else None
+        return Check(self.checked_at, self.readers) if self.exists else None
 
     def read(self, league_id, period=TODAY):
         if not self.exists:
             return None
         return Copy(4, self.checked_at, {"id": league_id, "scoringPeriodId": period, "teams": [
             {"id": OURS, "roster": entries({1: 0, 2: 12})}, {"id": THEIRS, "roster": entries({3: 0})}]},
-                    [{"id": n} for n in range(100)], self.read_as)
+                    [{"id": n} for n in range(100)], self.readers)
 
     def ahead(self, league_id, periods, team_id):
         self.days_read.append((periods, team_id))
@@ -159,23 +159,28 @@ def test_a_league_without_a_copy_yet_is_read_from_espn(flows):
     assert read() is None and flows.opened == [7] and flows.points == [("refused", league_reader.NOT_LOOKED)]
 
 
-def test_a_league_read_with_somebody_else_s_sign_in_is_read_from_espn_with_ones_own(flows):
-    flows.read_as = SOMEBODY_ELSE
+def test_everybody_in_a_league_whose_sign_in_reads_it_gets_the_copy(flows):
+    flows.readers = frozenset({SOMEBODY_ELSE, JAMES})
+    assert read() is not None
+
+
+def test_a_league_that_ones_own_sign_in_does_not_read_is_asked_of_espn(flows):
+    flows.readers = frozenset({SOMEBODY_ELSE})
 
     assert read() is None and flows.opened == [7]
-    assert flows.points == [("refused", league_reader.OTHERS)]
+    assert flows.points == [("refused", league_reader.NOT_THEIRS)]
 
 
-def test_a_copy_read_with_somebody_else_s_sign_in_while_the_page_reads_it_is_not_drawn(flows, monkeypatch):
+def test_a_sign_in_that_stops_reading_the_league_while_the_page_does_is_not_shown_it(flows, monkeypatch):
     def another_look_meanwhile(name, fn, *args):
         if fn == flows.read:
-            flows.read_as = SOMEBODY_ELSE
+            flows.readers = frozenset({SOMEBODY_ELSE})
         return run_db(name, fn, *args)
 
     run_db = league_reader.run_db
     monkeypatch.setattr(league_reader, "run_db", another_look_meanwhile)
 
-    assert read() is None and flows.points == [("refused", league_reader.OTHERS)]
+    assert read() is None and flows.points == [("refused", league_reader.NOT_THEIRS)]
 
 
 def slots(answer, team_id):

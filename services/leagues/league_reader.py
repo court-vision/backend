@@ -30,9 +30,9 @@ was before the move, and what is kept of it (services/leagues/matchup_hold.py) i
 So whatever is kept between requests of what was drawn from a league is kept for the version it was drawn from, and the
 page that was told never gets it from before the change.
 
-Who gets it: an account's own team in the league, when the copy was last read with a sign-in of that same user, so
-nobody sees a league that their own sign-in no longer opens. Anyone else in the league reads ESPN with their own.
-A guest's team has no copy.
+Who gets it: an account whose own sign-in ESPN took for this league, for the copy itself or in the last hour beside it (the
+data platform asks for every account in the league), so nobody sees a league that their own sign-in no longer opens. Anyone
+else in it reads ESPN with their own. A guest's team has no copy.
 
 Home, the Week desk and the Team desk read this way, and so do the terminal's commands that read the week and what Dime
 looks up (services/dime/tools.py). What the copy doesn't keep is still ESPN's to say: whether one player named can be had,
@@ -80,7 +80,6 @@ class LeagueNow:
     """A league as ESPN had it at `checked_at`. Shared by the reads of one page, so nothing changes it."""
 
     league_id: int
-    user_id: int            # whose page it is, and whose sign-in it was read with
     payload: dict[str, Any]
     free_agents: Optional[list[dict[str, Any]]]
     version: int
@@ -120,11 +119,11 @@ class LeagueNow:
 
 
 # The ordinary reasons for a page to read ESPN itself. Any other is the copy's fault, and alerts
-OTHERS = "read with another member's sign-in"
+NOT_THEIRS = "this account's sign-in hasn't read the league"
 # Nobody had it open, as a rule. Or ESPN doesn't answer, or the looks have stopped: the data platform, which makes them, says so
 NOT_LOOKED = "no look in the last seconds"
 MOVED = "a move was sent a moment ago"
-ORDINARY = (OTHERS, NOT_LOOKED, MOVED)
+ORDINARY = (NOT_THEIRS, NOT_LOOKED, MOVED)
 
 
 async def read(team: OwnedTeamContext) -> Optional[LeagueNow]:
@@ -159,16 +158,16 @@ async def _read(league: LeagueSummary, user_id: int) -> tuple[Optional[LeagueNow
     if now - last_write() < JUST_MOVED:
         return None, MOVED
     last = await run_db("league_reader.last_check", league_copy.last_check, league.id)
-    if last is not None and last.user_id != user_id:
-        return None, OTHERS
+    if last is not None and user_id not in last.readers:
+        return None, NOT_THEIRS
     if last is None or last.at < max(now - FRESH, last_write() + APART):
         return None, NOT_LOOKED
     copy = await run_db("league_reader.read", league_copy.read, league.id)
     if copy is None:
         return None, "no roster for the day"
-    if copy.user_id != user_id:         # a look with another member's sign-in came in between
-        return None, OTHERS
-    return LeagueNow(league.id, user_id, copy.answer, copy.free_agents, copy.version, copy.checked_at, epoch), ""
+    if user_id not in copy.readers:     # a look that ESPN refused them came in between
+        return None, NOT_THEIRS
+    return LeagueNow(league.id, copy.answer, copy.free_agents, copy.version, copy.checked_at, epoch), ""
 
 
 async def versions(user_id: int) -> dict[int, int]:
