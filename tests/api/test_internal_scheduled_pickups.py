@@ -25,8 +25,8 @@ from schemas.scheduled_pickup import (
     ScheduledPickupResp,
     SchedulePickupReq,
 )
-from services import lineup_editor_service as editor
-from services import scheduled_pickup_service as svc
+from services.moves import lineup_editor_service as editor
+from services.moves import scheduled_pickup_service as svc
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="T", year=2027, espn_s2="x", swid="{y}")
 AT = datetime(2026, 10, 22, 0, 0, tzinfo=timezone.utc)
@@ -46,7 +46,7 @@ LISTED = ScheduledPickupListResp(status=ApiStatus.SUCCESS, message="1 pending pi
 @pytest.fixture
 def owned(monkeypatch):
     from api import deps
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     user = MagicMock(); user.user_id = 42
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
     monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))

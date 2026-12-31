@@ -30,11 +30,13 @@ from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq, LineupMoveReq
 from cv_core import schedule_service
 from services.sports import BASKETBALL
-from services import fantasy_writer_client, lineup_editor_service as svc, lineup_read_service as reader
-from services.fantasy_writer_client import FantasyWriterRejected, WriterResult
-from services import stream_rank
-from services.stream_rank import PlayerPrices, RosterPrices
-from services.providers.adapters import EspnAdapter
+from services.clients import fantasy_writer_client
+from services.moves import lineup_editor_service as svc
+from services.leagues import lineup_read_service as reader
+from services.clients.fantasy_writer_client import FantasyWriterRejected, WriterResult
+from services.numbers import stream_rank
+from services.numbers.stream_rank import PlayerPrices, RosterPrices
+from services.leagues.providers.adapters import EspnAdapter
 from cv_core.espn_vocab import PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 from tests.conftest import espn_roster_filter
 

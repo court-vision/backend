@@ -17,7 +17,7 @@ from core.rate_limit import limiter
 from db.base import db, run_db
 from db.models.cv_sign_in import CvLogin, CvToken
 from cv_core.db.models.users import User
-from services import cv_sign_in
+from services.accounts import cv_sign_in
 from tests.api.conftest import make_test_app
 
 pytestmark = [pytest.mark.integration]

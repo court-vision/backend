@@ -1,5 +1,5 @@
 """
-services/round_trips.py: each process's round trip to Postgres and Redis, the
+services/measures/round_trips.py: each process's round trip to Postgres and Redis, the
 median of its last pings, which core/request_timing.py estimates wire with.
 """
 
@@ -7,7 +7,7 @@ import pytest
 
 from core import request_timing
 from core.shared_state import SharedStateUnavailable
-from services import round_trips
+from services.measures import round_trips
 
 
 @pytest.fixture(autouse=True)

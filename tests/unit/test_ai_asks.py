@@ -1,5 +1,5 @@
 """
-The user's asks (services/ai/asks.py; the Dime desk redesign, step 2): what Dime saves (an Eastern
+The user's asks (services/dime/asks.py; the Dime desk redesign, step 2): what Dime saves (an Eastern
 wall time, the user's words), what the desk shows (the ask's own state, then its check-in's), the
 brief its check-in opens with, and the start path that takes the ask and runs it with live chips.
 The claims and the clock run against the real schema in the integration tests.
@@ -13,8 +13,8 @@ import pytest
 from pydantic import ValidationError
 
 from core.settings import settings
-from services import checkin_flow
-from services.ai import agent, asks, checkins, conversations, spend, tools
+from services.steps import checkin_flow
+from services.dime import agent, asks, checkins, conversations, spend, tools
 from tests.ai_events import as_said
 
 pytestmark = [pytest.mark.unit]
@@ -148,7 +148,7 @@ def starting(monkeypatch):
         state.launched.append((turn, kind))
         return "done"
 
-    from services.ai import events
+    from services.dime import events
     monkeypatch.setattr(spend, "reserve_autopilot", reserve)
     monkeypatch.setattr(spend, "cancel", cancel)
     monkeypatch.setattr(checkins, "_claim", claim)

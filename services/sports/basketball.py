@@ -123,7 +123,7 @@ class Basketball(SportFacts):
         return resolve
 
     def player_ids(self, espn_ids: list[int]) -> dict[int, int]:
-        from services.providers.identity import nba_ids_by_espn_id
+        from services.leagues.providers.identity import nba_ids_by_espn_id
 
         return nba_ids_by_espn_id(espn_ids)
 

@@ -7,10 +7,10 @@ from datetime import date, timedelta
 from fastapi import APIRouter, Request, Path
 from schemas.common import ApiStatus
 from schemas.games import GameDetailResp, GamePlaysResp, GamesOnDateResp
-from services.game_detail_service import GameDetailService
-from services.game_plays_service import GamePlaysService
-from services import game_chance
-from services.games_service import GamesService
+from services.nba.game_detail_service import GameDetailService
+from services.nba.game_plays_service import GamePlaysService
+from services.nba import game_chance
+from services.nba.games_service import GamesService
 from core import public_read_cache as caches
 from core.http_cache import Uncacheable, serve_cached, serialize_model, serve_cached_envelope
 from cv_core.nba_calendar import nba_date_et

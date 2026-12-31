@@ -1,0 +1,79 @@
+# Who may import whom: a folder only from those below it. Each folder's __init__.py says what belongs in it.
+#
+# The list under it can only get shorter: an import that is gone has to leave it too, and a new one that goes against the order
+# is refused. `lint-imports` says which.
+[importlinter]
+root_packages =
+    api
+    services
+    core
+    db
+    schemas
+    utils
+
+[importlinter:contract:order]
+name = Who may import whom
+type = layers
+layers =
+    api
+    services.steps
+    services.dime
+    services.desks
+    services.drafts
+    services.moves
+    services.numbers
+    services.accounts
+    services.leagues
+    services.nba
+    services.sports
+    services.scoring
+    services.measures
+    services.clients
+    db
+    core
+ignored_imports =
+    core.api_key_auth -> db.base
+    core.api_key_auth -> db.models.api_keys
+    core.health -> db.base
+    core.warmup -> db.base
+    services.desks.team_activity_service -> services.dime.checkins
+    services.desks.team_overview_service -> services.dime.checkins
+    services.desks.week_desk -> services.dime.proposals
+    services.dime.asks -> services.steps.ask_flow
+    services.dime.checkins -> services.steps.ask_flow
+    services.dime.checkins -> services.steps.checkin_flow
+    services.dime.checkins -> services.steps.settings_flow
+    services.dime.checkins -> services.steps.team_flow
+    services.drafts.draft_adoption_service -> services.steps.settings_flow
+    services.leagues.espn_service -> services.numbers.stream_rank
+    services.leagues.lineup_read_service -> services.numbers.stream_rank
+    services.leagues.team_service -> services.steps.settings_flow
+    services.leagues.yahoo.rosters -> services.numbers.stream_rank
+    services.measures.move_metrics -> services.leagues.providers.capabilities
+    services.moves.automations -> services.dime.acting
+    services.moves.automations -> services.dime.asks
+    services.moves.automations -> services.dime.proposals
+    services.moves.automations -> services.dime.steering
+    services.moves.lineup_editor_service -> services.dime.proposals
+    services.moves.roster_protection -> services.steps.pickup_flow
+    services.moves.roster_transaction_service -> services.dime.events
+    services.moves.roster_transaction_service -> services.dime.proposals
+    services.moves.roster_transaction_service -> services.dime.rosters
+    services.moves.scheduled_pickup_service -> services.dime.acting
+    services.moves.scheduled_pickup_service -> services.dime.proposals
+    services.moves.scheduled_pickup_service -> services.dime.steering
+    services.moves.scheduled_pickup_service -> services.steps.pickup_flow
+    services.moves.stream_lane_service -> services.dime.proposals
+    services.moves.stream_lane_service -> services.dime.steering
+    services.moves.stream_lane_service -> services.steps.lane_flow
+    services.nba.game_chance -> services.numbers.optimizer_client
+    services.nba.rankings_service -> services.numbers.category_scores_engine
+    services.numbers.bench_points -> services.desks.past_week_service
+    services.numbers.league_moves_service -> services.moves.roster_protection
+    services.numbers.stream_rank -> services.moves.daily_actions_service
+    services.scoring.player_value_service -> services.nba.player_service
+    services.scoring.player_value_service -> services.numbers.category_scores_engine
+    services.scoring.providers.yahoo_settings -> services.leagues.providers.http
+    services.scoring.providers.yahoo_settings -> services.leagues.yahoo.oauth
+    services.scoring.resolver -> services.leagues.league_service
+    services.sports.basketball -> services.leagues.providers.identity

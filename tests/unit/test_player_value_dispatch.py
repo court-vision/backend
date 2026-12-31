@@ -16,9 +16,9 @@ import pytest
 
 from db import base as db_base
 from schemas.common import FantasyProvider, LeagueInfo
-from services import category_scores_engine
-from services import player_value_service as pvs
-from services.player_value_service import PlayerValueService, ValueResult
+from services.numbers import category_scores_engine
+from services.scoring import player_value_service as pvs
+from services.scoring.player_value_service import PlayerValueService, ValueResult
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import CategoryDef, StatLine
 from services.scoring.resolver import ResolvedScoring, resolve_scoring

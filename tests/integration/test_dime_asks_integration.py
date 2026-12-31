@@ -1,5 +1,5 @@
 """
-Integration: the user's asks (services/ai/asks.py; migration 0055) against the real schema.
+Integration: the user's asks (services/dime/asks.py; migration 0055) against the real schema.
 
 Dime saves an ask from the user's own turn (never a check-in's), for a later time within two weeks,
 ten waiting a team at most; the user or Dime cancels one that hasn't run. A due ask runs as a check-in
@@ -27,8 +27,9 @@ from db.models.autopilot import AiAsk, AiCheckin
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.flows import CancelAsk, ScheduleAsk
-from services import ask_flow, checkin_flow, flows_client
-from services.ai import agent, asks, checkins, conversations, spend, timeline, tools
+from services.steps import ask_flow, checkin_flow
+from services.clients import flows_client
+from services.dime import agent, asks, checkins, conversations, spend, timeline, tools
 
 pytestmark = [pytest.mark.integration]
 
@@ -110,7 +111,7 @@ def _counts(out):
 
 
 async def _drain():
-    """With no Restate here, a check-in is run by this process (services/checkin_flow.py)."""
+    """With no Restate here, a check-in is run by this process (services/steps/checkin_flow.py)."""
     while checkin_flow._RUNNING:
         await asyncio.gather(*list(checkin_flow._RUNNING))
 
@@ -335,7 +336,7 @@ class TestRunning:
 
 
 class TestSteps:
-    """The Ask object's steps (services/ask_flow.py), as the flows service calls them."""
+    """The Ask object's steps (services/steps/ask_flow.py), as the flows service calls them."""
 
     def _req(self, me, team, chat, at, **kw):
         fields = dict(ask_id=run(asks._next_id()), user_id=me.user_id, team_id=team.team_id,

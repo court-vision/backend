@@ -8,8 +8,8 @@ a send that can't be made comes back with the code a real one has.
 import pytest
 from typestry import features
 
-from services.multi_stream_planner import MultiStreamPlan
-from services.sample_week import desk as sample_desk
+from services.numbers.multi_stream_planner import MultiStreamPlan
+from services.desks.sample_week import desk as sample_desk
 from tests.features_standin import no_service, serve, whole
 
 PG, UT, BE, IR = 0, 11, 12, 13

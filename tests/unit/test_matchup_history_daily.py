@@ -15,9 +15,9 @@ from freezegun import freeze_time
 from schemas.common import ApiStatus, FantasyProvider
 from schemas.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
 from schemas.matchup import MatchupData, MatchupResp, MatchupTeamResp, WeeklyMatchupResp
-from services import matchup_days
-from services import matchup_history_service as module
-from services.matchup_service import MatchupService
+from services.leagues import matchup_days
+from services.desks import matchup_history_service as module
+from services.desks.matchup_service import MatchupService
 
 TODAY = date(2026, 11, 10)
 
@@ -68,7 +68,7 @@ def world(monkeypatch):
     monkeypatch.setattr(module, "_fantasy_today", lambda: TODAY)
     monkeypatch.setattr(MatchupService, "_build_weekly_from_db", staticmethod(fake_build_week))
     monkeypatch.setattr(module.TeamService, "credentials_for", staticmethod(credentials_for))
-    from services import lineup_snapshot_service
+    from services.leagues import lineup_snapshot_service
     monkeypatch.setattr(lineup_snapshot_service.LineupSnapshotService, "rosters_for_matchup_days",
                         staticmethod(rosters_for_matchup_days))
     return w
@@ -159,7 +159,7 @@ def test_a_failed_lineup_read_leaves_the_week_on_todays_rosters(world, monkeypat
     async def boom(league_info, sides, targets):
         raise RuntimeError("db down")
 
-    from services import lineup_snapshot_service
+    from services.leagues import lineup_snapshot_service
     monkeypatch.setattr(lineup_snapshot_service.LineupSnapshotService, "rosters_for_matchup_days", staticmethod(boom))
     weekly()
     assert world.weeks[0][2] == {}

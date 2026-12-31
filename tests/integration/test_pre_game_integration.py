@@ -1,5 +1,5 @@
 """
-Integration: what is done on a team before the first tip (services/pre_game.py) against the real schema: whose teams have
+Integration: what is done on a team before the first tip (services/moves/pre_game.py) against the real schema: whose teams have
 something due and when, the day's row, what is told after a process died, and the check of the night before. The board, the
 writer and the notification service are stubs; the way from an outcome to its alert is in tests/unit/test_pre_game.py.
 """
@@ -28,8 +28,9 @@ from schemas.daily_actions import DailyActionsRunData, DailyActionsRunResp
 from schemas.flows import CameIn, LookAtTeam, VerdictKey
 from schemas.lineup_editor import LineupEvaluationData, LineupEvaluationResp, LineupMoveResult
 from core.settings import settings
-from services import facts_flow, flow_timers, lineup_editor_service, pre_game, team_flow
-from services.write_readback import MAY_BE_MADE
+from services.steps import facts_flow, flow_timers, team_flow
+from services.moves import lineup_editor_service, pre_game
+from services.leagues.write_readback import MAY_BE_MADE
 
 pytestmark = [pytest.mark.integration]
 

@@ -659,7 +659,7 @@ class SettingsStepResp(BaseResponse):
 
 
 # ------------------------------- commands ------------------------------- #
-# Handlers of the flows service that the backend calls through Restate's ingress (services/flows_client.py).
+# Handlers of the flows service that the backend calls through Restate's ingress (services/clients/flows_client.py).
 
 PICKUP_SCHEDULE = Command("Pickup", "schedule", SchedulePickup, PickupAnswer,
                           "Store the pickup and time its first attempt.")

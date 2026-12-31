@@ -21,8 +21,8 @@ from cv_core.db.models.leagues import League
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.common import FantasyProvider, LeagueInfo
-from services.league_service import LeagueService
-from services.team_service import TeamService
+from services.leagues.league_service import LeagueService
+from services.leagues.team_service import TeamService
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
@@ -41,7 +41,7 @@ def user(integration_db):
 @pytest.fixture
 def espn(monkeypatch):
     """ESPN's league read (mTeam + mSettings), one payload per season; records the seasons read."""
-    from services import espn_service as module
+    from services.leagues import espn_service as module
 
     state = {"teams": {}, "reads": []}
 

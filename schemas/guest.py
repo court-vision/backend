@@ -1,5 +1,5 @@
 """
-Looking at a league without an account (services/guests.py).
+Looking at a league without an account (services/accounts/guests.py).
 """
 
 from typing import Optional

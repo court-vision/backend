@@ -8,7 +8,7 @@ from typestry import sqlmate
 from api.sqlmate_proxy import passthrough
 from core.clerk_auth import get_current_user
 from schemas.handed_on import HandedOn
-from services import sqlmate_client
+from services.clients import sqlmate_client
 
 router = APIRouter(
     prefix="/sqlmate",

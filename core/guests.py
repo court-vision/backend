@@ -1,7 +1,7 @@
 """
 What a guest's key reaches, and the mark a guest's request carries.
 
-A guest looks at one public ESPN league without an account (services/guests.py). Their browser holds a
+A guest looks at one public ESPN league without an account (services/accounts/guests.py). Their browser holds a
 key and sends it where a signed-in one sends its Clerk session: `Authorization: Bearer cvg_…`. The key
 reads and never writes: `GUEST_ROUTES` is the whole of what it reaches, and every other route answers 403
 GUEST_NEEDS_ACCOUNT, which the app turns into "make an account".
@@ -10,7 +10,7 @@ It is accepted in one place, `api.deps.signed_in_user`. A route guarded by Clerk
 (`core.clerk_auth`) takes it for a broken Clerk token, a 401, so nothing is open by omission.
 
 Anybody can become a guest, so theirs are the requests that give way: they are counted for each visitor
-(core/rate_limit.py), and they have a few of ESPN's slots, never all of them (services/providers/http.py).
+(core/rate_limit.py), and they have a few of ESPN's slots, never all of them (services/leagues/providers/http.py).
 `asking` is how the code below a route knows.
 """
 

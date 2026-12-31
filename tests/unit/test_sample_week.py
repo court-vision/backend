@@ -1,5 +1,5 @@
 """
-services/sample_week/week.py: the demo's made-up week, and what each thing sent in the demo does to it.
+services/desks/sample_week/week.py: the demo's made-up week, and what each thing sent in the demo does to it.
 The numbers are the sample's own (data.json): 21:55 ET on Tuesday 2026-11-10, day 1 of matchup 4.
 """
 
@@ -10,11 +10,11 @@ import pytest
 from cv_core.errors import NotFoundError
 from schemas.sample_week import SampleBase
 from schemas.stream_lane import LanePlayer, LaneProjection, StreamLanePlan, StreamLanePlanOther
-from services.lineup_editor_service import RosterMoveInvalid
-from services.roster_transaction_service import RosterTransactionInvalid
-from services.sample_week import week as sample
-from services.scheduled_pickup_service import ScheduledPickupDuplicate
-from services.stream_lane_service import StreamLaneEnded, StreamLaneExists, StreamLaneInvalid
+from services.moves.lineup_editor_service import RosterMoveInvalid
+from services.moves.roster_transaction_service import RosterTransactionInvalid
+from services.desks.sample_week import week as sample
+from services.moves.scheduled_pickup_service import ScheduledPickupDuplicate
+from services.moves.stream_lane_service import StreamLaneEnded, StreamLaneExists, StreamLaneInvalid
 
 pytestmark = pytest.mark.unit
 

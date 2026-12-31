@@ -14,7 +14,7 @@ from pydantic import AfterValidator
 from api.deps import OwnedTeamContext, get_owned_team
 from core.responses import respond
 from schemas.lineup_snapshots import LineupSnapshotListResp, LineupSnapshotResp
-from services.lineup_snapshot_service import LineupSnapshotService
+from services.leagues.lineup_snapshot_service import LineupSnapshotService
 
 router = APIRouter(prefix="/teams", tags=["lineup snapshots"])
 

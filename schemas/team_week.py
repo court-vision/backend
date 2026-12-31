@@ -1,4 +1,4 @@
-"""A team's matchup week as the features service works it out (services/team_week.py).
+"""A team's matchup week as the features service works it out (services/desks/team_week.py).
 
 The ask is the Week desk's what-ifs, as the service reads them (`typestry.features.WeekAsk`); the
 answers are the service's own messages, handed on (schemas/handed_on.py). The terminal's writes
@@ -94,7 +94,7 @@ class TerminalMacroResp(BaseResponse):
 
 # ------------------------------- the terminal's writes ------------------------------- #
 # `swap`, `start`, `bench`, `drop`, `add`, `ir`, `auto` and `cancel`, as the shell asks them: planned
-# on the server, printed above `Send to ESPN? [y/N]`, and sent only after the y (services/week_desk.py).
+# on the server, printed above `Send to ESPN? [y/N]`, and sent only after the y (services/desks/week_desk.py).
 
 TZ_MAX = 64
 

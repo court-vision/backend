@@ -110,9 +110,9 @@ class AiChart(ApiModel):
     total_rows: int = Field(..., description="X values before the chart's limit")
 
 
-# shadow: made in one of Dime's check-ins (services/ai/checkins.py), checked but never sendable
+# shadow: made in one of Dime's check-ins (services/dime/checkins.py), checked but never sendable
 AiProposalState = Literal["proposed", "sent", "dismissed", "expired", "shadow"]
-# steer, lane, cancel_pickup: Dime's steering chips (services/ai/steering.py), applied through a
+# steer, lane, cancel_pickup: Dime's steering chips (services/dime/steering.py), applied through a
 # Week desk route with `proposal_id`, never staged in the tray
 AiProposalKind = Literal["transaction", "scheduled", "lineup", "steer", "lane", "cancel_pickup"]
 
@@ -315,7 +315,7 @@ class AiDecisionBlock(ApiModel):
                                                                  "is at AI; null where the change is a review")
 
 
-# An ask's state as the desk shows it (services/ai/asks.py): the ask's own while it waits or if it never
+# An ask's state as the desk shows it (services/dime/asks.py): the ask's own while it waits or if it never
 # ran, its check-in's (running, done, failed) once it did
 AiAskState = Literal["pending", "running", "done", "failed", "cancelled", "missed", "skipped"]
 
@@ -355,7 +355,7 @@ class AiBlockPart(ApiModel):
 AiPart = Annotated[Union[AiTextPart, AiBlockPart], Field(discriminator="kind")]
 
 
-# ---- a turn as it happens: the events of its stream (services/ai/agent.py) ----
+# ---- a turn as it happens: the events of its stream (services/dime/agent.py) ----
 
 class AiTurnStatus(ApiModel):
     """What the agent is doing."""
@@ -414,7 +414,7 @@ class AiTurnView(ApiModel):
     cost_usd: float
 
 
-# ---- Dime's check-ins (services/ai/checkins.py; the Dime autopilot plan, step 3) ----
+# ---- Dime's check-ins (services/dime/checkins.py; the Dime autopilot plan, step 3) ----
 
 AiCheckinKind = Literal["morning", "weekly", "pre_lock", "night", "event", "ask"]
 # What the user can run from the AI desk: an event check-in starts only for its events
@@ -424,7 +424,7 @@ AiCheckinState = Literal["running", "done", "failed", "missed", "skipped"]
 
 class AiCheckinEvent(ApiModel):
     """Something that came in about a rostered player that this check-in was told about (the Dime
-    autopilot plan, step 6; services/ai/events.py)."""
+    autopilot plan, step 6)."""
 
     source: Literal["availability", "news"]
     player_id: int = Field(..., description="NBA player id")
@@ -483,7 +483,7 @@ class AiLevelOption(ApiModel):
 
 
 class AiAutomationRow(ApiModel):
-    """One automation on the team (services/ai/autonomy.py): off, notify (an email), act (Court Vision does
+    """One automation on the team: off, notify (an email), act (Court Vision does
     it, no AI) or ai (Dime does it)."""
 
     row: AiAutomationName
@@ -529,7 +529,7 @@ class AiActing(ApiModel):
 
 
 class AiFeatures(ApiModel):
-    """The user's AI features, for the whole account (services/ai/ai_settings.py)."""
+    """The user's AI features, for the whole account."""
 
     memory: bool = Field(True, description="Dime keeps notes and reads them back")
     draft_rooms: bool = Field(True, description="Dime's side of the Draft desk")
@@ -718,7 +718,7 @@ class AiTurnFeedbackResp(BaseResponse):
     data: Optional[AiTurnFeedbackData] = None
 
 
-# ---- Dime's notes (the AI desk's "What Dime knows"; services/ai/memory.py) ----
+# ---- Dime's notes (the AI desk's "What Dime knows"; services/dime/memory.py) ----
 
 AiNoteKind = Literal["plan", "player", "league", "opponent", "preference", "lesson", "note"]
 
@@ -764,7 +764,7 @@ class AiNoteEditReq(ApiModel):
     clear_recheck: bool = False
 
 
-# ---- the AI desk's timeline (the Dime desk redesign, step 1; services/ai/timeline.py) ----
+# ---- the AI desk's timeline (the Dime desk redesign, step 1; services/dime/timeline.py) ----
 
 
 class AiTimelineCall(ApiModel):
@@ -787,7 +787,7 @@ class AiTimelineCall(ApiModel):
 
 
 class AiAskView(ApiModel):
-    """Something the user asked Dime to do at a time (services/ai/asks.py). It runs as a check-in of kind ask
+    """Something the user asked Dime to do at a time. It runs as a check-in of kind ask
     at `due_at`, one Dime turn on the check-ins budget."""
 
     ask_id: int

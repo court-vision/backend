@@ -1,4 +1,4 @@
-"""League projections for one owned team (services/league_projection.py): every roster
+"""League projections for one owned team (services/numbers/league_projection.py): every roster
 projected under the league's scoring, the league's projections as the benchmark, and
 playoff odds."""
 

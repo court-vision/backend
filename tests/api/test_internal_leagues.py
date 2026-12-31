@@ -37,7 +37,7 @@ def _fake_league(**overrides) -> SimpleNamespace:
 
 @pytest.fixture
 def as_user_42(monkeypatch):
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user",
                         staticmethod(lambda clerk_id, email: _fake_user(42)))
 
@@ -78,7 +78,7 @@ def test_get_league_returns_detail(authed_client, as_user_42, monkeypatch):
 
 @pytest.mark.api
 def test_sync_league_calls_service_and_returns_summary(authed_client, as_user_42, monkeypatch):
-    from services import league_service
+    from services.leagues import league_service
     team = SimpleNamespace(team_id=7, user_id_id=42, league_id=None, league=None,
                            league_info='{"provider": "espn", "league_id": 1, "team_name": "T", "year": 2026}')
     _own_team(monkeypatch, team)
@@ -87,7 +87,7 @@ def test_sync_league_calls_service_and_returns_summary(authed_client, as_user_42
     async def fake_sync(t, league_info, espn_payload=None):
         captured["team_id"] = t if isinstance(t, int) else t.team_id
         captured["league_id"] = league_info.league_id
-        from services.league_service import LeagueService
+        from services.leagues.league_service import LeagueService
         return LeagueService.to_summary(
             _fake_league(scoring_type="points", point_weights={"pts": 1.0}, categories=[])
         )
@@ -102,13 +102,13 @@ def test_sync_league_calls_service_and_returns_summary(authed_client, as_user_42
 
 @pytest.mark.api
 def test_sync_league_reports_unsynced_stub_as_error_status(authed_client, as_user_42, monkeypatch):
-    from services import league_service
+    from services.leagues import league_service
     team = SimpleNamespace(team_id=7, user_id_id=42, league_id=None, league=None,
                            league_info='{"provider": "espn", "league_id": 1, "team_name": "T", "year": 2026}')
     _own_team(monkeypatch, team)
 
     async def fake_sync(t, league_info, espn_payload=None):
-        from services.league_service import LeagueService
+        from services.leagues.league_service import LeagueService
         return LeagueService.to_summary(
             _fake_league(settings_synced_at=None, scoring_type="points", categories=[], raw_settings=None)
         )

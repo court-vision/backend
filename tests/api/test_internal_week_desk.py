@@ -12,7 +12,7 @@ import httpx
 import pytest
 from typestry import features
 
-from services import week_desk as svc
+from services.desks import week_desk as svc
 from tests.features_standin import no_service, serve, whole
 
 BODY = {"week": {"matchup_period": 10, "days": [{"day_index": 0, "date": "2026-12-22", "day_type": "today"}]},
@@ -120,7 +120,7 @@ def test_the_market_s_ranking_comes_back_with_its_free_agents(authed_client, own
 def test_somebody_else_s_team_is_not_shown(authed_client, week, monkeypatch, path):
     from api import deps
     from cv_core.errors import NotFoundError
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     user = MagicMock(); user.user_id = 42
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
 

@@ -1,6 +1,6 @@
 """
 Integration: the AI agent's lookups that read the database themselves
-(services/ai/tools.py), against the real schema.
+(services/dime/tools.py), against the real schema.
 
 The season game log (latest season by default, sorted by any stat, regular
 season only unless asked, sub-minute appearances left out), the schedule's
@@ -23,7 +23,7 @@ from cv_core.db.models.nba.player_projections import PlayerProjection
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.users import User
-from services.ai import conversations, tools
+from services.dime import conversations, tools
 
 pytestmark = [pytest.mark.integration]
 

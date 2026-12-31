@@ -1,6 +1,6 @@
 """
-The 90-day redaction of AI question text (services/ai/questions.py): the calendar's flow has it swept
-once a day (services/retention_flow.py), so the policy holds when nobody is asking anything. Each API
+The 90-day redaction of AI question text (services/dime/questions.py): the calendar's flow has it swept
+once a day (services/steps/retention_flow.py), so the policy holds when nobody is asking anything. Each API
 worker once ran it at startup and then in a daily loop of its own.
 
 No database: the sweep's SQL is covered in tests/integration/test_ai_questions_integration.py. What is
@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 import main
-from services.ai import questions
+from services.dime import questions
 
 
 @pytest.fixture

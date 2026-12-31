@@ -1,7 +1,7 @@
 """
 Unit tests for the streaming line (the Analysis desk plan, step 3).
 
-services/streaming_line_service.py is run with its reads faked and the features service's line
+services/desks/streaming_line_service.py is run with its reads faked and the features service's line
 answered (`rust_line`): what it is asked, and the rows and notes made of its answer. The line itself
 (the lanes, who holds them, what each player adds) is the service's own since Rust plan step 7c.
 """
@@ -17,10 +17,10 @@ from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider
 from schemas.lineup_editor import AcquisitionState
 from schemas.streaming_line import StreamingLineData
-from services import league_projection as lp
-from services import league_projection_service as lps
-from services import league_values_service as lvs
-from services import streaming_line_service as sls
+from services.numbers import league_projection as lp
+from services.numbers import league_projection_service as lps
+from services.numbers import league_values_service as lvs
+from services.desks import streaming_line_service as sls
 from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
@@ -84,10 +84,12 @@ GAME_DAY_ADDS = AcquisitionState(per="game_day", per_game_day=1)
 
 
 def _fake(monkeypatch, listed, *, acq=GAME_DAY_ADDS):
-    from services import acquisitions, fantasy_client, roster_protection, stream_lane_service
-    from services.espn_service import EspnService
-    from services.lineup_read_service import ParsedEntry
-    from services.stream_lane_service import LaneDay, PendingPickup
+    from services.leagues import acquisitions
+    from services.numbers import fantasy_client
+    from services.moves import roster_protection, stream_lane_service
+    from services.leagues.espn_service import EspnService
+    from services.leagues.lineup_read_service import ParsedEntry
+    from services.moves.stream_lane_service import LaneDay, PendingPickup
 
     weeks = [lp.DatedWeek(number=n, start=TUE - timedelta(1) + timedelta(7 * (n - 6)), days=(EVERYONE,) * 7)
              for n in range(6, 11)]

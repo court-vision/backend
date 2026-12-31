@@ -5,7 +5,7 @@ Its answer says how old the newest box score line on the two rosters is
 (`live_age_ms`), so the Week desk can read again just after the next write, and
 when its provider read was made (`provider_read_ms`). A desk that hands that
 stamp back (`reuse_from`) gets fresh box scores over the ESPN read it already
-has for a few seconds, never across a move (services/matchup_hold.py).
+has for a few seconds, never across a move (services/leagues/matchup_hold.py).
 
 Nothing here touches the database or a provider: the provider's matchup, the
 box score lines and the scoring are handed in.
@@ -25,9 +25,9 @@ from core import inflight
 from core.inflight import provider_write
 from schemas.common import ApiStatus
 from schemas.matchup import MatchupData, MatchupPlayerResp, MatchupResp, MatchupTeamResp
-from services import matchup_service
-from services.matchup_service import MatchupService
-from services.matchup_window import MatchupWindow
+from services.desks import matchup_service
+from services.desks.matchup_service import MatchupService
+from services.leagues.matchup_window import MatchupWindow
 from services.scoring.resolver import resolve_scoring
 
 

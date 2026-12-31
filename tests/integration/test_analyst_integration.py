@@ -16,7 +16,7 @@ from db.models.ai_conversations import AiSpend
 from cv_core.db.models.nba import AnalystRead, Player, ProjectionAdjustment
 from cv_core.db.models.nba.analyst_reads import SETTLED
 from cv_core.db.models.users import User
-from services.ai import spend
+from services.dime import spend
 
 pytestmark = pytest.mark.integration
 

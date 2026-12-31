@@ -20,7 +20,7 @@ from schemas.connections import (
     ProviderConnectionListResp,
     ProviderConnectionResp,
 )
-from services.connection_service import ConnectionService
+from services.accounts.connection_service import ConnectionService
 
 router = APIRouter(prefix="/connections", tags=["provider connections"])
 

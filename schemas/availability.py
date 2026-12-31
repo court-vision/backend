@@ -1,6 +1,6 @@
 """
 Our availability verdicts for a team's matchup (GET /teams/{id}/availability;
-services/availability_service.py). nba.player_availability is data-platform's: one
+services/nba/availability_service.py). nba.player_availability is data-platform's: one
 row per player per game date.
 """
 

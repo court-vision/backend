@@ -16,8 +16,8 @@ from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.player_game_stats import PlayerGameStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
-from services import past_week_service as pw
-from services.lineup_snapshot_service import league_ref, public_league_info
+from services.desks import past_week_service as pw
+from services.leagues.lineup_snapshot_service import league_ref, public_league_info
 
 pytestmark = pytest.mark.integration
 

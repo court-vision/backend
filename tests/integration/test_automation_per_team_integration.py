@@ -21,8 +21,8 @@ from db.models.autopilot import Autopilot
 from cv_core.db.models.notifications import NotificationPreference, NotificationTeamPreference
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import automation_settings
-from services.ai import levels
+from services.moves import automation_settings
+from services.moves import levels
 
 pytestmark = [pytest.mark.integration]
 

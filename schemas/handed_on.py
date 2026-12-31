@@ -3,7 +3,7 @@
 **Another service's.** Our contract says whose message it is (`x-message`, typestry's mark) and the
 website's types take it from that service's own contract, so its fields are written down nowhere
 here. Nothing checks them again on the way out: the client that read the answer has held it to that
-contract already (services/fantasy_client.py).
+contract already (services/numbers/fantasy_client.py).
 
     market: Annotated[features.PoolAnswer, HandedOn("ms")]      # all of it but how long it took
 
@@ -11,7 +11,7 @@ contract already (services/fantasy_client.py).
         model_config = beside(features.WritePlan)
         id: int
 
-**Ours, kept since.** Models that were dumped and kept (services/week_hold.py). The document has them
+**Ours, kept since.** Models that were dumped and kept (services/desks/week_hold.py). The document has them
 as the models, and the dumps go out as they are: to read them again would refuse one that the build
 before this one kept.
 

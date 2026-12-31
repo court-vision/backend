@@ -1,5 +1,5 @@
 """
-The AI agent (services/ai/agent.py, spend.py, display.py, agent_service.py)
+The AI agent (services/dime/agent.py, spend.py, display.py, agent_service.py)
 against a scripted fake stream: no network, no API key, no database.
 
 What is pinned here is the envelope, not answer quality:
@@ -29,8 +29,8 @@ import pytest
 from cv_core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
 from core.settings import settings
 from schemas.ai import AiTurnStatus, AiTurnText
-from services.ai import agent, agent_service, conversations, display, spend
-from services.ai.tools import ToolOutcome
+from services.dime import agent, agent_service, conversations, display, spend
+from services.dime.tools import ToolOutcome
 from tests.ai_events import as_said
 
 
@@ -885,7 +885,7 @@ def test_the_header_names_the_players_the_user_protected(monkeypatch):
 
 @pytest.mark.unit
 def test_the_header_ends_with_what_became_of_the_conversation_s_proposals(monkeypatch):
-    from services.ai import proposals
+    from services.dime import proposals
 
     async def teams(user_id):
         return []

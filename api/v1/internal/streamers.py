@@ -4,7 +4,7 @@ from fastapi import APIRouter, Depends, Query
 
 from api.deps import signed_in_user
 from schemas.breakout import BreakoutResp
-from services.breakout_service import BreakoutService
+from services.numbers.breakout_service import BreakoutService
 
 
 router = APIRouter(prefix="/streamers", tags=["Streamers"])

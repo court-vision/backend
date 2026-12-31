@@ -3,7 +3,7 @@ Integration: migration 0083 (the polls, late scratches and Dime's teams as durab
 row `restate-flows`) against the real schema.
 
 When a verdict moved and when it was news; the two functions that say which of Dime's teams hear about a
-player or a news item, by the rule services/ai/events.py reads the news with; and the ledger that has a late
+player or a news item, by the rule services/dime/events.py reads the news with; and the ledger that has a late
 scratch answered once. Plus the rollback.
 """
 
@@ -27,9 +27,9 @@ from cv_core.db.models.users import User
 from schemas.common import ApiStatus
 from schemas.flows import ScratchedPlayer
 from schemas.lineup_editor import LineupMoveResult, LineupReactData, LineupReactResp, LineupReactTeam
-from services import late_scratch_flow as flow
-from services import late_scratch_service as late
-from services.ai import events
+from services.steps import late_scratch_flow as flow
+from services.moves import late_scratch_service as late
+from services.dime import events
 
 pytestmark = [pytest.mark.integration]
 
@@ -118,7 +118,7 @@ def test_the_teams_of_players_are_those_that_listen(teams):
 
 
 def test_the_teams_of_news_are_told_of_what_dime_reads(teams):
-    """The kinds and the age are services/ai/events.py's, so a team is told of nothing it would then pass over."""
+    """The kinds and the age are services/dime/events.py's, so a team is told of nothing it would then pass over."""
     heard = [_news(WEMBY, FOX), _news(CASTLE, WEMBY, kind="transaction"),
              _news(WEMBY, CASTLE, published=events.NEWS_FRESH - timedelta(minutes=1))]
     ignored = [_news(FOX), _news(WEMBY, published=events.NEWS_FRESH + timedelta(minutes=1)),

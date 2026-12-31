@@ -5,8 +5,8 @@ import pytest
 from pydantic import SecretStr
 
 from core.settings import settings
-from services.yahoo import oauth
-from services.yahoo.oauth import YAHOO_SCOPE, YahooOAuthService
+from services.leagues.yahoo import oauth
+from services.leagues.yahoo.oauth import YAHOO_SCOPE, YahooOAuthService
 
 TOKEN_RESPONSE = {
     "access_token": "at-1",
@@ -65,7 +65,7 @@ def test_a_response_without_a_guid_yields_an_empty_account(configured, monkeypat
 
 @pytest.mark.unit
 def test_the_login_guid_is_read_from_yahoos_users_payload():
-    from services.yahoo.discovery import login_guid
+    from services.leagues.yahoo.discovery import login_guid
 
     payload = {"fantasy_content": {"users": {"0": {"user": [{"guid": "ABC123"}, {"games": {}}]}, "count": 1}}}
     assert login_guid(payload) == "ABC123"

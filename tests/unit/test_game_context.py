@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from services import game_context as module
-from services.game_context import GameContext
+from services.nba import game_context as module
+from services.nba.game_context import GameContext
 
 pytestmark = pytest.mark.unit
 

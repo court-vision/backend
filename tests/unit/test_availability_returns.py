@@ -6,7 +6,7 @@ import pytest
 
 from cv_core.db.models.nba.availability import AvailabilityReport, OnEspnList
 
-from services import availability_service as svc
+from services.nba import availability_service as svc
 
 pytestmark = pytest.mark.unit
 

@@ -14,9 +14,9 @@ from api.v1.internal import roster_transactions as routes
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from schemas.roster_transaction import RosterTransactionData, RosterTransactionPlayer, RosterTransactionReq, RosterTransactionResp
-from services import lineup_editor_service as editor
-from services import roster_transaction_service as svc
-from services.providers.capabilities import unavailable_message
+from services.moves import lineup_editor_service as editor
+from services.moves import roster_transaction_service as svc
+from services.leagues.providers.capabilities import unavailable_message
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="T", year=2027, espn_s2="x", swid="{y}")
 

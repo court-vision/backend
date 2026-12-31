@@ -16,7 +16,7 @@ import pytest
 
 from cv_core.errors import ConflictError, ServiceUnavailableError
 from core.settings import settings
-from services.ai import agent, draft, tools
+from services.dime import agent, draft, tools
 
 pytestmark = [pytest.mark.unit]
 
@@ -448,7 +448,7 @@ class TestRoomChat:
         assert draft.chat_title(_detail(name=None, kind="live")) == "Dime · Live draft · chat"
 
     def test_a_room_s_chat_takes_the_ai_desk_s_tools_and_the_room_on_every_message(self, monkeypatch):
-        from services.ai import agent_service, conversations
+        from services.dime import agent_service, conversations
 
         seen: dict = {}
         row = SimpleNamespace(team_id_id=23, kind=conversations.ROOM)
@@ -554,7 +554,7 @@ class TestSwitch:
     def _seat(self, monkeypatch, *, busy_starts=0, busy_looks=(), note_state=draft.DONE, took=1):
         """A seat on the clock in a room where `start` finds another note running `busy_starts`
         times, and `_busy` answers from `busy_looks` (then False). What happened is on the result."""
-        from services import draft_mock_service
+        from services.drafts import draft_mock_service
         seen = SimpleNamespace(starts=0, slept=[], looks=list(busy_looks), touched=0, off=None, advanced=[])
         detail = _detail(my_next_pick=11, picks_until_my_turn=0)
 

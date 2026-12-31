@@ -13,9 +13,9 @@ from types import SimpleNamespace
 import pytest
 
 from schemas.common import FantasyProvider, LeagueInfo, LeagueInfoPublic
-from services import credential_service
-from services.espn_service import EspnService
-from services.team_service import TeamService
+from services.leagues import credential_service
+from services.leagues.espn_service import EspnService
+from services.leagues.team_service import TeamService
 
 ESPN = {"provider": "espn", "league_id": 5, "team_name": "T", "year": 2026,
         "espn_s2": "AEB-SECRET-COOKIE", "swid": "{guid-1}"}
@@ -201,7 +201,7 @@ class TestProviderCallsGetCredentials:
 
     @pytest.mark.asyncio
     async def test_matchup_path_receives_credentials(self, monkeypatch):
-        from services import matchup_service as ms
+        from services.desks import matchup_service as ms
 
         async def fake_credentials(team_id):
             return LeagueInfo(**ESPN)

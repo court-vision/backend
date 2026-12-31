@@ -6,7 +6,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Request, Query
 from schemas.ownership import OwnershipTrendingResp
-from services.ownership_service import OwnershipService
+from services.nba.ownership_service import OwnershipService
 from core.responses import respond
 from core.rate_limit import limiter, PUBLIC_RATE_LIMIT
 

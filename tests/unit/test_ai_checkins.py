@@ -16,12 +16,11 @@ from pydantic import ValidationError
 from cv_core.errors import AppError, AuthorizationError, ConflictError, ServiceUnavailableError
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
-from services import ask_flow, checkin_flow, team_flow
-from services.ai import (
+from services.steps import ask_flow, checkin_flow, team_flow
+from services.dime import (
     acting,
     agent,
     asks,
-    automations,
     checkin_graph_runs,
     checkins,
     conversations,
@@ -31,8 +30,9 @@ from services.ai import (
     spend,
     tools,
 )
-from services.ai.checkin_board import CheckinBoardInput
-from services.scheduled_pickup_service import et_at
+from services.moves import automations
+from services.dime.checkin_board import CheckinBoardInput
+from services.moves.scheduled_pickup_service import et_at
 
 pytestmark = [pytest.mark.unit]
 
@@ -50,7 +50,7 @@ def run(coro):
 
 @pytest.fixture(autouse=True)
 def freed(monkeypatch):
-    """The teams whose asks were told a check-in ended (services/ask_flow.py), with that check-in."""
+    """The teams whose asks were told a check-in ended (services/steps/ask_flow.py), with that check-in."""
     told = []
 
     async def record(team_id, checkin_id):
@@ -61,7 +61,7 @@ def freed(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def looks(monkeypatch):
-    """The teams whose Team object was told to look again (services/team_flow.py), with the check-in."""
+    """The teams whose Team object was told to look again (services/steps/team_flow.py), with the check-in."""
     told = []
 
     async def record(team_id, checkin_id):
@@ -309,7 +309,7 @@ class TestLook:
     def test_each_look_of_a_team_that_listens_reads_its_roster_again(self, tick, monkeypatch):
         """The roster that says what the team hears (usr.autopilot_rosters) follows a move made on ESPN itself
         at the team's next look; a team that doesn't listen isn't read."""
-        from services.ai import events
+        from services.dime import events
         refreshed = []
 
         async def refresh_roster(team_id, user_id):
@@ -1005,7 +1005,7 @@ class TestStagger:
         assert [kw["waited_s"] for event, kw in logged if event == "ai_checkin"] == [0.0, 12.0]
 
     def test_one_cancelled_in_its_wait_hands_back_what_its_start_took(self, monkeypatch):
-        from services.ai import events
+        from services.dime import events
         real_sleep = asyncio.sleep
         handed, settled, turns = [], [], []
 
@@ -1056,7 +1056,7 @@ class TestStagger:
     def test_one_cancelled_in_its_opening_reads_hands_its_events_back(self, monkeypatch, asked, handed, reason):
         """The turn settles its own spend and conversation. Once the model has been called it may have acted
         on the events, so they stay its own."""
-        from services.ai import events
+        from services.dime import events
         given, settled = [], []
 
         async def run_turn(turn, emit, *, header_line):
@@ -1089,7 +1089,7 @@ class TestStagger:
     def test_one_cancelled_while_asking_who_leads_still_raises_its_cancel(self, monkeypatch):
         """A cancel during the shared leader's lookup (before any wait is known) is the cancel the
         caller sees, not an error from the log of what it waited."""
-        from services.ai import events
+        from services.dime import events
         settled = []
 
         async def prefix_wait():

@@ -18,8 +18,8 @@ from cv_core.db.models.nba.player_game_stats import PlayerGameStats
 from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.player import PercentileData, PlayerPercentilesResp
-from services import player_service
-from services.player_service import PlayerService, _recent_seasons, _season_opening_night, scaled_min_games
+from services.nba import player_service
+from services.nba.player_service import PlayerService, _recent_seasons, _season_opening_night, scaled_min_games
 
 pytestmark = pytest.mark.integration
 

@@ -10,8 +10,8 @@ from fastapi.testclient import TestClient
 from api import deps
 from core import cv_tokens
 from core.rate_limit import limiter
-from services import cv_sign_in
-from services.cv_sign_in import CvUser, StartedLogin
+from services.accounts import cv_sign_in
+from services.accounts.cv_sign_in import CvUser, StartedLogin
 from tests.api.conftest import make_test_app
 from tests.api.test_auth import UNAUTHENTICATED_INTERNAL_ROUTES
 
@@ -66,7 +66,7 @@ def _filled(path: str) -> str:
 
 
 def test_a_cv_token_is_the_user_it_was_approved_by(terminal, monkeypatch):
-    from services.team_service import TeamService
+    from services.leagues.team_service import TeamService
     from schemas.common import ApiStatus
     from schemas.team import TeamGetResp
 

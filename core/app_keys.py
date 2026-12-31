@@ -1,14 +1,14 @@
 """
 What the iPhone app's key is, and what it reaches.
 
-The app never holds a Clerk session. Signing in (services/app_sign_in.py) gets it a key of its own, which it
+The app never holds a Clerk session. Signing in (services/accounts/app_sign_in.py) gets it a key of its own, which it
 keeps in the phone's Keychain and sends where a browser sends its session: `Authorization: Bearer cva_…`.
 The key lives for months, so it reaches only what the app's screens use, and every other route answers 403. A
 stolen key can't make API keys, connect or read a fantasy account, or let another device in.
 
 - Every key reads: `APP_ROUTES`.
 - A key may move only when its sign-in came back to the app through the address that iOS gives to our app alone
-  (services/app_sign_in.py): `MOVE_ROUTES`. Any app can claim the other way back, the scheme, so a key handed out
+  (services/accounts/app_sign_in.py): `MOVE_ROUTES`. Any app can claim the other way back, the scheme, so a key handed out
   that way only reads, for good, and so does every key from before there were two ways.
 
 It is accepted in one place, `api.deps.signed_in_user`. A route guarded by Clerk's own dependencies

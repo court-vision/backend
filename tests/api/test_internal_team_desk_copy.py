@@ -1,5 +1,5 @@
 """
-Every league route of the Team desk reads the league from our own copy (services/league_reader.py), for the
+Every league route of the Team desk reads the league from our own copy (services/leagues/league_reader.py), for the
 team it was asked for, and hands it to what works the answer out.
 """
 

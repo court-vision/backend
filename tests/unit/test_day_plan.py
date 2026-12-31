@@ -1,5 +1,5 @@
 """
-services.day_plan: the day's lineup (the fill, IR's moves, the late-scratch reaction) planned by the
+services.moves.day_plan: the day's lineup (the fill, IR's moves, the late-scratch reaction) planned by the
 features service on the engine's prices for the day (Rust plan step 4a; its Python planner deleted at
 step 7c).
 
@@ -25,11 +25,11 @@ from cv_core.errors import BadRequestError, ServiceUnavailableError
 from core.settings import settings
 from schemas.lineup_editor import LineupPlayer, LineupState
 from cv_core.sports import NBA
-from services import day_plan
-from services import fantasy_client as fc
-from services import optimizer_client as oc
-from services import steering
-from services.lineup_planner import BENCH_SLOT_ID, IR_SLOT_ID, IrAction, Move, Plan
+from services.moves import day_plan
+from services.numbers import fantasy_client as fc
+from services.numbers import optimizer_client as oc
+from services.moves import steering
+from services.leagues.lineup_planner import BENCH_SLOT_ID, IR_SLOT_ID, IrAction, Move, Plan
 from tests.features_standin import says, stand_in, unanswered, whole
 
 pytestmark = pytest.mark.unit
@@ -235,7 +235,7 @@ def test_a_board_off_its_league_s_scoring_keeps_its_values(service):
 
 
 def test_board_scoring_follows_the_board_s_scoring(monkeypatch):
-    from services.player_value_service import PlayerValueService
+    from services.scoring.player_value_service import PlayerValueService
 
     points = SimpleNamespace(is_categories=False, points=SimpleNamespace(sport=NBA, weights={"pts": 1.0, "blk": 0.5, "tov": -1.0, "reb": 0, "oreb": 0.5}, uses_game_only_stats=False))
     monkeypatch.setattr(PlayerValueService, "scoring_for", staticmethod(lambda info, team_id=None: points))
@@ -470,7 +470,7 @@ def test_the_team_fill_asks_for_the_fill_with_the_team_s_holds(monkeypatch):
     async def no_verdicts(ids, game_date):
         return []
 
-    from services import availability_service
+    from services.nba import availability_service
     monkeypatch.setattr(steering, "holds_for", holds_for)
     monkeypatch.setattr(availability_service.AvailabilityService, "today", staticmethod(no_verdicts))
     monkeypatch.setattr(day_plan, "plan", plan)
@@ -487,7 +487,7 @@ def test_the_team_fill_plans_on_our_verdicts(monkeypatch):
     """yoyo mama's Dec 14: ESPN still had Kyrie day-to-day at the run while the NBA's report had him
     doubtful. Auto-lineup's fill plans on our verdict, as daily actions and the late-scratch swap do,
     and on ESPN's statuses when the verdicts can't be read."""
-    from services import availability_service
+    from services.nba import availability_service
     from schemas.availability import Verdict
     seen = {}
 

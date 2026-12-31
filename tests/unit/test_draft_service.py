@@ -16,7 +16,7 @@ import pytest
 from peewee import IntegrityError
 
 from cv_core.errors import BadRequestError, ConflictError
-from services.draft_service import (
+from services.drafts.draft_service import (
     DraftService,
     _session_resp,
     check_length_holds_picks,
@@ -304,7 +304,7 @@ def test_a_racing_insert_is_named_by_the_index_it_tripped():
 
 @pytest.mark.unit
 def test_lagging_picks_resolve_by_espn_id_then_by_an_unambiguous_name(monkeypatch):
-    from services import draft_service as module
+    from services.drafts import draft_service as module
 
     players = [
         SimpleNamespace(id=9, espn_id=109, name_normalized="rookie"),
@@ -506,7 +506,7 @@ def test_the_last_pick_closes_a_draft_of_known_length_only():
 
 @pytest.mark.unit
 def test_a_pick_sits_where_espn_says_when_its_team_is_known():
-    from services.draft_service import pick_placement, seat_of
+    from services.drafts.draft_service import pick_placement, seat_of
 
     order = [10, 6, 5, 8]
     assert seat_of(5, order) == 3
@@ -545,7 +545,7 @@ def _punt_session(league, scoring_format=None):
 
 @pytest.mark.unit
 def test_a_category_league_can_punt_the_categories_it_scores():
-    from services.draft_service import punt_options
+    from services.drafts.draft_service import punt_options
 
     session = _punt_session(_scored_league(scoring_type="categories",
                                            categories=NINE_CAT_JSON,
@@ -555,7 +555,7 @@ def test_a_category_league_can_punt_the_categories_it_scores():
 
 @pytest.mark.unit
 def test_normalize_punts_dedupes_lowercases_and_reports_the_unknown():
-    from services.draft_service import normalize_punts
+    from services.drafts.draft_service import normalize_punts
 
     kept, unknown = normalize_punts(
         ["FT_PCT", " tov ", "ft_pct", "steals", "", "steals"], ["ft_pct", "tov", "blk"]
@@ -568,7 +568,7 @@ def test_normalize_punts_dedupes_lowercases_and_reports_the_unknown():
 
 @pytest.mark.unit
 def test_a_points_league_has_nothing_to_punt():
-    from services.draft_service import punt_options
+    from services.drafts.draft_service import punt_options
 
     assert punt_options(_punt_session(_scored_league())) == []
     assert punt_options(_punt_session(None)) == []          # a mock draft: no league at all
@@ -578,7 +578,7 @@ def test_a_points_league_has_nothing_to_punt():
 
 
 def _undo_case(espn_league_id, source):
-    from services.draft_service import pick_is_undoable
+    from services.drafts.draft_service import pick_is_undoable
 
     return pick_is_undoable(
         SimpleNamespace(espn_league_id=espn_league_id),
@@ -616,7 +616,7 @@ def test_a_league_less_room_punts_the_categories_it_was_created_for():
     """The whole point of the format on a team-less room: a mock has no league
     to inherit categories from, so without this it could only ever draft for
     points -- and a points room has nothing to punt."""
-    from services.draft_service import punt_options
+    from services.drafts.draft_service import punt_options
     from cv_core.scoring_vocab import DEFAULT_CATEGORIES
 
     assert punt_options(_punt_session(None, scoring_format="categories")) == list(DEFAULT_CATEGORIES)

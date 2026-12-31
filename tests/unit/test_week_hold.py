@@ -1,4 +1,4 @@
-"""services/week_hold.py: the week a Week desk was last drawn from, kept so a press on it reads
+"""services/desks/week_hold.py: the week a Week desk was last drawn from, kept so a press on it reads
 nothing, and never handed back across a write."""
 
 import asyncio
@@ -6,7 +6,7 @@ import asyncio
 import pytest
 
 from core import inflight, shared_state
-from services import week_hold
+from services.desks import week_hold
 
 pytestmark = pytest.mark.unit
 

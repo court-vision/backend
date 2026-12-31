@@ -1,6 +1,6 @@
 """
 Players' averages over their last games (GET /teams/{id}/player-lines and the demo's
-GET /week/sample/player-lines; services/player_lines_service.py).
+GET /week/sample/player-lines; services/nba/player_lines_service.py).
 """
 
 from __future__ import annotations

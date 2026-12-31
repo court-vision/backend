@@ -59,6 +59,9 @@ jobs:
       - name: Check the messages against the features service's contract
         run: pyright
 
+      - name: A folder imports only from those below it (.importlinter)
+        run: lint-imports
+
       - name: Run everything that needs no database
         run: |
           python -m pytest -m "not integration" -n auto --dist loadfile --cov=. --cov-report=term-missing --cov-report=xml

@@ -1,5 +1,5 @@
-"""The move ledger as the backend reads it, over a real database (services/move_ledger.py and
-services/move_ledger_service.py): a team's moves and its league's, who made each as the asking
+"""The move ledger as the backend reads it, over a real database (services/moves/move_ledger.py and
+services/moves/move_ledger_service.py): a team's moves and its league's, who made each as the asking
 team may see it, and Dime's league activity regrouped by team. The rows are the ones the data
 platform's rebuild writes (services/ledger_rebuild.py there) for the league below.
 """
@@ -16,8 +16,8 @@ from cv_core.db.models.move_outcomes import MoveOutcome
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import move_ledger as ml
-from services.move_ledger_service import MoveLedgerService
+from services.moves import move_ledger as ml
+from services.moves.move_ledger_service import MoveLedgerService
 
 pytestmark = pytest.mark.integration
 
@@ -143,7 +143,7 @@ def test_a_rival_s_court_vision_source_stays_theirs(league):
 
 
 def test_league_activity_regroups_the_ledger_by_team(league):
-    from services.ai import league as ai_league
+    from services.dime import league as ai_league
 
     _rival_on_court_vision(league)
     Player.update(position="G").where(Player.id.in_([9104, 9105])).execute()

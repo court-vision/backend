@@ -11,8 +11,8 @@ from api.v1.internal import lineup_editor as routes
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData, DailyActionsResp
 from schemas.lineup_editor import LineupMoveResult, LineupState
-from services import daily_actions_service as svc
-from services.providers.capabilities import unavailable_message
+from services.moves import daily_actions_service as svc
+from services.leagues.providers.capabilities import unavailable_message
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="T", year=2027, espn_s2="x", swid="{y}")
 BOARD = LineupState(provider=FantasyProvider.ESPN, team_name="T", espn_team_id=3, nba_date="2026-10-20",

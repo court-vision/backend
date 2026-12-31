@@ -1,4 +1,4 @@
-"""The public read of the stored daily boards (services/live_rankings_service.py)
+"""The public read of the stored daily boards (services/nba/live_rankings_service.py)
 over a real database: nba.daily_rankings as the data platform writes it.
 
 The boards here are tiny (four players) and written by hand, a day at a time,
@@ -24,7 +24,7 @@ from cv_core.db.models.nba.player_profiles import PlayerProfile
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
 from cv_core.nba_calendar import nba_date_et
-from services.live_rankings_service import LiveRankingsService
+from services.nba.live_rankings_service import LiveRankingsService
 
 pytestmark = pytest.mark.integration
 

@@ -1,5 +1,5 @@
 """
-Integration: the stored rosters of Dime's teams (usr.autopilot_rosters, migration 0075; services/ai/rosters.py)
+Integration: the stored rosters of Dime's teams (usr.autopilot_rosters, migration 0075; services/dime/rosters.py)
 against the real schema: they say whose news and verdicts a team hears. And a team that starts to listen
 is looked at at once.
 """
@@ -15,7 +15,8 @@ from db.base import db
 from db.models.autopilot import Autopilot
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services.ai import levels, rosters
+from services.moves import levels
+from services.dime import rosters
 
 pytestmark = [pytest.mark.integration]
 

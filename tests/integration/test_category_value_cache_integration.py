@@ -22,8 +22,8 @@ from cv_core.season import previous_season
 from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
 from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
-from services import player_value_service as pvs
-from services.player_value_service import PlayerValueService, ValueResult
+from services.scoring import player_value_service as pvs
+from services.scoring.player_value_service import PlayerValueService, ValueResult
 from services.scoring.resolver import resolve_scoring
 
 from tests import features_standin

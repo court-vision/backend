@@ -1,11 +1,11 @@
 """
-services.matchup_projection: the what-if (today's roster with moves applied, the features service
+services.numbers.matchup_projection: the what-if (today's roster with moves applied, the features service
 prices it) and the drop choice. Pure: no provider, no DB.
 """
 
 import pytest
 
-from services.matchup_projection import (
+from services.numbers.matchup_projection import (
     DropCandidate,
     Move,
     MoveInvalid,

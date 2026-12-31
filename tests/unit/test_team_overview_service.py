@@ -1,5 +1,5 @@
 """
-services.team_overview_service without ESPN or Postgres.
+services.desks.team_overview_service without ESPN or Postgres.
 
 The rules are pure and tested as such: what a day's action needs from the user against
 the team's automations (`judge`), the team's one state, tonight's seat marks, the week
@@ -21,11 +21,11 @@ from cv_core.errors import ProviderAuthError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData, DailyActionsResp
 from schemas.lineup_editor import LineupMoveResult, LineupPlayer, LineupSlotDef, LineupState
-from services import team_overview_service as svc
-from services.ai import autonomy
-from services.league_projection_service import LeagueProjectionUnavailable
-from services.league_reader import LeagueNow
-from services.scheduled_pickup_service import et_at
+from services.desks import team_overview_service as svc
+from services.moves import autonomy
+from services.numbers.league_projection_service import LeagueProjectionUnavailable
+from services.leagues.league_reader import LeagueNow
+from services.moves.scheduled_pickup_service import et_at
 
 pytestmark = pytest.mark.unit
 
@@ -1378,7 +1378,7 @@ def test_the_rules_read_the_services_own_models():
                                  DailyMatchupTeam, LiveMatchupData, LiveMatchupPlayer, LiveMatchupTeam,
                                  PlayerLiveStats)
     from schemas.stream_lane import LanePlayer, StreamLane
-    from services.ai import checkins
+    from services.dime import checkins
 
     def stats(fpts, status):
         return PlayerLiveStats(nba_player_id=1, live_fpts=fpts, live_pts=0, live_reb=0, live_ast=0, live_stl=0,

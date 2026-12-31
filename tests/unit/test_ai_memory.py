@@ -1,4 +1,4 @@
-"""Dime's memory (services/ai/memory.py): the notebook the agent keeps between conversations."""
+"""Dime's memory (services/dime/memory.py): the notebook the agent keeps between conversations."""
 
 import asyncio
 import json
@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.ai import agent, ai_settings, memory, tools
+from services.dime import agent, ai_settings, memory, tools
 
 pytestmark = pytest.mark.unit
 

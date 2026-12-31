@@ -1,4 +1,4 @@
-"""The Week desk, worked out on the features service (services/week_desk.py).
+"""The Week desk, worked out on the features service (services/desks/week_desk.py).
 
 The browser keeps what the user has chosen (`WeekChoices`) and sends it with every ask, with the
 press that changes it (`WeekAct`) and what is on screen (`WeekLook`). The answer is the choices the
@@ -23,7 +23,7 @@ from schemas.team_week import MAX_DAYS, MAX_DROPPING, MAX_STAGED
 MAX_NAMED = 60
 MAX_ROWS = 60
 
-# How much of the week a press reads again (services/week_desk.py):
+# How much of the week a press reads again (services/desks/week_desk.py):
 # - kept: nothing. A press on the desk.
 # - live: tonight's box scores and our verdicts. A pushed box score, the live timer.
 # - lineup: ESPN's board for today too. The lineup timer.

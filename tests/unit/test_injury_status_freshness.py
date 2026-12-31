@@ -18,8 +18,8 @@ from cv_core.db.models.nba.player_injuries import (
     PlayerInjury,
     current_report_window,
 )
-from services import player_service
-from services.player_service import PlayerService
+from services.nba import player_service
+from services.nba.player_service import PlayerService
 
 pytestmark = pytest.mark.unit
 

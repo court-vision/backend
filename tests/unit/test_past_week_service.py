@@ -1,12 +1,12 @@
-"""Finished weeks from stored days: their spans, opponents and finals (`services.past_week_service`)."""
+"""Finished weeks from stored days: their spans, opponents and finals (`services.desks.past_week_service`)."""
 
 from datetime import date
 
 import pytest
 
 from schemas.matchup import DailyMatchupData, DailyMatchupPlayerStats, DailyMatchupTeam
-from services import past_week_service as pw
-from services.past_week_service import StoredWeek, TeamDay
+from services.desks import past_week_service as pw
+from services.desks.past_week_service import StoredWeek, TeamDay
 from services.scoring import CategoryDef, CategoryScoring, DEFAULT_POINT_WEIGHTS
 from services.scoring.resolver import ResolvedScoring
 
@@ -140,7 +140,7 @@ def test_a_category_final_counts_the_active_spots_and_rates_from_makes():
 
 
 def test_a_days_stat_line_counts_its_double_double_and_triple_double():
-    from services.matchup_days import player_stat_line
+    from services.leagues.matchup_days import player_stat_line
 
     def player(**stats):
         base = dict(player_id=1, name="Victor Wembanyama", team="SAS", position="C", had_game=True, fpts=50.0,

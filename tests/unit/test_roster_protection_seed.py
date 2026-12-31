@@ -15,8 +15,9 @@ import pytest
 from core.settings import settings
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
-from services import league_reader, roster_protection
-from services.ai import adds, checkins
+from services.leagues import league_reader
+from services.moves import roster_protection
+from services.dime import adds, checkins
 
 pytestmark = pytest.mark.unit
 
@@ -78,8 +79,8 @@ def test_no_draft_or_no_team_is_no_core():
 @pytest.fixture
 def espn(monkeypatch):
     """The board, ESPN's draft and the repository faked; `h.stored` is what the seed stored."""
-    from services import providers
-    from services.providers import http
+    from services.leagues import providers
+    from services.leagues.providers import http
 
     h = SimpleNamespace(board=board([]), later=None, periods=[], payload=draft(), moving=frozenset(), stored=None)
 
@@ -213,8 +214,8 @@ WEEK = dict(matchup_period_id=5, matchup_start=date(2026, 11, 16), matchup_end=d
 
 @pytest.fixture
 def limits(monkeypatch):
-    from services import providers
-    from services.ai import acting
+    from services.leagues import providers
+    from services.dime import acting
 
     h = SimpleNamespace(acq=None, pending=[], reads=[], ours=object())
 
@@ -268,7 +269,7 @@ def test_a_league_without_a_matchup_limit_still_says_how_many_were_made(limits):
 
 def test_unread_settings_say_so_and_a_yahoo_team_is_refused(limits):
     from cv_core.errors import AppError
-    from services.ai import acting
+    from services.dime import acting
     assert run(adds.get_add_limits(TEAM, ESPN)) == {"team_id": 21, **acting.LIMITS_UNREAD}
     with pytest.raises(AppError):
         run(adds.get_add_limits(TEAM, YAHOO))

@@ -1,4 +1,4 @@
-"""`get_checkin_board` (services/ai/checkin_board.py): how a check-in's first reads are laid out in one,
+"""`get_checkin_board` (services/dime/checkin_board.py): how a check-in's first reads are laid out in one,
 and what happens to it when one of them fails. The features service and every read are stood in for."""
 
 import asyncio
@@ -10,11 +10,11 @@ import pytest
 from typestry import features
 
 from schemas.common import ApiStatus, FantasyProvider
-from services import week_desk
-from services.ai import agent
-from services.ai import checkin_board as board
-from services.lineup_planner import BENCH_SLOT_ID
-from services.matchup_service import MatchupService
+from services.desks import week_desk
+from services.dime import agent
+from services.dime import checkin_board as board
+from services.leagues.lineup_planner import BENCH_SLOT_ID
+from services.desks.matchup_service import MatchupService
 from tests.features_standin import whole
 
 pytestmark = pytest.mark.unit

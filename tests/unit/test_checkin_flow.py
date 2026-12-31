@@ -1,6 +1,6 @@
 """
-services/checkin_flow.py: who runs a claimed check-in. Restate, and the step it asks for; this process when
-there is no Restate. The run itself is services/ai/checkins.py's.
+services/steps/checkin_flow.py: who runs a claimed check-in. Restate, and the step it asks for; this process when
+there is no Restate. The run itself is services/dime/checkins.py's.
 """
 
 import asyncio
@@ -9,8 +9,9 @@ from types import SimpleNamespace
 import pytest
 
 from schemas.flows import CHECKIN_RUN, CheckinAnswer, RunCheckin
-from services import checkin_flow, flows_client
-from services.ai import checkins
+from services.steps import checkin_flow
+from services.clients import flows_client
+from services.dime import checkins
 
 pytestmark = [pytest.mark.unit]
 

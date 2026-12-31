@@ -1,5 +1,5 @@
 """
-The live rankings' analyst (services/ai/analyst.py) against a scripted client:
+The live rankings' analyst (services/dime/analyst.py) against a scripted client:
 no network, no API key, no database.
 
 What is pinned here is the envelope, not the judgment: nothing is asked while
@@ -23,7 +23,8 @@ from pydantic import SecretStr
 from cv_core.errors import ProviderError, ProviderTimeout, ServiceUnavailableError
 from core.settings import settings
 from schemas.analyst import AnalystReadReq
-from services.ai import analyst, client, service, spend
+from services.dime import analyst, service, spend
+from services.clients import anthropic_client as client
 
 
 def text(t):
@@ -68,7 +69,7 @@ class FakeClient:
 
 
 class Ledger:
-    """services.ai.spend's analyst line, in memory."""
+    """services.dime.spend's analyst line, in memory."""
 
     def __init__(self, room=True):
         self.room = room

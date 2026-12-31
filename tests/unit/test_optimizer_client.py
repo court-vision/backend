@@ -1,5 +1,5 @@
 """
-services.optimizer_client: the features service's client, and the stream planner answered by it.
+services.numbers.optimizer_client: the features service's client, and the stream planner answered by it.
 
 The service is asked only with its address and token set. Its answer is read against the contract
 (`typestry.features`) and is the answer, in the planner's shapes; a call that fails, or an answer that
@@ -24,9 +24,9 @@ from typestry import features
 from cv_core.errors import ServiceUnavailableError
 from core.request_timing import BUCKET_ATTR, SERVICE_MS_ATTR
 from core.settings import settings
-from services import optimizer_client as oc
-from services.multi_stream_planner import Streamer, Switch
-from services.stream_planner import DayPlayer, Stretch
+from services.numbers import optimizer_client as oc
+from services.numbers.multi_stream_planner import Streamer, Switch
+from services.numbers.stream_planner import DayPlayer, Stretch
 from tests.features_standin import answered, heard, whole
 
 PG, C, G, UT = 0, 4, 5, 11

@@ -1,5 +1,5 @@
 """
-services.category_scores_engine: a pool's category scores worked out by the features service (Rust
+services.numbers.category_scores_engine: a pool's category scores worked out by the features service (Rust
 plan steps 5c and 5d), with the reads stubbed (no database) and the service stood in for.
 
 The backend sends a pool of stat lines as the service takes it (`request_of`: the categories, each
@@ -28,17 +28,17 @@ from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 from db import base as db_base
 from schemas.common import ApiStatus
-from services import category_scores_engine as engine
-from services import optimizer_client as oc
-from services import player_value_service as pvs
-from services.ai import fantasy
-from services.player_value_service import PlayerValueService, ValueResult
-from services.rankings_service import RankingsService
+from services.numbers import category_scores_engine as engine
+from services.numbers import optimizer_client as oc
+from services.scoring import player_value_service as pvs
+from services.dime import fantasy
+from services.scoring.player_value_service import PlayerValueService, ValueResult
+from services.nba.rankings_service import RankingsService
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import CategoryDef, StatLine
 from services.scoring.resolver import resolve_scoring
-from services import streamer_service
-from services.streamer_service import StreamerService
+from services.numbers import streamer_service
+from services.numbers.streamer_service import StreamerService
 
 from tests import features_standin
 from tests.features_standin import unanswered

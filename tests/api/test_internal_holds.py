@@ -12,8 +12,8 @@ import pytest
 
 from cv_core.errors import ConflictError
 from core.settings import settings
-from services import steering
-from services.ai import steering as ai_steering
+from services.moves import steering
+from services.dime import steering as ai_steering
 
 AT = datetime(2026, 11, 16, 17, 0, tzinfo=timezone.utc)
 

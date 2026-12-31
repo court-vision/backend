@@ -27,8 +27,8 @@ VIEW = ProviderConnectionInfo(id=21, provider="espn", account_hint="…E5F6", st
 
 @pytest.fixture
 def calls(monkeypatch):
-    from services import user_sync_service
-    from services.connection_service import ConnectionService
+    from services.accounts import user_sync_service
+    from services.accounts.connection_service import ConnectionService
 
     user = MagicMock()
     user.user_id = 42

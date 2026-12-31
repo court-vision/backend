@@ -1,12 +1,12 @@
 """
-services/sample_week/football.py: the made-up football week as the facts a real team's is read into.
+services/desks/sample_week/football.py: the made-up football week as the facts a real team's is read into.
 17:40 ET on Sunday 2026-11-15 of week 10, whose lineup day is Tuesday the 10th.
 """
 
 import pytest
 
 from cv_core.sports import NFL
-from services.sample_week import football
+from services.desks.sample_week import football
 
 pytestmark = pytest.mark.unit
 
