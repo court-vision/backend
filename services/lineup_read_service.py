@@ -33,7 +33,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Collection, Literal, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection, Literal, Mapping, Optional
 
 from cv_core.nba_calendar import EASTERN
 from cv_core.errors import BadRequestError
@@ -305,11 +305,19 @@ async def _ask_espn(team_id: int, league_info: LeagueInfo, scoring_period_id: Op
     return payload
 
 
-def _board_limit(payload: Mapping[str, Any], espn_team_id: int, facts: SportFacts,
-                 day: Optional[date]) -> Optional[LineupLimit]:
-    """What the league's limit has left on the board's day, and all of it in a later matchup. A later day of
-    the matchup under way has today's starts in it too, but only tomorrow's board: ESPN sends today's lines
-    with no later one."""
+def _used_on(payload: Mapping[str, Any], espn_team_id: int, facts: SportFacts, day: date, stat: str) -> float:
+    """What a team has used of a limited stat on the day this read of the league is of."""
+    entries = next(t for t in payload["teams"] if t.get("id") == espn_team_id)["roster"]["entries"]
+    rows = ((facts.sent_by(_entry_player(e)).get(day), e.get("lineupSlotId")) for e in entries)
+    return used_in((facts.line(facts.counted(row, slot)) for row, slot in rows
+                    if row is not None and slot in facts.sport.active_slot_ids), stat)
+
+
+async def _board_limit(payload: Mapping[str, Any], espn_team_id: int, facts: SportFacts, day: Optional[date],
+                       todays: Callable[[], Awaitable[Mapping[str, Any]]]) -> Optional[LineupLimit]:
+    """What the league's limit has left on the board's day, and all of it in a later matchup. On a later day
+    of the matchup under way today's starts are gone too: they are counted on `todays` read of the league,
+    since a later day's has the slots of that day."""
     settings = payload.get("settings") or {}
     most = most_of(settings, facts.sport)
     found = matchup_on(facts, (settings.get("scheduleSettings") or {}).get("matchupPeriods"), day) if most and day else None
@@ -319,12 +327,10 @@ def _board_limit(payload: Mapping[str, Any], espn_team_id: int, facts: SportFact
     sides = [side for m in payload.get("schedule") or [] if m.get("matchupPeriodId") == period
              for side in (m.get("home"), m.get("away")) if side and side.get("teamId") == espn_team_id]
     before, today, now = most.used(sides[0]) if sides else 0.0, 0.0, facts.today()
-    if first <= now <= last:
-        entries = next(t for t in payload["teams"] if t.get("id") == espn_team_id)["roster"]["entries"]
-        rows = ((facts.sent_by(_entry_player(e)).get(now), e.get("lineupSlotId")) for e in entries)
-        used = used_in((facts.line(facts.counted(row, slot)) for row, slot in rows
-                        if row is not None and slot in facts.sport.active_slot_ids), most.stat)
-        before, today = (before, used) if day == now else (before + used, 0.0)
+    if day == now:
+        today = _used_on(payload, espn_team_id, facts, now, most.stat)
+    elif first <= now <= last:
+        before += _used_on(await todays(), espn_team_id, facts, now, most.stat)
     return LineupLimit(stat=most.stat, label=facts.sport.stats[most.stat].label, most=most.over(len(facts.days(first, last))),
                        before=before, today=today, last_day=last)
 
@@ -450,7 +456,8 @@ class LineupReadService:
             fetched_at=(league_now.checked_at.astimezone(EASTERN) if league_now is not None else now_et)
             .isoformat(timespec="seconds"),
             acquisitions=await _with_matchup_dates(parsed.acquisitions, payload, league_info.year, facts),
-            limit=_board_limit(payload, parsed.espn_team_id, facts, nba_date),
+            limit=await _board_limit(payload, parsed.espn_team_id, facts, nba_date,
+                                     lambda: _ask_espn(team_id, league_info, current)),
         )
 
         renamed = (league_info.team_name or "").strip() != (parsed.team_name or "").strip()

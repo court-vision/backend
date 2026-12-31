@@ -314,14 +314,16 @@ def test_a_side_short_of_its_innings_has_lost_its_pitching(espn, team):
 
 
 def test_a_finished_week_opens_on_the_lineups_that_counted(espn, team):
-    espn.history = {34: [[bl.entry(101, bl.C, 0, "BOS"), bl.entry(105, bl.SP, 16, "BOS")], [], [bl.entry(203, bl.CF, 5, "MIN")]]}
+    # ESPN's own points of a line, which can pay for what ours doesn't hold, and one of the day before
+    theirs = bl.entry(203, bl.CF, 5, "MIN", bl.game_line(33, r=9, _total=9.0), bl.game_line(34, r=2, _total=2.5))
+    espn.history = {34: [[bl.entry(101, bl.C, 0, "BOS"), bl.entry(105, bl.SP, 16, "BOS")], [], [theirs]]}
     first = dt.date(2026, 4, 27)
     espn.lines = {(101, first): StatRow(101, {"hr": 1, "r": 1}), (105, first): StatRow(105, {"gs": 1, "outs": 9}),
-                  (203, first): StatRow(203, {"r": 2})}
+                  (203, first): StatRow(203, {"r": 1})}
     week = asyncio.run(past_week_service.PastWeekService.week(team("points"), 5)).data
     assert (week.sport, week.matchup_period, len(week.days), {d.day_type for d in week.days}) == ("mlb", 5, 7, {"past"})
     day = week.days[0]
-    assert (day.your_team.total_fpts, day.opponent_team.total_fpts) == (5.0, 2.0)
+    assert (day.your_team.total_fpts, day.opponent_team.total_fpts) == (5.0, 2.5)
     assert (day.your_team.team_name, day.opponent_team.team_name) == ("Mine", "Third")
     assert (week.final.your_score, week.final.opponent_score) == (198.5, 210.0)
 
@@ -352,8 +354,13 @@ def test_a_board_says_who_starts_and_what_is_left_of_the_limit(espn):
 
 @pytest.mark.parametrize("period, before", [(47, 11.0), (48, 0.0)])
 def test_tomorrows_board_has_todays_starts_and_next_weeks_has_none(espn, period, before):
+    # tomorrow the one who started today sits, and today's bench starter is in
+    espn.history = {47: [[bl.entry(104, bl.SP, 16, "LAD", bl.game_line(bl.PERIOD, gs=1, outs=6)),
+                          bl.entry(105, bl.SP, 14, "BOS", bl.game_line(bl.PERIOD, gs=1, outs=18)),
+                          bl.entry(107, bl.SP, 14, "HOU", bl.game_line(bl.PERIOD, gs=1, outs=3))]]}
     limit = board(period).limit
     assert (limit.before, limit.today, limit.most) == (before, 0.0, 12.0)
+    assert [params["scoringPeriodId"] for params, _ in espn.asked] == [period, bl.PERIOD][:2 if before else 1]
 
 
 def test_the_days_plan_is_asked_with_the_limit(espn):

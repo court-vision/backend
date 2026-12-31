@@ -10,7 +10,7 @@ answers with every team's roster AS OF day N) and returns it as
 `source="provider_history"`. The backend never writes the table.
 
 Only basketball's lineups are captured. In another sport every finished day is
-read from ESPN's history, once a process: it doesn't change any more.
+read from ESPN's history and kept a while: it doesn't change any more.
 
 Rows are keyed by the provider's ids (league, season, team), so a caller may
 read another team in the SAME league — the opponent — and nothing else: the
@@ -30,7 +30,7 @@ import json
 from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Mapping, Optional
 
 from api.deps import OwnedTeamContext, load_owned_league_info
 from cv_core.errors import BadRequestError, NotFoundError
@@ -48,13 +48,13 @@ from schemas.lineup_snapshots import (
 from cv_core import schedule_service
 from services import espn_trim
 from services.espn_service import EspnService
-from services.lineup_read_service import ParsedLineup, _persist_espn_team_id, parse_espn_lineup
+from services.lineup_read_service import ParsedLineup, _entry_player, _persist_espn_team_id, parse_espn_lineup
 from services.matchup_days import fantasy_today
 from services.providers.identity import nba_ids_by_espn_id
 from services.team_service import TeamService
 from cv_core.espn_vocab import POSITION_MAP
 from cv_core.sports import NBA, Sport
-from services.sports import BASKETBALL, facts_of
+from services.sports import BASKETBALL, SportFacts, facts_of
 
 HISTORY_VIEWS = ["mTeam", "mRoster"]
 MAX_RANGE_DAYS = 31
@@ -141,9 +141,18 @@ def snapshot_from_rows(header: Any, players: Iterable[Any], nba_ids: dict[int, i
     )
 
 
+def _did(payload: Mapping[str, Any], facts: SportFacts, day: date) -> dict[int, Any]:
+    """What each player of the read did that day, by ESPN's id, where the sport reads it there (`sent_by`)."""
+    found = {int(player["id"]): facts.sent_by(player).get(day) for team in payload.get("teams") or []
+             for entry in (team.get("roster") or {}).get("entries") or [] if (player := _entry_player(entry))}
+    return {player_id: row for player_id, row in found.items() if row is not None}
+
+
 def snapshot_from_parsed(parsed: ParsedLineup, ref: LeagueRef, scoring_period_id: int, nba_date: date,
-                         nba_ids: dict[int, int], sport: Sport = NBA) -> LineupSnapshot:
-    """ESPN's per-day history, parsed by the lineup editor's parser, in the snapshot shape."""
+                         nba_ids: dict[int, int], sport: Sport = NBA, did: Optional[Mapping[int, Any]] = None
+                         ) -> LineupSnapshot:
+    """ESPN's per-day history, parsed by the lineup editor's parser, in the snapshot shape. `did` is what
+    ESPN says its players did that day."""
     def called(slot_id: int) -> str:
         return slot_name(slot_id) if sport is NBA else sport.slot_names.get(int(slot_id), str(slot_id))
 
@@ -164,6 +173,9 @@ def snapshot_from_parsed(parsed: ParsedLineup, ref: LeagueRef, scoring_period_id
         )
         for e in parsed.entries
     ]
+    for row in rows:
+        if did and row.player_id in did:
+            row._sent = {nba_date: did[row.player_id]}
     return LineupSnapshot(
         provider=FantasyProvider(ref.provider),
         provider_league_id=ref.provider_league_id,
@@ -268,19 +280,20 @@ async def _history_from_espn(league_info: LeagueInfo, target: date, sides: dict[
             log.info("lineup_history_team_not_in_payload", team_id=team_id, team_name=name)
     espn_ids = sorted({e.player_id for p in parsed_sides for e in p.entries})
     nba_ids = await run_db("lineup_snapshots.nba_ids", facts.player_ids, espn_ids) if espn_ids else {}
+    did = _did(payload, facts, target)
     return {
-        parsed.espn_team_id: snapshot_from_parsed(parsed, ref, scoring_period_id, target, nba_ids, facts.sport)
+        parsed.espn_team_id: snapshot_from_parsed(parsed, ref, scoring_period_id, target, nba_ids, facts.sport, did)
         for parsed in parsed_sides
     }
 
 
-# Lineups of finished days in the sports nobody captures them for: (sport, league, season, day, team)
-_KEPT_DAYS = 4096
+# The newest read lineups of finished days in the sports nobody captures them for: (sport, league, season, day, team)
+_KEPT_DAYS = 512
 _kept: OrderedDict[tuple[str, LeagueRef, date, int], LineupSnapshot] = OrderedDict()
 
 
 async def _finished_day(league_info: LeagueInfo, sides: dict[int, str], day: date) -> dict[int, LineupSnapshot]:
-    """The sides' rosters on a finished day from ESPN's history, read once a process. A read that fails
+    """The sides' rosters on a finished day from ESPN's history, kept once read. A read that fails
     leaves them out, and the caller shows today's roster for them."""
     ref, sport = league_ref(league_info), facts_of(league_info).sport.key
     found = {tid: _kept[sport, ref, day, tid] for tid in sides if (sport, ref, day, tid) in _kept}
