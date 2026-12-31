@@ -4,8 +4,6 @@ Signing in to the iPhone app, from the person's side, and the phones signed in t
 own key: a phone can't let another one in (core/app_keys.py).
 """
 
-from urllib.parse import urlencode
-
 from fastapi import APIRouter, Depends, Path, Request, Response
 
 from api.deps import UserContext, get_db_user
@@ -21,11 +19,11 @@ router = APIRouter(prefix="/app", tags=["app"])
 @router.post("/sign-ins", response_model=AppSignInAllowedResp)
 async def allow_app(req: AppSignInReq, response: Response, user: UserContext = Depends(get_db_user)) -> AppSignInAllowedResp:
     """Let the app that made this challenge in to the caller's account."""
-    code = await run_db("app.allow", app_sign_in.allow, user.user_id, req.challenge, req.name)
+    return_to = await run_db("app.allow", app_sign_in.allow, user.user_id, req.challenge, req.name, req.door)
     response.headers["Cache-Control"] = "no-store"
     return AppSignInAllowedResp(
         status=ApiStatus.SUCCESS, message="Go back to the app",
-        data=AppSignInAllowed(return_to=f"{app_sign_in.RETURN_ADDRESS}?{urlencode({'code': code})}"),
+        data=AppSignInAllowed(return_to=return_to),
     )
 
 
@@ -65,7 +63,8 @@ async def who_is_signed_in(phone: tuple[int, int] = Depends(_this_phone)) -> App
         raise NotFoundError("CV_TOKEN_NOT_FOUND", "That phone is already signed out")
     key, email = found
     return AppMeResp(status=ApiStatus.SUCCESS, message="Signed in",
-                     data=AppMe(user_id=phone[1], email=email, name=key.name, signed_in_at=key.created_at))
+                     data=AppMe(user_id=phone[1], email=email, name=key.name, signed_in_at=key.created_at,
+                                may_move=key.may_move))
 
 
 @router.delete("/me", response_model=BaseResponse)
