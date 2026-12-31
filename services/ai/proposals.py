@@ -805,6 +805,9 @@ async def propose_move(user_id: int, conversation_id: int, team: Any, league_inf
     action: Optional[dict[str, Any]] = None
     if kind == SCHEDULED and add is not None:
         action, _ = await asyncio.gather(_start(team, add, drop, nba_date, bench=args.bench), projected())
+        if action is not None and args.bench and projection is not None:
+            notes.append("The matchup projection counts his game that day, which a player on the bench doesn't score; "
+                         "the chip shows no change.")
     else:
         await projected()
 

@@ -344,6 +344,20 @@ def without_tags(state: LineupState) -> LineupState:
         p.model_copy(update={"injury_status": None}) if p.has_game_today else p for p in state.players]})
 
 
+Verdicts = dict[int, tuple[str, Optional[str]]]                # NBA id -> (our verdict, the one before it)
+
+
+def starters_stand(state: LineupState, verdicts: Optional[Verdicts]) -> tuple[LineupState, Optional[Verdicts]]:
+    """`state` and our `verdicts` with nothing said against a starter whose team plays, so that only one with
+    no game may sit: what the box on the desk's tray promises. Without auto-lineup nobody would put a starter
+    back who is cleared after all. The others keep theirs, the pickup himself among them."""
+    stand = [p for p in state.players if p.has_game_today and p.lineup_slot_id in ACTIVE_SLOT_IDS]
+    ids, known = {p.player_id for p in stand}, {p.nba_player_id for p in stand}
+    players = [p.model_copy(update={"injury_status": None}) if p.player_id in ids else p for p in state.players]
+    left = {nba_id: verdict for nba_id, verdict in (verdicts or {}).items() if nba_id not in known}
+    return state.model_copy(update={"players": players}), left or None
+
+
 # ------------------------------- DB (run in the executor) ------------------------------- #
 
 
@@ -994,7 +1008,8 @@ class ScheduledPickupService:
         him on the bench. ESPN carries a day's lineup into the days after it, so somebody has to put the
         starter who sat back for his own next game. A stream lane's pickup starts where auto-lineup does
         that, and one the owner scheduled where they said so (`start_over_idle`, the box on the desk's
-        tray, which says who sits); any other joins the bench. Raises when the features service can't plan."""
+        tray, which says who sits): then only a starter with no game may, unless auto-lineup is on and
+        its time has come. Any other joins the bench. Raises when the features service can't plan."""
         from services import pre_game   # here: it reads this module's clock
 
         asked, lane = bool(getattr(row, "start_over_idle", False)), getattr(row, "lane_id", None) is not None
@@ -1010,6 +1025,8 @@ class ScheduledPickupService:
             board, verdicts = without_tags(board), None        # auto-lineup is still to come, with the day's own
         else:
             verdicts = await board_verdicts(board, row.nba_date, context=context)
+            if not on.auto_lineup:
+                board, verdicts = starters_stand(board, verdicts)
         planned = await day_plan.plan(board, league_info, day=row.nba_date, verdicts=verdicts,
                                       reaction=row.add_player_id, reaction_on="verdicts", context=context)
         assert planned.reaction is not None

@@ -994,13 +994,19 @@ def test_a_scheduled_pickup_its_owner_ticked_starts_over_an_idle_starter(h, monk
 
 
 @pytest.mark.unit
-def test_on_the_day_without_auto_lineup_the_days_own_tags_and_verdicts_count(h, monkeypatch):
-    embiid = player(EMBIID, "Joel Embiid", PG, team="PHI", game=True).model_copy(update={"injury_status": "OUT"})
+def test_on_the_day_without_auto_lineup_no_starter_with_a_game_may_sit(h, monkeypatch):
+    """The box named a starter with no game, and nobody would put Embiid back if he is cleared. Wemby stays out
+    of the way on the bench: he is out, so the pickup goes before him."""
+    out = {"injury_status": "OUT"}
+    embiid = player(EMBIID, "Joel Embiid", PG, team="PHI", game=True).model_copy(update={**out, "nba_player_id": 202681})
     arrange_full(h, monkeypatch, day_of=True, embiid=embiid)
+    h.after_txn[None].players.append(player(WEMBY, "Victor Wembanyama", BE, team="SAS", game=True).model_copy(update=out))
     h.auto_lineup = False
-    assert execute(h, row(start_over_idle=True), now=ROLLOVER + timedelta(minutes=2)).seated_slot == "UT"
+    assert execute(h, row(start_over_idle=True), now=DEADLINE - timedelta(minutes=30)).seated_slot == "UT"
     board, asked = h.planned[0]
-    assert tags_and_locks(board)[EMBIID] == ("OUT", False) and asked["verdicts"] == {202681: ("out", None)}
+    tags = tags_and_locks(board)
+    assert tags[EMBIID] == (None, False) and tags[WEMBY] == ("OUT", False)
+    assert asked["verdicts"] is None                                # ours said that Embiid is out
 
 
 @pytest.mark.unit

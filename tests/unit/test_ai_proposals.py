@@ -400,6 +400,7 @@ def test_a_scheduled_chip_says_who_sits_for_him_and_starts_him_unless_told_not_t
     assert out[mod.CHIP_KEY]["start"] == {"over": jokic, "bench": bench}
     # The model reads him by his NBA id, like every player
     assert out["start"]["bench"] is bench and out["start"]["over"]["player_id"] == NBA_JOKIC
+    assert any("counts his game that day" in note for note in out["notes"]) is bench    # what the projection takes
     assert "espn" not in str({k: v for k, v in out.items() if k != mod.CHIP_KEY})
 
 
