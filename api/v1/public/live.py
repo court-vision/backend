@@ -7,16 +7,14 @@ No authentication required.
 
 from fastapi import APIRouter, Request
 
-from cv_core.errors import ProviderError, ProviderTimeout
 from core.live_age import live_age_ms
 from cv_core.logging import get_logger
 from core.rate_limit import limiter, PUBLIC_RATE_LIMIT
+from core.responses import respond
 from cv_core.db.models.nba.live_player_stats import LivePlayerStats
 from cv_core.db.models.nba.players import Player
-from pipelines.extractors.nba_api import NBAApiExtractor
 from db.base import db_operation
-from services.games_service import _GAME_STATUS_MAP
-from services.providers.blocking import run_blocking_provider
+from services.games_service import _GAME_STATUS_MAP, GamesService
 from schemas.live import LivePlayersResp, ScoreboardResp
 
 router = APIRouter(prefix="/live", tags=["Live"])
@@ -90,29 +88,20 @@ def get_live_players_today(request: Request) -> dict:
     }
 
 
-@router.get("/scoreboard", response_model=ScoreboardResp)
+@router.get("/scoreboard", response_model=ScoreboardResp, deprecated=True)
 @limiter.limit(PUBLIC_RATE_LIMIT)
 async def get_live_scoreboard(request: Request) -> dict:
     """
-    Get the current NBA scoreboard with live game statuses.
+    Going away: `GET /v1/games/{date}` says all of this and more, and no client of ours asks here.
 
-    Returns each active game's status, period, and game clock.
-    Hits NBA's live CDN directly — reflects near-real-time game state.
+    Each of today's games with its status, period and game clock.
     """
     game_date = _get_nba_date()
-    log.debug("live_scoreboard_request", game_date=str(game_date))
-
-    extractor = NBAApiExtractor()
-    try:
-        games = await run_blocking_provider(
-            "nba", "scoreboard", extractor.get_scoreboard_games, game_date
-        )
-    except ProviderTimeout:
-        raise
-    except Exception as exc:
-        # The NBA CDN is a provider like ESPN/Yahoo: a 502 the frontend treats as retryable
-        log.warning("live_scoreboard_error", error=type(exc).__name__, detail=str(exc)[:200])
-        raise ProviderError("nba", "NBA scoreboard unavailable — retry in a minute") from exc
+    slate = await GamesService.get_games_on_date(game_date)
+    if slate.data is None:
+        return respond(slate)
+    statuses = {word: number for number, word in _GAME_STATUS_MAP.items()}
+    games = [game for game in slate.data.games if game.game_id]
 
     return {
         "status": "success",
@@ -122,13 +111,13 @@ async def get_live_scoreboard(request: Request) -> dict:
             "game_count": len(games),
             "games": [
                 {
-                    "game_id": g["game_id"],
-                    "game_status": g["game_status"],
-                    "game_status_label": _GAME_STATUS_MAP.get(g["game_status"], "unknown"),
-                    "period": g["period"],
-                    "game_clock": g["game_clock"],
+                    "game_id": game.game_id,
+                    "game_status": statuses.get(game.status, 1),
+                    "game_status_label": game.status,
+                    "period": game.period,
+                    "game_clock": game.game_clock,
                 }
-                for g in games
+                for game in games
             ],
         },
     }
