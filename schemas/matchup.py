@@ -40,6 +40,32 @@ class CategoryTeamScore(ApiModel):
     live_adjusted: bool = False
 
 
+class StatUse(ApiModel):
+    """What a side has used of a stat its league limits."""
+    before: float                          # on the matchup's days before today
+    today: float = 0.0                     # so far: a start does once the game has begun
+
+
+class MatchupLimit(ApiModel):
+    """The most of a stat a side may use in the matchup: a baseball league's starts. A day that begins with
+    all of it used counts no more of it."""
+    stat: str                              # by his sport's key: "gs"
+    label: str
+    most: float
+    you: StatUse
+    opponent: StatUse
+
+
+class MatchupMinimum(ApiModel):
+    """The least of a stat a side needs in the matchup: a baseball league's innings, in outs."""
+    stat: str
+    label: str
+    least: float
+    you: float                             # so far, today's included
+    opponent: float
+    loses: list[str]                       # the categories a side that ends short of it loses
+
+
 # ------------------------------- Matchup Data Models ------------------------------- #
 
 class MatchupPlayerResp(ApiModel):
@@ -99,6 +125,8 @@ class MatchupData(ApiModel):
     # False when the pricing engine couldn't price a points league's rosters (Rust plan step 7e):
     # the projected scores are then only the scores so far, and the winner and margin follow them
     projection_available: bool = True
+    limit: Optional[MatchupLimit] = None       # None where the league has none
+    minimum: Optional[MatchupMinimum] = None
 
 
 # ------------------------------- Request/Response Models ------------------------------- #
@@ -166,11 +194,14 @@ class PlayerLiveStats(ApiModel):
 class LiveMatchupPlayer(MatchupPlayerResp):
     """MatchupPlayerResp extended with live game stats (None if no game today)."""
     live: Optional[PlayerLiveStats] = None
-    # His game of this lineup day, as DailyMatchupPlayerStats has it, where the day is a week (football's).
-    # A basketball player's is on the night's slate (GET /v1/games/{date}), so it isn't read again here.
+    # His game of this lineup day, as DailyMatchupPlayerStats has it, in every sport but basketball: a
+    # basketball player's is on the night's slate (GET /v1/games/{date}), so it isn't read again here.
     opponent: Optional[str] = None
     game_time_et: Optional[str] = None
     game_date: Optional[str] = None
+    starts: bool = False                   # he is named to start it, or did: baseball's pitchers
+    # The share of today he has still to play once his team has started, where his live line doesn't say it
+    _left: Optional[float] = PrivateAttr(default=None)
 
 
 class LiveMatchupTeam(ApiModel):
@@ -206,6 +237,8 @@ class LiveMatchupData(ApiModel):
     # older than this one (services/matchup_hold.py).
     provider_read_ms: Optional[int] = None
     projection_available: bool = True   # as MatchupData's: False when the engine couldn't price it
+    limit: Optional[MatchupLimit] = None
+    minimum: Optional[MatchupMinimum] = None
 
 
 class LiveMatchupResp(BaseResponse):
@@ -253,6 +286,8 @@ class DailyMatchupPlayerStats(ApiModel):
     fta: Optional[int] = None
     # As PlayerLiveStats': his line in every sport but basketball
     stats: Optional[dict[str, float]] = None
+    starts: bool = False                       # as LiveMatchupPlayer's
+    over_limit: bool = False                   # his start came with the league's limit used up: it counts nothing
 
 
 class DailyMatchupFuturePlayer(ApiModel):
@@ -266,6 +301,7 @@ class DailyMatchupFuturePlayer(ApiModel):
     opponent: Optional[str] = None             # e.g., "vs LAL" or "@ BOS"
     game_time_et: Optional[str] = None         # e.g., "19:30"
     game_date: Optional[str] = None            # as DailyMatchupPlayerStats'
+    starts: bool = False
     injured: bool
     injury_status: Optional[str] = None
 

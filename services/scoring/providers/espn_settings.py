@@ -5,9 +5,15 @@ Category-league fields are parsed defensively: unknown stat ids are reported in
 `unsupported`, and a missing `cumulativeScore` yields None.
 """
 
+from collections import Counter
+from collections.abc import Mapping
+from dataclasses import replace
 from typing import Any
 
-from services.scoring.models import CategoryDef, CategoryTeamScoreData, LeagueSettings
+from services.scoring.categories import CategoryScoring
+from services.scoring.models import (
+    CategoryComparisonData, CategoryDef, CategoryItemResult, CategoryTeamScoreData, LeagueSettings,
+)
 from cv_core.espn_vocab import ESPN_SCORING_TYPES, STATS_MAP
 from cv_core.sports import NBA, Sport
 from cv_core.sports.scoring import category_totals, rate_parts, read_points
@@ -17,7 +23,7 @@ ESPN_SCORING_TYPE_MAP: dict[str, tuple[str, str | None]] = ESPN_SCORING_TYPES
 
 
 def _stat_name(sport: Sport, stat_id: int) -> str:
-    return STATS_MAP.get(str(stat_id), "?") if sport is NBA else "?"
+    return STATS_MAP.get(str(stat_id), "?") if sport is NBA else sport.unread_stats.get(stat_id, "?")
 
 
 def _read_categories(sport: Sport, items: list[dict]) -> tuple[list[CategoryDef], list[int]]:
@@ -132,6 +138,23 @@ def parse_espn_settings(payload: dict[str, Any], sport: Sport = NBA) -> LeagueSe
         unsupported=unsupported,
         warnings=warnings,
     )
+
+
+def espn_comparison(you: Mapping[str, Any], opponent: Mapping[str, Any], categories: CategoryScoring,
+                    sport: Sport) -> CategoryComparisonData:
+    """A finished matchup's categories as ESPN settled them: a side short of the league's innings has lost
+    its pitching whatever its totals say."""
+    nothing = CategoryTeamScoreData(totals={})
+    cmp = categories.compare(*((parse_espn_category_score(side, sport) or nothing).totals for side in (you, opponent)))
+    sent = (you.get("cumulativeScore") or {}).get("scoreByStat") or {}
+
+    def winner(item: CategoryItemResult) -> str:
+        result = (sent.get(str(sport.stats[item.key].espn_id)) or {}).get("result")
+        return {"WIN": "you", "LOSS": "opp", "TIE": "tie"}.get(result or "", item.winner)
+
+    items = [replace(item, winner=winner(item)) for item in cmp.items]
+    count = Counter(item.winner for item in items)
+    return CategoryComparisonData(items=items, wins=count["you"], losses=count["opp"], ties=count["tie"])
 
 
 def parse_espn_category_score(team_matchup: dict[str, Any], sport: Sport = NBA) -> CategoryTeamScoreData | None:

@@ -133,6 +133,17 @@ def empty_matchup_pairs():
     clear()
 
 
+@pytest.fixture(autouse=True)
+def no_kept_lineups():
+    """Finished days read from ESPN's history are kept per process (services.lineup_snapshot_service)."""
+    import sys
+
+    yield
+    module = sys.modules.get("services.lineup_snapshot_service")
+    if module is not None:
+        module._kept.clear()
+
+
 # ---- The stored live projection ----
 
 @pytest.fixture(autouse=True)

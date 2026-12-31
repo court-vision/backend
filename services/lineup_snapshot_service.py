@@ -9,6 +9,9 @@ same day live from ESPN's own per-day history (`?scoringPeriodId=N`, which
 answers with every team's roster AS OF day N) and returns it as
 `source="provider_history"`. The backend never writes the table.
 
+Only basketball's lineups are captured. In another sport every finished day is
+read from ESPN's history, once a process: it doesn't change any more.
+
 Rows are keyed by the provider's ids (league, season, team), so a caller may
 read another team in the SAME league — the opponent — and nothing else: the
 query always carries the owner's league key, and a foreign team id is simply
@@ -22,7 +25,9 @@ stays the final word for the live history read.
 
 from __future__ import annotations
 
+import asyncio
 import json
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import date, timedelta
 from typing import Any, Iterable, Optional
@@ -269,6 +274,31 @@ async def _history_from_espn(league_info: LeagueInfo, target: date, sides: dict[
     }
 
 
+# Lineups of finished days in the sports nobody captures them for: (sport, league, season, day, team)
+_KEPT_DAYS = 4096
+_kept: OrderedDict[tuple[str, LeagueRef, date, int], LineupSnapshot] = OrderedDict()
+
+
+async def _finished_day(league_info: LeagueInfo, sides: dict[int, str], day: date) -> dict[int, LineupSnapshot]:
+    """The sides' rosters on a finished day from ESPN's history, read once a process. A read that fails
+    leaves them out, and the caller shows today's roster for them."""
+    ref, sport = league_ref(league_info), facts_of(league_info).sport.key
+    found = {tid: _kept[sport, ref, day, tid] for tid in sides if (sport, ref, day, tid) in _kept}
+    missing: dict[Optional[int], Optional[str]] = {tid: name for tid, name in sides.items() if tid not in found}
+    if missing:
+        try:
+            read = await _history_from_espn(league_info, day, missing)
+        except Exception as exc:  # a failed history read must not take the day down
+            log.warning("lineup_history_read_failed", date=str(day), error=str(exc))
+            return found
+        for tid, lineup in read.items():
+            _kept[sport, ref, day, tid] = lineup
+        while len(_kept) > _KEPT_DAYS:
+            _kept.popitem(last=False)
+        found |= read
+    return found
+
+
 # ------------------------------- the service ------------------------------- #
 
 
@@ -369,11 +399,11 @@ class LineupSnapshotService:
         """
         if not targets:
             return {}
+        if facts_of(league_info) is not BASKETBALL:     # none is stored, and the rows don't say their sport
+            return dict(zip(targets, await asyncio.gather(*(_finished_day(league_info, sides, day) for day in targets))))
         ref = league_ref(league_info)
         team_ids = [tid for tid in sides if tid is not None]
-        # Only basketball's lineups are stored, and the stored rows don't say their sport
-        stored = (await run_db("lineup_snapshots.matchup", _load_snapshots, ref, team_ids, list(targets))
-                  if facts_of(league_info) is BASKETBALL else {})
+        stored = await run_db("lineup_snapshots.matchup", _load_snapshots, ref, team_ids, list(targets))
         found: dict[date, dict[int, LineupSnapshot]] = {d: {} for d in targets}
         for (tid, day), snap in stored.items():
             found.setdefault(day, {})[tid] = snap

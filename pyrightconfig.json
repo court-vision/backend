@@ -43,6 +43,7 @@
     "services/optimizer_client.py",
     "services/providers/writers.py",
     "services/sample_week",
+    "services/scoring/limits.py",
     "services/steering.py",
     "services/stream_lane_service.py",
     "services/stream_rank.py",

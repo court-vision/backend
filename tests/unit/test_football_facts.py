@@ -22,7 +22,8 @@ from services.providers.vocab import espn_injury_status
 from services.scoring.providers.espn_settings import parse_espn_settings
 from services.scoring.resolver import resolve_scoring
 from services.sports import BASKETBALL, FOOTBALL, facts_for, facts_of
-from services.sports.football import Football, WeekLine, _share_left, _status
+from services.sports.espn import StatRow
+from services.sports.football import Football, _share_left, _status
 from tests import football_league as fl
 
 pytestmark = pytest.mark.unit
@@ -142,9 +143,9 @@ def test_a_matchup_can_turn_on_a_hundredth():
 def test_a_week_is_worth_what_espn_counted_and_else_what_we_count():
     scoring = resolve_scoring(league())
     line = {"rec": 6, "rec_yds": 60}
-    assert FOOTBALL.points(WeekLine(103, line), scoring, "WR") == 9.0
-    assert FOOTBALL.points(WeekLine(103, line), scoring, "TE") == 12.0             # paid a full point for a catch
-    assert FOOTBALL.points(WeekLine(103, line, official=12.5), scoring, "TE") == 12.5
+    assert FOOTBALL.points(StatRow(103, line), scoring, "WR") == 9.0
+    assert FOOTBALL.points(StatRow(103, line), scoring, "TE") == 12.0             # paid a full point for a catch
+    assert FOOTBALL.points(StatRow(103, line, official=12.5), scoring, "TE") == 12.5
 
 
 # ---- the league's settings, and a lineup -------------------------------------------------------
@@ -238,7 +239,8 @@ def test_the_live_matchup_lays_the_week_over_the_last_one(espn):
 
 
 def test_finished_weeks_come_from_espns_schedule():
-    weeks = past_week_service.scheduled_finals(fl.payload(), 1, FOOTBALL)
+    weeks = past_week_service.scheduled_finals(past_week_service.scheduled(fl.payload(), 1, FOOTBALL),
+                                               resolve_scoring(league()), FOOTBALL)
     assert [w.matchup_period for w in weeks] == list(range(1, 15))              # the round under way isn't one
     first, last = weeks[0], weeks[-1]
     assert (first.start_date, first.end_date, first.days, first.opponent_team_name) == ("2026-09-08", "2026-09-08", 1, "Third")

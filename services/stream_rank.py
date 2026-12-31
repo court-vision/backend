@@ -39,7 +39,7 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, timedelta
-from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Optional, Sequence, TypedDict
 
 from typestry import Route, features
 
@@ -48,6 +48,7 @@ from db.base import run_db
 from schemas.lineup_editor import LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from services import fantasy_client
+from services.scoring.limits import board_limit, staff
 from services.sports import facts_for, facts_of
 from services.daily_actions_service import (
     MIN_SAMPLE_GAMES,
@@ -95,6 +96,17 @@ def _players(streamers: Sequence[StreamerPlayerResp]) -> list[features.StreamFre
     return [{"espn_id": s.player_id, "nba_id": s.nba_player_id, "game_days": list(s.game_days),
              "value": None, "free_agent": s.acquisition_status == "free_agent",
              "default_position": s.default_position_id} for s in streamers]
+
+
+class _Limited(TypedDict, total=False):
+    limit: Optional[features.LimitAhead]
+    staff: list[features.StaffIn]
+
+
+def _limited(state: Optional[LineupState]) -> _Limited:
+    """The league's limit and whose starts it is kept for; nothing where it has none."""
+    limit = board_limit(state) if state is not None else None
+    return {} if limit is None else {"limit": limit, "staff": staff(state)}
 
 
 # A free agent as the service listed him
@@ -174,10 +186,11 @@ async def _league_scoring(league_info: Any, team_id: Optional[int], ctx: Mapping
 
 async def rank(streamers: list[StreamerPlayerResp], league_info: Any, *, team_id: Optional[int], mode: StreamerMode,
                start: date, today: date, on_day: date, target_day: Optional[int], value_kind: str,
-               context: Optional[Mapping[str, Any]] = None) -> Ranked:
+               state: Optional[LineupState] = None, context: Optional[Mapping[str, Any]] = None) -> Ranked:
     """The list priced and ordered by the service (see the module docstring).
     `on_day` is the day the list is for (a day's list: `start` + `target_day`); `value_kind` what the
-    list's stored values measure."""
+    list's stored values measure. `state` is the team's board in a league that limits a stat, where a pickup
+    is worth what he adds to the best use of what is left of it."""
     if not streamers:
         return Ranked([], None)
     ctx = {"players": len(streamers), "mode": mode.value, "team_id": team_id, **(context or {})}
@@ -187,7 +200,7 @@ async def rank(streamers: list[StreamerPlayerResp], league_info: Any, *, team_id
     body: features.StreamRequest = {
         "mode": "daily" if daily else "week", "start": start.isoformat(), "today": today.isoformat(),
         "on_day": on_day.isoformat(), "target_day": target_day if daily else None, **scoring,
-        "players": _players(streamers), "swap": None}
+        "players": _players(streamers), "swap": None, **_limited(state)}
     answer = await _ask(features.STREAMERS_RANK, body, ctx, lambda a: read_list(a, streamers))
     return Ranked(_apply(read_list(answer, streamers)), _as_of(answer))
 
@@ -266,7 +279,7 @@ async def swap(state: LineupState, pool: StreamerData, league_info: Any, *, team
     body: features.StreamRequest = {
         "mode": "daily", "start": pool.start_date.isoformat(), "today": facts_of(league_info).today().isoformat(),
         "on_day": on_day.isoformat(), "target_day": pool.target_day, **scoring,
-        "players": _players(pool.streamers), "swap": ask}
+        "players": _players(pool.streamers), "swap": ask, **_limited(state)}
     season = evidence.season if evidence is not None else {}
     answer = await _ask(features.STREAMERS_RANK, body, ctx, lambda a: read_swap(a, pool.streamers, state, ask, season))
     found = read_swap(answer, pool.streamers, state, ask, season)

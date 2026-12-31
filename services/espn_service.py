@@ -7,13 +7,14 @@ from cv_core.errors import BadRequestError
 from cv_core.logging import get_logger
 from cv_core.sports import NBA, Sport, get_sport
 from db.base import run_db
-from services import espn_trim, player_lines_service
+from services import espn_trim
 from cv_core.espn_vocab import find_espn_team
 from services.matchup_days import comparison_to_schema
 from services.providers.http import provider_get
 from services.providers.vocab import espn_injury_status
 from services.player_value_service import PlayerValueService
-from services.scoring.models import CategoryTeamScoreData, StatLine
+from services.scoring.limits import least_of, matchup_limit, matchup_minimum, most_of, so_far, used_today
+from services.scoring.models import CategoryTeamScoreData, Counts
 from services.scoring.providers.espn_settings import parse_espn_category_score
 from services.scoring.resolver import ResolvedScoring, resolve_scoring
 from services.sports import facts_for
@@ -163,7 +164,7 @@ class EspnService:
     async def fetch_league(
         league_info: LeagueInfo, views: list[str], *, expect_key: str = "teams",
         scoring_period_id: Optional[int] = None,
-        roster_for: Optional[Sequence[int]] = None,
+        roster_for: Optional[Sequence[int]] = None, headers: Optional[Mapping[str, str]] = None,
     ) -> dict:
         """One authenticated read of the league endpoint with the given ESPN views.
 
@@ -175,6 +176,7 @@ class EspnService:
         `roster_for` limits mRoster to those ESPN team ids (`services.espn_trim`):
         the other teams come back without `roster`, and so does every team when an
         id is not in the league, which the caller checks with `rosters_included`.
+        `headers` carries a filter of the schedule (`services.espn_trim`).
         """
         params: dict = {'view': list(views)}
         if scoring_period_id:
@@ -187,6 +189,7 @@ class EspnService:
             params=params,
             cookies=EspnService._cookies(league_info),
             expect_key=expect_key,
+            **({"headers": dict(headers)} if headers else {}),
         )
 
     @staticmethod
@@ -563,7 +566,7 @@ class EspnService:
         # Terminal panels navigate by NBA player ID; ESPN rosters carry ESPN's.
         nba_ids = prices.nba_ids if prices is not None else await run_db("espn.matchup_nba_ids", facts.player_ids, espn_ids)
         # A category league's projected comparison adds each player's average line for each of his games left
-        averages = await run_db("espn.matchup_averages", player_lines_service.averages, list(nba_ids.values()),
+        averages = await run_db("espn.matchup_averages", facts.averages, list(nba_ids.values()),
                                 WINDOW_DAYS.get(avg_window)) if scoring.is_categories else {}
 
         def build_roster(team_data: dict) -> tuple[list[MatchupPlayerResp], float, list]:
@@ -589,7 +592,7 @@ class EspnService:
                 injury_status = player_data.get('injuryStatus')
 
                 nba_id = nba_ids.get(player_id)
-                avg_line = averages.get(nba_id, StatLine()) if nba_id is not None else StatLine()
+                avg_line = averages.get(nba_id) if nba_id is not None else None
                 # His price off the pricing engine; one it doesn't price counts nothing
                 priced = prices.priced.get(player_id) if prices is not None else None
                 per_game = priced.per_game if priced is not None else None
@@ -607,7 +610,10 @@ class EspnService:
                     counts_toward_projection = lineup_slot_id in sport.active_slot_ids
                 if counts_toward_projection:
                     projected_total += left
-                proj_inputs.append((avg_line, games_remaining, counts_toward_projection))
+                if avg_line is not None:
+                    # only what counts in his slot, where he has one that counts
+                    line = Counts(sport.counted(avg_line, lineup_slot_id)) if isinstance(avg_line, Counts) else avg_line
+                    proj_inputs.append((line, games_remaining, counts_toward_projection))
 
                 player = MatchupPlayerResp(
                     player_id=player_id,
@@ -700,6 +706,12 @@ class EspnService:
             projection_available=prices is not None or scoring.is_categories,
         )
 
+        most, least = most_of(league_settings, sport), least_of(league_settings, sport)
+        if most is not None and span is not None:
+            matchup_data.limit = matchup_limit(most, sport, len(facts.days(*span)), (our_side, opponent_side),
+                                               [used_today(facts, side, today, most.stat) for side in (our_roster, opponent_roster)])
+        if least is not None and scoring.is_categories:
+            matchup_data.minimum = matchup_minimum(least, scoring, (so_far(your_cat, least.stat), so_far(opp_cat, least.stat)))
         matchup_data.your_team._settled = our_settled
         matchup_data.opponent_team._settled = opponent_settled
         return MatchupResp(

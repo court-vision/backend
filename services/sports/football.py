@@ -6,47 +6,17 @@ season's year and ESPN's week, and the calendar takes one to the other. A player
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
-from datetime import date, datetime, time, timedelta, timezone
-from typing import TYPE_CHECKING, Any, Optional
+from collections.abc import Iterable, Sequence
+from dataclasses import replace
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Optional
 
 from cv_core.nba_calendar import EASTERN
 from cv_core.sports import NFL
-from services.sports.base import GameOn, Resolve, SportFacts
+from services.sports.base import GameOn
+from services.sports.espn import STATUS, EspnSport, ProGame, StatRow
 
-if TYPE_CHECKING:
-    from services.scoring.resolver import ResolvedScoring
-
-STATUS = {1: "scheduled", 2: "in_progress", 3: "final"}
 QUARTER_S = 15 * 60
-
-
-@dataclass(frozen=True)
-class FootballGame:
-    home_team_id: str
-    away_team_id: str
-    game_date: date                 # of the kickoff, Eastern
-    start_time_et: Optional[time]
-    status: str
-    game_status: int                # the same by its number, as a live line has it
-    period: Optional[int] = None
-    clock: Optional[str] = None
-
-
-@dataclass(frozen=True)
-class WeekLine:
-    """What a player did in a week, by our stat keys, and how his game stands."""
-
-    player_id: int
-    line: Mapping[str, float] = field(default_factory=dict)
-    official: Optional[float] = None        # his points as ESPN counted them in this league
-    game_status: int = 1
-    period: Optional[int] = None
-    game_clock: Optional[str] = None
-    last_updated: Optional[datetime] = None
-
-
 #: Long enough for one that went to overtime
 SURELY_OVER = timedelta(hours=4)
 
@@ -58,7 +28,7 @@ def _status(game: Any, now: datetime) -> int:
     return 3 if now - game.kickoff_at > SURELY_OVER else 2
 
 
-def _share_left(game: FootballGame) -> float:
+def _share_left(game: ProGame) -> float:
     """The share of a game that has started still to play, on its quarter and clock; overtime counts as
     none, and a half when it has no clock."""
     if game.game_status == 3:
@@ -73,36 +43,15 @@ def _share_left(game: FootballGame) -> float:
     return min(left / (4 * QUARTER_S), 1.0)
 
 
-class Football(SportFacts):
+class Football(EspnSport):
     sport = NFL
-    score_views = ("mMatchupScore",)
+    split = 1
     surely_over = SURELY_OVER
     score_decimals = 2
 
     def day_name(self, day: date) -> str:
         week = self.period_of(day)
         return f"Wk {week}" if week is not None else super().day_name(day)
-
-    def sent_by(self, player: Mapping[str, Any]) -> dict[date, Any]:
-        """ESPN sends every rostered player's week with the league, and it moves with the games:
-        `statSourceId` 0 is what happened, `statSplitTypeId` 1 a week, `appliedTotal` its points there."""
-        return {
-            self.day_of(int(s["scoringPeriodId"])): WeekLine(
-                int(player["id"]), self.sport.espn_line(s["stats"]), s.get("appliedTotal"))
-            for s in player.get("stats") or ()
-            if s.get("statSourceId") == 0 and s.get("statSplitTypeId") == 1 and s.get("scoringPeriodId") and s.get("stats")
-            and s.get("seasonId") in (None, int(self.calendar.season))
-        }
-
-    def settled(self, side: Mapping[str, Any], period: Optional[int]) -> Optional[float]:
-        if period is None:
-            return None
-        by_week = side.get("pointsByScoringPeriod") or {}
-        return round(sum(float(points or 0) for week, points in by_week.items() if int(week) < period), 2)
-
-    def scored(self, side: Mapping[str, Any], period: Optional[int]) -> Optional[float]:
-        by_week = side.get("pointsByScoringPeriod") or {}
-        return round(float(by_week.get(str(period)) or 0), 2)
 
     def _weeks(self, days: Sequence[date]) -> dict[tuple[int, int], date]:
         """(season, week) -> lineup day, of the days that are in a season."""
@@ -123,7 +72,7 @@ class Football(SportFacts):
             for g in Game.select().where((Game.season == season) & (Game.week == week)).order_by(Game.kickoff_at, Game.id):
                 kickoff = g.kickoff_at.astimezone(EASTERN)
                 status = _status(g, now)
-                out.setdefault(day, []).append(FootballGame(
+                out.setdefault(day, []).append(ProGame(
                     g.home_team, g.away_team, kickoff.date(), kickoff.time().replace(tzinfo=None),
                     STATUS[status], status, g.period, g.clock))
         return out
@@ -132,18 +81,10 @@ class Football(SportFacts):
         return {team: _share_left(g) for g in self.games_on(day) if g.game_status > 1
                 for team in (g.home_team_id, g.away_team_id)}
 
-    def resolver(self, roster: Iterable[Any]) -> Resolve:
-        return lambda player: player.player_id
-
-    def player_ids(self, espn_ids: list[int]) -> dict[int, int]:
-        return {i: i for i in espn_ids}
-
-    def named(self, espn_ids: Sequence[int]) -> dict[int, tuple[Optional[int], str]]:
+    def _names(self, ids: Sequence[int]) -> dict[int, str]:
         from cv_core.db.models.nfl import Player
 
-        if not espn_ids:
-            return {}
-        return {r.id: (r.id, r.name) for r in Player.select(Player.id, Player.name).where(Player.id.in_(list(espn_ids)))}
+        return dict(Player.select(Player.id, Player.name).where(Player.id.in_(list(ids))).tuples())
 
     def box_scores(self, ids: Sequence[int], days: Sequence[date]) -> dict[tuple[int, date], Any]:
         from cv_core.db.models.nfl import PlayerWeek
@@ -155,7 +96,7 @@ class Football(SportFacts):
             for p in PlayerWeek.select().where(
                 (PlayerWeek.season == season) & (PlayerWeek.week == week) & PlayerWeek.player_id.in_(list(ids))
             ):
-                rows[(p.player_id, day)] = WeekLine(p.player_id, p.line)
+                rows[(p.player_id, day)] = StatRow(p.player_id, p.line)
         return rows
 
     def live_rows(self, roster: Iterable[Any], day: date) -> dict[int, Any]:
@@ -167,17 +108,6 @@ class Football(SportFacts):
             row, game = lines.get((p.player_id, day)), games.get(p.team)
             if game is None or game.game_status < 2 or (row is None and game.game_status == 3):
                 continue
-            row = row or WeekLine(p.player_id)              # he hasn't done anything yet
+            row = row or StatRow(p.player_id)              # he hasn't done anything yet
             out[p.player_id] = replace(row, game_status=game.game_status, period=game.period, game_clock=game.clock)
         return out
-
-    def points(self, row: Any, scoring: ResolvedScoring, position: Optional[str]) -> float:
-        """ESPN's own count where it sent one. Ours is near it: a league can pay for what a line doesn't
-        hold, such as the yards of a field goal."""
-        return round(row.official if row.official is not None else scoring.points.points(row.line, position), 2)
-
-    def columns(self, row: Any) -> Mapping[str, Any]:
-        return {"stats": dict(row.line)}
-
-    def live_columns(self, row: Any) -> Mapping[str, Any]:
-        return {"stats": dict(row.line)}

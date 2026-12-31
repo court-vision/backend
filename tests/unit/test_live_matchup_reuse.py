@@ -80,7 +80,7 @@ class Desk:
             if fn.__name__ == "_baseline_snapshot":
                 return None
             if fn.__name__ == "_live_rows":
-                return dict(self.lines)
+                return dict(self.lines), {}
             assert fn.__name__ == "resolve_scoring_for_team"
             return resolve_scoring(None)
 

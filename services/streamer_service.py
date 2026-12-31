@@ -12,10 +12,12 @@ from schemas.common import ApiStatus, LeagueInfo
 from services.providers import get_provider_adapter
 from services.player_value_service import PlayerValueService
 from db.base import run_db
+from services.scoring.limits import most_of
 from services.sports import BASKETBALL, facts_of
 from cv_core.season_calendar import back_to_back_pairs
 
 if TYPE_CHECKING:
+    from schemas.lineup_editor import LineupState
     from services.league_reader import LeagueNow
 
 
@@ -29,10 +31,10 @@ class StreamerService:
         league's values are None here: the features service scores its pool (`_values`), and no
         database thread waits on that."""
         scoring = PlayerValueService.scoring_for(league_info, team_id)
-        if scoring.is_categories:
-            return scoring, None
         if facts_of(league_info) is not BASKETBALL:
             return scoring, {}          # no averages of our own
+        if scoring.is_categories:
+            return scoring, None
         return scoring, PlayerValueService.avg_points_for(
             scoring, **adapter.player_value_keys(free_agents), days=avg_days
         )
@@ -51,6 +53,21 @@ class StreamerService:
                 scoring, **adapter.player_value_keys(free_agents), days=avg_days, caller="streamers"
             )
         return PlayerValueService.value_kind_for(scoring), values
+
+    @staticmethod
+    async def _limited_board(league_info, team_id, league_now) -> "Optional[LineupState]":
+        """The team's own board, read only where the league limits a stat: a pickup's starts are worth what
+        they add to the team's own."""
+        from services.league_service import LeagueService
+        from services.lineup_read_service import LineupReadService
+
+        sport = facts_of(league_info).sport
+        if team_id is None or not sport.player_kinds:
+            return None
+        league = await run_db("streamers.league", LeagueService.get_league_for_league_info, league_info)
+        if league is None or most_of(league.raw_settings, sport) is None:
+            return None
+        return await LineupReadService.read(team_id, league_info, with_values=False, league_now=league_now)
 
     @staticmethod
     def _get_daily_b2b_metrics(game_days: list[int], pickup_day: int) -> tuple[bool, int]:
@@ -249,10 +266,11 @@ class StreamerService:
             # The list priced and ordered by the pricing engine, on the features service: what one
             # pickup is expected to score ("Facts in Python, processing in Rust", step 4b;
             # services/stream_rank.py). Raises when the service can't answer (step 7c)
+            state = await StreamerService._limited_board(league_info, team_id, league_now)
             ranked = await stream_rank.rank(
                 streamers, league_info, team_id=team_id, mode=mode, start=start_date, today=today,
                 on_day=effective_date, target_day=target_day if mode == StreamerMode.DAILY else None,
-                value_kind=value_kind, context={"caller": "streamers"},
+                value_kind=value_kind, state=state, context={"caller": "streamers"},
             )
             streamers, live_as_of = ranked.streamers, ranked.as_of
 

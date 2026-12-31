@@ -16,7 +16,8 @@ from services.matchup_days import (
     nba_today as _nba_today,
     score_stat_row,
 )
-from services.scoring.models import CategoryTeamScoreData, StatLine
+from services.scoring.limits import so_far, used_in
+from services.scoring.models import CategoryTeamScoreData, sum_lines
 from services.scoring.resolver import resolve_scoring_for_team
 from services.sports import BASKETBALL, SportFacts, facts_for, facts_of
 from schemas.matchup import CategoryTeamScore
@@ -24,7 +25,9 @@ from services.providers import get_provider_adapter
 from services.matchup_history_service import MatchupHistoryService
 from services.team_service import TeamService
 from schemas.matchup import (
+    MatchupLimit,
     MatchupResp,
+    StatUse,
     LiveMatchupResp,
     LiveMatchupData,
     LiveMatchupTeam,
@@ -82,14 +85,25 @@ class MatchupService(MatchupHistoryService):
         )
 
     @staticmethod
-    def _live_rows(sport: Sport, roster: list, overlay_date) -> dict:
-        """The live line of each rostered player who has one, by the provider's id for him."""
-        return facts_for(sport).live_rows(roster, overlay_date)
+    def _live_rows(sport: Sport, roster: list, overlay_date) -> tuple[dict, dict[int, float]]:
+        """The live line of each rostered player who has one, and the share of the day each has still to
+        play (`SportFacts.work_left`), by the provider's id for him."""
+        facts = facts_for(sport)
+        rows = facts.live_rows(roster, overlay_date)
+        return rows, facts.work_left(roster, overlay_date, rows)
 
     @staticmethod
-    def _games_by_team(facts: SportFacts, day: date_type) -> dict:
-        """Each team's game of a lineup day."""
-        return index_games(facts.games_on(day))[1]
+    def _games_by_team(facts: SportFacts, day: date_type) -> tuple[dict, set[int]]:
+        """Each team's game of a lineup day, and who is named to start one."""
+        return index_games(facts.games_on(day))[1], facts.starters([day]).get(day, set())
+
+    @staticmethod
+    def _under_limit(facts: SportFacts, limit: MatchupLimit, use: StatUse, rows: list) -> tuple[list, StatUse]:
+        """A side's live rows that count under its league's limit, and what they use of it: with none left
+        at the day's start, a start isn't one of them."""
+        if use.before >= limit.most:
+            rows = [(row, position) for row, position in rows if not facts.line(row).get(limit.stat)]
+        return rows, StatUse(before=use.before, today=used_in((facts.line(row) for row, _ in rows), limit.stat))
 
     @staticmethod
     async def get_matchup_by_team_id(
@@ -267,14 +281,15 @@ class MatchupService(MatchupHistoryService):
 
         scoring = await run_db("matchups.resolve_live_scoring", resolve_scoring_for_team, team_id)
         sport = scoring.sport
-        found = await run_db(
+        found, work_left = await run_db(
             "matchups.live_stats", MatchupService._live_rows, sport,
             [*matchup.data.your_team.roster, *matchup.data.opponent_team.roster], overlay_date,
-        ) if include_live else {}
+        ) if include_live else ({}, {})
         facts = facts_for(sport)
         day = facts.today()
-        games = (await run_db("matchups.live_games", MatchupService._games_by_team, facts, day)
-                 if sport.lineup_period == "week" else {})
+        games, starters = (await run_db("matchups.live_games", MatchupService._games_by_team, facts, day)
+                           if facts is not BASKETBALL else ({}, set()))
+        limit = matchup.data.limit
         live_rows: dict[int, object] = {}   # roster player_id -> live stat row (for scoring)
 
         def build_live_roster(roster) -> list[LiveMatchupPlayer]:
@@ -283,6 +298,7 @@ class MatchupService(MatchupHistoryService):
                 stat = found.get(p.player_id)
                 live_overlay = None
                 if stat:
+                    stat = facts.counted(stat, sport.slot_ids.get(p.lineup_slot))
                     live_rows[p.player_id] = stat
                     # Read-side staleness defense: if game_status is still 2
                     # but last_updated is older than 90 minutes, treat as final.
@@ -306,12 +322,14 @@ class MatchupService(MatchupHistoryService):
                     )
                 opponent, tip = game_words(p.team, games)
                 lp = LiveMatchupPlayer(**p.model_dump(), live=live_overlay, opponent=opponent, game_time_et=tip,
-                                       game_date=date_of_game(p.team, games, day))
+                                       game_date=date_of_game(p.team, games, day),
+                                       starts=p.nba_player_id in starters)
                 lp._value_source, lp._sent = p._value_source, p._sent     # model_dump leaves private attributes out
+                lp._left = work_left.get(p.player_id)
                 result.append(lp)
             return result
 
-        def active_live_rows(live_roster: list[LiveMatchupPlayer]) -> list:
+        def started_rows(live_roster: list[LiveMatchupPlayer]) -> list:
             """Tonight's live rows for active (non-bench/IR) players whose game has started, each with
             its player's position."""
             return [
@@ -323,20 +341,26 @@ class MatchupService(MatchupHistoryService):
                 and p.player_id in live_rows
             ]
 
-        def compute_live_score(base: float, live_roster: list[LiveMatchupPlayer]) -> float:
+        your_live_roster = build_live_roster(matchup.data.your_team.roster)
+        opponent_live_roster = build_live_roster(matchup.data.opponent_team.roster)
+        your_rows, opponent_rows = started_rows(your_live_roster), started_rows(opponent_live_roster)
+        if limit is not None and include_live:
+            your_rows, you = MatchupService._under_limit(facts, limit, limit.you, your_rows)
+            opponent_rows, opp = MatchupService._under_limit(facts, limit, limit.opponent, opponent_rows)
+            limit = limit.model_copy(update={"you": you, "opponent": opp})      # the kept read stays as it is
+
+        def compute_live_score(base: float, rows: list) -> float:
             """
             Add today's live points (league weights) for active roster players on top of
             the pipeline baseline. Both in-progress and final games count because the
             baseline is a morning snapshot captured before any of today's games.
             """
-            today_fpts = sum(score_stat_row(row, scoring, position) for row, position in active_live_rows(live_roster))
+            today_fpts = sum(score_stat_row(row, scoring, position) for row, position in rows)
             return round(base + today_fpts, 2)
-
-        your_live_roster = build_live_roster(matchup.data.your_team.roster)
-        opponent_live_roster = build_live_roster(matchup.data.opponent_team.roster)
 
         your_categories = opp_categories = None
         category_comparison = None
+        minimum = matchup.data.minimum
         if scoring.is_categories and scoring.categories is not None:
             cats = scoring.categories
 
@@ -353,14 +377,17 @@ class MatchupService(MatchupHistoryService):
                     raw = {k: snap[side][k] for k in rate_parts(scoring.sport) if k in snap[side]}
                     return CategoryTeamScoreData(totals=totals, raw=raw or None)
                 if provider_side is not None:
-                    return CategoryTeamScoreData(totals=dict(provider_side.totals), raw=dict(provider_side.raw) if provider_side.raw else None)
+                    raw = dict(provider_side.raw) if provider_side.raw else None
+                    if raw is None and settled and not provider_side.totals:      # its first day: nothing yet
+                        raw = dict.fromkeys(rate_parts(scoring.sport), 0.0)
+                    return CategoryTeamScoreData(totals=dict(provider_side.totals), raw=raw)
                 return CategoryTeamScoreData(totals={})
 
             your_base_cat = base_categories("you", matchup.data.your_team.categories)
             opp_base_cat = base_categories("opp", matchup.data.opponent_team.categories)
             if include_live:
-                your_base_cat = cats.overlay(your_base_cat, StatLine.sum(StatLine.from_row(r) for r, _ in active_live_rows(your_live_roster)))
-                opp_base_cat = cats.overlay(opp_base_cat, StatLine.sum(StatLine.from_row(r) for r, _ in active_live_rows(opponent_live_roster)))
+                your_base_cat = cats.overlay(your_base_cat, sum_lines(facts.line(r) for r, _ in your_rows))
+                opp_base_cat = cats.overlay(opp_base_cat, sum_lines(facts.line(r) for r, _ in opponent_rows))
             cmp = cats.compare(your_base_cat.totals, opp_base_cat.totals)
             your_base_cat.wins, your_base_cat.losses, your_base_cat.ties = cmp.wins, cmp.losses, cmp.ties
             opp_base_cat.wins, opp_base_cat.losses, opp_base_cat.ties = cmp.losses, cmp.wins, cmp.ties
@@ -368,9 +395,12 @@ class MatchupService(MatchupHistoryService):
             your_categories = CategoryTeamScore(**your_base_cat.__dict__)
             opp_categories = CategoryTeamScore(**opp_base_cat.__dict__)
             your_live_score, opp_live_score = float(cmp.wins), float(cmp.losses)
+            if minimum is not None:
+                minimum = minimum.model_copy(update={
+                    "you": so_far(your_categories, minimum.stat), "opponent": so_far(opp_categories, minimum.stat)})
         else:
-            your_live_score = compute_live_score(your_base, your_live_roster)
-            opp_live_score = compute_live_score(opponent_base, opponent_live_roster)
+            your_live_score = compute_live_score(your_base, your_rows)
+            opp_live_score = compute_live_score(opponent_base, opponent_rows)
 
         your_team = LiveMatchupTeam(
             team_name=matchup.data.your_team.team_name,
@@ -409,5 +439,7 @@ class MatchupService(MatchupHistoryService):
                 live_age_ms=live_age_ms(row.last_updated for row in live_rows.values()),
                 provider_read_ms=kept.read_ms,
                 projection_available=matchup.data.projection_available,
+                limit=limit,
+                minimum=minimum,
             ),
         )

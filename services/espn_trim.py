@@ -60,6 +60,16 @@ def schedule_filter(matchup_period_id: int, team_id: int) -> dict[str, str]:
     }})}
 
 
+def season_filter(team_id: int) -> dict[str, str]:
+    """The header that limits the schedule view to one team's matchups."""
+    return {"x-fantasy-filter": json.dumps({"schedule": {"filterTeamIds": {"value": [int(team_id)]}}})}
+
+
+def current_schedule() -> dict[str, str]:
+    """The header that limits the schedule view to the matchup period under way."""
+    return {"x-fantasy-filter": json.dumps({"schedule": {"filterCurrentMatchupPeriod": {"value": True}}})}
+
+
 def season_totals(year: int) -> dict[str, Any]:
     """Players-filter keys that keep only the season's actual totals (`00{year}`) on each player."""
     return {
