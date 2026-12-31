@@ -16,7 +16,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from core import inflight
 from cv_core.errors import ProviderAuthError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsData, DailyActionsResp
@@ -645,8 +644,8 @@ class Harness:
     def __init__(self, monkeypatch, teams, acct):
         self.boards, self.matchups, self.plans, self.seasons = {}, {}, {}, {}
         self.leagues, self.drawn_from = {}, []          # our copy of each team's league, and what read it
-        self.versions = {1: 12}                         # the version each league is at in it
-        self.week_of = []                               # the version each matchup's week was asked for
+        self.marks = {23: "version 12"}                 # the mark of each team's league
+        self.week_of = []                               # the mark each matchup's week was asked for
         self.rulings = []
         self.builds = 0
 
@@ -663,8 +662,8 @@ class Harness:
         async def the_league(team):
             return self.leagues.get(team.team_id)
 
-        async def versions(user_id):
-            return dict(self.versions)
+        async def marks(user_id):
+            return dict(self.marks)
 
         async def read(team, league_info, league_now=None):
             self.drawn_from.append(("board", team.team_id, league_now))
@@ -673,9 +672,9 @@ class Harness:
                 raise got
             return got
 
-        async def matchup(team, league_now=None, version=None):
+        async def matchup(team, league_now, mark):
             self.drawn_from.append(("matchup", team.team_id, league_now))
-            self.week_of.append(version)
+            self.week_of.append(mark)
             got = self.matchups.get(team.team_id)
             if isinstance(got, Exception):
                 raise got
@@ -699,7 +698,7 @@ class Harness:
         monkeypatch.setattr(svc, "_account", the_account)
         monkeypatch.setattr(svc, "load_owned_league_info", creds)
         monkeypatch.setattr(svc.league_reader, "read", the_league)
-        monkeypatch.setattr(svc.league_reader, "versions", versions)
+        monkeypatch.setattr(svc.league_reader, "marks", marks)
         monkeypatch.setattr(svc.DailyActionsService, "read", staticmethod(read))
         monkeypatch.setattr(svc, "_matchup", matchup)
         monkeypatch.setattr(svc, "_plan", plan)
@@ -905,15 +904,15 @@ def test_an_account_without_teams_answers_empty(monkeypatch):
     assert data.teams == [] and sum(data.counts.values()) == 0 and h.builds == 0
 
 
-def test_the_answer_is_kept_briefly_and_never_across_a_write(monkeypatch):
+def test_the_answer_is_kept_briefly_and_never_across_a_move(monkeypatch):
     h = Harness(monkeypatch, [team_ctx(23)], account())
     h.boards = {23: _actions()}
     first = h.overview()
     assert h.overview() is first and h.builds == 1
-    inflight._bump_write_epoch()                                    # a move sent from a desk
+    h.marks[23] = "version 12, moved just now"                      # a move sent from a desk
     assert h.overview() is not first and h.builds == 2
     kept = svc._overviews._rows[11]
-    svc._overviews._rows[11] = svc._Kept(kept.value, kept.at - svc.OVERVIEW_TTL - 1, kept.epoch, kept.ttl)
+    svc._overviews._rows[11] = svc._Kept(kept.value, kept.at - svc.OVERVIEW_TTL - 1, kept.ttl)
     h.overview()                                                    # older than the keep: read again
     assert h.builds == 3
 
@@ -922,11 +921,11 @@ def test_a_page_told_that_a_league_has_changed_never_gets_the_answer_from_before
     h = Harness(monkeypatch, [team_ctx(23)], account())
     h.boards = {23: _actions()}
     first = h.overview()
-    h.versions[1] = 13                                              # somebody made a move in ESPN
+    h.marks[23] = "version 13"                                      # somebody made a move in ESPN
     second = h.overview()
     assert second is not first and h.builds == 2
     assert h.overview() is second
-    assert h.week_of == [12, 13]                                    # read from ESPN itself, it is told all the same
+    assert h.week_of == ["version 12", "version 13"]                                    # read from ESPN itself, it is told all the same
 
 
 def test_a_read_after_a_change_does_not_join_one_that_began_before_it(monkeypatch):
@@ -936,7 +935,7 @@ def test_a_read_after_a_change_does_not_join_one_that_began_before_it(monkeypatc
     async def both():
         before = asyncio.create_task(svc.overview(11, NOW))
         await asyncio.sleep(0)
-        h.versions[1] = 13
+        h.marks[23] = "version 13"
         return await asyncio.gather(before, svc.overview(11, NOW))
 
     before, after = asyncio.run(both())
@@ -969,15 +968,15 @@ def test_two_reads_at_once_share_one_build(monkeypatch):
 
 
 def test_the_matchup_is_read_from_the_provider_once_and_its_week_is_kept(monkeypatch):
-    calls = {"provider": 0, "weekly": 0, "reuse": []}
+    calls = {"provider": 0, "weekly": 0, "over": []}
     md = SimpleNamespace(matchup_period=5)
 
     async def provider(user_id, team_id, avg_window="season", league_now=None):
         calls["provider"] += 1
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=md)
 
-    async def live(user_id, team_id, reuse_from=None):
-        calls["reuse"].append(reuse_from)
+    async def live(user_id, team_id, kept=None):
+        calls["over"].append(kept.matchup.data)
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=_live())
 
     async def weekly(team_id, matchup):
@@ -988,29 +987,28 @@ def test_the_matchup_is_read_from_the_provider_once_and_its_week_is_kept(monkeyp
     monkeypatch.setattr(svc.MatchupService, "get_live_matchup_by_team_id", staticmethod(live))
     monkeypatch.setattr(svc.MatchupService, "weekly_of", staticmethod(weekly))
     team = team_ctx(23)
-    first = asyncio.run(svc._matchup(team))
-    second = asyncio.run(svc._matchup(team))
+    first = asyncio.run(svc._matchup(team, None, "version 12"))
+    second = asyncio.run(svc._matchup(team, None, "version 12"))
     assert first.days == second.days == ["mon", "tue"] and calls["weekly"] == 1
     # the live score is laid over the read just made, not over a second provider read
-    assert calls["provider"] == 2 and all(isinstance(r, int) for r in calls["reuse"])
-    inflight._bump_write_epoch()
-    asyncio.run(svc._matchup(team))
+    assert calls["provider"] == 2 and calls["over"] == [md, md]
+    asyncio.run(svc._matchup(team, None, "version 13"))
     assert calls["weekly"] == 2
     # ESPN's day turns inside the same matchup period: the kept week still calls yesterday today
     monkeypatch.setattr(svc, "matchup_today", lambda matchup: DAY + timedelta(days=1))
-    asyncio.run(svc._matchup(team))
-    asyncio.run(svc._matchup(team))
+    asyncio.run(svc._matchup(team, None, "version 13"))
+    asyncio.run(svc._matchup(team, None, "version 13"))
     assert calls["weekly"] == 3
 
 
 @pytest.mark.parametrize("copied", [True, False], ids=["from our copy", "from ESPN itself"])
-def test_a_kept_week_is_the_one_of_the_version_the_league_is_at(monkeypatch, copied):
+def test_a_kept_week_is_the_one_of_the_mark_the_league_is_at(monkeypatch, copied):
     built = []
 
     async def provider(user_id, team_id, avg_window="season", league_now=None):
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=SimpleNamespace(matchup_period=5))
 
-    async def live(user_id, team_id, reuse_from=None):
+    async def live(user_id, team_id, kept=None):
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=_live())
 
     async def weekly(team_id, matchup):
@@ -1021,33 +1019,11 @@ def test_a_kept_week_is_the_one_of_the_version_the_league_is_at(monkeypatch, cop
     monkeypatch.setattr(svc.MatchupService, "get_live_matchup_by_team_id", staticmethod(live))
     monkeypatch.setattr(svc.MatchupService, "weekly_of", staticmethod(weekly))
 
-    def days(version):
-        league_now = LeagueNow(1, {}, None, version=version, checked_at=datetime.now(timezone.utc),
-                               epoch=inflight.write_epoch()) if copied else None
-        return asyncio.run(svc._matchup(team_ctx(23), league_now, version)).days
+    def days(mark):
+        league_now = LeagueNow(1, {}, None, checked_at=datetime.now(timezone.utc), mark=mark) if copied else None
+        return asyncio.run(svc._matchup(team_ctx(23), league_now, "from before" if copied else mark)).days
 
-    assert [days(v) for v in (12, 12, 13, 13)] == [["week 1"], ["week 1"], ["week 2"], ["week 2"]]
-
-
-def test_a_week_is_not_laid_beside_another_matchup_periods_score(monkeypatch):
-    """A write between the two reads sends the live score back to the provider, which may have moved on."""
-    built = []
-
-    async def provider(user_id, team_id, avg_window="season", league_now=None):
-        return SimpleNamespace(status=ApiStatus.SUCCESS, data=SimpleNamespace(matchup_period=4))
-
-    async def live(user_id, team_id, reuse_from=None):
-        return SimpleNamespace(status=ApiStatus.SUCCESS, data=_live())           # matchup period 5
-
-    async def weekly(team_id, matchup):
-        built.append(matchup.matchup_period)
-        return SimpleNamespace(data=SimpleNamespace(days=["mon"]))
-
-    monkeypatch.setattr(svc.MatchupService, "get_matchup_by_team_id", staticmethod(provider))
-    monkeypatch.setattr(svc.MatchupService, "get_live_matchup_by_team_id", staticmethod(live))
-    monkeypatch.setattr(svc.MatchupService, "weekly_of", staticmethod(weekly))
-    read = asyncio.run(svc._matchup(team_ctx(23)))
-    assert read.live.matchup_period == 5 and read.days is None and built == []
+    assert [days(mark) for mark in ("version 12", "version 12", "version 13", "version 13")] == [["week 1"], ["week 1"], ["week 2"], ["week 2"]]
 
 
 def test_a_matchup_from_our_copy_is_kept_as_of_when_espn_was_asked(monkeypatch):
@@ -1055,26 +1031,23 @@ def test_a_matchup_from_our_copy_is_kept_as_of_when_espn_was_asked(monkeypatch):
     at = datetime(2026, 12, 28, 15, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(svc.matchup_hold, "time", SimpleNamespace(time=at.timestamp, monotonic=lambda: 1000.0))
     checked = at - timedelta(seconds=9)
-    league_now = LeagueNow(1, {}, None, version=3, checked_at=checked, epoch=inflight.write_epoch())
+    league_now = LeagueNow(1, {}, None, checked_at=checked, mark="version 3")
     seen = {}
 
     async def ours(user_id, team_id, avg_window="season", league_now=None):
         seen["from"] = league_now
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=SimpleNamespace(matchup_period=5))
 
-    async def live(user_id, team_id, reuse_from=None):
-        seen["stamp"], seen["held"] = reuse_from, svc.matchup_hold.reusable(user_id, team_id, reuse_from)
+    async def live(user_id, team_id, kept=None):
+        seen["stamp"] = kept.read_ms
+        seen["held"] = [svc.matchup_hold.reusable(user_id, team_id, kept.read_ms, mark) for mark in ("version 3", "version 4")]
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=None)
 
     monkeypatch.setattr(svc.MatchupService, "get_matchup_by_team_id", staticmethod(ours))
     monkeypatch.setattr(svc.MatchupService, "get_live_matchup_by_team_id", staticmethod(live))
-    asyncio.run(svc._matchup(team_ctx(23), league_now))
-    assert seen["from"] is league_now and seen["held"] is not None
-    assert seen["stamp"] == int(checked.timestamp() * 1000)
-
-    inflight._bump_write_epoch()            # a write since the copy was read: what comes of it isn't handed back
-    asyncio.run(svc._matchup(team_ctx(23), league_now))
-    assert seen["held"] is None
+    asyncio.run(svc._matchup(team_ctx(23), league_now, "version 2"))
+    assert seen["from"] is league_now and seen["stamp"] == int(checked.timestamp() * 1000)
+    assert seen["held"][0] is not None and seen["held"][1] is None
 
 
 def test_no_matchup_is_no_block_and_a_week_that_fails_leaves_the_score(monkeypatch):
@@ -1082,12 +1055,12 @@ def test_no_matchup_is_no_block_and_a_week_that_fails_leaves_the_score(monkeypat
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=None)
 
     monkeypatch.setattr(svc.MatchupService, "get_matchup_by_team_id", staticmethod(none))
-    assert asyncio.run(svc._matchup(team_ctx(23))) is None
+    assert asyncio.run(svc._matchup(team_ctx(23), None, "version 12")) is None
 
     async def some(user_id, team_id, avg_window="season", league_now=None):
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=SimpleNamespace(matchup_period=5))
 
-    async def live(user_id, team_id, reuse_from=None):
+    async def live(user_id, team_id, kept=None):
         return SimpleNamespace(status=ApiStatus.SUCCESS, data=_live())
 
     async def weekly(team_id, matchup):
@@ -1096,7 +1069,7 @@ def test_no_matchup_is_no_block_and_a_week_that_fails_leaves_the_score(monkeypat
     monkeypatch.setattr(svc.MatchupService, "get_matchup_by_team_id", staticmethod(some))
     monkeypatch.setattr(svc.MatchupService, "get_live_matchup_by_team_id", staticmethod(live))
     monkeypatch.setattr(svc.MatchupService, "weekly_of", staticmethod(weekly))
-    read = asyncio.run(svc._matchup(team_ctx(23)))
+    read = asyncio.run(svc._matchup(team_ctx(23), None, "version 12"))
     assert read.live.matchup_period == 5 and read.days is None
 
 
@@ -1174,7 +1147,7 @@ def test_a_refresh_that_fails_keeps_the_projection_it_was_replacing(monkeypatch)
     async def scenario():
         await svc._season(team_ctx(23), ESPN)
         kept = svc._seasons._rows[23]                               # make the kept one old
-        svc._seasons._rows[23] = svc._Kept(kept.value, kept.at - svc.SEASON_TTL - 1, kept.epoch, kept.ttl)
+        svc._seasons._rows[23] = svc._Kept(kept.value, kept.at - svc.SEASON_TTL - 1, kept.ttl)
         return await svc._season(team_ctx(23), ESPN)
 
     state, held = asyncio.run(scenario())

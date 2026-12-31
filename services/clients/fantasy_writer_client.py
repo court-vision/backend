@@ -22,7 +22,6 @@ from typing import Any, Callable, Optional
 import httpx  # noqa: TID251 fantasy-writer's client
 from typestry import Route, fantasy_writer
 
-from core.inflight import provider_write
 from core.http_phases import phase_hooks
 from cv_core.logging import get_correlation_id, get_logger
 from core.settings import settings
@@ -183,17 +182,6 @@ async def apply_transaction(payload: fantasy_writer.TransactionWriteRequest) -> 
 
 async def _post[Takes](route: Route[Takes, fantasy_writer.WriteResponse], payload: Takes, *, item_count: int,
                        rejected_default: str, refused_default: str) -> WriterResult:
-    # Every ESPN write passes here, so this is where provider reads are fenced
-    # (core/inflight.py): from the moment the write is attempted until it has
-    # answered or failed, no read may join one that began on the other side of
-    # it -- the verify re-read always sees a response that started afterwards.
-    async with provider_write():
-        return await _send_write(route, payload, item_count=item_count, rejected_default=rejected_default,
-                                 refused_default=refused_default)
-
-
-async def _send_write[Takes](route: Route[Takes, fantasy_writer.WriteResponse], payload: Takes, *, item_count: int,
-                             rejected_default: str, refused_default: str) -> WriterResult:
     client, capacity = _ensure_runtime()
     try:
         with waiting("fantasy_writer slot"):

@@ -7,7 +7,7 @@ from cv_core.logging import get_logger
 from cv_core.sports import Sport
 from cv_core.sports.scoring import rate_parts
 from core.settings import settings
-from services.leagues import matchup_hold
+from services.leagues import league_reader, matchup_hold
 from services.leagues.matchup_days import (
     comparison_to_schema,
     game_date as date_of_game,
@@ -191,6 +191,7 @@ class MatchupService(MatchupHistoryService):
         team_id: int,
         reuse_from: int | None = None,
         read_league: "Callable[[], Awaitable[Optional[LeagueNow]]] | None" = None,
+        kept: Optional[matchup_hold.Kept] = None,
     ) -> LiveMatchupResp:
         """
         Get the current matchup augmented with live in-game stats per player.
@@ -203,19 +204,21 @@ class MatchupService(MatchupHistoryService):
         the last few seconds (services/leagues/matchup_hold.py). The box scores on top
         are read now either way. `read_league` reads the league from our own copy
         (services/leagues/league_reader.py): asked when no read is kept, and ESPN is read
-        only when it has none.
+        only when it has none. `kept` is the provider read to lay them on, for a
+        caller that has just made it.
         """
         # Step 1: Fetch the provider — always the default (current) scoring
         # period. We trust whatever it returns as the current roster and lineup.
-        kept = matchup_hold.reusable(user_id, team_id, reuse_from)
+        mark = await league_reader.mark(team_id) if kept is None else kept.mark
+        kept = kept or matchup_hold.reusable(user_id, team_id, reuse_from, mark)
         if kept is None:
             league_now = await read_league() if read_league is not None else None
-            epoch = matchup_hold.reading() if league_now is None else league_now.epoch
             matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season", league_now=league_now)
 
             if matchup.status != ApiStatus.SUCCESS or not matchup.data:
                 return LiveMatchupResp(status=matchup.status, message=matchup.message, data=None)
-            kept = matchup_hold.keep(user_id, team_id, matchup, epoch, as_of=league_now.checked_at if league_now else None)
+            kept = matchup_hold.keep(user_id, team_id, matchup, league_now.mark if league_now else mark,
+                                     as_of=league_now.checked_at if league_now else None)
         matchup = kept.matchup
 
         espn_matchup_period = matchup.data.matchup_period

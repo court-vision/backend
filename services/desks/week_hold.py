@@ -12,9 +12,10 @@ What keeps an old week off the screen:
 - **The desk says when to read.** Only a press takes the kept week as it stands. The desk's own
   timers, a pushed box score, a return to the tab and everything after a write ask for a new read
   (`schemas.week_desk.Read`), which replaces what is kept.
-- **Never across a write.** What is kept carries the writes seen when its read began
-  (core/inflight.py, `write_stamp`), counted over every process. A move Dime, the auto-lineup or
-  another tab sent since makes it unusable, and the next press reads the week again.
+- **Never across a move or a change of the league.** What is kept carries the league's mark from
+  when its read began (services/leagues/league_reader.py). A move Dime, the auto-lineup or another tab
+  sent since makes it unusable, and so does one somebody made in ESPN once our copy has it: the
+  next press reads the week again.
 - **Never for long.** It expires after TTL_S, longer than the slowest timer: a tab nobody has
   read from for that long starts over. One that stays open reads the whole week as often
   (services/desks/week_desk.py, WHOLE_FOR_S), since its timers read only a part of it.
@@ -32,7 +33,6 @@ from collections import OrderedDict
 from typing import Any, Optional
 
 from core import shared_state
-from core.inflight import write_stamp
 
 # The desk reads on its own at least every 5 minutes (the lineup timer).
 TTL_S = 15 * 60.0
@@ -46,9 +46,9 @@ def _name(team_id: int, what: str) -> str:
     return f"week:{team_id}:{what}"
 
 
-async def take(user_id: int, team_id: int, what: str) -> Optional[dict[str, Any]]:
-    """What was kept as `what` for this user's team, or None: never kept, expired, or read before a
-    write made since."""
+async def take(user_id: int, team_id: int, what: str, mark: str) -> Optional[dict[str, Any]]:
+    """What was kept as `what` for this user's team, or None: never kept, expired, or read with the league at another
+    mark than `mark`, the one of now."""
     name = _name(team_id, what)
     if shared_state.configured():
         try:
@@ -60,17 +60,15 @@ async def take(user_id: int, team_id: int, what: str) -> Optional[dict[str, Any]
     if text is None:
         return None
     kept = json.loads(text)
-    if kept["user_id"] != user_id or kept["stamp"] != write_stamp():
+    if kept["user_id"] != user_id or kept["mark"] != mark:
         return None
     return kept["value"]
 
 
-async def keep(user_id: int, team_id: int, what: str, value: dict[str, Any], stamp: str, *,
+async def keep(user_id: int, team_id: int, what: str, value: dict[str, Any], mark: str, *,
                ttl_s: float = TTL_S) -> None:
-    """Keep `value`, whose read began at `stamp` (`write_stamp()`, taken before anything was read)."""
-    if stamp != write_stamp():
-        return                                       # a write was made while it was read
-    text = json.dumps({"user_id": user_id, "stamp": stamp, "value": value}, separators=(",", ":"))
+    """Keep `value`. `mark`: the league's, taken before anything was read."""
+    text = json.dumps({"user_id": user_id, "mark": mark, "value": value}, separators=(",", ":"))
     name = _name(team_id, what)
     if shared_state.configured():
         try:

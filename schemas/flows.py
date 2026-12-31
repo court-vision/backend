@@ -557,6 +557,13 @@ class OpenLeague(Message):
     """how long that holds; said again while they do"""
 
 
+class LeagueMoved(Message):
+    """Somebody here has made a move in a league."""
+
+    look_at: AwareDatetime
+    """from when on whatever ESPN answers has it"""
+
+
 # ------------------------------- the calendar ------------------------------- #
 
 
@@ -686,7 +693,11 @@ CALENDAR_LOOK = Command("Calendar", "look", Look, Told, "Have a job of the calen
 LEAGUE_OPEN = Command("League", "open", OpenLeague, Told,
                       "Somebody has the league open: ask ESPN whether it has changed every few seconds until then. The "
                       "key is the league's id.")
+LEAGUE_MOVED = Command("League", "moved", LeagueMoved, Told,
+                       "Somebody here has made a move in the league: ask ESPN about it then, whatever was timed. The key "
+                       "is the league's id.")
 
 # Every command the backend sends, for the contract.
 COMMANDS: tuple[Command, ...] = (PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE, ASK_SCHEDULE, ASK_CANCEL,
-                                 ASK_LOOK, TEAM_LOOK, CHECKIN_RUN, ACCOUNT_SAVE, CALENDAR_LOOK, LEAGUE_OPEN)
+                                 ASK_LOOK, TEAM_LOOK, CHECKIN_RUN, ACCOUNT_SAVE, CALENDAR_LOOK, LEAGUE_OPEN,
+                                 LEAGUE_MOVED)

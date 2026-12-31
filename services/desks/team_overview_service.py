@@ -53,9 +53,8 @@ What keeps it honest and cheap:
   pending`), leaving it to finish for the next read. Each build logs how long it and each
   team took (`teams_overview_built`).
 - **Kept briefly.** The whole answer is kept OVERVIEW_TTL per user and each team's week
-  WEEK_TTL, both dropped by any provider write (core/inflight.py's write epoch), so a move
-  sent from a desk shows on the next read, and by a new version of our copy of a league, so
-  one made in ESPN shows to the page that was told of it. A league projection is kept SEASON_TTL and
+  WEEK_TTL, both for the league's mark (services/leagues/league_reader.py): a move sent from here
+  shows on the next read, and one made in ESPN to the page that was told of it. A league projection is kept SEASON_TTL and
   handed to the other worker processes through Redis (`_share_season`), so a reload that
   lands on another process finds it instead of making it again; without Redis each process
   keeps its own.
@@ -76,7 +75,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequen
 from services.leagues.owned_teams import OwnedTeamContext, ensure_team_owned, load_owned_league_info
 from core import shared_state
 from cv_core.errors import AppError
-from core.inflight import InFlight, write_epoch
+from core.inflight import InFlight
 from cv_core.logging import get_logger
 from cv_core.sports import NBA, sport_of
 from core.settings import settings
@@ -546,27 +545,23 @@ def next_of(now: datetime, *, fill_at: Optional[datetime] = None, pickups: Seque
 class _Kept:
     value: Any
     at: float                # monotonic seconds
-    epoch: int               # the write epoch it was read in
     ttl: float
 
 
 class _Keep:
-    """A small TTL keep, dropped by any provider write when `fenced` (any process's: core/inflight.py)."""
+    """A small TTL keep."""
 
-    def __init__(self, *, fenced: bool):
-        self.fenced = fenced
+    def __init__(self) -> None:
         self._rows: OrderedDict[Any, _Kept] = OrderedDict()
 
     def get(self, key: Any, *, stale: bool = False) -> Optional[_Kept]:
         kept = self._rows.get(key)
-        if kept is None or (self.fenced and kept.epoch != write_epoch()):
-            return None
-        if not stale and clock.monotonic() - kept.at > kept.ttl:
+        if kept is None or (not stale and clock.monotonic() - kept.at > kept.ttl):
             return None
         return kept
 
-    def put(self, key: Any, value: Any, ttl: float, epoch: Optional[int] = None) -> None:
-        self._rows[key] = _Kept(value, clock.monotonic(), write_epoch() if epoch is None else epoch, ttl)
+    def put(self, key: Any, value: Any, ttl: float) -> None:
+        self._rows[key] = _Kept(value, clock.monotonic(), ttl)
         self._rows.move_to_end(key)
         while len(self._rows) > MAX_KEPT:
             self._rows.popitem(last=False)
@@ -581,9 +576,9 @@ class _Season:
     as_of: datetime
 
 
-_overviews = _Keep(fenced=True)
-_weeks = _Keep(fenced=True)
-_seasons = _Keep(fenced=False)
+_overviews = _Keep()
+_weeks = _Keep()
+_seasons = _Keep()
 _building = InFlight("teams_overview")
 _projecting: dict[int, asyncio.Task] = {}
 
@@ -751,28 +746,22 @@ class _MatchupRead:
     days: Optional[Sequence[Any]]                # the weekly matchup's days; None when they couldn't be built
 
 
-async def _matchup(team: OwnedTeamContext, league_now: Optional[LeagueNow] = None, version: Optional[int] = None
-                   ) -> Optional[_MatchupRead]:
+async def _matchup(team: OwnedTeamContext, league_now: Optional[LeagueNow], mark: str) -> Optional[_MatchupRead]:
     """One provider read of the matchup, under tonight's box scores and the week's days. None when
-    the team has no matchup now (a bye, the offseason). `version` is the one our copy of the league was at
-    before the read, which may well be ESPN's own (`league_now` None)."""
+    the team has no matchup now (a bye, the offseason). `mark`: the league's before the read, which
+    may well be ESPN's own (`league_now` None)."""
     user_id, team_id = team.user_id, team.team_id
-    epoch = matchup_hold.reading() if league_now is None else league_now.epoch
+    mark = league_now.mark if league_now else mark
     matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season", league_now=league_now)
     if matchup.status != ApiStatus.SUCCESS or not matchup.data:
         return None
-    kept = matchup_hold.keep(user_id, team_id, matchup, epoch, as_of=league_now.checked_at if league_now else None)
-    live = await MatchupService.get_live_matchup_by_team_id(user_id, team_id, reuse_from=kept.read_ms)
+    kept = matchup_hold.keep(user_id, team_id, matchup, mark, as_of=league_now.checked_at if league_now else None)
+    live = await MatchupService.get_live_matchup_by_team_id(user_id, team_id, kept=kept)
     if live.status != ApiStatus.SUCCESS or live.data is None:
         return None
     days = None
-    if matchup.data.matchup_period != live.data.matchup_period:
-        # a write dropped the read just kept and the live score read the provider again, into the
-        # next matchup period: the days of the one before aren't this score's
-        return _MatchupRead(live=live.data, days=None)
-    # kept for the matchup period and the day the week calls today, so ESPN's day turning ends it, and for
-    # the version the league is at: the page is told of a new one, whichever of the two this was drawn from
-    key = (live.data.matchup_period, matchup_today(matchup.data), league_now.version if league_now else version)
+    # kept for the matchup period and the day the week calls today, so ESPN's day turning ends it
+    key = (live.data.matchup_period, matchup_today(matchup.data), mark)
     held = _weeks.get(team_id)
     if held is not None and held.value[0] == key:
         days = held.value[1]
@@ -781,7 +770,7 @@ async def _matchup(team: OwnedTeamContext, league_now: Optional[LeagueNow] = Non
             weekly = await MatchupService.weekly_of(team_id, matchup.data)
             if weekly.data is not None:
                 days = weekly.data.days
-                _weeks.put(team_id, (key, days), WEEK_TTL, epoch)
+                _weeks.put(team_id, (key, days), WEEK_TTL)
         except Exception as exc:       # the score still shows; the strip is what's missing
             log.warning("teams_overview_week_failed", team_id=team_id, error=f"{type(exc).__name__}: {exc}")
     return _MatchupRead(live=live.data, days=days)
@@ -937,8 +926,8 @@ def _names(team: OwnedTeamContext) -> dict[str, Any]:
     }
 
 
-async def team_overview(team: OwnedTeamContext, acct: Account, version: Optional[int]) -> TeamOverview:
-    """One team's line of the overview, with its league at `version` (None: we keep no copy of it).
+async def team_overview(team: OwnedTeamContext, acct: Account, mark: str) -> TeamOverview:
+    """One team's line of the overview, with its league at `mark` (services/leagues/league_reader.py).
     Never raises: a team that can't be read says so itself."""
     team_id, now = team.team_id, acct.now
     try:
@@ -962,7 +951,7 @@ async def team_overview(team: OwnedTeamContext, acct: Account, version: Optional
         league_now = await league_reader.read(team)
         return await asyncio.gather(
             board(league_now),
-            _soft("matchup", team_id, lambda: _matchup(team, league_now, version)),
+            _soft("matchup", team_id, lambda: _matchup(team, league_now, mark)),
             _soft("season", team_id, lambda: _season(team, league_info, league_now)),
         )
 
@@ -1103,7 +1092,7 @@ def summarize(teams: list[TeamOverview], now: datetime) -> TeamsOverviewData:
                              teams=sorted(teams, key=lambda t: order_of(t, now)))
 
 
-async def _build(user_id: int, now: datetime, leagues: Mapping[int, int]) -> TeamsOverviewData:
+async def _build(user_id: int, now: datetime, marks: Mapping[int, str]) -> TeamsOverviewData:
     started = clock.perf_counter()         # the account's own reads count toward the build's time
     teams = await run_db("teams_overview.teams", _owned_teams, user_id)
     if not teams:
@@ -1116,8 +1105,7 @@ async def _build(user_id: int, now: datetime, leagues: Mapping[int, int]) -> Tea
         async with room:
             began = clock.perf_counter()
             try:
-                version = leagues.get(team.league_id) if team.league_id is not None else None
-                return await team_overview(team, acct, version)
+                return await team_overview(team, acct, marks.get(team.team_id, ""))
             except Exception as exc:       # nothing above should raise; if it does, it is this team's alone
                 log.exception("teams_overview_team_failed", team_id=team.team_id)
                 return TeamOverview(**_names(team), state="cant_read", error=_error_of(exc))
@@ -1131,17 +1119,16 @@ async def _build(user_id: int, now: datetime, leagues: Mapping[int, int]) -> Tea
 
 
 async def overview(user_id: int, now: Optional[datetime] = None) -> TeamsOverviewData:
-    """Every team of the account, each with its state. Kept OVERVIEW_TTL, and never across a
-    provider write (the fence reaches every process: core/inflight.py) or a change of one of its leagues."""
-    leagues = await league_reader.versions(user_id)
+    """Every team of the account, each with its state. Kept OVERVIEW_TTL, and never across a move or a
+    change in one of its leagues."""
+    marks = await league_reader.marks(user_id)
     kept = _overviews.get(user_id)
-    if kept is not None and kept.value[0] == leagues:
+    if kept is not None and kept.value[0] == marks:
         return kept.value[1]
 
-    async def build(_seal: Any) -> TeamsOverviewData:
-        epoch = write_epoch()
-        data = await _build(user_id, now or datetime.now(timezone.utc), leagues)
-        _overviews.put(user_id, (leagues, data), OVERVIEW_TTL, epoch)
+    async def build() -> TeamsOverviewData:
+        data = await _build(user_id, now or datetime.now(timezone.utc), marks)
+        _overviews.put(user_id, (marks, data), OVERVIEW_TTL)
         return data
 
-    return await _building.run((user_id, write_epoch(), *sorted(leagues.items())), build)
+    return await _building.run((user_id, *sorted(marks.items())), build)

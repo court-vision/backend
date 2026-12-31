@@ -7,11 +7,15 @@ The door every roster move goes through (Backboard row `next-infra-project`, ste
 `send` notes the move in the log (usr.roster_moves), sends it through the private fantasy-writer, reads the roster back until
 ESPN shows it (services/leagues/write_readback.py), and settles the log. It comes back once the move shows, or a few seconds later
 without that (`shown` is false), and raises when ESPN didn't take it. Nobody else sends a move, waits for one or
-writes that log, whoever asked: the desk, Dime, auto-lineup, daily actions, a scheduled pickup, a lane, a late scratch.
+writes down how it went, whoever asked: the desk, Dime, auto-lineup, daily actions, a scheduled pickup, a lane, a late scratch.
+(A lineup that would change nothing isn't sent; services/moves/lineup_editor_service.py notes it as a `noop`.)
 
 The caller has checked the move against `state`, the board it was made from: a manager's own rules, the league's limits and the
 locks are theirs to know (services/moves/lineup_editor_service.py, services/moves/roster_transaction_service.py). One check is made
 here, right before ESPN: no drop of a player the user protects goes out, whatever asked for it.
+
+Whatever is kept of the league ends with the move, by the row's own times (services/leagues/league_reader.py), and its flow is told to
+look at the league again (services/leagues/league_open.py). Neither holds the move up.
 
 A write that nobody heard back from may have been made. ESPN's roster is asked at once, and `settle_unanswered` asks again later
 about the ones it couldn't tell.
@@ -23,9 +27,10 @@ import asyncio
 import hashlib
 import json
 import secrets
+from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import date
-from typing import Any, Awaitable, Callable, ClassVar, Mapping, NamedTuple, Optional, Sequence, Union
+from datetime import date, datetime, timezone
+from typing import Any, Awaitable, Callable, ClassVar, Iterator, Mapping, NamedTuple, Optional, Sequence, Union
 
 from cv_core.errors import ConflictError, ProviderAuthError, ServiceUnavailableError
 from cv_core.logging import get_logger
@@ -33,6 +38,7 @@ from db.base import run_db
 from schemas.common import LeagueInfo
 from schemas.lineup_editor import LineupState
 from services.clients import fantasy_writer_client
+from services.leagues import league_open
 from services.moves import roster_protection
 from services.measures import signup_steps
 from services.clients.fantasy_writer_client import (
@@ -212,7 +218,7 @@ def _note(user_id: int, team_id: int, day: date, period: Optional[int], source: 
 
 def _settle(log_id: int, status: str, *, provider_status: Optional[int] = None, error: Optional[str] = None) -> None:
     from db.models.roster_moves import RosterMove
-    (RosterMove.update(status=status, provider_status=provider_status, error=error)
+    (RosterMove.update(status=status, provider_status=provider_status, error=error, settled_at=datetime.now(timezone.utc))
      .where(RosterMove.id == log_id).execute())
     if status in signup_steps.SENT:
         signup_steps.move_sent(log_id)
@@ -222,7 +228,8 @@ def _took(log_id: int, provider_status: Optional[int]) -> None:
     """ESPN took it. Noted before the roster is read back, which can take seconds: if this process dies meanwhile, the row
     doesn't say that nothing went. `_settle` has the last word."""
     from db.models.roster_moves import RosterMove
-    (RosterMove.update(status="applied_unverified", provider_status=provider_status, error="not_read_back")
+    (RosterMove.update(status="applied_unverified", provider_status=provider_status, error="not_read_back",
+                       settled_at=datetime.now(timezone.utc))
      .where(RosterMove.id == log_id).execute())
 
 
@@ -234,6 +241,21 @@ def shows(board: LineupState, moves: Sequence[Mapping[str, Any]]) -> bool:
 
 
 # ------------------------------- the door ------------------------------- #
+
+
+@contextmanager
+def _league_told(team_id: int, log_id: int) -> Iterator[None]:
+    """Around the call to the writer and all that follows it. The league's flow looks at the league again however this ends, by
+    a deadline of the caller's or a database that is gone too, unless ESPN is known not to have the move."""
+    may_be_made = True
+    try:
+        yield
+    except (RosterWriteRejected, RosterWriteUnavailable, ProviderAuthError) as no:
+        may_be_made = isinstance(no, RosterWriteUnknown)
+        raise
+    finally:
+        if may_be_made:
+            league_open.moved(team_id, log_id)
 
 
 async def send(move: Move, by: By, state: LineupState, *,
@@ -276,52 +298,53 @@ async def send(move: Move, by: By, state: LineupState, *,
         await settle("failed", error=f"not_sent: {exc}")
         raise
 
-    try:
-        with recorded(**about):
-            result = await move.write(get_roster_writer(provider), by.league_info, state, key)
-    except FantasyWriterRejected as exc:
-        await settle("rejected", exc.espn_status, exc.message)
-        raise RosterWriteRejected(message=exc.message, data={"espn_status": exc.espn_status,
-                                                             "espn_error_code": exc.espn_error_code}) from exc
-    except FantasyWriterAuthRejected as exc:
-        await settle("failed", exc.espn_status, "provider_auth_rejected")
-        raise ProviderAuthError("espn", PROVIDER_AUTH_MESSAGES["espn"]) from exc
-    except FantasyWriterUnavailable as exc:
-        move.taken(team_id)         # it may have been
+    with _league_told(team_id, log_id):
         try:
-            found = await after_no_answer(exc, lambda: read(move.day_unanswered(state)), is_shown)
+            with recorded(**about):
+                result = await move.write(get_roster_writer(provider), by.league_info, state, key)
+        except FantasyWriterRejected as exc:
+            await settle("rejected", exc.espn_status, exc.message)
+            raise RosterWriteRejected(message=exc.message, data={"espn_status": exc.espn_status,
+                                                                 "espn_error_code": exc.espn_error_code}) from exc
+        except FantasyWriterAuthRejected as exc:
+            await settle("failed", exc.espn_status, "provider_auth_rejected")
+            raise ProviderAuthError("espn", PROVIDER_AUTH_MESSAGES["espn"]) from exc
+        except FantasyWriterUnavailable as exc:
+            move.taken(team_id)         # it may have been
+            try:
+                found = await after_no_answer(exc, lambda: read(move.day_unanswered(state)), is_shown)
+            except asyncio.CancelledError:
+                await settle("failed", exc.espn_status, MAY_BE_MADE)
+                raise
+            await settle("failed" if found.board is None else "applied", exc.espn_status, found.says)
+            if found.board is None:
+                raise (RosterWriteUnavailable() if found.known else RosterWriteUnknown()) from exc
+            await move.settled(team_id, state)
+            return Sent(found.board, True, log_id)
+
+        move.taken(team_id)
+        try:
+            await run_db("move.took", _took, log_id, result.espn_status)
+            board, shown, reads = await read_until_shown(lambda: read(move.day(state)), is_shown)
         except asyncio.CancelledError:
-            await settle("failed", exc.espn_status, MAY_BE_MADE)
+            # Dime's turn timing out, or a shutdown, while waiting for the move to show. ESPN took it: the row says so first
+            await settle("applied_unverified", result.espn_status, "verify_read_cancelled")
+            await move.settled(team_id, state)
             raise
-        await settle("failed" if found.board is None else "applied", exc.espn_status, found.says)
-        if found.board is None:
-            raise (RosterWriteUnavailable() if found.known else RosterWriteUnknown()) from exc
-        await move.settled(team_id, state)
-        return Sent(found.board, True, log_id)
+        except Exception as exc:
+            # ESPN took it and only the read-back failed: made, not seen, and the row says why
+            await settle("applied_unverified", result.espn_status, f"verify_read_failed: {exc}")
+            MOVE_SHOWN.refused(UNREAD, source=by.source, team=team_id, kind=move.kind)
+            log.warning("move_not_read_back", **about, **days, log_id=log_id, espn_status=result.espn_status, error=str(exc))
+            await move.settled(team_id, state)
+            return Sent(state, False, log_id)
 
-    move.taken(team_id)
-    try:
-        await run_db("move.took", _took, log_id, result.espn_status)
-        board, shown, reads = await read_until_shown(lambda: read(move.day(state)), is_shown)
-    except asyncio.CancelledError:
-        # Dime's turn timing out, or a shutdown, while waiting for the move to show. ESPN took it: the row says so first
-        await settle("applied_unverified", result.espn_status, "verify_read_cancelled")
+        await settle("applied" if shown else "applied_unverified", result.espn_status)
+        MOVE_SHOWN(shown, source=by.source, team=team_id, kind=move.kind, why=f"not after {reads} reads")
+        log.info("move_made", **about, **days, log_id=log_id, shown=shown, reads=reads, espn_status=result.espn_status,
+                 idempotent_replay=result.idempotent_replay)
         await move.settled(team_id, state)
-        raise
-    except Exception as exc:
-        # ESPN took it and only the read-back failed: made, not seen, and the row says why
-        await settle("applied_unverified", result.espn_status, f"verify_read_failed: {exc}")
-        MOVE_SHOWN.refused(UNREAD, source=by.source, team=team_id, kind=move.kind)
-        log.warning("move_not_read_back", **about, **days, log_id=log_id, espn_status=result.espn_status, error=str(exc))
-        await move.settled(team_id, state)
-        return Sent(state, False, log_id)
-
-    await settle("applied" if shown else "applied_unverified", result.espn_status)
-    MOVE_SHOWN(shown, source=by.source, team=team_id, kind=move.kind, why=f"not after {reads} reads")
-    log.info("move_made", **about, **days, log_id=log_id, shown=shown, reads=reads, espn_status=result.espn_status,
-             idempotent_replay=result.idempotent_replay)
-    await move.settled(team_id, state)
-    return Sent(board, shown, log_id)
+        return Sent(board, shown, log_id)
 
 
 # ------------------------------- writes nobody heard back from ------------------------------- #
