@@ -13,7 +13,7 @@ lives in tests/integration/test_draft_replay_integration.py.
 
 import pytest
 
-from services.draft_service import pick_for_slot, round_of, slot_of
+from services.drafts.draft_service import pick_for_slot, round_of, slot_of
 
 pytestmark = pytest.mark.unit
 
@@ -75,7 +75,7 @@ def test_pricing_a_round_back_to_a_pick_round_trips(replay):
 
 def _geometry(replay, made, seat=3, keepers=()):
     """The board's view of where this draft has got to, after `made` picks."""
-    from services.draft_board_service import BoardSession, DraftBoardService, _Picks
+    from services.drafts.draft_board_service import BoardSession, DraftBoardService, _Picks
 
     return DraftBoardService._with_geometry(
         BoardSession(session_id=1, my_slot=seat, league_size=replay["league_size"],

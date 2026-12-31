@@ -7,8 +7,8 @@ app, the table read stood in for (tests/integration/test_player_lines_integratio
 import pytest
 
 from schemas.player_lines import PlayerLine, PlayerLinesData
-from services import player_lines_service as svc
-from services.sample_week import week as sample
+from services.nba import player_lines_service as svc
+from services.desks.sample_week import week as sample
 
 pytestmark = pytest.mark.api
 

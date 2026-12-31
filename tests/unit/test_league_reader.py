@@ -1,4 +1,4 @@
-"""services/league_reader.py: a page's league from our own copy, only while it is as ESPN has it now."""
+"""services/leagues/league_reader.py: a page's league from our own copy, only while it is as ESPN has it now."""
 
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -8,7 +8,7 @@ import pytest
 
 from core import guests, inflight, shared_state
 from cv_core.db.league_copy import Check, Copy
-from services import league_open, league_reader
+from services.leagues import league_open, league_reader
 
 pytestmark = [pytest.mark.unit]
 

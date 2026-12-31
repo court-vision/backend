@@ -1,7 +1,7 @@
 from typing import Optional
 
 from fastapi import APIRouter, Depends, Query
-from services.team_service import TeamService
+from services.leagues.team_service import TeamService
 from schemas.team import TeamAddReq, TeamUpdateReq, TeamGetResp, TeamAddResp, TeamRemoveResp, TeamUpdateResp
 from schemas.common import ApiStatus
 from schemas.league import LeagueGetResp, LeagueSyncResp
@@ -10,13 +10,14 @@ from schemas.league_moves import LeagueMoveReq, LeagueMoveTestResp, LeagueTrades
 from schemas.league_values import LeagueValuesResp, ValueWindowKey
 from schemas.streaming_line import StreamingLineResp
 from schemas.team_overview import TeamsOverviewResp
-from services.league_service import LeagueService
-from services.league_projection_service import league_projection
-from services.league_moves import Move
-from services.league_moves_service import find_trades, move_test
-from services.league_values_service import FREE_AGENTS_READ, FREE_AGENTS_SHOWN, league_values
-from services.streaming_line_service import streaming_line
-from services import league_reader, team_overview_service
+from services.leagues.league_service import LeagueService
+from services.numbers.league_projection_service import league_projection
+from services.numbers.league_moves import Move
+from services.numbers.league_moves_service import find_trades, move_test
+from services.numbers.league_values_service import FREE_AGENTS_READ, FREE_AGENTS_SHOWN, league_values
+from services.desks.streaming_line_service import streaming_line
+from services.leagues import league_reader
+from services.desks import team_overview_service
 from api.deps import UserContext, OwnedTeamContext, get_db_user, get_owned_team, get_team_of_any_sport, load_owned_league_info
 from core.responses import respond
 

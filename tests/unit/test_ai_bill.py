@@ -1,5 +1,5 @@
 """
-The bill check (services/ai/bill.py): Anthropic's Usage and Cost Analytics API read with the Admin
+The bill check (services/dime/bill.py): Anthropic's Usage and Cost Analytics API read with the Admin
 key over a mocked transport, beside a stubbed ledger. No request leaves the test.
 """
 
@@ -11,7 +11,7 @@ import pytest
 from pydantic import SecretStr
 
 from core.settings import settings
-from services.ai import bill
+from services.dime import bill
 
 pytestmark = [pytest.mark.unit]
 

@@ -10,7 +10,7 @@ from fastapi.routing import iter_route_contexts
 
 from api.contract import contract, jobs_contract
 from schemas import flows
-from services import pickup_flow
+from services.steps import pickup_flow
 
 PREFIX = "/v1/internal/flows/"
 

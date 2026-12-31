@@ -1,4 +1,4 @@
-"""Moves tested against one owned team's league (services/league_moves.py): a trade, an
+"""Moves tested against one owned team's league (services/numbers/league_moves.py): a trade, an
 add or a drop re-projected for both teams it touches, and the trades both teams gain from.
 Nothing here sends a move."""
 

@@ -20,7 +20,7 @@ from db.migrate import MIGRATIONS_DIR
 from db.models.ai_conversations import AiConversation, AiSpend, AiTurn
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services.ai import conversations, spend
+from services.dime import conversations, spend
 
 pytestmark = [pytest.mark.integration]
 

@@ -1,5 +1,5 @@
 """
-Dime's playbook (services/ai/playbook.md, appended to AGENT_PROMPT) and the
+Dime's playbook (services/dime/playbook.md, appended to AGENT_PROMPT) and the
 header line that tells it which points leagues score ESPN's default points.
 """
 
@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from services.ai import agent, prompts
-from services.ai.tools import points_scoring
+from services.dime import agent, prompts
+from services.dime.tools import points_scoring
 from services.scoring import DEFAULT_POINT_WEIGHTS
 
 pytestmark = pytest.mark.unit

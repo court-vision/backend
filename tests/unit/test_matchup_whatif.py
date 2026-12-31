@@ -1,5 +1,5 @@
 """
-services.matchup_whatif: the matchup's what-if and win chance priced by the features service on the
+services.numbers.matchup_whatif: the matchup's what-if and win chance priced by the features service on the
 engine's prices (Rust plan step 4c). Since step 7c a what-if the service can't answer is an error
 (PRICING_UNAVAILABLE); the matchup with no moves still leaves the guess from the read's own numbers.
 
@@ -23,11 +23,11 @@ from typestry import features
 
 from core.settings import settings
 from schemas.common import FantasyProvider
-from services import fantasy_client as fc
-from services import matchup_whatif as mw
-from services import optimizer_client as oc
+from services.numbers import fantasy_client as fc
+from services.numbers import matchup_whatif as mw
+from services.numbers import optimizer_client as oc
 from cv_core.errors import BadRequestError, ServiceUnavailableError
-from services.matchup_projection import Move, SidePlayer
+from services.numbers.matchup_projection import Move, SidePlayer
 from services.scoring.models import StatLine
 from tests.features_standin import says, stand_in, unanswered, whole
 

@@ -13,7 +13,7 @@ import pytest
 
 from schemas.common import ApiStatus
 from schemas.live_rankings import LivePlayerRankData, LivePlayerRankResp, LiveRankingsData, LiveRankingsResp
-from services.live_rankings_service import LiveRankingsService
+from services.nba.live_rankings_service import LiveRankingsService
 
 pytestmark = pytest.mark.api
 

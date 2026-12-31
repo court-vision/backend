@@ -36,13 +36,13 @@ from schemas.draft import (
     MockAdvanceRequest,
     MockAdvanceResponse,
 )
-from services.draft_board_service import BoardSession, DraftBoardService, playoff_weight_of
-from services.draft_import_service import DraftImportService
-from services.draft_mock_service import DraftMockService
-from services.draft_recap_service import DraftRecapService
-from services.draft_service import DraftService
-from services.draft_adoption_service import DraftAdoptionService
-from services.draft_sync_service import DraftSyncService
+from services.drafts.draft_board_service import BoardSession, DraftBoardService, playoff_weight_of
+from services.drafts.draft_import_service import DraftImportService
+from services.drafts.draft_mock_service import DraftMockService
+from services.drafts.draft_recap_service import DraftRecapService
+from services.drafts.draft_service import DraftService
+from services.drafts.draft_adoption_service import DraftAdoptionService
+from services.drafts.draft_sync_service import DraftSyncService
 from services.scoring.resolver import resolve_scoring_for_room
 
 router = APIRouter(prefix="/drafts", tags=["Drafts"])

@@ -1,5 +1,5 @@
 """
-Integration: get_checkin_board (services/ai/checkin_board.py) over the real schema: the parts that are
+Integration: get_checkin_board (services/dime/checkin_board.py) over the real schema: the parts that are
 the database's (Dime's notes and calls, the moves' results, the automations, the news and the player
 cards), in the shapes the tables hold. What ESPN and the features service answer is left unread, which
 is also what a check-in gets when they are down.
@@ -19,7 +19,7 @@ from cv_core.db.models.users import User
 from cv_core.nba_calendar import fantasy_day
 from db.models.ai_conversations import AiMemory
 from db.models.autopilot import AiCheckin, AiDecision
-from services.ai import agent, checkin_board, proposals, tools
+from services.dime import agent, checkin_board, proposals, tools
 
 pytestmark = pytest.mark.integration
 

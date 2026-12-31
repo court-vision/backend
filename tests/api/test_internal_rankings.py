@@ -44,7 +44,7 @@ def _league(**overrides):
 def _own(monkeypatch, team_id=7, league=None, league_id=3):
     """Make `team_id` owned by the fake user, carrying `league`."""
     from api import deps
-    from services import user_sync_service
+    from services.accounts import user_sync_service
 
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user",
                         staticmethod(lambda clerk_id, email: SimpleNamespace(user_id=42)))
@@ -57,7 +57,7 @@ def _own(monkeypatch, team_id=7, league=None, league_id=3):
 @pytest.fixture
 def service(monkeypatch):
     """Stub the service; record the ResolvedScoring and params it was handed."""
-    from services import rankings_service
+    from services.nba import rankings_service
 
     state = {"calls": []}
 
@@ -143,7 +143,7 @@ def test_the_response_is_cached_privately(authed_client, service, monkeypatch):
 def test_two_teams_in_one_league_share_a_cached_response(authed_client, service, monkeypatch):
     """The key is the league's scoring, not the caller — nothing in the body is per-user."""
     from api import deps
-    from services import user_sync_service
+    from services.accounts import user_sync_service
 
     league = _league()
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user",

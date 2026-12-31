@@ -15,12 +15,13 @@ from services.scoring.points import PointsScoring
 if TYPE_CHECKING:  # pragma: no cover
     from cv_core.db.models.leagues import League
     from schemas.common import LeagueInfo
+    from schemas.league import LeagueDetail
 
 
 @dataclass
 class ResolvedScoring:
     format: str                                 # points | categories
-    league: Optional["League"]
+    league: "League | LeagueDetail | None"
     settings_synced: bool
     point_weights: dict[str, float]             # league weights for points leagues; DEFAULT otherwise
     category_scoring: Optional[CategoryScoring] = None
@@ -61,7 +62,7 @@ class ResolvedScoring:
 
 
 def resolve_scoring(
-    league: Optional["League"], preview: Optional[str] = None, roto: bool = False
+    league: "League | LeagueDetail | None", preview: Optional[str] = None, roto: bool = False
 ) -> ResolvedScoring:
     """Resolve the league's scoring, or the team's `scoring_preview` override.
 
@@ -95,7 +96,7 @@ def resolve_scoring(
 
 def _preview_of(league_info_json: Optional[str]) -> Optional[str]:
     """`scoring_preview` from a team's serialized league_info, tolerant of old rows."""
-    from services.league_service import LeagueService
+    from services.leagues.league_service import LeagueService
 
     return LeagueService.preview_of(league_info_json)
 
@@ -132,7 +133,7 @@ def resolve_scoring_for_team(team_id: int | None, roto: bool = False) -> Resolve
 
 
 def resolve_scoring_for_league_info(league_info: "LeagueInfo") -> ResolvedScoring:
-    from services.league_service import LeagueService
+    from services.leagues.league_service import LeagueService
 
     preview = getattr(league_info, "scoring_preview", None)
     return resolve_scoring(LeagueService.get_league_for_league_info(league_info), preview)

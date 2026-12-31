@@ -1,5 +1,5 @@
 """
-Integration: a look at a team Dime runs (services/team_flow.py) against the real schema: when it is looked at
+Integration: a look at a team Dime runs (services/steps/team_flow.py) against the real schema: when it is looked at
 next, a check-in whose process died given up on, a paused team's time cleared, and the flows service's list of
 timers, which holds the same times. No check-in starts here: the server's switch is off, which leaves the times.
 """
@@ -19,8 +19,9 @@ from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.flows import LookAtTeam
-from services import flow_timers, flows_client, team_flow
-from services.ai import asks, checkins, events
+from services.steps import flow_timers, team_flow
+from services.clients import flows_client
+from services.dime import asks, checkins, events
 
 pytestmark = [pytest.mark.integration]
 

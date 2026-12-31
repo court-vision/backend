@@ -2,7 +2,7 @@
 
 import pytest
 
-from services.player_value_service import PlayerValueService, ValueResult
+from services.scoring.player_value_service import PlayerValueService, ValueResult
 from services.scoring.models import StatLine
 from services.scoring.points import PointsScoring
 from cv_core.scoring_vocab import DEFAULT_POINT_WEIGHTS

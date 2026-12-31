@@ -1,7 +1,7 @@
 """
 Integration: the Lane object's steps and the flows service's list of timers, against the real schema.
 
-What is waiting is read by `services/flow_timers.py`: one timer per pickup and one per team's lanes and
+What is waiting is read by `services/steps/flow_timers.py`: one timer per pickup and one per team's lanes and
 asks.
 """
 
@@ -19,10 +19,11 @@ from db.models.stream_lanes import StreamLane, StreamLaneEvent
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.flows import ChangeLane, LanePlan, StartLane
-from services import flow_timers, flows_client, lane_flow, pickup_flow
-from services import scheduled_pickup_service as pickups
-from services import stream_lane_service as lanes
-from services.ai import asks
+from services.steps import flow_timers, lane_flow, pickup_flow
+from services.clients import flows_client
+from services.moves import scheduled_pickup_service as pickups
+from services.moves import stream_lane_service as lanes
+from services.dime import asks
 
 pytestmark = [pytest.mark.integration]
 
@@ -96,7 +97,7 @@ def test_the_timers_are_the_waiting_pickups_and_each_teams_soonest_lane_and_ask(
     _ask(user, other, now + timedelta(hours=4))
     _ask(user, team, now, state="cancelled")
     got = {(t.object, t.key): t.due_at for t in run(flow_timers.timers()).timers}
-    # The daily sweep of old question texts has no row (services/retention_flow.py).
+    # The daily sweep of old question texts has no row (services/steps/retention_flow.py).
     assert now < got.pop(("Calendar", "question-retention")) <= now + timedelta(days=1)
     assert got == {("Pickup", str(waiting.id)): now + timedelta(hours=2),
                    ("Pickup", str(retry.id)): now + timedelta(minutes=10),

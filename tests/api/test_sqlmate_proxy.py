@@ -17,7 +17,7 @@ def upstream(status: int, body) -> httpx.Response:
 
 @pytest.mark.api
 def test_schema_is_public_and_passes_through(monkeypatch):
-    from services import sqlmate_client
+    from services.clients import sqlmate_client
 
     calls = []
 
@@ -38,7 +38,7 @@ def test_schema_is_public_and_passes_through(monkeypatch):
 
 @pytest.mark.api
 def test_query_is_public_and_forwards_the_exact_payload(monkeypatch):
-    from services import sqlmate_client
+    from services.clients import sqlmate_client
 
     calls = []
 
@@ -59,7 +59,7 @@ def test_query_is_public_and_forwards_the_exact_payload(monkeypatch):
 
 @pytest.mark.api
 def test_saved_table_route_is_internal_and_forwards_verified_bearer(authed_client, monkeypatch):
-    from services import sqlmate_client
+    from services.clients import sqlmate_client
 
     calls = []
 

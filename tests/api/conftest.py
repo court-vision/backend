@@ -45,11 +45,13 @@ def execute_mocked_db_operations_without_postgres(monkeypatch):
     """
     from api import deps
     from core import health
+    from services.leagues import owned_teams
 
     async def direct_run_db(operation_name, fn, *args, **kwargs):
         return await asyncio.to_thread(fn, *args, **kwargs)
 
     monkeypatch.setattr(deps, "run_db", direct_run_db)
+    monkeypatch.setattr(owned_teams, "run_db", direct_run_db)
     monkeypatch.setattr(health, "run_db", direct_run_db)
 
 
@@ -201,7 +203,7 @@ def authed_client(app):
 @pytest.fixture
 def owned(monkeypatch):
     from api import deps
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     user = MagicMock(); user.user_id = 42
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
     monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
@@ -209,7 +211,7 @@ def owned(monkeypatch):
 
 @pytest.fixture
 def as_user_42(monkeypatch):
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     user = MagicMock()
     user.user_id = 42
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user",

@@ -1,7 +1,7 @@
 """The draft board in season over a real database: this season's stat rows,
-today's injury report and the room's own dates (services/draft_in_season.py), as
+today's injury report and the room's own dates (services/drafts/draft_in_season.py), as
 the board's one trip reads them for the features service
-(`services.draft_board_engine.fetch_facts`). The service blends them and prices
+(`services.drafts.draft_board_engine.fetch_facts`). The service blends them and prices
 the board: no Python does since Rust plan step 5d.
 
 Today is pinned to Nov 15, 2026, inside the 2026-27 calendar, so the test reads
@@ -23,8 +23,9 @@ from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.users import User
 from cv_core import schedule_service
-from services import draft_board_engine, live_projection
-from services.draft_board_service import BoardSession, DraftBoardService
+from services.drafts import draft_board_engine
+from services.numbers import live_projection
+from services.drafts.draft_board_service import BoardSession, DraftBoardService
 from services.scoring.pool import baseline_season
 from services.scoring.resolver import resolve_scoring
 from tests import features_standin
@@ -58,7 +59,8 @@ def players(integration_db, monkeypatch):
     for pid in (910_001, 910_002):
         DraftMarket.create(player=pid, season="2026-27", source="espn", as_of_date=date(2026, 10, 31),
                            overall_rank=pid - 910_000, adp=float(pid - 910_000), injury_status=None)
-    PlayerInjury.upsert_injury(910_002, nba_date_et(), "Out")
+    PlayerInjury.upsert_injury(910_002, nba_date_et(), "Out", injury_type="Knee",
+                               expected_return=date(2027, 1, 9))
     return User.create(email="inseason@courtvision.dev", clerk_user_id="user_inseason",
                        created_at=datetime.utcnow())
 
@@ -86,7 +88,7 @@ def test_a_room_drafting_now_reads_this_season(players):
     # A player only this season carries is read by name, so the service can value him
     assert facts.names[910_003] == ("Late Arrival", 10_003)
     # Today's report, an injury the Oct 31 snapshot didn't have
-    assert reads.injuries == {910_002: "OUT"}
+    assert reads.injuries == {910_002: ("OUT", "Knee", date(2027, 1, 9))}
     assert DraftBoardService._injury_of(facts.market[910_002]) is None
     # The whole season's calendar, dated: the service counts the days still to come
     assert facts.calendar == DraftBoardService._dated_calendar() and len(facts.calendar) > 20
@@ -104,7 +106,7 @@ def test_a_room_that_drafted_before_opening_night_keeps_its_preseason_values(pla
         assert 910_003 not in facts.priors.pool and 910_003 not in facts.names
 
 
-# ---- the same facts, read for the features service's board (services/draft_board_engine.py) ----
+# ---- the same facts, read for the features service's board (services/drafts/draft_board_engine.py) ----
 
 
 def _live_row(player_id, as_of):

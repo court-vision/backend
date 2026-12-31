@@ -1,5 +1,5 @@
 """
-services.espn_transactions: ESPN's own list of a league's roster moves, parsed and kept.
+services.leagues.espn_transactions: ESPN's own list of a league's roster moves, parsed and kept.
 
 The payload below has the shape ESPN answered with on a public points league of the
 2025-26 season (`view=mTransactions2&scoringPeriodId=N`), every field kept and the ids made
@@ -13,8 +13,8 @@ from datetime import datetime, timezone
 import pytest
 
 from schemas.common import LeagueInfo
-from services import espn_transactions as tx
-from services.providers import http
+from services.leagues import espn_transactions as tx
+from services.leagues.providers import http
 
 pytestmark = pytest.mark.unit
 

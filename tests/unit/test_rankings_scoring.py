@@ -17,8 +17,8 @@ from typestry import features
 from db import base as db_base
 from schemas.common import ApiStatus
 from schemas.league import LeagueDetail
-from services.league_service import LeagueService
-from services.rankings_service import RankingsService
+from services.leagues.league_service import LeagueService
+from services.nba.rankings_service import RankingsService
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
 from services.scoring.resolver import ResolvedScoring, resolve_scoring

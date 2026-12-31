@@ -13,7 +13,7 @@ so a pool-average player is worth ~25, a +15 z-sum star ~100, and anyone at
 or below -5 is worth 0. Ordering is exactly the category-rankings ordering.
 
 The features service works the z-scores and the value out ("Facts in Python, processing in Rust",
-steps 5c and 5d: `fantasy::stats`, asked through `services.category_scores_engine`; the Draft
+steps 5c and 5d: `fantasy::stats`, asked through `services.numbers.category_scores_engine`; the Draft
 lab's board prices on the same scale). What is here is the backend's part: which categories a
 league's value is made of.
 """

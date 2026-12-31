@@ -1,5 +1,5 @@
 """
-What is done on a team before a game day's first tip (services/pre_game.py): when each automation runs, and one look's way
+What is done on a team before a game day's first tip (services/moves/pre_game.py): when each automation runs, and one look's way
 from what is due to the owner's alert and the day's row. The board, the writer, the database and the notification service
 are stubs; the words of an alert are cv-core's to test. The queries: tests/integration/test_pre_game_integration.py.
 """
@@ -20,9 +20,9 @@ from cv_core.notifications import NotificationResult
 from schemas.daily_actions import DailyActionPlayer, DailyActionsAdd, DailyActionsRunData, DailyActionsRunResp
 from schemas.lineup_editor import LineupEvaluationData, LineupEvaluationResp, LineupMoveResult, LineupUnfilled
 from schemas.common import ApiStatus
-from services import automation_settings, pre_game
-from services.automation_settings import AutomationSettings
-from services.pre_game import DAILY_ACTIONS, LINEUP, Due, GameDay, due, windows
+from services.moves import automation_settings, pre_game
+from services.moves.automation_settings import AutomationSettings
+from services.moves.pre_game import DAILY_ACTIONS, LINEUP, Due, GameDay, due, windows
 
 pytestmark = [pytest.mark.unit]
 

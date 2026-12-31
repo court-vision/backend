@@ -25,7 +25,7 @@ from pydantic import SecretStr, TypeAdapter
 from typestry import Route
 
 from core.settings import settings
-from services import optimizer_client
+from services.numbers import optimizer_client
 
 # What a stand-in answers: from the body it was sent, the same whatever it was sent, or the way the
 # call fails

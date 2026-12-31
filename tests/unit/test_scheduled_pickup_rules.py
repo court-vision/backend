@@ -14,9 +14,9 @@ import pytest
 
 from schemas.common import FantasyProvider
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
-from services import scheduled_pickup_service as svc
-from services.fantasy_writer_client import FantasyWriterUnavailable, never_sent
-from services.lineup_editor_service import RosterWriteUnavailable
+from services.moves import scheduled_pickup_service as svc
+from services.clients.fantasy_writer_client import FantasyWriterUnavailable, never_sent
+from services.moves.lineup_editor_service import RosterWriteUnavailable
 
 PG, SG, UT, BE, IR = 0, 1, 11, 12, 13
 D = date(2026, 11, 12)          # a Thursday in EST

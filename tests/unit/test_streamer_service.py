@@ -11,13 +11,13 @@ from cv_core.transformers import normalize_name
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.espn import PlayerResp, TeamDataResp
 from schemas.streamer import StreamerMode
-from services import streamer_service as ss
-from services.player_value_service import ValueResult
+from services.numbers import streamer_service as ss
+from services.scoring.player_value_service import ValueResult
 from services.scoring.resolver import ResolvedScoring
-from services.streamer_service import StreamerService
-from services.espn_service import EspnService
-from services.providers import identity
-from services.yahoo_service import YahooService
+from services.numbers.streamer_service import StreamerService
+from services.leagues.espn_service import EspnService
+from services.leagues.providers import identity
+from services.leagues.yahoo_service import YahooService
 
 MATCHUP = {
     "matchup_number": 3,
@@ -197,7 +197,7 @@ def test_yahoo_accented_names_resolve_their_average(stubbed, monkeypatch):
 def _ranked(monkeypatch, order, as_of, state=None):
     """stream_rank answers the list in `order` (ESPN ids; "as_sent" keeps the pool's order), each
     scored by his place; `state["ranked"]` hears each pool sent."""
-    from services import stream_rank
+    from services.numbers import stream_rank
 
     calls = []
     if state is not None:
@@ -247,7 +247,7 @@ def test_a_day_s_list_asks_for_its_own_day(stubbed, monkeypatch):
 def test_without_the_service_the_list_is_an_error(stubbed, monkeypatch):
     """Rust plan step 7c: no Python order behind the engine; the caller gets PRICING_UNAVAILABLE."""
     from cv_core.errors import ServiceUnavailableError
-    from services import fantasy_client, stream_rank
+    from services.numbers import fantasy_client, stream_rank
 
     async def failing(streamers, league_info, **kwargs):
         raise fantasy_client.unavailable()

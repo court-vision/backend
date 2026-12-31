@@ -1,4 +1,4 @@
-"""The Week desk's games of the teams its free agents play for (services/week_desk.py `_games`):
+"""The Week desk's games of the teams its free agents play for (services/desks/week_desk.py `_games`):
 one query for all of them, each game read from its own team's side."""
 
 from datetime import date
@@ -8,7 +8,7 @@ import pytest
 from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.teams import NBATeam
 from services.sports import BASKETBALL
-from services.week_desk import _games
+from services.desks.week_desk import _games
 
 pytestmark = pytest.mark.integration
 

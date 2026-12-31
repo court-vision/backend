@@ -1,5 +1,5 @@
 """
-services/ai/proposals.py: the agent's proposed moves (the CV AI plan, step 5), without
+services/dime/proposals.py: the agent's proposed moves (the CV AI plan, step 5), without
 Postgres, ESPN or the model. The board is a prebuilt LineupState, the repository functions
 are in-memory fakes, and the roster transaction's own checks are stubbed where a test
 needs a refusal.
@@ -19,11 +19,12 @@ import pytest
 from cv_core.errors import AppError, ConflictError, NotFoundError, ServiceUnavailableError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
-from services import optimizer_client, roster_protection
-from services.ai import proposals as mod
-from services.day_plan import DayPlan
-from services.lineup_planner import IrAction, Plan
-from services.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
+from services.numbers import optimizer_client
+from services.moves import roster_protection
+from services.dime import proposals as mod
+from services.moves.day_plan import DayPlan
+from services.leagues.lineup_planner import IrAction, Plan
+from services.moves.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
 from tests.ai_events import as_said
 
 PG, UT, BE = 0, 11, 12

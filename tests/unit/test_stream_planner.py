@@ -1,11 +1,11 @@
 """
-services.stream_planner: one day's best lineup (`best_lineup`), the exact seating the stream
+services.numbers.stream_planner: one day's best lineup (`best_lineup`), the exact seating the stream
 lanes' shapes and the bench points read. The stream planner itself runs on the features service.
 """
 
 import pytest
 
-from services.stream_planner import DayPlayer, best_lineup
+from services.numbers.stream_planner import DayPlayer, best_lineup
 
 PG, SG, G, UT = 0, 1, 5, 11
 

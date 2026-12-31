@@ -1,6 +1,6 @@
 """
 What the Team desk works out and what Dime looks up are drawn from our own copy of the league
-(services/league_reader.py) when the caller has read one: every one of Dime's lookups that is about a
+(services/leagues/league_reader.py) when the caller has read one: every one of Dime's lookups that is about a
 whole league reads it once and hands it on, and with it nothing below asks ESPN for the league or its
 free agents. What goes on to check or send a move never gets one, so it reads ESPN.
 """
@@ -13,13 +13,12 @@ from typing import Any
 import pytest
 
 from schemas.common import FantasyProvider, LeagueInfo
-from services import (
-    league_moves_service, league_overview, league_projection_service as lps, league_reader, league_values_service as lvs,
-    streaming_line_service,
-)
-from services.ai import league_engine, tools
-from services.espn_service import EspnService
-from services.league_reader import LeagueNow
+from services.numbers import league_moves_service, league_projection_service as lps, league_values_service as lvs
+from services.leagues import league_overview, league_reader
+from services.desks import streaming_line_service
+from services.dime import league_engine, tools
+from services.leagues.espn_service import EspnService
+from services.leagues.league_reader import LeagueNow
 
 pytestmark = pytest.mark.unit
 

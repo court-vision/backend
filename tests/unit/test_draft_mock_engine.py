@@ -26,11 +26,11 @@ from cv_core.errors import ConflictError, ServiceUnavailableError
 from core.settings import settings
 from db import base as db_base
 from schemas.draft import MockAdvanceRequest
-from services import draft_board_engine as board_engine
-from services import draft_mock_service as mock
-from services import optimizer_client as oc
-from services.draft_board_service import BoardSession
-from services.draft_mock_service import (
+from services.drafts import draft_board_engine as board_engine
+from services.drafts import draft_mock_service as mock
+from services.numbers import optimizer_client as oc
+from services.drafts.draft_board_service import BoardSession
+from services.drafts.draft_mock_service import (
     DraftMockService,
     MockCandidate,
     MockGeometry,

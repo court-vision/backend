@@ -27,7 +27,7 @@ from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
-from services import roster_protection as svc
+from services.moves import roster_protection as svc
 
 pytestmark = [pytest.mark.integration]
 
@@ -121,7 +121,7 @@ def test_what_protecting_cancels_is_his_pending_pickups_and_the_open_lanes_on_hi
 
 
 def test_protecting_stops_the_lane_and_cancels_the_pickup_in_the_database(user, team, monkeypatch):
-    from services import providers
+    from services.leagues import providers
 
     lane = _lane(user, team)
     lane_pickup = _pickup(user, team, KAWHI, lane_id=lane.id)
@@ -206,8 +206,8 @@ def test_the_seed_is_stored_once_and_keeps_what_the_user_protected(user, team):
 def test_seeding_end_to_end_protects_the_first_picks_on_the_roster(user, team, monkeypatch):
     """ESPN stubbed: the team's first picks, less one traded away and one a pending pickup drops."""
     from db.models.autopilot import Autopilot
-    from services import providers
-    from services.providers import http
+    from services.leagues import providers
+    from services.leagues.providers import http
 
     _autopilot(user, team)
     _pickup(user, team, 101, drop=KAWHI)

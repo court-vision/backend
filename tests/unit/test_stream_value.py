@@ -1,5 +1,5 @@
 """
-services.stream_value: what a player is worth per game to a stream plan under the
+services.scoring.stream_value: what a player is worth per game to a stream plan under the
 question asked -- the kinds a plan can be valued by, and one category's rate. The
 matchup weighting (the category value re-weighted toward the matchup's close
 categories) is the features service's since Rust plan step 5d; its own suite checks
@@ -9,7 +9,7 @@ it (`fantasy/tests/stats.rs` in the features repo).
 import pytest
 
 from services.scoring.models import StatLine
-from services.stream_value import (
+from services.scoring.stream_value import (
     LEAGUE,
     MATCHUP,
     STREAMABLE_CATEGORIES,

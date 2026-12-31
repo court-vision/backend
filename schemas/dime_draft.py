@@ -1,5 +1,5 @@
 """
-Dime in the Draft desk (the Dime autopilot plan, step 7; services/ai/draft.py):
+Dime in the Draft desk (the Dime autopilot plan, step 7; services/dime/draft.py):
 GET/PUT /v1/internal/drafts/{session_id}/dime, POST .../dime/notes and
 POST .../dime/seat.
 """

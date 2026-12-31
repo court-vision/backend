@@ -3,7 +3,7 @@ API tests for the teams overview on the teams router.
 
 GET /v1/internal/teams/overview
 
-The reads behind it are services.team_overview_service's (tests/unit/test_team_overview_service.py);
+The reads behind it are services.desks.team_overview_service's (tests/unit/test_team_overview_service.py);
 here the route is checked for its envelope, the user it asks for, and the shape the
 frontend generates its types from.
 """

@@ -35,11 +35,11 @@ from cv_core.db.models.nba.player_history import PlayerHistory
 from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
-from services.ai.stats import catalog, query
-from services.ai.stats.catalog import GAMES_VIEW, METRICS, SEASONS_VIEW
-from services.ai.stats.compiler import GAME_METRICS, StatsSpec
-from services.ai.stats.query import Coverage, SpecError, coverage, run_query_stats
-from services.ai.stats.reader import StatsQueryTimeout, StatsReader
+from services.dime.stats import catalog, query
+from services.dime.stats.catalog import GAMES_VIEW, METRICS, SEASONS_VIEW
+from services.dime.stats.compiler import GAME_METRICS, StatsSpec
+from services.dime.stats.query import Coverage, SpecError, coverage, run_query_stats
+from services.dime.stats.reader import StatsQueryTimeout, StatsReader
 
 pytestmark = [pytest.mark.integration]
 

@@ -1,5 +1,5 @@
 """
-services.espn_trim: the filters that ask ESPN's league endpoint for only what a
+services.leagues.espn_trim: the filters that ask ESPN's league endpoint for only what a
 read uses, and the checks that a filtered answer is the whole answer. Shapes
 follow a 2026-11-27 probe of a public league (426893737).
 """
@@ -9,7 +9,7 @@ import json
 import pytest
 
 from schemas.common import FantasyProvider, LeagueInfo
-from services import espn_trim
+from services.leagues import espn_trim
 
 LEAGUE = LeagueInfo(provider=FantasyProvider.ESPN, league_id=7, team_name="Mine", year=2027, espn_team_id=1)
 

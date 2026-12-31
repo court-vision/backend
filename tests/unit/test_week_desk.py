@@ -1,10 +1,11 @@
 """
-services/week_desk.py: what goes to the features service with each press on the Week desk, and how
+services/desks/week_desk.py: what goes to the features service with each press on the Week desk, and how
 much of the week each ask reads. The week's own read is stood in for (tests/unit/test_team_week.py
 checks it), and so is the service, which only records what it was asked.
 """
 
 import asyncio
+import dataclasses
 from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
@@ -27,8 +28,9 @@ from schemas.scheduled_pickup import (
 from schemas.stream_lane import LanePlayer, StreamLane, StreamLaneListData, StreamLaneListResp
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, StreamerResp
 from schemas.week_desk import WeekDeskMarketReq, WeekDeskReq
-from services import team_week, week_hold
-from services import week_desk as svc
+from services.desks import team_week, week_hold
+from services.desks import week_desk as svc
+from services.scoring.models import CategoryDef
 from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
@@ -179,8 +181,8 @@ def desk(monkeypatch):
         features.TERMINAL_MACRO: lambda p: whole(features.MacroAnswer, {
             "picks": [{"player": {"espnId": f["player_id"]}} for f in p["pool"]], "about": p["ask"]["name"], "ms": 0.4})})
 
-    def ask(**kw):
-        return asyncio.run(svc.desk(TEAM, WeekDeskReq.model_validate(kw)))
+    def ask(team=TEAM, **kw):
+        return asyncio.run(svc.desk(team, WeekDeskReq.model_validate(kw)))
 
     def search(**kw):
         return asyncio.run(svc.market(TEAM, WeekDeskMarketReq.model_validate(kw)))
@@ -336,7 +338,8 @@ def test_the_facts_beside_the_week(desk):
 
 def test_the_answer_leaves_out_the_service_s_own_timings(desk):
     r = desk.ask(read="all")
-    assert set(r.data.desk) == features.DeskView.__annotations__.keys() - {"ms"}
+    # `finish` comes in a category league alone
+    assert set(r.data.desk) == features.DeskView.__annotations__.keys() - {"ms", "finish"}
     assert r.data.today_day == 1 and r.data.periods == [63, 64, 65]
 
 
@@ -432,6 +435,20 @@ def test_a_later_week_has_its_boards_and_nothing_made_from_today(desk):
     assert r.data.period == 11 and r.data.today_day is None and r.data.periods == [66, 67]
     assert len(r.data.boards) == 2 and not r.data.playing and r.data.live_age_ms is None
     assert desk.asked["plan"] == 0 and desk.asked["games"] == [] and reads(desk) == (0, 0, 0)
+
+
+def test_a_category_league_s_desk_goes_with_its_categories(desk):
+    categories = [CategoryDef.for_key(k).to_json() for k in ("pts", "fg_pct", "tov")]
+    league = SimpleNamespace(sport="nba", scoring_type="categories", category_win_mode="each_category",
+                             categories=categories, point_weights={}, position_weights={},
+                             settings_synced_at=datetime(2026, 10, 1))
+    team = dataclasses.replace(TEAM, league=league)
+    for period in (None, 11):
+        desk.ask(team=team, period=period)
+        assert desk.sent[-1][1]["desk"]["categories"] == [
+            {"key": "pts", "higher_is_better": True, "numerator": None, "denominator": None},
+            {"key": "fg_pct", "higher_is_better": True, "numerator": "fgm", "denominator": "fga"},
+            {"key": "tov", "higher_is_better": False, "numerator": None, "denominator": None}]
 
 
 def test_a_press_on_a_later_week_is_worked_out_on_the_one_kept(desk):

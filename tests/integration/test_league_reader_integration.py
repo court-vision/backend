@@ -1,4 +1,4 @@
-"""A page's league from our own copy (services/league_reader.py), against real tables: migration 0101's columns, and what
+"""A page's league from our own copy (services/leagues/league_reader.py), against real tables: migration 0101's columns, and what
 the pieces of the copy become when they are put back together."""
 
 import asyncio
@@ -12,7 +12,7 @@ from cv_core.db.models.league_copies import LeagueCopy, LeagueCopyDay, LeagueRea
 from cv_core.db.models.leagues import League
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import league_open, league_reader
+from services.leagues import league_open, league_reader
 
 pytestmark = pytest.mark.integration
 

@@ -59,7 +59,7 @@ ERROR_CODE_STATUS: dict[str, int] = {
     "PLAYER_NOT_FOUND": 404,
     "LINEUP_NOT_FOUND": 404,
     "LINEUP_ALREADY_EXISTS": 409,
-    # Lineup editor / writes (services.lineup_editor_service)
+    # Lineup editor / writes (services.moves.lineup_editor_service)
     "ROSTER_WRITE_DISABLED": 403,
     "ROSTER_WRITE_BLOCKED": 409,
     "ROSTER_STALE": 409,
@@ -67,13 +67,13 @@ ERROR_CODE_STATUS: dict[str, int] = {
     "ROSTER_WRITE_REJECTED": 409,
     "ROSTER_WRITE_UNAVAILABLE": 503,
     "ROSTER_WRITE_UNKNOWN": 503,
-    # Roster transactions (services.roster_transaction_service)
+    # Roster transactions (services.moves.roster_transaction_service)
     "ROSTER_TRANSACTION_INVALID": 422,
-    # Scheduled pickups (services.scheduled_pickup_service)
+    # Scheduled pickups (services.moves.scheduled_pickup_service)
     "SCHEDULED_PICKUP_INVALID": 422,
     "SCHEDULED_PICKUP_DUPLICATE": 409,
     "SCHEDULED_PICKUP_NOT_PENDING": 409,
-    # Stream lanes (services.stream_lane_service)
+    # Stream lanes (services.moves.stream_lane_service)
     "STREAM_LANE_INVALID": 422,
     "STREAM_LANE_EXISTS": 409,
     "STREAM_LANE_LIMIT": 409,

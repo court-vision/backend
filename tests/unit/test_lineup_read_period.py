@@ -19,11 +19,11 @@ import pytz
 from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
 from cv_core import schedule_service
-from services.providers import identity
+from services.leagues.providers import identity
 from services.sports import BASKETBALL
-from services import lineup_read_service as svc
-from services import stream_rank
-from services.stream_rank import PlayerPrices, RosterPrices
+from services.leagues import lineup_read_service as svc
+from services.numbers import stream_rank
+from services.numbers.stream_rank import PlayerPrices, RosterPrices
 from cv_core.espn_vocab import PRO_TEAM_MAP, TEAM_ABBREV_CORRECTIONS
 from tests.conftest import espn_roster_filter
 
@@ -131,7 +131,7 @@ def test_a_board_comes_from_our_copy_when_the_caller_has_read_it(espn):
 @pytest.mark.unit
 def test_a_team_whose_espn_id_is_known_reads_only_its_own_roster(espn):
     state = read()
-    assert espn.roster_for == [[4]]                                 # rosterForTeamId=4 (services.espn_trim)
+    assert espn.roster_for == [[4]]                                 # rosterForTeamId=4 (services.leagues.espn_trim)
     assert [p.player_id for p in state.players] == [1] and state.espn_team_id == 4
 
 
@@ -222,7 +222,7 @@ def bare_read(period=None):
 
 @pytest.mark.unit
 def test_a_read_without_values_is_the_same_board_and_add_values_completes_it(espn, monkeypatch):
-    """Rust plan step 7e: every figure on a row is the pricing engine's (services/stream_rank.py),
+    """Rust plan step 7e: every figure on a row is the pricing engine's (services/numbers/stream_rank.py),
     asked by ESPN id for the board's own day; a bare read asks for none."""
     asked = []
 
@@ -260,7 +260,7 @@ def test_a_player_the_engine_doesn_t_price_has_no_figure(espn, monkeypatch):
 def test_a_board_the_engine_can_t_price_is_the_board_it_was(espn, monkeypatch):
     """The prices are never a reason to fail the read: one the service can't answer leaves them off,
     the NBA ids read on their own, and the read stands. Nothing prices them in Python."""
-    from services import optimizer_client
+    from services.numbers import optimizer_client
 
     async def cannot(league_info, espn_ids, **kwargs):
         raise optimizer_client.unavailable()

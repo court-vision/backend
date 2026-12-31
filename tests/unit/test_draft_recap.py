@@ -11,7 +11,7 @@ from typing import get_args
 import pytest
 
 from schemas.draft import GradeBasisReason
-from services.draft_recap import RecapPick, grade_basis_for
+from services.drafts.draft_recap import RecapPick, grade_basis_for
 
 pytestmark = pytest.mark.unit
 

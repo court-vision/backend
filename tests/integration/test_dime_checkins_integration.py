@@ -23,7 +23,7 @@ from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services.ai import checkins, conversations, decisions, proposals, spend
+from services.dime import checkins, conversations, decisions, proposals, spend
 
 pytestmark = [pytest.mark.integration]
 

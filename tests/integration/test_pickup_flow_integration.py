@@ -15,8 +15,8 @@ from db.models.scheduled_pickups import ScheduledPickup
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.flows import SchedulePickup
-from services import pickup_flow
-from services import scheduled_pickup_service as pickups
+from services.steps import pickup_flow
+from services.moves import scheduled_pickup_service as pickups
 
 pytestmark = [pytest.mark.integration]
 

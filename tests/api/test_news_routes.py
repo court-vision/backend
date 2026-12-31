@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from services import news_service
+from services.nba import news_service
 
 pytestmark = pytest.mark.api
 

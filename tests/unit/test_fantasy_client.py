@@ -1,5 +1,5 @@
 """
-services.fantasy_client: the league projection, values, the move tester and the trade finder
+services.numbers.fantasy_client: the league projection, values, the move tester and the trade finder
 answered by the features service, priced by the pricing engine there (Python's own answers went in
 Rust plan step 7c).
 
@@ -27,13 +27,13 @@ from core.settings import settings
 from schemas.league_moves import LeagueMoveTestData
 from schemas.league_values import LeagueValuesData
 from cv_core.sports import NBA
-from services import fantasy_client as fc
-from services import league_moves as lm
-from services import league_moves_service as lms
-from services import league_projection as lp
-from services import league_projection_service as lps
-from services import league_values_service as lvs
-from services import optimizer_client as oc
+from services.numbers import fantasy_client as fc
+from services.numbers import league_moves as lm
+from services.numbers import league_moves_service as lms
+from services.numbers import league_projection as lp
+from services.numbers import league_projection_service as lps
+from services.numbers import league_values_service as lvs
+from services.numbers import optimizer_client as oc
 from tests.features_standin import heard, stand_in, unanswered, whole
 
 pytestmark = pytest.mark.unit
@@ -101,7 +101,7 @@ def test_the_request_names_each_player_as_the_engine_knows_him():
 
 
 def test_the_league_s_weights_keep_the_stats_the_engine_s_line_carries(monkeypatch):
-    from services.player_value_service import PlayerValueService
+    from services.scoring.player_value_service import PlayerValueService
 
     scoring = SimpleNamespace(points=SimpleNamespace(sport=NBA, weights={"pts": 1.0, "oreb": 0.5, "min": 0.1, "dd": 5.0,
                                                               "tov": -1.0}))

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from cv_core.db.models.nba.player_injuries import PlayerInjury
-from services import player_service
+from services.nba import player_service
 
 pytestmark = pytest.mark.api
 

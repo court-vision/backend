@@ -26,7 +26,7 @@ from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.ai_spend import AiCapReq
-from services.ai import conversations, spend, spend_report
+from services.dime import conversations, spend, spend_report
 
 pytestmark = [pytest.mark.integration]
 
@@ -324,7 +324,7 @@ class TestReport:
 
 class TestBillLedger:
     def test_the_bill_check_reads_the_ledger_by_utc_day_settled_and_open_apart(self, integration_db):
-        from services.ai import bill
+        from services.dime import bill
 
         me = _user(1)
         day = datetime(2026, 11, 25, tzinfo=timezone.utc)

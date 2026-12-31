@@ -1,11 +1,11 @@
-"""The arithmetic of the public live rankings (services/live_rankings_service.py):
+"""The arithmetic of the public live rankings (services/nba/live_rankings_service.py):
 a move between two boards, and how long ESPN has held a rank."""
 
 from datetime import date
 
 import pytest
 
-from services.live_rankings_service import espn_age, move
+from services.nba.live_rankings_service import espn_age, move
 
 pytestmark = pytest.mark.unit
 

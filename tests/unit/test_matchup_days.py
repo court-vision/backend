@@ -7,8 +7,8 @@ import pytest
 
 from schemas.lineup_snapshots import LineupSnapshotPlayer
 from schemas.matchup import MatchupData, MatchupPlayerResp, MatchupTeamResp
-from services import matchup_days
-from services.matchup_days import (
+from services.leagues import matchup_days
+from services.leagues.matchup_days import (
     DayRosters, RosterSide, build_day, build_past_roster, index_games, matchup_today, score_stat_row, team_day_totals,
 )
 from services.scoring import CategoryDef, CategoryScoring, DEFAULT_CATEGORIES, DEFAULT_POINT_WEIGHTS
