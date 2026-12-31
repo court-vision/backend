@@ -49,10 +49,10 @@ def request_of(pool: Sequence[PoolRow], cat_defs: Sequence[CategoryDef], *,
                totals: Optional[Totals] = None, games: Optional[float] = None) -> features.StatsRequest:
     """One pool as the service takes it. With `totals` (and `games`), the matchup to weigh the values
     toward."""
-    categories = [fantasy_client.category_of(c.key, bool(c.higher_is_better)) for c in cat_defs]
+    categories = [fantasy_client.category_of(c) for c in cat_defs]
     # what each is scored on: its own figure, or a rate's makes and attempts
-    scored_on = {stat for c in categories for stat in (c.get("numerator") or c["key"], c.get("denominator"))}
-    stats = sorted(stat for stat in scored_on if stat)
+    stats = sorted({stat for c in cat_defs
+                    for stat in ([part for r in c.ratios for part in (r.numerator, r.denominator)] or [c.key])})
     body: features.StatsRequest = {
         "categories": categories,
         "rows": [{"id": int(row.id), "line": {key: float(getattr(row.line, key, 0.0)) for key in stats},

@@ -104,6 +104,10 @@ def test_category_overlay_recomputes_rates_only_with_raw_totals():
     assert out.totals["fg_pct"] == pytest.approx(60 / 110, abs=1e-4)
     assert out.raw["fga"] == 110
 
+    # with the attempts missing, a rate stands as the provider has it
+    half = CategoryTeamScoreData(totals={"fg_pct": 0.5}, raw={"fgm": 50})
+    assert cs.overlay(half, StatLine(fgm=10, fga=10)).totals["fg_pct"] == 0.5
+
 
 @pytest.mark.unit
 def test_category_projection_scales_averages_by_games_and_skips_uncounted():
