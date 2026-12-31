@@ -329,19 +329,19 @@ def pick_seat(state: LineupState, player: LineupPlayer, preferred: Optional[int]
     return None
 
 
-def board_for_start(state: LineupState) -> LineupState:
-    """The board a lane's pickup is started on (`_start_for_idle`): `state` as it is on the day
-    itself. The day before, a starter whose team plays on D keeps his slot whatever ESPN says of him
-    tonight: he may sit tonight and play tomorrow, and nobody would put him back, since auto-lineup
-    never benches the healthy player who took his slot. Auto-lineup, which runs before D's first tip,
-    is the one to bench him. A lock on a later day's board is tonight's too."""
-    if not state.future:
-        return state
+def without_locks(state: LineupState) -> LineupState:
+    """`state`, a later day's board, with nobody locked: a lock on it is tonight's, not that day's."""
+    return state.model_copy(update={"players": [p.model_copy(update={"locked": False}) for p in state.players]})
 
-    def on_day(p: LineupPlayer) -> LineupPlayer:
-        starts_and_plays = p.lineup_slot_id in ACTIVE_SLOT_IDS and p.has_game_today
-        return p.model_copy(update={"locked": False, **({"injury_status": None} if starts_and_plays else {})})
-    return state.model_copy(update={"players": [on_day(p) for p in state.players]})
+
+def without_tags(state: LineupState) -> LineupState:
+    """`state` with no injury tag on a player whose team plays that day, for a lineup set before
+    auto-lineup's time (`_start_for_idle`). ESPN's tag is still the last game's then: he may have
+    sat it out and play this one. A starter keeps his slot, and one on the bench is weighed by the
+    engine's price for the day, which has his chance to play in it. A wrong guess here would stand:
+    auto-lineup never benches a healthy starter to bring somebody back."""
+    return state.model_copy(update={"players": [
+        p.model_copy(update={"injury_status": None}) if p.has_game_today else p for p in state.players]})
 
 
 # ------------------------------- DB (run in the executor) ------------------------------- #
@@ -482,8 +482,8 @@ def _lane_status(lane_id: int) -> Optional[str]:
     return lane.status if lane is not None else None
 
 
-def _auto_lineup_on(user_id: int, team_id: int) -> bool:
-    return automation_settings.read([user_id]).of(user_id, team_id).auto_lineup
+def _automation(user_id: int, team_id: int) -> automation_settings.AutomationSettings:
+    return automation_settings.read([user_id]).of(user_id, team_id)
 
 
 def _nba_ids(rows) -> dict[int, int]:
@@ -884,7 +884,7 @@ class ScheduledPickupService:
 
         log.info("scheduled_pickup_executed", pickup_id=row.id, team_id=row.team_id, add=add, drop=drop,
                  day=day, period=period, verified=verified, audit_id=audit_id, note=note)
-        seated = await ScheduledPickupService._seat_on_day(row, league_info, slots, adapter,
+        seated = await ScheduledPickupService._seat_on_day(row, now, league_info, slots, adapter,
                                                            period=period, preferred=preferred)
         return await settle(row, now, EXECUTED, note if note else (None if verified else "unverified"),
                             audit_id=audit_id, seated=seated, verified=verified, team_name=team_name)
@@ -931,14 +931,15 @@ class ScheduledPickupService:
                        "show it; it is not sent again")
         seated = Seated()
         if state.can_write and period is not None and period <= row.scoring_period_id:
-            seated = await ScheduledPickupService._seat_on_day(row, league_info, slots, adapter,
+            seated = await ScheduledPickupService._seat_on_day(row, now, league_info, slots, adapter,
                                                                period=period, preferred=None)
         dropped = row.drop_player_id is None or row.drop_player_id not in on_day
         return await ScheduledPickupService._settle(row, now, EXECUTED, "already_rostered", seated=seated,
                                                     verified=dropped, team_name=team_name)
 
     @staticmethod
-    async def _seat_on_day(row, league_info, slots, adapter, *, period: int, preferred: Optional[int]) -> Seated:
+    async def _seat_on_day(row, now: datetime, league_info, slots, adapter, *, period: int,
+                           preferred: Optional[int]) -> Seated:
         """Move the new player from the bench into an active slot for day D: an open one, or for a
         stream lane's pickup an idle starter's (`_start_for_idle`). Best effort: every failure is a
         note on the row, never a change to the pickup's outcome."""
@@ -946,6 +947,8 @@ class ScheduledPickupService:
         try:
             board = await adapter.read_lineup(row.team_id, league_info, fallback_slot_counts=slots,
                                               scoring_period_id=day if day > period else None)
+            if board.future:
+                board = without_locks(board)
             me = next((p for p in board.players if p.player_id == row.add_player_id), None)
             if me is None:
                 return Seated(note="seat:not_on_board")
@@ -958,7 +961,7 @@ class ScheduledPickupService:
                 if errors:
                     return Seated(note=f"seat:{errors[0].code}")
             else:
-                moves = await ScheduledPickupService._start_for_idle(row, league_info, board)
+                moves = await ScheduledPickupService._start_for_idle(row, now, league_info, board)
                 target = next((m.to_slot_id for m in moves if m.player_id == me.player_id), None)
                 if target is None:
                     return Seated(note="seat:no_open_slot")
@@ -978,21 +981,27 @@ class ScheduledPickupService:
             return Seated(note=f"seat:error: {exc}"[:300])
 
     @staticmethod
-    async def _start_for_idle(row, league_info: LeagueInfo, board: LineupState) -> list[Move]:
+    async def _start_for_idle(row, now: datetime, league_info: LeagueInfo, board: LineupState) -> list[Move]:
         """The moves that start a stream lane's pickup on day D's full lineup: he comes off the bench,
         a starter who doesn't play sits, and others shift only to make that fit. Nobody else is moved:
         auto-lineup sets the rest nearer the tip, when more is known. None when the day's best fill
         leaves him on the bench, for a pickup that isn't a lane's, and on a team without auto-lineup:
         ESPN carries a day's lineup into the days after it, and there nobody would put the starter who
         sat back for his own next game. Raises when the features service can't plan."""
+        from services import pre_game   # here: it reads this module's clock
+
         if getattr(row, "lane_id", None) is None:
             return []
-        if not await run_db("pickup.auto_lineup", _auto_lineup_on, row.user_id, row.team_id):
+        on = await run_db("pickup.automation", _automation, row.user_id, row.team_id)
+        if not on.auto_lineup:
             return []
         context = {"team_id": row.team_id, "caller": "lane_pickup"}
-        # The night before no verdict is asked for: who plays on D is all that counts (`board_for_start`)
-        verdicts = None if board.future else await board_verdicts(board, row.nba_date, context=context)
-        planned = await day_plan.plan(board_for_start(board), league_info, day=row.nba_date, verdicts=verdicts,
+        window = pre_game.windows(on, row.deadline_at).get(pre_game.LINEUP) if row.deadline_at else None
+        if board.future or (window is not None and now < window.opens):
+            board, verdicts = without_tags(board), None        # auto-lineup is still to come, with the day's own
+        else:
+            verdicts = await board_verdicts(board, row.nba_date, context=context)
+        planned = await day_plan.plan(board, league_info, day=row.nba_date, verdicts=verdicts,
                                       reaction=row.add_player_id, reaction_on="verdicts", context=context)
         assert planned.reaction is not None
         return list(planned.reaction.moves)

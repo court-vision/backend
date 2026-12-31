@@ -27,6 +27,7 @@ from services import fantasy_client, fantasy_writer_client, pickup_flow
 from services import lineup_editor_service as editor
 from services import roster_transaction_service as txn
 from services import scheduled_pickup_service as svc
+from services.automation_settings import AutomationSettings
 from services.day_plan import DayPlan
 from services.espn_service import EspnService, PoolEntry
 from services.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable, WriterResult
@@ -39,7 +40,7 @@ COUNTS = {"0": 1, "11": 1, "12": 2, "13": 1}          # 4 non-IR seats
 LEAGUE = LeagueInfo(provider=FantasyProvider.ESPN, league_id=552315826, team_name="GloatingSoap369", year=2027,
                     espn_s2="s2", swid="{SWID}", espn_team_id=1)
 TEAM = SimpleNamespace(team_id=21, user_id=11, league_info_json="{}", league_id=None, league=None)
-JOKIC, EDWARDS, KAWHI, EMBIID = 3112335, 4594268, 6450, 3059318
+JOKIC, EDWARDS, KAWHI, EMBIID, WEMBY = 3112335, 4594268, 6450, 3059318, 5104157
 TODAY, DAY_D = date(2026, 10, 21), date(2026, 10, 22)       # ESPN days 2 and 3 (opening night = day 1)
 NOW = datetime(2026, 10, 21, 23, 5, tzinfo=timezone.utc)    # 7:05 PM EDT Wed, after the first tip
 DEADLINE = svc.et_at(DAY_D, time(19, 30))
@@ -193,7 +194,8 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "_mark_in_flight", mark_in_flight)
     monkeypatch.setattr(svc, "_lane_holders", lambda team_id: h.lane_holders)   # no lane unless a test sets one
     monkeypatch.setattr(svc, "_lane_status", lambda lane_id: h.lane_status)
-    monkeypatch.setattr(svc, "_auto_lineup_on", lambda user_id, team_id: h.auto_lineup)
+    monkeypatch.setattr(svc, "_automation", lambda user_id, team_id: AutomationSettings(
+        alerts=True, auto_lineup=h.auto_lineup, minutes_before=90))
     monkeypatch.setattr(svc, "_lease_from_now", lambda now: now + svc.LEASE)   # the wall clock stays out of it
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     return h
@@ -915,29 +917,46 @@ def test_a_lanes_pickup_takes_an_idle_starters_slot_right_away(h, monkeypatch):
                                "context": {"team_id": 21, "caller": "lane_pickup"}}
 
 
+def tags_and_locks(board):
+    return {p.player_id: (p.injury_status, p.locked) for p in board.players}
+
+
 @pytest.mark.unit
-def test_the_night_before_a_starter_who_plays_on_the_day_is_no_one_to_bench(h, monkeypatch):
-    """ESPN has Embiid out tonight and locked. Tomorrow he may well play."""
-    embiid = player(EMBIID, "Joel Embiid", PG, team="PHI", game=True, locked=True).model_copy(
-        update={"injury_status": "OUT", "injured": True})
+def test_the_night_before_tonights_tags_and_locks_say_nothing_of_the_day(h, monkeypatch):
+    """Embiid (starting) and Wemby (whom auto-lineup sat for tonight) are out and locked tonight, and both
+    may play tomorrow: neither loses a slot to the pickup for it. Jokic doesn't play tomorrow either way."""
+    tonight = dict(injury_status="OUT", injured=True)
+    embiid = player(EMBIID, "Joel Embiid", PG, team="PHI", game=True, locked=True).model_copy(update=tonight)
     arrange_full(h, monkeypatch, embiid=embiid)
-    jokic = h.after_txn[3].players[0]
-    h.after_txn[3].players[0] = jokic.model_copy(update={"injury_status": "OUT"})
+    board = h.after_txn[3]
+    board.players[0] = board.players[0].model_copy(update=tonight)
+    board.players.append(player(WEMBY, "Victor Wembanyama", BE, team="SAS", game=True, locked=True).model_copy(update=tonight))
     execute(h, row(lane_id=7))
-    seen = {p.player_id: (p.injury_status, p.locked) for p in h.planned[0][0].players}
-    assert seen == {EMBIID: (None, False), JOKIC: ("OUT", False), KAWHI: (None, False)}
+    asked_of, asked = h.planned[0]
+    assert tags_and_locks(asked_of) == {JOKIC: ("OUT", False), EMBIID: (None, False), KAWHI: (None, False), WEMBY: (None, False)}
+    assert asked["verdicts"] is None
 
 
 @pytest.mark.unit
-def test_on_the_day_itself_a_lanes_pickup_is_planned_on_the_board_and_verdicts_of_the_day(h, monkeypatch):
-    embiid = player(EMBIID, "Joel Embiid", PG, team="PHI", game=True, locked=True).model_copy(
-        update={"injury_status": "OUT"})
+@pytest.mark.parametrize("now, tag, verdicts", [
+    (ROLLOVER + timedelta(minutes=2), None, None),                                    # 3 AM: still last night's tag
+    (DEADLINE - timedelta(minutes=91), None, None),
+    (DEADLINE - timedelta(minutes=90), "OUT", {202681: ("out", None)}),               # auto-lineup's time: the day's own
+])
+def test_on_the_day_tags_and_verdicts_count_from_auto_lineups_time_on(h, monkeypatch, now, tag, verdicts):
+    embiid = player(EMBIID, "Joel Embiid", PG, team="PHI", game=True).model_copy(update={"injury_status": "OUT"})
     arrange_full(h, monkeypatch, day_of=True, embiid=embiid)
-    r = execute(h, row(lane_id=7))
-    assert r.seated_slot == "UT"
+    assert execute(h, row(lane_id=7), now=now).seated_slot == "UT"
     board, asked = h.planned[0]
-    assert next((p.injury_status, p.locked) for p in board.players if p.player_id == EMBIID) == ("OUT", True)
-    assert asked["verdicts"] == {202681: ("out", None)}
+    assert tags_and_locks(board)[EMBIID] == (tag, False) and asked["verdicts"] == verdicts
+
+
+@pytest.mark.unit
+def test_a_pickup_locked_tonight_still_takes_an_open_slot_of_the_day(h):
+    arrange_day_before(h)
+    board = h.after_txn[3]
+    board.players[1] = board.players[1].model_copy(update={"locked": True, "lineup_locked": True})
+    assert (r := execute(h)).seated_slot == "PG" and r.detail is None
 
 
 @pytest.mark.unit
