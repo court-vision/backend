@@ -33,7 +33,7 @@ pytz==2025.2
 tzdata==2025.3
 
 # Auth / Security
-cv-core @ https://github.com/court-vision/cv-core/archive/f69d5a751451ee61255ef342f1c9459fab2e932c.tar.gz
+cv-core @ https://github.com/court-vision/cv-core/archive/f1419e45f79382e922179c96ae0164b745314b65.tar.gz
 # The shape of every message that crosses a service: the features service's, generated from the
 # contract its CI publishes (services/numbers/fantasy_client.py). A field changes in features, never here;
 # this pin moves to read it
