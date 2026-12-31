@@ -15,12 +15,13 @@ from services.scoring.points import PointsScoring
 if TYPE_CHECKING:  # pragma: no cover
     from cv_core.db.models.leagues import League
     from schemas.common import LeagueInfo
+    from schemas.league import LeagueDetail
 
 
 @dataclass
 class ResolvedScoring:
     format: str                                 # points | categories
-    league: Optional["League"]
+    league: "League | LeagueDetail | None"
     settings_synced: bool
     point_weights: dict[str, float]             # league weights for points leagues; DEFAULT otherwise
     category_scoring: Optional[CategoryScoring] = None
@@ -61,7 +62,7 @@ class ResolvedScoring:
 
 
 def resolve_scoring(
-    league: Optional["League"], preview: Optional[str] = None, roto: bool = False
+    league: "League | LeagueDetail | None", preview: Optional[str] = None, roto: bool = False
 ) -> ResolvedScoring:
     """Resolve the league's scoring, or the team's `scoring_preview` override.
 
