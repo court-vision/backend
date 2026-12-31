@@ -83,7 +83,7 @@ def make_test_app() -> FastAPI:
         teams, yahoo,
         matchups, streamers, notifications, api_keys,
         rankings as internal_rankings, sqlmate as internal_sqlmate,
-        drafts, lineup_editor, jobs, team_streamers, roster_transactions,
+        drafts, dime_draft, lineup_editor, jobs, team_streamers, roster_transactions,
         connections, ai, scheduled_pickups, stream_lanes, lineup_snapshots,
         app_map, holds, protections, team_activity, flows, team_week,
         terminal_reads, week_desk, cv, app_sign_in, guest,
@@ -148,6 +148,7 @@ def make_test_app() -> FastAPI:
     api_v1_internal.include_router(internal_rankings.router)
     api_v1_internal.include_router(internal_sqlmate.router)
     api_v1_internal.include_router(drafts.router)
+    api_v1_internal.include_router(dime_draft.router)
     api_v1_internal.include_router(lineup_editor.router)
     api_v1_internal.include_router(lineup_snapshots.router)
     api_v1_internal.include_router(team_activity.router)

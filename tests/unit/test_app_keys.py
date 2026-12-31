@@ -17,6 +17,11 @@ pytestmark = [pytest.mark.unit]
     ("GET", "/v1/internal/ai/usage"),
     ("GET", "/v1/internal/ai/checkins"),
     ("GET", "/v1/internal/teams/21/lineup"),
+    ("GET", "/v1/internal/drafts"),
+    ("GET", "/v1/internal/drafts/7"),
+    ("GET", "/v1/internal/drafts/7/board"),
+    ("GET", "/v1/internal/drafts/7/recap"),
+    ("GET", "/v1/internal/drafts/7/dime"),
     ("GET", "/v1/internal/app/me"),
     ("DELETE", "/v1/internal/app/me"),
 ])
@@ -37,6 +42,13 @@ def test_what_the_app_reads_is_open_to_every_key(method, path, may_move):
     ("PUT", "/v1/internal/teams/21/protections/5104157"),
     ("DELETE", "/v1/internal/teams/21/protections/5104157"),
     ("DELETE", "/v1/internal/teams/21/holds/3"),
+    ("POST", "/v1/internal/drafts"),
+    ("PATCH", "/v1/internal/drafts/7"),
+    ("POST", "/v1/internal/drafts/7/import"),
+    ("POST", "/v1/internal/drafts/7/picks"),
+    ("DELETE", "/v1/internal/drafts/7/picks/22"),
+    ("POST", "/v1/internal/drafts/7/mock/advance"),
+    ("POST", "/v1/internal/drafts/7/dime/seat"),
 ])
 def test_a_move_takes_a_key_that_may_move(method, path):
     app_keys.refuse_other_routes(method, path, True)
@@ -56,6 +68,11 @@ def test_a_move_takes_a_key_that_may_move(method, path):
     ("GET", "/v1/internal/teams/21/lineup/plan"),
     ("POST", "/v1/internal/teams/21/league/moves/test"),
     ("POST", "/v1/internal/teams/21/lineup/moves\n"),
+    # Deleting a room, and what the page that is in ESPN's draft room tells of it, are the website's
+    ("DELETE", "/v1/internal/drafts/7"),
+    ("POST", "/v1/internal/drafts/7/sync/init"),
+    ("POST", "/v1/internal/drafts/7/dime/notes"),
+    ("POST", "/v1/internal/drafts/7/dime/chat"),
     # Another phone, or the list of them, is the person's on Court Vision
     ("POST", "/v1/internal/app/sign-ins"),
     ("GET", "/v1/internal/app/phones"),

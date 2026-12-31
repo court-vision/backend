@@ -91,6 +91,11 @@ READS = [
     "GET /v1/internal/ai/checkins",
     "GET /v1/internal/ai/usage",
     "GET /v1/internal/app/me",
+    "GET /v1/internal/drafts",
+    "GET /v1/internal/drafts/{session_id}",
+    "GET /v1/internal/drafts/{session_id}/board",
+    "GET /v1/internal/drafts/{session_id}/dime",
+    "GET /v1/internal/drafts/{session_id}/recap",
     "GET /v1/internal/matchups/live/{team_id}",
     "GET /v1/internal/matchups/past-weeks/{team_id}",
     "GET /v1/internal/matchups/upcoming-weeks/{team_id}",
@@ -120,9 +125,20 @@ MOVES = [
     "POST /v1/internal/teams/{team_id}/stream-lanes/plan",
     "PUT /v1/internal/teams/{team_id}/protections/{player_id}",
 ]
+DRAFT_MOVES = [
+    "DELETE /v1/internal/drafts/{session_id}/picks/{overall_pick}",
+    "PATCH /v1/internal/drafts/{session_id}",
+    "POST /v1/internal/drafts/{session_id}/dime/seat",
+    "POST /v1/internal/drafts/{session_id}/import",
+    "POST /v1/internal/drafts/{session_id}/mock/advance",
+    "POST /v1/internal/drafts/{session_id}/picks",
+]
+# Opening a room names no room or team that somebody else could own
+OPENS_A_ROOM = "POST /v1/internal/drafts"
+WRITES = [*MOVES, *DRAFT_MOVES, OPENS_A_ROOM]
 
 
-@pytest.mark.parametrize("key,opens", [(BEARER, READS), (MOVER, READS + MOVES)], ids=["reads", "moves"])
+@pytest.mark.parametrize("key,opens", [(BEARER, READS), (MOVER, READS + WRITES)], ids=["reads", "moves"])
 def test_every_other_internal_route_refuses_a_good_key(phone, key, opens):
     """The whole API, route by route: a key opens what core/app_keys.py names for it and nothing more."""
     routes = _internal_routes(phone.app)
@@ -133,7 +149,7 @@ def test_every_other_internal_route_refuses_a_good_key(phone, key, opens):
             opened.append(f"{method} {path}")
             continue
         r = phone.request(method, _filled(path), headers=key)
-        expected = {"APP_KEY_READ_ONLY"} if f"{method} {path}" in MOVES else REFUSALS
+        expected = {"APP_KEY_READ_ONLY"} if f"{method} {path}" in WRITES else REFUSALS
         assert r.json()["error_code"] in expected, f"{method} {path} answered {r.status_code}"
     assert sorted(opened) == sorted(opens)
 
@@ -146,6 +162,16 @@ def test_a_move_is_for_the_persons_own_team(phone, monkeypatch, route):
     method, path = route.split()
     r = phone.request(method, _filled(path), headers=MOVER)
     assert (r.status_code, r.json()["error_code"]) == (404, "TEAM_NOT_FOUND")
+    assert asked == [(7, 11)]
+
+
+@pytest.mark.parametrize("route", DRAFT_MOVES)
+def test_a_draft_room_is_for_the_person_who_opened_it(phone, monkeypatch, route):
+    asked = []
+    monkeypatch.setattr(deps, "_owned_session", lambda session_id, user_id: asked.append((session_id, user_id)))
+    method, path = route.split()
+    r = phone.request(method, _filled(path), headers=MOVER)
+    assert (r.status_code, r.json()["error_code"]) == (404, "DRAFT_SESSION_NOT_FOUND")
     assert asked == [(7, 11)]
 
 

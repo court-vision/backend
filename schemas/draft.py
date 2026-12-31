@@ -197,6 +197,9 @@ class DraftPickResp(ApiModel):
     espn_player_id: Optional[int] = None
     espn_team_id: Optional[int] = Field(default=None, description="The ESPN team that made the pick, when ESPN said")
     player_name: Optional[str] = None
+    position: Optional[str] = Field(
+        default=None, description="His primary position on ESPN (PG, SG, SF, PF or C); null while ESPN's market has no word on him"
+    )
     by_me: bool = False
     source: PickSource = "manual"
     bid: Optional[float] = None
@@ -713,6 +716,10 @@ class DraftRosterEntry(ApiModel):
     value: Optional[float] = None
     value_source: Literal["projection", "baseline", "season", "live", "market"] = "baseline"
     injury_status: Optional[str] = None
+    projected_gp: Optional[int] = Field(default=None, description="As on his board row: projected games this season")
+    categories: Optional[dict[str, Optional[float]]] = Field(
+        default=None, description="As on his board row: per-game stats in the league's categories. Null in a points league"
+    )
 
 
 class CategoryNeedResp(ApiModel):

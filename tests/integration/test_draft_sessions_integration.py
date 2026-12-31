@@ -9,14 +9,16 @@ nba.players counting as his everywhere once he has.
 """
 
 import json
-from datetime import datetime
+from datetime import date, datetime
 
 import pytest
 from peewee import IntegrityError
 
+from core.settings import settings
 from cv_core.errors import BadRequestError, ConflictError, NotFoundError
 from db.models.drafts import DraftPick, DraftSession
 from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.draft_market import DraftMarket
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
@@ -591,3 +593,47 @@ async def test_migration_0016_backfills_legacy_live_rooms_and_keeps_one_link_per
     assert DraftSession.get_by_id(newer.id).espn_league_id == 35392660
     assert DraftSession.get_by_id(older.id).espn_league_id is None
     assert DraftSession.get_by_id(older.id).status == "active"
+
+
+async def test_a_pick_says_the_position_espn_lists_him_at(user, players):
+    """The newest day of the market has it; a player it never listed has none."""
+    for day, position in ((date(2026, 9, 1), 4), (date(2026, 10, 1), 5)):
+        DraftMarket.create(player=1, season=settings.nba_season, as_of_date=day, default_position_id=position)
+    session = await _session(user)
+    added = (await DraftService.add_pick(session.id, DraftPickCreate(player_id=1))).data
+    await DraftService.add_pick(session.id, DraftPickCreate(player_id=2))
+
+    picks = (await DraftService.get_session(session.id)).data.picks
+    assert (added.position, [p.position for p in picks]) == ("C", ["C", None])
+
+
+async def test_an_undo_can_go_back_to_a_pick(user):
+    """A mock's own undo: the caller's last pick, and what the other seats took after it, in one go."""
+    session = await _session(user, kind="mock", rounds=2)
+    for i in range(1, 9):
+        await DraftService.add_pick(session.id, DraftPickCreate(player_name=f"Player {i}", overall_pick=i))
+    assert (await DraftService.get_session(session.id)).data.status == "completed"
+
+    await DraftService.remove_pick(session.id, 3, and_later=True)
+    left = (await DraftService.get_session(session.id)).data
+    assert ([p.overall_pick for p in left.picks], left.status, left.completed_at) == ([1, 2], "active", None)
+
+
+async def test_going_back_to_a_pick_keeps_the_keepers(user):
+    session = await _session(user, kind="mock")
+    for i, source in ((1, "manual"), (2, "manual"), (3, "keeper"), (4, "manual")):
+        DraftPick.create(session=session.id, overall_pick=i, round=1, slot=i, player_name=f"Player {i}", source=source)
+    await DraftService.remove_pick(session.id, 2, and_later=True)
+    assert [p.overall_pick for p in _stored(session.id)] == [1, 3]
+
+
+async def test_going_back_past_espns_own_pick_undoes_nothing(user, players):
+    """All of them or none: a room that follows ESPN keeps ESPN's picks, and so the ones before them too."""
+    session = await _session(user, kind="mock")
+    await DraftService.update_session(session.id, DraftSessionUpdate(espn_league_id=426893742))
+    await DraftService.add_pick(session.id, DraftPickCreate(player_id=1))
+    await DraftService.add_pick(session.id, DraftPickCreate(player_id=2, source="espn_sync"))
+    with pytest.raises(BadRequestError) as exc:
+        await DraftService.remove_pick(session.id, 1, and_later=True)
+    assert exc.value.error_code == "DRAFT_PICK_NOT_UNDOABLE"
+    assert [p.overall_pick for p in _stored(session.id)] == [1, 2]

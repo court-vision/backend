@@ -289,7 +289,9 @@ async def add_draft_pick(
         "hand-entered pick or the autopicker's. A pick ESPN reported is ESPN's record: removing it "
         "here would change nothing on their side and the next sync would restore it, so it is "
         "refused with `DRAFT_PICK_NOT_UNDOABLE`. The room that hears ESPN say a pick was undone "
-        "names the player in `undone_on_espn`, and then ESPN's pick goes too, while it is still his."
+        "names the player in `undone_on_espn`, and then ESPN's pick goes too, while it is still his.\n\n"
+        "`and_later` takes the draft back to where the pick was made: every later pick goes with it, all "
+        "or none, keepers left out."
     ),
     responses={
         200: {"description": "Pick undone"},
@@ -304,9 +306,10 @@ async def remove_draft_pick(
         description="ESPN's draft room says its commissioner undid this pick, and the room follows it: the ESPN id "
         "of the player whose pick it was. When the number is another player's by now, there is nothing to undo (404)",
     ),
+    and_later: bool = Query(False, description="Undo every pick made after it as well"),
     session: OwnedDraftSessionContext = Depends(get_owned_session),
 ):
-    return respond(await DraftService.remove_pick(session.session_id, overall_pick, undone_on_espn))
+    return respond(await DraftService.remove_pick(session.session_id, overall_pick, undone_on_espn, and_later))
 
 
 @router.post(
