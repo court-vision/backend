@@ -76,6 +76,20 @@ class NBATeamStatsResp(BaseResponse):
     data: Optional[NBATeamStatsData] = None
 
 
+class NBATeamsData(ApiModel):
+    """Every NBA team's season-to-date stats."""
+
+    season: Optional[str] = Field(default=None, description="Season the stats are from; null when none are stored")
+    teams: list[NBATeamStatsData] = Field(
+        default_factory=list, description="One entry per team with games in that season, by abbreviation")
+
+
+class NBATeamsResp(BaseResponse):
+    """Response for GET /v1/teams."""
+
+    data: Optional[NBATeamsData] = None
+
+
 # ── NBA Team Roster ───────────────────────────────────────────────────────────
 
 class NBATeamRosterPlayer(ApiModel):

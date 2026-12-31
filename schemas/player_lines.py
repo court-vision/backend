@@ -1,10 +1,12 @@
 """
 Players' averages over their last games (GET /teams/{id}/player-lines and the demo's
-GET /week/sample/player-lines; services/nba/player_lines_service.py).
+GET /week/sample/player-lines; services/nba/player_lines_service.py), and everybody's over the season
+(GET /players/season; services/nba/season_players_service.py).
 """
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Optional
 
 from schemas.common import ApiModel, BaseResponse
@@ -38,3 +40,23 @@ class PlayerLinesData(ApiModel):
 
 class PlayerLinesResp(BaseResponse):
     data: Optional[PlayerLinesData] = None
+
+
+class SeasonPlayer(PlayerLine):
+    """A player and his averages a game this season, fantasy points under the standard scoring."""
+    name: str
+    team: Optional[str] = None                   # the team his last game was for
+    position: Optional[str] = None               # "F-C"
+    injury_status: Optional[str] = None
+    expected_return: Optional[date] = None       # the day ESPN expects him back, while he is hurt
+
+
+class SeasonPlayersData(ApiModel):
+    season: str                                  # last season's until this one's first game
+    as_of_date: Optional[date] = None            # the newest day the averages go through; None without any
+    players: list[SeasonPlayer] = []             # most fantasy points a game first
+
+
+class SeasonPlayersResp(BaseResponse):
+    """Response for GET /v1/players/season."""
+    data: Optional[SeasonPlayersData] = None
