@@ -142,7 +142,8 @@ def _has_market(facts: BoardFacts, espn_now: Optional[Mapping], rank_type: str) 
 def _injury_for(facts: BoardFacts, player_id: int) -> Optional[str]:
     """His injury flag: today's report in season, the market snapshot's before."""
     if facts.reads is not None:
-        return facts.reads.injuries.get(player_id)
+        hurt = facts.reads.injuries.get(player_id)
+        return hurt.status if hurt is not None else None
     return DraftBoardService._injury_of(facts.market.get(player_id, {}))
 
 
@@ -234,7 +235,7 @@ def request_of(
                           "fpts_avg": float(row.fpts_avg), "team": row.team} for row in reads.rows]
                         if reads is not None else []),
         "people": people,
-        "live_injury": ({str(pid): status for pid, status in reads.injuries.items()}
+        "live_injury": ({str(pid): hurt.status for pid, hurt in reads.injuries.items()}
                         if reads is not None else None),
         "room": {
             "my_slot": session.my_slot,
@@ -280,6 +281,8 @@ def response_of(
     stored = _stored(scoring, facts)
     espn_now = _espn_now(scoring, facts)
     today = facts.reads.first_day if facts.reads is not None else None
+    hurt = facts.reads.injuries if facts.reads is not None else {}
+    season_end = facts.reads.season_end if facts.reads is not None else None
     names = {pid: name for pid, (name, _espn_id) in facts.names.items()}
     espn_ids = {pid: espn_id for pid, (_name, espn_id) in facts.names.items()}
 
@@ -345,6 +348,7 @@ def response_of(
             rank_reason=(draft_live.reason_of(
                 p.get("live_parts"), today,
                 moved=move_7d if move_7d is not None else move_1d, names=names,
+                injury=hurt[pid].injury if pid in hurt else None, season_end=season_end,
             ) if today is not None else None),
             espn_rank_since=since,
             espn_rank_since_first_stored=since_first,

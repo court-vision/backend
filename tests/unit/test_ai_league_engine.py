@@ -339,10 +339,11 @@ def test_no_prices_leave_the_rows_as_they_were():
 
 def test_the_projection_s_note_is_its_one_line_reason(live_snapshot, monkeypatch):
     monkeypatch.setattr(ai_prices, "run_db", lambda name, fn, *a: _sync(fn(*a)))
+    monkeypatch.setattr("core.settings.settings.nba_season", "2026-27")
     out_until = {"known": {"return_date": "2026-12-15"}}
     live_snapshot([_live(1, parts=out_until), _live(2)], as_of=MON)
 
     note = run(ai_prices.projection_note(1, today=MON))
-    assert note["as_of"] == "2026-12-07" and note["reason"].startswith("Out until about")
+    assert note["as_of"] == "2026-12-07" and note["reason"] == "Out until about Dec 15 (ESPN's estimate)"
     assert run(ai_prices.projection_note(2, today=MON)) is None                   # nothing to say about him
     assert run(ai_prices.projection_note(77, today=MON)) is None                  # not carried

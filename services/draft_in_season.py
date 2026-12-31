@@ -38,7 +38,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, timezone
-from typing import Optional
+from typing import NamedTuple, Optional
 
 from cv_core.espn_vocab import report_status
 
@@ -92,15 +92,20 @@ def load_season_rows(season: str) -> tuple[Optional[date], list[PoolRow]]:
     return load_pool(None, season=season)
 
 
-def load_live_injuries(as_of: date) -> dict[int, str]:
-    """Today's injury flag per player, in the board's vocabulary: the newest
-    current report of every player who isn't cleared to play."""
+class LiveInjury(NamedTuple):
+    status: str                 # the board's vocabulary
+    injury: Optional[str]       # "Ankle"
+
+
+def load_live_injuries(as_of: date) -> dict[int, LiveInjury]:
+    """Today's injury per player: the newest current report of every player who
+    isn't cleared to play."""
     from cv_core.db.models.nba.player_injuries import PlayerInjury
-    out: dict[int, str] = {}
+    out: dict[int, LiveInjury] = {}
     for report in PlayerInjury.get_injured_players(as_of):
         status = report_status(report.status)
         if status is not None:
-            out[int(report.player_id)] = status
+            out[int(report.player_id)] = LiveInjury(status, report.injury_type)
     return out
 
 

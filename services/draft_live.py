@@ -219,15 +219,43 @@ def _note_reason(note: Mapping, names: Mapping[int, str], today: date) -> Option
     return f"Note: {what}"
 
 
+def _absence_reason(
+    parts: Mapping, known: Mapping, today: date, injury: Optional[str], season_end: Optional[date],
+) -> Optional[str]:
+    """An absence in a line: until when and who says so, then the injury and how long it has been."""
+    back = _day(known.get("return_date"))
+    says = "from a note" if known.get("note") is not None else "ESPN's estimate"
+    missed = int(_number(parts.get("streak")) or 0)
+    if known.get("out_for_season"):
+        head = "Out for the season (from a note)"
+    elif back is not None and season_end is not None and back > season_end:
+        head = f"Out for the season ({says})"
+    elif back is not None and back > today:
+        head = f"Out until about {short_day(back)} ({says})"
+    elif not known.get("out_next"):
+        return None
+    else:
+        head = "Out, no return date" if missed else "Out of his team's next game"
+    about = [" ".join(injury.replace(";", " ").split())] if injury else []
+    if missed and parts.get("not_yet_played"):
+        about.append("hasn't played this season")
+    elif missed:
+        about.append(f"{missed} game{'' if missed == 1 else 's'} missed")
+    return f"{head}: {', '.join(about)}" if about else head
+
+
 def reason_of(
     parts: Optional[Mapping], today: date, moved: Optional[int] = None,
-    names: Optional[Mapping[int, str]] = None,
+    names: Optional[Mapping[int, str]] = None, *,
+    injury: Optional[str] = None, season_end: Optional[date] = None,
 ) -> Optional[str]:
     """One line on why a player is ranked where he is this morning, or None.
 
     `parts` is what the live projection recorded about him, `moved` the places
     he gained over the week (over the day when no board is a week old), and
-    `names` player names, for a note that holds while a teammate is out.
+    `names` player names, for a note that holds while a teammate is out. `injury`
+    is what he is out with, and `season_end` the last day of the regular season:
+    ESPN gives a player who is done for the year a day next fall.
 
     What is known about an absence comes first, then a note in force, and only
     then the minutes he has been playing lately: offered when he moved plainly
@@ -237,19 +265,14 @@ def reason_of(
     if not isinstance(parts, Mapping):
         return None
     known = parts.get("known") if isinstance(parts.get("known"), Mapping) else {}
-    noted = " (from a note)" if known.get("note") is not None else ""
-    if known.get("out_for_season"):
-        return f"Out for the season{noted}"
-    back = _day(known.get("return_date"))
-    if back is not None and back > today:
-        return f"Out until about {short_day(back)}{noted}"
+    absence = _absence_reason(parts, known, today, injury, season_end)
+    if absence is not None:
+        return absence
     note = parts.get("note")
     if isinstance(note, Mapping):
         line = _note_reason(note, names or {}, today)
         if line is not None:
             return line
-    if known.get("out_next"):
-        return "Out of his team's next game"
     lately, season = _number(parts.get("recent_minutes")), _number(parts.get("season_minutes"))
     if moved is None or lately is None or season is None or abs(moved) < REASON_MOVE:
         return None

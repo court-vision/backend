@@ -173,9 +173,10 @@ class _SeasonReads:
     first_day: date                                     # the first day counted
     rows: list[PoolRow]                                 # this season's per-game lines
     as_of: Optional[date]                               # the newest of them
-    injuries: dict[int, str]                            # today's flags, board vocabulary
+    injuries: dict[int, draft_in_season.LiveInjury]     # today's flags, and what each is out with
     calendar: tuple[draft_in_season.DatedWeek, ...]     # the whole season, dated
     ranks: Optional[draft_live.StoredRanks] = None      # the stored daily boards beside it
+    season_end: Optional[date] = None                   # the regular season's last day
 
 
 @dataclass(frozen=True)
@@ -262,7 +263,8 @@ class DraftBoardService:
         return _SeasonReads(first_day=first_day, rows=rows, as_of=as_of,
                             injuries=draft_in_season.load_live_injuries(nba_date_et()),
                             calendar=DraftBoardService._dated_calendar(),
-                            ranks=draft_live.load(season, first_day))
+                            ranks=draft_live.load(season, first_day),
+                            season_end=bounds.regular_season_end)
 
     @staticmethod
     def _read_picks(session_id: Optional[int]) -> "_Picks":
