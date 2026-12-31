@@ -253,7 +253,6 @@ No authentication required. Rate-limited to **100 requests/minute per endpoint p
 | `GET` | `/v1/ownership/trending` | Players with significant ownership changes (velocity-ranked) |
 | `GET` | `/v1/schedule/weeks` | All NBA schedule weeks with dates and current week |
 | `GET` | `/v1/live/players/today` | Live box score stats for all players with games today (~60s cadence) |
-| `GET` | `/v1/live/scoreboard` | Going away: `/v1/games/{game_date}` says all of it |
 | `POST` | `/v1/cv/login` | Start signing a terminal in (`cv login`): a short code to approve on Court Vision, and the terminal's own long one. 10 a minute |
 | `POST` | `/v1/cv/login/token` | How that login stands, and cv's token, once, when it was approved. 120 a minute |
 

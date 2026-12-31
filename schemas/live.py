@@ -8,8 +8,7 @@ handlers already return; the handlers keep building dicts and FastAPI validates
 them on the way out.
 
 Field notes:
-- `game_status` is NBA's integer code (1=scheduled, 2=in_progress, 3=final);
-  `game_status_label` on the scoreboard is its string form.
+- `game_status` is NBA's integer code (1=scheduled, 2=in_progress, 3=final).
 - `game_clock` is an ISO-8601 duration as NBA's CDN reports it ("PT07M23.00S").
 - Times/dates are serialized strings because the handlers build them that way;
   changing them to datetime/date would change the wire format.
@@ -62,23 +61,3 @@ class LivePlayersResp(BaseResponse):
     """GET /v1/live/players/today"""
 
     data: Optional[LivePlayersData] = None
-
-
-class ScoreboardGameItem(ApiModel):
-    game_id: str
-    game_status: int
-    game_status_label: str  # scheduled | in_progress | final | unknown
-    period: Optional[int] = None
-    game_clock: Optional[str] = None
-
-
-class ScoreboardData(ApiModel):
-    game_date: str
-    game_count: int
-    games: list[ScoreboardGameItem]
-
-
-class ScoreboardResp(BaseResponse):
-    """GET /v1/live/scoreboard"""
-
-    data: Optional[ScoreboardData] = None

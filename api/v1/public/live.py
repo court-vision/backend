@@ -1,7 +1,7 @@
 """
 Live Game Data - Public Read Endpoints
 
-Read-only endpoints for current in-game stats and scoreboard data.
+Read-only endpoint for current in-game stats.
 No authentication required.
 """
 
@@ -10,12 +10,10 @@ from fastapi import APIRouter, Request
 from core.live_age import live_age_ms
 from cv_core.logging import get_logger
 from core.rate_limit import limiter, PUBLIC_RATE_LIMIT
-from core.responses import respond
 from cv_core.db.models.nba.live_player_stats import LivePlayerStats
 from cv_core.db.models.nba.players import Player
 from db.base import db_operation
-from services.nba.games_service import _GAME_STATUS_MAP, GamesService
-from schemas.live import LivePlayersResp, ScoreboardResp
+from schemas.live import LivePlayersResp
 
 router = APIRouter(prefix="/live", tags=["Live"])
 log = get_logger("live_api")
@@ -84,40 +82,5 @@ def get_live_players_today(request: Request) -> dict:
             "player_count": len(players),
             "players": players,
             "live_age_ms": live_age_ms(row.last_updated for row in rows),
-        },
-    }
-
-
-@router.get("/scoreboard", response_model=ScoreboardResp, deprecated=True)
-@limiter.limit(PUBLIC_RATE_LIMIT)
-async def get_live_scoreboard(request: Request) -> dict:
-    """
-    Going away: `GET /v1/games/{date}` says all of this and more, and no client of ours asks here.
-
-    Each of today's games with its status, period and game clock.
-    """
-    game_date = _get_nba_date()
-    slate = await GamesService.get_games_on_date(game_date)
-    if slate.data is None:
-        return respond(slate)
-    statuses = {word: number for number, word in _GAME_STATUS_MAP.items()}
-    games = [game for game in slate.data.games if game.game_id]
-
-    return {
-        "status": "success",
-        "message": f"Scoreboard for {game_date}",
-        "data": {
-            "game_date": str(game_date),
-            "game_count": len(games),
-            "games": [
-                {
-                    "game_id": game.game_id,
-                    "game_status": statuses.get(game.status, 1),
-                    "game_status_label": game.status,
-                    "period": game.period,
-                    "game_clock": game.game_clock,
-                }
-                for game in games
-            ],
         },
     }
