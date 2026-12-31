@@ -975,7 +975,7 @@ class Screened:
 
 async def _screen(row: AiCheckin, taken: Sequence[Any]) -> Screened:
     """Whether a check-in between two mornings has anything to decide. Whatever goes wrong here, it runs."""
-    from services.ai import checkin_graph_runs
+    from services.ai import checkin_board, checkin_graph_runs, events
     checkin_id, team_id, now = row.id, row.team_id_id, _now()
     board: Optional[ToolOutcome] = None
     try:
@@ -983,6 +983,12 @@ async def _screen(row: AiCheckin, taken: Sequence[Any]) -> Screened:
             seen = await checkin_graph_runs.looked_at(team_id, now)
             if seen is None:
                 return Screened()
+            news = {e.player_id for e in taken}
+            if len(news) > checkin_board.CARDS:         # those past it get no card, so nobody weighs their news
+                get_logger().info("ai_checkin_look", checkin_id=checkin_id, quiet=None, why="much_news")
+                return Screened()
+            # A check-in that was skipped kept its news, which can still make a question Claude had a new one
+            news |= {e.player_id for e in await events.passed_over(team_id, checkin_id)}
             name, ask = board_call(row.kind, team_id, row.nba_date, taken)
             read = await run_tool(name, ask, ctx=ToolContext(user_id=row.user_id_id, checkin_id=checkin_id,
                                                              checkin_run=row.runs))
@@ -991,7 +997,7 @@ async def _screen(row: AiCheckin, taken: Sequence[Any]) -> Screened:
             board = read
             data = in_eastern(json.loads(read.content))
             on_it = Board(data, now, ask.get("players") or [])
-            return Screened(await checkin_graph_runs.before(checkin_id, on_it, seen), board)
+            return Screened(await checkin_graph_runs.before(checkin_id, on_it, seen, news), board)
     except Exception:
         get_logger().exception("ai_checkin_look_failed", checkin_id=checkin_id, team_id=team_id)
         return Screened(board=board)

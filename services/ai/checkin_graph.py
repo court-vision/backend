@@ -270,7 +270,8 @@ def _reserve(b: Board) -> list[Fork]:
             forks.append(Fork(f"back:{pid}", f"Activate {row['name']} from IR", {"activate": pid}, pick=CLAUDE,
                               why="he can play again"))
         elif pid not in seated | moving and status.startswith("out") and "IR" in (row["eligible"] or "").split("/"):
-            forks.append(Fork(f"ir:{pid}", f"Make room on IR for {row['name']}", {"ir": pid}, pick=CLAUDE,
+            # Not `ir:`, the move with a seat free: turning down one, which costs a player, says nothing of the other
+            forks.append(Fork(f"room:{pid}", f"Make room on IR for {row['name']}", {"ir": pid}, pick=CLAUDE,
                               why="he is out, and IR's seats are taken"))
     return forks
 
@@ -477,10 +478,11 @@ def looked_at(views: Iterable[Mapping[str, Any]]) -> set[str]:
     return {_asked(view) for view in views if view["pick"] != HOLD}
 
 
-def new_to_decide(found: Iterable[Fork], seen: Collection[str], named: Collection[int]) -> list[Fork]:
+def new_to_decide(found: Iterable[Fork], seen: Collection[str], news: Collection[int]) -> list[Fork]:
     """The picks that ask for a move, or for Claude, and that Claude hasn't had in front of it (`seen`), or not
-    with what just came in about one of its players (`named`, the check-in's events')."""
-    return [f for f in found if f.pick != HOLD and (_asked(f.view()) not in seen or f.about & set(named))]
+    with what has come in since about one of its players (`news`). One that names no move (its candidates have no
+    price) is always new: nothing says that it is the one Claude had."""
+    return [f for f in found if f.pick != HOLD and (not f.move or _asked(f.view()) not in seen or f.about & set(news))]
 
 
 # ------------------------------- Jev ------------------------------- #

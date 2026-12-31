@@ -123,8 +123,8 @@ def test_a_seat_on_ir_is_used():
 
 
 @pytest.mark.parametrize("seat,status,flagged,found", [
-    ("OUT", "OUT", "C/IR", {f"ir:{STARTER}"}),
-    ("OUT", "out (ours; ESPN says QUESTIONABLE)", "C/IR", {f"ir:{STARTER}"}),
+    ("OUT", "OUT", "C/IR", {f"room:{STARTER}"}),
+    ("OUT", "out (ours; ESPN says QUESTIONABLE)", "C/IR", {f"room:{STARTER}"}),
     ("OUT", "OUT", "C", set()),                                                 # ESPN won't have him there
     ("OUT", "QUESTIONABLE", "C/IR", set()),
     (None, None, "C", {f"back:{BENCH}"}),
@@ -133,16 +133,21 @@ def test_a_seat_on_ir_is_used():
 ])
 def test_ir_with_no_seat_left_or_a_healthy_man_in_one_is_claude_s(seat, status, flagged, found):
     roster = [row(STARTER, "UT", "out", 23.0, status=status, eligible=flagged), row(BENCH, "IR", None, 24.0, status=seat)]
-    ir = {k: f.pick for k, f in forks(board(roster=roster)).items() if k.split(":")[0] in ("ir", "back")}
+    ir = {k: f.pick for k, f in forks(board(roster=roster)).items() if k.split(":")[0] in ("ir", "room", "back")}
     assert ir == dict.fromkeys(found, CLAUDE)
-    assert not {"ir", "back"} & {k.split(":")[0] for k in forks(board(roster=roster, tonight={"blocked": "locked"}))}
+    assert not {"ir", "room", "back"} & {k.split(":")[0] for k in forks(board(roster=roster, tonight={"blocked": "locked"}))}
 
 
 def test_nobody_leaves_ir_for_a_man_with_a_seat_or_on_a_team_that_uses_none():
     out = row(STARTER, "UT", "out", 23.0, status="OUT", eligible="C/IR")
-    assert "ir:102" not in forks(board(roster=[out, row(BENCH, "BE", 32.0, 24.0)]))
+    assert not {"ir:102", "room:102"} & set(forks(board(roster=[out, row(BENCH, "BE", 32.0, 24.0)])))
     seated = board(roster=[out, row(BENCH, "IR", "out", 24.0, status="OUT")], tonight={"to_ir": [{**who(STARTER), "to_slot": "IR"}]})
     assert forks(seated)[f"ir:{STARTER}"].pick == CHANGE
+    # Claude wouldn't give a player up for the seat this morning: one that has come free since is another question
+    full = graph.forks(board(roster=[out, row(BENCH, "IR", "out", 24.0, status="OUT")]))
+    seen = graph.looked_at(f.view() for f in full)
+    assert graph.new_to_decide(full, seen, ()) == []
+    assert [f.key for f in graph.new_to_decide(graph.forks(seated), seen, ())] == [f"ir:{STARTER}"]
 
 
 # ------------------------------- adds ------------------------------- #
@@ -278,6 +283,11 @@ def test_a_question_is_new_until_claude_has_had_it_whoever_made_the_pick():
 def test_what_was_a_hold_in_the_morning_is_new_when_it_no_longer_is():
     morning = graph.looked_at(f.view() for f in graph.forks(board(tonight=swap(0.5))))
     assert morning == set() and len(graph.new_to_decide(graph.forks(board(tonight=swap(6.0))), morning, ())) == 1
+
+
+def test_a_question_that_names_no_move_is_always_new():
+    unpriced = graph.Fork("add", "Add a free agent", pick=CLAUDE, why="no season prices to weigh them by")
+    assert graph.new_to_decide([unpriced], graph.looked_at([unpriced.view()]), ()) == [unpriced]
 
 
 def test_news_about_a_player_makes_his_question_new_again():

@@ -505,8 +505,8 @@ def starting(monkeypatch):
         state.reads.append((name, raw, ctx.user_id, ctx.checkin_id))
         return state.read
 
-    async def before(checkin_id, board, seen):
-        state.looks.append((checkin_id, board.data, board.named, seen))
+    async def before(checkin_id, board, seen, news):
+        state.looks.append((checkin_id, board.data, board.named, seen, news))
         if isinstance(state.look, BaseException):
             raise state.look
         return state.look
@@ -764,7 +764,7 @@ class TestQuiet:
         assert run(checkins._go(starting.row, 55, retried=True)).outcome == "skipped"
         assert starting.settled == [(7, "skipped", "nothing_new", None, 0)] and starting.launched == []
         assert starting.reads == [(*checkins.board_call(kind, 23, TUE, [NEWS]), 42, 7)]
-        assert starting.looks == [(7, {"team_id": 23}, (1641705,), {"q"})]
+        assert starting.looks == [(7, {"team_id": 23}, (1641705,), {"q"}, {1641705})]
         # Nothing was spent and no chat is left behind. It keeps its news: given back, that would start the next
         # check-in at once, for the same answer
         assert (starting.cancelled, starting.created, starting.released, starting.given_back) == ([55], [], [], [])
@@ -792,8 +792,21 @@ class TestQuiet:
         assert run(checkins._go(starting.row, 55, retried=True)).outcome == "done"
         assert bool(starting.launched[0][0].opened) == opened
 
+    def test_the_news_of_the_ones_skipped_before_it_counts_too(self, starting):
+        starting.seen, starting.look, starting.row = {"q"}, [], _row(kind="pre_lock")
+        starting.passed_over = [NEWS]
+        assert run(checkins._go(starting.row, 55, retried=True)).outcome == "skipped"
+        assert starting.looks == [(7, {"team_id": 23}, (), {"q"}, {1641705})]       # its card isn't asked for again
+
+    @pytest.mark.parametrize("about,ends", [(10, "skipped"), (11, "done")])
+    def test_with_news_about_more_players_than_a_board_has_cards_for_it_runs(self, starting, about, ends):
+        starting.seen, starting.look, starting.row = {"q"}, [], _row(kind="event")
+        starting.events = [SimpleNamespace(**{**vars(NEWS), "player_id": i}) for i in range(about)]
+        assert run(checkins._go(starting.row, 55, retried=True)).outcome == ends
+        assert len(starting.reads) == (ends == "skipped")
+
     def test_a_look_that_takes_too_long_is_given_up_on(self, starting, monkeypatch):
-        async def slow(checkin_id, board, seen):
+        async def slow(checkin_id, board, seen, news):
             await asyncio.sleep(5)
         monkeypatch.setattr(checkin_graph_runs, "before", slow)
         monkeypatch.setattr(checkins, "_SCREEN_FOR", timedelta(milliseconds=20))

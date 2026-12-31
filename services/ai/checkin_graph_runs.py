@@ -165,9 +165,9 @@ async def looked_at(team_id: int, now: datetime) -> Optional[set[str]]:
     return seen
 
 
-async def before(checkin_id: int, board: Board, seen: Collection[str]) -> Optional[list[Fork]]:
-    """What a check-in's board holds to decide that Claude hasn't looked at (`looked_at`). Nothing (an empty
-    list) means that the check-in can be skipped, and its graph is kept. None when it can't be said: a part of
+async def before(checkin_id: int, board: Board, seen: Collection[str], news: Collection[int]) -> Optional[list[Fork]]:
+    """What a check-in's board holds to decide that Claude hasn't looked at (`looked_at`), or not since there was
+    news about its players (`news`: everyone in the events Claude hasn't heard of). Nothing (an empty list) means that the check-in can be skipped, and its graph is kept. None when it can't be said: a part of
     the board wasn't read (no news read isn't no news), or Jev can't be asked."""
     picked = None if board.unread else await _picks(client(), board)
     if picked is None:
@@ -175,7 +175,7 @@ async def before(checkin_id: int, board: Board, seen: Collection[str]) -> Option
                  unread=sorted(board.unread))
         return None
     forks, decision = picked
-    new = checkin_graph.new_to_decide(forks, seen, board.named)
+    new = checkin_graph.new_to_decide(forks, seen, news)
     if not new:
         await _keep(checkin_id=checkin_id, version=checkin_graph.VERSION, created_at=datetime.now(timezone.utc),
                     forks=[f.view() for f in forks], calls=[], missed=[], same=0, differs=0, asked=0, **_of_jev(decision))

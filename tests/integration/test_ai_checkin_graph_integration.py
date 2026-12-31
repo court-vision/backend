@@ -211,10 +211,11 @@ def test_a_check_in_with_nothing_new_is_kept_and_is_no_look_of_claude_s(team, je
     due = _checkin(team, kind="night", state="running")
     board = checkin_graph.Board(BOARD, NOW, ())
 
-    def before(seen):
-        return asyncio.run(checkin_graph_runs.before(due.id, board, seen))
+    def before(seen, news=()):
+        return asyncio.run(checkin_graph_runs.before(due.id, board, seen, news))
     assert [f.key for f in before(set())] == ["start:103"] and _kept() == {}
     _beside(team)
+    assert [f.key for f in before(_looked_at(team), {102})] == ["start:103"] and due.id not in _kept()
     assert before(_looked_at(team)) == []
     row = _kept()[due.id]
     assert [(f["key"], f["pick"]) for f in row.forks] == [("start:103", "change")]
