@@ -24,7 +24,7 @@ from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.roster_transaction import RosterTransactionReq
 from services.clients import fantasy_writer_client
-from services.moves import lineup_editor_service, roster_transaction_service as svc
+from services.moves import move_door, roster_transaction_service as svc
 from services.leagues.espn_service import EspnService, PoolEntry
 from services.clients.fantasy_writer_client import (
     FantasyWriterAuthRejected,
@@ -103,7 +103,7 @@ def harness(monkeypatch):
     async def direct_run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    def audit_insert(user_id, team_id, nba_date, period, source, moves, key, kind="lineup"):
+    def audit_insert(user_id, team_id, nba_date, period, source, moves, key, *, kind, trigger_player_id):
         h.audits.append({"user_id": user_id, "team_id": team_id, "nba_date": nba_date, "period": period,
                          "source": source, "moves": moves, "key": key, "kind": kind})
         return len(h.audits)
@@ -120,12 +120,13 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc.LineupReadService, "read", staticmethod(fake_read))
     monkeypatch.setattr(EspnService, "get_player_pool_entries", staticmethod(fake_pool))
     monkeypatch.setattr(fantasy_writer_client, "apply_transaction", fake_apply)
-    monkeypatch.setattr(svc, "run_db", direct_run_db)
+    for module in (svc, move_door):
+        monkeypatch.setattr(module, "run_db", direct_run_db)
     monkeypatch.setattr(svc, "_lane_holders", lambda team_id: h.lane_holders)   # no lane unless a test sets one
     monkeypatch.setattr(svc, "_scheduled_drop", scheduled_drop)                # no pickups unless a test adds one
-    monkeypatch.setattr(svc, "_audit_insert", audit_insert)
-    monkeypatch.setattr(svc, "_audit_taken", lambda audit_id, status: h.taken.append((audit_id, status, len(h.read_days))))
-    monkeypatch.setattr(svc, "_audit_update", audit_update)
+    monkeypatch.setattr(move_door, "_note", audit_insert)
+    monkeypatch.setattr(move_door, "_took", lambda audit_id, status: h.taken.append((audit_id, status, len(h.read_days))))
+    monkeypatch.setattr(move_door, "_settle", audit_update)
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     monkeypatch.setattr(svc, "_now", lambda: MORNING)                         # before the first tip unless a test moves it
 
@@ -136,7 +137,7 @@ def harness(monkeypatch):
         h.moved_after_updates.append(len(h.updates))
 
     attempts = count(1)
-    monkeypatch.setattr(lineup_editor_service.secrets, "token_hex", lambda size: f"attempt-{next(attempts)}")
+    monkeypatch.setattr(move_door.secrets, "token_hex", lambda size: f"attempt-{next(attempts)}")
     h.moved = []
     h.moved_after_updates = []
     monkeypatch.setattr(ai_rosters, "moved", moved)
@@ -170,7 +171,7 @@ def test_writes_disabled_is_refused_before_any_read(harness, monkeypatch):
 @pytest.mark.unit
 def test_yahoo_teams_are_blocked_with_a_reason(harness):
     yahoo = LEAGUE.model_copy(update={"provider": FantasyProvider.YAHOO})
-    with pytest.raises(svc.RosterWriteBlocked) as exc:
+    with pytest.raises(move_door.RosterWriteBlocked) as exc:
         asyncio.run(svc.RosterTransactionService.apply(TEAM, yahoo, req(add=KAWHI)))
     assert exc.value.data == {"reason": "provider_not_supported"} and exc.value.message == unavailable_message("roster_changes", "yahoo")
 
@@ -178,7 +179,7 @@ def test_yahoo_teams_are_blocked_with_a_reason(harness):
 @pytest.mark.unit
 def test_blocked_board_carries_its_reason(harness):
     harness.reads = [state(board(), can_write=False, reason="not_team_owner")]
-    with pytest.raises(svc.RosterWriteBlocked) as exc:
+    with pytest.raises(move_door.RosterWriteBlocked) as exc:
         apply(req(add=KAWHI))
     assert exc.value.data == {"reason": "not_team_owner"} and harness.writer_calls == []
 
@@ -308,7 +309,7 @@ def test_rejected_is_audited_and_carries_espn_sentence(harness):
     harness.reads = [state(board())]
     harness.pool = {KAWHI: pool()}
     harness.writer = [FantasyWriterRejected("Roster is full.", espn_status=400, espn_error_code="TRAN_ROSTER_FULL")]
-    with pytest.raises(svc.RosterWriteRejected) as exc:
+    with pytest.raises(move_door.RosterWriteRejected) as exc:
         apply(req(add=KAWHI))
     assert exc.value.message == "Roster is full."
     assert exc.value.data == {"espn_status": 400, "espn_error_code": "TRAN_ROSTER_FULL"}
@@ -332,7 +333,7 @@ def test_a_writer_that_cant_be_reached_is_unavailable_and_audited_failed(harness
     down = FantasyWriterUnavailable("down")
     down.__cause__ = httpx.ConnectError("refused")
     harness.writer = [down]
-    with pytest.raises(svc.RosterWriteUnavailable):
+    with pytest.raises(move_door.RosterWriteUnavailable):
         apply(req(drop=EDWARDS))
     assert harness.updates == [(1, "failed", None, "down")] and harness.moved == []
 
@@ -356,7 +357,7 @@ def test_an_add_with_no_answer_that_no_board_shows(harness, look, error):
     harness.reads = [state(board()), *(state(board()) if answer is None else answer for answer in look)]
     harness.pool = {KAWHI: pool()}
     harness.writer = [FantasyWriterUnavailable("down")]
-    with pytest.raises(svc.RosterWriteUnavailable) as exc:
+    with pytest.raises(move_door.RosterWriteUnavailable) as exc:
         apply(req(add=KAWHI))
     assert exc.value.error_code == error and harness.updates[-1][1] == "failed" and harness.moved == []
 
@@ -366,7 +367,7 @@ def test_the_same_add_again_is_a_new_write(harness):
     harness.reads = [state(board()), state(board()), state(board() + [player(KAWHI, "Kawhi Leonard", BE)])]
     harness.pool = {KAWHI: pool()}
     harness.writer = [FantasyWriterRejected("Roster is full.", espn_status=400)]
-    with pytest.raises(svc.RosterWriteRejected):
+    with pytest.raises(move_door.RosterWriteRejected):
         apply(req(add=KAWHI))
     apply(req(add=KAWHI))
     first, second = (call["idempotency_key"] for call in harness.writer_calls)
@@ -392,7 +393,7 @@ def test_the_roster_dime_s_events_follow_moves_once_espn_takes_it_and_never_befo
     # Refused by ESPN: nothing moved
     harness.reads = [state(board())]
     harness.writer = [FantasyWriterRejected("Roster is full.", espn_status=400, espn_error_code="TRAN_ROSTER_FULL")]
-    with pytest.raises(svc.RosterWriteRejected):
+    with pytest.raises(move_door.RosterWriteRejected):
         apply(req(add=KAWHI))
     assert harness.moved == [(21, KAWHI, EDWARDS)]
 
@@ -857,7 +858,7 @@ def test_an_add_alone_never_reads_the_protections(harness, monkeypatch):
 
 @pytest.mark.unit
 def test_the_check_before_espn_refuses_a_drop_protected_since_the_validation(harness, monkeypatch):
-    """Protecting him while the move is under way: the write chain's own check, last before the
+    """Protecting him while the move is under way: the door's own check, last before the
     writer, refuses it, and the audit row says it was never sent."""
     from services.moves import roster_protection
     reads = []

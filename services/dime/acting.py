@@ -87,6 +87,7 @@ from services.leagues.acquisitions import budget_block, matchup_room, season_roo
 from services.moves import autonomy
 from services.dime import proposals
 from services.moves.scheduled_pickup_service import rollover_at
+from services.moves.move_door import IN_FLIGHT
 from services.leagues.write_readback import MAY_BE_MADE
 
 log = get_logger("ai.acting")
@@ -103,7 +104,7 @@ R_CREDENTIALS = "credentials"
 # On a sent action: no answer of ESPN's was seen, so ESPN may not have taken it (`_became`)
 R_UNCONFIRMED = "unconfirmed"
 # What the move log holds of a write that may have been made, and why nobody knows
-UNCONFIRMED = {"in_flight": "the app restarted before ESPN answered", MAY_BE_MADE: "ESPN didn't answer"}
+UNCONFIRMED = {IN_FLIGHT: "the app restarted before ESPN answered", MAY_BE_MADE: "ESPN didn't answer"}
 # The user protected the drop (the roster lock, services/moves/roster_protection.py). Dime can't propose
 # that drop, so one stopped here was proposed before the protection: not Dime's mistake either.
 R_USER_PROTECTED = "user_protected"
@@ -459,7 +460,8 @@ async def _send(team: Any, league_info: Any, row: Any, checkin: AiCheckin) -> tu
 
 def _classify(exc: BaseException) -> tuple[str, str, str]:
     """(outcome, rule, message) for what a route raised."""
-    from services.moves.lineup_editor_service import RosterWriteDisabled, RosterWriteRejected
+    from services.moves.lineup_editor_service import RosterWriteDisabled
+    from services.moves.move_door import RosterWriteRejected
     if isinstance(exc, ProviderAuthError):
         return FAILED, R_CREDENTIALS, "ESPN refused the team's credentials"
     if isinstance(exc, RosterWriteDisabled):
@@ -647,7 +649,7 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
             log.warning("autopilot_run_taken_over", team_id=team_id, proposal_id=row.id, checkin_id=checkin.id)
             return Verdict(ai, message="This check-in was started again, so nothing was sent")
         except Exception as exc:
-            from services.moves.lineup_editor_service import RosterWriteUnknown
+            from services.moves.move_door import RosterWriteUnknown
             # An add ESPN may have made counts as made, here as after a restart
             named = await _proposal(row.id) if isinstance(exc, RosterWriteUnknown) else None
             verdict = await _became(named) if named is not None else None

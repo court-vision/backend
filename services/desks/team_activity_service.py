@@ -10,7 +10,7 @@ without Postgres):
     auto-lineup, late scratches, daily actions, Dime. A scheduled pickup's own writes are
     left out, since the pickup is the entry: every `scheduled` row, and any row a pickup
     names as its add/drop or its seat (a pickup Dime scheduled writes under `autopilot`).
-  * A write is seeded as an in-flight failure and settled by its write chain. A row still
+  * A write is seeded as an in-flight failure and settled by services/moves/move_door.py. A row still
     in flight after a few minutes never finished and is listed as that; a younger one is
     still being written and is not listed yet.
   * usr.scheduled_pickups: the ones that settled, bar the cancelled (cancelling is the
@@ -85,6 +85,7 @@ from schemas.team_activity import (
 )
 from services.leagues.espn_transactions import Transaction
 from services.moves.lineup_editor_service import _slot_name
+from services.moves.move_door import IN_FLIGHT
 from services.moves.scheduled_pickup_service import to_schema as pickup_schema
 from services.sports import SportFacts, facts_for
 from services.moves.stream_lane_service import event_schema
@@ -96,9 +97,8 @@ MAX_DAYS = 14
 DEFAULT_LIMIT = 80
 MAX_LIMIT = 200
 
-# A write is seeded as an in-flight failure; its chain settles it within seconds. Past this it
+# A write is seeded as an in-flight failure (IN_FLIGHT) and settled within seconds. Past this it
 # never finished (a deploy, a crash), and the log says so rather than hiding it.
-IN_FLIGHT = "in_flight"
 IN_FLIGHT_GRACE = timedelta(minutes=3)
 
 SOURCE_BY = {"manual": "you", "auto": "auto_lineup", "availability": "late_scratch",

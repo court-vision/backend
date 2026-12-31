@@ -14,7 +14,7 @@ from api.v1.internal import roster_transactions as routes
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from schemas.roster_transaction import RosterTransactionData, RosterTransactionPlayer, RosterTransactionReq, RosterTransactionResp
-from services.moves import lineup_editor_service as editor
+from services.moves import lineup_editor_service as editor, move_door
 from services.moves import roster_transaction_service as svc
 from services.leagues.providers.capabilities import unavailable_message
 
@@ -94,9 +94,9 @@ def test_unowned_team_is_404(authed_client, owned, monkeypatch):
 @pytest.mark.api
 @pytest.mark.parametrize("error, status, code", [
     (editor.RosterWriteDisabled(), 403, "ROSTER_WRITE_DISABLED"),
-    (editor.RosterWriteBlocked(message=unavailable_message("roster_changes", "yahoo"), data={"reason": "provider_not_supported"}), 409, "ROSTER_WRITE_BLOCKED"),
-    (editor.RosterWriteRejected(message="Roster is full.", data={"espn_status": 400, "espn_error_code": "TRAN_ROSTER_FULL"}), 409, "ROSTER_WRITE_REJECTED"),
-    (editor.RosterWriteUnavailable(), 503, "ROSTER_WRITE_UNAVAILABLE"),
+    (move_door.RosterWriteBlocked(message=unavailable_message("roster_changes", "yahoo"), data={"reason": "provider_not_supported"}), 409, "ROSTER_WRITE_BLOCKED"),
+    (move_door.RosterWriteRejected(message="Roster is full.", data={"espn_status": 400, "espn_error_code": "TRAN_ROSTER_FULL"}), 409, "ROSTER_WRITE_REJECTED"),
+    (move_door.RosterWriteUnavailable(), 503, "ROSTER_WRITE_UNAVAILABLE"),
 ])
 def test_write_failures_have_real_statuses(authed_client, owned, monkeypatch, error, status, code):
     _league(monkeypatch, ESPN)

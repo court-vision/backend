@@ -23,7 +23,7 @@ from cv_core.errors import BadRequestError, ProviderAuthError, ProviderTimeout, 
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq, LineupEvaluateReq, LineupMoveReq, LineupPlayer, LineupState
 from services.clients import fantasy_writer_client
-from services.moves import lineup_editor_service as svc
+from services.moves import lineup_editor_service as svc, move_door
 from services.numbers import optimizer_client
 from services.clients.fantasy_writer_client import (
     FantasyWriterAuthRejected,
@@ -121,7 +121,7 @@ def harness(monkeypatch):
     async def direct_run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    def audit_insert(user_id, team_id, nba_date, period, source, moves, key):
+    def audit_insert(user_id, team_id, nba_date, period, source, moves, key, *, kind, trigger_player_id):
         h.audits.append({"user_id": user_id, "team_id": team_id, "nba_date": nba_date, "period": period,
                          "source": source, "moves": moves, "key": key})
         return len(h.audits)
@@ -132,10 +132,11 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc.LineupReadService, "read", staticmethod(fake_read))
     monkeypatch.setattr(svc.LineupReadService, "add_values", staticmethod(fake_add_values))
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", fake_apply)
-    monkeypatch.setattr(svc, "run_db", direct_run_db)
-    monkeypatch.setattr(svc, "_audit_insert", audit_insert)
-    monkeypatch.setattr(svc, "_audit_taken", lambda audit_id, provider_status: None)
-    monkeypatch.setattr(svc, "_audit_update", audit_update)
+    for module in (svc, move_door):
+        monkeypatch.setattr(module, "run_db", direct_run_db)
+    monkeypatch.setattr(move_door, "_note", audit_insert)
+    monkeypatch.setattr(move_door, "_took", lambda audit_id, provider_status: None)
+    monkeypatch.setattr(move_door, "_settle", audit_update)
     monkeypatch.setattr(svc, "_auto_counted_today", lambda team_id, nba_date: h.counted)
     monkeypatch.setattr(svc, "_audit_noop", lambda *a: h.noops.append(a))
     monkeypatch.setattr(svc, "_load_team_for_job", lambda team_id, user_id: (LEAGUE, {}))
@@ -330,7 +331,7 @@ def test_writes_disabled_is_a_403_before_any_read(harness, monkeypatch):
 @pytest.mark.unit
 def test_blocked_board_carries_the_reason(harness):
     harness.reads = [state(board(), can_write=False, reason="not_team_owner")]
-    with pytest.raises(svc.RosterWriteBlocked) as exc:
+    with pytest.raises(move_door.RosterWriteBlocked) as exc:
         asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
     assert exc.value.data == {"reason": "not_team_owner"} and harness.writer_calls == []
 
@@ -415,7 +416,7 @@ def test_invalid_moves_are_422_with_codes(harness):
 def test_rejected_write_is_audited_and_raised(harness):
     harness.reads = [state(board())]
     harness.writer = [FantasyWriterRejected("Invalid Selection.", espn_status=400, excerpt="Invalid Selection.")]
-    with pytest.raises(svc.RosterWriteRejected) as exc:
+    with pytest.raises(move_door.RosterWriteRejected) as exc:
         asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
     assert exc.value.message == "Invalid Selection."
     assert exc.value.data == {"espn_status": 400, "espn_error_code": None}
@@ -435,7 +436,7 @@ def test_dead_cookies_become_provider_auth_expired(harness):
 def test_a_writer_that_cant_be_reached_is_503_and_audited_failed(harness):
     harness.reads = [state(board())]        # and no other: nothing was sent, so there is nothing to look for
     harness.writer = [unreachable()]
-    with pytest.raises(svc.RosterWriteUnavailable) as exc:
+    with pytest.raises(move_door.RosterWriteUnavailable) as exc:
         asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
     assert exc.value.error_code == "ROSTER_WRITE_UNAVAILABLE"
     assert harness.updates == [(1, "failed", None, "down")]
@@ -458,7 +459,7 @@ def test_a_write_with_no_answer_that_the_board_shows_was_made(harness, silence):
 def test_a_write_with_no_answer_that_the_board_never_shows_failed(harness):
     harness.reads = [state(board())] * 6
     harness.writer = [FantasyWriterUnavailable("down")]
-    with pytest.raises(svc.RosterWriteUnavailable) as exc:
+    with pytest.raises(move_door.RosterWriteUnavailable) as exc:
         asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
     assert exc.value.error_code == "ROSTER_WRITE_UNAVAILABLE"
     assert harness.updates == [(1, "failed", None, "No answer from ESPN, and the roster doesn't show it")]
@@ -468,7 +469,7 @@ def test_a_write_with_no_answer_that_the_board_never_shows_failed(harness):
 def test_with_no_answer_and_no_board_we_say_that_we_dont_know(harness):
     harness.reads = [state(board()), ProviderTimeout("espn")]
     harness.writer = [FantasyWriterUnavailable("down")]
-    with pytest.raises(svc.RosterWriteUnknown) as exc:
+    with pytest.raises(move_door.RosterWriteUnknown) as exc:
         asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
     assert (exc.value.error_code, exc.value.status_code) == ("ROSTER_WRITE_UNKNOWN", 503)
     assert "we don't know yet" in exc.value.message
@@ -637,7 +638,7 @@ def test_a_football_teams_lineup_isnt_the_nights_job(harness, monkeypatch):
 @pytest.mark.unit
 def test_a_football_lineup_is_refused_in_its_own_words(harness):
     football = LEAGUE.model_copy(update={"sport": "nfl"})
-    with pytest.raises(svc.RosterWriteBlocked) as exc:
+    with pytest.raises(move_door.RosterWriteBlocked) as exc:
         asyncio.run(svc.LineupEditorService.apply_manual(TEAM, football, manual(SWAP)))
     assert (exc.value.message, exc.value.data) == (
         "Lineup changes aren't there for football yet.", {"reason": "sport_not_supported"})

@@ -1,5 +1,5 @@
 """
-services.measures.move_metrics: what a move sent to ESPN is recorded as, by itself and through both write chains.
+services.measures.move_metrics: what a move sent to ESPN is recorded as, by itself and through the one door.
 
 What matters here is the line between a normal no, which must never alert, and a sign that ESPN no longer takes our
 moves, which must.
@@ -12,7 +12,7 @@ from cv_core.errors import ProviderTimeout
 from metrics_client import recording
 
 from schemas.common import FantasyProvider
-from services.moves import lineup_editor_service, roster_transaction_service
+from services.moves import move_door
 from services.clients.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable
 from services.measures.move_metrics import MOVE_SHOWN, MOVES, UNREAD, recorded
 from services.leagues.providers.capabilities import ProviderCapabilityMissing
@@ -36,7 +36,7 @@ def sent(error=None):
         else:
             with pytest.raises(type(error)) as raised, recorded(source="scheduled", team_id=21, kind="transaction"):
                 raise error
-            assert raised.value is error          # whatever it is, the write chain still gets it
+            assert raised.value is error          # whatever it is, the door still gets it
     assert len(points) <= 1
     return points[0] if points else None
 
@@ -120,7 +120,7 @@ def test_an_add_that_espn_refuses_is_recorded_and_never_checked_for(transaction_
     transaction_chain.pool = {t.KAWHI: t.pool()}
     transaction_chain.reads = [t.state(t.board())]
     transaction_chain.writer = [FantasyWriterRejected("Roster is full.", espn_status=400, espn_error_code="TRAN_ROSTER_FULL")]
-    with recording() as points, pytest.raises(roster_transaction_service.RosterWriteRejected):
+    with recording() as points, pytest.raises(move_door.RosterWriteRejected):
         t.apply(t.req(add=t.KAWHI))
     assert [(p["metric"], p["outcome"]) for p in points] == [("espn.move", "refused")]
 
@@ -130,7 +130,7 @@ def test_a_lineup_that_never_shows_fails_the_check_and_not_the_move(lineup_chain
     lineup_chain.reads = [lineup.state(lineup.board()) for _ in range(6)]
     monkeypatch.setattr("services.leagues.write_readback.READBACK_DELAYS_S", (0, 0))
     with recording() as points:
-        asyncio.run(lineup_editor_service.LineupEditorService.apply_manual(lineup.TEAM, lineup.LEAGUE, lineup.manual(lineup.SWAP)))
+        asyncio.run(lineup.svc.LineupEditorService.apply_manual(lineup.TEAM, lineup.LEAGUE, lineup.manual(lineup.SWAP)))
     move, = of(points, MOVES)
     shown, = of(points, MOVE_SHOWN)
     assert (move["outcome"], move["labels"]["kind"]) == ("ok", "lineup")
@@ -147,7 +147,7 @@ def says_nothing_either_way(points, kind):
 def test_a_lineup_whose_board_cannot_be_read(lineup_chain):
     lineup_chain.reads = [lineup.state(lineup.board()), ProviderTimeout("espn")]
     with recording() as points:
-        asyncio.run(lineup_editor_service.LineupEditorService.apply_manual(lineup.TEAM, lineup.LEAGUE, lineup.manual(lineup.SWAP)))
+        asyncio.run(lineup.svc.LineupEditorService.apply_manual(lineup.TEAM, lineup.LEAGUE, lineup.manual(lineup.SWAP)))
     says_nothing_either_way(points, "lineup")
 
 

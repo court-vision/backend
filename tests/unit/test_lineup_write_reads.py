@@ -31,7 +31,7 @@ from schemas.lineup_editor import ApplyLineupMovesReq, LineupMoveReq
 from cv_core import schedule_service
 from services.sports import BASKETBALL
 from services.clients import fantasy_writer_client
-from services.moves import lineup_editor_service as svc
+from services.moves import lineup_editor_service as svc, move_door
 from services.leagues import lineup_read_service as reader
 from services.clients.fantasy_writer_client import FantasyWriterRejected, WriterResult
 from services.numbers import stream_rank
@@ -122,7 +122,7 @@ def world(monkeypatch):
     async def direct_run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    def audit_insert(user_id, team_id, nba_date, period, source, moves, key):
+    def audit_insert(user_id, team_id, nba_date, period, source, moves, key, **kw):
         w.audits.append((nba_date, period, key))
         return len(w.audits)
 
@@ -135,10 +135,11 @@ def world(monkeypatch):
     monkeypatch.setattr(schedule_service, "season_day", lambda d=None, season=None: (d - OPENING).days + 1)
     monkeypatch.setattr(schedule_service, "date_for_espn_scoring_period", lambda p, season=None: _day(p))
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", write)
-    monkeypatch.setattr(svc, "run_db", direct_run_db)
-    monkeypatch.setattr(svc, "_audit_insert", audit_insert)
-    monkeypatch.setattr(svc, "_audit_taken", lambda audit_id, status: w.taken.append((audit_id, status, len(espn.calls))))
-    monkeypatch.setattr(svc, "_audit_update", lambda audit_id, status, **kw: w.updates.append((audit_id, status)))
+    for module in (svc, move_door):
+        monkeypatch.setattr(module, "run_db", direct_run_db)
+    monkeypatch.setattr(move_door, "_note", audit_insert)
+    monkeypatch.setattr(move_door, "_took", lambda audit_id, status: w.taken.append((audit_id, status, len(espn.calls))))
+    monkeypatch.setattr(move_door, "_settle", lambda audit_id, status, **kw: w.updates.append((audit_id, status)))
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     with freeze_time(NOON_ET):
         yield w
@@ -159,7 +160,7 @@ def apply(period, version, moves=SWAP):
     return asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, req))
 
 
-def written_days(logs, event="lineup_write_applied"):
+def written_days(logs, event="move_made"):
     """(scoring_period_id, current_scoring_period_id) on each write's log line."""
     return [(e["scoring_period_id"], e["current_scoring_period_id"]) for e in logs if e["event"] == event]
 
@@ -237,7 +238,7 @@ def test_a_failed_reread_hands_back_the_pre_write_board_with_its_values(world):
     assert world.espn.calls == [TODAY, None] and len(world.valuations) == 1
     assert resp.data.verified is False and world.updates == [(1, "applied_unverified")]
     assert resp.data.lineup.model_dump(mode="json") == before
-    assert written_days(logs, "lineup_write_unverified") == [(TODAY, TODAY)]
+    assert written_days(logs, "move_not_read_back") == [(TODAY, TODAY)]
 
 
 # ---- writes that stop before ESPN ------------------------------------------------------
@@ -285,7 +286,7 @@ def test_refused_moves_and_rejected_writes_value_nothing(world):
 
     world.espn.calls.clear()
     world.writer = [FantasyWriterRejected("Invalid Selection.", espn_status=400)]
-    with pytest.raises(svc.RosterWriteRejected):
+    with pytest.raises(move_door.RosterWriteRejected):
         apply(TODAY, version)
     assert world.espn.calls == [TODAY] and world.valuations == []
     assert world.updates == [(1, "rejected")]

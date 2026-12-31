@@ -1,7 +1,7 @@
 """
 services.moves.daily_actions_job (Daily actions at Act) without ESPN, the writer or Postgres:
-each read of the Week desk's list is a prebuilt DailyActionsData from a queue, the two
-write chains are fakes that record what they were sent, and the team's level, its
+each read of the Week desk's list is a prebuilt DailyActionsData from a queue, the door
+(services/moves/move_door.py) is a fake that records what it was sent, and the team's level, its
 pending pickups and the team itself are plain stubs.
 
 A small roster (PG, UT, two bench, one IR): the pass makes the list's IR moves and
@@ -27,7 +27,7 @@ from schemas.daily_actions import (
 from schemas.lineup_editor import AcquisitionState, LineupMoveResult, LineupPlayer, LineupState
 from schemas.streamer import StreamerPlayerResp
 from services.moves import daily_actions_job as job
-from services.moves.lineup_editor_service import RosterWriteRejected, RosterWriteUnavailable
+from services.moves.move_door import RosterWriteRejected, RosterWriteUnavailable, SlotMoves
 from services.moves.roster_transaction_service import RosterTransactionInvalid
 
 PG, UT, BE, IR = 0, 11, 12, 13
@@ -116,12 +116,16 @@ def h(monkeypatch):
     async def fake_team(team_id, user_id):
         return h.team
 
-    async def lineup_write(**kw):
+    async def send(move, by, state):
+        assert (by.user_id, by.team_id, by.league_info) == (7, 22, LEAGUE)
+        return await (lineup_write if isinstance(move, SlotMoves) else txn_write)(move, by.source, state)
+
+    async def lineup_write(move, source, state):
         if h.lineup_raise:
             raise h.lineup_raise
-        h.lineup_writes.append((kw["source"], [(m.player_id, m.from_slot_id, m.to_slot_id) for m in kw["moves"]]))
+        h.lineup_writes.append((source, [(m.player_id, m.from_slot_id, m.to_slot_id) for m in move.moves]))
         h.now = h.clock_after.get("lineup_write", h.now)
-        return h.boards.get("lineup_write", kw["state"]), True, 100 + len(h.lineup_writes)
+        return h.boards.get("lineup_write", state), True, 100 + len(h.lineup_writes)
 
     async def validate(league_info, state, add_id, drop, **kw):
         h.validate.append((add_id, drop))
@@ -131,11 +135,11 @@ def h(monkeypatch):
             raise nxt
         return None, SimpleNamespace(name=f"FA{add_id}", pro_team="LAL")
 
-    async def txn_write(**kw):
+    async def txn_write(move, source, state):
         if h.txn_raise and not isinstance(h.txn_raise, RosterTransactionInvalid):
             raise h.txn_raise
-        h.txn_writes.append((kw["source"], kw["add"], kw["drop"], kw["moves"]))
-        return h.boards.get("txn_write", kw["state"]), True, 200 + len(h.txn_writes)
+        h.txn_writes.append((source, move.add, move.drop, move.logged()))
+        return h.boards.get("txn_write", state), True, 200 + len(h.txn_writes)
 
     monkeypatch.setattr(job, "run_db", direct_run_db)
     async def level_of(team_id, user_id):
@@ -146,9 +150,8 @@ def h(monkeypatch):
     monkeypatch.setattr(job, "_team", fake_team)
     monkeypatch.setattr(job, "_now", lambda: h.now)
     monkeypatch.setattr(job.DailyActionsService, "read", staticmethod(fake_read))
-    monkeypatch.setattr(job.LineupEditorService, "_write", staticmethod(lineup_write))
     monkeypatch.setattr(job.RosterTransactionService, "_validate", staticmethod(validate))
-    monkeypatch.setattr(job.RosterTransactionService, "_write", staticmethod(txn_write))
+    monkeypatch.setattr(job.move_door, "send", send)
     monkeypatch.setattr(job.settings, "roster_writes_enabled", True)
     return h
 

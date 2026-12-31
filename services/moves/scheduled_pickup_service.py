@@ -21,12 +21,12 @@ games), and the add and the drop go out as one transaction. On that attempt
 today's locks are ESPN's business, not ours: the pre-checks skip them and
 an ESPN refusal other than a full roster or a position limit gets one more try
 at the rollover into D. Every attempt re-reads the board and the pool through a
-manual transaction's checks (`RosterTransactionService._validate`) and sends
-through its chain (`_write`, verified against D's board when sent the day
-before), audited under source 'scheduled'. A waiver period
+manual transaction's checks (`RosterTransactionService._validate`) and goes out
+through the same door (services/moves/move_door.py, looked for on D's board when sent the
+day before), logged under source 'scheduled'. A waiver period
 or a writer outage defers the row; a player who is gone settles it as `skipped`
 — the no-op; D's first tip-off is the deadline. After the add, the player is seated in day D's
-lineup through the lineup-move chain (FUTURE_ROSTER while D is still ahead),
+lineup through that door too (FUTURE_ROSTER while D is still ahead),
 best effort: a seat that cannot be given never undoes an executed pickup.
 
 Sending. A row's add/drop goes out at most once. Right before it is sent, the row
@@ -93,17 +93,13 @@ from schemas.scheduled_pickup import (
     ScheduledPickupPlayer,
     ScheduledPickupResp,
 )
-from services.moves import automation_settings, day_plan, roster_protection
+from services.moves import automation_settings, day_plan, move_door, roster_protection
 from services.leagues.acquisitions import budget_block, in_current_matchup, is_limit_refusal
 from services.nba.availability_service import board_verdicts
 from services.moves.daily_actions_service import has_open_seat
 from services.clients.fantasy_writer_client import never_sent
 from services.moves.lineup_editor_service import (
-    LineupEditorService,
-    RosterWriteBlocked,
     RosterWriteDisabled,
-    RosterWriteRejected,
-    RosterWriteUnavailable,
     _load_team_for_job,
     _roster_slots,
     planner_players,
@@ -111,9 +107,17 @@ from services.moves.lineup_editor_service import (
 )
 from services.leagues.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID, Move, validate_moves
 from services.leagues.lineup_read_service import LineupReadService
+from services.moves.move_door import (
+    By,
+    RosterWriteBlocked,
+    RosterWriteRejected,
+    RosterWriteUnavailable,
+    SlotMoves,
+    Transaction,
+)
 from services.leagues.providers import get_provider_adapter, unavailable_message
 from services.leagues.providers.identity import nba_ids_by_espn_id
-from services.moves.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService, _moves_json
+from services.moves.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
 from cv_core.espn_vocab import POSITION_MAP
 
 log = get_logger("scheduled_pickup")
@@ -850,12 +854,9 @@ class ScheduledPickupService:
         names = {p.player_id: p.name for p in state.players}
         names[pool_entry.player_id] = pool_entry.name
         try:
-            fresh, verified, audit_id = await RosterTransactionService._write(
-                user_id=row.user_id, team_id=row.team_id, league_info=league_info, state=state,
-                add=add, drop=drop, moves=_moves_json(add, drop, names), fallback_slot_counts=slots,
-                source=_audit_source(row), before_send=last_check,
-                verify_scoring_period_id=day if period < day else None,
-            )
+            _, verified, audit_id = await move_door.send(
+                Transaction(add, drop, names, shows_on=day if period < day else None),
+                By(row.user_id, row.team_id, league_info, slots, _audit_source(row)), state, before_send=last_check)
         except ClaimLost:
             log.warning("scheduled_pickup_claim_lost", pickup_id=row.id, team_id=row.team_id, step="send")
             return None
@@ -983,10 +984,8 @@ class ScheduledPickupService:
                 target = next((m.to_slot_id for m in moves if m.player_id == me.player_id), None)
                 if target is None:
                     return Seated(note="seat:no_open_slot")
-            _, verified, audit_id = await LineupEditorService._write(
-                user_id=row.user_id, team_id=row.team_id, league_info=league_info, state=board,
-                moves=moves, source=_audit_source(row), fallback_slot_counts=slots,
-            )
+            _, verified, audit_id = await move_door.send(
+                SlotMoves(moves), By(row.user_id, row.team_id, league_info, slots, _audit_source(row)), board)
             log.info("scheduled_pickup_seated", pickup_id=row.id, team_id=row.team_id, slot=target,
                      day=day, future=board.future, verified=verified, audit_id=audit_id,
                      benched=[m.player_id for m in moves if m.to_slot_id == BENCH_SLOT_ID])

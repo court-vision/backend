@@ -23,7 +23,7 @@ from db.models.scheduled_pickups import ScheduledPickup
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from services.moves import daily_actions_job as job
-from services.moves import lineup_editor_service as svc
+from services.moves import move_door
 from services.moves import autonomy, levels
 
 pytestmark = [pytest.mark.integration]
@@ -98,9 +98,9 @@ def test_the_pending_pickups_it_keeps_spots_for(team):
 
 
 def test_its_writes_are_audited_under_their_own_source(team):
-    lineup = svc._audit_insert(team.user_id_id, team.team_id, DAY, 35, job.SOURCE,
+    lineup = move_door._note(team.user_id_id, team.team_id, DAY, 35, job.SOURCE,
                                [{"player_id": 4, "from_slot_id": 12, "to_slot_id": 13}], "k1")
-    txn = svc._audit_insert(team.user_id_id, team.team_id, DAY, 35, job.SOURCE,
+    txn = move_door._note(team.user_id_id, team.team_id, DAY, 35, job.SOURCE,
                             [{"player_id": 90, "action": "add", "name": "FA90"}], "k2", kind="transaction")
     rows = {r.id: (r.source, r.kind) for r in RosterMove.select().where(RosterMove.team == team.team_id)}
     assert rows == {lineup: ("daily_actions", "lineup"), txn: ("daily_actions", "transaction")}
@@ -112,7 +112,7 @@ def _column(table: str) -> bool:
 
 
 def test_0057_rollback_keeps_the_audit_rows_and_the_forward_file_restores_it(team):
-    kept = svc._audit_insert(team.user_id_id, team.team_id, DAY, 35, job.SOURCE, [], "k")
+    kept = move_door._note(team.user_id_id, team.team_id, DAY, 35, job.SOURCE, [], "k")
     forward = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.sql").read_text()
     rollback = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.rollback.sql").read_text()
     try:
@@ -121,7 +121,7 @@ def test_0057_rollback_keeps_the_audit_rows_and_the_forward_file_restores_it(tea
         assert RosterMove.get_by_id(kept).source == "scheduled"           # history stays, as the old CHECK allows
         with pytest.raises(IntegrityError):
             with db.atomic():
-                svc._audit_insert(team.user_id_id, team.team_id, DAY, 35, job.SOURCE, [], "k2")
+                move_door._note(team.user_id_id, team.team_id, DAY, 35, job.SOURCE, [], "k2")
     finally:
         db.execute_sql(forward)
     assert _column("notification_preferences") and _column("notification_team_preferences")

@@ -44,7 +44,7 @@ external = ["E", "F", "BLE"] # the older notes, for linters that don't run here
 "urllib.request".msg = "Only a client opens a connection: ask the service's client"
 "urllib3".msg = "Only a client opens a connection: ask the service's client"
 # Writes to ESPN
-"services.clients.fantasy_writer_client.apply_lineup".msg = "Only a move writes to ESPN: LineupEditorService makes a lineup move"
-"services.clients.fantasy_writer_client.apply_transaction".msg = "Only a move writes to ESPN: RosterTransactionService adds and drops"
-"services.leagues.providers.get_roster_writer".msg = "Only a move writes to ESPN: LineupEditorService, RosterTransactionService"
-"services.leagues.providers.writers".msg = "Only a move writes to ESPN: LineupEditorService, RosterTransactionService"
+"services.clients.fantasy_writer_client.apply_lineup".msg = "Only a move writes to ESPN: send it with services/moves/move_door.py"
+"services.clients.fantasy_writer_client.apply_transaction".msg = "Only a move writes to ESPN: send it with services/moves/move_door.py"
+"services.leagues.providers.get_roster_writer".msg = "Only a move writes to ESPN: send it with services/moves/move_door.py"
+"services.leagues.providers.writers".msg = "Only a move writes to ESPN: send it with services/moves/move_door.py"
