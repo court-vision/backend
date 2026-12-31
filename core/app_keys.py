@@ -27,6 +27,7 @@ TOKEN_PREFIX = "cva_"
 CODE_PREFIX = "cvc_"
 
 _GET = frozenset({"GET"})
+_POST = frozenset({"POST"})
 
 APP_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     # Home: every team, the picked one's log and its matchup tonight, and Dime's last check-ins
@@ -34,6 +35,12 @@ APP_ROUTES: tuple[tuple[frozenset[str], re.Pattern[str]], ...] = (
     (_GET, re.compile(r"/v1/internal/teams/\d+/activity")),
     (_GET, re.compile(r"/v1/internal/matchups/live/\d+")),
     (_GET, re.compile(r"/v1/internal/ai/(usage|checkins)")),
+    # Week: the desk and its market, which are POSTs for what they are asked with and send nothing, the averages of
+    # its free agents, what is set to run on the team, and the other weeks
+    (_POST, re.compile(r"/v1/internal/teams/\d+/desk(/market)?")),
+    (_GET, re.compile(r"/v1/internal/teams/\d+/(player-lines|pickups|stream-lanes|protections|holds)")),
+    (_GET, re.compile(r"/v1/internal/matchups/(past|upcoming)-weeks/\d+")),
+    (_GET, re.compile(r"/v1/internal/streamers/breakout")),
     # Whose key it is, and signing out: this key itself
     (frozenset({"GET", "DELETE"}), re.compile(r"/v1/internal/app/me")),
 )

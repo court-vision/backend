@@ -100,9 +100,19 @@ def test_every_other_internal_route_refuses_a_good_key(phone):
         "GET /v1/internal/ai/usage",
         "GET /v1/internal/app/me",
         "GET /v1/internal/matchups/live/{team_id}",
+        "GET /v1/internal/matchups/past-weeks/{team_id}",
+        "GET /v1/internal/matchups/upcoming-weeks/{team_id}",
+        "GET /v1/internal/streamers/breakout",
         "GET /v1/internal/teams/",
         "GET /v1/internal/teams/overview",
         "GET /v1/internal/teams/{team_id}/activity",
+        "GET /v1/internal/teams/{team_id}/holds",
+        "GET /v1/internal/teams/{team_id}/pickups",
+        "GET /v1/internal/teams/{team_id}/player-lines",
+        "GET /v1/internal/teams/{team_id}/protections",
+        "GET /v1/internal/teams/{team_id}/stream-lanes",
+        "POST /v1/internal/teams/{team_id}/desk",
+        "POST /v1/internal/teams/{team_id}/desk/market",
     ]
 
 
