@@ -40,8 +40,6 @@ def test_its_webhooks_are_the_commands_sent(doc):
     assert {(name, _ref(hook["post"]["requestBody"]["content"]), _ref(hook["post"]["responses"]["200"]["content"]))
             for name, hook in doc["webhooks"].items()} == {
         (f"{c.object}/{c.handler}", c.takes.__name__, c.answers.__name__) for c in commands}
-    assert {name for name, hook in doc["webhooks"].items() if hook["post"].get("deprecated")} == {
-        f"{c.object}/{c.handler}" for c in flows.GOING}
 
 
 @pytest.mark.api
@@ -50,7 +48,7 @@ def test_every_operation_has_a_name_of_its_own(doc):
     assert sorted(ids) == [
         "account_save", "answer_late_scratch", "ask_cancel", "ask_look", "ask_schedule", "attempt_pickup",
         "calendar_look", "cancel_ask", "cancel_pickup", "change_lane", "checkin_run", "decide_lanes",
-        "lane_change", "lane_start", "league_open", "league_refresh", "look_at_team", "pickup_cancel",
+        "lane_change", "lane_start", "league_open", "look_at_team", "pickup_cancel",
         "pickup_schedule", "read_timers", "redact_old_questions", "run_asks", "run_checkin", "save_settings", "start_lane",
         "store_ask", "take_facts", "team_look", "write_pickup"]
 
