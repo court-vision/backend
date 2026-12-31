@@ -45,7 +45,7 @@ class LivePlayerItem(ApiModel):
     fg3a: int
     ftm: int
     fta: int
-    # On the court when his game was last read, while it is in play
+    # On the court when his game was last read: never at a break, before the tip or once it is over
     on_court: bool = False
     last_updated: Optional[str] = None
 
