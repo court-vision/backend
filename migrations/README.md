@@ -16,7 +16,8 @@ The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_on
 | `usr` | people, their teams, and what was done for them | backend (and gofer's notifier drops a device that is gone) |
 | `ops` | what we measure | moxie, with a login of its own |
 
-- The backend and data-platform read all five. The features engine reads `nba` and `nfl`, and nothing else.
+- The backend and data-platform read the first four. The features engine reads `nba` and `nfl`, and nothing else.
+- Only moxie reads `ops` (0122). Whoever wants to know what was measured asks moxie, as the ops page does.
 - Each of the three has a role of its name, and takes it as its connection opens (`-c role=backend`; cv-core's
   `service_role.py`). Nobody signs in with one, so there is no password to keep. The migrations run as the login itself, which
   owns the tables. Until a service takes its role, nothing is refused to it.
