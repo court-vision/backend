@@ -222,8 +222,12 @@ def test_a_check_in_with_nothing_new_is_kept_and_is_no_look_of_claude_s(team, je
     AiCheckin.update(state="skipped", reason=checkins.QUIET).where(AiCheckin.id == due.id).execute()
     AiCheckinGraph.delete().where(AiCheckinGraph.checkin_id != due.id).execute()
     assert _looked_at(team) == set()                        # only what Claude ran counts
-    jev.answer = None
-    assert before(set()) is None                            # Jev can't be asked: the check-in runs
+    # What can't be told runs: news that wasn't read isn't no news, and Jev may be down
+    asked = len(jev.asked)
+    board = checkin_graph.Board({**BOARD, "unread": ["news: call get_news"]}, NOW, ())
+    assert before(set()) is None and len(jev.asked) == asked
+    board, jev.answer = checkin_graph.Board(BOARD, NOW, ()), None
+    assert before(set()) is None
 
 
 def test_news_that_raised_nothing_waits_for_the_next_check_in_that_runs(team, jev):

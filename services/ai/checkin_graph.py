@@ -64,6 +64,8 @@ YES, NO = 0.7, 0.3
 FRESH = timedelta(hours=36)
 
 LINES = ("season", "last_10", "last_5")
+# What in a fork's `move` is a player; the rest is a pickup, a lane or a hold
+MOVED = frozenset({"start", "sit", "ir", "activate", "add", "drop", "gone"})
 
 
 @dataclass
@@ -88,6 +90,12 @@ class Fork:
     @property
     def name(self) -> str:
         return self.key.replace(":", "_")
+
+    @property
+    def about(self) -> set[int]:
+        """The players the question is about: the ones it moves, and those whose cards it needs."""
+        moved = [v for k, v in self.move.items() if k in MOVED]
+        return {*self.players, *(pid for v in moved for pid in (v if isinstance(v, list) else [v]))}
 
     def view(self) -> dict[str, Any]:
         out: dict[str, Any] = {"key": self.key, "asks": self.asks, "move": self.move, "by": self.by, "pick": self.pick,
@@ -440,7 +448,6 @@ def _adds(b: Board) -> Optional[Fork]:
 
 
 # The parts a fork can't do without: without one, someone has to look
-UNREAD = "unread"
 NEEDED = ("week", "lineup", "pickups", "automations")
 
 
@@ -452,7 +459,7 @@ def forks(b: Board) -> list[Fork]:
         found.append(add)
     missing = [part for part in NEEDED if part in b.unread]
     if missing:
-        found.append(Fork(UNREAD, "Read what the board is missing", pick=CLAUDE, why=", ".join(missing)))
+        found.append(Fork("unread", "Read what the board is missing", pick=CLAUDE, why=", ".join(missing)))
     return found
 
 
@@ -470,10 +477,10 @@ def looked_at(views: Iterable[Mapping[str, Any]]) -> set[str]:
     return {_asked(view) for view in views if view["pick"] != HOLD}
 
 
-def new_to_decide(found: Iterable[Fork], seen: Collection[str]) -> list[Fork]:
-    """The picks that ask for a move, or for Claude, and that Claude hasn't had in front of it (`seen`). A
-    board with a part missing is always one: it can't say that there is nothing."""
-    return [f for f in found if f.pick != HOLD and (f.key == UNREAD or _asked(f.view()) not in seen)]
+def new_to_decide(found: Iterable[Fork], seen: Collection[str], named: Collection[int]) -> list[Fork]:
+    """The picks that ask for a move, or for Claude, and that Claude hasn't had in front of it (`seen`), or not
+    with what just came in about one of its players (`named`, the check-in's events')."""
+    return [f for f in found if f.pick != HOLD and (_asked(f.view()) not in seen or f.about & set(named))]
 
 
 # ------------------------------- Jev ------------------------------- #

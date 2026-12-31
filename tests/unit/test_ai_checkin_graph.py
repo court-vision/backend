@@ -265,24 +265,33 @@ def test_the_board_s_own_day_wins_over_the_check_in_s_start():
 
 def test_a_question_is_new_until_claude_has_had_it_whoever_made_the_pick():
     morning = graph.forks(board(tonight=swap(6.0)))
-    assert [f.key for f in graph.new_to_decide(morning, set())] == [f"start:{BENCH}"]      # the add is a hold
+    assert [f.key for f in graph.new_to_decide(morning, set(), ())] == [f"start:{BENCH}"]      # the add is a hold
     seen = graph.looked_at(f.view() for f in morning)
     # Dearer, and settled by Jev this time: still the same question. Another starter to sit is another
     later = graph.forks(board(tonight=swap(2.0)))
     graph.settle(later, {})
-    assert later[0].pick == CLAUDE and graph.new_to_decide(later, seen) == []
-    assert [f.move for f in graph.new_to_decide(graph.forks(board(tonight=swap(6.0, sit=WEMBY))), seen)] == [
+    assert later[0].pick == CLAUDE and graph.new_to_decide(later, seen, ()) == []
+    assert [f.move for f in graph.new_to_decide(graph.forks(board(tonight=swap(6.0, sit=WEMBY))), seen, ())] == [
         {"start": BENCH, "sit": WEMBY}]
 
 
 def test_what_was_a_hold_in_the_morning_is_new_when_it_no_longer_is():
     morning = graph.looked_at(f.view() for f in graph.forks(board(tonight=swap(0.5))))
-    assert morning == set() and len(graph.new_to_decide(graph.forks(board(tonight=swap(6.0))), morning)) == 1
+    assert morning == set() and len(graph.new_to_decide(graph.forks(board(tonight=swap(6.0))), morning, ())) == 1
 
 
-def test_a_board_with_a_part_missing_is_always_looked_at():
-    found = graph.forks(board(pickups=(), unread=["pickups: call weigh_pickups"]))
-    assert [f.key for f in graph.new_to_decide(found, graph.looked_at(f.view() for f in found))] == ["unread"]
+def test_news_about_a_player_makes_his_question_new_again():
+    out = [row(STARTER, "UT", "out", 23.0, status="OUT"), row(WEMBY, "C", 58.0, 58.0)]
+    plans = {"holds": [{"hold_id": WEMBY, "kind": "pin", "player": who(OTHER)}]}        # its id is no player's
+    b = board(roster=out, named=(STARTER,), automations=plans)
+    found = graph.forks(b)
+    graph.settle(found, {})             # is he out for long? Jev isn't sure, so it was Claude's in the morning too
+    seen = graph.looked_at(f.view() for f in found)
+    assert graph.new_to_decide(found, seen, ()) == []
+    assert [f.key for f in graph.new_to_decide(found, seen, (STARTER,))] == [f"out:{STARTER}"]
+    assert graph.new_to_decide(found, seen, (WEMBY,)) == []
+    fill = graph.forks(board(tonight={"fill": [{**who(BENCH), "role": "start"}]}, automations={"auto_lineup": {}}))
+    assert fill[0].about == {BENCH}
 
 
 # ------------------------------- Jev ------------------------------- #
