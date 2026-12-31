@@ -336,7 +336,7 @@ def _season_reads(**overrides) -> _SeasonReads:
               _row(9, fpts=22.0, gp=3, name="Rookie", espn_id=109, team="DEN", pts=14),
               _row(8, fpts=0.0, gp=0, name="Nobody Yet", team="DEN")],
         as_of=date(2026, 11, 14),
-        injuries={2: "OUT", 1: "QUESTIONABLE"},
+        injuries={2: draft_in_season.LiveInjury("OUT", "Knee"), 1: draft_in_season.LiveInjury("QUESTIONABLE", None)},
         calendar=(
             draft_in_season.DatedWeek(date(2026, 11, 9), SampleWeek(4, tuple(frozenset({"DEN", "SAS"}) for _ in range(7)))),
             draft_in_season.DatedWeek(date(2026, 11, 16), SampleWeek(5, (frozenset({"DEN"}),) * 7)),
@@ -419,7 +419,7 @@ def season(monkeypatch):
     monkeypatch.setattr(module.DraftSession, "select",
                         classmethod(lambda cls, *fields: _Query([state["room"]] if state["room"] else [])))
     monkeypatch.setattr(module.draft_in_season, "load_season_rows", lambda season: (date(2026, 11, 14), rows))
-    monkeypatch.setattr(module.draft_in_season, "load_live_injuries", lambda day: {1: "DAY_TO_DAY"})
+    monkeypatch.setattr(module.draft_in_season, "load_live_injuries", lambda day: {1: draft_in_season.LiveInjury("DAY_TO_DAY", "Knee")})
     monkeypatch.setattr(module, "nba_date_et", lambda: date(2026, 11, 15))
     monkeypatch.setattr(DraftBoardService, "_dated_calendar", staticmethod(lambda: (week,)))
     state.update(rows=rows, week=week)
@@ -434,7 +434,8 @@ def test_a_draft_held_in_season_reads_this_season_and_todays_report(season):
     reads = DraftBoardService._season_reads(None, SEASON)
 
     assert reads == _SeasonReads(first_day=date(2026, 11, 15), rows=season["rows"], as_of=date(2026, 11, 14),
-                                 injuries={1: "DAY_TO_DAY"}, calendar=(season["week"],))
+                                 injuries={1: draft_in_season.LiveInjury("DAY_TO_DAY", "Knee")},
+                                 calendar=(season["week"],), season_end=date(2027, 4, 11))
 
     # a room drafting now reads the same
     season["room"] = _room()

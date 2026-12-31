@@ -173,8 +173,9 @@ class _SeasonReads:
     first_day: date                                     # the first day counted
     rows: list[PoolRow]                                 # this season's per-game lines
     as_of: Optional[date]                               # the newest of them
-    injuries: dict[int, str]                            # today's flags, board vocabulary
+    injuries: dict[int, draft_in_season.LiveInjury]     # today's flags, and what each is out with
     calendar: tuple[draft_in_season.DatedWeek, ...]     # the whole season, dated
+    season_end: Optional[date] = None                   # the regular season's last day
 
 
 @dataclass(frozen=True)
@@ -245,7 +246,8 @@ class DraftBoardService:
         as_of, rows = draft_in_season.load_season_rows(season)
         return _SeasonReads(first_day=first_day, rows=rows, as_of=as_of,
                             injuries=draft_in_season.load_live_injuries(nba_date_et()),
-                            calendar=DraftBoardService._dated_calendar())
+                            calendar=DraftBoardService._dated_calendar(),
+                            season_end=DraftBoardService._season_span(season)[1])
 
     @staticmethod
     def _counts_from(session_id: Optional[int], season: str) -> Optional[date]:
