@@ -112,5 +112,6 @@ def test_the_database_reads_only_what_says_how_much_its_machine_takes():
     for path in ("/etc/passwd", "/proc/self/environ", "/sys/fs/cgroup/../../../etc/passwd", "PG_VERSION"):
         with pytest.raises(psycopg2.errors.InsufficientPrivilege, match="none of the files"):
             as_the_service(f"SELECT ops.machine_file('{path}')", "data_platform")
-    with pytest.raises(psycopg2.errors.InsufficientPrivilege, match="permission denied for function"):
-        as_the_service("SELECT ops.machine_file('/proc/meminfo')")
+    for role in ("backend", "features"):
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege, match="permission denied for schema ops"):
+            as_the_service("SELECT ops.machine_file('/proc/meminfo')", role)

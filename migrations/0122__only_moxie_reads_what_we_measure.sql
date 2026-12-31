@@ -12,5 +12,6 @@ REVOKE ALL ON ALL SEQUENCES IN SCHEMA ops FROM backend, data_platform;
 -- The next day's table of points too, and any other that is made in there
 ALTER DEFAULT PRIVILEGES IN SCHEMA ops REVOKE SELECT ON TABLES FROM backend, data_platform;
 
--- The data platform still comes in for ops.machine_file (0105), which says how much the database's own machine takes.
-REVOKE USAGE ON SCHEMA ops FROM backend;
+-- Everybody could come in since 0067, to leave an event for the bus that 0095 took away. Now it is moxie, and the data
+-- platform for ops.machine_file (0105), which says how much the database's own machine takes.
+REVOKE USAGE ON SCHEMA ops FROM PUBLIC, backend;
