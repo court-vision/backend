@@ -9,6 +9,7 @@ started here by the user, on the AI desk's spend line. It comes with the AI desk
 can hide Dime.
 """
 
+from cv_core.errors import NotFoundError
 from fastapi import APIRouter, Body, Depends
 
 from api.deps import OwnedDraftSessionContext, get_owned_session
@@ -104,6 +105,8 @@ async def ask_dime(
     if req.wait:
         await dime.written(started)
     note = await dime._note(started.note_id)
+    if note is None:  # the user deleted the room while Dime was still choosing
+        raise NotFoundError("DRAFT_SESSION_NOT_FOUND", "Draft session not found")
     message = ("Already written for this pick" if started.task is None else
                "Note started" if note.state == dime.RUNNING else "Note written")
     return DimeDraftNoteResp(status=ApiStatus.SUCCESS, message=message, data=DimeDraftNote(**dime.note_view(note)))

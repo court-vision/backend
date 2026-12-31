@@ -772,6 +772,22 @@ async def test_an_ask_that_waits_answers_with_dime_s_choice(team, pool, monkeypa
     assert again.data.id == answer.data.id and len(calls) == 1
 
 
+async def test_a_room_deleted_while_dime_chooses_is_not_found(team, pool, monkeypatch):
+    from cv_core.errors import NotFoundError
+
+    from api.v1.internal.dime_draft import ask_dime
+    from schemas.dime_draft import DimeDraftNoteReq
+    room = await _espn_room(team)
+
+    async def deleted_meanwhile(started):
+        await started.task
+        await DraftService.delete_session(room.session_id)
+    _choose_the_top(monkeypatch, room)
+    monkeypatch.setattr(draft, "written", deleted_meanwhile)
+    with pytest.raises(NotFoundError):
+        await ask_dime(DimeDraftNoteReq(kind="pick", wait=True), room)
+
+
 async def test_the_notes_switch_is_kept_on_the_room(team, pool):
     room = await _room(team)
     view = await draft.set_notes(team.user_id_id, room, True)
