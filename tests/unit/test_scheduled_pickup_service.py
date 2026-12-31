@@ -7,8 +7,9 @@ step needs.
 
 Covers scheduling (gates, bounds, locks and waivers ignored, the window, duplicates),
 the attempt's branches (executed on D-1 as FUTURE_ROSTER and on D as ROSTER, the
-seat step, every deferral and every settled outcome), and a claimed row's attempt
-as the Pickup flow's step makes it. The flow itself is tests/unit/test_pickup_flow.py's.
+seat step, a lane's pickup taking an idle starter's slot, every deferral and every settled
+outcome), and a claimed row's attempt as the Pickup flow's step makes it. The flow itself is
+tests/unit/test_pickup_flow.py's.
 """
 
 import asyncio
@@ -22,12 +23,14 @@ from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.scheduled_pickup import PickupLane, SchedulePickupReq
-from services import fantasy_writer_client, pickup_flow
+from services import fantasy_client, fantasy_writer_client, pickup_flow
 from services import lineup_editor_service as editor
 from services import roster_transaction_service as txn
 from services import scheduled_pickup_service as svc
+from services.day_plan import DayPlan
 from services.espn_service import EspnService, PoolEntry
 from services.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable, WriterResult
+from services.lineup_planner import Move, Plan
 from services.lineup_read_service import LineupReadService
 from services.stream_lane_service import StreamLaneService
 
@@ -102,7 +105,8 @@ def h(monkeypatch):
     h = SimpleNamespace(boards={}, after_txn={}, after_lineup={}, reads=[], pool={}, pool_calls=[],
                         txn=[], txn_calls=[], lineup=[], lineup_calls=[], audits=[], updates=[],
                         settled=[], deferred=[], deferred_audit_ids=[], marked=[], team=(LEAGUE, dict(COUNTS)),
-                        held=True, settle_crashes=False, lane_holders=set(), lane_status="active")
+                        held=True, settle_crashes=False, lane_holders=set(), lane_status="active",
+                        auto_lineup=True, starts=(), planned=[])
 
     async def fake_read(team_id, league_info, *, fallback_slot_counts=None, now=None, scoring_period_id=None,
                         with_values=True, league_now=None):
@@ -145,6 +149,18 @@ def h(monkeypatch):
     def audit_update(audit_id, status, *, provider_status=None, error=None):
         h.updates.append((audit_id, status, provider_status, error))
 
+    async def fake_plan(board, league_info, **asked):
+        h.planned.append((board, asked))
+        if isinstance(h.starts, Exception):
+            raise h.starts
+        return DayPlan(reaction=Plan(moves=tuple(h.starts), unfilled=(), summary=""))
+
+    async def fake_verdicts(board, day, *, context=None):
+        return {202681: ("out", None)}
+
+    monkeypatch.setattr(svc.day_plan, "plan", fake_plan)
+    monkeypatch.setattr(svc, "board_verdicts", fake_verdicts)
+
     # The fenced writes apply while `h.held` (the row is still this attempt's claim).
     def settle_row(pickup_id, attempts, now, **fields):
         if h.settle_crashes:
@@ -177,6 +193,7 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "_mark_in_flight", mark_in_flight)
     monkeypatch.setattr(svc, "_lane_holders", lambda team_id: h.lane_holders)   # no lane unless a test sets one
     monkeypatch.setattr(svc, "_lane_status", lambda lane_id: h.lane_status)
+    monkeypatch.setattr(svc, "_auto_lineup_on", lambda user_id, team_id: h.auto_lineup)
     monkeypatch.setattr(svc, "_lease_from_now", lambda now: now + svc.LEASE)   # the wall clock stays out of it
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     return h
@@ -861,6 +878,94 @@ def test_a_lane_pickups_result_carries_the_lane(h, monkeypatch):
     seen.clear()
     arrange_day_before(h)
     assert execute(h, row(lane_id=None)).lane is None and seen == []
+
+
+KAWHI_FOR_JOKIC = (Move(KAWHI, BE, UT, "start", "vs LAL · 7:30 PM"), Move(JOKIC, UT, BE, "bench", "no game today"))
+
+
+def arrange_full(h, monkeypatch, *, day_of=False, embiid=None):
+    """Day D's lineup is full once the lane's pickup is made: Jokic at UT has no game on D, Embiid at PG
+    has one, and Kawhi, who plays too, comes in on the bench."""
+    async def noted(*args):
+        return PickupLane(lane_id=7, notify="desk", why="as_projected")
+    monkeypatch.setattr(StreamLaneService, "note_pickup_settled", staticmethod(noted))
+    (arrange_day_of if day_of else arrange_day_before)(h)
+    embiid = embiid or player(EMBIID, "Joel Embiid", PG, team="PHI", game=True)
+    board = dict(period=3, current=3 if day_of else 2, nba_date="2026-10-22")
+    jokic, kawhi = player(JOKIC, "Nikola Jokic", UT), player(KAWHI, "Kawhi Leonard", BE, team="LAC", game=True)
+    key = None if day_of else 3
+    h.after_txn[key] = state([jokic, embiid, kawhi], version="d3b", **board)
+    h.after_lineup = {key: state([jokic.model_copy(update={"lineup_slot_id": BE}), embiid,
+                                  kawhi.model_copy(update={"lineup_slot_id": UT})], version="d3c", **board)}
+    h.starts = KAWHI_FOR_JOKIC
+
+
+@pytest.mark.unit
+def test_a_lanes_pickup_takes_an_idle_starters_slot_right_away(h, monkeypatch):
+    arrange_full(h, monkeypatch)
+    r = execute(h, row(lane_id=7))
+
+    assert (r.outcome, r.seated_slot, r.detail) == ("executed", "UT", None)
+    sent = h.lineup_calls[0]
+    assert (sent["scoring_period_id"], sent["current_scoring_period_id"]) == (3, 2)
+    assert [(a["player_id"], a["to_slot_id"]) for a in h.audits[1]["moves"]] == [(KAWHI, UT), (JOKIC, BE)]
+    assert len(h.lineup_calls) == 1 and h.settled[0][1]["lineup_audit_id"] == 2
+    # Only what starts him is asked for, on day D, and the night before no verdict is
+    assert h.planned[0][1] == {"day": DAY_D, "verdicts": None, "reaction": KAWHI, "reaction_on": "verdicts",
+                               "context": {"team_id": 21, "caller": "lane_pickup"}}
+
+
+@pytest.mark.unit
+def test_the_night_before_a_starter_who_plays_on_the_day_is_no_one_to_bench(h, monkeypatch):
+    """ESPN has Embiid out tonight and locked. Tomorrow he may well play."""
+    embiid = player(EMBIID, "Joel Embiid", PG, team="PHI", game=True, locked=True).model_copy(
+        update={"injury_status": "OUT", "injured": True})
+    arrange_full(h, monkeypatch, embiid=embiid)
+    jokic = h.after_txn[3].players[0]
+    h.after_txn[3].players[0] = jokic.model_copy(update={"injury_status": "OUT"})
+    execute(h, row(lane_id=7))
+    seen = {p.player_id: (p.injury_status, p.locked) for p in h.planned[0][0].players}
+    assert seen == {EMBIID: (None, False), JOKIC: ("OUT", False), KAWHI: (None, False)}
+
+
+@pytest.mark.unit
+def test_on_the_day_itself_a_lanes_pickup_is_planned_on_the_board_and_verdicts_of_the_day(h, monkeypatch):
+    embiid = player(EMBIID, "Joel Embiid", PG, team="PHI", game=True, locked=True).model_copy(
+        update={"injury_status": "OUT"})
+    arrange_full(h, monkeypatch, day_of=True, embiid=embiid)
+    r = execute(h, row(lane_id=7))
+    assert r.seated_slot == "UT"
+    board, asked = h.planned[0]
+    assert next((p.injury_status, p.locked) for p in board.players if p.player_id == EMBIID) == ("OUT", True)
+    assert asked["verdicts"] == {202681: ("out", None)}
+
+
+@pytest.mark.unit
+def test_a_lanes_pickup_the_days_fill_would_not_start_stays_on_the_bench(h, monkeypatch):
+    arrange_full(h, monkeypatch)
+    h.starts = ()
+    r = execute(h, row(lane_id=7))
+    assert (r.outcome, r.seated_slot, r.detail) == ("executed", None, "seat:no_open_slot")
+    assert h.lineup_calls == []
+
+
+@pytest.mark.unit
+def test_without_auto_lineup_or_a_lane_nobody_is_benched_for_a_pickup(h, monkeypatch):
+    arrange_full(h, monkeypatch)
+    assert execute(h, row()).detail == "seat:no_open_slot"          # the user's own pickup
+    arrange_full(h, monkeypatch)
+    h.auto_lineup = False
+    assert execute(h, row(lane_id=7)).detail == "seat:no_open_slot"
+    assert h.planned == [] and h.lineup_calls == []
+
+
+@pytest.mark.unit
+def test_a_plan_the_features_service_cant_make_leaves_the_pickup_made(h, monkeypatch):
+    arrange_full(h, monkeypatch)
+    h.starts = fantasy_client.unavailable()
+    r = execute(h, row(lane_id=7))
+    assert (r.outcome, r.seated_slot) == ("executed", None) and r.detail.startswith("seat:")
+    assert h.lineup_calls == [] and h.settled[0][1]["status"] == "executed"
 
 
 @pytest.mark.unit
