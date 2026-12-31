@@ -12,11 +12,12 @@ The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_on
 |---|---|---|
 | `nba` | the NBA's facts, and what we make of them | data-platform |
 | `nfl` | the NFL's facts | data-platform |
+| `mlb` | baseball's facts | data-platform |
 | `league` | facts about fantasy leagues, as ESPN and Yahoo say them | data-platform |
 | `usr` | people, their teams, and what was done for them | backend (and gofer's notifier drops a device that is gone) |
 | `ops` | what we measure | moxie, with a login of its own |
 
-- The backend and data-platform read all five. The features engine reads `nba` and `nfl`, and nothing else.
+- The backend and data-platform read all six. The features engine reads each sport's (`nba`, `nfl`, `mlb`), and nothing else.
 - Each of the three has a role of its name, and takes it as its connection opens (`-c role=backend`; cv-core's
   `service_role.py`). Nobody signs in with one, so there is no password to keep. The migrations run as the login itself, which
   owns the tables. Until a service takes its role, nothing is refused to it.

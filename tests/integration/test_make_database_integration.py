@@ -15,7 +15,7 @@ pytestmark = pytest.mark.integration
 # Without the tables of each day's points, which are named after the day
 COLUMNS = r"""
     SELECT table_schema, table_name, column_name, data_type, is_nullable, column_default FROM information_schema.columns
-    WHERE table_schema IN ('nba', 'nfl', 'league', 'usr', 'ops') AND table_name !~ '^metric_points_\d' ORDER BY 1, 2, 3"""
+    WHERE table_schema IN ('nba', 'nfl', 'mlb', 'league', 'usr', 'ops') AND table_name !~ '^metric_points_\d' ORDER BY 1, 2, 3"""
 
 
 @pytest.fixture
