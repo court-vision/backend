@@ -1,4 +1,4 @@
-"""What stands beside a Draft lab board in season (services/draft_live.py): the
+"""What stands beside a Draft lab board in season (services/drafts/draft_live.py): the
 moves between two stored boards, ESPN's rank that morning and how long it has
 stood, and the one line of reason read off the live projection."""
 
@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from services.draft_live import EspnNow, espn_now, moves_of, near, reason_of
+from services.drafts.draft_live import EspnNow, espn_now, moves_of, near, reason_of
 
 pytestmark = pytest.mark.unit
 

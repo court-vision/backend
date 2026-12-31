@@ -1,5 +1,5 @@
 """
-services.draft_board_engine: the Draft lab's board worked out by the features service (Rust plan
+services.drafts.draft_board_engine: the Draft lab's board worked out by the features service (Rust plan
 steps 5a and 5d), with the reads stubbed (no database) and the service stood in for.
 
 The backend sends one room's facts as the service takes them (`request_of`), lays the answer out in
@@ -25,12 +25,12 @@ from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 from db import base as db_base
 from cv_core.db.models.nba.daily_rankings import BOARD_CATEGORIES, BOARD_POINTS
-from services import draft_board_engine as engine
-from services import draft_live
-from services import optimizer_client as oc
-from services.draft_board_service import BoardSession, DraftBoardService, _Picks, _Priors, _SeasonReads
-from services.draft_in_season import DatedWeek
-from services.fantasy_weeks import SampleWeek
+from services.drafts import draft_board_engine as engine
+from services.drafts import draft_live
+from services.numbers import optimizer_client as oc
+from services.drafts.draft_board_service import BoardSession, DraftBoardService, _Picks, _Priors, _SeasonReads
+from services.drafts.draft_in_season import DatedWeek
+from services.scoring.fantasy_weeks import SampleWeek
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
 from services.scoring.resolver import resolve_scoring

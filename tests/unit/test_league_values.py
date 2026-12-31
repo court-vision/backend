@@ -1,4 +1,4 @@
-"""Value over a window (services/league_values.py and its service): the window's matchups, the
+"""Value over a window (services/numbers/league_values.py and its service): the window's matchups, the
 free agents' values, and the service's reads around the features service's prices (each player's
 games and points, what he adds to his lineup, the ranks and tiers are the service's own since Rust
 plan step 7c)."""
@@ -13,10 +13,10 @@ from typestry import features
 from cv_core.errors import BadRequestError, ProviderError
 from schemas.common import FantasyProvider
 from schemas.league_values import LeagueValuesData
-from services import league_projection as lp
-from services import league_projection_service as lps
-from services import league_values as lv
-from services import league_values_service as lvs
+from services.numbers import league_projection as lp
+from services.numbers import league_projection_service as lps
+from services.numbers import league_values as lv
+from services.numbers import league_values_service as lvs
 from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
@@ -119,7 +119,7 @@ def test_a_yahoo_team_is_told_values_are_espn_only():
 
 
 def test_a_free_agent_list_that_doesn_t_load_is_none(monkeypatch):
-    from services.espn_service import EspnService
+    from services.leagues.espn_service import EspnService
 
     async def refuse(league_info, count, league_now=None):
         raise ProviderError("espn", "down", error_code="PROVIDER_ERROR")
@@ -130,8 +130,8 @@ def test_a_free_agent_list_that_doesn_t_load_is_none(monkeypatch):
 
 
 def test_a_free_agent_the_live_projection_does_not_carry_is_marked_unprojected(monkeypatch):
-    from services import live_projection
-    from services.providers import identity
+    from services.numbers import live_projection
+    from services.leagues.providers import identity
 
     monkeypatch.setattr(identity, "nba_ids_by_espn_id", lambda ids: {201: 1, 204: 4, 205: 5})
     snapshot = live_projection.LiveSnapshot(as_of=MON, players={
@@ -158,9 +158,9 @@ def test_a_free_agent_the_live_projection_does_not_carry_is_marked_unprojected(m
 def _fake_reads(monkeypatch, listed, today_left=None, unplayed=()):
     """What `league_values` reads, and the features service pricing it (`rust_priced`, at the values
     the league's players carry here). Returns what the service is asked."""
-    from services import fantasy_client
-    from services.espn_service import EspnService
-    from services.lineup_read_service import ParsedEntry
+    from services.numbers import fantasy_client
+    from services.leagues.espn_service import EspnService
+    from services.leagues.lineup_read_service import ParsedEntry
 
     payload = {"settings": {"name": "Dreamers", "scheduleSettings": {"matchupPeriodCount": 7, "playoffTeamCount": 2,
                                                                      "matchupPeriods": {"8": [8, 9]}},

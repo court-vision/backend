@@ -52,10 +52,10 @@ from schemas.draft import (
     DraftSessionUpdate,
     MockAdvanceRequest,
 )
-from services.draft_mock_service import DraftMockService
-from services.draft_recap_service import DraftRecapService
-from services.draft_service import DraftService, slot_of
-from services.draft_sync_service import DraftSyncService
+from services.drafts.draft_mock_service import DraftMockService
+from services.drafts.draft_recap_service import DraftRecapService
+from services.drafts.draft_service import DraftService, slot_of
+from services.drafts.draft_sync_service import DraftSyncService
 from services.scoring.pool import baseline_season
 from services.scoring.resolver import resolve_scoring
 from tests import features_standin
@@ -374,7 +374,7 @@ async def test_a_room_linked_while_the_pool_was_fetched_is_refused_before_anythi
     the link and refuses, rather than leaving a room that both follows an ESPN
     draft and holds simulated picks.
     """
-    from services import draft_mock_service as module
+    from services.drafts import draft_mock_service as module
 
     session = await _room(team, replay)
     original = module.DraftMockService._pool

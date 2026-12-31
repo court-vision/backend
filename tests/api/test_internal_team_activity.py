@@ -1,7 +1,7 @@
 """
 GET /v1/internal/teams/{id}/activity over the test app.
 
-The rules behind the log are services.team_activity_service's
+The rules behind the log are services.desks.team_activity_service's
 (tests/unit/test_team_activity_service.py, and the read in
 tests/integration/test_team_activity_integration.py); here the route is checked for the team
 it asks for, its window and cap, its envelope, and the shape the frontend generates its
@@ -27,7 +27,7 @@ from schemas.team_activity import (
     TeamActivityData,
     TeamActivityResp,
 )
-from services import team_activity_service as svc
+from services.desks import team_activity_service as svc
 
 DAY = date(2026, 11, 19)
 NOW = datetime(2026, 11, 20, 3, 0, tzinfo=timezone.utc)
@@ -36,7 +36,7 @@ NOW = datetime(2026, 11, 20, 3, 0, tzinfo=timezone.utc)
 @pytest.fixture
 def owned(monkeypatch):
     from api import deps
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     user = MagicMock()
     user.user_id = 42
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))

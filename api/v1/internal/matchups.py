@@ -1,11 +1,11 @@
 from functools import partial
 
 from fastapi import APIRouter, Depends, Query
-from services import league_reader
-from services.matchup_service import MatchupService
+from services.leagues import league_reader
+from services.desks.matchup_service import MatchupService
 from schemas.matchup import MatchupResp, MatchupScoreHistoryResp, LiveMatchupResp, WeeklyMatchupResp, SeasonSummaryResp, PastWeeksResp, UpcomingWeeksResp
-from services.past_week_service import PastWeekService
-from services.upcoming_week_service import UpcomingWeekService
+from services.desks.past_week_service import PastWeekService
+from services.desks.upcoming_week_service import UpcomingWeekService
 from core.responses import respond
 from api.deps import OwnedTeamContext, get_owned_team, get_team_of_any_sport
 

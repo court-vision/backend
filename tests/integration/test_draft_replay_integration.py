@@ -48,9 +48,9 @@ from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from core.settings import settings
 from schemas.draft import DraftPickCreate, DraftSessionCreate, DraftSessionUpdate
-from services import draft_board_engine
-from services.draft_board_service import BoardSession, DraftBoardService
-from services.draft_service import DraftService
+from services.drafts import draft_board_engine
+from services.drafts.draft_board_service import BoardSession, DraftBoardService
+from services.drafts.draft_service import DraftService
 from services.scoring.pool import baseline_season
 from services.scoring.resolver import resolve_scoring
 

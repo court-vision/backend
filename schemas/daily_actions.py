@@ -7,7 +7,7 @@ were computed against travels with them, so staging always targets that board.
 `GET /teams/{id}/actions` never writes.
 
 The pipeline route at the end is the Daily actions row's Act level
-(services/daily_actions_job.py): the list's IR moves and open-spot pickups made
+(services/moves/daily_actions_job.py): the list's IR moves and open-spot pickups made
 on ESPN, once a day before the first tip.
 """
 
@@ -25,7 +25,7 @@ from schemas.lineup_editor import LineupMoveResult, LineupState, LineupUnfilled,
 from schemas.streamer import StreamerPlayerResp
 
 # start: bench player into an active slot (the fill plan); scratch: the same, over a starter
-# our availability verdict has ruled out or doubtful (services/availability_service.py);
+# our availability verdict has ruled out or doubtful (services/nba/availability_service.py);
 # ir_in: injured player to IR; ir_out: healthy player off IR; add / add_drop: a free agent
 # playing today, with or without a player to release.
 DailyActionKind = Literal["start", "scratch", "ir_in", "ir_out", "add", "add_drop"]
@@ -92,7 +92,7 @@ class DailyActionsResp(BaseResponse):
 # ------------------------------- Pipeline route (Daily actions at Act) ------------------------------- #
 
 class DailyActionsRunReq(ApiModel):
-    """One team's pass, once a day before the first tip (services/pre_game.py)."""
+    """One team's pass, once a day before the first tip."""
 
     team_id: int = Field(gt=0)
     user_id: int = Field(gt=0)

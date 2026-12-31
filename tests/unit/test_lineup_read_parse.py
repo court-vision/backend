@@ -1,5 +1,5 @@
 """
-services.lineup_read_service.parse_espn_lineup: the pure half of the lineup read.
+services.leagues.lineup_read_service.parse_espn_lineup: the pure half of the lineup read.
 
 Payloads are built to ESPN's mTeam + mRoster + mSettings shape (the same keys the
 matchup and settings fixtures carry), so the parser is exercised on: team
@@ -16,7 +16,7 @@ import pytest
 
 from cv_core.errors import BadRequestError
 from cv_core import schedule_service
-from services.lineup_read_service import (
+from services.leagues.lineup_read_service import (
     ParsedLineup,
     parse_espn_lineup,
     roster_version,
@@ -179,7 +179,7 @@ def test_the_leagues_add_limits_and_the_teams_counts_come_with_the_board():
 @pytest.mark.unit
 def test_the_current_matchups_days_are_attached_when_the_calendar_knows_them(monkeypatch):
     from datetime import date
-    from services import lineup_read_service as lrs
+    from services.leagues import lineup_read_service as lrs
 
     body = payload()
     body["settings"]["acquisitionSettings"] = {"matchupAcquisitionLimit": 4, "matchupLimitPerScoringPeriod": False}
@@ -207,7 +207,7 @@ def test_the_current_matchups_days_are_attached_when_the_calendar_knows_them(mon
 @pytest.mark.unit
 def test_a_per_game_day_limit_gets_its_matchup_total_from_the_matchup_s_game_days(monkeypatch):
     from datetime import date
-    from services import lineup_read_service as lrs
+    from services.leagues import lineup_read_service as lrs
 
     body = payload()
     body["settings"]["acquisitionSettings"] = {"matchupAcquisitionLimit": 1, "matchupLimitPerScoringPeriod": True}

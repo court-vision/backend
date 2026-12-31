@@ -1,6 +1,6 @@
 """
 `cv login`, from the person's side, and the terminals signed in to their account
-(services/cv_sign_in.py). All of it takes a Clerk session, but for `/cv/me`, which a terminal
+(services/accounts/cv_sign_in.py). All of it takes a Clerk session, but for `/cv/me`, which a terminal
 calls with its own token: a terminal can't approve another one (core/cv_tokens.py).
 """
 
@@ -19,7 +19,7 @@ from schemas.cv_sign_in import (
     CvTerminal,
     CvTerminalsResp,
 )
-from services import cv_sign_in
+from services.accounts import cv_sign_in
 
 router = APIRouter(prefix="/cv", tags=["cv"])
 

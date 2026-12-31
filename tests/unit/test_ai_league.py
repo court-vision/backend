@@ -1,4 +1,4 @@
-"""Dime's league tools (services/ai/league.py), through the agent's tool runner: who may
+"""Dime's league tools (services/dime/league.py), through the agent's tool runner: who may
 read what, and what the model gets to see. The league reads themselves are tested in
 test_league_overview.py; the draft board in its own suites."""
 
@@ -19,8 +19,8 @@ from schemas.draft import (
     DraftRosterEntry,
     RecommendationComponent,
 )
-from services import league_overview
-from services.ai import league, tools
+from services.leagues import league_overview
+from services.dime import league, tools
 
 pytestmark = pytest.mark.unit
 
@@ -109,11 +109,11 @@ def test_a_league_read_refusal_reaches_the_model(owned, monkeypatch):
 
 
 def test_get_league_activity_reads_the_league_s_ledger_for_the_window(owned, monkeypatch):
-    from services import move_ledger
+    from services.moves import move_ledger
 
     asked = []
     monkeypatch.setattr(move_ledger, "own_provider_team_id", lambda key, info: 1)
-    monkeypatch.setattr("services.matchup_days.fantasy_today", lambda: date(2026, 11, 5))
+    monkeypatch.setattr("services.leagues.matchup_days.fantasy_today", lambda: date(2026, 11, 5))
 
     def read(q):
         asked.append(q)
@@ -130,7 +130,7 @@ def test_get_league_activity_reads_the_league_s_ledger_for_the_window(owned, mon
 
 
 def test_a_league_with_nothing_stored_says_so(owned, monkeypatch):
-    from services import move_ledger
+    from services.moves import move_ledger
 
     monkeypatch.setattr(move_ledger, "own_provider_team_id", lambda key, info: None)
     monkeypatch.setattr(league_overview, "read_activity",
@@ -186,9 +186,9 @@ def _board():
 
 @pytest.fixture
 def room(monkeypatch):
-    from services import owned_teams
-    from services.draft_board_service import DraftBoardService
-    from services.draft_service import DraftService
+    from services.leagues import owned_teams
+    from services.drafts.draft_board_service import DraftBoardService
+    from services.drafts.draft_service import DraftService
 
     asked = {}
     ctx = SimpleNamespace(session_id=5, user_id=42, team_id=21, league_id=7, league=None, kind="mock",
@@ -231,7 +231,7 @@ def test_get_draft_board_shows_the_recommendations_with_every_term(room):
 
 def test_a_board_in_season_carries_this_season_s_games_and_says_how_old_adp_is(room, monkeypatch):
     from schemas.draft import DraftInSeasonResp
-    from services.draft_board_service import DraftBoardService
+    from services.drafts.draft_board_service import DraftBoardService
 
     board = _board()
     board.data[1].season_gp, board.data[1].season_fpts_avg = 12, 48.5
@@ -257,7 +257,7 @@ def test_a_board_in_season_carries_this_season_s_games_and_says_how_old_adp_is(r
 
 def test_a_board_on_the_live_projection_says_so(room, monkeypatch):
     from schemas.draft import DraftInSeasonResp
-    from services.draft_board_service import DraftBoardService
+    from services.drafts.draft_board_service import DraftBoardService
 
     board = _board()
     board.meta.in_season = DraftInSeasonResp(games_from=date(2026, 11, 16), prior_games=10, blended=250,
@@ -275,7 +275,7 @@ def test_a_board_on_the_live_projection_says_so(room, monkeypatch):
 
 def test_a_board_in_season_carries_each_move_its_reason_and_the_age_of_espns_rank(room, monkeypatch):
     from schemas.draft import DraftInSeasonResp, DraftLiveRanksResp
-    from services.draft_board_service import DraftBoardService
+    from services.drafts.draft_board_service import DraftBoardService
 
     board = _board()
     guard, wing = board.data[1], board.data[2]

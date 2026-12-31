@@ -19,7 +19,7 @@ from cv_core.db.models.users import User
 from db.base import db, run_db
 from db.models.app_sign_in import AppSignIn
 from db.models.cv_sign_in import CvToken
-from services import app_sign_in, cv_sign_in
+from services.accounts import app_sign_in, cv_sign_in
 from tests.api.conftest import make_test_app
 from tests.integration.test_cv_sign_in_integration import _browser, _user
 

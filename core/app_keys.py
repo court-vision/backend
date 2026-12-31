@@ -1,7 +1,7 @@
 """
 What the iPhone app's key is, and what it reaches.
 
-The app never holds a Clerk session. Signing in (services/app_sign_in.py) gets it a key of its own, which it
+The app never holds a Clerk session. Signing in (services/accounts/app_sign_in.py) gets it a key of its own, which it
 keeps in the phone's Keychain and sends where a browser sends its session: `Authorization: Bearer cva_…`.
 The key lives for months, so it reaches only what the app's screens use: `APP_ROUTES` is the whole of it, and
 every other route answers 403. A stolen key can't make API keys, connect or read a fantasy account, or let

@@ -93,7 +93,7 @@ class LineupPlayer(ApiModel):
     avg_points: float = 0.0
     value_kind: ValueKind = "fpts"
     value_source: Optional[str] = None           # "engine"; None = not priced
-    # His rest-of-season price off the pricing engine (services/stream_rank.py): expected
+    # His rest-of-season price off the pricing engine (services/numbers/stream_rank.py): expected
     # points per game on his team's schedule, a game he is likely to miss counting for
     # less. What a drop is weighed at. None when he is not priced.
     live_season: Optional[float] = None
@@ -105,7 +105,7 @@ class LineupPlayer(ApiModel):
 class AcquisitionState(ApiModel):
     """ESPN's limits on adds and what this team has used: `settings.acquisitionSettings`
     (mSettings) and the team's `transactionCounter` (mTeam). Either kind of limit is a matchup
-    total the team may use on any day: `per` says how ESPN sets it (`services.acquisitions`)."""
+    total the team may use on any day: `per` says how ESPN sets it."""
 
     per: Literal["matchup", "game_day"]          # a number per matchup, or per day of it with games
     limit: Optional[int] = None                  # adds this matchup; None = no limit, or not known yet

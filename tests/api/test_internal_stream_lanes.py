@@ -30,8 +30,8 @@ from schemas.stream_lane import (
     StreamLaneStartReq,
     StreamLaneUpdateReq,
 )
-from services import lineup_editor_service as editor
-from services import stream_lane_service as svc
+from services.moves import lineup_editor_service as editor
+from services.moves import stream_lane_service as svc
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="T", year=2027, espn_s2="x", swid="{y}")
 AT = datetime(2026, 11, 16, 17, 0, tzinfo=timezone.utc)
@@ -50,7 +50,7 @@ LANE_RESP = StreamLaneResp(status=ApiStatus.SUCCESS, message="Streaming", data=L
 @pytest.fixture
 def owned(monkeypatch):
     from api import deps
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     user = MagicMock(); user.user_id = 42
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
     monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))

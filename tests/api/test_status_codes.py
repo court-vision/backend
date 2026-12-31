@@ -30,7 +30,7 @@ LEAGUE_INFO = {"provider": "espn", "league_id": 1, "team_name": "T", "year": 202
 def owned(monkeypatch):
     """Authenticated user 42 who owns team 7 (no database)."""
     from api import deps
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     user = MagicMock(); user.user_id = 42
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
     monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
@@ -103,7 +103,10 @@ def test_respond_returns_success_envelopes_untouched_and_wraps_failures():
 
 @pytest.mark.api
 def test_empty_states_stay_200_success(authed_client, client, owned, monkeypatch):
-    from services import matchup_service, rankings_service, streamer_service, team_service
+    from services.desks import matchup_service
+    from services.nba import rankings_service
+    from services.numbers import streamer_service
+    from services.leagues import team_service
     _stub(monkeypatch, team_service.TeamService, "get_teams",
           TeamGetResp(status=ApiStatus.SUCCESS, message="Teams fetched successfully", data=[]))
     _stub(monkeypatch, matchup_service.MatchupService, "get_matchup_by_team_id",
@@ -133,7 +136,7 @@ def test_empty_states_stay_200_success(authed_client, client, owned, monkeypatch
 
 @pytest.mark.api
 def test_provider_auth_expired_is_403_naming_the_provider(authed_client, owned, monkeypatch):
-    from services import matchup_service
+    from services.desks import matchup_service
     _stub(monkeypatch, matchup_service.MatchupService, "get_matchup_by_team_id", ProviderAuthError("yahoo"))
 
     res = authed_client.get("/v1/internal/matchups/current/7", headers={"X-Correlation-ID": "t-yahoo"})
@@ -147,7 +150,7 @@ def test_provider_auth_expired_is_403_naming_the_provider(authed_client, owned, 
 
 @pytest.mark.api
 def test_provider_outages_are_502_and_504(authed_client, owned, monkeypatch):
-    from services import matchup_service
+    from services.desks import matchup_service
     _stub(monkeypatch, matchup_service.MatchupService, "get_live_matchup_by_team_id", ProviderTimeout("espn"))
     res = authed_client.get("/v1/internal/matchups/live/7")
     assert res.status_code == 504 and res.json()["error_code"] == "PROVIDER_TIMEOUT"
@@ -166,7 +169,7 @@ def test_provider_outages_are_502_and_504(authed_client, owned, monkeypatch):
 
 @pytest.mark.api
 def test_team_routes_404_and_400(authed_client, owned, monkeypatch):
-    from services import team_service
+    from services.leagues import team_service
     _stub(monkeypatch, team_service.TeamService, "remove_team", NotFoundError("TEAM_NOT_FOUND", "Team not found"))
     res = authed_client.delete("/v1/internal/teams/remove?team_id=99")
     assert res.status_code == 404 and res.json()["error_code"] == "TEAM_NOT_FOUND"
@@ -191,7 +194,7 @@ def test_team_routes_404_and_400(authed_client, owned, monkeypatch):
 
 @pytest.mark.api
 def test_public_player_and_rankings_statuses(client, monkeypatch):
-    from services import player_service, rankings_service
+    from services.nba import player_service, rankings_service
     _stub(monkeypatch, player_service.PlayerService, "get_player_stats", NotFoundError("PLAYER_NOT_FOUND", "Player not found"))
     res = client.get("/v1/players/stats?player_id=0")
     assert res.status_code == 404
@@ -211,7 +214,7 @@ def test_public_player_and_rankings_statuses(client, monkeypatch):
 @pytest.mark.api
 def test_streamer_bad_request_is_400(authed_client, owned, monkeypatch):
     from api.v1.internal import team_streamers
-    from services import streamer_service
+    from services.numbers import streamer_service
     _stub(monkeypatch, team_streamers, "load_owned_league_info", SimpleNamespace())
     _stub(monkeypatch, streamer_service.StreamerService, "find_streamers",
           BadRequestError("TARGET_DAY_OUT_OF_RANGE", "Day 9 is out of bounds. Matchup has 7 days (0-6)."))

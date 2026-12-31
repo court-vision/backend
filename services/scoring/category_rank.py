@@ -2,7 +2,7 @@
 Category-league player rankings: the pool a set of categories is scored over, and what comes back.
 
 The scoring itself is the features service's (`fantasy::stats::scores`, asked through
-`services.category_scores_engine`; no Python works it out since Rust plan step 5d). Counting
+`services.numbers.category_scores_engine`; no Python works it out since Rust plan step 5d). Counting
 categories are z-scored on per-game values. Rate categories (FG%, FT%, 3P%) are z-scored on
 *impact* -- the extra makes per game a player contributes relative to a pool-average shooter at
 his own volume:

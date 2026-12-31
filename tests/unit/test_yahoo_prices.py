@@ -1,6 +1,6 @@
 """
 Yahoo free agents and matchup rosters priced by the pricing engine (Rust plan step 7e), as ESPN's
-are: players by normalized name (`services.stream_rank.name_prices`; Yahoo ids share no namespace
+are: players by normalized name (`services.numbers.stream_rank.name_prices`; Yahoo ids share no namespace
 with ESPN's), each one's per-game price under the league's scoring, and a matchup player's
 projected points his expected points on the matchup's days left. A player the engine doesn't
 price has none: no stored average stands in. The ESPN-shaped reads are in test_espn_avg_points.
@@ -12,11 +12,11 @@ from datetime import date
 import pytest
 
 from cv_core.errors import ServiceUnavailableError
-from services import optimizer_client, stream_rank
+from services.numbers import optimizer_client, stream_rank
 from services.scoring.resolver import resolve_scoring
-from services.stream_rank import PlayerPrices, RosterPrices
-from services.yahoo.matchups import YahooMatchupService
-from services.yahoo.rosters import YahooRosterService
+from services.numbers.stream_rank import PlayerPrices, RosterPrices
+from services.leagues.yahoo.matchups import YahooMatchupService
+from services.leagues.yahoo.rosters import YahooRosterService
 
 POINTS = resolve_scoring(None)
 CATEGORY = resolve_scoring(None, preview="categories")
@@ -44,7 +44,7 @@ def engine(monkeypatch):
         return {n: i for n, i in {"victor wembanyama": 1641705, "role player": 7}.items()
                 if n in {name for name, _ in players}}
 
-    monkeypatch.setattr("services.providers.identity.nba_ids_by_name_and_team", by_name_and_team)
+    monkeypatch.setattr("services.leagues.providers.identity.nba_ids_by_name_and_team", by_name_and_team)
     monkeypatch.setattr(stream_rank, "player_prices", player_prices)
     return seen
 
@@ -73,7 +73,7 @@ def test_no_names_ask_nothing_and_a_failed_id_read_is_the_engine_s_failure(engin
     def down(players):
         raise RuntimeError("database unavailable")
 
-    monkeypatch.setattr("services.providers.identity.nba_ids_by_name_and_team", down)
+    monkeypatch.setattr("services.leagues.providers.identity.nba_ids_by_name_and_team", down)
     with pytest.raises(ServiceUnavailableError):
         asyncio.run(stream_rank.name_prices([("victor wembanyama", "SAS")], POINTS))
 
@@ -110,14 +110,14 @@ def yahoo(monkeypatch):
         return RosterPrices("fpts", {"victor wembanyama": 1641705, "role player": 7},
                             {"victor wembanyama": PlayerPrices(52.5, (41.0, 44.5))})
 
-    monkeypatch.setattr("services.yahoo.matchups.provider_get", provider_get)
-    monkeypatch.setattr("services.yahoo.matchups.run_db", _direct)
-    monkeypatch.setattr("services.yahoo.matchups.get_remaining_games", lambda team: 2)
+    monkeypatch.setattr("services.leagues.yahoo.matchups.provider_get", provider_get)
+    monkeypatch.setattr("services.leagues.yahoo.matchups.run_db", _direct)
+    monkeypatch.setattr("services.leagues.yahoo.matchups.get_remaining_games", lambda team: 2)
     def by_name_and_team(players):
         seen["fallback"] = list(players)
         return {"victor wembanyama": 1641705}
 
-    monkeypatch.setattr("services.yahoo.matchups.nba_ids_by_name_and_team", by_name_and_team)
+    monkeypatch.setattr("services.leagues.yahoo.matchups.nba_ids_by_name_and_team", by_name_and_team)
     monkeypatch.setattr(stream_rank, "name_prices", name_prices)
     return seen
 
@@ -184,7 +184,7 @@ def test_a_yahoo_points_matchup_without_prices_on_a_roster_says_it_has_no_projec
     """A roster the engine couldn't price projects only its score so far, so the matchup says
     there is no projection rather than show a lopsided one."""
     from schemas.common import FantasyProvider, LeagueInfo
-    from services.yahoo_service import YahooService
+    from services.leagues.yahoo_service import YahooService
 
     answers = iter(priced)
 
@@ -199,8 +199,8 @@ def test_a_yahoo_points_matchup_without_prices_on_a_roster_says_it_has_no_projec
 
     monkeypatch.setattr(YahooService, "_ensure_valid_token", classmethod(token))
     monkeypatch.setattr(YahooService, "_fetch_roster_for_matchup", classmethod(roster))
-    monkeypatch.setattr("services.yahoo.matchups.provider_get", provider_get)
-    monkeypatch.setattr("services.yahoo.matchups.get_nba_today", lambda: date(2026, 12, 18))
+    monkeypatch.setattr("services.leagues.yahoo.matchups.provider_get", provider_get)
+    monkeypatch.setattr("services.leagues.yahoo.matchups.get_nba_today", lambda: date(2026, 12, 18))
     league = LeagueInfo(provider=FantasyProvider.YAHOO, league_id=1, team_name="Mine", year=2027,
                         yahoo_team_key="428.l.55.t.1")
 

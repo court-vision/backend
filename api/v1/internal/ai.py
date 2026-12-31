@@ -45,9 +45,9 @@ from schemas.ai import (
     AiUsageResp,
 )
 from schemas.common import ApiStatus, BaseResponse
-from services.ai.agent import Emitter
-from services.ai.agent_service import AgentService
-from services.ai.levels import Change
+from services.dime.agent import Emitter
+from services.dime.agent_service import AgentService
+from services.moves.levels import Change
 
 router = APIRouter(prefix="/ai", tags=["AI"])
 

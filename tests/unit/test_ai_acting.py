@@ -1,5 +1,5 @@
 """
-services/ai/autonomy.py, services/ai/levels.py and services/ai/acting.py: a team's automation
+services/moves/autonomy.py, services/moves/levels.py and services/dime/acting.py: a team's automation
 levels, and Dime acting on its own (the Dime autopilot plan, step 5), without Postgres, ESPN or
 the model.
 
@@ -20,9 +20,11 @@ import pytest
 from cv_core.errors import AppError, ProviderAuthError
 from core.settings import settings
 from schemas.lineup_editor import AcquisitionState
-from services import automation_settings, league_reader
-from services.ai import acting, autonomy, decisions, levels, proposals
-from services.lineup_editor_service import RosterWriteRejected, RosterWriteUnknown
+from services.moves import automation_settings
+from services.leagues import league_reader
+from services.dime import acting, decisions, proposals
+from services.moves import autonomy, levels
+from services.moves.lineup_editor_service import RosterWriteRejected, RosterWriteUnknown
 from tests.ai_events import as_said
 from tests.notifier_standin import stand_in
 from tests.unit.test_ai_proposals import (
@@ -594,7 +596,7 @@ class TestLeagueLimits:
 
 
     def test_get_automations_reads_the_limits_off_the_board_and_goes_without_them_when_it_can_t(self, monkeypatch):
-        from services.ai import automations
+        from services.moves import automations
         reads, seen = [], []
 
         async def autopilot_row(team_id):
@@ -680,7 +682,7 @@ class TestAutoPause:
 
 class TestClassify:
     def test_what_a_route_raises_is_an_outcome(self):
-        from services.lineup_editor_service import RosterWriteDisabled
+        from services.moves.lineup_editor_service import RosterWriteDisabled
         assert acting._classify(ProviderAuthError("espn"))[:2] == ("failed", "credentials")
         assert acting._classify(RosterWriteDisabled())[:2] == ("blocked", "writes_off")
         assert acting._classify(AppError("ROSTER_STALE", "The roster changed", status_code=409)) == \
@@ -696,10 +698,10 @@ class TestClassify:
 @pytest.fixture
 def routes(monkeypatch):
     """The routes' services, recording what they were handed."""
-    from services.ai import steering as ai_steering
-    from services.roster_transaction_service import RosterTransactionService
-    from services.scheduled_pickup_service import ScheduledPickupService
-    from services.stream_lane_service import StreamLaneService
+    from services.dime import steering as ai_steering
+    from services.moves.roster_transaction_service import RosterTransactionService
+    from services.moves.scheduled_pickup_service import ScheduledPickupService
+    from services.moves.stream_lane_service import StreamLaneService
     calls = []
 
     async def board(team, league_info, scoring_period_id=None):
@@ -753,7 +755,7 @@ class TestSend:
         assert routes[-1] == ("stop", 5, 31, "dime")
 
     def test_a_lineup_already_set_on_espn_is_sent_and_still_pins_its_bench_as_dime_s(self, routes, monkeypatch):
-        from services import steering
+        from services.moves import steering
         done = []
 
         async def mark_sent(proposal_id, audit_id=None):

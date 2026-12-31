@@ -1,5 +1,5 @@
 """
-Dime's holds on a team (usr.team_holds, migration 0043; services/steering.py), as the
+Dime's holds on a team (usr.team_holds, migration 0043; services/moves/steering.py), as the
 Week desk shows them: each one player over a run of days, what it does, and the
 reason Dime set it. A hold is made by applying a `steer` chip from the AI desk
 (`ApplyHoldsReq`), and the user clears any from the desk.

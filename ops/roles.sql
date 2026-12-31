@@ -18,7 +18,7 @@
 -- main pool inside a read-only transaction with the same 2 s timeout, and
 -- logs that it is doing so.
 --
--- ask_reader: what the AI agent's query_stats tool runs as (services/ai/stats/
+-- ask_reader: what the AI agent's query_stats tool runs as (services/dime/stats/
 -- reader.py; docs/QUERY_STATS_PLAN.md). The server writes every statement it
 -- runs, so this role is defence in depth: a compiler bug must still be unable
 -- to read usr.* or to hold a connection for 30 s.

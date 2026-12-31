@@ -1,15 +1,15 @@
 """
 usr.autopilot, usr.ai_checkins, usr.ai_decisions, usr.autopilot_actions and
 usr.autopilot_events -- Dime's check-ins (migration 0042, the Dime autopilot plan,
-step 3; services/ai/checkins.py), what it does on its own (migration 0044, step 5;
-services/ai/acting.py), the events that start a check-in (migration 0045, step 6;
-services/ai/events.py) and what the user asks Dime to do at a time (migration 0055, the Dime
-desk redesign's step 2; services/ai/asks.py), and what the decision graph would have done at each
-check-in (migration 0087; services/ai/checkin_graph_runs.py).
+step 3; services/dime/checkins.py), what it does on its own (migration 0044, step 5;
+services/dime/acting.py), the events that start a check-in (migration 0045, step 6;
+services/dime/events.py) and what the user asks Dime to do at a time (migration 0055, the Dime
+desk redesign's step 2; services/dime/asks.py), and what the decision graph would have done at each
+check-in (migration 0087; services/dime/checkin_graph_runs.py).
 
 A team Dime runs on has an `Autopilot` row (any team of an account with CV AI access),
 which also says which automations Dime does itself there (`ai_rows`, and the
-`autopilot` switch; services/ai/autonomy.py). Each check-in Dime starts itself is an `AiCheckin`,
+`autopilot` switch; services/moves/autonomy.py). Each check-in Dime starts itself is an `AiCheckin`,
 claimed by its insert and settled with its turn; each call the check-in makes,
 holds included, is an `AiDecision`, which the user marks agree or disagree; a
 change Dime was allowed to act on is an `AutopilotAction`, with the policy's
@@ -42,7 +42,7 @@ class Autopilot(BaseModel):
     `active_since` is when it last started or resumed. `ai_rows` are the automations at AI
     (lineup, daily_actions, lanes, late_scratch); `autopilot` puts every one that offers AI
     there while it is on, and `restore` is what it changed coming on, put back going off
-    (services/ai/autonomy.py reads them)."""
+    (services/moves/autonomy.py reads them)."""
 
     team_id = ForeignKeyField(Team, column_name="team_id", primary_key=True, on_delete="CASCADE")
     user_id = ForeignKeyField(User, column_name="user_id", on_delete="CASCADE")
@@ -57,7 +57,7 @@ class Autopilot(BaseModel):
     restore = BinaryJSONField(null=True)
     # When the team's first draft picks were protected for Dime, once (0050; roster_protection.seed)
     protections_seeded_at = DateTimeField(null=True)
-    # When the team is looked at next (services/ai/checkins.py writes it); its Team object holds the timer
+    # When the team is looked at next (services/dime/checkins.py writes it); its Team object holds the timer
     next_checkin_at = DateTimeField(null=True)
 
     class Meta:
@@ -121,7 +121,7 @@ class AiDecision(BaseModel):
 
 class AiCheckinGraph(BaseModel):
     """What the decision graph's rules at `version` made of a check-in's board, beside what the
-    check-in did (services/ai/checkin_graph.py). `forks` are its picks, each with its `result` against
+    check-in did (services/dime/checkin_graph.py). `forks` are its picks, each with its `result` against
     the check-in's own `calls`; `missed` is what the check-in changed that no fork is about. The model
     and its cost are Jev's: no model and 0 when the numbers settled every fork, and no cost when Jev's
     answer didn't say."""
@@ -174,7 +174,7 @@ class AutopilotAction(BaseModel):
 
 
 class AiSettings(BaseModel):
-    """The user's AI features, for the whole account (services/ai/ai_settings.py): `memory` and
+    """The user's AI features, for the whole account (services/dime/ai_settings.py): `memory` and
     `draft_rooms`. No row reads as both on."""
 
     user_id = ForeignKeyField(User, column_name="user_id", primary_key=True, on_delete="CASCADE")
@@ -222,7 +222,7 @@ class AutopilotEvent(BaseModel):
 
 class AutopilotRoster(BaseModel):
     """One player (nba.players.id) on a team's roster as Dime last read it from ESPN (migration 0075;
-    services/ai/events.py writes it). Dime's teams hear only the news and verdicts about players on the
+    services/dime/events.py writes it). Dime's teams hear only the news and verdicts about players on the
     roster of one that listens (usr.dime_teams_of_players and usr.dime_teams_of_news, migration 0083)."""
 
     team_id = ForeignKeyField(Team, column_name="team_id", on_delete="CASCADE")
@@ -236,7 +236,7 @@ class AutopilotRoster(BaseModel):
 
 
 class AiAsk(BaseModel):
-    """Something the user asked Dime to do at `due_at` (migration 0055; services/ai/asks.py), saved
+    """Something the user asked Dime to do at `due_at` (migration 0055; services/dime/asks.py), saved
     from the chat `conversation_id`. `state` pending | started (it ran as the check-in `checkin_id`,
     of kind ask, whose state says how) | cancelled | missed | skipped | failed (with the `reason`)."""
 

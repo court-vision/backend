@@ -1,5 +1,5 @@
 """
-services.lineup_editor_service without ESPN, the writer, the features service or
+services.moves.lineup_editor_service without ESPN, the writer, the features service or
 Postgres: the read is stubbed with prebuilt LineupStates (before and after the
 write), the writer client with a queue of results/exceptions, the day's fill (planned
 on the features service, `steering.team_fill`) with the swap the board calls for, and
@@ -22,14 +22,16 @@ import pytest
 from cv_core.errors import BadRequestError, ProviderAuthError, ProviderTimeout, ServiceUnavailableError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq, LineupEvaluateReq, LineupMoveReq, LineupPlayer, LineupState
-from services import fantasy_writer_client, lineup_editor_service as svc, optimizer_client
-from services.fantasy_writer_client import (
+from services.clients import fantasy_writer_client
+from services.moves import lineup_editor_service as svc
+from services.numbers import optimizer_client
+from services.clients.fantasy_writer_client import (
     FantasyWriterAuthRejected,
     FantasyWriterRejected,
     FantasyWriterUnavailable,
     WriterResult,
 )
-from services.lineup_planner import Move, Plan
+from services.leagues.lineup_planner import Move, Plan
 
 PG, SG, SF, PF, C, G, F, UT, BE, IR = 0, 1, 2, 3, 4, 5, 6, 11, 12, 13
 # A one-UT, one-bench league: the only opportunity on the board is the UT slot
@@ -182,7 +184,7 @@ def test_an_ai_chip_s_moves_are_checked_before_the_write_and_marked_sent_after(h
     before ESPN is asked, and records the send with the write's audit id after. A chip that isn't
     this move stops the write."""
     from cv_core.errors import AppError
-    from services.ai import proposals
+    from services.dime import proposals
     seen = {"for_send": [], "sent": []}
 
     async def for_send(proposal_id, user_id, team_id, **kw):
@@ -233,7 +235,7 @@ def test_a_later_day_is_read_written_and_verified_as_that_day(harness):
 
 @pytest.mark.unit
 def test_add_drop_never_carries_the_future_marker():
-    from services.providers.writers import espn_transaction_payload
+    from services.leagues.providers.writers import espn_transaction_payload
     friday = state(board(), period=15, current=12)
     assert "current_scoring_period_id" not in espn_transaction_payload(LEAGUE, friday, 11, None, "k")
 
@@ -245,7 +247,7 @@ def test_add_drop_never_carries_the_future_marker():
     (LEAGUE, {"espn_team_id": None}),
 ], ids=["no swid", "no espn_s2", "no team"])
 def test_a_write_without_what_espn_needs_is_refused_before_it_is_sent(league, board_of):
-    from services.providers.writers import espn_lineup_payload, espn_transaction_payload
+    from services.leagues.providers.writers import espn_lineup_payload, espn_transaction_payload
     today = state(board()).model_copy(update=board_of)
     with pytest.raises(FantasyWriterRejected, match="Nothing was sent to ESPN"):
         espn_lineup_payload(league, today, [Move(11, BE, UT, "start")], "k")
@@ -264,7 +266,7 @@ def test_manual_apply_reports_unverified_when_the_reread_disagrees(harness):
 @pytest.mark.unit
 def test_a_read_back_that_trails_the_write_is_read_again_until_it_shows(harness, monkeypatch):
     """ESPN's first read after the write can still show the old board; the next one shows the swap."""
-    from services import write_readback
+    from services.leagues import write_readback
     monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (0, 0, 0))
     harness.reads = [state(board()), state(board(), version="v1"), state(after_swap(), version="v2")]
     resp = asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
@@ -277,7 +279,7 @@ def test_a_read_back_that_trails_the_write_is_read_again_until_it_shows(harness,
 
 @pytest.mark.unit
 def test_a_write_espn_never_shows_is_unverified_after_the_last_read_back(harness, monkeypatch):
-    from services import write_readback
+    from services.leagues import write_readback
     monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (0, 0))
     harness.reads = [state(board()), state(board(), version="v1"), state(board(), version="v1"), state(board(), version="v1")]
     resp = asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(SWAP)))
@@ -289,7 +291,7 @@ def test_a_write_espn_never_shows_is_unverified_after_the_last_read_back(harness
 @pytest.mark.unit
 def test_a_write_cancelled_while_waiting_to_show_still_settles_the_audit(harness, monkeypatch):
     """Dime's turn can time out mid-wait. ESPN took the write, so the row leaves `in_flight` and the cancel goes on."""
-    from services import write_readback
+    from services.leagues import write_readback
     monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (30,))
     harness.reads = [state(board()), state(board(), version="v1")]   # the read-back still shows the old board
 
@@ -477,7 +479,7 @@ def test_with_no_answer_and_no_board_we_say_that_we_dont_know(harness):
 @pytest.mark.unit
 def test_a_cancel_while_an_unanswered_write_is_looked_for_still_settles_the_audit(harness, monkeypatch):
     """The page was closed or the app stops: the log says what is known, not that the write is still on its way."""
-    from services import write_readback
+    from services.leagues import write_readback
     monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (30,))
     harness.reads = [state(board()), state(board(), version="v1")]
     harness.writer = [FantasyWriterUnavailable("down", espn_status=504)]

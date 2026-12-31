@@ -1,5 +1,5 @@
 """
-services.stream_rank: the streamer list and the day's swap priced and ordered by the features service
+services.numbers.stream_rank: the streamer list and the day's swap priced and ordered by the features service
 on the engine's prices (Rust plan step 4b; the Python order and swap deleted at step 7c).
 
 The list goes as the service takes it: each free agent's ESPN and NBA ids, his game days in the
@@ -27,10 +27,10 @@ from cv_core import schedule_service
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from cv_core.sports import NBA
-from services import daily_actions_service as das
-from services import fantasy_client as fc
-from services import optimizer_client as oc
-from services import stream_rank
+from services.moves import daily_actions_service as das
+from services.numbers import fantasy_client as fc
+from services.numbers import optimizer_client as oc
+from services.numbers import stream_rank
 from tests.features_standin import says, stand_in, unanswered
 
 pytestmark = pytest.mark.unit
@@ -277,7 +277,7 @@ def test_a_timeout_pauses_the_asks_for_a_while(service, measured):
 
 
 def test_the_scoring_is_the_team_s_own(monkeypatch):
-    from services.player_value_service import PlayerValueService
+    from services.scoring.player_value_service import PlayerValueService
 
     seen = []
     points = SimpleNamespace(is_categories=False, points=SimpleNamespace(sport=NBA, weights={"pts": 1.0, "fg3m": 1.0, "reb": 0},

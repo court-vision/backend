@@ -28,8 +28,8 @@ from cv_core.db.models.nba import NBATeam, NewsItem, NewsItemPlayer, NewsItemTea
 from cv_core.db.models.nba.games import Game
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import news_service
-from services.ai import checkins, events
+from services.nba import news_service
+from services.dime import checkins, events
 
 pytestmark = [pytest.mark.integration]
 

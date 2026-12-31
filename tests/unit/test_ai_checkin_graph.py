@@ -1,5 +1,5 @@
 """
-The decision graph (services/ai/checkin_graph.py): which calls a board puts in front of a check-in,
+The decision graph (services/dime/checkin_graph.py): which calls a board puts in front of a check-in,
 which of them the numbers settle, what goes to Jev, and how the picks are held against Claude's.
 """
 
@@ -9,11 +9,11 @@ from typing import Any
 
 import pytest
 
-from services.ai import checkin_graph as graph
-from services.ai.checkin_board import DROP_COLUMNS, ROSTER_COLUMNS
-from services.ai.checkin_graph import ASKED, CHANGE, CLAUDE, DIFFERS, HOLD, JEV, SAME, Board
-from services.ai.pickups import COLUMNS as PICKUP_COLUMNS
-from services.ai.player_cards import GAME_COLUMNS, LINE_COLUMNS
+from services.dime import checkin_graph as graph
+from services.dime.checkin_board import DROP_COLUMNS, ROSTER_COLUMNS
+from services.dime.checkin_graph import ASKED, CHANGE, CLAUDE, DIFFERS, HOLD, JEV, SAME, Board
+from services.dime.pickups import COLUMNS as PICKUP_COLUMNS
+from services.dime.player_cards import GAME_COLUMNS, LINE_COLUMNS
 
 pytestmark = pytest.mark.unit
 

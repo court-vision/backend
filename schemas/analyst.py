@@ -1,6 +1,6 @@
 """
 The live rankings' analyst: one read of one player (the Live rankings plan,
-step 4; `POST /v1/internal/jobs/analyst/read`, see `services.ai.analyst`).
+step 4; `POST /v1/internal/jobs/analyst/read`, see `services.dime.analyst`).
 
 The data platform builds the request from its own tables (the morning's live
 projection, the stored news and availability reports, the notes) and decides

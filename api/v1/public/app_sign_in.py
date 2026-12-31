@@ -1,5 +1,5 @@
 """
-Signing in to the iPhone app, from the app's side (services/app_sign_in.py): it has no key yet, so the route is
+Signing in to the iPhone app, from the app's side (services/accounts/app_sign_in.py): it has no key yet, so the route is
 open to anyone. What it takes is a code that a signed-in person's page was given, and the secret it was given for.
 """
 
@@ -10,7 +10,7 @@ from cv_core.errors import AuthenticationError
 from db.base import run_db
 from schemas.app_sign_in import AppKey, AppKeyReq, AppKeyResp
 from schemas.common import ApiStatus
-from services import app_sign_in
+from services.accounts import app_sign_in
 
 router = APIRouter(prefix="/app", tags=["app"])
 

@@ -19,14 +19,14 @@ from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
 from cv_core.transformers import normalize_name
-from services.nba_team_live_game_service import _get_team_player_ids
-from services.nba_team_roster_service import NBATeamRosterService
-from services.player_games_service import PlayerGamesService
-from services.player_profile_service import PlayerProfileService
-from services.player_service import PlayerService
-from services.players_list_service import PlayersListService
-from services.public_market_service import PublicMarketService
-from services.trends_service import TrendsService
+from services.nba.nba_team_live_game_service import _get_team_player_ids
+from services.nba.nba_team_roster_service import NBATeamRosterService
+from services.nba.player_games_service import PlayerGamesService
+from services.nba.player_profile_service import PlayerProfileService
+from services.nba.player_service import PlayerService
+from services.nba.players_list_service import PlayersListService
+from services.nba.public_market_service import PublicMarketService
+from services.nba.trends_service import TrendsService
 
 pytestmark = pytest.mark.integration
 SEASON = "2025-26"

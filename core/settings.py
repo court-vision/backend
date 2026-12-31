@@ -90,7 +90,7 @@ class Settings(BaseSettings):
     # percentiles included (their league pool is aggregated per call again).
     public_read_cache_enabled: bool = True
     # Category leagues value players against a z-scored pool of every player
-    # (services.player_value_service). The pool comes from the once-a-day
+    # (services.scoring.player_value_service). The pool comes from the once-a-day
     # rolling snapshot, so each process keeps it for this long instead of
     # rebuilding it 10-13 times per Week open. 0 disables the cache (kill switch).
     category_value_cache_ttl_seconds: float = 300.0
@@ -132,7 +132,7 @@ class Settings(BaseSettings):
     # a roster write. False sends every read on its own again (kill switch). The
     # write fence reaches other processes through Redis (core/inflight.py).
     provider_read_coalescing: bool = True
-    # The Rust optimizers on the same features service (services/optimizer_client.py) are
+    # The Rust optimizers on the same features service (services/numbers/optimizer_client.py) are
     # called only with this shared token (FEATURES_TOKEN, set on both services). Unset, the
     # backend never calls them, and everything they price answers PRICING_UNAVAILABLE (503).
     features_token: Optional[SecretStr] = None
@@ -154,7 +154,7 @@ class Settings(BaseSettings):
     fantasy_writer_token: Optional[SecretStr] = None
     fantasy_writer_timeout_seconds: float = 30.0  # > the writer's own 20 s ESPN timeout
     fantasy_writer_max_in_flight: int = 2
-    # The late-scratch swap (POST /events/late-scratch, services/late_scratch_service.py):
+    # The late-scratch swap (POST /events/late-scratch, services/moves/late_scratch_service.py):
     # a verdict change benches a ruled-out starter or starts a bench player now
     # available, as source 'availability', on each team whose Late scratches level
     # is act (notify only plans it, for the email). A team gets at most
@@ -165,7 +165,7 @@ class Settings(BaseSettings):
     # Durable flows on Restate (Backboard row restate-flows): scheduled pickups, stream lanes, what a
     # user asks Dime to do at a time and a save of settings are commands to Restate's ingress on the
     # private network (http://restate.railway.internal:8080), and the flows service's objects store and
-    # time them (services/flows_client.py). Unset in development, a command's step runs here and nothing
+    # time them (services/clients/flows_client.py). Unset in development, a command's step runs here and nothing
     # times it; unset anywhere else, a command is refused (503) and settings are written directly.
     restate_ingress_url: Optional[str] = None
     # How long a command waits on Restate's answer before the backend settles it itself: seconds.
@@ -179,7 +179,7 @@ class Settings(BaseSettings):
     ai_enabled: bool = False
     anthropic_api_key: Optional[SecretStr] = None
     # An Admin API key, only to read what Anthropic bills the organization (the Usage
-    # and Cost Analytics API, services/ai/bill.py) for the AI spend page's bill check.
+    # and Cost Analytics API, services/dime/bill.py) for the AI spend page's bill check.
     # It can't send a message; unset, the check says so and nothing else changes.
     anthropic_admin_key: Optional[SecretStr] = None
 
@@ -206,7 +206,7 @@ class Settings(BaseSettings):
     # made without tools; and a turn is refused while less than the ceiling is
     # left in the month, so no turn can carry spend far past a cap. A turn's tool
     # calls are its lookups: past them a lookup is refused, but what records or shows
-    # the answer still runs (services/ai/agent.py ANSWER_TOOL_NAMES).
+    # the answer still runs (services/dime/agent.py ANSWER_TOOL_NAMES).
     ai_agent_turn_max_usd: float = 1.0
     ai_agent_max_model_calls: int = 8
     ai_agent_max_tool_calls: int = 20
@@ -216,7 +216,7 @@ class Settings(BaseSettings):
     ai_agent_max_turns: int = 20
     ai_agent_max_context_tokens: int = 150_000
 
-    # Dime's check-ins (the Dime autopilot plan, step 3; services/ai/checkins.py):
+    # Dime's check-ins (the Dime autopilot plan, step 3; services/dime/checkins.py):
     # turns Dime starts itself on a schedule. They run on a team of an account with CV
     # AI access (AI_AGENT_USER_IDS) that has a usr.autopilot row with check-ins on (set
     # in the Account desk's AI and automation), and only while AUTOPILOT_ENABLED and
@@ -235,21 +235,21 @@ class Settings(BaseSettings):
     # Check-ins started together (every team's slot comes due at the same time) would each
     # write Dime's fixed prefix to the prompt cache, since a call can read it only once the
     # call that wrote it has begun to answer. The first of them starts at once and the
-    # rest wait this long after it, then read the prefix (services/ai/checkins.py
+    # rest wait this long after it, then read the prefix (services/dime/checkins.py
     # `_stagger`). 0 starts every check-in at once; at most 60.
     autopilot_checkin_stagger_seconds: float = 15.0
-    # The decision graph beside the check-ins (services/ai/checkin_graph_runs.py): what each
+    # The decision graph beside the check-ins (services/dime/checkin_graph_runs.py): what each
     # check-in's calls come to without Claude, recorded and never acted on. Its close calls go to
     # Jev through OpenRouter, at a fraction of a cent a check-in, so the key is also its switch:
     # without one no graph is run, and once it is set the next check-in works out the ones before.
     openrouter_api_key: Optional[SecretStr] = None
     checkin_graph_model: str = "typesafe/jev-1.14"
     # Steering, acting, event check-ins and the draft (the plan's steps 4 to 7) have no
-    # switch of their own. Steering (services/ai/steering.py: the steer, set_lane and
+    # switch of their own. Steering (services/dime/steering.py: the steer, set_lane and
     # cancel_pickup tools, their chips, and the pins a sent lineup chip leaves) and Dime in
-    # the Draft desk (services/ai/draft.py) come with the AI desk: AI_ENABLED and the
-    # account's place on AI_AGENT_USER_IDS. Acting (services/ai/acting.py) and event
-    # check-ins (services/ai/events.py) happen only on a team of an account with CV AI
+    # the Draft desk (services/dime/draft.py) come with the AI desk: AI_ENABLED and the
+    # account's place on AI_AGENT_USER_IDS. Acting (services/dime/acting.py) and event
+    # check-ins (services/dime/events.py) happen only on a team of an account with CV AI
     # access, and only for an automation its owner put at AI. AUTOPILOT_ENABLED, ROSTER_WRITES_ENABLED
     # and the team's Pause stop them.
     # The policy every move Dime sends itself is held to. The day's cap counts Dime's own adds
@@ -257,7 +257,7 @@ class Settings(BaseSettings):
     # own add limits, ESPN's settings, which every add counts toward, and may use all of them
     # (James, 2026-11-15). It never drops a player the user protected (the roster lock); a team
     # Dime starts acting on gets its first this-many draft picks still on the roster protected,
-    # once (services/roster_protection.py `seed`). A player Dime added may be dropped the next
+    # once (services/moves/roster_protection.py `seed`). A player Dime added may be dropped the next
     # day (streaming a spot).
     autopilot_adds_per_day: int = 2
     autopilot_seed_protected: int = 6
@@ -265,7 +265,7 @@ class Settings(BaseSettings):
     # in a day, this many blocks by the same rule in a day, or any ESPN credential error.
     autopilot_pause_refused: int = 2
     autopilot_pause_same_block: int = 2
-    # The live rankings' analyst (the Live rankings plan, step 4; services/ai/analyst.py):
+    # The live rankings' analyst (the Live rankings plan, step 4; services/dime/analyst.py):
     # one short read per player the data platform's morning screen picks, answered as a
     # note in the projection's own inputs (a return date, minutes, a share of the offense)
     # with the stored items it rests on. It runs while AI_ENABLED and ANALYST_ENABLED are
@@ -278,7 +278,7 @@ class Settings(BaseSettings):
     analyst_monthly_budget_usd: float = 40.0
     analyst_read_max_usd: float = 0.30
     analyst_read_timeout_seconds: float = 75.0
-    # Dime in the Draft desk (the Dime autopilot plan, step 7; services/ai/draft.py): a plan before
+    # Dime in the Draft desk (the Dime autopilot plan, step 7; services/dime/draft.py): a plan before
     # the draft (set as the room's punts), a note when the user's pick is near, a read of the recap,
     # and the user's seat in a mock room (Dime makes the user's picks through the room's own pick
     # path; a live ESPN draft stays advice, since nothing writes a pick to ESPN). Every note is a
@@ -288,7 +288,7 @@ class Settings(BaseSettings):
     dime_draft_max_model_calls: int = 5
     dime_draft_max_tool_calls: int = 10
     dime_draft_timeout_seconds: float = 120.0
-    # Dime's event check-ins (the Dime autopilot plan, step 6; services/ai/events.py): when an
+    # Dime's event check-ins (the Dime autopilot plan, step 6; services/dime/events.py): when an
     # availability verdict changes or a news item lands about a player on a team Dime runs with
     # its Late scratches row at AI, the team gets a check-in about it, before his game locks.
     # At most this many event check-ins a day per team, and never one that would take a
@@ -298,7 +298,7 @@ class Settings(BaseSettings):
     autopilot_event_checkins_per_day: int = 3
     autopilot_event_fold_minutes: int = 20
     autopilot_event_roster_ttl_seconds: int = 600
-    # The connection the agent's query_stats tool reads on (services/ai/stats/
+    # The connection the agent's query_stats tool reads on (services/dime/stats/
     # reader.py; docs/QUERY_STATS_PLAN.md): the read-only ask_reader role from
     # ops/roles.sql, as postgresql://ask_reader:<password>@<host>/<db>. Only the
     # role and its password are read from it: the address is always
@@ -343,7 +343,7 @@ class Settings(BaseSettings):
     yahoo_redirect_uri: str = "http://localhost:8000/v1/internal/yahoo/callback"
     frontend_url: str = "http://localhost:3000"
 
-    # The notification service (`notifier`, in the repo gofer; services/notifier_client.py), over private
+    # The notification service (`notifier`, in the repo gofer; services/clients/notifier_client.py), over private
     # networking on Railway, and the token it takes. It sends every email and push. Unset, nothing is sent
     # and push can't be turned on.
     notifier_url: Optional[str] = None
@@ -358,13 +358,13 @@ class Settings(BaseSettings):
     sentry_environment: Optional[str] = None  # defaults to the Railway environment name, else "development"
     sentry_traces_sample_rate: float = 0.0
 
-    # Request timing (core/tracing.py, services/request_metrics.py): every
+    # Request timing (core/tracing.py, services/measures/request_metrics.py): every
     # request's time, split into ESPN, Postgres, our own code and the rest,
     # for the data-platform dashboard's Latency page. Off: no spans, nothing
     # measured (Railway tracing then sees only its own edge spans).
     request_timings_enabled: bool = True
 
-    # Our own metrics (the repo moxie; services/move_metrics.py is the first to record any): where the
+    # Our own metrics (the repo moxie; services/measures/move_metrics.py is the first to record any): where the
     # metrics proxy is, over private networking on Railway, and the token it takes. Without both,
     # nothing is kept or sent, and nothing else changes.
     metrics_url: Optional[str] = None
@@ -383,7 +383,7 @@ class Settings(BaseSettings):
     credential_keys: str = ""
 
     # Live matchup overlay: pick the overlay day from the baseline's stored day
-    # watermark (services/matchup_window.py) instead of the old wall-clock rule.
+    # watermark (services/leagues/matchup_window.py) instead of the old wall-clock rule.
     # ON since 2026-08-30: the ordering question the opening-night probe was
     # built to answer (does ESPN advance latestScoringPeriod before totalPoints
     # absorbs the day?) stopped mattering when the write side started enforcing

@@ -23,7 +23,7 @@ def _snapshot():
 
 @pytest.mark.api
 def test_single_day_passes_the_date_and_optional_opponent(authed_client, owned, monkeypatch):
-    from services import lineup_snapshot_service as svc
+    from services.leagues import lineup_snapshot_service as svc
     calls = []
 
     async def fake(team, target, provider_team_id=None):
@@ -39,7 +39,7 @@ def test_single_day_passes_the_date_and_optional_opponent(authed_client, owned, 
 
 @pytest.mark.api
 def test_single_day_errors_map_to_http(authed_client, owned, monkeypatch):
-    from services import lineup_snapshot_service as svc
+    from services.leagues import lineup_snapshot_service as svc
 
     async def missing(team, target, provider_team_id=None):
         raise NotFoundError("LINEUP_SNAPSHOT_NOT_FOUND", "nothing stored")
@@ -58,7 +58,7 @@ def test_single_day_errors_map_to_http(authed_client, owned, monkeypatch):
 
 @pytest.mark.api
 def test_a_day_the_calendar_does_not_have_is_a_validation_error_not_a_500(authed_client, owned, monkeypatch):
-    from services import lineup_snapshot_service as svc
+    from services.leagues import lineup_snapshot_service as svc
     reached = []
 
     async def never(*args, **kwargs):
@@ -80,7 +80,7 @@ def test_a_day_the_calendar_does_not_have_is_a_validation_error_not_a_500(authed
 
 @pytest.mark.api
 def test_range_passes_from_and_to(authed_client, owned, monkeypatch):
-    from services import lineup_snapshot_service as svc
+    from services.leagues import lineup_snapshot_service as svc
     calls = []
 
     async def fake(team, from_date, to_date):

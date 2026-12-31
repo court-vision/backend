@@ -1,5 +1,5 @@
 """
-services.team_activity_service without Postgres: the rules that turn a team's stored rows
+services.desks.team_activity_service without Postgres: the rules that turn a team's stored rows
 into its log (`entries_of`). What made a write, which rows a pickup stands for, which lane
 events are a pickup's echo, when an in-flight write is listed, where an email goes, and the
 order and the cap. The read itself is tests/integration/test_team_activity_integration.py.
@@ -15,8 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from services import team_activity_service as svc
-from services.espn_transactions import Item, Transaction
+from services.desks import team_activity_service as svc
+from services.leagues.espn_transactions import Item, Transaction
 from services.sports import Basketball, Football
 
 pytestmark = pytest.mark.unit
@@ -459,10 +459,10 @@ class Espn:
     """A team whose league ESPN answers for: what the service asked, and what it gets back."""
 
     def __init__(self, monkeypatch, *, league=None, listed=(), read=True, rows=None, raises=None):
-        from services import owned_teams
+        from services.leagues import owned_teams
         from schemas.common import LeagueInfo
         from cv_core import season
-        from services import espn_transactions, league_reader
+        from services.leagues import espn_transactions, league_reader
 
         self.asked, self.named, self.hydrated, self.versions = [], [], 0, []
         league = {"league_id": 99, "team_name": "A team", "year": 2027, "espn_s2": "s2", "swid": "{me}",

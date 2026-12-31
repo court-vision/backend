@@ -1,5 +1,5 @@
 """
-services/week_desk.py: what goes to the features service with each press on the Week desk, and how
+services/desks/week_desk.py: what goes to the features service with each press on the Week desk, and how
 much of the week each ask reads. The week's own read is stood in for (tests/unit/test_team_week.py
 checks it), and so is the service, which only records what it was asked.
 """
@@ -27,8 +27,8 @@ from schemas.scheduled_pickup import (
 from schemas.stream_lane import LanePlayer, StreamLane, StreamLaneListData, StreamLaneListResp
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, StreamerResp
 from schemas.week_desk import WeekDeskMarketReq, WeekDeskReq
-from services import team_week, week_hold
-from services import week_desk as svc
+from services.desks import team_week, week_hold
+from services.desks import week_desk as svc
 from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit

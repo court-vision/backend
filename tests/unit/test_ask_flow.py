@@ -1,5 +1,5 @@
 """
-What the user asks Dime to do at a time, as a durable flow (services/ask_flow.py): the commands, and the
+What the user asks Dime to do at a time, as a durable flow (services/steps/ask_flow.py): the commands, and the
 steps the flows service calls back. The rows and Restate are faked; the steps run on a real Postgres in
 tests/integration/test_dime_asks_integration.py.
 """
@@ -11,8 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 from schemas.flows import ASK_CANCEL, ASK_LOOK, ASK_SCHEDULE, AskAnswer, CancelAsk, ScheduleAsk
-from services import ask_flow, flows_client
-from services.ai import asks
+from services.steps import ask_flow
+from services.clients import flows_client
+from services.dime import asks
 
 NOW = datetime(2026, 12, 23, 20, 0, tzinfo=timezone.utc)
 AT = NOW + timedelta(hours=3)

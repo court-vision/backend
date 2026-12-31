@@ -31,7 +31,7 @@ from cv_core.db.models.nba import (
 from db.models.roster_moves import RosterMove
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import availability_service
+from services.nba import availability_service
 
 pytestmark = [pytest.mark.integration]
 

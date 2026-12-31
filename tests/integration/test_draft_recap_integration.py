@@ -27,8 +27,8 @@ from cv_core.errors import ServiceUnavailableError
 from cv_core.db.models.leagues import League
 from cv_core.db.models.nba.draft_market import DraftMarket
 from schemas.draft import DraftPickCreate
-from services.draft_recap_service import DraftRecapService
-from services.draft_service import DraftService
+from services.drafts.draft_recap_service import DraftRecapService
+from services.drafts.draft_service import DraftService
 from services.scoring.category_value import default_category_defs
 from services.scoring.resolver import resolve_scoring
 

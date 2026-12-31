@@ -19,9 +19,10 @@ from core.clerk_auth import get_current_user, refuse_app_map_writes, security
 from cv_core.errors import AuthenticationError, NotFoundError
 from db.base import run_db
 from schemas.league import LeagueDetail
-from services import cv_sign_in, guests, league_open
-from services.league_service import LeagueService
-from services.owned_teams import (  # noqa: F401  (the routes take them from here)
+from services.accounts import cv_sign_in, guests
+from services.leagues import league_open
+from services.leagues.league_service import LeagueService
+from services.leagues.owned_teams import (  # noqa: F401  (the routes take them from here)
     OwnedDraftSessionContext,
     OwnedTeamContext,
     _owned_session,
@@ -31,7 +32,7 @@ from services.owned_teams import (  # noqa: F401  (the routes take them from her
     refuse_other_sports,
     sport_played,
 )
-from services.user_sync_service import UserSyncService
+from services.accounts.user_sync_service import UserSyncService
 
 
 @dataclass(frozen=True)

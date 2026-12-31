@@ -15,7 +15,7 @@ def _team(name, score, cats=None):
 
 @pytest.mark.api
 def test_category_matchup_response_shape(authed_client, owned, monkeypatch):
-    from services import matchup_service
+    from services.desks import matchup_service
     cmp = CategoryComparison(items=[CategoryScoreItem(key="pts", label="PTS", you=500, opp=480, winner="you",
                                                        higher_is_better=True, is_rate=False)], wins=1, losses=0, ties=0)
     data = MatchupData(
@@ -39,7 +39,7 @@ def test_category_matchup_response_shape(authed_client, owned, monkeypatch):
 
 @pytest.mark.api
 def test_points_matchup_response_has_defaults_only(authed_client, owned, monkeypatch):
-    from services import matchup_service
+    from services.desks import matchup_service
     data = MatchupData(matchup_period=4, matchup_period_start="", matchup_period_end="",
                        your_team=_team("You", 1200.5), opponent_team=_team("Opp", 1100.0),
                        projected_winner="You", projected_margin=100.5)
@@ -56,11 +56,12 @@ def test_points_matchup_response_has_defaults_only(authed_client, owned, monkeyp
 
 @pytest.mark.api
 def test_the_live_matchup_hands_the_callers_stamp_to_the_service(authed_client, owned, monkeypatch):
-    """`reuse_from` is the provider_read_ms of the answer a Week desk holds (services/matchup_hold.py);
+    """`reuse_from` is the provider_read_ms of the answer a Week desk holds (services/leagues/matchup_hold.py);
     left out, as on a first read or after a move, the service is told so. Our own copy of the league
-    (services/league_reader.py) is offered it each time."""
+    (services/leagues/league_reader.py) is offered it each time."""
     from schemas.matchup import LiveMatchupResp
-    from services import league_reader, matchup_service
+    from services.leagues import league_reader
+    from services.desks import matchup_service
     asked = []
 
     async def ours(team):
@@ -84,7 +85,7 @@ def test_the_live_matchup_hands_the_callers_stamp_to_the_service(authed_client, 
 @pytest.mark.api
 def test_a_week_number_reads_the_finished_week_and_none_reads_the_current(authed_client, owned, monkeypatch):
     from schemas.matchup import WeekFinal, WeeklyMatchupData, WeeklyMatchupResp
-    from services import matchup_service, past_week_service
+    from services.desks import matchup_service, past_week_service
     asked = []
 
     async def past(team, period):
@@ -113,7 +114,7 @@ def test_a_week_number_reads_the_finished_week_and_none_reads_the_current(authed
 @pytest.mark.api
 def test_a_week_not_stored_is_a_404(authed_client, owned, monkeypatch):
     from cv_core.errors import NotFoundError
-    from services import past_week_service
+    from services.desks import past_week_service
 
     async def past(team, period):
         raise NotFoundError("WEEK_NOT_STORED", "Week 1's lineups aren't stored")
@@ -126,7 +127,7 @@ def test_a_week_not_stored_is_a_404(authed_client, owned, monkeypatch):
 @pytest.mark.api
 def test_past_weeks_lists_the_season(authed_client, owned, monkeypatch):
     from schemas.matchup import PastWeek, PastWeeksData, PastWeeksResp
-    from services import past_week_service
+    from services.desks import past_week_service
 
     async def weeks(team):
         return PastWeeksResp(status=ApiStatus.SUCCESS, message="ok", data=PastWeeksData(team_id=team.team_id, weeks=[
@@ -142,7 +143,7 @@ def test_past_weeks_lists_the_season(authed_client, owned, monkeypatch):
 @pytest.mark.api
 def test_upcoming_weeks_lists_the_season_ahead(authed_client, owned, monkeypatch):
     from schemas.matchup import UpcomingWeek, UpcomingWeeksData, UpcomingWeeksResp
-    from services import upcoming_week_service
+    from services.desks import upcoming_week_service
 
     async def weeks(team):
         return UpcomingWeeksResp(status=ApiStatus.SUCCESS, message="ok", data=UpcomingWeeksData(

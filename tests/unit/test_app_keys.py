@@ -4,7 +4,7 @@ import pytest
 
 from core import app_keys, cv_tokens, guests
 from cv_core.errors import AuthorizationError
-from services import app_sign_in
+from services.accounts import app_sign_in
 
 pytestmark = [pytest.mark.unit]
 

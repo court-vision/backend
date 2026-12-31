@@ -1,5 +1,5 @@
 """
-Protected players on a saved team: the roster lock (services/roster_protection.py, migration
+Protected players on a saved team: the roster lock (services/moves/roster_protection.py, migration
 0048). Clerk-authenticated; ownership via `get_owned_team`.
 
 A protected player is never dropped or suggested as a drop by Court Vision (the Week desk,
@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends
 from api.deps import OwnedTeamContext, get_owned_team, load_owned_league_info
 from core.responses import respond
 from schemas.roster_protection import RosterProtectionsResp
-from services.roster_protection import RosterProtectionService
+from services.moves.roster_protection import RosterProtectionService
 
 router = APIRouter(prefix="/teams", tags=["protections"])
 

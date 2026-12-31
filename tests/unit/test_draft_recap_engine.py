@@ -1,5 +1,5 @@
 """
-services.draft_recap_engine: the draft recap worked out by the features service (Rust plan steps
+services.drafts.draft_recap_engine: the draft recap worked out by the features service (Rust plan steps
 5b and 5d), with the reads stubbed (no database) and the service stood in for.
 
 The backend sends a drafted room as the service takes it (`request_of`: the board's own request
@@ -23,12 +23,12 @@ from api.deps import OwnedDraftSessionContext
 from cv_core.errors import ServiceUnavailableError
 from core.settings import settings
 from db import base as db_base
-from services import draft_board_engine as board_engine
-from services import draft_recap_engine as engine
-from services import optimizer_client as oc
-from services.draft_board_service import BoardSession
-from services.draft_recap import RecapPick
-from services.draft_recap_service import DraftRecapService
+from services.drafts import draft_board_engine as board_engine
+from services.drafts import draft_recap_engine as engine
+from services.numbers import optimizer_client as oc
+from services.drafts.draft_board_service import BoardSession
+from services.drafts.draft_recap import RecapPick
+from services.drafts.draft_recap_service import DraftRecapService
 from services.scoring.resolver import resolve_scoring
 
 from tests import features_standin

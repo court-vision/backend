@@ -27,7 +27,7 @@ FAKE_GAMES_RESP = GamesOnDateResp(
 
 @pytest.mark.api
 def test_games_on_date_returns_200(client, monkeypatch):
-    from services import games_service
+    from services.nba import games_service
 
     async def fake_get_games(game_date):
         return FAKE_GAMES_RESP
@@ -44,7 +44,7 @@ def test_games_on_date_returns_200(client, monkeypatch):
 
 @pytest.mark.api
 def test_games_on_date_passes_date_to_service(client, monkeypatch):
-    from services import games_service
+    from services.nba import games_service
 
     captured = {}
 
@@ -72,7 +72,7 @@ def test_games_invalid_date_returns_422(client, bad_date):
 @pytest.mark.api
 def test_one_game_passes_the_night_and_the_id_to_the_service(client, monkeypatch):
     from schemas.games import GameDetailResp
-    from services import game_detail_service
+    from services.nba import game_detail_service
 
     captured = {}
 

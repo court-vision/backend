@@ -1,6 +1,6 @@
 """
 Protected players on a team (usr.roster_protections, migration 0048; the roster lock,
-services/roster_protection.py), as the Week desk shows them. A protected player is never
+services/moves/roster_protection.py), as the Week desk shows them. A protected player is never
 dropped or suggested as a drop by Court Vision until the user unprotects him. Protecting
 cancels what would drop him; the answer names what it cancelled, and what it could not
 (an attempt already sending).

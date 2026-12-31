@@ -1,5 +1,5 @@
 """
-What a team's automations are set to (services/automation_settings.py): the team's own row, field by field, over its
+What a team's automations are set to (services/moves/automation_settings.py): the team's own row, field by field, over its
 account's.
 """
 
@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from services import automation_settings
-from services.automation_settings import AutomationSettings
+from services.moves import automation_settings
+from services.moves.automation_settings import AutomationSettings
 
 pytestmark = [pytest.mark.unit]
 

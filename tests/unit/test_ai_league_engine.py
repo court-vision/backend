@@ -1,9 +1,9 @@
 """
 What Dime reads from the rest of the app since the "Dime's new tools and data" audit (2026-12-07):
 
-- the Team desk's league engine (services/ai/league_engine.py): get_league_outlook, test_move and
+- the Team desk's league engine (services/dime/league_engine.py): get_league_outlook, test_move and
   find_trades, in the AI desk's chats only, NBA ids in and no ESPN id out;
-- its roster priced as the Week desk prices it (services/ai/prices.py): ros_per_game on get_matchup's
+- its roster priced as the Week desk prices it (services/dime/prices.py): ros_per_game on get_matchup's
   rows, expected_on_day on get_lineup's, the matchup's win_chance, and the projection's note on
   get_player_status.
 
@@ -19,8 +19,8 @@ import pytest
 from typestry import features
 
 from cv_core.errors import BadRequestError
-from services.ai import agent, league_engine as le, prices as ai_prices, tools
-from services import live_projection as live
+from services.dime import agent, league_engine as le, prices as ai_prices, tools
+from services.numbers import live_projection as live
 from services.scoring.resolver import ResolvedScoring
 from tests.features_standin import whole
 
@@ -157,7 +157,7 @@ def _ids(monkeypatch, found):
 
 
 def test_a_move_is_sent_to_the_tester_in_espn_ids_and_its_refusal_comes_back_in_nba_ids(monkeypatch):
-    from services import league_moves_service
+    from services.numbers import league_moves_service
 
     _ids(monkeypatch, {1641705: 4610139, 1630178: 4278104, 1629029: 3936299})
     seen = {}
@@ -186,7 +186,7 @@ def test_a_player_with_no_espn_match_or_no_row_is_refused_by_his_player_id(monke
 
 
 def test_the_finder_is_asked_for_the_user_s_team_window_and_partner(monkeypatch):
-    from services import league_moves_service
+    from services.numbers import league_moves_service
     seen = {}
 
     async def finder(team_id, league_info, *, window=None, partner=None, league_now=None):
@@ -201,7 +201,7 @@ def test_the_finder_is_asked_for_the_user_s_team_window_and_partner(monkeypatch)
 
 
 def test_the_tools_check_the_team_is_the_user_s_before_reading_the_league(monkeypatch):
-    from services import league_projection_service
+    from services.numbers import league_projection_service
     called = []
 
     async def owned(ctx, team_id):
@@ -230,7 +230,7 @@ def _live(pid, team="SAS", parts=None):
 
 
 def test_roster_prices_are_the_engine_s_under_the_team_s_scoring(monkeypatch):
-    from services import stream_rank
+    from services.numbers import stream_rank
 
     asked = {}
 
@@ -257,8 +257,8 @@ async def _sync(value):
 
 
 def test_a_failed_price_read_is_no_prices(monkeypatch):
-    from services import stream_rank
-    from services.optimizer_client import unavailable
+    from services.numbers import stream_rank
+    from services.numbers.optimizer_client import unavailable
 
     async def down(*a, **k):
         raise unavailable()
@@ -280,7 +280,7 @@ class _Prices:
 
 
 def test_the_matchup_carries_both_rosters_rest_of_season_prices_and_a_win_chance(monkeypatch):
-    from services.matchup_service import MatchupService
+    from services.desks.matchup_service import MatchupService
 
     def player(espn_id, nba_id, name):
         return SimpleNamespace(player_id=espn_id, nba_player_id=nba_id, name=name, team="SAS", position="C",
@@ -324,7 +324,7 @@ def test_the_matchup_carries_both_rosters_rest_of_season_prices_and_a_win_chance
     assert body["your_roster"][0]["ros_per_game"] == 51.3 and body["your_roster"][0]["avg_value"] == 48.0
     assert body["opponent_roster"][0]["ros_per_game"] == 20.0
     assert "ros_per_game" not in body["opponent_roster"][1]
-    # the pricing engine's chance and finals (services/matchup_whatif.py)
+    # the pricing engine's chance and finals (services/numbers/matchup_whatif.py)
     assert body["win_chance"] == 0.718 and body["win_chance_finals"] == {"you": 1010.0, "opponent": 940.0}
 
     priced[0] = None                                       # the features service couldn't price it: no guess

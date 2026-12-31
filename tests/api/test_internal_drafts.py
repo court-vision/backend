@@ -47,7 +47,7 @@ def _league(**overrides):
 def _own(monkeypatch, team_id=7, league=None, league_id=3):
     """Make `team_id` owned by the fake user, carrying `league`."""
     from api import deps
-    from services import user_sync_service
+    from services.accounts import user_sync_service
 
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user",
                         staticmethod(lambda clerk_id, email: SimpleNamespace(user_id=42)))
@@ -60,7 +60,7 @@ def _own(monkeypatch, team_id=7, league=None, league_id=3):
 @pytest.fixture
 def service(monkeypatch):
     """Stub the service; record the ResolvedScoring and id sets it was handed."""
-    from services import draft_board_service
+    from services.drafts import draft_board_service
 
     state = {"calls": []}
 
@@ -86,7 +86,7 @@ SESSION = DraftSessionResp(
 def _own_session(monkeypatch, session_id=12, league=None, **overrides):
     """Make `session_id` owned by the fake user, carrying `league`."""
     from api import deps
-    from services import user_sync_service
+    from services.accounts import user_sync_service
 
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user",
                         staticmethod(lambda clerk_id, email: SimpleNamespace(user_id=42)))
@@ -104,7 +104,7 @@ def _own_session(monkeypatch, session_id=12, league=None, **overrides):
 @pytest.fixture
 def draft_service(monkeypatch):
     """Stub every DraftService method; record what the routes handed it."""
-    from services import draft_service as module
+    from services.drafts import draft_service as module
 
     calls = []
 
@@ -409,7 +409,8 @@ def test_a_board_for_a_session_you_do_not_own_is_a_404(authed_client, service, m
 def test_a_board_the_features_service_cant_work_out_is_a_503(authed_client, monkeypatch):
     """No Python works a board out (Rust plan step 5d): the room's board answers the service's
     own error, and the Draft lab can ask again."""
-    from services import draft_board_service, optimizer_client
+    from services.drafts import draft_board_service
+    from services.numbers import optimizer_client
 
     async def down(scoring, picked_ids=(), my_ids=(), session=None):
         raise optimizer_client.unavailable()
@@ -427,7 +428,7 @@ def test_a_board_the_features_service_cant_work_out_is_a_503(authed_client, monk
 @pytest.fixture
 def draft_sync_service(monkeypatch):
     """Stub DraftSyncService.sync_init; record what the route handed it."""
-    from services import draft_sync_service as module
+    from services.drafts import draft_sync_service as module
     from schemas.draft import DraftInitSyncResp, DraftInitSyncResponse
 
     calls = []
@@ -464,9 +465,9 @@ def test_sync_init_reaches_the_service_with_the_owned_session_id(authed_client, 
 @pytest.mark.api
 def test_sync_init_on_a_league_pending_room_adopts_the_league_it_linked_to(authed_client, draft_sync_service, monkeypatch):
     from schemas.draft import DraftInitSyncResp, DraftInitSyncResponse, DraftLeagueAdoption, DraftSessionResponse
-    from services import draft_adoption_service as adoption
-    from services import draft_service as drafts_module
-    from services import draft_sync_service as sync_module
+    from services.drafts import draft_adoption_service as adoption
+    from services.drafts import draft_service as drafts_module
+    from services.drafts import draft_sync_service as sync_module
 
     _own_session(monkeypatch, session_id=12, team_id=None, league_id=None, kind="live")
     pending = SESSION.model_copy(update={"team_id": None, "league_id": None, "kind": "live", "league_pending": True, "espn_league_id": 588175580})
@@ -526,7 +527,7 @@ def test_sync_init_rejects_a_missing_or_tiny_payload(authed_client, draft_sync_s
 @pytest.fixture
 def draft_mock_service(monkeypatch):
     """Stub DraftMockService.advance; record what the route handed it."""
-    from services import draft_mock_service as module
+    from services.drafts import draft_mock_service as module
     from schemas.draft import MockAdvanceResp, MockAdvanceResponse
 
     calls = []
@@ -588,7 +589,7 @@ def test_mock_advance_rejects_an_unknown_stopping_point(authed_client, draft_moc
 @pytest.mark.api
 def test_a_room_that_may_not_be_simulated_answers_409(authed_client, monkeypatch):
     """The guard itself is the service's; this pins the status it surfaces as."""
-    from services import draft_mock_service as module
+    from services.drafts import draft_mock_service as module
 
     async def refuse(*args, **kwargs):
         raise ConflictError("NOT_A_MOCK", "Draft room #12 is a manual room, tracking a real draft")
@@ -607,7 +608,7 @@ def test_a_room_that_may_not_be_simulated_answers_409(authed_client, monkeypatch
 def draft_recap_service(monkeypatch):
     """Stub the recap service; record the scoring and session it was handed."""
     from schemas.draft import DraftRecapResp, RecapMeta, RecapPickResp, RecapSeatResp
-    from services import draft_recap_service as module
+    from services.drafts import draft_recap_service as module
 
     calls = []
 
@@ -667,10 +668,10 @@ def test_a_recap_for_a_session_you_do_not_own_is_a_404(authed_client, draft_reca
 @pytest.fixture
 def draft_import_service(monkeypatch):
     """Stub the import service and the credential hydration behind it."""
-    from services import owned_teams
+    from services.leagues import owned_teams
     from schemas.common import FantasyProvider, LeagueInfo
     from schemas.draft import DraftImportResp, DraftImportResponse
-    from services import draft_import_service as module
+    from services.drafts import draft_import_service as module
 
     monkeypatch.setattr(
         owned_teams, "_hydrate_owned_league_info",
@@ -733,9 +734,9 @@ def test_an_import_for_a_session_you_do_not_own_is_a_404(authed_client, draft_im
 @pytest.mark.api
 def test_an_unfinished_draft_answers_409(authed_client, monkeypatch):
     """The gate itself is the service's; this pins the status it surfaces as."""
-    from services import owned_teams
+    from services.leagues import owned_teams
     from schemas.common import FantasyProvider, LeagueInfo
-    from services import draft_import_service as module
+    from services.drafts import draft_import_service as module
 
     monkeypatch.setattr(
         owned_teams, "_hydrate_owned_league_info",

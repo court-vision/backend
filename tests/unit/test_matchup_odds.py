@@ -1,11 +1,11 @@
 """
-How much a matchup's week is still in play, read off its win chance (services/matchup_odds.py): the
+How much a matchup's week is still in play, read off its win chance (services/numbers/matchup_odds.py): the
 Home desk's colour and order.
 """
 
 import pytest
 
-from services import matchup_odds as odds
+from services.numbers import matchup_odds as odds
 
 pytestmark = pytest.mark.unit
 

@@ -15,8 +15,8 @@ from cv_core.db.models.nba.live_player_stats import LivePlayerStats
 from cv_core.db.models.nba.players import Player
 from pipelines.extractors.nba_api import NBAApiExtractor
 from db.base import db_operation
-from services.games_service import _GAME_STATUS_MAP
-from services.providers.blocking import run_blocking_provider
+from services.nba.games_service import _GAME_STATUS_MAP
+from services.clients.blocking import run_blocking_provider
 from schemas.live import LivePlayersResp, ScoreboardResp
 
 router = APIRouter(prefix="/live", tags=["Live"])

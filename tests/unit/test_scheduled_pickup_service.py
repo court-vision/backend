@@ -1,5 +1,5 @@
 """
-services.scheduled_pickup_service without ESPN, the writer or Postgres: boards come
+services.moves.scheduled_pickup_service without ESPN, the writer or Postgres: boards come
 from a dict keyed by the day asked for (None = today), the pool from a dict, both
 writer calls from queues, and every repository function is an in-memory fake —
 the roster-transaction harness, plus the day-D board and the lineup writer the seat
@@ -22,14 +22,15 @@ from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.scheduled_pickup import PickupLane, SchedulePickupReq
-from services import fantasy_writer_client, pickup_flow
-from services import lineup_editor_service as editor
-from services import roster_transaction_service as txn
-from services import scheduled_pickup_service as svc
-from services.espn_service import EspnService, PoolEntry
-from services.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable, WriterResult
-from services.lineup_read_service import LineupReadService
-from services.stream_lane_service import StreamLaneService
+from services.clients import fantasy_writer_client
+from services.steps import pickup_flow
+from services.moves import lineup_editor_service as editor
+from services.moves import roster_transaction_service as txn
+from services.moves import scheduled_pickup_service as svc
+from services.leagues.espn_service import EspnService, PoolEntry
+from services.clients.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable, WriterResult
+from services.leagues.lineup_read_service import LineupReadService
+from services.moves.stream_lane_service import StreamLaneService
 
 PG, UT, BE, IR = 0, 11, 12, 13
 COUNTS = {"0": 1, "11": 1, "12": 2, "13": 1}          # 4 non-IR seats
@@ -552,7 +553,7 @@ def test_room_left_in_the_matchup_sends(h):
 def dime(h, monkeypatch):
     """Dime acts on adds and drops on team 21, and may: every switch on, the team unpaused, daily actions at AI.
     `committed_under` is the automation the pickup's chip was committed under (None: no action on record)."""
-    from services.ai import acting
+    from services.dime import acting
     d = SimpleNamespace(pilot=SimpleNamespace(team_id=21, user_id=11, ai_rows=["daily_actions"], autopilot=False,
                                               restore=None, paused_at=None, paused_by=None, paused_reason=None),
                         committed_under=None, asked=[])
@@ -640,7 +641,7 @@ def test_a_pickup_dime_scheduled_may_take_the_matchup_s_last_add(h, dime):
 
 @pytest.mark.unit
 def test_a_pickup_the_user_scheduled_is_never_asked_about_dime(h, monkeypatch):
-    from services.ai import acting
+    from services.dime import acting
 
     async def never(*args):
         raise AssertionError("asked about Dime")
@@ -1033,7 +1034,7 @@ def test_schedule_refuses_a_player_on_another_team_or_unknown(scheduling):
 @pytest.mark.unit
 def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(scheduling, monkeypatch):
     from cv_core.errors import AppError
-    from services.ai import proposals
+    from services.dime import proposals
     h = scheduling
     seen = SimpleNamespace(for_send=[], sent=[], named=[], refuse=None)
 
@@ -1154,7 +1155,7 @@ def test_cancel_outcomes(h, cancelling):
 @pytest.mark.unit
 def test_dimes_cancel_chip_is_checked_as_this_pickup_first_and_marked_sent_once_cancelled(h, monkeypatch, cancelling):
     from cv_core.errors import ConflictError
-    from services.ai import proposals, steering as ai_steering
+    from services.dime import proposals, steering as ai_steering
     asked, sent, refuse = [], [], []
 
     async def for_apply(proposal_id, user_id, team_id, kind, **match):
@@ -1255,7 +1256,7 @@ def test_a_stream_lanes_switch_never_drops_a_protected_holder(h, protect, monkey
 
 @pytest.mark.unit
 def test_a_drop_whose_protection_cant_be_read_waits(h, monkeypatch):
-    from services import roster_protection
+    from services.moves import roster_protection
 
     async def down(team_id):
         raise RuntimeError("db down")
@@ -1269,7 +1270,7 @@ def test_a_drop_whose_protection_cant_be_read_waits(h, monkeypatch):
 def test_a_drop_protected_under_the_attempt_is_refused_before_espn_and_never_marked_sent(h, monkeypatch):
     """Protected between this attempt's own check and the write: the write chain's check refuses it
     before the in-flight mark, so the row settles skipped instead of waiting on a write that never left."""
-    from services import roster_protection
+    from services.moves import roster_protection
     reads = []
 
     async def protected_on_the_second_read(team_id):
@@ -1287,7 +1288,7 @@ def test_a_drop_protected_while_the_send_is_claimed_is_still_never_sent(h, monke
     """Protected after the write chain's first check, while the in-flight mark was being taken
     (protecting finds the pickup held, so it can't cancel it): the check after the mark refuses
     it, nothing reaches ESPN, and settling skipped clears the mark."""
-    from services import roster_protection
+    from services.moves import roster_protection
     reads = []
 
     async def protected_from_the_third_read(team_id):

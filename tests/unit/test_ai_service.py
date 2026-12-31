@@ -1,5 +1,5 @@
 """
-What every model call here shares (services/ai/service.py, guards.py), against a
+What every model call here shares (services/dime/service.py, guards.py), against a
 scripted fake client: no network, no API key.
 
 What is pinned here is the cost and safety envelope, not answer quality: the kill
@@ -19,7 +19,7 @@ from pydantic import ValidationError
 
 from cv_core.errors import AppError, ProviderError, ProviderTimeout, ServiceUnavailableError
 from core.settings import Settings, settings
-from services.ai import guards, service
+from services.dime import guards, service
 
 
 # ---- scripted responses ----

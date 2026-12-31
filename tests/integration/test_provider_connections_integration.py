@@ -20,8 +20,9 @@ from cv_core.db.models.provider_connections import ProviderConnection
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.common import FantasyProvider, LeagueInfo
-from services import connection_service, credential_service
-from services.team_service import TeamService
+from services.accounts import connection_service
+from services.leagues import credential_service
+from services.leagues.team_service import TeamService
 
 pytestmark = [pytest.mark.integration]
 

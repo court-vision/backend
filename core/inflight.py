@@ -6,7 +6,7 @@ and two are the same roster read (/lineup and /actions). Each took a slot of the
 process-wide ESPN cap of 8, so the burst queued 130-220 ms for a slot.
 `InFlight` lets concurrent identical
 calls share one execution; the provider layer keys it on everything that makes
-two reads the same read (services/providers/http.py).
+two reads the same read (services/leagues/providers/http.py).
 
 Rules:
 
@@ -34,7 +34,7 @@ Rules:
   internal request reads that counter before it runs (`WriteFenceMiddleware`).
   A process that sees the counter has moved bumps its own epoch, so a desk's
   refetch after a move it sent through another process never joins, or is
-  handed (services/matchup_hold.py, the team overview's kept rows), a read that
+  handed (services/leagues/matchup_hold.py, the team overview's kept rows), a read that
   began before the move. A request that began before the move may still share
   one, as it would have in one process. When Redis can't be read, the request
   counts as a write (nothing begun before it is shared), and a write Redis
@@ -90,7 +90,7 @@ def last_write() -> datetime:
 
 def write_stamp() -> str:
     """The provider writes seen so far, as every process reads them: the mark on something kept
-    where another process may take it up (services/week_hold.py). `write_epoch` counts this
+    where another process may take it up (services/desks/week_hold.py). `write_epoch` counts this
     process's own bumps, so it means nothing to another one; this is the shared counter, or the
     epoch when there is no Redis and so no other process, or while the counter lacks a write made here."""
     return f"shared:{_shared_seen}" if shared_state.configured() and not _untold else f"own:{_write_epoch}"

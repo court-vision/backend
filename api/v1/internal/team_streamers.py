@@ -11,8 +11,8 @@ from cv_core.errors import AppError
 from core.responses import respond
 from schemas.player_lines import WINDOW_PATTERN, PlayerLinesResp
 from schemas.streamer import StreamerFindReq, StreamerResp
-from services.player_lines_service import MAX_PLAYERS, PlayerLinesService
-from services.streamer_service import StreamerService
+from services.nba.player_lines_service import MAX_PLAYERS, PlayerLinesService
+from services.numbers.streamer_service import StreamerService
 
 router = APIRouter(prefix="/teams", tags=["Streamers"])
 

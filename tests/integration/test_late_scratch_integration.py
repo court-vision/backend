@@ -1,6 +1,6 @@
 """
 Integration: the late-scratch swap's reads and writes against the real schema
-(services/late_scratch_service.py). Which move answers a verdict is tested in
+(services/moves/late_scratch_service.py). Which move answers a verdict is tested in
 tests/unit/test_late_scratch_service.py; here are the teams it asks, the verdicts
 it reads (and the Late scratches level that picks them), the swaps it counts, and the audit row the write chain seeds with the
 player whose verdict it answers.
@@ -18,8 +18,8 @@ from cv_core.db.models.notifications import NotificationPreference, Notification
 from db.models.roster_moves import RosterMove
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import late_scratch_service as late
-from services import lineup_editor_service as svc
+from services.moves import late_scratch_service as late
+from services.moves import lineup_editor_service as svc
 
 pytestmark = [pytest.mark.integration]
 
@@ -80,8 +80,8 @@ def test_a_team_at_ai_is_left_to_dime(team):
 
 
 def test_the_level_is_written_and_read_through_the_settings_table(team):
-    from services import automation_settings
-    from services.ai import autonomy, levels
+    from services.moves import automation_settings
+    from services.moves import autonomy, levels
     now = datetime.now(timezone.utc)
     NotificationPreference.create(user=team.user_id_id, email="scratch@courtvision.dev", lineup_alerts_enabled=True)
     levels.apply.__wrapped__(team.team_id, team.user_id_id, levels.Change(levels={"late_scratch": "act"}), now)
@@ -122,7 +122,7 @@ def test_a_second_counted_swap_for_the_same_player_is_refused(team):
 
 
 def test_the_matchups_verdicts_by_player_then_day(team):
-    from services import availability_service
+    from services.nba import availability_service
     PlayerAvailability.create(player=HART, game_date=DAY, verdict="doubtful", decided_by="nba_report",
                               reason="Right Hamstring; Strain")
     PlayerAvailability.create(player=BRUNSON, game_date=date(2026, 11, 12), verdict="available",

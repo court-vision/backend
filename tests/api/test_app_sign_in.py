@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from api import deps
 from core import app_keys
 from core.rate_limit import limiter
-from services import app_sign_in, cv_sign_in
-from services.cv_sign_in import CvUser
+from services.accounts import app_sign_in, cv_sign_in
+from services.accounts.cv_sign_in import CvUser
 from tests.api.conftest import make_test_app
 from tests.api.test_cv_sign_in import _filled, _internal_routes
 
@@ -64,7 +64,7 @@ def signed_in(authed_client, monkeypatch):
 def test_the_key_is_the_user_who_said_yes(phone, monkeypatch):
     from schemas.common import ApiStatus
     from schemas.team import TeamGetResp
-    from services.team_service import TeamService
+    from services.leagues.team_service import TeamService
 
     seen = []
 

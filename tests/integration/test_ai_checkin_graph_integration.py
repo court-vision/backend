@@ -1,5 +1,5 @@
 """
-Integration: the decision graph beside the check-ins (services/ai/checkin_graph_runs.py, migration 0087)
+Integration: the decision graph beside the check-ins (services/dime/checkin_graph_runs.py, migration 0087)
 over the real tables: which check-ins it takes, what it keeps of each, and what happens when Jev is down.
 Jev itself is stood in for.
 """
@@ -16,8 +16,8 @@ from cv_core.jev import Decision
 from cv_core.nba_calendar import fantasy_day
 from db.models.ai_conversations import AiConversation, AiProposal, AiTurn
 from db.models.autopilot import AiCheckin, AiCheckinGraph, AiDecision
-from services.ai import checkin_graph, checkin_graph_runs
-from services.ai.checkin_board import NAME, ROSTER_COLUMNS
+from services.dime import checkin_graph, checkin_graph_runs
+from services.dime.checkin_board import NAME, ROSTER_COLUMNS
 
 pytestmark = pytest.mark.integration
 

@@ -1,5 +1,5 @@
 """
-services.daily_actions_job (Daily actions at Act) without ESPN, the writer or Postgres:
+services.moves.daily_actions_job (Daily actions at Act) without ESPN, the writer or Postgres:
 each read of the Week desk's list is a prebuilt DailyActionsData from a queue, the two
 write chains are fakes that record what they were sent, and the team's level, its
 pending pickups and the team itself are plain stubs.
@@ -26,9 +26,9 @@ from schemas.daily_actions import (
 )
 from schemas.lineup_editor import AcquisitionState, LineupMoveResult, LineupPlayer, LineupState
 from schemas.streamer import StreamerPlayerResp
-from services import daily_actions_job as job
-from services.lineup_editor_service import RosterWriteRejected, RosterWriteUnavailable
-from services.roster_transaction_service import RosterTransactionInvalid
+from services.moves import daily_actions_job as job
+from services.moves.lineup_editor_service import RosterWriteRejected, RosterWriteUnavailable
+from services.moves.roster_transaction_service import RosterTransactionInvalid
 
 PG, UT, BE, IR = 0, 11, 12, 13
 COUNTS = {"0": 1, "11": 1, "12": 2, "13": 1}         # four seats off IR, one IR seat

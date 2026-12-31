@@ -1,4 +1,4 @@
-"""The notification service in this repository's tests: the real client (services/notifier_client.py), over a service that
+"""The notification service in this repository's tests: the real client (services/clients/notifier_client.py), over a service that
 keeps what it was asked to send. Each message is held to its contract; one that the service couldn't read raises."""
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import pytest
 from pydantic import SecretStr, TypeAdapter
 from typestry import notifier
 
-from services import notifier_client
+from services.clients import notifier_client
 
 PUBLIC_KEY = "BHnotTheRealKey"
 _NOTIFICATION = TypeAdapter(notifier.Notification)

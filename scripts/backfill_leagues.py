@@ -19,8 +19,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from db.base import init_db  # noqa: E402
 from cv_core.db.models.teams import Team  # noqa: E402
-from services.league_service import LeagueService  # noqa: E402
-from services.team_service import TeamService  # noqa: E402
+from services.leagues.league_service import LeagueService  # noqa: E402
+from services.leagues.team_service import TeamService  # noqa: E402
 
 
 async def main(dry_run: bool, force: bool, team_id: int | None):

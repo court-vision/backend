@@ -12,10 +12,10 @@ from decimal import Decimal
 
 import pytest
 
-from services.ai.stats import query
-from services.ai.stats.catalog import FPTS_NOTE
-from services.ai.stats.compiler import ROW_CAP, StatsSpec
-from services.ai.stats.query import SpecError, run_query_stats
+from services.dime.stats import query
+from services.dime.stats.catalog import FPTS_NOTE
+from services.dime.stats.compiler import ROW_CAP, StatsSpec
+from services.dime.stats.query import SpecError, run_query_stats
 
 JOKIC, WEMBY = 203999, 1641705
 TODAY = date(2026, 1, 15)

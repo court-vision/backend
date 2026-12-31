@@ -16,7 +16,7 @@ from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services.player_value_service import PlayerValueService
+from services.scoring.player_value_service import PlayerValueService
 from services.scoring import DEFAULT_POINT_WEIGHTS, resolve_scoring_for_team
 
 

@@ -10,9 +10,9 @@ from cv_core.errors import BadRequestError, ProviderAuthError, ProviderTimeout
 from schemas.common import ApiStatus
 from schemas.guest import GuestStarted
 from schemas.team import TeamGetResp
-from services import guests
-from services.espn_service import EspnService
-from services.guests import GuestUser
+from services.accounts import guests
+from services.leagues.espn_service import EspnService
+from services.accounts.guests import GuestUser
 from tests.api.conftest import make_test_app
 from tests.api.test_cv_sign_in import _filled, _internal_routes
 
@@ -58,7 +58,7 @@ def espn(monkeypatch):
 # ---- The key ----
 
 def _teams(monkeypatch, seen):
-    from services.team_service import TeamService
+    from services.leagues.team_service import TeamService
 
     async def get_teams(user_id):
         seen.append((user_id, guest_key.asking()))
@@ -121,7 +121,7 @@ def test_the_whole_api_route_by_route(guest):
 
 def test_the_breakouts_take_a_guests_key(guest, monkeypatch):
     from schemas.breakout import BreakoutResp
-    from services.breakout_service import BreakoutService
+    from services.numbers.breakout_service import BreakoutService
 
     async def candidates(**_):
         return BreakoutResp(status=ApiStatus.SUCCESS, message="none", data=None)

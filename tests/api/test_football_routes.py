@@ -27,7 +27,7 @@ ANY_SPORT = {
 
 @pytest.fixture
 def football_team(monkeypatch):
-    from services import user_sync_service
+    from services.accounts import user_sync_service
 
     team = SimpleNamespace(team_id=7, user_id_id=42, league_id=None, league=None,
                            league_info=json.dumps({"provider": "espn", "league_id": 77, "team_name": "Mine", "year": 2026, "sport": "nfl"}))
@@ -66,7 +66,7 @@ def test_a_football_teams_page_is_told_so_in_words(authed_client, football_team)
 
 
 def test_nobody_can_add_a_football_team_yet(authed_client, football_team, monkeypatch):
-    from services.team_service import TeamService
+    from services.leagues.team_service import TeamService
 
     async def asked(*args, **kwargs):
         raise AssertionError("ESPN was asked about a league that can't be added")

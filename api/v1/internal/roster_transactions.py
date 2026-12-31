@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends
 from api.deps import OwnedTeamContext, get_owned_team, load_owned_league_info
 from core.responses import respond
 from schemas.roster_transaction import RosterTransactionReq, RosterTransactionResp
-from services.roster_transaction_service import RosterTransactionService
+from services.moves.roster_transaction_service import RosterTransactionService
 
 router = APIRouter(prefix="/teams", tags=["roster transactions"])
 

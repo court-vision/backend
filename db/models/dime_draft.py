@@ -1,6 +1,6 @@
 """
 usr.ai_draft_rooms and usr.ai_draft_notes -- Dime in the Draft desk (migration 0046,
-the Dime autopilot plan, step 7; services/ai/draft.py).
+the Dime autopilot plan, step 7; services/dime/draft.py).
 
 An `AiDraftRoom` is Dime's state in one draft room: whether it writes a note when
 each of the user's picks is near (`notes`), and whether it holds the user's seat in

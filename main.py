@@ -26,11 +26,11 @@ from core.watchdog import start_loop_watchdog
 from core.warmup import warm_request_path
 from core.rate_limit import limiter, rate_limit_exceeded_handler
 from db.base import db, init_db, close_db, start_db_runtime, stop_db_runtime
-from services import request_metrics, round_trips
-from services.sqlmate_client import start_sqlmate_runtime, stop_sqlmate_runtime
-from services.fantasy_writer_client import start_fantasy_writer_runtime, stop_fantasy_writer_runtime
-from services.providers.http import start_provider_runtime, stop_provider_runtime
-from services.providers.blocking import start_blocking_provider_runtime, stop_blocking_provider_runtime
+from services.measures import request_metrics, round_trips
+from services.clients.sqlmate_client import start_sqlmate_runtime, stop_sqlmate_runtime
+from services.clients.fantasy_writer_client import start_fantasy_writer_runtime, stop_fantasy_writer_runtime
+from services.leagues.providers.http import start_provider_runtime, stop_provider_runtime
+from services.clients.blocking import start_blocking_provider_runtime, stop_blocking_provider_runtime
 from cv_core.schedule_service import assert_calendar_available
 from api.v1.internal import (teams, yahoo, matchups, streamers, notifications,
                              api_keys, rankings as internal_rankings, sqlmate as internal_sqlmate,
@@ -99,7 +99,7 @@ async def lifespan(app: FastAPI):
 
         if settings.request_timings_enabled:
             # Each worker's round trip to Postgres and Redis, for the requests' wire estimate.
-            trips = asyncio.create_task(round_trips.keep_measuring())  # noqa: TID251 a loop that nothing ends yet (services/round_trips.py)
+            trips = asyncio.create_task(round_trips.keep_measuring())  # noqa: TID251 a loop that nothing ends yet (services/measures/round_trips.py)
         # Each worker process sends its own points to the metrics proxy.
         request_metrics.start()
         metrics_client.start("backend", url=settings.metrics_url,

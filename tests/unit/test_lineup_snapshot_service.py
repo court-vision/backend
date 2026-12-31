@@ -1,5 +1,5 @@
 """
-`services.lineup_snapshot_service`: rows and ESPN history in the snapshot
+`services.leagues.lineup_snapshot_service`: rows and ESPN history in the snapshot
 shape, which team a caller may read, and when the live fallback is used.
 `run_db` runs its function inline; the table and ESPN are faked.
 """
@@ -12,8 +12,8 @@ import pytest
 from freezegun import freeze_time
 
 from cv_core.errors import BadRequestError, NotFoundError
-from services import lineup_snapshot_service as svc
-from services import matchup_days
+from services.leagues import lineup_snapshot_service as svc
+from services.leagues import matchup_days
 from tests.conftest import espn_roster_filter
 
 TODAY = date(2026, 11, 10)
@@ -99,7 +99,7 @@ def world(monkeypatch):
     monkeypatch.setattr(svc, "_load_snapshots", load)
     monkeypatch.setattr(svc, "_team_id_by_name", by_name)
     monkeypatch.setattr(svc, "_persist_espn_team_id", lambda team_id, espn_team_id: w.persisted.append((team_id, espn_team_id)) or True)
-    monkeypatch.setattr("services.providers.identity.nba_ids_by_espn_id", lambda ids: {i: 9000 + i for i in ids})
+    monkeypatch.setattr("services.leagues.providers.identity.nba_ids_by_espn_id", lambda ids: {i: 9000 + i for i in ids})
     monkeypatch.setattr(svc.EspnService, "fetch_league", staticmethod(fetch))
     monkeypatch.setattr(svc, "load_owned_league_info", hydrate)
     monkeypatch.setattr(svc, "fantasy_today", lambda: TODAY)

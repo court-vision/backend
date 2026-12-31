@@ -1,4 +1,4 @@
-"""Moves tested against the league (services/league_moves.py and its service): what the move
+"""Moves tested against the league (services/numbers/league_moves.py and its service): what the move
 tester and the trade finder ask the features service, and the reads, refusals and notes around its
 answers (the move made on the rosters, the league projected with and without it and the trade
 search are the service's own since Rust plan step 7c)."""
@@ -13,10 +13,10 @@ from typestry import features
 from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.league_moves import LeagueMoveTestData, LeagueTradesData
-from services import league_moves as lm
-from services import league_moves_service as lms
-from services import league_projection as lp
-from services import league_projection_service as lps
+from services.numbers import league_moves as lm
+from services.numbers import league_moves_service as lms
+from services.numbers import league_projection as lp
+from services.numbers import league_projection_service as lps
 from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
@@ -92,7 +92,8 @@ def _patch(monkeypatch, lg, fas, loaded=True, protected=frozenset(), answer=None
     """`protected` an exception: the protections read fails with it. `answer`: the features
     service's (a function of the body, or an exception the call raises); every ask lands in the list
     returned."""
-    from services import fantasy_client, roster_protection
+    from services.numbers import fantasy_client
+    from services.moves import roster_protection
 
     async def read(info, today, league_now):
         return _read(lg), list(fas), loaded

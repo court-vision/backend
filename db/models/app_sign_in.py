@@ -1,5 +1,5 @@
 """
-usr.app_sign_ins (migration 0120): signing in to the iPhone app. services/app_sign_in.py is the one
+usr.app_sign_ins (migration 0120): signing in to the iPhone app. services/accounts/app_sign_in.py is the one
 place that reads and writes it. The keys it ends in are in usr.cv_tokens (db/models/cv_sign_in.py).
 """
 

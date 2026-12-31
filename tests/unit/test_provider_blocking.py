@@ -9,7 +9,7 @@ from metrics_client import recording
 
 from cv_core.errors import ProviderTimeout
 from cv_core.resilience import NetworkError
-from services.providers import blocking
+from services.clients import blocking
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 

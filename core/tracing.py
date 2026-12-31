@@ -7,7 +7,7 @@ two destinations:
 
 - always, `RequestRollup` (core/request_timing.py), which collects each
   request's spans and passes the finished request to `sink`: a point of the
-  metric `api.request` (services/request_metrics.py), which the data-platform
+  metric `api.request` (services/measures/request_metrics.py), which the data-platform
   dashboard's Latency page reads;
 - when Railway tracing is on for the service (Railway then sets
   OTEL_EXPORTER_OTLP_ENDPOINT on the next deploy), a batch exporter to
@@ -213,7 +213,7 @@ def is_event_stream(headers: Iterable[tuple[bytes, bytes]]) -> bool:
 def timing_headers(headers: list, key: str, route: Optional[str], app_ms: float, origin: Optional[str]) -> list:
     """`headers` plus `Server-Timing` with the request's key, its route and our own time so far, and
     `Timing-Allow-Origin` for an origin CORS allows, so its page can read both (the
-    browser's half of the request, services/browser_timings.py). A stream's answer gets
+    browser's half of the request, services/measures/browser_timings.py). A stream's answer gets
     neither: its time to the first byte is not its time."""
     if is_event_stream(headers):
         return headers

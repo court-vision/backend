@@ -1,6 +1,6 @@
-"""A team's matchup week, worked out on the features service (services/team_week.py): the Week
+"""A team's matchup week, worked out on the features service (services/desks/team_week.py): the Week
 desk's what-ifs answered with its grid, the terminal's layout of the week as ESPN holds it, who the
-terminal's macros name on it, and the terminal's writes, planned and then sent (services/week_desk.py)."""
+terminal's macros name on it, and the terminal's writes, planned and then sent (services/desks/week_desk.py)."""
 from typing import Annotated, Optional
 
 from fastapi import APIRouter, Body, Depends, Path, Query
@@ -20,7 +20,7 @@ from schemas.team_week import (
     TerminalWeekResp,
     WeekAsk,
 )
-from services import team_week, week_desk
+from services.desks import team_week, week_desk
 
 router = APIRouter(tags=["week"])
 

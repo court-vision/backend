@@ -1,5 +1,5 @@
 """
-Integration: one team's activity log (services/team_activity_service.py) against the real
+Integration: one team's activity log (services/desks/team_activity_service.py) against the real
 schema. Every kind of row it reads is written the way its own service writes it: roster
 writes of each source, a scheduled pickup with its two audit rows, a lane's events, one of
 Dime's check-ins with a call and a sent move, and the alert emails (whose table keeps naive
@@ -23,8 +23,8 @@ from db.models.scheduled_pickups import ScheduledPickup
 from db.models.stream_lanes import StreamLane, StreamLaneEvent
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services.ai import conversations
-from services.team_activity_service import TeamActivityService
+from services.dime import conversations
+from services.desks.team_activity_service import TeamActivityService
 
 pytestmark = [pytest.mark.integration]
 
@@ -208,8 +208,8 @@ class TestTheLog:
 
     def test_espn_s_side_is_joined_to_the_rows_as_they_are_stored(self, integration_db, monkeypatch):
         from cv_core import season
-        from services import espn_transactions
-        from services.espn_transactions import Item, Transaction
+        from services.leagues import espn_transactions
+        from services.leagues.espn_transactions import Item, Transaction
 
         user = _user(5)
         team = _team(user, espn_team_id=4)

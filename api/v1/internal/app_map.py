@@ -37,7 +37,7 @@ from schemas.app_map import (
     AppMapUploadResp,
 )
 from schemas.common import ApiStatus
-from services.ai import app_map as app_maps
+from services.dime import app_map as app_maps
 
 log = get_logger("app_map")
 

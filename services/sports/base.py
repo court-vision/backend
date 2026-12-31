@@ -30,7 +30,7 @@ Resolve = Callable[[Any], Optional[int]]
 
 class SportFacts(ABC):
     sport: Sport
-    #: Whether we hold verdicts of our own on who plays (services/availability_service.py); without
+    #: Whether we hold verdicts of our own on who plays (services/nba/availability_service.py); without
     #: them ESPN's injury word stands.
     verdicts: bool = False
     #: What ESPN is asked for beside a league's own views, for its schedule's live scores.
