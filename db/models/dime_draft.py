@@ -3,12 +3,13 @@ usr.ai_draft_rooms and usr.ai_draft_notes -- Dime in the Draft desk (migration 0
 the Dime autopilot plan, step 7; services/ai/draft.py).
 
 An `AiDraftRoom` is Dime's state in one draft room: whether it writes a note when
-each of the user's picks is near (`notes`), and whether it holds the user's seat in
-a mock (`seat`: off, drafting, stopping), and its Dime chat (`chat_id`, migration 0059: the
+each of the user's picks is near (`notes`), and whether it holds the user's seat
+(`seat`: off, drafting, and in a mock stopping), and its Dime chat (`chat_id`, migration 0059: the
 conversation the room's chat panel shows). An `AiDraftNote` is one note Dime wrote in
 a room (a plan, a pick, a recap), one agent turn each: claimed by its insert,
 settled with the turn's answer, its cost, and what it set (a plan's punts) or made
-(the pick a seat note recorded). Backend-only.
+(the pick a seat note recorded, or Dime's choice that ESPN named for the user's team).
+Backend-only.
 """
 
 from datetime import datetime, timezone
@@ -28,7 +29,8 @@ def _now() -> datetime:
 
 class AiDraftRoom(BaseModel):
     """Dime in one room: `notes` on, a note when each of the user's picks is near; `seat`
-    drafting, Dime makes the user's picks in this mock (stopping: after the one it is making)."""
+    drafting, Dime makes the user's picks in this room (stopping: a mock's, after the one it is making).
+    In a room that follows an ESPN draft `updated_at` is when the seat was handed over."""
 
     session_id = ForeignKeyField(DraftSession, column_name="session_id", primary_key=True, on_delete="CASCADE")
     user_id = ForeignKeyField(User, column_name="user_id", on_delete="CASCADE")
