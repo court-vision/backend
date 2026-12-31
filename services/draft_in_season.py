@@ -28,8 +28,12 @@ with this season's games by games played. This module holds the backend's part:
 - **The dated calendar** (`DatedWeek`): each fantasy week with the date of its
   first day, so the service keeps only today and later.
 
-What it can't fix: ESPN's ADP is October's crowd. Availability (whether a player
-lasts to the next pick) still reads it, and the board's meta says how old it is.
+- **ESPN's own list** (`services.draft_live`): its ranks and auction values of the
+  morning, stored every day. In season they stand in for the snapshot wherever
+  the snapshot says what the other drafters will do: whether a player lasts to
+  the next pick, who the mock seats take, and what the recap grades a pick on
+  (`draft_day`). ESPN's ADP is October's crowd and stops there, so in season it
+  is shown with its date and decides nothing.
 
 Pure, apart from `load_season_rows` and `load_live_injuries`.
 """
@@ -81,6 +85,26 @@ def games_from(
     if started is not None and started < opening_night:
         return None
     return today
+
+
+def draft_day(
+    opening_night: Optional[date],
+    regular_season_end: Optional[date],
+    *,
+    kind: Optional[str],
+    started: Optional[date],
+) -> Optional[date]:
+    """The day in season a room was drafted, or None for a draft that wasn't
+    held in season (or an import, whose day nobody recorded).
+
+    What the recap prices a room on: the list its drafters had in front of them.
+    Unlike `games_from` it doesn't move with today, so a recap read in March, or
+    after the season, grades a December draft on December's list."""
+    if opening_night is None or regular_season_end is None or started is None:
+        return None
+    if kind in PRESEASON_ONLY_KINDS or not (opening_night <= started <= regular_season_end):
+        return None
+    return started
 
 
 # ---- the two reads ----------------------------------------------------------
