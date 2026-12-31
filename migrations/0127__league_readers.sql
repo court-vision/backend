@@ -1,4 +1,4 @@
--- Migration 0126: who else may see our copy of a league (the Backboard row `next-infra-project`).
+-- Migration 0127: who else may see our copy of a league (the Backboard row `next-infra-project`).
 --
 -- One read of ESPN is kept for everybody in a league, with whichever sign-in made it. Until now only that account's pages
 -- were drawn from the copy, and the others in the league read ESPN themselves. Now the data platform also asks ESPN, every
