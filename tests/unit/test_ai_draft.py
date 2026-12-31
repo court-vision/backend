@@ -176,6 +176,15 @@ class TestBriefs:
         text = draft.brief(draft.PICK, _room(), _detail(), board=plain, for_pick=11)
         assert "standard points board" not in text and "espn_rank_since" not in text
 
+    def test_holding_the_seat_in_an_espn_draft_the_choice_is_the_pick(self):
+        plan = SimpleNamespace(plan="Punt FT%, bigs early", punts=["ft_pct"])
+        room = _room(kind="live", espn_league_id=999)
+        text = draft.brief(draft.PICK, room, _detail(), board=_board(), plan=plan, for_pick=11, holds=True)
+        assert "drafted for them as soon as they are on the clock, and it can't be undone" in text
+        assert "the user makes the pick" not in text and "recommend_pick once" in text
+        assert "Punt FT%, bigs early" in text and "draft_pick" not in text
+        assert "the user makes the pick" in draft.brief(draft.PICK, room, _detail(), board=_board(), for_pick=11)
+
     def test_a_pick_note_ahead_of_the_pick_says_how_far(self):
         text = draft.brief(draft.PICK, _room(), _detail(), board=_board(picks_until_my_turn=2), for_pick=11)
         assert "is in 2 picks" in text and "No plan is set for this room." not in text
@@ -218,12 +227,24 @@ class TestBriefs:
 
 
 class TestSeatable:
-    def test_an_unlinked_active_snake_mock_with_a_seat_is_draftable(self):
-        assert draft.seatable(_room()) is None
+    @pytest.mark.parametrize("change", [
+        {},                                              # a mock following nothing
+        {"kind": "live", "espn_league_id": 999},         # a league's own draft
+        {"espn_league_id": 999},                         # a mock that follows an ESPN lobby
+    ])
+    def test_a_mock_and_a_room_that_follows_espn_are_draftable(self, change):
+        assert draft.seatable(_room(**change)) is None
+
+    def test_nothing_is_simulated_in_a_room_that_follows_espn(self):
+        assert draft._simulated_seat_blocker(_room()) is None
+        assert "follows an ESPN draft" in draft._simulated_seat_blocker(_room(espn_league_id=999))
+        assert "finished" in draft._simulated_seat_blocker(_room(status="completed"))
 
     @pytest.mark.parametrize("change, words", [
-        ({"kind": "live"}, "only in a mock room"),
-        ({"espn_league_id": 999}, "follows an ESPN lobby"),
+        ({"kind": "manual"}, "in a mock, or in a room that follows your ESPN draft"),
+        ({"kind": "import", "espn_league_id": 999}, "in a mock, or in a room that follows your ESPN draft"),
+        ({"kind": "live"}, "which draft to follow"),
+        ({"kind": "live", "espn_league_id": 999, "pick_order": ()}, "the draft order comes from there"),
         ({"status": "completed"}, "finished"),
         ({"draft_type": "auction"}, "snake rooms only"),
         ({"rounds": None}, "pick order and rounds"),
@@ -290,6 +311,10 @@ class TestRecap:
         out = draft.recap_of(self._recap())
         assert [(p["pick"], p["by_dime"]) for p in out["my_picks"]] == [(3, True), (6, False)]
         assert out["format"] == "categories" and out["picks_made"] == 8 and out["complete"] is False
+
+    def test_a_pick_dime_sent_to_espn_is_dime_s_though_espn_is_its_source(self):
+        out = draft.recap_of(self._recap(), dime_picks=frozenset({6}))
+        assert [(p["pick"], p["by_dime"]) for p in out["my_picks"]] == [(3, True), (6, True)]
 
     def test_a_recap_with_no_seats_says_so(self):
         empty = SimpleNamespace(data=[], seats=[], standings=[], meta=None, message="No picks yet")

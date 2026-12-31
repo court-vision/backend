@@ -5,7 +5,8 @@ The claim that runs one note per room at a time and one note per pick (a failed 
 leaves room for a retry), the plan that sets a room's punts (checked by the room's own
 update) and saves to the team's notes only in a real draft, the pick Dime makes in the
 user's mock seat (recorded `dime`, by the user's seat, at the pick on the clock, once),
-the seat drafting a whole mock with the autopicker running the other seats, the recap's
+the seat drafting a whole mock with the autopicker running the other seats, the seat in
+a room that follows an ESPN draft (held, never picking here, its picks known), the recap's
 read of it, a room Dime drafted in refusing to follow an ESPN draft, the account's two
 switches (draft rooms off hides Dime and hands the seat back; memory off keeps a real
 draft's plan in the room), the AI desk's list of every room's notes, the room's Dime
@@ -30,7 +31,7 @@ from db.migrate import MIGRATIONS_DIR
 from db.models.ai_conversations import AiConversation, AiSpend
 from db.models.ai_conversations import AiMemory
 from db.models.dime_draft import AiDraftNote, AiDraftRoom
-from db.models.drafts import DraftPick
+from db.models.drafts import DraftPick, DraftSession
 from cv_core.db.models.leagues import League
 from cv_core.db.models.nba.draft_market import DraftMarket
 from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
@@ -321,7 +322,7 @@ async def test_a_turn_that_chooses_nobody_fails_its_note(team, pool, monkeypatch
     assert note.state == "failed" and note.reason == "no_pick" and note.pick is None
 
 
-async def test_dime_picks_again_once_when_its_player_is_drafted_first(team, pool, monkeypatch):
+async def test_dime_picks_again_when_its_player_is_drafted_first_once_for_each_pick_before_the_user_s(team, pool, monkeypatch):
     from schemas.draft import DraftPickCreate
     room = await _room(team)
 
@@ -342,12 +343,18 @@ async def test_dime_picks_again_once_when_its_player_is_drafted_first(team, pool
     assert second.pick["player_id"] != first.pick["player_id"]
     retired = AiDraftNote.get_by_id(first.id)
     assert retired.state == "failed" and retired.reason == "taken"
-    # His second choice goes too: that was the one retake, so the room keeps the note it has
+    # Its second choice goes too, at the pick right before the user's: Dime chooses once more
     await DraftService.add_pick(room.session_id, DraftPickCreate(player_id=second.pick["player_id"], by_me=False,
                                                                  overall_pick=2))
     room = await _ctx(room.session_id, team.user_id_id)
+    third = await _settled(await draft.start(team.user_id_id, room, draft.PICK))
+    assert third.for_pick == 3 and len(calls) == 3
+    assert third.pick["player_id"] not in (first.pick["player_id"], second.pick["player_id"])
+    # Those were the two retakes: with that player gone as well, the room keeps the note it has
+    AiDraftNote.update(pick={**third.pick, "player_id": first.pick["player_id"]}).where(
+        AiDraftNote.id == third.id).execute()
     held = await draft.start(team.user_id_id, room, draft.PICK)
-    assert held.note_id == second.id and held.task is None and len(calls) == 2
+    assert held.note_id == third.id and held.task is None and len(calls) == 3
 
 
 async def test_a_pick_note_from_before_dime_chose_players_gives_way_to_dime_s_pick(team, pool, monkeypatch):
@@ -597,7 +604,7 @@ async def test_taking_the_seat_back_stops_after_the_pick_being_made(team, pool, 
     row = AiDraftRoom.get_by_id(room.session_id)
     assert row.seat == "off" and row.seat_reason == "stopped"
     view = await draft.room_view(team.user_id_id, await _ctx(room.session_id, team.user_id_id))
-    assert view["seat"] == {"state": "off", "reason": "stopped", "live": False}
+    assert view["seat"] == {"state": "off", "reason": "stopped", "live": False, "espn": False}
 
 
 async def test_the_seat_hands_back_once_dime_in_draft_rooms_is_switched_off(team, pool, monkeypatch):
@@ -637,11 +644,132 @@ async def test_switched_off_the_room_shows_no_dime_and_refuses_every_start(team,
     assert view["switched_off"] is False and view["available"] is True
 
 
-async def test_a_live_room_never_seats_dime(team, pool):
+# ------------------------------- the seat in an ESPN draft ------------------------------- #
+
+
+async def _espn_room(team):
+    """A live room, which follows its league's ESPN draft from the start."""
     room = await _room(team, kind="live")
+    assert room.espn_league_id == int(team.league.provider_league_id)
+    return room
+
+
+def _choose_the_top(monkeypatch, room):
+    async def act(turn):
+        top = _board_in(turn.message)["recommendations"][0]["player_id"]
+        out = await _tool(turn, "recommend_pick", {"room_id": room.session_id, "player_id": top, "reason": "Best left"})
+        assert not out.is_error, out.content
+        return "Best left."
+    return _fake_turn(monkeypatch, act)
+
+
+async def _espn_pick(team, room, overall, player_id, by_me=False):
+    """A pick as the room records it when ESPN names it."""
+    from schemas.draft import DraftPickCreate
+    await DraftService.add_pick(room.session_id, DraftPickCreate(player_id=player_id, by_me=by_me,
+                                                                 overall_pick=overall, source="espn_sync"))
+    return await _ctx(room.session_id, team.user_id_id)
+
+
+async def test_a_live_room_seats_dime_only_while_it_follows_an_espn_draft(team, pool):
+    room = await _espn_room(team)
+    assert (await draft.room_view(team.user_id_id, room))["can_seat"] is True
+    # A room from before rooms were linked
+    DraftSession.update(espn_league_id=None).where(DraftSession.id == room.session_id).execute()
+    room = await _ctx(room.session_id, team.user_id_id)
+    view = await draft.room_view(team.user_id_id, room)
+    assert view["can_seat"] is False and "Open your ESPN draft room first" in view["seat_blocker"]
     with pytest.raises(ConflictError) as err:
         await draft.set_seat(team.user_id_id, room, True)
-    assert err.value.error_code == "AI_DRAFT_NO_SEAT" and "only in a mock room" in err.value.message
+    assert err.value.error_code == "AI_DRAFT_NO_SEAT"
+
+
+async def test_the_seat_in_an_espn_draft_is_only_held_here_and_nothing_is_picked(team, pool):
+    room = await _espn_room(team)
+    running = set(draft._RUNNING)
+    view = await draft.set_seat(team.user_id_id, room, True)
+    assert view["seat"] == {"state": "drafting", "reason": None, "live": True, "espn": True}
+    # No loop, no turn and no pick: the room in the browser sends what Dime chooses
+    assert set(draft._RUNNING) == running and view["notes"] == []
+    assert DraftPick.select().where(DraftPick.session == room.session_id).count() == 0
+    # Held however long the draft takes: there is no heartbeat to go quiet
+    long_ago = datetime.now(timezone.utc) - timedelta(hours=3)
+    AiDraftRoom.update(updated_at=long_ago).where(AiDraftRoom.session_id == room.session_id).execute()
+    assert (await draft.room_view(team.user_id_id, room))["seat"]["live"] is True
+    # Pressed again, in a second tab: still held since the first time
+    await draft.set_seat(team.user_id_id, room, True)
+    assert AiDraftRoom.get_by_id(room.session_id).updated_at == long_ago
+    back = await draft.set_seat(team.user_id_id, room, False)
+    assert back["seat"] == {"state": "off", "reason": "stopped", "live": False, "espn": True}
+    # The mock's own tools stay shut in it
+    with pytest.raises(ConflictError):
+        await draft.start(team.user_id_id, room, draft.PICK, seat=True)
+
+
+async def test_the_picks_dime_made_on_espn_are_known_as_its_own(team, pool, monkeypatch):
+    room = await _espn_room(team)
+    calls = _choose_the_top(monkeypatch, room)
+    # The user follows Dime's advice at pick 3 themselves, before handing the seat over
+    first = await _settled(await draft.start(team.user_id_id, room, draft.PICK))
+    assert "the user makes the pick" in calls[0].message
+    room = await _espn_pick(team, room, 3, first.pick["player_id"], by_me=True)
+    await draft.set_seat(team.user_id_id, room, True)
+    assert "You hold the user's seat in this ESPN draft" in await draft.chat_line(
+        team.user_id_id, await draft.room_chat(team.user_id_id, room))
+    # At pick 6 Dime holds the seat, and ESPN names the player it chose
+    second = await _settled(await draft.start(team.user_id_id, room, draft.PICK))
+    assert second.for_pick == 6 and "drafted for them as soon as" in calls[1].message
+    room = await _espn_pick(team, room, 6, second.pick["player_id"], by_me=True)
+    # At pick 11 the user takes somebody else in ESPN's own room
+    third = await _settled(await draft.start(team.user_id_id, room, draft.PICK))
+    other = next(p for p in pool if p not in (first.pick["player_id"], second.pick["player_id"],
+                                              third.pick["player_id"]))
+    room = await _espn_pick(team, room, 11, other, by_me=True)
+    took = {n["for_pick"]: n["took"] for n in (await draft.room_view(team.user_id_id, room))["notes"]}
+    assert took[3] is None and took[11] is None
+    assert took[6]["player_id"] == second.pick["player_id"] and took[6]["overall_pick"] == 6
+    recap = await draft.get_draft_recap(team.user_id_id, draft.DraftRecapInput(room_id=room.session_id))
+    assert [(p["pick"], p["by_dime"]) for p in recap["my_picks"]] == [(3, False), (6, True), (11, False)]
+    # Handed back, what it took stays its own, and a pick the commissioner takes back is nobody's
+    await draft.set_seat(team.user_id_id, room, False)
+    recap = await draft.get_draft_recap(team.user_id_id, draft.DraftRecapInput(room_id=room.session_id))
+    assert [p["by_dime"] for p in recap["my_picks"]] == [False, True, False]
+
+
+async def test_a_pick_espn_took_back_is_no_longer_dime_s(team, pool, monkeypatch):
+    room = await _espn_room(team)
+    _choose_the_top(monkeypatch, room)
+    await draft.set_seat(team.user_id_id, room, True)
+    note = await _settled(await draft.start(team.user_id_id, room, draft.PICK))
+    room = await _espn_pick(team, room, 3, note.pick["player_id"], by_me=True)
+    assert (await draft.room_view(team.user_id_id, room))["notes"][0]["took"]["overall_pick"] == 3
+    # The commissioner undoes it in ESPN, and the room's next sync drops it
+    DraftPick.delete().where(DraftPick.session == room.session_id, DraftPick.overall_pick == 3).execute()
+    room = await _ctx(room.session_id, team.user_id_id)
+    assert (await draft.room_view(team.user_id_id, room))["notes"][0]["took"] is None
+
+
+async def test_the_seat_is_the_user_s_again_when_the_espn_draft_ends(team, pool):
+    from schemas.draft import DraftSessionUpdate
+    room = await _espn_room(team)
+    await draft.set_seat(team.user_id_id, room, True)
+    await DraftService.update_session(room.session_id, DraftSessionUpdate(status="completed"))
+    room = await _ctx(room.session_id, team.user_id_id)
+    view = await draft.room_view(team.user_id_id, room)
+    assert view["seat"] == {"state": "off", "reason": "done", "live": False, "espn": True}
+    assert view["can_seat"] is False
+
+
+async def test_an_ask_that_waits_answers_with_dime_s_choice(team, pool, monkeypatch):
+    from api.v1.internal.dime_draft import ask_dime
+    from schemas.dime_draft import DimeDraftNoteReq
+    room = await _espn_room(team)
+    calls = _choose_the_top(monkeypatch, room)
+    answer = await ask_dime(DimeDraftNoteReq(kind="pick", wait=True), room)
+    assert answer.data.state == "done" and answer.data.pick["player_id"] == pool[0]
+    # Asked again, waiting or not, the choice comes back at once
+    again = await ask_dime(DimeDraftNoteReq(kind="pick", wait=True), room)
+    assert again.data.id == answer.data.id and len(calls) == 1
 
 
 async def test_the_notes_switch_is_kept_on_the_room(team, pool):
