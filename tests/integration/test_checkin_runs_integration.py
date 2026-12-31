@@ -5,6 +5,7 @@ first run had decided; and a third time it ends. The turn itself is stubbed.
 """
 
 import asyncio
+import json
 import os
 import signal
 import subprocess
@@ -23,12 +24,14 @@ from cv_core.errors import AppError
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from cv_core.nba_calendar import fantasy_day
-from db.models.ai_conversations import AiConversation, AiProposal, AiSpend
-from db.models.autopilot import AiCheckin, AiDecision, Autopilot, AutopilotAction
+from cv_core.jev import JevClient
+from db.models.ai_conversations import AiConversation, AiProposal, AiSpend, AiTurn
+from db.models.autopilot import AiCheckin, AiCheckinGraph, AiDecision, Autopilot, AutopilotAction
 from db.models.scheduled_pickups import ScheduledPickup
 from schemas.flows import RunCheckin, SchedulePickup
 from services import checkin_flow, flows_client, pickup_flow
-from services.ai import acting, agent, checkins, conversations, decisions, proposals, spend
+from services.ai import acting, agent, checkin_graph_runs, checkins, conversations, decisions, proposals, spend, tools
+from services.ai.checkin_board import ROSTER_COLUMNS
 from services.lineup_editor_service import RosterWriteUnknown, _audit_insert, _audit_update
 from services.write_readback import MAY_BE_MADE
 
@@ -95,6 +98,51 @@ def _of(handed):
     """What Restate would ask the backend: the check-in's step, with its message."""
     (message,) = [m for obj, _, m in handed if obj == "Checkin"]
     return message
+
+
+def test_a_day_calls_claude_only_when_its_board_asks_something_new(team, me, turns, handed, monkeypatch):
+    """The morning runs, pre-lock's board asks nothing it didn't, and news then brings a question."""
+    names = {102: "Steady Starter", 103: "Bench Bat", 104: "Bench Mate"}
+    roster = [[pid, name, "SAS", "BE", "C", 24.0, [30.0], None, []] for pid, name in names.items()]
+    swaps = [{"start": {"player_id": 103, "name": names[103]}, "sit": {"player_id": 102, "name": names[102]}, "gain": 9.0}]
+    board = {"roster": {"columns": list(ROSTER_COLUMNS), "rows": roster}, "tonight": {"swaps": swaps}}
+    read = []
+
+    async def run_tool(name, raw, *, ctx=None, allowed=None):
+        read.append((name, raw))
+        return tools.ToolOutcome(json.dumps(board), is_error=False)
+    monkeypatch.setattr(checkins, "run_tool", run_tool)
+    monkeypatch.setattr(checkin_graph_runs, "client", lambda: JevClient("key", "typesafe/jev-1.14"))   # never asked: all sure
+    Autopilot.create(team_id=team.team_id, user_id=me.user_id, active_since=_now())
+    now = _now()
+
+    def check_in(kind):
+        handed.clear()
+        checkin_id = asyncio.run(checkins._start(team.team_id, me.user_id, kind, fantasy_day(now), now, manual=False, now=_now()))
+        outcome = asyncio.run(checkin_flow.run(checkin_id, _of(handed))).outcome
+        row = AiCheckin.get_by_id(checkin_id)
+        if outcome == "done":       # what the stubbed turn would have stored: the board it opened with
+            turn = AiTurn.create(conversation_id=row.conversation_id_id, user_id=me.user_id, message="", outcome="ok",
+                                 results={"r1": {"tool": "get_checkin_board", "input": {}, "data": board}})
+            AiCheckin.update(turn_id=turn.id).where(AiCheckin.id == checkin_id).execute()
+            asyncio.run(checkin_graph_runs.beside(team.team_id, _now()))
+        return outcome, row
+    assert check_in("morning")[0] == "done" and read == []
+
+    outcome, row = check_in("pre_lock")
+    assert (outcome, row.state, row.reason, row.cost_micros) == ("skipped", "skipped", "nothing_new", 0)
+    # No chat, nothing on the budget, no place in the day's cap, and what the graph made of it is kept
+    assert row.conversation_id_id is None and AiConversation.select().count() == len(turns) == 1
+    assert AiSpend.select().count() == 1
+    assert asyncio.run(checkins._ran_since(team.team_id, now - timedelta(days=1), scheduled_only=True)) == 1
+    assert [f["key"] for f in AiCheckinGraph.get(AiCheckinGraph.checkin_id == row.id).forks] == ["start:103"]
+
+    swaps.append({"start": {"player_id": 104, "name": names[104]}, "sit": {"player_id": 102, "name": names[102]}, "gain": 8.0})
+    outcome, row = check_in("night")
+    assert outcome == "done" and row.conversation_id_id is not None and len(turns) == 2
+    said = turns[1].message
+    assert "- Start Bench Mate over Steady Starter (" in said and "Start Bench Bat" not in said
+    assert turns[1].opened["get_checkin_board"].content == json.dumps(board) and len(read) == 2
 
 
 def test_a_start_leaves_it_ready_and_its_step_runs_it(team, me, turns, handed):

@@ -36,12 +36,14 @@ from tests.features_standin import unanswered
 from tests.unit.test_draft_board_engine import (
     GUARD,
     ROOKIE,
+    TODAY,
     WEMBY,
     WING,
     facts,
     league,
     nine_cat,
     run,
+    stored_ranks,
 )
 
 pytestmark = pytest.mark.unit
@@ -156,6 +158,35 @@ def test_the_board_only_carries_auction_values_when_the_recap_asks():
     body = board_engine.request_of(resolve_scoring(league()), frozenset(), frozenset(), facts(),
                                    BoardSession.of(room()))
     assert all("auction" not in person for person in body["people"])
+
+
+def test_a_draft_held_in_season_is_priced_on_espns_list_of_that_day():
+    scoring = resolve_scoring(league())
+    found = facts(ranks=stored_ranks())         # read later on: the board itself is another day's
+    body = engine.request_of(scoring, room(), found, picks())
+
+    people = {p["player_id"]: p for p in body["board"]["people"]}
+    # the day's rank and its price, together; the October snapshot's 2 and 62.0 are gone
+    assert (people[WEMBY]["rank"], people[WEMBY]["auction"]) == (1, 65.0)
+    # ranked that day and never in October
+    assert (people[GUARD]["rank"], people[GUARD]["auction"]) == (4, None)
+    # ranked in October and no longer that day
+    assert (people[ROOKIE]["rank"], people[ROOKIE]["auction"]) == (None, None)
+    assert body["grade_basis"] == "espn"
+
+    meta = engine.response_of(scoring, room(), found, picks(), answer()).meta
+    assert meta.espn_ranks_as_of == TODAY and meta.market_as_of == date(2026, 10, 31)
+    assert (meta.grade_basis, meta.grade_basis_reason) == ("espn", "espn_league")
+
+
+def test_a_day_whose_ranks_for_the_format_were_never_stored_keeps_the_snapshot():
+    scoring = resolve_scoring(league(scoring_type="categories", category_win_mode="each_category",
+                                     categories=nine_cat()))
+    found = facts(ranks=stored_ranks())         # points ranks only
+    espn, day = engine.espn_list(scoring, found)
+    assert espn is found.market and day is None
+    people = {p["player_id"]: p for p in engine.request_of(scoring, room(), found, picks())["board"]["people"]}
+    assert people[WEMBY]["auction"] == 70.0
 
 
 def test_a_category_room_is_priced_on_espns_roto_board():

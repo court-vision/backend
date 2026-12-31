@@ -15,7 +15,7 @@ import pytest
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from services import checkin_flow
-from services.ai import agent, checkins, conversations, events, spend
+from services.ai import agent, checkin_graph_runs, checkins, conversations, events, spend
 
 pytestmark = [pytest.mark.unit]
 
@@ -506,6 +506,12 @@ def starting(on, monkeypatch):
     async def events_of(checkin_id):
         return list(state.taken)
 
+    async def passed_over(team_id, checkin_id):
+        return []
+
+    async def looked_at(team_id, now):
+        return None
+
     async def keep(conversation_id, hold):
         return True
 
@@ -552,6 +558,8 @@ def starting(on, monkeypatch):
     monkeypatch.setattr(checkins, "_claim", claim)
     monkeypatch.setattr(events, "take", take)
     monkeypatch.setattr(events, "release", release)
+    monkeypatch.setattr(events, "passed_over", passed_over)
+    monkeypatch.setattr(checkin_graph_runs, "looked_at", looked_at)
     monkeypatch.setattr(conversations, "create", create)
     monkeypatch.setattr(conversations, "claim", conv_claim)
     monkeypatch.setattr(conversations, "release", conv_release)

@@ -404,7 +404,9 @@ def draft_board(payload: dict) -> dict:
 
     def availability(pid: int):
         person, turn = people.get(pid, {}), room["my_next_pick"]
-        drafted_at = person.get("adp") if person.get("adp") is not None else person.get("snapshot_rank")
+        # The preseason crowd's ADP, and once the season runs ESPN's rank this morning
+        drafted_at = person.get("rank") if in_season else (
+            person.get("adp") if person.get("adp") is not None else person.get("rank"))
         if turn is None or drafted_at is None:
             return None
         return "likely" if drafted_at >= turn else "gone"

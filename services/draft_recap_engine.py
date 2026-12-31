@@ -4,7 +4,9 @@ steps 5b and 5d).
 
 The backend only reads and lays out, the way the board does since step 5a:
 
-- `fetch` reads the room's board facts (`draft_board_engine.fetch_facts`) and its picks in full.
+- `fetch` reads the room's board facts (`draft_board_engine.fetch_facts`) and its picks in full. A
+  draft held in season is priced on the list ESPN had the day it was drafted, the one its drafters
+  had in front of them; a preseason one on the market snapshot.
 - `request_of` writes them as one request (`typestry.features.RecapRequest`): the board's own request,
   each ranked player's auction value added, the picks, and whose pricing grades the seats (the
   board's own rule about whose board the room is, `draft_recap.grade_basis_for`).
@@ -23,7 +25,8 @@ that error.
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from datetime import date
+from typing import TYPE_CHECKING, Mapping, Optional
 
 from typestry import features
 
@@ -74,7 +77,17 @@ def read_picks(session_id: int) -> list[RecapPick]:
 
 def fetch(session_id: int) -> tuple[BoardFacts, list[RecapPick]]:
     """One trip to the database: the board's facts and the picks. Sync: call through `run_db`."""
-    return draft_board_engine.fetch_facts(frozenset(), session_id), read_picks(session_id)
+    return draft_board_engine.fetch_facts(frozenset(), session_id, graded=True), read_picks(session_id)
+
+
+def espn_list(scoring: "ResolvedScoring", facts: BoardFacts) -> tuple[Mapping[int, Mapping], Optional[date]]:
+    """The ESPN list the room is priced on, in the snapshot's columns, and the morning it is from
+    when that is a day in season (None for the preseason snapshot, whose day is `facts.market_as_of`)."""
+    stored = facts.ranks.board(scoring.is_categories) if facts.ranks is not None else None
+    if stored is None or stored.espn_as_of is None:
+        return facts.market, None
+    return ({pid: {"overall_rank": now.rank, "auction_value": now.value} for pid, now in stored.espn.items()},
+            stored.espn_as_of)
 
 
 def ordered(picks: list[RecapPick]) -> list[RecapPick]:
@@ -86,9 +99,9 @@ def request_of(
     scoring: "ResolvedScoring", session: "OwnedDraftSessionContext", facts: BoardFacts, picks: list[RecapPick],
 ) -> features.RecapRequest:
     """One finished room as the service takes it."""
+    espn, _day = espn_list(scoring, facts)
     grade_basis, _reason = grade_basis_for(
-        scoring.league, session.espn_league_id, facts.market, rank_type_for(scoring.is_categories),
-        session.draft_type,
+        scoring.league, session.espn_league_id, espn, rank_type_for(scoring.is_categories), session.draft_type,
     )
     return {
         # The pool is valued for the room as the recap always valued it: its size and rounds, the
@@ -132,8 +145,9 @@ def response_of(
 ) -> DraftRecapResp:
     """The service's answer, which `check` has passed, laid out as the recap's rows."""
     rank_type = rank_type_for(scoring.is_categories)
+    espn, espn_day = espn_list(scoring, facts)
     grade_basis, grade_basis_reason = grade_basis_for(
-        scoring.league, session.espn_league_id, facts.market, rank_type, session.draft_type
+        scoring.league, session.espn_league_id, espn, rank_type, session.draft_type
     )
     cat_defs = rankable_categories(scoring) if scoring.is_categories else []
 
@@ -218,6 +232,7 @@ def response_of(
             categories=[CategoryDefResp(**c.to_json()) for c in cat_defs],
             projections_as_of=facts.priors.projections_as_of,
             market_as_of=facts.market_as_of,
+            espn_ranks_as_of=espn_day,
         ),
     )
 

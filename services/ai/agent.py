@@ -75,7 +75,8 @@ from services.ai.tools import (
     AGENT_TOOL_NAMES, AGENT_TOOLS, CHECKIN_BOARD_NAME, CHECKIN_BOARD_TOOLS, CHECKIN_ONLY_TOOLS, CHECKIN_TOOL_NAMES,
     DRAFT_ONLY_TOOLS, DRAFT_TOOL_NAMES,
     LEAGUE_ENGINE_TOOL_NAMES, LEAGUE_ENGINE_TOOLS, PICKUP_TOOL_NAMES, PICKUP_TOOLS, PLAYER_CARD_TOOL_NAMES,
-    PLAYER_CARD_TOOLS, SIGNAL_TOOL_NAMES, SIGNAL_TOOLS, STEERING_TOOLS, ToolContext, in_eastern, list_my_teams, run_tool,
+    PLAYER_CARD_TOOLS, SIGNAL_TOOL_NAMES, SIGNAL_TOOLS, STEERING_TOOLS, ToolContext, ToolOutcome, in_eastern,
+    list_my_teams, run_tool,
 )
 
 # Progress notes between tool calls come back as `thinking` blocks;
@@ -267,6 +268,8 @@ class Turn:
     # The lookups the server makes for it before its first step (tool, input), as if it had asked: a check-in
     # always starts from its board
     opening: tuple[tuple[str, dict[str, Any]], ...] = ()
+    # What came of those it has made already (by tool), handed over rather than made again
+    opened: dict[str, ToolOutcome] = field(default_factory=dict)
     # Whether the model has been called: until then nothing in the turn can have decided or done anything
     asked: bool = False
     limits: Limits = field(default_factory=Limits.chat)
@@ -480,12 +483,14 @@ async def _run_one(turn: Turn, block: Any, emit: Emitter) -> dict[str, Any]:
         emit(shown.block)
         return {"type": "tool_result", "tool_use_id": block.id, "content": shown.summary}
 
-    outcome = await run_tool(name, raw, ctx=ToolContext(user_id=turn.user_id, conversation_id=turn.conversation_id,
-                                                        build=turn.build, checkin_id=turn.checkin_id,
-                                                        checkin_run=turn.checkin_run,
-                                                        draft_note_id=turn.draft_note_id,
-                                                        live_chips=turn.live_chips),
-                             allowed=turn.allowed)
+    outcome = turn.opened.pop(name, None)
+    if outcome is None:
+        outcome = await run_tool(name, raw, ctx=ToolContext(user_id=turn.user_id, conversation_id=turn.conversation_id,
+                                                            build=turn.build, checkin_id=turn.checkin_id,
+                                                            checkin_run=turn.checkin_run,
+                                                            draft_note_id=turn.draft_note_id,
+                                                            live_chips=turn.live_chips),
+                                 allowed=turn.allowed)
     if outcome.is_error:
         return {"type": "tool_result", "tool_use_id": block.id, "content": outcome.content, "is_error": True}
     result_id = turn.next_result_id()
