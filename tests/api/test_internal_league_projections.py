@@ -72,7 +72,7 @@ def test_projections_answer_for_an_owned_team(authed_client, as_user_42, monkeyp
 @pytest.mark.api
 def test_a_league_that_cannot_be_projected_answers_400_with_its_code(authed_client, as_user_42, monkeypatch):
     from api.v1.internal import teams as teams_routes
-    from services.league_projection_service import LeagueProjectionUnavailable
+    from services.numbers.league_projection_service import LeagueProjectionUnavailable
     _own_team(monkeypatch, SimpleNamespace(team_id=7, user_id_id=42, league_info=LEAGUE_INFO))
 
     async def refuse(league_info, **_):

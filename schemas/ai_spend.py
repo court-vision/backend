@@ -1,5 +1,5 @@
 """
-What the AI spend report and the caps editor send and take (services/ai/spend_report.py).
+What the AI spend report and the caps editor send and take (services/dime/spend_report.py).
 
 The data platform's dashboard reads `GET /v1/internal/jobs/ai/spend` and writes
 `PUT /v1/internal/jobs/ai/caps`, both with the pipeline token. What is said here of a
@@ -170,7 +170,7 @@ class AiCapResp(BaseResponse):
 
 
 
-# ---- The bill check (services/ai/bill.py) ----
+# ---- The bill check (services/dime/bill.py) ----
 
 type AiBillState = Annotated[
     Literal["ok", "no_key", "refused", "unavailable", "unreachable"],

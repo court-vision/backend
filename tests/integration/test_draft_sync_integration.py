@@ -23,11 +23,11 @@ from cv_core.db.models.users import User
 from schemas.draft import DraftInitSyncRequest, DraftPickCreate, DraftSessionCreate, DraftSessionUpdate
 from cv_core.db.models.teams import Team
 from schemas.common import FantasyProvider, LeagueInfo
-from services import settings_flow
-from services.draft_adoption_service import DraftAdoptionService
-from services.draft_service import DraftService
-from services.draft_sync_service import DraftSyncService
-from services.team_service import TeamService
+from services.steps import settings_flow
+from services.drafts.draft_adoption_service import DraftAdoptionService
+from services.drafts.draft_service import DraftService
+from services.drafts.draft_sync_service import DraftSyncService
+from services.leagues.team_service import TeamService
 from utils.espn_draft_init import decode_init, pick_order_of, strip_init_prefix
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -63,7 +63,7 @@ def players(integration_db):
 @pytest.fixture
 def espn_league(monkeypatch):
     """Answer the one ESPN read adoption makes, record it, and let a test make it fail."""
-    from services import espn_service as module
+    from services.leagues import espn_service as module
 
     state = {"payload": _league_payload(), "error": None, "calls": []}
 
@@ -378,7 +378,7 @@ async def test_an_init_racing_another_that_linked_the_room_first_is_refused(user
     exactly what `test_room_open_init_sets_the_header_on_an_empty_session`
     shows it does to a room that is free to take it).
     """
-    from services import draft_sync_service as module
+    from services.drafts import draft_sync_service as module
 
     session = await _mock_session(user)
     before = _header_of(session.id)

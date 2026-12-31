@@ -24,7 +24,7 @@ from cv_core.db.models.nba.team_stats import TeamStats
 from cv_core.db.models.nba.teams import NBATeam
 from schemas.common import ApiStatus
 from schemas.teams import ScheduleGame, TeamScheduleData, TeamScheduleResp
-from services.team_schedule_service import TeamScheduleService
+from services.nba.team_schedule_service import TeamScheduleService
 
 pytestmark = pytest.mark.integration
 

@@ -29,11 +29,12 @@ from db.models.ai_conversations import AiConversation, AiProposal, AiSpend, AiTu
 from db.models.autopilot import AiCheckin, AiCheckinGraph, AiDecision, Autopilot, AutopilotAction
 from db.models.scheduled_pickups import ScheduledPickup
 from schemas.flows import RunCheckin, SchedulePickup
-from services import checkin_flow, flows_client, pickup_flow
-from services.ai import acting, agent, checkin_graph_runs, checkins, conversations, decisions, proposals, spend, tools
-from services.ai.checkin_board import ROSTER_COLUMNS
-from services.lineup_editor_service import RosterWriteUnknown, _audit_insert, _audit_update
-from services.write_readback import MAY_BE_MADE
+from services.steps import checkin_flow, pickup_flow
+from services.clients import flows_client
+from services.dime import acting, agent, checkin_graph_runs, checkins, conversations, decisions, proposals, spend, tools
+from services.dime.checkin_board import ROSTER_COLUMNS
+from services.moves.lineup_editor_service import RosterWriteUnknown, _audit_insert, _audit_update
+from services.leagues.write_readback import MAY_BE_MADE
 
 pytestmark = [pytest.mark.integration]
 
@@ -184,8 +185,8 @@ def test_a_lock_that_stays_held_is_given_up_on(integration_db):
 # A backend that runs the check-in as far as a logged change it sent and one it didn't, and is killed there
 CHILD = textwrap.dedent("""
     import asyncio, sys
-    from services import flows_client
-    from services.ai import agent, checkins
+    from services.clients import flows_client
+    from services.dime import agent, checkins
     from db.base import db_operation
     from db.models.ai_conversations import AiProposal
     from db.models.autopilot import AiDecision

@@ -26,7 +26,7 @@ from db.models.roster_moves import RosterMove
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.notifications import NotificationTeamPreferenceReq
-from services import lineup_editor_service as svc
+from services.moves import lineup_editor_service as svc
 
 pytestmark = [pytest.mark.integration]
 

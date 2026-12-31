@@ -1,5 +1,5 @@
 """
-Scheduled pickups as a durable flow (Backboard row `restate-flows`): the commands the desk's routes send to the Pickup object (services/flows_client.py, services/pickup_flow.py) and the steps
+Scheduled pickups as a durable flow (Backboard row `restate-flows`): the commands the desk's routes send to the Pickup object (services/clients/flows_client.py, services/steps/pickup_flow.py) and the steps
 the flows service calls back (api/v1/internal/flows.py). The database and Restate are faked here;
 tests/integration/test_pickup_flow_integration.py runs the steps on a real Postgres.
 """
@@ -15,8 +15,9 @@ from pydantic import SecretStr
 from cv_core.flows import signature
 from schemas.flows import ASK_LOOK, PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, Look, PickupAnswer, SchedulePickup
 from schemas.scheduled_pickup import PickupResult, ScheduledPickupPlayer
-from services import flows_client, pickup_flow
-from services import scheduled_pickup_service as svc
+from services.clients import flows_client
+from services.steps import pickup_flow
+from services.moves import scheduled_pickup_service as svc
 
 WEMBY = 5104157            # Victor Wembanyama's ESPN id
 NOW = datetime(2026, 12, 21, 20, 0, tzinfo=timezone.utc)

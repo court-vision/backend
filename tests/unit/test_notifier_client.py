@@ -1,4 +1,4 @@
-"""services/notifier_client.py: an alert goes out by the user's own pick under our own name for it, what goes wrong is said and
+"""services/clients/notifier_client.py: an alert goes out by the user's own pick under our own name for it, what goes wrong is said and
 never raised, and the push key and a device's test are one call each."""
 
 import asyncio
@@ -8,7 +8,7 @@ import pytest
 from structlog.testing import capture_logs
 
 from cv_core.notifications import Alert, NotificationResult
-from services import notifier_client
+from services.clients import notifier_client
 from tests.notifier_standin import PUBLIC_KEY, stand_in
 
 pytestmark = pytest.mark.unit

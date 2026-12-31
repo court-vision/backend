@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from db.base import init_db  # noqa: E402
 from cv_core.db.models.teams import Team  # noqa: E402
-from services.team_service import TeamService  # noqa: E402
+from services.leagues.team_service import TeamService  # noqa: E402
 from utils.constants import espn_league_url  # noqa: E402
 
 DROP_KEYS = {
@@ -109,7 +109,7 @@ async def capture_yahoo(team: Team, li, out_dir: Path) -> str:
     so one refusal never costs the others."""
     from datetime import date
 
-    from services.yahoo_service import YahooService, YAHOO_API_BASE
+    from services.leagues.yahoo_service import YahooService, YAHOO_API_BASE
 
     token = await YahooService._ensure_valid_token(li, team.team_id)
     team_key = li.yahoo_team_key

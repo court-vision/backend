@@ -38,7 +38,7 @@ TEAM_SCOPED_PATHS = [
 
 @pytest.fixture
 def as_user_42(monkeypatch):
-    from services import user_sync_service
+    from services.accounts import user_sync_service
 
     monkeypatch.setattr(
         user_sync_service.UserSyncService,
@@ -76,7 +76,7 @@ def test_team_routes_404_when_team_not_owned(authed_client, as_user_42, monkeypa
 
 @pytest.mark.api
 def test_season_summary_route_uses_owned_team(authed_client, as_user_42, monkeypatch):
-    from services import matchup_service
+    from services.desks import matchup_service
 
     _patch_team_lookup(monkeypatch, OWNED_TEAM)
     captured = {}

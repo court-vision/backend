@@ -29,9 +29,9 @@ from schemas.market import (
     MarketSort,
     SeasonKey,
 )
-from services.live_rankings_service import LiveRankingsService
-from services.public_market_service import PublicMarketService
-from services.rankings_service import RankingsService
+from services.nba.live_rankings_service import LiveRankingsService
+from services.nba.public_market_service import PublicMarketService
+from services.nba.rankings_service import RankingsService
 from services.scoring.category_rank import RANKABLE_KEYS
 
 router = APIRouter(prefix="/rankings", tags=["Rankings"])

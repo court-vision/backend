@@ -1,5 +1,5 @@
 """
-services/flagged_drops.py: the players a move made after today's first tip drops (on today's ESPN
+services/moves/flagged_drops.py: the players a move made after today's first tip drops (on today's ESPN
 board, off tomorrow's), held where ESPN has them by the fill and refused by name in Dime's chips.
 Without ESPN or Postgres: the boards are prebuilt LineupStates and the adapter is a fake.
 """
@@ -12,9 +12,9 @@ import pytest
 
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
-from services import day_plan, flagged_drops, steering
-from services.ai import proposals
-from services.lineup_planner import Move, Plan
+from services.moves import day_plan, flagged_drops, steering
+from services.dime import proposals
+from services.leagues.lineup_planner import Move, Plan
 
 UT, BE = 11, 12
 LEAGUE = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="Paint Beasts", year=2027,
@@ -66,7 +66,7 @@ def espn(monkeypatch):
                 raise RuntimeError("ESPN said no")
             return h.board()
 
-    monkeypatch.setattr("services.providers.get_provider_adapter", lambda provider: Adapter())
+    monkeypatch.setattr("services.leagues.providers.get_provider_adapter", lambda provider: Adapter())
     return h
 
 
@@ -135,7 +135,7 @@ def test_the_fill_plans_on_a_board_that_holds_him(espn, monkeypatch):
         return flagged_drops.gone(state, tomorrow())
 
     monkeypatch.setattr(day_plan, "plan", plan)
-    monkeypatch.setattr("services.availability_service.board_verdicts", no_verdicts)
+    monkeypatch.setattr("services.nba.availability_service.board_verdicts", no_verdicts)
     monkeypatch.setattr(steering, "holds_for", no_holds)
     monkeypatch.setattr(flagged_drops, "read", gone)
     run(steering.team_fill(21, today(), LEAGUE))

@@ -5,7 +5,7 @@ import pytest
 from pydantic import SecretStr
 
 from core.settings import settings
-from services.yahoo.oauth import YahooOAuthService, safe_return_path
+from services.leagues.yahoo.oauth import YahooOAuthService, safe_return_path
 
 
 @pytest.fixture

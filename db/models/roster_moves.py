@@ -8,7 +8,7 @@ one *counted* auto attempt (applied / applied_unverified / noop) per team per
 day, while rejected / failed rows — and every manual or scheduled row — may
 repeat. `source` 'scheduled' is the scheduled-pickup executor's (migration
 0028); it stays outside the auto index and the auto dedup, as does 'autopilot' (migration
-0044): a write Dime made on its own (services/ai/acting.py).
+0044): a write Dime made on its own (services/dime/acting.py).
 Backend-only; data-platform never reads or writes it.
 """
 

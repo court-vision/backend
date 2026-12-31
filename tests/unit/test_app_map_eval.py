@@ -13,8 +13,8 @@ import pytest
 from core.settings import settings
 from evals.app_map import answers, grade, run
 from schemas.app_map import AppMapUpload
-from services.ai import agent
-from services.ai.app_map import LoadedMap
+from services.dime import agent
+from services.dime.app_map import LoadedMap
 from test_ai_agent import FakeMessages, msg, text, tool_use
 from test_app_map_index import BUILD, MAP
 
@@ -174,7 +174,7 @@ def test_generated_questions_are_written_once_per_screen_and_searched(loaded, mo
     from pydantic import SecretStr
 
     from evals.app_map import generated
-    from services.ai import client
+    from services.clients import anthropic_client as client
 
     prompts = []
 

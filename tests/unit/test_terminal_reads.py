@@ -1,5 +1,5 @@
 """
-services/terminal_reads.py: the words a night and a time are said in, whose news is read, and what
+services/desks/terminal_reads.py: the words a night and a time are said in, whose news is read, and what
 goes with a read when part of it can't be had. The week and the features service are stood in for
 (tests/api/test_api_terminal_reads.py checks the routes).
 """
@@ -16,8 +16,9 @@ from schemas.daily_actions import DailyAction, DailyActionPlayer, DailyActionsDa
 from schemas.games import GameInfo, GamesOnDateData, GamesOnDateResp
 from schemas.lineup_editor import LineupMoveResult
 from schemas.streamer import StreamerPlayerResp
-from services import news_service, week_desk
-from services import terminal_reads as svc
+from services.nba import news_service
+from services.desks import week_desk
+from services.desks import terminal_reads as svc
 
 TEAM = SimpleNamespace(team_id=7, user_id=42)
 WED = date(2026, 12, 23)

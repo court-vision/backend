@@ -17,8 +17,8 @@ import pytest
 from peewee import IntegrityError
 
 from cv_core.errors import ServiceUnavailableError
-from services import user_sync_service
-from services.user_sync_service import UserSyncService
+from services.accounts import user_sync_service
+from services.accounts.user_sync_service import UserSyncService
 
 
 class _Field:

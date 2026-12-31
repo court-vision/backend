@@ -9,7 +9,7 @@ import pytest
 from cv_core.db.models.nba import player_rolling_stats as rolling_module
 from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
 from cv_core import schedule_service
-from services.providers import identity
+from services.leagues.providers import identity
 
 
 class Clock:

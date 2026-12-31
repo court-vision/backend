@@ -1,11 +1,11 @@
 """
-The fantasy calendar's weeks as their readers pass them on (services/fantasy_weeks.py): a week is
+The fantasy calendar's weeks as their readers pass them on (services/scoring/fantasy_weeks.py): a week is
 its days, and a day is the set of NBA teams with a game.
 """
 
 import pytest
 
-from services.fantasy_weeks import NON_STARTING_SLOTS, SampleWeek, week_from_calendar
+from services.scoring.fantasy_weeks import NON_STARTING_SLOTS, SampleWeek, week_from_calendar
 
 pytestmark = pytest.mark.unit
 

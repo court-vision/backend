@@ -22,7 +22,7 @@ from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import scheduled_pickup_service as svc
+from services.moves import scheduled_pickup_service as svc
 
 pytestmark = [pytest.mark.integration]
 
@@ -157,7 +157,7 @@ def test_a_row_whose_write_is_out_is_claimed_once_past_the_budget_to_confirm_it(
 
 def test_a_manual_drop_finds_the_teams_soonest_pending_pickup_that_drops_him(user, team):
     """roster_transaction_service._scheduled_drop, behind the desk's drop_is_scheduled refusal."""
-    from services import roster_transaction_service as txn
+    from services.moves import roster_transaction_service as txn
     other = Team.create(user_id=user.user_id, team_identifier="1Other", league_info=json.dumps({"provider": "espn"}))
     _pickup(user, team, add=1, status="executed")
     _pickup(user, team, add=2, status="cancelled")

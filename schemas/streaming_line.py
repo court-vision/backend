@@ -1,4 +1,4 @@
-"""The streaming line for one owned team (services/streaming_line.py): your players' points per
+"""The streaming line for one owned team (services/numbers/streaming_line.py): your players' points per
 game against the free agents optimal streaming picks up, and the spots it streams, matchup by
 matchup."""
 

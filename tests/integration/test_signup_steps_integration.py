@@ -1,5 +1,5 @@
 """
-services/signup_steps.py against the real tables: each step counts the first time somebody takes it, through the code that
+services/measures/signup_steps.py against the real tables: each step counts the first time somebody takes it, through the code that
 does it, and never again.
 """
 
@@ -17,10 +17,12 @@ from cv_core.db.models.guests import Guest
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.common import FantasyProvider, LeagueInfo
-from services import credential_service, lineup_editor_service, signup_steps
-from services.espn_service import EspnService
-from services.team_service import TeamService
-from services.user_sync_service import UserSyncService
+from services.leagues import credential_service
+from services.moves import lineup_editor_service
+from services.measures import signup_steps
+from services.leagues.espn_service import EspnService
+from services.leagues.team_service import TeamService
+from services.accounts.user_sync_service import UserSyncService
 from tests.api.conftest import make_test_app
 
 pytestmark = [pytest.mark.integration]

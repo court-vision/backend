@@ -13,8 +13,8 @@ import pytest
 from api.v1.internal import lineup_editor as routes
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState, LineupStateResp
-from services import lineup_editor_service as svc
-from services.providers.capabilities import unavailable_message
+from services.moves import lineup_editor_service as svc
+from services.leagues.providers.capabilities import unavailable_message
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="T", year=2027, espn_s2="x", swid="{y}")
 YAHOO = LeagueInfo(provider=FantasyProvider.YAHOO, league_id=1, team_name="T", year=2027, yahoo_team_key="k")

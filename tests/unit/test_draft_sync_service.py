@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from schemas.draft import DraftSyncConflict
-from services.draft_service import plan_keeper_moves
-from services.draft_sync_service import classify_pick, derive_header, header_warnings
+from services.drafts.draft_service import plan_keeper_moves
+from services.drafts.draft_sync_service import classify_pick, derive_header, header_warnings
 from utils.espn_draft_init import decode_init, strip_init_prefix
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"

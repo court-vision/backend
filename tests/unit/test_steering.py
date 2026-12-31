@@ -1,5 +1,5 @@
 """
-services/steering.py: Dime's holds as inputs to the planners (the Dime autopilot plan, step 4),
+services/moves/steering.py: Dime's holds as inputs to the planners (the Dime autopilot plan, step 4),
 and how the planners take them, without Postgres or ESPN.
 
 Covers the rules (`lane_steer`, `blocking`, `share_on`), the words and the read (off by default,
@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from services import steering
-from services.steering import BLOCK, KEEP, NO_STEER, OVERRIDE, PIN, Hold
+from services.moves import steering
+from services.moves.steering import BLOCK, KEEP, NO_STEER, OVERRIDE, PIN, Hold
 
 PG, SG, SF, PF, C, G, F, UT, BE, IR = 0, 1, 2, 3, 4, 5, 6, 11, 12, 13
 D0 = date(2026, 11, 16)
@@ -174,7 +174,7 @@ def test_a_sent_chip_s_pins_read_our_verdicts_for_its_day(monkeypatch):
         return 1
     monkeypatch.setattr(steering, "run_db", run_db)
     monkeypatch.setattr(steering, "_pin_benched", pin)
-    from services import availability_service
+    from services.nba import availability_service
     monkeypatch.setattr(availability_service.AvailabilityService, "today", staticmethod(today))
     board = SimpleNamespace(nba_date=D0.isoformat(), players=[_board_player(1, status="OUT", nba_id=101)])
     asyncio.run(steering.pin_benched(31, board))

@@ -1,4 +1,4 @@
-"""What the terminal reads to manage a team day to day (services/terminal_reads.py): a route for each
+"""What the terminal reads to manage a team day to day (services/desks/terminal_reads.py): a route for each
 command, answered on the team's week as ESPN holds it. `tz` is the zone its times print in (an IANA
 name, ET by default; anything else is a 400 TZ_INVALID). A team with no matchup now answers with no
 data, and what a command can't be answered with is a 400 in the words the terminal prints."""
@@ -24,7 +24,7 @@ from schemas.terminal_reads import (
     TerminalTodayResp,
     TerminalWhereResp,
 )
-from services import terminal_reads
+from services.desks import terminal_reads
 
 router = APIRouter(prefix="/terminal/{team_id}", tags=["terminal"])
 

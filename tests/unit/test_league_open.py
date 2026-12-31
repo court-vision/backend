@@ -1,4 +1,4 @@
-"""services/league_open.py: the word that somebody has a league open, sent to the league's object at most once a minute."""
+"""services/leagues/league_open.py: the word that somebody has a league open, sent to the league's object at most once a minute."""
 
 import asyncio
 from datetime import datetime, timedelta, timezone
@@ -8,7 +8,7 @@ import pytest
 
 from core import guests
 from schemas.flows import LEAGUE_OPEN
-from services import league_open
+from services.leagues import league_open
 
 pytestmark = [pytest.mark.unit]
 

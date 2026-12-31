@@ -1,4 +1,4 @@
-"""Value over a window for one owned team's league (services/league_values.py): every
+"""Value over a window for one owned team's league (services/numbers/league_values.py): every
 rostered player and the league's best free agents priced for a run of matchups under
 the league's scoring, ranked, with each roster's tiers against the league's and where
 its points come from."""

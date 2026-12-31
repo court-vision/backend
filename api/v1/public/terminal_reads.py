@@ -1,4 +1,4 @@
-"""What the terminal reads outside a team (services/terminal_reads.py): a night's games and the news."""
+"""What the terminal reads outside a team (services/desks/terminal_reads.py): a night's games and the news."""
 from typing import Optional
 
 from fastapi import APIRouter, Query, Request
@@ -6,7 +6,7 @@ from fastapi import APIRouter, Query, Request
 from core.rate_limit import PUBLIC_RATE_LIMIT, limiter
 from core.responses import respond
 from schemas.terminal_reads import MAX_NEWS, TerminalGamesResp, TerminalNewsResp
-from services import terminal_reads
+from services.desks import terminal_reads
 
 router = APIRouter(prefix="/terminal", tags=["terminal"])
 

@@ -1,4 +1,4 @@
-"""The weeks still to come: the week picker's list, and which weeks are ahead (`services.upcoming_week_service`)."""
+"""The weeks still to come: the week picker's list, and which weeks are ahead (`services.desks.upcoming_week_service`)."""
 
 import asyncio
 from datetime import date
@@ -9,8 +9,8 @@ import pytest
 from cv_core import schedule_service
 from cv_core.errors import BadRequestError, NotFoundError
 from schemas.common import FantasyProvider, LeagueInfo
-from services import espn_trim
-from services import upcoming_week_service as svc
+from services.leagues import espn_trim
+from services.desks import upcoming_week_service as svc
 
 pytestmark = pytest.mark.unit
 

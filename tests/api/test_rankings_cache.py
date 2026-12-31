@@ -50,7 +50,7 @@ BAD_REQUEST_RESP = RankingsResp(
 @pytest.fixture
 def service_calls(monkeypatch):
     """Stub the service and count calls; `response` is settable per test."""
-    from services import rankings_service
+    from services.nba import rankings_service
 
     state = {"response": POINTS_RESP, "calls": []}
 
@@ -137,7 +137,8 @@ def test_an_error_envelope_is_never_cached(client, service_calls):
 def test_a_board_the_features_service_couldnt_score_is_a_503_and_never_cached(client, service_calls, monkeypatch):
     """A category board is the features service's or it is an error (Rust plan step 5d): the client is
     told to try again, and the next request asks again instead of reading a kept failure."""
-    from services import optimizer_client, rankings_service
+    from services.numbers import optimizer_client
+    from services.nba import rankings_service
 
     url = "/v1/rankings/?format=categories&window=14"
     answering = rankings_service.RankingsService.get_rankings

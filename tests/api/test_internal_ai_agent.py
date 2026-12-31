@@ -14,15 +14,15 @@ import pytest
 from cv_core.errors import ConflictError, NotFoundError
 from core.settings import settings
 from schemas.ai import AiConversationDetail, AiTurnDone, AiTurnStatus, AiTurnText
-from services.ai import agent
-from services.ai.agent_service import AgentService
+from services.dime import agent
+from services.dime.agent_service import AgentService
 
 BASE = "/v1/internal/ai"
 
 
 @pytest.fixture
 def user(monkeypatch):
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     row = MagicMock(); row.user_id = 42
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: row))
 
@@ -65,7 +65,7 @@ def test_invite_only(authed_client, user, monkeypatch):
 
 @pytest.mark.api
 def test_usage_says_whether_the_caller_is_invited(authed_client, user, invited, monkeypatch):
-    from services.ai import spend
+    from services.dime import spend
 
     async def month(user_id):
         return spend.Spend(user=1_250_000, total=2_000_000, user_cap=100_000_000, total_cap=100_000_000)
@@ -223,7 +223,7 @@ def test_a_turn_s_chip_is_a_block_in_the_conversation(authed_client, user, invit
 @pytest.mark.api
 def test_autopilot_takes_the_check_ins_the_switch_and_the_levels(authed_client, user, invited, monkeypatch):
     from schemas.ai import AiAutopilotTeam
-    from services.ai import levels
+    from services.moves import levels
     seen = []
 
     async def set_autopilot(user_id, team_id, change):
@@ -259,7 +259,7 @@ def test_autopilot_takes_the_check_ins_the_switch_and_the_levels(authed_client, 
 
 
 def test_the_account_s_ai_features(authed_client, user, invited, monkeypatch):
-    from services.ai import ai_settings
+    from services.dime import ai_settings
     store = {"features": ai_settings.AiSettings()}
 
     async def get(user_id):
@@ -281,7 +281,7 @@ def test_the_account_s_ai_features(authed_client, user, invited, monkeypatch):
 
 
 def test_a_team_s_day_on_the_timeline(authed_client, user, invited, monkeypatch):
-    from services.ai import timeline
+    from services.dime import timeline
     asked = []
 
     async def owned(team_id, user_id):

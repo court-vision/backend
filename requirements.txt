@@ -26,7 +26,7 @@ psycopg2-binary==2.9.11
 yoyo-migrations==9.0.0
 
 # Data processing
-# ESPN bodies parse 2-3x faster than with json (services/providers/http.py)
+# ESPN bodies parse 2-3x faster than with json (services/leagues/providers/http.py)
 orjson==3.13.0
 python-dateutil==2.9.0.post0
 pytz==2025.2
@@ -35,10 +35,10 @@ tzdata==2025.3
 # Auth / Security
 cv-core @ https://github.com/court-vision/cv-core/archive/f69d5a751451ee61255ef342f1c9459fab2e932c.tar.gz
 # The shape of every message that crosses a service: the features service's, generated from the
-# contract its CI publishes (services/fantasy_client.py). A field changes in features, never here;
+# contract its CI publishes (services/numbers/fantasy_client.py). A field changes in features, never here;
 # this pin moves to read it
 typestry @ https://github.com/court-vision/typestry/archive/c417cbf5ea090760cd6edce6c57441f0c5daa154.tar.gz
-# What we measure, sent to the metrics proxy (services/move_metrics.py). It takes its messages from
+# What we measure, sent to the metrics proxy (services/measures/move_metrics.py). It takes its messages from
 # typestry too, so the pin above has to be a commit that has the `metrics` contract
 metrics-client @ https://github.com/court-vision/moxie/archive/d0f2c1b80a06f6db3b97efaa47d05749551f4828.tar.gz#subdirectory=clients/python
 cryptography==50.0.0

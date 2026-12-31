@@ -11,7 +11,7 @@ from structlog.testing import capture_logs
 
 from core import guests
 from cv_core.errors import BadRequestError, ProviderAuthError, ProviderError, ProviderTimeout
-from services.providers import http as provider_http
+from services.leagues.providers import http as provider_http
 
 URL = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/fba/seasons/2027/segments/0/leagues/555"
 TOKEN_URL = "https://api.login.yahoo.com/oauth2/get_token"
@@ -764,9 +764,9 @@ async def test_a_lone_caller_giving_up_still_cancels_its_request(gated):
 
 
 def _fake_writer(monkeypatch, answer):
-    """services.fantasy_writer_client over a MockTransport that answers at once,
+    """services.clients.fantasy_writer_client over a MockTransport that answers at once,
     with a fresh runtime so its semaphore belongs to this test's loop."""
-    from services import fantasy_writer_client as fw
+    from services.clients import fantasy_writer_client as fw
 
     requests = []
 

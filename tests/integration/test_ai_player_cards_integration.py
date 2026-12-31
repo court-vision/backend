@@ -1,5 +1,5 @@
 """
-Integration: get_players (services/ai/player_cards.py), several players in one read, against the
+Integration: get_players (services/dime/player_cards.py), several players in one read, against the
 real schema: the stat lines and box scores it returns, what it leaves out, and the parts beside
 them (status, news, the draft market and ESPN's projection).
 """
@@ -20,7 +20,7 @@ from cv_core.db.models.nba.player_injuries import PlayerInjury
 from cv_core.db.models.nba.player_projections import PlayerProjection
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
-from services.ai import player_cards, tools
+from services.dime import player_cards, tools
 
 pytestmark = [pytest.mark.integration]
 
@@ -131,7 +131,7 @@ def test_roster_shares_and_prices_that_cannot_be_read_are_named(players, monkeyp
     async def no_league(_team):
         raise RuntimeError("league settings unreadable")
 
-    monkeypatch.setattr("services.ownership_service.roster_pcts", _broken)
+    monkeypatch.setattr("services.nba.ownership_service.roster_pcts", _broken)
     monkeypatch.setattr(tools, "load_owned_league_info", no_league)
     monkeypatch.setattr(tools, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(
         team_id=team_id, user_id=user_id))

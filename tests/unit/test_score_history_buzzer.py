@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from schemas.teams import GameScoreSnapshot
-from services.game_detail_service import ends_at_the_buzzer
+from services.nba.game_detail_service import ends_at_the_buzzer
 
 pytestmark = pytest.mark.unit
 

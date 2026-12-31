@@ -1,0 +1,526 @@
+"""
+Per-player scalar values under a league's scoring.
+
+One helper for every place that produces `avg_points`: rolling-window averages
+(nba.player_rolling_stats), raw StatLines for category projections, and -- for
+H2H-category leagues -- the fpts-scale category value (services.scoring.category_value). When the point
+weights are the global default, values are read straight from the stored `fpts`
+columns (exact parity with the pre-league behavior); otherwise they are
+recomputed from raw stats.
+
+These are stats shown, never prices: since Rust plan step 7e every `avg_points` a
+desk or Dime weighs is the pricing engine's (`services.numbers.stream_rank`). What reads
+here is a player's recent form (the streamer list's last-days average) and the
+stat lines a category matchup's projected totals and Dime's category modes use.
+`avg_points_for(scoring, ...)` dispatches those reads by provider key.
+
+A category league's value is the pool's z-scores on the fpts scale, and the features
+service scores the pool (`services.numbers.category_scores_engine`; Rust plan steps 5c and 5d):
+`category_values_for` reads the pool here and asks for its scores there, off the
+database's threads. No Python scores a pool, so `avg_points_for` is the points
+leagues' read and refuses a category league.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import date, datetime, timedelta, timezone
+from types import MappingProxyType
+from typing import TYPE_CHECKING, Literal, Mapping, Optional
+
+from cv_core.transformers import normalize_name
+from peewee import fn
+
+from cv_core.nba_calendar import nba_date_et
+from core.settings import settings
+from core.sync_cache import SyncTTLCache
+from db import base as db_base
+from cv_core.db.models.nba.player_game_stats import PlayerGameStats
+from cv_core.db.models.nba.player_rolling_stats import PlayerRollingStats
+from cv_core.db.models.nba.players import Player
+from schemas.common import LeagueInfo
+from services.scoring.category_rank import PoolRow
+from services.scoring.category_value import rankable_categories
+from services.scoring.models import CategoryDef, StatLine
+from services.scoring.points import PointsScoring
+from services.scoring.pool import BASELINE_MIN_GP, baseline_records, load_baseline_pool, load_pool
+from cv_core.scoring_vocab import DEFAULT_POINT_WEIGHTS
+
+if TYPE_CHECKING:  # pragma: no cover
+    from services.scoring.resolver import ResolvedScoring
+
+ROLLING_WINDOWS = (7, 14, 30)
+
+ValueSource = Literal["rolling", "baseline"]
+ValueKind = Literal["fpts", "cat_value"]
+
+__all__ = ["BASELINE_MIN_GP", "PlayerValueService", "ValueKind", "ValueResult", "ValueSource"]
+
+
+@dataclass(frozen=True)
+class ValueResult:
+    """A per-player scalar and where it came from (None value = nothing known)."""
+    value: Optional[float]
+    source: Optional[ValueSource]
+
+
+@dataclass(frozen=True, eq=False)
+class _LoadedPool:
+    """One window's category pool as loaded, shared through `_POOL_CACHE`, so
+    read-only. Compared by identity: each load is its own version of the pool,
+    and a scored pool is only served alongside the load it was scored from."""
+    source: Optional[ValueSource]
+    rows: tuple[PoolRow, ...]
+    # False when the rolling snapshot may still have been mid-write: served to
+    # the callers that asked, never kept (see ROLLING_SNAPSHOT_SETTLE).
+    settled: bool = True
+
+
+@dataclass(frozen=True)
+class _ScoredPool:
+    """One window's category pool z-scored over one league's categories: all a
+    category valuation reads. It is shared by every request (and DB thread)
+    through `_SCORED_CACHE`, so it is read-only — the mappings are proxies, the
+    candidate lists tuples, and nothing mutates a PoolRow."""
+    pool: _LoadedPool                               # the load these values were scored from
+    source: Optional[ValueSource]
+    values: Mapping[int, float]                     # player id -> category value
+    by_espn: Mapping[int, float]                    # ESPN id -> category value
+    by_name: Mapping[str, tuple[PoolRow, ...]]      # normalized name -> valued rows, in pool order
+
+
+# How old a rolling snapshot's newest row must be before a load of it is kept.
+# Prod writes each window's rows back to back in 8-14 s; a minute past the
+# newest row the write is over (or has stalled, and the TTL bounds that too).
+ROLLING_SNAPSHOT_SETTLE = timedelta(seconds=60)
+
+# Category leagues value every player against the whole pool: ~506 rows loaded,
+# hydrated and z-scored per valuation. A category Week open makes 10-13 of them
+# (/lineup for each day shown, the matchup trio, /actions, streamers), and in
+# prod each took ~50 ms alone but 265-416 ms inside that burst, holding one of
+# the 16 DB permits throughout. The inputs change once a day (post-game writes
+# the rolling snapshot), so each process keeps the loaded pool per window and
+# the scored pool per (window, category set), and a valuation becomes a dict
+# lookup.
+#
+# The key is the window and the configured season, not the snapshot's date: the
+# rolling pipeline upserts row by row outside a transaction (8-14 s per window in
+# prod, around 00:30 ET), so a date-keyed entry would rebuild on the first row
+# of a new snapshot and then keep that partial pool for the whole TTL. The pool's
+# TTL bounds how long a process lags a new snapshot, as it does for the rankings
+# cache.
+#
+# Keying on the window alone does not remove the partial-pool risk, though: a
+# load whose expiry falls inside the write (~3% a window, per process, per night)
+# still reads only the rows written so far, and a category player not yet written
+# has no value at all (the category path has no per-player baseline fallback). So a
+# rolling load whose newest row is under ROLLING_SNAPSHOT_SETTLE old is served
+# but not kept, and the next valuation loads again: within the write, the
+# uncached behaviour. The real fix is data-platform writing each window in one
+# transaction; until then this narrows the exposure to that write itself.
+#
+# A scored entry is also tied to the load it was scored from rather than
+# to its own TTL alone: one scored late in a load's life would otherwise keep
+# that load's values for most of another TTL after the pool moved on, and a
+# league's board values (scored) and its projections (scored against the loaded
+# pool directly) could come from different snapshots.
+_POOL_CACHE = SyncTTLCache(
+    "category_pool",
+    ttl_seconds=settings.category_value_cache_ttl_seconds,
+    max_entries=settings.category_value_cache_max_entries,
+)
+_SCORED_CACHE = SyncTTLCache(
+    "category_values",
+    ttl_seconds=settings.category_value_cache_ttl_seconds,
+    max_entries=settings.category_value_cache_max_entries,
+)
+
+
+class PlayerValueService:
+
+    # ---- weight resolution --------------------------------------------------
+
+    @staticmethod
+    def scoring_for(league_info: Optional[LeagueInfo], team_id: Optional[int] = None) -> "ResolvedScoring":
+        """The resolved scoring (format, weights, categories, preview) for a saved
+        team when `team_id` is known, else for raw league credentials."""
+        from services.scoring.resolver import resolve_scoring, resolve_scoring_for_league_info, resolve_scoring_for_team
+        if team_id:
+            return resolve_scoring_for_team(team_id)
+        if league_info is not None:
+            return resolve_scoring_for_league_info(league_info)
+        return resolve_scoring(None)
+
+    @staticmethod
+    def value_kind_for(scoring: "ResolvedScoring") -> ValueKind:
+        """What `avg_points` measures under this scoring."""
+        return "cat_value" if scoring.is_categories else "fpts"
+
+    # ---- rolling-window averages (StatLines) --------------------------------
+
+    @staticmethod
+    def _latest_rolling_date(days: int):
+        """Latest *fresh* rolling snapshot (stale = last season → None)."""
+        return PlayerRollingStats.latest_fresh_date(days)
+
+    @staticmethod
+    def rolling_lines_by_espn_id(espn_ids: list[int], days: int = 7) -> dict[int, Optional[StatLine]]:
+        """Per-game average StatLine for each player (rolling window), keyed by ESPN id."""
+        if not espn_ids:
+            return {}
+        result: dict[int, Optional[StatLine]] = {eid: None for eid in espn_ids}
+        if days in ROLLING_WINDOWS:
+            latest = PlayerValueService._latest_rolling_date(days)
+            if not latest:
+                return result
+            records = (
+                PlayerRollingStats.select(PlayerRollingStats, Player.espn_id)
+                .join(Player)
+                .where((Player.espn_id.in_(espn_ids))
+                       & (PlayerRollingStats.window_days == days)
+                       & (PlayerRollingStats.as_of_date == latest))
+            )
+            for rec in records:
+                result[rec.player.espn_id] = StatLine.from_row(rec, gp=float(rec.gp or 0))
+            return result
+
+        cutoff = nba_date_et() - timedelta(days=days)
+        query = (
+            PlayerGameStats.select(PlayerGameStats, Player.espn_id)
+            .join(Player, on=(PlayerGameStats.player_id == Player.id))
+            .where((Player.espn_id.in_(espn_ids)) & (PlayerGameStats.game_date >= cutoff) & PlayerGameStats.for_fantasy())
+        )
+        games: dict[int, list[StatLine]] = {eid: [] for eid in espn_ids}
+        for g in query:
+            if g.player.espn_id in games:
+                games[g.player.espn_id].append(StatLine.from_game_row(g))
+        for eid, lines in games.items():
+            if lines:
+                result[eid] = StatLine.sum(lines).scaled(1 / len(lines))
+        return result
+
+    @staticmethod
+    def rolling_lines_by_name(players: list[tuple[str, str]], days: int = 7) -> dict[str, Optional[StatLine]]:
+        """Same as rolling_lines_by_espn_id, keyed by normalized name (Yahoo rosters)."""
+        if not players:
+            return {}
+        name_team: dict[str, str] = {}
+        names: list[str] = []
+        for name, team in players:
+            n = normalize_name(name)
+            name_team[n] = team
+            names.append(n)
+        result: dict[str, Optional[StatLine]] = {n: None for n in names}
+
+        if days in ROLLING_WINDOWS:
+            latest = PlayerValueService._latest_rolling_date(days)
+            if not latest:
+                return result
+            records = (
+                PlayerRollingStats.select(PlayerRollingStats, Player)
+                .join(Player)
+                .where((Player.name_normalized.in_(names))
+                       & (PlayerRollingStats.window_days == days)
+                       & (PlayerRollingStats.as_of_date == latest))
+            )
+            for rec in records:
+                n = rec.player.name_normalized
+                expected = name_team.get(n)
+                if expected is None or rec.team_id == expected:
+                    result[n] = StatLine.from_row(rec, gp=float(rec.gp or 0))
+            return result
+
+        cutoff = nba_date_et() - timedelta(days=days)
+        query = (
+            PlayerGameStats.select(PlayerGameStats, Player.name_normalized)
+            .join(Player, on=(PlayerGameStats.player_id == Player.id))
+            .where((Player.name_normalized.in_(names)) & (PlayerGameStats.game_date >= cutoff) & PlayerGameStats.for_fantasy())
+        )
+        games: dict[str, list[StatLine]] = {n: [] for n in names}
+        for g in query:
+            n = g.player.name_normalized
+            expected = name_team.get(n)
+            if expected and g.team_id == expected and n in games:
+                games[n].append(StatLine.from_game_row(g))
+        for n, lines in games.items():
+            if lines:
+                result[n] = StatLine.sum(lines).scaled(1 / len(lines))
+        return result
+
+    # ---- scalar values ------------------------------------------------------
+
+    @staticmethod
+    def _scorer(weights: Optional[Mapping[str, float]]) -> PointsScoring:
+        return PointsScoring(weights if weights else DEFAULT_POINT_WEIGHTS)
+
+    @staticmethod
+    def rolling_avg_by_espn_id(espn_ids: list[int], days: int = 7,
+                               weights: Optional[Mapping[str, float]] = None) -> dict[int, Optional[float]]:
+        scorer = PlayerValueService._scorer(weights)
+        if scorer.is_default and not scorer.uses_game_only_stats:
+            from services.nba.player_service import PlayerService
+            return PlayerService._stored_last_n_day_avg_batch(espn_ids, days)
+        lines = PlayerValueService.rolling_lines_by_espn_id(espn_ids, days)
+        return {eid: (round(scorer.score(line), 1) if line else None) for eid, line in lines.items()}
+
+    @staticmethod
+    def rolling_avg_by_name(players: list[tuple[str, str]], days: int = 7,
+                            weights: Optional[Mapping[str, float]] = None) -> dict[str, Optional[float]]:
+        scorer = PlayerValueService._scorer(weights)
+        if scorer.is_default and not scorer.uses_game_only_stats:
+            from services.nba.player_service import PlayerService
+            return PlayerService._stored_last_n_day_avg_batch_by_name(players, days)
+        lines = PlayerValueService.rolling_lines_by_name(players, days)
+        return {n: (round(scorer.score(line), 1) if line else None) for n, line in lines.items()}
+
+    # ---- previous-season baseline ---------------------------------------------
+
+    @staticmethod
+    def _baseline_records(season: Optional[str], where):
+        """Each player's final row of `season` (gp >= BASELINE_MIN_GP), joined to Player."""
+        return baseline_records(season, where)
+
+    @staticmethod
+    def _per_game(rec) -> StatLine:
+        gp = float(rec.gp or 0)
+        line = StatLine.from_row(rec).scaled(1 / gp) if gp > 0 else StatLine.from_row(rec)
+        line.gp = gp
+        return line
+
+    @staticmethod
+    def baseline_lines_by_espn_id(espn_ids: list[int], season: Optional[str] = None) -> dict[int, Optional[StatLine]]:
+        """Per-game StatLine from each player's previous-season totals, keyed by ESPN id."""
+        if not espn_ids:
+            return {}
+        result: dict[int, Optional[StatLine]] = {eid: None for eid in espn_ids}
+        for rec in PlayerValueService._baseline_records(season, Player.espn_id.in_(espn_ids)):
+            result[rec.player.espn_id] = PlayerValueService._per_game(rec)
+        return result
+
+    @staticmethod
+    def baseline_lines_by_name(players: list[tuple[str, str]], season: Optional[str] = None) -> dict[str, Optional[StatLine]]:
+        """Same, keyed by normalized name (team is not matched — rosters change between seasons)."""
+        if not players:
+            return {}
+        names = [normalize_name(n) for n, _ in players]
+        result: dict[str, Optional[StatLine]] = {n: None for n in names}
+        for rec in PlayerValueService._baseline_records(season, Player.name_normalized.in_(names)):
+            result[rec.player.name_normalized] = PlayerValueService._per_game(rec)
+        return result
+
+    # ---- composed values: current window → previous-season baseline ------------
+
+    @staticmethod
+    def _fill_baseline(primary: dict, baseline_lines: dict, scorer: PointsScoring) -> dict:
+        out = {}
+        for key, value in primary.items():
+            if value is not None:
+                out[key] = ValueResult(value, "rolling")
+                continue
+            line = baseline_lines.get(key)
+            out[key] = ValueResult(round(scorer.score(line), 1), "baseline") if line else ValueResult(None, None)
+        return out
+
+    @staticmethod
+    def value_by_espn_id(espn_ids: list[int], weights: Optional[Mapping[str, float]] = None,
+                         days: int = 14) -> dict[int, ValueResult]:
+        """Rolling-window average under `weights`, falling back to last season's per-game baseline."""
+        if not espn_ids:
+            return {}
+        primary = PlayerValueService.rolling_avg_by_espn_id(espn_ids, days, weights)
+        missing = [eid for eid, v in primary.items() if v is None]
+        baseline = PlayerValueService.baseline_lines_by_espn_id(missing) if missing else {}
+        return PlayerValueService._fill_baseline(primary, baseline, PlayerValueService._scorer(weights))
+
+    @staticmethod
+    def value_by_name(players: list[tuple[str, str]], weights: Optional[Mapping[str, float]] = None,
+                      days: int = 14) -> dict[str, ValueResult]:
+        if not players:
+            return {}
+        primary = PlayerValueService.rolling_avg_by_name(players, days, weights)
+        missing = [(n, t) for n, t in players if primary.get(normalize_name(n)) is None]
+        baseline = PlayerValueService.baseline_lines_by_name(missing) if missing else {}
+        return PlayerValueService._fill_baseline(primary, baseline, PlayerValueService._scorer(weights))
+
+    # ---- category value (H2H-category leagues) ----------------------------------
+
+    @staticmethod
+    def _category_window(days: int) -> int:
+        """Category values are z-scored over a whole rolling snapshot, so an
+        arbitrary day count snaps to the nearest stored window."""
+        return min(ROLLING_WINDOWS, key=lambda w: (abs(w - days), w))
+
+    @staticmethod
+    def _rolling_snapshot_written_at(window: int, as_of: date) -> Optional[datetime]:
+        """When the newest row of `window`'s `as_of` snapshot was written (naive UTC,
+        as data-platform stores it). One index scan of ~500 rows: 0.3 ms in prod."""
+        return (
+            PlayerRollingStats.select(fn.MAX(PlayerRollingStats.updated_at))
+            .where((PlayerRollingStats.window_days == window) & (PlayerRollingStats.as_of_date == as_of))
+            .scalar()
+        )
+
+    @staticmethod
+    def _rolling_snapshot_settled(window: int, as_of: date) -> bool:
+        """False while the snapshot may still be mid-write: its newest row is under
+        ROLLING_SNAPSHOT_SETTLE old (or gone since the pool was read)."""
+        written = PlayerValueService._rolling_snapshot_written_at(window, as_of)
+        if written is None:
+            return False
+        if written.tzinfo is None:
+            written = written.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - written >= ROLLING_SNAPSHOT_SETTLE
+
+    @staticmethod
+    def _load_category_pool(window: int) -> _LoadedPool:
+        """The rolling pool for `window`, or last season's baseline pool when the
+        current season has no fresh snapshot yet. Uncached: see `_category_pool`."""
+        as_of, pool = load_pool(window)
+        if pool:
+            return _LoadedPool("rolling", tuple(pool),
+                               settled=PlayerValueService._rolling_snapshot_settled(window, as_of))
+        pool = load_baseline_pool()
+        return _LoadedPool("baseline", tuple(pool)) if pool else _LoadedPool(None, ())
+
+    @staticmethod
+    def _cached_category_pool(window: int) -> _LoadedPool:
+        return _POOL_CACHE.get_or_build(
+            (window, settings.nba_season),
+            lambda: PlayerValueService._load_category_pool(window),
+            keep=lambda loaded: loaded.settled,
+        )
+
+    @staticmethod
+    def _category_pool(days: int) -> tuple[Optional[ValueSource], list[PoolRow]]:
+        """The rolling pool for `days`, or last season's baseline pool when the
+        current season has no fresh snapshot yet.
+
+        Served from the per-process cache (`_POOL_CACHE`); the list is the
+        caller's own, but its rows are shared with every other caller and must
+        not be mutated (use dataclasses.replace for a changed copy)."""
+        loaded = PlayerValueService._cached_category_pool(PlayerValueService._category_window(days))
+        return loaded.source, list(loaded.rows)
+
+    @staticmethod
+    def _score_category_pool(cat_defs: tuple[CategoryDef, ...], loaded: _LoadedPool, caller: str) -> _ScoredPool:
+        """`loaded` z-scored over `cat_defs` by the features service (503 when it can't answer): a
+        network call, so never on a database thread."""
+        pool = loaded.rows
+        if not pool:
+            scored: Mapping[int, tuple[float, float]] = {}
+        else:
+            from services.numbers import category_scores_engine# here: it reads the clients that read this module
+
+            scored = category_scores_engine.pool_values(pool, cat_defs, caller=caller)
+        values = {pid: value for pid, (value, _z) in scored.items()}
+        by_espn = {row.espn_id: values[row.id] for row in pool if row.espn_id is not None and row.id in values}
+        by_name: dict[str, list[PoolRow]] = {}
+        for row in pool:
+            if row.id not in values:
+                continue
+            for key in {normalize_name(row.name), row.name_normalized}:
+                if key:
+                    by_name.setdefault(key, []).append(row)
+        return _ScoredPool(
+            pool=loaded,
+            source=loaded.source,
+            values=MappingProxyType(values),
+            by_espn=MappingProxyType(by_espn),
+            by_name=MappingProxyType({key: tuple(rows) for key, rows in by_name.items()}),
+        )
+
+    @staticmethod
+    def _scored_from(cats: tuple[CategoryDef, ...], window: int, loaded: _LoadedPool, caller: str) -> _ScoredPool:
+        """The scored entry for `loaded`, from the per-process cache or scored now
+        (`_score_category_pool`).
+
+        Keyed on what the scores depend on: the window, the season (the baseline
+        pool is the one before it), and each category's key and direction in
+        order -- order included, because the z-sum adds categories in that order
+        and floating-point addition is not associative. Labels are left out:
+        the same categories named differently by two providers score the same.
+
+        A scored entry serves only while it was scored from this very load: once
+        the pool is reloaded, the next valuation asks again, so values never
+        outlive the load they came from. A pool the service couldn't score is
+        not kept: the next valuation asks again."""
+        fingerprint = tuple((c.key, c.higher_is_better) for c in cats)
+        return _SCORED_CACHE.get_or_build(
+            (window, settings.nba_season, fingerprint),
+            lambda: PlayerValueService._score_category_pool(cats, loaded, caller),
+            valid=lambda scored: scored.pool is loaded,
+        )
+
+    @staticmethod
+    async def category_scored(cat_defs: list[CategoryDef], days: int, *, caller: str) -> _ScoredPool:
+        """The pool for `days` z-scored over `cat_defs` by the features service: the pool is read
+        on a database thread (the current load, a lookup on a hit), and the scores are asked for
+        on a thread that holds no database permit. One ask per load of the pool and set of
+        categories."""
+        window = PlayerValueService._category_window(days)
+        loaded = await db_base.run_db("values.category_pool", PlayerValueService._cached_category_pool, window)
+        return await asyncio.to_thread(PlayerValueService._scored_from, tuple(cat_defs), window, loaded, caller)
+
+    @staticmethod
+    def clear_category_cache() -> None:
+        """Drop every cached category pool and score (tests; a new snapshot otherwise waits out the TTL)."""
+        _POOL_CACHE.clear()
+        _SCORED_CACHE.clear()
+
+    @staticmethod
+    def _values_by_espn_id(scored: _ScoredPool, espn_ids: list[int]) -> dict[int, ValueResult]:
+        return {eid: (ValueResult(scored.by_espn[eid], scored.source) if eid in scored.by_espn else ValueResult(None, None))
+                for eid in espn_ids}
+
+    @staticmethod
+    def _values_by_name(scored: _ScoredPool, players: list[tuple[str, str]]) -> dict[str, ValueResult]:
+        out: dict[str, ValueResult] = {}
+        for name, team in players:
+            n = normalize_name(name)
+            candidates = scored.by_name.get(n, ())
+            match = next((r for r in candidates if team and r.team == team), None) or (candidates[0] if candidates else None)
+            out[n] = ValueResult(scored.values[match.id], scored.source) if match is not None else ValueResult(None, None)
+        return out
+
+    # ---- the dispatcher every provider uses -------------------------------------
+
+    @staticmethod
+    def avg_points_for(scoring: "ResolvedScoring", *, espn_ids: Optional[list[int]] = None,
+                       names: Optional[list[tuple[str, str]]] = None, days: int = 14) -> dict:
+        """`avg_points` for a set of players under a points league's resolved scoring:
+        fantasy points under the league's weights (rolling window), falling back to last
+        season's per-game baseline. Keys are ESPN ids or normalized names,
+        matching the `espn_ids` / `names` (name, team) input given.
+
+        A category league (including a `scoring_preview="categories"` team) is
+        valued by `category_values_for`, which asks the features service: nothing
+        here scores a pool, so one sent here is refused.
+        """
+        if scoring.is_categories:
+            raise ValueError("a category league's values are scored by the features service: use category_values_for")
+
+        weights = scoring.point_weights
+        if names is not None:
+            return PlayerValueService.value_by_name(names, weights=weights, days=days)
+        return PlayerValueService.value_by_espn_id(espn_ids or [], weights=weights, days=days)
+
+    @staticmethod
+    async def category_values_for(scoring: "ResolvedScoring", *, espn_ids: Optional[list[int]] = None,
+                                  names: Optional[list[tuple[str, str]]] = None, days: int = 14,
+                                  caller: str) -> dict:
+        """`avg_points_for` for a category league (including a `scoring_preview="categories"`
+        team): the fpts-scale category value over the league's rankable categories, the pool
+        scored by the features service (`category_scored`; 503 when it can't answer). The pool is
+        the rolling window's, or last season's baseline before the window has games. Keyed as
+        `avg_points_for` keys its results."""
+        cats = rankable_categories(scoring)
+        if names is not None:
+            if not names:
+                return {}
+            return PlayerValueService._values_by_name(
+                await PlayerValueService.category_scored(cats, days, caller=caller), names)
+        if not espn_ids:
+            return {}
+        return PlayerValueService._values_by_espn_id(
+            await PlayerValueService.category_scored(cats, days, caller=caller), espn_ids)

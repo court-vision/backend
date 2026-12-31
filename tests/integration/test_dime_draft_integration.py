@@ -39,9 +39,9 @@ from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.draft import DraftInitSyncRequest, DraftSessionCreate
-from services.ai import agent, ai_settings, conversations, draft, spend, tools
-from services.draft_service import DraftService
-from services.draft_sync_service import DraftSyncService
+from services.dime import agent, ai_settings, conversations, draft, spend, tools
+from services.drafts.draft_service import DraftService
+from services.drafts.draft_sync_service import DraftSyncService
 from services.scoring.pool import baseline_season
 from api.deps import _owned_session
 from tests import features_standin
@@ -283,7 +283,7 @@ async def test_with_no_recap_a_recap_note_isnt_started(team, pool, monkeypatch):
     """The recap is the features service's alone too. A recap note asked for while it can't be
     worked out is refused before a row is claimed or a turn reserved; asked again once the
     service answers, it carries the user's seat's grade."""
-    from services.draft_mock_service import DraftMockService
+    from services.drafts.draft_mock_service import DraftMockService
     from schemas.draft import MockAdvanceRequest
     room = await _room(team)
     await DraftMockService.advance(room.session_id, MockAdvanceRequest(until="my_turn"))
@@ -478,7 +478,7 @@ async def test_dime_s_pick_is_the_user_s_at_the_pick_on_the_clock_and_made_once(
 
     _fake_turn(monkeypatch, act)
     # Pick 3 is the user's; the other seats go first
-    from services.draft_mock_service import DraftMockService
+    from services.drafts.draft_mock_service import DraftMockService
     from schemas.draft import MockAdvanceRequest
     await DraftMockService.advance(room.session_id, MockAdvanceRequest(until="my_turn"))
     note = await _settled(await draft.start(team.user_id_id, room, draft.PICK, seat=True))
@@ -508,7 +508,7 @@ async def test_a_pick_dime_made_and_the_user_undid_is_made_again(team, pool, mon
         return "Took him."
 
     calls = _fake_turn(monkeypatch, act)
-    from services.draft_mock_service import DraftMockService
+    from services.drafts.draft_mock_service import DraftMockService
     from schemas.draft import MockAdvanceRequest
     await DraftMockService.advance(room.session_id, MockAdvanceRequest(until="my_turn"))
     first = await _settled(await draft.start(team.user_id_id, room, draft.PICK, seat=True))
@@ -527,7 +527,7 @@ async def test_a_pick_dime_made_and_the_user_undid_is_made_again(team, pool, mon
 
 async def test_a_turn_that_makes_no_pick_fails_its_note(team, pool, monkeypatch):
     room = await _room(team)
-    from services.draft_mock_service import DraftMockService
+    from services.drafts.draft_mock_service import DraftMockService
     from schemas.draft import MockAdvanceRequest
     await DraftMockService.advance(room.session_id, MockAdvanceRequest(until="my_turn"))
 
@@ -758,7 +758,7 @@ async def test_a_pick_on_its_way_as_the_seat_goes_back_is_still_dime_s(team, poo
 
 
 async def test_switching_dime_off_hands_back_the_seat_in_an_espn_draft(team, pool, monkeypatch):
-    from services.ai.agent_service import AgentService
+    from services.dime.agent_service import AgentService
     room = await _espn_room(team)
     _choose_the_top(monkeypatch, room)
     await draft.set_seat(team.user_id_id, room, True)
@@ -847,7 +847,7 @@ async def test_deleting_the_room_deletes_dime_s_rows(team, pool):
 
 async def test_a_room_has_one_dime_chat_with_the_room_on_every_message(team, pool, monkeypatch):
     from schemas.draft import DraftPickCreate
-    from services.ai.agent_service import AgentService
+    from services.dime.agent_service import AgentService
     room = await _room(team)
     chat = await draft.room_chat(team.user_id_id, room)
     assert await draft.room_chat(team.user_id_id, room) == chat
@@ -902,7 +902,7 @@ async def test_a_fresh_chat_replaces_the_room_s_and_a_second_first_message_keeps
 
 
 async def test_switched_off_the_room_s_chat_takes_no_message(team, pool):
-    from services.ai.agent_service import AgentService
+    from services.dime.agent_service import AgentService
     room = await _room(team)
     chat = await draft.room_chat(team.user_id_id, room)
     await ai_settings.update(team.user_id_id, draft_rooms=False)

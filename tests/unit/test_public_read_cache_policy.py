@@ -45,7 +45,7 @@ def test_the_kill_switch_builds_disabled_caches(monkeypatch):
 
 
 def test_the_percentile_pool_window_and_the_seconds_left_in_it(monkeypatch):
-    from services import player_service
+    from services.nba import player_service
 
     clock = SimpleNamespace(now=6000.0)
     monkeypatch.setattr(player_service, "time", SimpleNamespace(monotonic=lambda: clock.now))

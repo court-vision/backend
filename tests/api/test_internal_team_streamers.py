@@ -12,7 +12,7 @@ import pytest
 from api.v1.internal import team_streamers as routes
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, StreamerResp
-from services import streamer_service as svc
+from services.numbers import streamer_service as svc
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="T", year=2027, espn_s2="x", swid="{y}")
 

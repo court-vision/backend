@@ -1,5 +1,5 @@
 """
-A guest's own word about their key (services/guests.py). Starting as one is public (api/v1/public/guest.py).
+A guest's own word about their key (services/accounts/guests.py). Starting as one is public (api/v1/public/guest.py).
 """
 
 from fastapi import APIRouter, Depends, Query
@@ -9,7 +9,8 @@ from cv_core.errors import NotFoundError
 from db.base import run_db
 from schemas.common import ApiStatus
 from schemas.guest import GuestForgetResp
-from services import guests, signup_steps
+from services.accounts import guests
+from services.measures import signup_steps
 
 router = APIRouter(prefix="/guest", tags=["guest"])
 

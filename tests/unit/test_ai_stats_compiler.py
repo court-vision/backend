@@ -13,9 +13,9 @@ from datetime import date, timedelta
 import pytest
 from pydantic import ValidationError
 
-from services.ai.stats import compiler
-from services.ai.stats.catalog import GAMES_VIEW, METRIC_NAMES, SEASONS_VIEW
-from services.ai.stats.compiler import ROW_CAP, StatsSpec, compile_spec
+from services.dime.stats import compiler
+from services.dime.stats.catalog import GAMES_VIEW, METRIC_NAMES, SEASONS_VIEW
+from services.dime.stats.compiler import ROW_CAP, StatsSpec, compile_spec
 
 TODAY = date(2026, 1, 15)
 JOKIC, WEMBY = 203999, 1641705

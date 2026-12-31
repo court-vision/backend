@@ -1,6 +1,6 @@
 """Category value: the categories of a league that can be ranked. The fpts-scale scalar that stands
 in for avg_points in H2H-category leagues is the features service's since Rust plan step 5d
-(`services.category_scores_engine`, and the Draft lab's board); its own suite checks it."""
+(`services.numbers.category_scores_engine`, and the Draft lab's board); its own suite checks it."""
 
 from datetime import datetime
 from types import SimpleNamespace

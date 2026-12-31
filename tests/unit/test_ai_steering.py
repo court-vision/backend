@@ -1,5 +1,5 @@
 """
-services/ai/steering.py: Dime's steering chips (the Dime autopilot plan, step 4), without
+services/dime/steering.py: Dime's steering chips (the Dime autopilot plan, step 4), without
 Postgres, ESPN or the model. The board is a prebuilt LineupState and the repository
 functions are in-memory fakes.
 
@@ -20,9 +20,9 @@ import pytest
 from cv_core.errors import AppError, ConflictError, NotFoundError
 from core.settings import settings
 from schemas.ai import AiProposalChip
-from services import steering as rules
-from services.ai import decisions, proposals
-from services.ai import steering as mod
+from services.moves import steering as rules
+from services.dime import decisions, proposals
+from services.dime import steering as mod
 from tests.ai_events import as_said
 from tests.unit.test_ai_proposals import (
     EDWARDS, JOKIC, KAWHI, LEAGUE, NBA_EDWARDS, NBA_JOKIC, NBA_KAWHI, NOW, TEAM, TODAY, WEEK, board, row, state,
@@ -221,7 +221,7 @@ def _lane(**kw):
 @pytest.mark.unit
 def test_a_lane_start_is_planned_as_the_preview_plans_it(chips, monkeypatch):
     from schemas.stream_lane import LanePlayer, LaneProjection, LaneProjectionDay, StreamLanePlan
-    from services.stream_lane_service import StreamLaneService
+    from services.moves.stream_lane_service import StreamLaneService
     asked = {}
     holder = LanePlayer(player_id=EDWARDS, name="Anthony Edwards", team="MIN", nba_player_id=NBA_EDWARDS)
     fa = LanePlayer(player_id=KAWHI, name="Kawhi Leonard", team="LAC", nba_player_id=NBA_KAWHI)
@@ -250,7 +250,7 @@ def test_a_lane_start_is_planned_as_the_preview_plans_it(chips, monkeypatch):
 
 @pytest.mark.unit
 def test_a_lane_on_a_protected_players_spot_is_refused_in_words_for_dime(chips, monkeypatch, protect):
-    from services.stream_lane_service import StreamLaneService
+    from services.moves.stream_lane_service import StreamLaneService
 
     async def plan(team, league_info, req):
         raise AssertionError("refused before the dry run")
@@ -265,7 +265,7 @@ def test_a_lane_on_a_protected_players_spot_is_refused_in_words_for_dime(chips, 
 
 @pytest.mark.unit
 def test_a_lane_is_paused_resumed_or_stopped_only_from_a_state_it_can_leave(chips, monkeypatch):
-    from services.stream_lane_service import StreamLaneService
+    from services.moves.stream_lane_service import StreamLaneService
     lanes = SimpleNamespace(open=[_lane(), _lane(id=4, status="paused")])
 
     async def list_for_team(team):
@@ -297,7 +297,7 @@ def test_a_pickup_is_cancelled_only_while_pending_and_before_its_deadline(chips,
                          drop_team="MIN", lane_id=3, deadline_at=deadline)
     found = {"row": pk}
     monkeypatch.setattr(mod, "_team_pickup", lambda team_id, pickup_id: found["row"])
-    import services.providers.identity as identity
+    import services.leagues.providers.identity as identity
     monkeypatch.setattr(identity, "nba_ids_by_espn_id", lambda ids: {KAWHI: NBA_KAWHI, EDWARDS: NBA_EDWARDS})
 
     def cancel(now=NOW):
@@ -429,7 +429,7 @@ def test_the_header_and_a_decision_read_a_steering_chip():
 
 @pytest.mark.unit
 def test_the_agent_is_offered_the_steering_tools_after_everything_it_had():
-    from services.ai import agent, tools
+    from services.dime import agent, tools
     names = [t["name"] for t in agent._BASE]
     steering = [t["name"] for t in mod.STEERING_TOOLS]
     # Appended, so the prefix before them is the one every conversation already cached (the asks came
@@ -455,7 +455,7 @@ def test_dime_can_steer_only_for_an_account_on_the_ai_desk(monkeypatch, ai_enabl
 
 @pytest.mark.unit
 def test_a_steering_chip_is_made_only_inside_a_conversation():
-    from services.ai import tools
+    from services.dime import tools
     out = run(tools.run_tool("cancel_pickup", {"team_id": 21, "pickup_id": 70, "reason": "he's questionable"},
                              ctx=tools.ToolContext(user_id=11)))
     assert out.is_error and "inside a conversation" in out.content

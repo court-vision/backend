@@ -1,5 +1,5 @@
 """
-Integration: one team's day on the AI desk's timeline (services/ai/timeline.py) against the real
+Integration: one team's day on the AI desk's timeline (services/dime/timeline.py) against the real
 schema. The day is ESPN's fantasy day (3 AM ET to 3 AM ET), so a check-in lands on the day it
 ran; each check-in carries its calls, what Dime did about each, how a sent move went (the
 ledger's row for its proposal) and the notes its own turn wrote, not a later follow-up's; the
@@ -20,7 +20,7 @@ from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from cv_core import schedule_service
-from services.ai import conversations, timeline
+from services.dime import conversations, timeline
 
 pytestmark = [pytest.mark.integration]
 

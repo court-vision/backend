@@ -1,5 +1,5 @@
 """
-Dime's news tools (the Dime autopilot plan, step 6; services/ai/news.py) and the news
+Dime's news tools (the Dime autopilot plan, step 6; services/dime/news.py) and the news
 get_player_status now carries: what each returns, the bounds on what the model may ask
 for, and a roster ESPN won't serve. news_service is stubbed; its queries run against the
 real schema in tests/integration/test_dime_events_integration.py.
@@ -14,10 +14,10 @@ import pytest
 
 from schemas.common import ApiStatus
 from schemas.player import PlayerStatusResp
-from services import news_service
-from services.ai import news as ai_news
-from services.ai import tools
-from services.player_service import PlayerService
+from services.nba import news_service
+from services.dime import news as ai_news
+from services.dime import tools
+from services.nba.player_service import PlayerService
 
 pytestmark = [pytest.mark.unit]
 
@@ -67,7 +67,7 @@ def stubs(monkeypatch):
         state.roster_calls.append((team_id, user_id))
         return state.roster
 
-    from services.ai import events
+    from services.dime import events
     monkeypatch.setattr(news_service, "player_news", player_news)
     monkeypatch.setattr(news_service, "news_feed", news_feed)
     monkeypatch.setattr(tools, "_owned_team", owned_team)
@@ -129,7 +129,7 @@ class TestDefinitions:
         names = [t["name"] for t in tools.AGENT_TOOLS]
         # Appended after the decisions; only the draft recap (step 7) and the add limits came after them
         assert names[-4:] == ["get_player_news", "get_news", "get_draft_recap", "get_add_limits"]
-        from services.ai import agent
+        from services.dime import agent
         assert {"get_player_news", "get_news"} <= agent.ALLOWED
         assert {"get_player_news", "get_news"} <= agent.CHECKIN_ALLOWED
 

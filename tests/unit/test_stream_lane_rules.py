@@ -1,5 +1,5 @@
 """
-services.stream_lane_service's pure rules: the first day a pickup can count, the waiver gap
+services.moves.stream_lane_service's pure rules: the first day a pickup can count, the waiver gap
 from the league's waiver period, the budget (limits, usage, pickups already scheduled), the
 slots a pool player fills, the question the planner is asked from a board and a pool
 (`lane_problem`: one spot, and several planned together), the projections of a plan, and how a
@@ -14,7 +14,7 @@ import pytest
 from schemas.common import FantasyProvider
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.stream_lane import LanePlayer
-from services.stream_lane_service import (
+from services.moves.stream_lane_service import (
     LaneDay,
     PendingPickup,
     PoolPlayer,
@@ -144,7 +144,7 @@ def fa(pid, team, *, value=22.0, positions=("SF", "F"), pos=3, available_on=None
 
 def problem(pool, *, pending_=(), adds=None, limits=None, rehold=2, day_limits=(None, None, None), roster=ROSTER,
             holders=(HOLDER,), values=None, day_values=None):
-    from services.stream_lane_service import Budget
+    from services.moves.stream_lane_service import Budget
     return lane_problem(board(roster, limits=limits), list(holders), pool, DAYS, list(pending_),
                         Budget(adds, day_limits), rehold, values, day_values=day_values)
 
@@ -205,9 +205,9 @@ def test_the_lanes_day_values_are_each_players_expected_points_on_each_plan_day(
     by ESPN id; a player it doesn't price is left out, and a failure is the lane's to wait on."""
     import asyncio
 
-    from services import stream_lane_service as lanes
-    from services import stream_rank
-    from services.optimizer_client import unavailable
+    from services.moves import stream_lane_service as lanes
+    from services.numbers import stream_rank
+    from services.numbers.optimizer_client import unavailable
 
     d0, d1, d2 = (d.nba_date for d in DAYS)
     asked = {}
@@ -336,7 +336,7 @@ AS_OF = datetime(2026, 11, 16, 15, 0, tzinfo=timezone.utc)
 
 
 def planned(spots, marginals, hold_values, switches):
-    from services.multi_stream_planner import MultiStreamPlan, Switch
+    from services.numbers.multi_stream_planner import MultiStreamPlan, Switch
     return MultiStreamPlan(
         holder_ids=tuple(s[0] for s in spots), spots=tuple(spots),
         stretches=(), day_values=(), value=sum(map(sum, marginals)), hold_value=sum(hold_values),

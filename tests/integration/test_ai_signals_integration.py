@@ -17,9 +17,9 @@ from cv_core.db.models.nba.player_ownership import PlayerOwnership
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import bench_points as bp
-from services.lineup_snapshot_service import league_ref, public_league_info
-from services.ownership_service import roster_pcts
+from services.numbers import bench_points as bp
+from services.leagues.lineup_snapshot_service import league_ref, public_league_info
+from services.nba.ownership_service import roster_pcts
 
 pytestmark = pytest.mark.integration
 

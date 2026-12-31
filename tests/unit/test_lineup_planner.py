@@ -1,6 +1,6 @@
 """
-The lineup planner's shapes and the Week desk's check of a move (services.lineup_planner): the
-tiers, and `validate_moves`. The planner itself runs on the features service (services/day_plan.py),
+The lineup planner's shapes and the Week desk's check of a move (services.leagues.lineup_planner): the
+tiers, and `validate_moves`. The planner itself runs on the features service (services/moves/day_plan.py),
 whose own tests cover its rules.
 
 Slot ids are ESPN's: 0 PG, 1 SG, 2 SF, 3 PF, 4 C, 5 G, 6 F, 11 UT, 12 BE, 13 IR.
@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from services.lineup_planner import (
+from services.leagues.lineup_planner import (
     TIER_A,
     TIER_A2,
     TIER_B,

@@ -12,8 +12,8 @@ import pytest
 
 from db import base as db_base
 from cv_core.db.models.users import User
-from services import user_sync_service
-from services.user_sync_service import UserSyncService
+from services.accounts import user_sync_service
+from services.accounts.user_sync_service import UserSyncService
 
 
 @pytest.fixture

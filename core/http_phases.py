@@ -15,7 +15,7 @@ the request's `network` map:
 - receive: the rest of the reply arriving (for a streamed reply, such as
   Claude's, as it is written)
 - shared: a GET that joined an identical one already in flight
-  (services/providers/http.py) waits on that one's wire (`mark_shared`)
+  (services/leagues/providers/http.py) waits on that one's wire (`mark_shared`)
 
 A call on a kept-alive connection has no connect or tls. Time inside a call in
 none of these (a free connection from the pool, the client's own Python, a

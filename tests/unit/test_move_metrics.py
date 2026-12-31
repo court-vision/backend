@@ -1,5 +1,5 @@
 """
-services.move_metrics: what a move sent to ESPN is recorded as, by itself and through both write chains.
+services.measures.move_metrics: what a move sent to ESPN is recorded as, by itself and through both write chains.
 
 What matters here is the line between a normal no, which must never alert, and a sign that ESPN no longer takes our
 moves, which must.
@@ -12,10 +12,10 @@ from cv_core.errors import ProviderTimeout
 from metrics_client import recording
 
 from schemas.common import FantasyProvider
-from services import lineup_editor_service, roster_transaction_service
-from services.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable
-from services.move_metrics import MOVE_SHOWN, MOVES, UNREAD, recorded
-from services.providers.capabilities import ProviderCapabilityMissing
+from services.moves import lineup_editor_service, roster_transaction_service
+from services.clients.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable
+from services.measures.move_metrics import MOVE_SHOWN, MOVES, UNREAD, recorded
+from services.leagues.providers.capabilities import ProviderCapabilityMissing
 from tests.unit import test_lineup_editor_service as lineup
 from tests.unit import test_roster_transaction_service as transaction
 
@@ -128,7 +128,7 @@ def test_an_add_that_espn_refuses_is_recorded_and_never_checked_for(transaction_
 @pytest.mark.unit
 def test_a_lineup_that_never_shows_fails_the_check_and_not_the_move(lineup_chain, monkeypatch):
     lineup_chain.reads = [lineup.state(lineup.board()) for _ in range(6)]
-    monkeypatch.setattr("services.write_readback.READBACK_DELAYS_S", (0, 0))
+    monkeypatch.setattr("services.leagues.write_readback.READBACK_DELAYS_S", (0, 0))
     with recording() as points:
         asyncio.run(lineup_editor_service.LineupEditorService.apply_manual(lineup.TEAM, lineup.LEAGUE, lineup.manual(lineup.SWAP)))
     move, = of(points, MOVES)

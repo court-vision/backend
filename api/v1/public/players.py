@@ -9,14 +9,14 @@ from schemas.market import PlayerProjectionResp, SeasonKey
 from schemas.player_profiles import PlayerProfileResp, PlayerSearchResp
 from schemas.news import NewsItemResp, NewsListData, NewsListResp
 from schemas.common import ApiStatus
-from services import news_service
-from services.public_market_service import PublicMarketService
-from services.player_profile_service import PlayerProfileService
-from services.player_service import PlayerService, percentile_pool_window
-from services.players_list_service import PlayersListService
-from services.player_games_service import PlayerGamesService
-from services.trends_service import TrendsService
-from services.ownership_service import OwnershipService
+from services.nba import news_service
+from services.nba.public_market_service import PublicMarketService
+from services.nba.player_profile_service import PlayerProfileService
+from services.nba.player_service import PlayerService, percentile_pool_window
+from services.nba.players_list_service import PlayersListService
+from services.nba.player_games_service import PlayerGamesService
+from services.nba.trends_service import TrendsService
+from services.nba.ownership_service import OwnershipService
 from core import public_read_cache as caches
 from core.http_cache import serve_cached_envelope
 from core.rate_limit import limiter, PUBLIC_RATE_LIMIT

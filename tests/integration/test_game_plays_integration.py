@@ -10,7 +10,7 @@ from cv_core.db.models.nba.game_plays import GamePlay, GamePlayFeed
 from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.teams import NBATeam
 from schemas.common import ApiStatus
-from services.game_plays_service import GamePlaysService
+from services.nba.game_plays_service import GamePlaysService
 
 pytestmark = pytest.mark.integration
 

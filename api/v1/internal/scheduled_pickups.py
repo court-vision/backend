@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, Query
 from api.deps import OwnedTeamContext, get_owned_team, load_owned_league_info
 from core.responses import respond
 from schemas.scheduled_pickup import SchedulePickupReq, ScheduledPickupListResp, ScheduledPickupResp
-from services.scheduled_pickup_service import ScheduledPickupService
+from services.moves.scheduled_pickup_service import ScheduledPickupService
 
 router = APIRouter(prefix="/teams", tags=["scheduled pickups"])
 

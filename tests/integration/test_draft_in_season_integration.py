@@ -1,7 +1,7 @@
 """The draft board in season over a real database: this season's stat rows,
-today's injury report and the room's own dates (services/draft_in_season.py), as
+today's injury report and the room's own dates (services/drafts/draft_in_season.py), as
 the board's one trip reads them for the features service
-(`services.draft_board_engine.fetch_facts`). The service blends them and prices
+(`services.drafts.draft_board_engine.fetch_facts`). The service blends them and prices
 the board: no Python does since Rust plan step 5d.
 
 Today is pinned to Nov 15, 2026, inside the 2026-27 calendar, so the test reads
@@ -23,8 +23,9 @@ from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.users import User
 from cv_core import schedule_service
-from services import draft_board_engine, live_projection
-from services.draft_board_service import BoardSession, DraftBoardService
+from services.drafts import draft_board_engine
+from services.numbers import live_projection
+from services.drafts.draft_board_service import BoardSession, DraftBoardService
 from services.scoring.pool import baseline_season
 from services.scoring.resolver import resolve_scoring
 from tests import features_standin
@@ -105,7 +106,7 @@ def test_a_room_that_drafted_before_opening_night_keeps_its_preseason_values(pla
         assert 910_003 not in facts.priors.pool and 910_003 not in facts.names
 
 
-# ---- the same facts, read for the features service's board (services/draft_board_engine.py) ----
+# ---- the same facts, read for the features service's board (services/drafts/draft_board_engine.py) ----
 
 
 def _live_row(player_id, as_of):

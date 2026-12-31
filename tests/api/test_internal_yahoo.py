@@ -8,9 +8,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from api.v1.internal import yahoo
-from services import credential_service
-from services.user_sync_service import UserSyncService
-from services.yahoo_service import YahooService
+from services.leagues import credential_service
+from services.accounts.user_sync_service import UserSyncService
+from services.leagues.yahoo_service import YahooService
 
 TOKENS = {
     "access_token": "at-1",

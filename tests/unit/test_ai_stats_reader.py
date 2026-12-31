@@ -1,5 +1,5 @@
 """
-The connection query_stats runs on (services/ai/stats/reader.py): the
+The connection query_stats runs on (services/dime/stats/reader.py): the
 dedicated ask_reader pool when its URL is set, the main pool in a read-only
 transaction when it is not. What each path does on a database is in
 tests/integration/test_ai_stats_views_integration.py.
@@ -9,9 +9,9 @@ import pytest
 from peewee import OperationalError
 
 from core.settings import Settings
-from services.ai.stats import reader as reader_module
+from services.dime.stats import reader as reader_module
 from cv_core.errors import DatabaseUnavailableError
-from services.ai.stats.reader import StatsReader, StatsQueryTimeout, _sqlstate, reader_url
+from services.dime.stats.reader import StatsReader, StatsQueryTimeout, _sqlstate, reader_url
 
 
 @pytest.mark.unit

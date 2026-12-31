@@ -1,11 +1,11 @@
-"""The daily sweep of what is kept only for a while, as a calendar step (services/retention_flow.py)."""
+"""The daily sweep of what is kept only for a while, as a calendar step (services/steps/retention_flow.py)."""
 
 import asyncio
 from datetime import datetime, timezone
 
 import pytest
 
-from services import retention_flow
+from services.steps import retention_flow
 
 pytestmark = pytest.mark.unit
 

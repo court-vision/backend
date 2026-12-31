@@ -1,4 +1,4 @@
-"""The move ledger as the backend reads it (services/move_ledger.py): each move's view, the
+"""The move ledger as the backend reads it (services/moves/move_ledger.py): each move's view, the
 per-source summary, and Dime's `get_move_outcomes` tool. The rebuild is the data platform's
 (services/ledger_rebuild.py) and its scoring the features service's.
 """
@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from services import move_ledger as ml
-from services.ai import tools
+from services.moves import move_ledger as ml
+from services.dime import tools
 
 pytestmark = pytest.mark.unit
 
