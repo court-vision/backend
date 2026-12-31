@@ -712,7 +712,7 @@ async def _start(team: Any, add: _Who, drop: Optional[_Who], nba_date: date, *, 
     """The choice a scheduled chip offers, for the row's `action`: his day's lineup is full as the Week desk sees
     it now, and he can start over a starter with no game (`over`, none when others only shift). None when there
     is nothing to choose, or the desk can't say: then he takes an open spot or joins the bench."""
-    from services.desks import week_desk# it plans chips with this module
+    from services.desks import week_desk  # it plans chips with this module
     try:
         plan = await week_desk.pickup_plan(team, add.espn_id, drop.espn_id if drop else None, nba_date, bench=bench)
     except Exception as exc:
