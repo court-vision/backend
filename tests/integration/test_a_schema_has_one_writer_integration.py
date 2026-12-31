@@ -34,6 +34,7 @@ def as_the_owner(sql: str) -> list[tuple]:
 @pytest.mark.parametrize("sql", [
     "INSERT INTO nba.players (id, name, name_normalized) VALUES (1641705, 'Victor Wembanyama', 'victor wembanyama')",
     "DELETE FROM nfl.players",
+    "DELETE FROM mlb.projections",
     "DELETE FROM league.lineup_snapshots",
     "UPDATE league.league_copies SET version = 0",
     "DELETE FROM ops.metric_points",
@@ -82,7 +83,7 @@ def test_the_facts_about_leagues_stand_together():
 
 
 def test_features_reads_every_sport_s_facts():
-    assert as_the_owner("SELECT relname FROM pg_class WHERE relnamespace = 'nfl'::regnamespace AND relkind = 'r' "
+    assert as_the_owner("SELECT relname FROM pg_class WHERE relnamespace IN ('nfl'::regnamespace, 'mlb'::regnamespace) AND relkind = 'r' "
                         "AND NOT has_table_privilege('features', oid, 'SELECT')") == []
 
 
@@ -96,7 +97,7 @@ def test_every_table_has_its_one_writer():
         WHERE schemaname NOT IN ('ops', 'stats_s2', 'public', 'information_schema') AND schemaname NOT LIKE 'pg\\_%%'
           AND tablename <> 'notification_log'
         GROUP BY schemaname, tablename""")
-    assert {table.split(".")[0] for table, *_ in writers} >= {"nba", "nfl", "league", "usr"}
+    assert {table.split(".")[0] for table, *_ in writers} >= {"nba", "nfl", "mlb", "league", "usr"}
     assert [(table, who) for table, of_users, who in writers if who != ("backend" if of_users else "data_platform")] == []
 
 
