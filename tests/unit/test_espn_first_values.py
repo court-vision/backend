@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from services.espn_service import _PLAYER_KEYS
+from services.leagues.espn_service import _PLAYER_KEYS
 from cv_core.espn_vocab import first_values, json_parsing
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"

@@ -1,5 +1,5 @@
 """
-Integration: a save of settings as a step (services/settings_flow.py) against the real schema: the account's,
+Integration: a save of settings as a step (services/steps/settings_flow.py) against the real schema: the account's,
 one team's, back to the account's, and Dime's levels. What each stores is what its route stored before; the
 times that follow are named exactly when something a time rests on changed, a step that runs again
 gives the answer it gave and stores nothing over what was saved since, and one that comes too late writes nothing.
@@ -23,8 +23,10 @@ from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.flows import SaveSettings
 from schemas.notifications import NotificationPreferenceReq, NotificationTeamPreferenceReq
-from services import flows_client, settings_flow
-from services.ai import checkins, levels
+from services.clients import flows_client
+from services.steps import settings_flow
+from services.dime import checkins
+from services.moves import levels
 
 pytestmark = [pytest.mark.integration]
 

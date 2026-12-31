@@ -7,16 +7,16 @@ coalescing, gates. Three things are not, and ask Redis here:
 
 - **The write fence** (core/inflight.py): a roster write in one process must
   fence the reads and the kept reads in every other one.
-- **The late-scratch lock** (services/late_scratch_service.py): one team's
+- **The late-scratch lock** (services/moves/late_scratch_service.py): one team's
   count-and-write at a time, so two changes can't both pass the daily cap.
-- **The check-in leader** (services/ai/checkins.py): check-ins started together
+- **The check-in leader** (services/dime/checkins.py): check-ins started together
   wait for the first one to cache Dime's prompt prefix, across processes.
 
 One more is only cheaper shared, never wrong per process: **kept values**
 (`read_kept`, `keep`, `forget`), such as a league projection one process made
-for the Home page (services/team_overview_service.py), so another doesn't spend
+for the Home page (services/desks/team_overview_service.py), so another doesn't spend
 a second making it again. The terminal's plans are kept the same way, so the
-send of one reaches whichever process made it (services/week_desk.py).
+send of one reaches whichever process made it (services/desks/week_desk.py).
 
 It is the Redis the rate limits already share (REDIS_URL). Without one (local
 development, tests) nothing here is configured and each caller keeps its own
@@ -157,7 +157,7 @@ async def _run(command: str, call: Callable[[Any], Awaitable[T]]) -> T:
 
 
 async def ping_ms() -> float:
-    """One PING's round trip in ms (services/round_trips.py). Raises SharedStateUnavailable."""
+    """One PING's round trip in ms (services/measures/round_trips.py). Raises SharedStateUnavailable."""
     async def ping(client: Any) -> float:
         started = time.perf_counter()
         await client.ping()

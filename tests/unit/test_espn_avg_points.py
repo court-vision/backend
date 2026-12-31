@@ -1,6 +1,6 @@
 """
 ESPN free agents / matchups carry `avg_points` priced by the pricing engine under the
-league's scoring (`services.stream_rank.roster_prices`, Rust plan step 7e): a player it
+league's scoring (`services.numbers.stream_rank.roster_prices`, Rust plan step 7e): a player it
 doesn't price has none, and no stored average or ESPN figure stands in. A matchup's
 projected score is each counting player's expected points on the matchup's days left.
 The ESPN HTTP layer (`provider_get`) and the engine's prices are stubbed.
@@ -15,16 +15,17 @@ import pytest
 from cv_core import schedule_service
 from cv_core.errors import BadRequestError
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
-from services import espn_service, player_lines_service
-from services.espn_service import EspnService
-from services.league_reader import LeagueNow
-from services.providers import identity
+from services.leagues import espn_service
+from services.nba import player_lines_service
+from services.leagues.espn_service import EspnService
+from services.leagues.league_reader import LeagueNow
+from services.leagues.providers import identity
 from services.sports import BASKETBALL
 from services.scoring.models import StatLine
-from services import optimizer_client, stream_rank
-from services.player_value_service import PlayerValueService
+from services.numbers import optimizer_client, stream_rank
+from services.scoring.player_value_service import PlayerValueService
 from services.scoring.resolver import resolve_scoring
-from services.stream_rank import PlayerPrices, RosterPrices
+from services.numbers.stream_rank import PlayerPrices, RosterPrices
 from tests.conftest import espn_roster_filter
 
 YEAR = 2027
@@ -190,7 +191,7 @@ def test_free_agents_by_ids_are_the_pool_read_for_named_players(espn, monkeypatc
     assert seen["params"] == {"view": "kona_player_info", "scoringPeriodId": 0}
     assert json.loads(seen["headers"]["x-fantasy-filter"]) == {"players": {
         "filterIds": {"value": [1, 2, 3]}, "limit": 3, "sortPercOwned": {"sortPriority": 1, "sortAsc": False},
-        # only the season's totals (services.espn_trim)
+        # only the season's totals (services.leagues.espn_trim)
         "filterStatsForExternalIds": {"value": [LEAGUE.year]}, "filterStatsForSourceIds": {"value": [0]},
         "filterStatsForSplitTypeIds": {"value": [0]}}}
     assert [(p.player_id, p.acquisition_status, p.waivers_until) for p in resp.data] == [

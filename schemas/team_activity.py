@@ -3,7 +3,7 @@ One team's activity log: what was done on the team, and by what, newest first (t
 desk's team page).
 
 Nothing here is stored for the log: every entry is a row Court Vision already keeps, read
-for one team and merged by time (services/team_activity_service.py), and, when the caller
+for one team and merged by time (services/desks/team_activity_service.py), and, when the caller
 asks for ESPN's side, a move ESPN recorded that no row of ours explains.
 
   write    a roster write from usr.roster_moves: a lineup or an add/drop sent from the desk

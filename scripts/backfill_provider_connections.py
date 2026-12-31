@@ -20,7 +20,7 @@ import sys
 
 from cv_core import crypto
 from db.base import db
-from services import credential_service
+from services.leagues import credential_service
 
 
 def main() -> int:

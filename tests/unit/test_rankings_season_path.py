@@ -13,7 +13,7 @@ from typestry import features
 from db import base as db_base
 from db.models.nba import rankings as rankings_models
 from schemas.common import ApiStatus
-from services.rankings_service import RankingsService
+from services.nba.rankings_service import RankingsService
 
 from tests import features_standin
 

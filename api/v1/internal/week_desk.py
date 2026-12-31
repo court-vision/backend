@@ -1,11 +1,11 @@
-"""The Week desk (services/week_desk.py): each press answered with everything the desk draws, and the
+"""The Week desk (services/desks/week_desk.py): each press answered with everything the desk draws, and the
 free agents weighed against the week it leaves."""
 from fastapi import APIRouter, Body, Depends
 
 from api.deps import OwnedTeamContext, get_team_of_any_sport
 from core.responses import respond
 from schemas.week_desk import WeekDeskMarketReq, WeekDeskMarketResp, WeekDeskReq, WeekDeskResp
-from services import week_desk
+from services.desks import week_desk
 
 router = APIRouter(prefix="/teams", tags=["week"])
 

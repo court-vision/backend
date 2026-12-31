@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, Query
 
 from cv_core.errors import AppError
 from schemas.availability import TeamAvailabilityResp
-from services.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
+from services.nba.availability_service import MAX_DAYS, MAX_PLAYERS, AvailabilityService
 
 from api.deps import OwnedTeamContext, get_owned_team, get_team_of_any_sport, load_owned_league_info
 from core.responses import respond
@@ -23,9 +23,9 @@ from schemas.lineup_editor import (
     LineupPlanResp,
     LineupStateResp,
 )
-from services import league_reader
-from services.daily_actions_service import DailyActionsService
-from services.lineup_editor_service import LineupEditorService
+from services.leagues import league_reader
+from services.moves.daily_actions_service import DailyActionsService
+from services.moves.lineup_editor_service import LineupEditorService
 
 router = APIRouter(prefix="/teams", tags=["lineup editor"])
 

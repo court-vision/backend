@@ -1,4 +1,4 @@
-"""The stored daily boards beside a Draft lab board in season (services/draft_live.py)
+"""The stored daily boards beside a Draft lab board in season (services/drafts/draft_live.py)
 over a real database: nba.daily_rankings as the data platform writes it, and the
 room's own read of it (draft_board_engine.fetch_facts).
 
@@ -23,8 +23,8 @@ from cv_core.db.models.nba.daily_rankings import (
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.users import User
 from cv_core import schedule_service
-from services import draft_board_engine, draft_live
-from services.draft_live import EspnNow
+from services.drafts import draft_board_engine, draft_live
+from services.drafts.draft_live import EspnNow
 
 pytestmark = pytest.mark.integration
 

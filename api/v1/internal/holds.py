@@ -1,5 +1,5 @@
 """
-Dime's holds on a saved team (the Dime autopilot plan, step 4; services/steering.py):
+Dime's holds on a saved team (the Dime autopilot plan, step 4; services/moves/steering.py):
 list the live ones, apply a `steer` chip (its holds set and its clears done, the
 chip marked sent), clear one. Clerk-authenticated; ownership via `get_owned_team`.
 No ESPN call: holds steer Court Vision's own automations, never ESPN directly.
@@ -15,8 +15,8 @@ from api.deps import OwnedTeamContext, get_owned_team
 from cv_core.errors import NotFoundError
 from core.responses import respond
 from schemas.team_hold import ApplyHoldsReq, TeamHoldsResp
-from services import steering
-from services.ai import steering as ai_steering
+from services.moves import steering
+from services.dime import steering as ai_steering
 
 router = APIRouter(prefix="/teams", tags=["holds"])
 

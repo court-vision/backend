@@ -33,8 +33,8 @@ external = ["E", "F", "BLE"] # the older notes, for linters that don't run here
 "threading.Timer".msg = "A deploy cuts what is left running after the answer: make it a flow's step"
 # Connections
 "aiohttp".msg = "Only a client opens a connection: ask the service's client"
-"anthropic.Anthropic".msg = "Only a client opens a connection: services/ai/client.py has Anthropic's"
-"anthropic.AsyncAnthropic".msg = "Only a client opens a connection: services/ai/client.py has Anthropic's"
+"anthropic.Anthropic".msg = "Only a client opens a connection: services/clients/anthropic_client.py has Anthropic's"
+"anthropic.AsyncAnthropic".msg = "Only a client opens a connection: services/clients/anthropic_client.py has Anthropic's"
 "curl_cffi".msg = "Only a client opens a connection: ask the service's client"
 "http.client".msg = "Only a client opens a connection: ask the service's client"
 "httpx".msg = "Only a client opens a connection: ask the service's client"
@@ -44,7 +44,7 @@ external = ["E", "F", "BLE"] # the older notes, for linters that don't run here
 "urllib.request".msg = "Only a client opens a connection: ask the service's client"
 "urllib3".msg = "Only a client opens a connection: ask the service's client"
 # Writes to ESPN
-"services.fantasy_writer_client.apply_lineup".msg = "Only a move writes to ESPN: LineupEditorService makes a lineup move"
-"services.fantasy_writer_client.apply_transaction".msg = "Only a move writes to ESPN: RosterTransactionService adds and drops"
-"services.providers.get_roster_writer".msg = "Only a move writes to ESPN: LineupEditorService, RosterTransactionService"
-"services.providers.writers".msg = "Only a move writes to ESPN: LineupEditorService, RosterTransactionService"
+"services.clients.fantasy_writer_client.apply_lineup".msg = "Only a move writes to ESPN: LineupEditorService makes a lineup move"
+"services.clients.fantasy_writer_client.apply_transaction".msg = "Only a move writes to ESPN: RosterTransactionService adds and drops"
+"services.leagues.providers.get_roster_writer".msg = "Only a move writes to ESPN: LineupEditorService, RosterTransactionService"
+"services.leagues.providers.writers".msg = "Only a move writes to ESPN: LineupEditorService, RosterTransactionService"

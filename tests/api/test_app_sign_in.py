@@ -8,8 +8,8 @@ from fastapi.testclient import TestClient
 from api import deps
 from core import app_keys
 from core.rate_limit import limiter
-from services import app_sign_in, cv_sign_in
-from services.cv_sign_in import CvUser
+from services.accounts import app_sign_in, cv_sign_in
+from services.accounts.cv_sign_in import CvUser
 from tests.api.conftest import make_test_app
 from tests.api.test_cv_sign_in import _filled, _internal_routes
 
@@ -67,7 +67,7 @@ def signed_in(authed_client, monkeypatch):
 def test_the_key_is_the_user_who_said_yes(phone, monkeypatch):
     from schemas.common import ApiStatus
     from schemas.team import TeamGetResp
-    from services.team_service import TeamService
+    from services.leagues.team_service import TeamService
 
     seen = []
 
@@ -142,7 +142,7 @@ def test_every_other_internal_route_refuses_a_good_key(phone, key, opens):
 def test_a_move_is_for_the_persons_own_team(phone, monkeypatch, route):
     """Each of them takes the key, and looks whose team it is before anything else."""
     asked = []
-    monkeypatch.setattr(deps, "_owned_team", lambda team_id, user_id: asked.append((team_id, user_id)))
+    monkeypatch.setattr("services.leagues.owned_teams._owned_team", lambda team_id, user_id: asked.append((team_id, user_id)))
     method, path = route.split()
     r = phone.request(method, _filled(path), headers=MOVER)
     assert (r.status_code, r.json()["error_code"]) == (404, "TEAM_NOT_FOUND")
@@ -150,7 +150,7 @@ def test_a_move_is_for_the_persons_own_team(phone, monkeypatch, route):
 
 
 def test_a_key_that_only_reads_is_told_how_to_get_one_that_moves(phone, monkeypatch):
-    monkeypatch.setattr(deps, "_owned_team", lambda *_: pytest.fail("it got past the key"))
+    monkeypatch.setattr("services.leagues.owned_teams._owned_team", lambda *_: pytest.fail("it got past the key"))
     r = phone.post("/v1/internal/teams/7/lineup/moves", headers=BEARER)
     assert (r.status_code, r.json()["error_code"]) == (403, "APP_KEY_READ_ONLY")
     assert r.json()["message"] == "Sign in again on this phone to make moves."

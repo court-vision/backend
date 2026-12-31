@@ -1,5 +1,5 @@
 """
-services.roster_transaction_service without ESPN, the writer or Postgres: the
+services.moves.roster_transaction_service without ESPN, the writer or Postgres: the
 board read is a queue of prebuilt LineupStates (before and after the write),
 the pool lookup a dict, the writer a queue of results/exceptions, and the
 audit repository functions in-memory fakes — the lineup editor's harness, with
@@ -23,15 +23,16 @@ from cv_core.errors import ProviderAuthError, ProviderTimeout
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.roster_transaction import RosterTransactionReq
-from services import fantasy_writer_client, lineup_editor_service, roster_transaction_service as svc
-from services.espn_service import EspnService, PoolEntry
-from services.fantasy_writer_client import (
+from services.clients import fantasy_writer_client
+from services.moves import lineup_editor_service, roster_transaction_service as svc
+from services.leagues.espn_service import EspnService, PoolEntry
+from services.clients.fantasy_writer_client import (
     FantasyWriterAuthRejected,
     FantasyWriterRejected,
     FantasyWriterUnavailable,
     WriterResult,
 )
-from services.providers.capabilities import unavailable_message
+from services.leagues.providers.capabilities import unavailable_message
 
 PG, UT, BE = 0, 11, 12
 COUNTS = {"11": 1, "12": 1}
@@ -128,7 +129,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     monkeypatch.setattr(svc, "_now", lambda: MORNING)                         # before the first tip unless a test moves it
 
-    from services.ai import rosters as ai_rosters
+    from services.dime import rosters as ai_rosters
 
     async def moved(team_id, added, dropped):
         h.moved.append((team_id, added, dropped))
@@ -140,7 +141,7 @@ def harness(monkeypatch):
     h.moved_after_updates = []
     monkeypatch.setattr(ai_rosters, "moved", moved)
 
-    from services.ai import events as ai_events
+    from services.dime import events as ai_events
     h.forgot_after_updates = []
     monkeypatch.setattr(ai_events, "forget_roster", lambda team_id: h.forgot_after_updates.append(len(h.updates)))
     return h
@@ -431,7 +432,7 @@ def test_add_and_drop_are_one_transaction_verified_by_the_reread(harness):
 @pytest.mark.unit
 def test_an_ai_chip_is_checked_before_the_write_and_marked_sent_after_it(harness, monkeypatch):
     from cv_core.errors import ConflictError
-    from services.ai import proposals
+    from services.dime import proposals
     seen = SimpleNamespace(for_send=[], sent=[], refuse=None)
 
     async def for_send(proposal_id, user_id, team_id, *, kind, add, drop, scoring_period_id=None, now=None):
@@ -471,7 +472,7 @@ def test_an_ai_chip_is_checked_before_the_write_and_marked_sent_after_it(harness
 
 @pytest.mark.unit
 def test_a_move_dime_sends_is_named_on_its_chip_before_espn_is_asked(harness, monkeypatch):
-    from services.ai import proposals
+    from services.dime import proposals
     named = []
 
     async def nothing(*args, **kwargs):
@@ -543,7 +544,7 @@ def test_unverified_when_the_add_is_missing_from_the_board(harness):
 @pytest.mark.unit
 def test_a_read_back_that_trails_the_add_drop_is_read_again_until_it_shows(harness, monkeypatch):
     """ESPN's first read after the transaction can still show the old roster; a later one shows the swap."""
-    from services import write_readback
+    from services.leagues import write_readback
     monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (0, 0, 0))
     after = [player(JOKIC, "Nikola Jokic"), player(KAWHI, "Kawhi Leonard", BE, team="LAC")]
     harness.reads = [state(board()), state(board(), version="v1"), state(board(), version="v1"), state(after, version="v2")]
@@ -559,7 +560,7 @@ def test_a_read_back_that_trails_the_add_drop_is_read_again_until_it_shows(harne
 @pytest.mark.unit
 def test_after_the_tip_the_read_back_waits_on_tomorrows_board(harness, monkeypatch):
     """The after-tip swap is checked on tomorrow's board, so that is the board read again."""
-    from services import write_readback
+    from services.leagues import write_readback
     monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (0, 0))
     monkeypatch.setattr(svc, "_now", lambda: EVENING)
     today = [player(JOKIC, "Nikola Jokic"), player(EDWARDS, "Anthony Edwards", BE, team="MIN", locked=True)]
@@ -578,7 +579,7 @@ def test_after_the_tip_the_read_back_waits_on_tomorrows_board(harness, monkeypat
 @pytest.mark.unit
 def test_an_add_drop_cancelled_while_waiting_to_show_still_settles_the_audit(harness, monkeypatch):
     """ESPN took the transaction; a cancel during the wait for it to show settles the row and goes on."""
-    from services import write_readback
+    from services.leagues import write_readback
     monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (30,))
     harness.reads = [state(board()), state(board(), version="v1")]   # the read-back still shows the old roster
     harness.pool = {KAWHI: pool()}
@@ -596,7 +597,7 @@ def test_an_add_drop_cancelled_while_waiting_to_show_still_settles_the_audit(har
 
 @pytest.mark.unit
 def test_a_cancel_while_an_unanswered_add_is_looked_for_still_settles_the_audit(harness, monkeypatch):
-    from services import write_readback
+    from services.leagues import write_readback
     monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", (30,))
     harness.reads = [state(board()), state(board(), version="v1")]
     harness.pool = {KAWHI: pool()}
@@ -843,7 +844,7 @@ def test_a_protected_player_is_never_dropped(harness, protect):
 
 @pytest.mark.unit
 def test_an_add_alone_never_reads_the_protections(harness, monkeypatch):
-    from services import roster_protection
+    from services.moves import roster_protection
 
     async def unreadable(team_id):
         raise AssertionError("an add drops nobody")
@@ -858,7 +859,7 @@ def test_an_add_alone_never_reads_the_protections(harness, monkeypatch):
 def test_the_check_before_espn_refuses_a_drop_protected_since_the_validation(harness, monkeypatch):
     """Protecting him while the move is under way: the write chain's own check, last before the
     writer, refuses it, and the audit row says it was never sent."""
-    from services import roster_protection
+    from services.moves import roster_protection
     reads = []
 
     async def protected_on_the_second_read(team_id):
@@ -880,7 +881,7 @@ def test_the_check_before_espn_refuses_a_drop_protected_since_the_validation(har
 def test_a_drop_whose_protection_cant_be_read_is_refused(harness, monkeypatch):
     """Fails closed: nothing reaches ESPN when the lock can't be checked."""
     from cv_core.errors import DatabaseUnavailableError
-    from services import roster_protection
+    from services.moves import roster_protection
 
     async def down(team_id):
         raise DatabaseUnavailableError()

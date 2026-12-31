@@ -25,7 +25,8 @@ FAKE_TEAMS_RESP = TeamGetResp(status=ApiStatus.SUCCESS, message="Teams fetched",
 
 @pytest.mark.api
 def test_get_teams_returns_200(authed_client, monkeypatch):
-    from services import user_sync_service, team_service
+    from services.accounts import user_sync_service
+    from services.leagues import team_service
 
     monkeypatch.setattr(
         user_sync_service.UserSyncService,
@@ -46,7 +47,8 @@ def test_get_teams_returns_200(authed_client, monkeypatch):
 
 @pytest.mark.api
 def test_get_teams_passes_user_id_to_service(authed_client, monkeypatch):
-    from services import user_sync_service, team_service
+    from services.accounts import user_sync_service
+    from services.leagues import team_service
 
     captured = {}
     fake_user = _make_fake_user_model(user_id=99)
@@ -70,7 +72,8 @@ def test_get_teams_passes_user_id_to_service(authed_client, monkeypatch):
 @pytest.mark.api
 def test_get_teams_syncs_clerk_user(authed_client, monkeypatch):
     """Verify the route passes clerk_user_id and email to UserSyncService."""
-    from services import user_sync_service, team_service
+    from services.accounts import user_sync_service
+    from services.leagues import team_service
     from tests.api.conftest import FAKE_USER
 
     sync_calls = []
@@ -94,7 +97,8 @@ def test_get_teams_syncs_clerk_user(authed_client, monkeypatch):
 @pytest.mark.api
 def test_add_team_response_exposes_team_id_and_already_exists(authed_client, monkeypatch):
     """TeamAddResp used to drop these kwargs (pydantic extra=ignore); the frontend reads them."""
-    from services import user_sync_service, team_service
+    from services.accounts import user_sync_service
+    from services.leagues import team_service
     from schemas.team import TeamAddResp
 
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user",

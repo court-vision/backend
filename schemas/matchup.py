@@ -234,7 +234,7 @@ class LiveMatchupData(ApiModel):
     live_age_ms: Optional[int] = None
     # When the provider read under this answer was made (epoch ms). A caller
     # hands it back as `reuse_from` to let its next answer stand on a read no
-    # older than this one (services/matchup_hold.py).
+    # older than this one (services/leagues/matchup_hold.py).
     provider_read_ms: Optional[int] = None
     projection_available: bool = True   # as MatchupData's: False when the engine couldn't price it
     limit: Optional[MatchupLimit] = None

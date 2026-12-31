@@ -15,14 +15,13 @@ from api.deps import OwnedTeamContext
 from cv_core.errors import BadRequestError
 from cv_core.sports import MLB
 from schemas.common import FantasyProvider, LeagueInfo
-from services import (
-    fantasy_client, lineup_read_service, lineup_snapshot_service, matchup_history_service, matchup_service,
-    matchup_whatif, past_week_service, stream_rank, streamer_service,
-)
-from services.day_plan import request as day_request
-from services.espn_service import EspnService
-from services.lineup_read_service import LineupReadService
-from services.matchup_service import MatchupService
+from services.numbers import fantasy_client, matchup_whatif, stream_rank, streamer_service
+from services.leagues import lineup_read_service, lineup_snapshot_service
+from services.desks import matchup_history_service, matchup_service, past_week_service
+from services.moves.day_plan import request as day_request
+from services.leagues.espn_service import EspnService
+from services.leagues.lineup_read_service import LineupReadService
+from services.desks.matchup_service import MatchupService
 from services.scoring import limits
 from services.scoring.models import Counts
 from services.scoring.providers.espn_settings import parse_espn_settings
@@ -86,8 +85,8 @@ def espn(monkeypatch):
     for module in (matchup_service, lineup_read_service, lineup_snapshot_service, matchup_history_service,
                    matchup_whatif, past_week_service, streamer_service):
         monkeypatch.setattr(module, "run_db", run_db)
-    monkeypatch.setattr("services.espn_service.run_db", run_db)
-    monkeypatch.setattr("services.espn_service.provider_get", provider_get)
+    monkeypatch.setattr("services.leagues.espn_service.run_db", run_db)
+    monkeypatch.setattr("services.leagues.espn_service.provider_get", provider_get)
     monkeypatch.setattr(matchup_history_service, "resolve_scoring_for_team", scoring)
     monkeypatch.setattr(past_week_service, "resolve_scoring_for_team", scoring)
     monkeypatch.setattr(matchup_history_service.TeamService, "credentials_for", staticmethod(credentials))
@@ -297,7 +296,7 @@ def test_a_day_is_read_again_while_espn_may_still_correct_it(espn, monkeypatch):
     with freeze_time(bl.NOW + dt.timedelta(hours=2)):
         assert monday(2) == 2.0
         with monkeypatch.context() as down:
-            down.setattr("services.espn_service.provider_get", None)
+            down.setattr("services.leagues.espn_service.provider_get", None)
             down.setattr(lineup_snapshot_service, "FRESH", dt.timedelta(0))
             assert monday(3) == 2.0                              # the one kept, when ESPN can't be read
     with freeze_time(bl.NOW + dt.timedelta(days=20)):
@@ -413,7 +412,7 @@ def test_the_days_plan_is_asked_with_the_limit(espn):
 
 
 def test_a_pickup_is_ranked_beside_the_teams_own_starters(espn, monkeypatch):
-    monkeypatch.setattr("services.league_service.LeagueService.get_league_for_league_info", staticmethod(lambda _: league("points")))
+    monkeypatch.setattr("services.leagues.league_service.LeagueService.get_league_for_league_info", staticmethod(lambda _: league("points")))
     state = asyncio.run(streamer_service.StreamerService._limited_board(INFO, 1, None))
     sent = stream_rank._limited(state)
     assert sent["limit"]["last_day"] == "2026-05-10"
@@ -423,7 +422,7 @@ def test_a_pickup_is_ranked_beside_the_teams_own_starters(espn, monkeypatch):
 def test_no_board_is_read_for_a_league_without_a_limit(espn, monkeypatch):
     free = league("points")
     free.raw_settings["rosterSettings"].pop("lineupSlotStatLimits")
-    monkeypatch.setattr("services.league_service.LeagueService.get_league_for_league_info", staticmethod(lambda _: free))
+    monkeypatch.setattr("services.leagues.league_service.LeagueService.get_league_for_league_info", staticmethod(lambda _: free))
     assert asyncio.run(streamer_service.StreamerService._limited_board(INFO, 1, None)) is None
     assert espn.asked == []
 

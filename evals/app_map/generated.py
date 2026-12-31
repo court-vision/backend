@@ -55,7 +55,7 @@ def _read(path: Path) -> list[dict[str, Any]]:
 
 
 def prompt_for(screen: Any, desk: Any) -> str:
-    from services.ai.app_map import _cut, _steps
+    from services.dime.app_map import _cut, _steps
 
     label = desk.label if desk else screen.desk
     return PROMPT.format(n=PER_SCREEN, desk=label, note=desk.note if desk else "", steps=_steps(label, screen),
@@ -64,7 +64,7 @@ def prompt_for(screen: Any, desk: Any) -> str:
 
 def request_bound(model: str, prompt: str) -> int:
     """The most one screen's questions can cost, in micro-dollars: a full answer, and a prompt of a token a byte."""
-    from services.ai import spend
+    from services.dime import spend
 
     return spend.cost_micros(model, input_tokens=len(prompt.encode()), output_tokens=MAX_TOKENS,
                              cache_read_input_tokens=0, cache_creation_input_tokens=0)
@@ -72,8 +72,8 @@ def request_bound(model: str, prompt: str) -> int:
 
 async def write_questions(prompt: str, model: str) -> tuple[list[str], int]:
     """A screen's questions and what writing them cost, in micro-dollars."""
-    from services.ai import spend
-    from services.ai.client import get_client
+    from services.dime import spend
+    from services.clients.anthropic_client import get_client
 
     response = await get_client().messages.create(model=model, max_tokens=MAX_TOKENS,
                                                   output_config={"effort": EFFORT},
@@ -90,7 +90,7 @@ async def write_questions(prompt: str, model: str) -> tuple[list[str], int]:
 
 def grade_screen(loaded: Any, screen: Any, questions: list[str]) -> dict[str, Any]:
     """Each question's rank for the screen's own place: 1-based, None past the search's results."""
-    from services.ai.app_map import _place
+    from services.dime.app_map import _place
 
     want = _place(screen)
     ranks = []

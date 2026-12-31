@@ -266,7 +266,7 @@ class LeagueInfoPublic(ApiModel):
 
 
 class ProviderCapabilitiesResp(ApiModel):
-    """What this team's provider can do for it (services.providers.capabilities).
+    """What this team's provider can do for it.
 
     The client reads these instead of branching on the provider name: a
     feature is offered when its capability is true and renders the empty state

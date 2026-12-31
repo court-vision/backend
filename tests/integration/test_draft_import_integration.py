@@ -19,8 +19,8 @@ from cv_core.errors import BadRequestError, ConflictError
 from db.models.drafts import DraftPick, DraftSession
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.draft import DraftPickCreate, DraftSessionCreate
-from services.draft_import_service import DraftImportService
-from services.draft_service import DraftService
+from services.drafts.draft_import_service import DraftImportService
+from services.drafts.draft_service import DraftService
 
 from tests.integration.test_draft_replay_integration import (  # noqa: F401  (fixtures)
     MY_SLOT,
@@ -52,7 +52,7 @@ def league_info(replay):
 @pytest.fixture
 def espn(monkeypatch, payload):
     """Answer the one ESPN request the import makes, and record it."""
-    from services import draft_import_service as module
+    from services.drafts import draft_import_service as module
 
     calls = []
 

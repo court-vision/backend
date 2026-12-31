@@ -22,7 +22,7 @@ from cv_core.errors import BadRequestError, NotFoundError
 from cv_core.db.models.notifications import NotificationPreference, PushSubscription
 from cv_core.db.models.users import User
 from schemas.notifications import NotificationPreferenceReq, PushDeviceReq, PushEndpointReq, PushTestReq
-from services.notifier_client import NotifierUnavailable
+from services.clients.notifier_client import NotifierUnavailable
 from tests.api.conftest import make_test_app
 from tests.notifier_standin import PUBLIC_KEY, stand_in
 

@@ -1,7 +1,7 @@
 """
 What a cv token is, and what it reaches.
 
-cv is the terminal as a program of its own. `cv login` gets it a token (services/cv_sign_in.py),
+cv is the terminal as a program of its own. `cv login` gets it a token (services/accounts/cv_sign_in.py),
 which it sends where a browser sends its Clerk session: `Authorization: Bearer cvt_…`. The token
 lives in a file on someone's computer for months, so it reaches only what the terminal uses:
 `CV_ROUTES` is the whole of it, and every other route answers 403. A leaked token can't change

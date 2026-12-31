@@ -10,7 +10,7 @@ import pytest
 from cryptography.fernet import Fernet
 
 from cv_core import crypto
-from services import credential_service
+from services.leagues import credential_service
 
 
 @pytest.fixture

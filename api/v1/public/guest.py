@@ -1,5 +1,5 @@
 """
-Becoming a guest: a public ESPN league, looked at without an account (services/guests.py). Anybody may
+Becoming a guest: a public ESPN league, looked at without an account (services/accounts/guests.py). Anybody may
 call these, and each reads ESPN, so a visitor gets a few a minute and enough a day for a shared address.
 """
 
@@ -10,7 +10,8 @@ from core import visitors
 from core.rate_limit import limiter
 from schemas.common import ApiStatus
 from schemas.guest import GuestLeagueResp, GuestStartReq, GuestStartResp
-from services import guests, signup_steps
+from services.accounts import guests
+from services.measures import signup_steps
 
 router = APIRouter(prefix="/guest", tags=["guest"])
 

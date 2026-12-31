@@ -1,5 +1,5 @@
 """
-services.ai.fantasy: the agent's what-if projection and stream planner tools over
+services.dime.fantasy: the agent's what-if projection and stream planner tools over
 stubbed reads. The figures are the features service's (the what-if and the stream
 planner run there, and its own suites test them); here the service is a stand-in
 (`on_averages`, `fake_plan`), and what matters is how the tools build their inputs
@@ -27,15 +27,15 @@ from schemas.matchup import (
     MatchupResp,
     MatchupTeamResp,
 )
-from services import fantasy_client, matchup_projection, matchup_whatif, optimizer_client
-from services.ai import fantasy
-from services import daily_actions_service as svc
-from services.daily_actions_service import DropEvidence
-from services.espn_service import PoolEntry
-from services.player_value_service import PlayerValueService
+from services.numbers import fantasy_client, matchup_projection, matchup_whatif, optimizer_client
+from services.dime import fantasy
+from services.moves import daily_actions_service as svc
+from services.moves.daily_actions_service import DropEvidence
+from services.leagues.espn_service import PoolEntry
+from services.scoring.player_value_service import PlayerValueService
 from services.scoring.resolver import resolve_scoring
-from services.steering import LaneSteer
-from services.stream_lane_service import LaneDay, PendingPickup, PoolPlayer, StreamLaneService, active_slots, pool_night
+from services.moves.steering import LaneSteer
+from services.moves.stream_lane_service import LaneDay, PendingPickup, PoolPlayer, StreamLaneService, active_slots, pool_night
 from tests import features_standin
 from tests.unit.test_stream_lane_service import fake_plan
 

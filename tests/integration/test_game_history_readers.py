@@ -17,8 +17,8 @@ from cv_core.db.models.nba.player_profiles import PlayerProfile
 from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
-from services.player_games_service import PlayerGamesService
-from services.player_service import PlayerService
+from services.nba.player_games_service import PlayerGamesService
+from services.nba.player_service import PlayerService
 
 pytestmark = pytest.mark.integration
 SEASON = "2025-26"

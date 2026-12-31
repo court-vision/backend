@@ -8,7 +8,7 @@ from typestry import sqlmate
 from api.sqlmate_proxy import passthrough
 from core.rate_limit import PUBLIC_RATE_LIMIT, SQLMATE_QUERY_RATE_LIMIT, limiter
 from schemas.handed_on import HandedOn
-from services import sqlmate_client
+from services.clients import sqlmate_client
 
 router = APIRouter(prefix="/sqlmate", tags=["SQLMate"])
 

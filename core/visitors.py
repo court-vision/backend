@@ -2,7 +2,7 @@
 Telling the website's visitors apart without keeping who they are.
 
 `code_of` turns a visitor's address and browser into a code that is good for one day (UTC). It is only ever said as a
-point's `once` (services/page_metrics.py), which turns it into the point's id: neither the address nor the code is stored,
+point's `once` (services/measures/page_metrics.py), which turns it into the point's id: neither the address nor the code is stored,
 logged or sent anywhere. The day and a secret of ours are mixed in, so a visitor of today can't be told from their code to be
 one of yesterday, and nobody without the secret can try addresses until one fits. Two people behind one address with the
 same browser count as one.

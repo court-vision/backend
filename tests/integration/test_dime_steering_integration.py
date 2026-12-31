@@ -24,9 +24,9 @@ from db.models.ai_conversations import AiProposal
 from db.models.team_holds import TeamHold, live_holds
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import steering
-from services.ai import conversations
-from services.ai import steering as ai_steering
+from services.moves import steering
+from services.dime import conversations
+from services.dime import steering as ai_steering
 
 pytestmark = [pytest.mark.integration]
 

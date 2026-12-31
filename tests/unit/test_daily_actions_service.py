@@ -1,5 +1,5 @@
 """
-services.daily_actions_service without ESPN, Postgres or the features service: the board read is a
+services.moves.daily_actions_service without ESPN, Postgres or the features service: the board read is a
 prebuilt LineupState, the free-agent search a prebuilt StreamerResp (or an exception), the day's
 plan the engine's answer as `harness.plan` (a `DayPlan`, or an exception), the swap its answer as
 `harness.swap` ((pickup id, drop id, DropValue), None, or an exception), the games lookup and the
@@ -24,11 +24,12 @@ from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, StreamerResp
 from services.sports import BASKETBALL
-from services import daily_actions_service as svc
-from services import day_plan, fantasy_client
-from services.lineup_editor_service import _slot_name
-from services.lineup_planner import Unfilled
-from services.providers.capabilities import unavailable_message
+from services.moves import daily_actions_service as svc
+from services.moves import day_plan
+from services.numbers import fantasy_client
+from services.moves.lineup_editor_service import _slot_name
+from services.leagues.lineup_planner import Unfilled
+from services.leagues.providers.capabilities import unavailable_message
 
 PG, SG, C, UT, BE, IR = 0, 1, 4, 11, 12, 13
 COUNTS = {"0": 1, "1": 1, "4": 1, "11": 1, "12": 2, "13": 1}   # seven seats, IR included
@@ -128,7 +129,7 @@ def planned(*moves, ir=(), unfilled=()):
 
 @pytest.fixture
 def harness(monkeypatch):
-    from services import stream_rank
+    from services.numbers import stream_rank
 
     h = SimpleNamespace(board=None, pool=NO_POOL, find_calls=[], games=[], game_days={},
                         verdicts=[], verdicts_error=None, verdict_calls=[], pending=[], pending_error=None,
@@ -180,7 +181,7 @@ def harness(monkeypatch):
         return svc.TransactionSuggestion(pickup, drop, value)
 
     monkeypatch.setattr(svc, "_now", lambda: h.now)
-    monkeypatch.setattr("services.lineup_read_service.LineupReadService.read", staticmethod(fake_read))
+    monkeypatch.setattr("services.leagues.lineup_read_service.LineupReadService.read", staticmethod(fake_read))
     monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(fake_find))
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(BASKETBALL, "games_on", lambda nba_date: h.games)
@@ -405,7 +406,7 @@ def test_a_no_game_player_is_swapped_for_a_free_agent_playing_tonight(harness):
 
 @pytest.mark.unit
 def test_the_swap_is_the_one_priced_on_the_engine(harness):
-    """The features service's swap (services/stream_rank.py) is the row; it hears the team, the
+    """The features service's swap (services/numbers/stream_rank.py) is the row; it hears the team, the
     drop candidates' evidence, the protected players and the ratio."""
     # his rest-of-season price is the board's own (the engine's, read with the board)
     priced = player(12, "P12", BE, game=False, value=18.0, team="MIA").model_copy(update={"live_season": 17.5})
@@ -628,9 +629,9 @@ def test_a_protected_player_is_neither_sent_as_a_drop_nor_weighed(harness, prote
 
 @pytest.mark.unit
 def test_a_player_a_move_made_drops_is_never_the_suggested_drop(harness, monkeypatch):
-    """A pickup made after today's tip drops 11 from tomorrow (services/flagged_drops.py): the drop
+    """A pickup made after today's tip drops 11 from tomorrow (services/moves/flagged_drops.py): the drop
     suggestion and the swap read the board that holds him, as the fill does."""
-    from services import flagged_drops
+    from services.moves import flagged_drops
     harness.board = state(full_board({
         11: player(11, "P11", BE, game=False, value=8.0).model_copy(update={"live_season": 8.0}),
         12: player(12, "P12", BE, game=False, value=18.0).model_copy(update={"live_season": 18.0}),
@@ -676,7 +677,7 @@ def test_the_evidence_carries_the_candidates_season_prices_off_the_board():
 
 @pytest.mark.unit
 def test_a_drop_s_season_prices_off_the_engine_are_soft(monkeypatch):
-    from services import stream_rank
+    from services.numbers import stream_rank
 
     asked = {}
 
@@ -685,7 +686,7 @@ def test_a_drop_s_season_prices_off_the_engine_are_soft(monkeypatch):
         return {11: 31.2}
 
     monkeypatch.setattr(stream_rank, "season_prices", season_prices)
-    monkeypatch.setattr("services.providers.identity.nba_ids_by_espn_id", lambda ids: {i: i * 10 for i in ids})
+    monkeypatch.setattr("services.leagues.providers.identity.nba_ids_by_espn_id", lambda ids: {i: i * 10 for i in ids})
     monkeypatch.setattr(svc, "run_db", _direct_run_db)
     assert asyncio.run(svc.season_prices(LEAGUE, [12, 11])) == {11: 31.2}
     assert asked["ids"] == {11: 110, 12: 120}
@@ -702,7 +703,7 @@ async def _direct_run_db(name, fn, *args, **kwargs):
 
 
 def svc_unavailable():
-    from services.optimizer_client import unavailable
+    from services.numbers.optimizer_client import unavailable
 
     return unavailable()
 

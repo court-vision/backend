@@ -1,5 +1,5 @@
 """
-A team's stream lanes as a durable flow (services/lane_flow.py): the commands the desk's routes send to
+A team's stream lanes as a durable flow (services/steps/lane_flow.py): the commands the desk's routes send to
 the Lane object, and the steps the flows service calls back. The database, the lane service and Restate
 are faked; tests/integration/test_flows_everywhere_integration.py runs the steps on a real Postgres.
 """
@@ -12,8 +12,9 @@ import pytest
 
 from cv_core.errors import NotFoundError
 from schemas.flows import LANE_CHANGE, LANE_START, ChangeLane, LaneAnswer, StartLane
-from services import flows_client, lane_flow
-from services import stream_lane_service as svc
+from services.clients import flows_client
+from services.steps import lane_flow
+from services.moves import stream_lane_service as svc
 
 WEMBY = 5104157
 NOW = datetime(2026, 12, 23, 20, 0, tzinfo=timezone.utc)

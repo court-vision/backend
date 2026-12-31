@@ -1,4 +1,4 @@
-"""Both teams' records before a game (`services/game_chance.records`), against the real migrations:
+"""Both teams' records before a game (`services/nba/game_chance.records`), against the real migrations:
 the facts the features service turns into the home side's chance at each score snapshot."""
 
 from datetime import date
@@ -7,7 +7,7 @@ import pytest
 
 from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.teams import NBATeam
-from services.game_chance import records
+from services.nba.game_chance import records
 
 pytestmark = pytest.mark.integration
 

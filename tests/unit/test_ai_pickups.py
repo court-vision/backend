@@ -1,4 +1,4 @@
-"""`weigh_pickups` (services/ai/pickups.py): what it asks the features service, and how its answer is
+"""`weigh_pickups` (services/dime/pickups.py): what it asks the features service, and how its answer is
 laid out. The service itself is stood in for (tests/features_standin.py)."""
 
 import asyncio
@@ -12,8 +12,8 @@ from typestry import features
 
 from cv_core.errors import AppError
 from schemas.common import ApiStatus
-from services import week_desk
-from services.ai import pickups
+from services.desks import week_desk
+from services.dime import pickups
 from tests.features_standin import whole
 
 pytestmark = pytest.mark.unit

@@ -1,4 +1,4 @@
-"""League projections (services/league_projection.py and its service): the calendar's gaps
+"""League projections (services/numbers/league_projection.py and its service): the calendar's gaps
 and the service's reads around the features service's projection (the
 seated days, benchmarks, bracket and simulated odds are the service's own since Rust plan step 7c)."""
 
@@ -11,9 +11,9 @@ from typestry import features
 
 from cv_core.errors import BadRequestError
 from schemas.common import FantasyProvider, LeagueInfo
-from services import fantasy_client
-from services import league_projection as lp
-from services import league_projection_service as lps
+from services.numbers import fantasy_client
+from services.numbers import league_projection as lp
+from services.numbers import league_projection_service as lps
 from tests.features_standin import serve, whole
 
 pytestmark = pytest.mark.unit
@@ -82,7 +82,7 @@ def test_a_yahoo_team_is_told_projections_are_espn_only():
 
 
 def test_a_category_league_is_told_projections_are_points_only(monkeypatch):
-    from services.espn_service import EspnService
+    from services.leagues.espn_service import EspnService
 
     async def fetch(league_info, views):
         return {"settings": {"scoringSettings": {"scoringType": "H2H_CATEGORY"}}, "teams": []}
@@ -96,7 +96,7 @@ def test_a_category_league_is_told_projections_are_points_only(monkeypatch):
 def test_without_a_calendar_the_league_is_not_projected(monkeypatch):
     from cv_core.errors import ServiceUnavailableError
     from cv_core import schedule_service
-    from services.espn_service import EspnService
+    from services.leagues.espn_service import EspnService
 
     def no_calendar():
         raise FileNotFoundError("matchupsPerDay")
@@ -134,7 +134,7 @@ def test_the_current_matchup_starts_from_espn_s_settled_score_not_the_live_one()
 
 
 def test_without_a_settled_score_the_current_matchup_never_takes_the_live_one(monkeypatch):
-    from services import league_overview, lineup_read_service
+    from services.leagues import league_overview, lineup_read_service
     monkeypatch.setattr(league_overview, "standings", lambda payload, mine, categories: [
         {"league_team_id": t, "team_name": f"T{t}", "rank": t, "wins": 0, "losses": 0, "ties": 0} for t in (1, 2)])
     monkeypatch.setattr(lineup_read_service, "parse_espn_lineup",
@@ -147,7 +147,7 @@ def test_without_a_settled_score_the_current_matchup_never_takes_the_live_one(mo
 
     # and a side without its score so far stops the projection rather than skew the matchup and the odds
     from cv_core.errors import ProviderError
-    from services.espn_service import EspnService
+    from services.leagues.espn_service import EspnService
 
     async def fetch(league_info, views):
         return {**payload, "settings": {"scoringSettings": {"scoringType": "H2H_POINTS"}}, "teams": []}
@@ -160,9 +160,9 @@ def test_without_a_settled_score_the_current_matchup_never_takes_the_live_one(mo
 
 
 def test_a_player_the_live_projection_does_not_carry_is_marked_unprojected(monkeypatch):
-    from services import live_projection
-    from services.lineup_read_service import ParsedEntry
-    from services.providers import identity
+    from services.numbers import live_projection
+    from services.leagues.lineup_read_service import ParsedEntry
+    from services.leagues.providers import identity
 
     monkeypatch.setattr(identity, "nba_ids_by_espn_id", lambda ids: {101: 1, 102: 2, 104: 4})
     snapshot = live_projection.LiveSnapshot(as_of=MON, players={
@@ -246,8 +246,8 @@ def test_the_current_matchup_takes_the_live_score_only_when_every_side_has_one()
 ])
 def test_the_projection_starts_from_the_live_score_beside_tonight_s_games(monkeypatch, tonight, scored, scores,
                                                                           left):
-    from services import league_overview, lineup_read_service
-    from services.espn_service import EspnService
+    from services.leagues import league_overview, lineup_read_service
+    from services.leagues.espn_service import EspnService
 
     payload = {"status": {"currentMatchupPeriod": 6}, "teams": [],
                "settings": {"scoringSettings": {"scoringType": "H2H_POINTS"}},
@@ -286,8 +286,8 @@ def test_the_projection_starts_from_the_live_score_beside_tonight_s_games(monkey
 
 def test_tonight_counts_the_starters_whose_game_has_started_off_our_box_scores(monkeypatch):
     from cv_core.db.models.nba.live_player_stats import LivePlayerStats
-    from services import matchup_days
-    from services.player_value_service import PlayerValueService
+    from services.leagues import matchup_days
+    from services.scoring.player_value_service import PlayerValueService
 
     def entry(espn_id, team, slot_id):
         return SimpleNamespace(player_id=espn_id, pro_team=team, lineup_slot_id=slot_id)
@@ -328,7 +328,7 @@ def test_a_started_game_is_read_live_only_while_its_box_scores_keep_up():
 
 def test_tonight_s_games_are_kept_to_those_with_fresh_box_scores(monkeypatch):
     from schemas.common import ApiStatus
-    from services.games_service import GamesService
+    from services.nba.games_service import GamesService
 
     game = lambda gid, home, away, status, start, period=None, clock=None: SimpleNamespace(
         game_id=gid, game_date="2026-11-22", home_team=home, away_team=away, status=status, period=period,

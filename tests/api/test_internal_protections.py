@@ -1,5 +1,5 @@
 """
-/v1/internal/teams/{id}/protections over the test app (the roster lock; services/roster_protection.py):
+/v1/internal/teams/{id}/protections over the test app (the roster lock; services/moves/roster_protection.py):
 the list, protecting (and what it cancels), unprotecting. Ownership via the usual `ensure_team_owned`
 stub; the rows live in memory, ESPN's board is a stub, and the lane stop and pickup cancel are faked
 at their service boundaries, so the routes' plumbing, the answer's shape and every documented status
@@ -14,7 +14,7 @@ import pytest
 
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupState
-from services import roster_protection
+from services.moves import roster_protection
 
 EDWARDS, JOKIC, KAWHI = 4594268, 3112335, 6450
 AT = datetime(2026, 11, 15, 17, 0, tzinfo=timezone.utc)
@@ -35,7 +35,7 @@ BOARD = LineupState(provider=FantasyProvider.ESPN, team_name="T", espn_team_id=1
 def owned(monkeypatch):
     from api import deps
     from api.v1.internal import protections as route
-    from services import user_sync_service
+    from services.accounts import user_sync_service
     user = MagicMock(); user.user_id = 42
     monkeypatch.setattr(user_sync_service.UserSyncService, "get_or_create_user", staticmethod(lambda c, e: user))
     monkeypatch.setattr(deps, "ensure_team_owned", lambda team_id, user_id: SimpleNamespace(team_id=7, user_id_id=42))
@@ -48,8 +48,10 @@ def owned(monkeypatch):
 @pytest.fixture
 def store(monkeypatch):
     """The team's rows in memory, and the lanes and pickups protecting would cancel."""
-    from services import pickup_flow, providers, stream_lane_service
-    from services.stream_lane_service import StreamLaneService
+    from services.steps import pickup_flow
+    from services.leagues import providers
+    from services.moves import stream_lane_service
+    from services.moves.stream_lane_service import StreamLaneService
 
     st = SimpleNamespace(rows=[], lanes=[], pickups=[], stopped=[], cancelled=[], busy_lanes=set(), prior={},
                          board=BOARD)

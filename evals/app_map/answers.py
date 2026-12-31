@@ -1,7 +1,7 @@
 """
 The app map eval's end-to-end check: each case asked of Dime.
 
-A case runs through the real turn (services/ai/agent.py `run_turn`): the same
+A case runs through the real turn (services/dime/agent.py `run_turn`): the same
 prompt, tool list, loop, display blocks and place check production uses, on
 production's model and effort. Around it, only what would touch the database
 or a league is replaced:
@@ -42,7 +42,7 @@ OFF_LIMITS = ("Not part of this eval: here only find_in_app and show_place answe
 # A call's input before any case has shown how large a turn's context gets
 FIRST_CONTEXT = 60_000
 # The agent's code a row was measured on (prompt, playbook, tools, search, place check), as ai_route keeps its router's
-AGENT_CODE = "services/ai"
+AGENT_CODE = "services/dime"
 
 
 def agent_sha() -> str:
@@ -59,7 +59,7 @@ def case_bound(model: str, context: int) -> float:
     call, so the call that crosses it and the final call after it come on top:
     each at most a full answer (MAX_TOKENS) on the largest context seen so far."""
     from core.settings import settings
-    from services.ai import agent, spend
+    from services.dime import agent, spend
 
     p = spend.price_of(model)
     call = (agent.MAX_TOKENS * p.output + context * max(p.input, p.cache_write)) / 1e6
@@ -74,8 +74,8 @@ def _read(path: Path) -> list[dict[str, Any]]:
 
 def _patches(loaded: Any, model: Optional[str]) -> ExitStack:
     from core.settings import settings
-    from services.ai import agent, tools
-    from services.ai.tools import ToolOutcome
+    from services.dime import agent, tools
+    from services.dime.tools import ToolOutcome
 
     real_run_tool = tools.run_tool
 
@@ -106,8 +106,8 @@ def _patches(loaded: Any, model: Optional[str]) -> ExitStack:
 
 async def header_line() -> str:
     from cv_core.nba_calendar import nba_date_et
-    from services.ai import agent
-    from services.ai.service import _season_line
+    from services.dime import agent
+    from services.dime.service import _season_line
 
     today = nba_date_et()
     return (f"[Today is {today.strftime('%A')} {today.isoformat()} (US Eastern). {await _season_line()} "
@@ -116,7 +116,7 @@ async def header_line() -> str:
 
 def outcome_of(turn: Any, done: dict[str, Any], desks: dict[str, str], question: str) -> dict[str, Any]:
     """What the grader reads off a finished turn, and what a person reads in its row."""
-    from services.ai import agent
+    from services.dime import agent
 
     app = [r["data"] for r in turn.results.values() if r["tool"] == "find_in_app"]
     others = [r["data"] for r in turn.results.values() if r["tool"] != "find_in_app"] + [question]
@@ -144,7 +144,7 @@ def outcome_of(turn: Any, done: dict[str, Any], desks: dict[str, str], question:
 
 async def ask(loaded: Any, case: dict[str, Any], header: str) -> dict[str, Any]:
     """One case, one turn."""
-    from services.ai import agent, conversations
+    from services.dime import agent, conversations
 
     turn = agent.Turn(conversation_id=0, user_id=FIXTURE_USER_ID, message=case["question"],
                       history=conversations.History(), build=loaded.build)

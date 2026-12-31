@@ -214,7 +214,7 @@ def test_each_query_is_a_postgres_span_with_its_statement_and_no_values(finished
 def test_the_ai_stats_readers_own_pool_is_traced_too(finished_requests, monkeypatch):
     from playhouse.pool import PooledPostgresqlExtDatabase
 
-    from services.ai.stats.reader import StatsReader
+    from services.dime.stats.reader import StatsReader
 
     monkeypatch.setattr(PooledPostgresqlExtDatabase, "execute_sql", lambda self, sql, params=None: ("ran", sql))
     reader = StatsReader("postgresql://ask_reader:secret@db.example:5432/cv")

@@ -32,7 +32,7 @@ class StreamerPlayerResp(ApiModel):
     b2b_game_count: int
     game_days: list[int]
 
-    # The pricing engine's price under the league's scoring (services/stream_rank.py), in
+    # The pricing engine's price under the league's scoring (services/numbers/stream_rank.py), in
     # expected points (category value in a category league): his line that night times the
     # chance he plays it. None when he is not priced (a player it does not carry), and the
     # averages above are then all there is.

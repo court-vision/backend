@@ -4,12 +4,12 @@ Where each request's time went.
 Every API request runs inside one OpenTelemetry server span (core/tracing.py),
 and each place it waits on something other than our own Python carries a child
 span naming its bucket in `cv.bucket`: an ESPN or Yahoo call
-(services/providers), the Claude API (services/ai), one of our internal
+(services/leagues/providers), the Claude API (services/dime), one of our internal
 services (features, sqlmate, fantasy-writer), a Postgres query, a Redis
 command, Clerk, or a queue for a free DB, CPU or provider slot ("wait").
 
 `RequestRollup` holds each request's spans until its server span ends, then
-hands the request to a sink (services/request_metrics.py). `summarize` turns
+hands the request to a sink (services/measures/request_metrics.py). `summarize` turns
 one request into the numbers of its point: the total, the total split into
 buckets, and each outside HTTP call's share split again into phases on the
 wire (core/http_phases.py).
@@ -39,12 +39,12 @@ is counted as wire by the mean fraction of its innermost spans:
   service's own (`cv.service_ms`, which the service reports), and not at all
   when the service reports none;
 - a Postgres query or Redis command is wire for one round trip
-  (`set_round_trip`, measured by services/round_trips.py), at most all of it.
+  (`set_round_trip`, measured by services/measures/round_trips.py), at most all of it.
   An estimate: neither server says when its packets arrived, and a large
   result's transfer beyond the first round trip is not counted.
 `wire` is a share of `parts`, never added to it. `request_key` (`key_of`) is what
 the api sends the browser in `Server-Timing`, and what the browser's own timing of
-the call comes back with (services/browser_timings.py).
+the call comes back with (services/measures/browser_timings.py).
 """
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ BUCKET_ATTR = "cv.bucket"
 REQUEST_ATTR = "cv.request"
 # Set beside it on a request the app map's crawl sent (core/app_map_crawl.py).
 CRAWL_ATTR = "cv.crawl"
-# Set beside it once a dependency knows who asked (services/request_metrics.py): their user's id, what they are
+# Set beside it once a dependency knows who asked (services/measures/request_metrics.py): their user's id, what they are
 # (`user`, `guest`), and the desk they were on, by the page's own word (core/tracing.DESKS).
 USER_ATTR = "cv.user"
 WHO_ATTR = "cv.who"

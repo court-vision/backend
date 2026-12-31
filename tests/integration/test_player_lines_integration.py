@@ -1,5 +1,5 @@
 """
-Many players' averages over their last N games (services/player_lines_service.py), against a real
+Many players' averages over their last N games (services/nba/player_lines_service.py), against a real
 table: the window counts games rather than days, each player's own, and gives what his own stats
 page gives for the same window.
 """
@@ -15,9 +15,9 @@ from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import player_lines_service
-from services.player_lines_service import _team_lines, averages, lines
-from services.player_service import PlayerService
+from services.nba import player_lines_service
+from services.nba.player_lines_service import _team_lines, averages, lines
+from services.nba.player_service import PlayerService
 from services.scoring.models import StatLine
 from services.scoring.points import DEFAULT_POINTS, PointsScoring
 

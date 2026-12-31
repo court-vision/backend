@@ -4,11 +4,11 @@ the ledger its monthly caps sum (migration 0032, the CV AI plan § 1, § 6), and
 usr.ai_proposals, the roster moves the agent proposed as chips (migration 0039), and
 usr.ai_memory, the notes the agent keeps between conversations (migration 0041).
 Migration 0042 adds a conversation's `kind` (a chat, or the conversation a check-in
-started), the `shadow` proposal state and the spend `line` (services/ai/checkins.py).
+started), the `shadow` proposal state and the spend `line` (services/dime/checkins.py).
 Migration 0043 adds the steering chips (`kind` steer, lane, cancel_pickup) and their `action`
-(services/ai/steering.py). Migration 0054 adds usr.ai_caps, the monthly caps set from the
-dashboard that replace the environment's (services/ai/spend.py). Migration 0060 adds a
-conversation's `pending`, the user's turn running now as shown so far (services/ai/conversations.py).
+(services/dime/steering.py). Migration 0054 adds usr.ai_caps, the monthly caps set from the
+dashboard that replace the environment's (services/dime/spend.py). Migration 0060 adds a
+conversation's `pending`, the user's turn running now as shown so far (services/dime/conversations.py).
 
 A turn's `messages` are replayed verbatim by every later turn of its
 conversation, so they are written once and never edited; a failed turn has
@@ -152,7 +152,7 @@ class AiProposal(BaseModel):
     summary = TextField()
     projection = BinaryJSONField(null=True)
     moves = BinaryJSONField(null=True)      # lineup chips: the slot moves, as the lineup write takes them
-    action = BinaryJSONField(null=True)     # steering chips: what applying it does (services/ai/steering.py)
+    action = BinaryJSONField(null=True)     # steering chips: what applying it does (services/dime/steering.py)
     state = TextField(default="proposed")
     expires_at = DateTimeField()
     created_at = DateTimeField(default=_now)

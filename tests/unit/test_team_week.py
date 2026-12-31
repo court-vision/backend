@@ -1,5 +1,5 @@
 """
-services/team_week.py: the facts of a team's week, read as the Week desk reads them. The provider,
+services/desks/team_week.py: the facts of a team's week, read as the Week desk reads them. The provider,
 ESPN's boards and the verdicts are stood in for; what is checked is which reads are made and how
 their answers sit in the facts the features service is sent.
 """
@@ -32,8 +32,8 @@ from schemas.matchup import (
     WeeklyMatchupData,
     WeeklyMatchupResp,
 )
-from services import matchup_hold
-from services import team_week as svc
+from services.leagues import matchup_hold
+from services.desks import team_week as svc
 
 pytestmark = pytest.mark.unit
 

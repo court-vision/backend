@@ -1,5 +1,5 @@
 """
-The app map's search (services/ai/app_map.py): the screens a question finds,
+The app map's search (services/dime/app_map.py): the screens a question finds,
 weighed by their trails and the app's own words, never by the crawled data;
 the copy no screen showed, apart; and what `find` hands the agent.
 """
@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 import pytest
 
 from schemas.app_map import AppMapUpload
-from services.ai.app_map import TREE_CHARS, LoadedMap, tokens
+from services.dime.app_map import TREE_CHARS, LoadedMap, tokens
 
 pytestmark = pytest.mark.unit
 

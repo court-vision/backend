@@ -4,7 +4,7 @@ from datetime import date, timedelta
 
 import pytest
 
-from services import live_projection as live
+from services.numbers import live_projection as live
 
 pytestmark = pytest.mark.unit
 

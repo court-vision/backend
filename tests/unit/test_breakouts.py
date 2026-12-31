@@ -1,6 +1,6 @@
 """
-The Breakouts list (`services.breakouts`) and the service that hands it the stored snapshot's
-players and each one's next game off the pricing engine (`services.breakout_service`); an engine
+The Breakouts list (`services.numbers.breakouts`) and the service that hands it the stored snapshot's
+players and each one's next game off the pricing engine (`services.numbers.breakout_service`); an engine
 that can't be read is an error since step 7d ("Facts in Python, processing in Rust").
 
 The data platform writes the snapshot rows and the engine answers the nights; these are the same
@@ -14,9 +14,9 @@ import pytest
 from typestry import features
 
 from cv_core.errors import ServiceUnavailableError
-from services import breakout_service as service
-from services import breakouts
-from services import live_projection as live
+from services.numbers import breakout_service as service
+from services.numbers import breakouts
+from services.numbers import live_projection as live
 from tests import features_standin
 
 pytestmark = pytest.mark.unit

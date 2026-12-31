@@ -17,11 +17,11 @@ from cv_core.db.models.nba.players import Player
 from cv_core.transformers import normalize_name
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
-from services import stream_rank
+from services.numbers import stream_rank
 from services.sports import BASKETBALL
 from services.scoring.resolver import resolve_scoring
-from services.stream_rank import PlayerPrices
-from services.yahoo.rosters import YahooRosterService
+from services.numbers.stream_rank import PlayerPrices
+from services.leagues.yahoo.rosters import YahooRosterService
 
 pytestmark = pytest.mark.integration
 

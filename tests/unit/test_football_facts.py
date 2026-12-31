@@ -13,13 +13,14 @@ from freezegun import freeze_time
 from cv_core.sports import NBA, NFL
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.matchup import MatchupData, MatchupTeamResp
-from services import matchup_service, past_week_service, stream_rank, upcoming_week_service, week_desk
-from services.espn_service import EspnService
-from services.lineup_read_service import parse_espn_lineup, slot_rows
-from services.matchup_days import build_day
-from services.matchup_service import MatchupService
-from services.matchup_whatif import counts
-from services.providers.vocab import espn_injury_status
+from services.desks import matchup_service, past_week_service, upcoming_week_service, week_desk
+from services.numbers import stream_rank
+from services.leagues.espn_service import EspnService
+from services.leagues.lineup_read_service import parse_espn_lineup, slot_rows
+from services.leagues.matchup_days import build_day
+from services.desks.matchup_service import MatchupService
+from services.numbers.matchup_whatif import counts
+from services.leagues.providers.vocab import espn_injury_status
 from services.scoring.providers.espn_settings import parse_espn_settings
 from services.scoring.resolver import resolve_scoring
 from services.sports import BASKETBALL, FOOTBALL, facts_for, facts_of
@@ -133,7 +134,7 @@ def test_a_side_is_settled_up_to_the_week_under_way():
 
 
 def test_a_matchup_can_turn_on_a_hundredth():
-    from services import league_projection_service as projections
+    from services.numbers import league_projection_service as projections
 
     payload = {"status": {"currentMatchupPeriod": 15, "latestScoringPeriod": 17}, "schedule": [{
         "matchupPeriodId": 15, "home": fl.side(1, 0, w16=62.04, w17=26.7), "away": fl.side(2, 0, w16=62.02, w17=26.7)}]}
@@ -197,8 +198,8 @@ def espn(monkeypatch, tables):
     async def matchup(_user, _team, avg_window="season", ahead=None, league_now=None):
         return await EspnService.get_matchup_data(INFO, avg_window, resolve_scoring(league()), ahead)
 
-    monkeypatch.setattr("services.espn_service.run_db", run_db)
-    monkeypatch.setattr("services.espn_service.provider_get", provider_get)
+    monkeypatch.setattr("services.leagues.espn_service.run_db", run_db)
+    monkeypatch.setattr("services.leagues.espn_service.provider_get", provider_get)
     monkeypatch.setattr(stream_rank, "roster_prices", prices)
     monkeypatch.setattr(matchup_service, "run_db", run_db)
     monkeypatch.setattr(MatchupService, "get_matchup_by_team_id", staticmethod(matchup))

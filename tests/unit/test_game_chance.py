@@ -1,4 +1,4 @@
-"""The home side's chance at each score snapshot (`services/game_chance`): what goes to the
+"""The home side's chance at each score snapshot (`services/nba/game_chance`): what goes to the
 features service, and what a sheet gets when it answers or can't. The model is the service's
 (features `engine::game_chance`); the records query is tests/integration/test_game_chance_records.py.
 """
@@ -14,7 +14,7 @@ from metrics_client import recording
 from typestry import features
 
 from schemas.teams import GameScoreSnapshot
-from services import game_chance
+from services.nba import game_chance
 from tests import features_standin
 
 pytestmark = pytest.mark.unit

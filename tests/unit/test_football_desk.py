@@ -1,4 +1,4 @@
-"""A football team's own board (services/lineup_read_service.py) and what is read off it: when its games lock, the
+"""A football team's own board (services/leagues/lineup_read_service.py) and what is read off it: when its games lock, the
 seats and marks Home shows, the lineup of a finished week, and Dime saying no. The league is invented
 (tests/football_league.py)."""
 
@@ -16,11 +16,14 @@ from structlog.testing import capture_logs
 from cv_core.errors import BadRequestError
 from cv_core.sports import NFL
 from schemas.common import FantasyProvider, LeagueInfo
-from services import availability_service, day_plan, lineup_read_service, lineup_snapshot_service, team_overview_service
-from services.ai import tools
-from services.espn_service import EspnService
-from services.lineup_planner import Move, PlannerPlayer, untouchable_slot_ids, validate_moves
-from services.lineup_read_service import LineupReadService
+from services.nba import availability_service
+from services.moves import day_plan
+from services.leagues import lineup_read_service, lineup_snapshot_service
+from services.desks import team_overview_service
+from services.dime import tools
+from services.leagues.espn_service import EspnService
+from services.leagues.lineup_planner import Move, PlannerPlayer, untouchable_slot_ids, validate_moves
+from services.leagues.lineup_read_service import LineupReadService
 from services.sports.football import Football
 from tests import football_league as fl
 
@@ -114,7 +117,7 @@ def test_the_planner_is_told_footballs_slots():
 
 
 def test_a_sent_lineup_and_an_empty_seat_are_told_in_footballs_words():
-    from services import lineup_editor_service as editor
+    from services.moves import lineup_editor_service as editor
 
     board = SimpleNamespace(sport="nfl", players=[SimpleNamespace(player_id=104, name="Player 104")])
     (made,) = editor._describe([Move(104, 20, 23)], board)

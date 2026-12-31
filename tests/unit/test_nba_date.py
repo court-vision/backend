@@ -15,7 +15,7 @@ from datetime import date, datetime
 from freezegun import freeze_time
 
 from cv_core.nba_calendar import EASTERN, nba_date_et
-from services.games_service import _get_nba_today
+from services.nba.games_service import _get_nba_today
 
 
 @pytest.mark.unit
@@ -59,7 +59,7 @@ class TestOneDefinition:
         assert _get_nba_today is nba_date_et
 
     def test_live_game_service_is_the_shared_function(self):
-        from services import nba_team_live_game_service as svc
+        from services.nba import nba_team_live_game_service as svc
         assert svc._get_nba_today is nba_date_et
 
     def test_live_routes_are_the_shared_function(self):
@@ -67,7 +67,7 @@ class TestOneDefinition:
         assert live._get_nba_date is nba_date_et
 
     def test_matchup_days_delegates(self):
-        from services.matchup_days import nba_today
+        from services.leagues.matchup_days import nba_today
         with freeze_time("2026-03-05T10:59:00Z"):
             assert nba_today() == nba_date_et() == date(2026, 3, 4)
 
@@ -93,8 +93,9 @@ class TestOneDefinition:
 
     def test_a_lineup_day_is_finished_on_the_fantasy_day_rule(self):
         """Lineup snapshots and the matchup's roster choice share ESPN's 3 AM ET rule."""
-        from services import lineup_snapshot_service, matchup_history_service
-        from services.matchup_days import fantasy_today
+        from services.leagues import lineup_snapshot_service
+        from services.desks import matchup_history_service
+        from services.leagues.matchup_days import fantasy_today
         assert lineup_snapshot_service.fantasy_today is fantasy_today
         assert matchup_history_service._fantasy_today is fantasy_today
         with freeze_time("2026-03-05T09:00:00Z"):  # 4:00 AM ET

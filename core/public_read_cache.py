@@ -14,7 +14,7 @@ TTL follows how often the data behind a route can change:
   lags a pipeline write by at most five minutes. A client is never told to hold
   its copy longer than the replica's own entry has left. Percentiles lag by up
   to ten: they are read off a league pool aggregated once per ten-minute
-  window (services/player_service.py), and their entries are keyed by that
+  window (services/nba/player_service.py), and their entries are keyed by that
   window and never held by a client past its end.
 - **3600 s** for games two or more NBA nights old: final, and only a pipeline
   re-run or a correction would ever change them. Last night's slate stays on
@@ -99,7 +99,7 @@ SAMPLE_PLAYER_LINES = _cache("week.sample.lines", DAILY_TTL_SECONDS, 100, 256 * 
 
 SCHEDULE_WEEKS = _cache("schedule.weeks", SETTLED_TTL_SECONDS, 8, 64 * KB)
 
-# The live rankings: the boards stored once a morning (services/live_rankings_service.py).
+# The live rankings: the boards stored once a morning (services/nba/live_rankings_service.py).
 # One board body per season, and one history per player opened in Scout.
 LIVE_RANKINGS = _cache("rankings.live", DAILY_TTL_SECONDS, 4, 1 * MB)
 LIVE_RANKING_PLAYER = _cache("rankings.live.player", DAILY_TTL_SECONDS, 2048, 4 * MB)

@@ -1,6 +1,6 @@
 """
 usr.team_holds -- Dime's steering inputs into the automations (migration 0043, the
-Dime autopilot plan, step 4; services/steering.py).
+Dime autopilot plan, step 4; services/moves/steering.py).
 
 A hold is one player and a run of days: keep (no lane drops him, nor Dime), block
 (no lane adds him, nor Dime), override (his value on those days, as a share of his

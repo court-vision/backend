@@ -1,4 +1,4 @@
-"""The league as its managers read it (services/league_overview.py): standings, the
+"""The league as its managers read it (services/leagues/league_overview.py): standings, the
 playoff picture, the schedule and rosters from one ESPN read, and the league's adds
 and drops off the move ledger.
 
@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from schemas.common import FantasyProvider, LeagueInfo
-from services import league_overview as lo
+from services.leagues import league_overview as lo
 
 pytestmark = pytest.mark.unit
 
@@ -238,9 +238,9 @@ def _info(**over) -> LeagueInfo:
 def espn(monkeypatch):
     """Stub the one ESPN read and the DB lookups around it."""
     from cv_core import schedule_service
-    from services.espn_service import EspnService
-    from services.player_value_service import PlayerValueService
-    from services.stream_rank import PlayerPrices, RosterPrices
+    from services.leagues.espn_service import EspnService
+    from services.scoring.player_value_service import PlayerValueService
+    from services.numbers.stream_rank import PlayerPrices, RosterPrices
     from services.scoring.resolver import resolve_scoring
 
     calls = []
@@ -262,7 +262,7 @@ def espn(monkeypatch):
         return RosterPrices("fpts", {801: 1001, 901: 1002}, {801: PlayerPrices(31.26)})
 
     monkeypatch.setattr(EspnService, "_prices", staticmethod(prices))
-    monkeypatch.setattr("services.providers.identity.nba_ids_by_espn_id", lambda ids: {801: 1001, 901: 1002})
+    monkeypatch.setattr("services.leagues.providers.identity.nba_ids_by_espn_id", lambda ids: {801: 1001, 901: 1002})
     monkeypatch.setattr(schedule_service, "get_espn_matchup_dates", lambda periods, mp, latest=None: weeks(mp))
     return calls
 
@@ -286,7 +286,7 @@ def test_read_league_values_the_rosters_asked_for(espn):
 
 
 def test_read_league_from_our_copy_is_the_one_espn_s_answer_gives(espn, monkeypatch):
-    from services.espn_service import EspnService
+    from services.leagues.espn_service import EspnService
 
     asked = dict(roster_ids=[1, 4], today=date(2026, 11, 5))
     from_espn = asyncio.run(lo.read_league(_info(), **asked))
@@ -310,7 +310,7 @@ def test_read_league_is_espn_only():
 
 def test_a_past_day_s_rosters_come_from_the_stored_snapshots(espn, monkeypatch):
     from schemas.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
-    from services.lineup_snapshot_service import LineupSnapshotService
+    from services.leagues.lineup_snapshot_service import LineupSnapshotService
 
     day = date(2026, 11, 2)
     asked = {}

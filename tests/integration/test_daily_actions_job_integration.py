@@ -1,6 +1,6 @@
 """
 Integration: Daily actions at Act against the real schema (migration 0057,
-services/daily_actions_job.py). What the pass makes of a list is tested in
+services/moves/daily_actions_job.py). What the pass makes of a list is tested in
 tests/unit/test_daily_actions_job.py; here are the level it reads (written through
 the settings table and the notification preferences), the pickups it keeps spots
 for, and the audit source its writes are stored under.
@@ -22,9 +22,9 @@ from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services import daily_actions_job as job
-from services import lineup_editor_service as svc
-from services.ai import autonomy, levels
+from services.moves import daily_actions_job as job
+from services.moves import lineup_editor_service as svc
+from services.moves import autonomy, levels
 
 pytestmark = [pytest.mark.integration]
 

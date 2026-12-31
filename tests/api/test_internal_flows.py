@@ -12,8 +12,16 @@ import pytest
 from schemas.flows import (
     AskAnswer, CheckinAnswer, FactsAnswer, LaneAnswer, PickupAnswer, ScratchAnswer, SettingsAnswer, TeamAnswer, Timer, Timers,
 )
-from services import (
-    ask_flow, checkin_flow, facts_flow, flow_timers, lane_flow, late_scratch_flow, pickup_flow, settings_flow, team_flow,
+from services.steps import (
+    ask_flow,
+    checkin_flow,
+    facts_flow,
+    flow_timers,
+    lane_flow,
+    late_scratch_flow,
+    pickup_flow,
+    settings_flow,
+    team_flow,
 )
 
 WEMBY = 5104157

@@ -1,4 +1,4 @@
-"""services/request_metrics.py: a request through the app's middleware comes out as a point that says how long it took and
+"""services/measures/request_metrics.py: a request through the app's middleware comes out as a point that says how long it took and
 where the time went, and whoever asked counts once a day."""
 
 import asyncio
@@ -12,7 +12,7 @@ from metrics_client import recording
 
 from core.tracing import RequestSpanMiddleware, timed
 from cv_core.correlation_middleware import RequestContextMiddleware
-from services import request_metrics
+from services.measures import request_metrics
 
 pytestmark = pytest.mark.unit
 

@@ -1,5 +1,5 @@
 """
-The draft board in season (services/draft_in_season.py): which rooms value
+The draft board in season (services/drafts/draft_in_season.py): which rooms value
 in season, and the day a room drafts. The blend of this season's games, the
 calendar from today and the games left are the features service's (Rust plan
 step 5d; `fantasy/tests/draft.rs`).
@@ -9,7 +9,7 @@ from datetime import date, datetime
 
 import pytest
 
-from services import draft_in_season as ins
+from services.drafts import draft_in_season as ins
 
 pytestmark = pytest.mark.unit
 

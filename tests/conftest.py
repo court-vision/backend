@@ -29,7 +29,7 @@ def empty_public_read_caches():
     """The public read caches and the percentile pool live at module level; an
     entry left by one test would answer for the next test's stubs or rows."""
     from core import public_read_cache
-    from services.player_service import reset_percentile_pool_cache
+    from services.nba.player_service import reset_percentile_pool_cache
 
     public_read_cache.clear_all()
     reset_percentile_pool_cache()
@@ -54,7 +54,7 @@ def finished_requests(monkeypatch):
     process's own, as in the app, whoever installed it first."""
     from core import tracing
     from db.base import db
-    from services import request_metrics
+    from services.measures import request_metrics
 
     tracing.init_tracing(request_metrics.finished, service_name="api", version="test", database=db)
     taken = []
@@ -66,13 +66,13 @@ def finished_requests(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def empty_category_value_cache():
-    """Category pools and scores are cached per process (services.player_value_service);
+    """Category pools and scores are cached per process (services.scoring.player_value_service);
     one test's stubbed or seeded pool must never be served to the next. Looked up in
     sys.modules so a test that never imports the service does not import it here."""
     import sys
 
     def clear():
-        module = sys.modules.get("services.player_value_service")
+        module = sys.modules.get("services.scoring.player_value_service")
         if module is not None:
             module.PlayerValueService.clear_category_cache()
 
@@ -84,7 +84,7 @@ def empty_category_value_cache():
 @pytest.fixture(autouse=True)
 def empty_nba_read_holds():
     """The latest rolling snapshot date (cv_core.db.models.nba.player_rolling_stats) and the ESPN id ->
-    NBA id memo (services.providers.identity) are held per process; one test's rows must never
+    NBA id memo (services.leagues.providers.identity) are held per process; one test's rows must never
     answer for the next. Looked up in sys.modules, as above."""
     import sys
 
@@ -92,7 +92,7 @@ def empty_nba_read_holds():
         rolling = sys.modules.get("cv_core.db.models.nba.player_rolling_stats")
         if rolling is not None:
             rolling.clear_latest_date_hold()
-        identity = sys.modules.get("services.providers.identity")
+        identity = sys.modules.get("services.leagues.providers.identity")
         if identity is not None:
             identity.clear_espn_id_memo()
 
@@ -104,11 +104,11 @@ def empty_nba_read_holds():
 @pytest.fixture(autouse=True)
 def empty_draft_live_cache():
     """The stored boards' facts beside an in-season draft board are cached per process
-    (services.draft_live); one test's seeded days must never answer for the next."""
+    (services.drafts.draft_live); one test's seeded days must never answer for the next."""
     import sys
 
     def clear():
-        module = sys.modules.get("services.draft_live")
+        module = sys.modules.get("services.drafts.draft_live")
         if module is not None:
             module.clear_cache()
 
@@ -119,12 +119,12 @@ def empty_draft_live_cache():
 
 @pytest.fixture(autouse=True)
 def empty_matchup_pairs():
-    """The matchup read remembers each team's last pairing per process (services.espn_trim);
+    """The matchup read remembers each team's last pairing per process (services.leagues.espn_trim);
     one test's pairing must never trim the next test's read."""
     import sys
 
     def clear():
-        module = sys.modules.get("services.espn_trim")
+        module = sys.modules.get("services.leagues.espn_trim")
         if module is not None:
             module.forget_pairs()
 
@@ -135,11 +135,11 @@ def empty_matchup_pairs():
 
 @pytest.fixture(autouse=True)
 def no_kept_lineups():
-    """Finished days read from ESPN's history are kept per process (services.lineup_snapshot_service)."""
+    """Finished days read from ESPN's history are kept per process (services.leagues.lineup_snapshot_service)."""
     import sys
 
     yield
-    module = sys.modules.get("services.lineup_snapshot_service")
+    module = sys.modules.get("services.leagues.lineup_snapshot_service")
     if module is not None:
         module._kept.clear()
 
@@ -152,7 +152,7 @@ def no_live_projection(request, monkeypatch):
     kept per process (`live_projection.kept`). Outside the database-backed suite a test sees none
     unless it stubs its own (`live_snapshot` below), so no unit test reaches for a database through
     it; and one test's kept read never answers for the next."""
-    from services import live_projection
+    from services.numbers import live_projection
 
     live_projection.forget()
     if not request.node.get_closest_marker("integration"):
@@ -165,7 +165,7 @@ def no_live_projection(request, monkeypatch):
 def live_snapshot(monkeypatch):
     """`live_snapshot(players, as_of=...)` makes those the morning's stored projection
     (`live_projection.kept`): `players` are `live_projection.LivePlayer`s."""
-    from services import live_projection
+    from services.numbers import live_projection
 
     def apply(players, as_of=None):
         snapshot = live_projection.LiveSnapshot(
@@ -180,13 +180,13 @@ def live_snapshot(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_team_holds(request, monkeypatch):
-    """Every fill and lane plan reads the team's holds (services/steering.py). Outside the
+    """Every fill and lane plan reads the team's holds (services/moves/steering.py). Outside the
     database-backed suite a test sees none unless it stubs its own, so no unit test reaches
     for a database through them."""
     if request.node.get_closest_marker("integration"):
         yield
         return
-    from services import steering
+    from services.moves import steering
 
     async def none(team_id, today=None):
         return []
@@ -200,11 +200,11 @@ def no_team_holds(request, monkeypatch):
 @pytest.fixture(autouse=True)
 def no_kept_matchups():
     """The live matchup keeps its provider read per process for a few seconds
-    (services/matchup_hold.py); one test's must never answer for the next."""
+    (services/leagues/matchup_hold.py); one test's must never answer for the next."""
     import sys
 
     def clear():
-        module = sys.modules.get("services.matchup_hold")
+        module = sys.modules.get("services.leagues.matchup_hold")
         if module is not None:
             module.clear()
 
@@ -218,11 +218,11 @@ def no_kept_matchups():
 @pytest.fixture(autouse=True)
 def no_kept_overviews():
     """The teams overview keeps its answer, each team's week and each league's projection per
-    process (services/team_overview_service.py); one test's must never answer for the next."""
+    process (services/desks/team_overview_service.py); one test's must never answer for the next."""
     import sys
 
     def clear():
-        module = sys.modules.get("services.team_overview_service")
+        module = sys.modules.get("services.desks.team_overview_service")
         if module is not None:
             module.clear()
 
@@ -236,9 +236,9 @@ def no_kept_overviews():
 @pytest.fixture(autouse=True)
 def no_espn_pro_schedule(monkeypatch):
     """A per-game-day add limit counts the matchup's game days on ESPN's public pro schedule
-    (services/acquisitions.py). No test reads ESPN: the read answers None (no total, as when
+    (services/leagues/acquisitions.py). No test reads ESPN: the read answers None (no total, as when
     ESPN can't be read), unless a test stubs `espn_game_days` itself."""
-    from services import acquisitions
+    from services.leagues import acquisitions
 
     async def unread(year, sport=None):
         return None
@@ -253,12 +253,12 @@ def no_espn_pro_schedule(monkeypatch):
 @pytest.fixture(autouse=True)
 def no_roster_protections(request, monkeypatch):
     """Every add/drop, lane decision and drop suggestion reads the team's protected players
-    (services/roster_protection.py). Outside the database-backed suite a test sees none unless
+    (services/moves/roster_protection.py). Outside the database-backed suite a test sees none unless
     it stubs its own (`protect` below), so no unit test reaches for a database through them."""
     if request.node.get_closest_marker("integration"):
         yield
         return
-    from services import roster_protection
+    from services.moves import roster_protection
 
     async def none(team_id):
         return frozenset()
@@ -284,7 +284,7 @@ def no_roster_protections(request, monkeypatch):
 def protect(monkeypatch):
     """`protect({team_id: [espn ids]})` makes those players protected for the reads above (names
     for `for_team`/`for_teams` come from `names`, an ESPN id to name map, when given)."""
-    from services import roster_protection
+    from services.moves import roster_protection
 
     def apply(by_team, names=None, nba_ids=None):
         names, nba_ids = names or {}, nba_ids or {}
@@ -315,10 +315,10 @@ def protect(monkeypatch):
 @pytest.fixture(autouse=True)
 def one_readback(monkeypatch):
     """A write chain reads ESPN again while its read-back doesn't show the write yet
-    (services/write_readback.py), sleeping up to 5 s. A test reads back once unless it
+    (services/leagues/write_readback.py), sleeping up to 5 s. A test reads back once unless it
     sets its own `READBACK_DELAYS_S`, so a stubbed read queue sized for one read-back
     still fits and no test waits."""
-    from services import write_readback
+    from services.leagues import write_readback
 
     monkeypatch.setattr(write_readback, "READBACK_DELAYS_S", ())
     yield
@@ -328,7 +328,7 @@ def one_readback(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def no_checkin_stagger(monkeypatch):
-    """A check-in started soon after another waits for the prompt cache (services/ai/checkins.py
+    """A check-in started soon after another waits for the prompt cache (services/dime/checkins.py
     `_stagger`). No test waits: the stagger is 0 unless a test sets its own, and no leader carries
     over from the test before."""
     import sys
@@ -336,11 +336,11 @@ def no_checkin_stagger(monkeypatch):
     from core.settings import settings
 
     monkeypatch.setattr(settings, "autopilot_checkin_stagger_seconds", 0.0)
-    module = sys.modules.get("services.ai.checkins")
+    module = sys.modules.get("services.dime.checkins")
     if module is not None:
         module.reset_stagger()
     yield
-    module = sys.modules.get("services.ai.checkins")
+    module = sys.modules.get("services.dime.checkins")
     if module is not None:
         module.reset_stagger()
 
@@ -488,7 +488,7 @@ def freeze_post_midnight():
 # ---- ESPN's roster filter, for fakes of EspnService.fetch_league ----
 
 def espn_roster_filter(payload: dict, roster_for) -> dict:
-    """What ESPN answers to `rosterForTeamId` (services.espn_trim): the named teams keep
+    """What ESPN answers to `rosterForTeamId` (services.leagues.espn_trim): the named teams keep
     `roster`, every other team comes back without one."""
     if not roster_for:
         return payload

@@ -122,7 +122,7 @@ class Basketball(SportFacts):
         return resolve
 
     def player_ids(self, espn_ids: list[int]) -> dict[int, int]:
-        from services.providers.identity import nba_ids_by_espn_id
+        from services.leagues.providers.identity import nba_ids_by_espn_id
 
         return nba_ids_by_espn_id(espn_ids)
 
@@ -163,7 +163,7 @@ class Basketball(SportFacts):
         return {**{i: row for i, row in named.items() if row is not None}, **rows}
 
     def averages(self, ids: Sequence[int], days: Optional[int] = None) -> dict[int, Line]:
-        from services import player_lines_service
+        from services.nba import player_lines_service
 
         return dict(player_lines_service.averages(ids, days))
 

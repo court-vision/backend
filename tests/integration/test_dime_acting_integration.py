@@ -29,7 +29,8 @@ from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services.ai import acting, ai_settings, checkins, conversations, levels
+from services.dime import acting, ai_settings, checkins, conversations
+from services.moves import levels
 
 pytestmark = [pytest.mark.integration]
 

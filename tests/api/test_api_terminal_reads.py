@@ -1,5 +1,5 @@
 """
-What the terminal reads (services/terminal_reads.py) over the test app: `GET /v1/internal/terminal/{id}/...`
+What the terminal reads (services/desks/terminal_reads.py) over the test app: `GET /v1/internal/terminal/{id}/...`
 for a team, `GET /v1/terminal/...` outside one and `POST /v1/week/sample/terminal/...` for the demo. The
 week and the features service are stood in for. What is checked: what each command asks of the service,
 that its answer comes back, and that an ask out of shape reads nothing.
@@ -32,9 +32,9 @@ from schemas.team_activity import (
     TeamActivityData,
     TeamActivityResp,
 )
-from services import terminal_reads, week_desk
-from services.espn_service import PoolEntry
-from services.sample_week import desk as sample_desk
+from services.desks import terminal_reads, week_desk
+from services.leagues.espn_service import PoolEntry
+from services.desks.sample_week import desk as sample_desk
 from tests.features_standin import no_service, serve, whole
 
 BODY = {"week": {"matchup_period": 10, "days": [{"day_index": 0, "date": "2026-12-22", "day_type": "today"}]},

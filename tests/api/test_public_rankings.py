@@ -51,7 +51,7 @@ FAKE_CATEGORY_RESP = RankingsResp(
 
 def _patch_rankings(monkeypatch, response=FAKE_RANKINGS_RESP):
     """Stub RankingsService.get_rankings, returning a dict of the kwargs it was called with."""
-    from services import rankings_service
+    from services.nba import rankings_service
 
     captured = {}
 

@@ -13,14 +13,14 @@ from typing import Optional
 
 def from_file(path: Path):
     from schemas.app_map import AppMapUpload
-    from services.ai.app_map import LoadedMap
+    from services.dime.app_map import LoadedMap
 
     upload = AppMapUpload.model_validate(json.loads(path.read_text()))
     return LoadedMap(build=upload.build, crawled_at=upload.crawled_at, map=upload)
 
 
 async def from_database(build: Optional[str]):
-    from services.ai import app_map
+    from services.dime import app_map
 
     loaded = await app_map.load(build)
     if loaded is None:

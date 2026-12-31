@@ -12,7 +12,7 @@ import pytest
 from freezegun import freeze_time
 
 from cv_core.db.models.lineup_snapshots import LineupSnapshot, LineupSnapshotPlayer
-from services.lineup_snapshot_service import LineupSnapshotService
+from services.leagues.lineup_snapshot_service import LineupSnapshotService
 
 pytestmark = pytest.mark.integration
 

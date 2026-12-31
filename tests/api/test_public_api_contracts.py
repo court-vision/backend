@@ -19,7 +19,7 @@ from schemas.market import (
     PlayerProjectionResp,
 )
 from schemas.player import PlayerStatsResp
-from services.public_market_service import PublicMarketService
+from services.nba.public_market_service import PublicMarketService
 
 pytestmark = pytest.mark.api
 
@@ -32,13 +32,13 @@ def isolated_limits():
 
 
 @pytest.mark.parametrize("path,module,service,method", [
-    ("/v1/teams/BAD/schedule", "team_schedule_service", "TeamScheduleService", "get_team_schedule"),
-    ("/v1/teams/BAD/stats", "nba_team_stats_service", "NBATeamStatsService", "get_team_stats"),
-    ("/v1/teams/BAD/roster", "nba_team_roster_service", "NBATeamRosterService", "get_team_roster"),
-    ("/v1/teams/BAD/live-game", "nba_team_live_game_service", "NBATeamLiveGameService", "get_live_game"),
-    ("/v1/games/2026-03-01", "games_service", "GamesService", "get_games_on_date"),
-    ("/v1/ownership/trending", "ownership_service", "OwnershipService", "get_trending"),
-    ("/v1/analytics/breakout-streamers", "breakout_service", "BreakoutService", "get_breakout_candidates"),
+    ("/v1/teams/BAD/schedule", "nba.team_schedule_service", "TeamScheduleService", "get_team_schedule"),
+    ("/v1/teams/BAD/stats", "nba.nba_team_stats_service", "NBATeamStatsService", "get_team_stats"),
+    ("/v1/teams/BAD/roster", "nba.nba_team_roster_service", "NBATeamRosterService", "get_team_roster"),
+    ("/v1/teams/BAD/live-game", "nba.nba_team_live_game_service", "NBATeamLiveGameService", "get_live_game"),
+    ("/v1/games/2026-03-01", "nba.games_service", "GamesService", "get_games_on_date"),
+    ("/v1/ownership/trending", "nba.ownership_service", "OwnershipService", "get_trending"),
+    ("/v1/analytics/breakout-streamers", "numbers.breakout_service", "BreakoutService", "get_breakout_candidates"),
 ])
 @pytest.mark.parametrize("status,code,expected", [
     (ApiStatus.NOT_FOUND, None, 404),
@@ -60,7 +60,7 @@ def test_public_failures_use_http_statuses(client, app, monkeypatch, path, modul
 
 
 def test_player_stats_window_is_validated_and_passed_on(client, monkeypatch):
-    from services.player_service import PlayerService
+    from services.nba.player_service import PlayerService
 
     stub = AsyncMock(return_value=PlayerStatsResp(status=ApiStatus.SUCCESS, message="empty", data=None))
     monkeypatch.setattr(PlayerService, "get_player_stats", stub)

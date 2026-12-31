@@ -9,8 +9,8 @@ import inspect
 import pytest
 
 from schemas.common import FantasyProvider, LeagueInfo
-from services.lineup_planner import IR_STATUSES, OUT_STATUSES
-from services.providers import (
+from services.leagues.lineup_planner import IR_STATUSES, OUT_STATUSES
+from services.leagues.providers import (
     FantasyProviderAdapter,
     ProviderCapabilityMissing,
     RosterWriter,
@@ -18,9 +18,9 @@ from services.providers import (
     get_roster_writer,
     unavailable_message,
 )
-from services.providers import vocab
-from services.providers.adapters import EspnAdapter, YahooAdapter
-from services.providers.capabilities import ESPN_CAPABILITIES, YAHOO_CAPABILITIES, ProviderCapabilities
+from services.leagues.providers import vocab
+from services.leagues.providers.adapters import EspnAdapter, YahooAdapter
+from services.leagues.providers.capabilities import ESPN_CAPABILITIES, YAHOO_CAPABILITIES, ProviderCapabilities
 
 YAHOO = LeagueInfo(provider=FantasyProvider.YAHOO, league_id=1, team_name="Y", year=2027, yahoo_team_key="466.l.1.t.3")
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="E", year=2027)

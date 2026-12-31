@@ -13,7 +13,7 @@ from cv_core.errors import AppError, NotFoundError
 from db.models.ai_conversations import AiConversation, AiMemory
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services.ai import memory
+from services.dime import memory
 
 pytestmark = pytest.mark.integration
 

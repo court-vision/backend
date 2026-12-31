@@ -14,7 +14,7 @@ import pytest
 from db.base import db
 from db.models.ai_app_maps import AiAppMap
 from schemas.app_map import AppMapUpload
-from services.ai import app_map
+from services.dime import app_map
 
 pytestmark = [pytest.mark.integration]
 

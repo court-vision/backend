@@ -1,5 +1,5 @@
 """
-services/flow_emails.py: who hears what became of a pickup or a lane's decision. The team's
+services/moves/flow_emails.py: who hears what became of a pickup or a lane's decision. The team's
 query is stubbed, and the notification service stands in for itself.
 """
 
@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from schemas.scheduled_pickup import LaneNotice, PickupLane, PickupResult, ScheduledPickupPlayer
-from services import flow_emails
+from services.moves import flow_emails
 from tests.notifier_standin import stand_in
 
 WEMBY = ScheduledPickupPlayer(player_id=5104157, name="Victor Wembanyama", team="SAS", nba_player_id=1641705)

@@ -19,7 +19,7 @@ from core.http_cache import render_envelope, serve_cached
 from core.responses import respond
 from core.settings import settings
 from schemas.rankings import RankingsResp, RollingWindow
-from services.rankings_service import RankingsService
+from services.nba.rankings_service import RankingsService
 from services.scoring.resolver import resolve_scoring
 
 router = APIRouter(prefix="/rankings", tags=["Rankings"])

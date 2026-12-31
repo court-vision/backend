@@ -1,5 +1,5 @@
 """
-Signing in to the iPhone app (services/app_sign_in.py).
+Signing in to the iPhone app (services/accounts/app_sign_in.py).
 """
 
 from datetime import datetime

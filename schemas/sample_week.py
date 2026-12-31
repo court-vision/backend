@@ -1,4 +1,4 @@
-"""The sample week's asks (services/sample_week): the Week desk's own (schemas/week_desk.py), each with
+"""The sample week's asks (services/desks/sample_week): the Week desk's own (schemas/week_desk.py), each with
 what the visitor has sent in the demo so far.
 
 A real team's sends go to ESPN and its next read shows them. The demo has nowhere to send to, so the
@@ -171,7 +171,7 @@ class SampleWeekResp(BaseResponse):
 
 
 # ------------------------------- the terminal on the demo ------------------------------- #
-# The terminal pane's asks of the sample (services/sample_week/terminal.py), each a real team's own
+# The terminal pane's asks of the sample (services/desks/sample_week/terminal.py), each a real team's own
 # (schemas/team_week.py) with what was sent in the demo so far.
 
 Tz = Annotated[Optional[str], Field(default=None, max_length=TZ_MAX,
