@@ -895,7 +895,7 @@ async def _propose_move(args: ProposeMoveInput, ctx: ToolContext | None) -> dict
         raise AppError("AI_NO_CONVERSATION", "A move can only be proposed inside a conversation")
     team, league_info = await _owned(ctx, args.team_id)
     return await propose_move(ctx.user_id, ctx.conversation_id, team, league_info, args,
-                              shadow=ctx.shadow)
+                              shadow=ctx.shadow, by_dime=ctx.checkin_id is not None)
 
 
 async def _get_lineup(args: GetLineupInput, ctx: ToolContext | None) -> dict[str, Any]:

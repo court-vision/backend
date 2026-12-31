@@ -412,7 +412,8 @@ async def _send(team: Any, league_info: Any, row: Any, checkin: AiCheckin) -> tu
         return resp.message, resp.data.audit_id if resp.data else None
     if row.kind == proposals.SCHEDULED:
         req = SchedulePickupReq(add_player_id=row.add_player_id, drop_player_id=row.drop_player_id,
-                                scoring_period_id=row.scoring_period_id, proposal_id=row.id)
+                                scoring_period_id=row.scoring_period_id, proposal_id=row.id,
+                                start_over_idle=proposals.starts_over_idle(row))
         resp = await ScheduledPickupService.schedule(team, league_info, req, by_autopilot=True,
                                                      before_send=partial(proposals.name_pickup, *this_run))
         return resp.message, None

@@ -638,7 +638,7 @@ class TestProposeMove:
     def test_the_definition_takes_nba_ids_and_a_reason(self):
         tool = tools.AGENT_TOOLS[_APP - 3]
         assert tool["name"] == "propose_move" and tool["input_schema"]["additionalProperties"] is False
-        assert set(tool["input_schema"]["properties"]) == {"team_id", "add", "drop", "day", "reason"}
+        assert set(tool["input_schema"]["properties"]) == {"team_id", "add", "drop", "day", "bench", "reason"}
         assert tool["input_schema"]["required"] == ["team_id", "reason"]
         assert "propose_move" in tools.AGENT_TOOL_NAMES
 
@@ -649,8 +649,8 @@ class TestProposeMove:
             seen["owned"] = (ctx.user_id, team_id)
             return SimpleNamespace(team_id=team_id, league=None), SimpleNamespace(provider="espn")
 
-        async def propose(user_id, conversation_id, team, league_info, args, *, shadow=False):
-            seen["propose"] = (user_id, conversation_id, team.team_id, args)
+        async def propose(user_id, conversation_id, team, league_info, args, *, shadow=False, by_dime=False):
+            seen["propose"], seen["sent"] = (user_id, conversation_id, team.team_id, args), (shadow, by_dime)
             return {"proposal_id": 31, "chip": {"proposal_id": 31}}
         monkeypatch.setattr(tools, "_owned", owned)
         monkeypatch.setattr(tools, "propose_move", propose)
@@ -662,6 +662,12 @@ class TestProposeMove:
         assert (user_id, conversation_id, team_id) == (42, 9, 7)
         assert (args.add, args.drop, args.day, args.reason) == (1, 2, 3, "4 games")
         assert json.loads(out.content)["chip"] == {"proposal_id": 31}
+        assert seen["sent"] == (False, False)
+        # What Dime may send with nobody there: a check-in's own, and an ask the user timed, whose chips are live
+        for ctx, sent in ((tools.ToolContext(user_id=42, conversation_id=9, checkin_id=3), (True, True)),
+                          (tools.ToolContext(user_id=42, conversation_id=9, checkin_id=3, live_chips=True), (False, True))):
+            asyncio.run(tools.run_tool("propose_move", {"team_id": 7, "add": 1, "drop": 2, "day": 3, "reason": "4 games"}, ctx=ctx))
+            assert seen["sent"] == sent
 
     def test_it_needs_a_conversation_a_user_and_a_move(self, monkeypatch):
         async def owned(ctx, team_id):

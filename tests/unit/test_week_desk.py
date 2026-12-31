@@ -332,7 +332,8 @@ def test_the_facts_beside_the_week(desk):
     assert facts["history"][0]["day_of_matchup"] == 0 and desk.asked["history"] == [(7, 10)]
     assert facts["moves"][0]["transaction"] == {"pickup": {"player_id": NEW}, "drop_player_id": None}
     assert sent["choices"] == {"staged": {"1": {str(WEMBY): 11}}, "held": [], "drops": [], "mode": "espn",
-                               "view_day": None, "add": {"player": NEW, "drop": BENCH, "from": 2, "took": None}}
+                               "view_day": None, "add": {"player": NEW, "drop": BENCH, "from": 2, "bench": False,
+                                                        "took": None}}
     assert sent["look"] == {"add": None, "lane": 3, "matchup": True, "stats": None} and sent["act"] is None
 
 

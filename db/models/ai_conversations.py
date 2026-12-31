@@ -129,7 +129,8 @@ class AiProposal(BaseModel):
     `sent_at` and the write's `audit_id` (a transaction or lineup write) or `pickup_id` (a
     scheduled pickup); on an add or drop Dime sends itself those are there before the write goes
     out, while the chip is still proposed. A steering chip (`kind` steer, lane or cancel_pickup; migration 0043) holds
-    what applying it does in `action`, and is marked sent by the Week desk route that applied it."""
+    what applying it does in `action`, and is marked sent by the Week desk route that applied it. A scheduled chip's
+    `action` is how he joins a full lineup (`proposals.starts_over_idle`)."""
 
     id = BigAutoField(primary_key=True)
     user_id = ForeignKeyField(User, column_name="user_id", on_delete="CASCADE")
@@ -152,7 +153,9 @@ class AiProposal(BaseModel):
     summary = TextField()
     projection = BinaryJSONField(null=True)
     moves = BinaryJSONField(null=True)      # lineup chips: the slot moves, as the lineup write takes them
-    action = BinaryJSONField(null=True)     # steering chips: what applying it does (services/dime/steering.py)
+    # Steering chips: what applying it does (services/dime/steering.py). A scheduled pickup's: whether he starts
+    # over a starter with no game, when there is that to choose (proposals.starts_over_idle)
+    action = BinaryJSONField(null=True)
     state = TextField(default="proposed")
     expires_at = DateTimeField()
     created_at = DateTimeField(default=_now)

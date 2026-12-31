@@ -56,6 +56,7 @@ only ever moves a row that is still proposed.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from typing import TYPE_CHECKING, Any, Collection, Optional, Sequence
@@ -73,7 +74,7 @@ from schemas.ai import AiCancelPickupAction, AiLaneAction, AiSteerAction
 from schemas.common import ApiModel, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from cv_core import schedule_service
-from services.moves import day_plan, flagged_drops, roster_protection, steering
+from services.moves import automation_settings, day_plan, flagged_drops, roster_protection, steering
 from services.leagues.acquisitions import budget_block
 from services.dime import prices as ai_prices
 from services.dime.fantasy import MoveInput, ProjectMatchupInput, _first_open_day, _identities, project_matchup
@@ -133,6 +134,7 @@ class ProposeMoveInput(_Input):
     add: Optional[int] = Field(None, gt=0, description="NBA player_id to add")
     drop: Optional[int] = Field(None, gt=0, description="NBA player_id to drop")
     day: Optional[int] = Field(None, ge=0, le=13)
+    bench: bool = Field(False, description="A later day's pickup joins the bench of a full lineup")
     reason: str = Field(..., min_length=3, max_length=REASON_MAX)
 
     @model_validator(mode="after")
@@ -155,9 +157,13 @@ PROPOSE_MOVE: dict[str, Any] = {
         "has a roster spot, the league's add limits leave room -- and refuses what can't be made, "
         "saying why, so adjust and try again. A move for today goes to ESPN as a roster transaction "
         "when the user sends it; a move for a later day is scheduled and made before that day's "
-        "games. `reason` is your one-line case for the move, shown on the chip. Nothing is sent "
-        "until the user confirms it, so never say a move was made. Returns the proposal with the "
-        "server's projection of what it does to the matchup. Call project_matchup first so the "
+        "games. A scheduled player takes an open lineup spot; on a full lineup he starts over a starter with no "
+        "game that day, never over one who plays, and the answer's `start` says who sits (none: nobody has to, or "
+        "nobody can). ESPN carries that lineup into the days after, so the one who sat stays on the bench until "
+        "auto-lineup or the user moves him back; the user can untick it, and `bench` proposes it unticked. "
+        "`reason` is your one-line case for the move, shown on the chip. Nothing is sent until the "
+        "user confirms it, so never say a move was made. Returns the proposal with the server's projection"
+        " of what it does to the matchup. Call project_matchup first so the "
         "reason carries a number, and propose each move separately."
     ),
     "input_schema": {
@@ -168,6 +174,9 @@ PROPOSE_MOVE: dict[str, Any] = {
             "drop": {"type": "integer", "description": "NBA player_id to drop (on the roster)"},
             "day": {"type": "integer", "minimum": 0, "maximum": 13,
                     "description": "The matchup day the move is for (default: the first open day)"},
+            "bench": {"type": "boolean",
+                      "description": "For a later day with a full lineup: he joins the bench and nobody sits for him "
+                                     "(default false)"},
             "reason": {"type": "string", "maxLength": REASON_MAX,
                        "description": "One line on why, with the number behind it, e.g. "
                                       "'4 games left at 2.4 blocks; puts you ahead in blocks'"},
@@ -500,6 +509,7 @@ def view_of(row: Any, now: datetime) -> dict[str, Any]:
         "add": _player_view(row.add_nba_id, row.add_name, row.add_team) if row.add_player_id is not None else None,
         "drop": _player_view(row.drop_nba_id, row.drop_name, row.drop_team) if row.drop_player_id is not None else None,
         "moves": _moves_view(row),
+        "start": _model_players(_start_of(row)),
         "summary": row.summary,
         "reason": row.reason,
         "projection": row.projection,
@@ -522,6 +532,7 @@ def chip_of(row: Any, now: datetime) -> dict[str, Any]:
         "add": _player_chip(row.add_player_id, row.add_nba_id, row.add_name, row.add_team),
         "drop": _player_chip(row.drop_player_id, row.drop_nba_id, row.drop_name, row.drop_team),
         "moves": list(row.moves or []),
+        "start": _start_of(row),
         "summary": row.summary,
         "reason": row.reason,
         "change": projection.get("change"),
@@ -533,6 +544,19 @@ def chip_of(row: Any, now: datetime) -> dict[str, Any]:
         "lane": _action(row, LANE, AiLaneAction),
         "pickup": _action(row, CANCEL_PICKUP, AiCancelPickupAction),
     }
+
+
+def starts_over_idle(row: Any) -> bool:
+    """Whether a scheduled chip's player starts over a starter with no game when his day's lineup is full: only
+    when the chip says so (`start`)."""
+    return row.kind == SCHEDULED and bool((row.action or {}).get("start_over_idle"))
+
+
+def _start_of(row: Any) -> Optional[dict[str, Any]]:
+    """The choice a scheduled chip offers (an `AiPickupStart`), when there is one."""
+    if row.kind != SCHEDULED or not row.action:
+        return None
+    return {"over": row.action.get("over"), "bench": not starts_over_idle(row)}
 
 
 def _action(row: Any, kind: str, says: type[ApiModel]) -> Optional[dict[str, Any]]:
@@ -680,13 +704,36 @@ async def _board(team: Any, league_info: LeagueInfo, scoring_period_id: Optional
 # ------------------------------- propose_move ------------------------------- #
 
 
+def _auto_lineup(user_id: int, team_id: int) -> bool:
+    return automation_settings.read([user_id]).of(user_id, team_id).auto_lineup
+
+
+async def _start(team: Any, add: _Who, drop: Optional[_Who], nba_date: date, *, bench: bool) -> Optional[dict[str, Any]]:
+    """The choice a scheduled chip offers, for the row's `action`: his day's lineup is full as the Week desk sees
+    it now, and he can start over a starter with no game (`over`, none when others only shift). None when there
+    is nothing to choose, or the desk can't say: then he takes an open spot or joins the bench."""
+    from services.desks import week_desk  # it plans chips with this module
+    try:
+        plan = await week_desk.pickup_plan(team, add.espn_id, drop.espn_id if drop else None, nba_date, bench=bench)
+    except Exception as exc:
+        log.warning("ai_proposal_start_unavailable", team_id=team.team_id, error=str(exc))
+        return None
+    if plan is None or not plan["choice"]:
+        return None
+    sits = plan["over"]
+    who = sits["who"] if sits else None
+    over = _player_chip(who["espnId"], who["nbaId"], who["name"], sits["team"]) if sits and who else None
+    return {"start_over_idle": not bench, "over": over}
+
+
 async def propose_move(user_id: int, conversation_id: int, team: Any, league_info: LeagueInfo,
                        args: ProposeMoveInput, now: Optional[datetime] = None, *,
-                       shadow: bool = False) -> dict[str, Any]:
+                       shadow: bool = False, by_dime: bool = False) -> dict[str, Any]:
     """Check the move and store it; returns the model's view of the proposal, with the frontend's
     chip under `CHIP_KEY` for the turn loop to lift off. Raises `AppError` (which the tool runner
     hands the model as a readable refusal) for a move that can't be made. `shadow` (a check-in's
-    proposal) stores it checked the same way, as what Dime would have done, never sendable."""
+    proposal) stores it checked the same way, as what Dime would have done, never sendable. `by_dime`:
+    Dime may send it with nobody there, as in a check-in and in an ask the user timed."""
     now = now or datetime.now(timezone.utc)
     state = await _board(team, league_info)
 
@@ -745,17 +792,31 @@ async def propose_move(user_id: int, conversation_id: int, team: Any, league_inf
 
     # The server's own projection of the move; a failure here is a note, never a refusal
     projection: Optional[dict[str, Any]] = None
-    try:
-        out = await project_matchup(user_id, team, league_info,
-                                    ProjectMatchupInput(team_id=team.team_id,
-                                                        moves=[MoveInput(add=args.add, drop=args.drop, day=day)]), now,
-                                    caller="propose_move")
-        if out.get("before") is not None:
-            projection = {"scoring": out["scoring"], "before": out["before"], "after": out["after"],
-                          "change": out["change"]}
-    except Exception as exc:
-        log.warning("ai_proposal_projection_unavailable", team_id=team.team_id, error=str(exc))
-        notes.append("The matchup projection for this move is unavailable; the chip shows no change.")
+
+    async def projected() -> None:
+        nonlocal projection
+        try:
+            out = await project_matchup(user_id, team, league_info,
+                                        ProjectMatchupInput(team_id=team.team_id,
+                                                            moves=[MoveInput(add=args.add, drop=args.drop, day=day)]),
+                                        now, caller="propose_move")
+            if out.get("before") is not None:
+                projection = {"scoring": out["scoring"], "before": out["before"], "after": out["after"],
+                              "change": out["change"]}
+        except Exception as exc:
+            log.warning("ai_proposal_projection_unavailable", team_id=team.team_id, error=str(exc))
+            notes.append("The matchup projection for this move is unavailable; the chip shows no change.")
+
+    action: Optional[dict[str, Any]] = None
+    if kind == SCHEDULED and add is not None:
+        # What Dime sends by itself sits nobody without auto-lineup, which would start him again
+        bench = args.bench or (by_dime and not await run_db("ai.auto_lineup", _auto_lineup, user_id, team.team_id))
+        action, _ = await asyncio.gather(_start(team, add, drop, nba_date, bench=bench), projected())
+        if action is not None and bench and projection is not None:
+            notes.append("The matchup projection counts his game that day, which a player on the bench doesn't score; "
+                         "the chip shows no change.")
+    else:
+        await projected()
 
     expires = await run_db("ai.proposal_expiry", lambda d: expires_at_for(kind, d, _first_tip(d), now), nba_date)
     row = await _insert(
@@ -767,7 +828,8 @@ async def propose_move(user_id: int, conversation_id: int, team: Any, league_inf
         drop_name=drop.name if drop else None, drop_team=drop.team if drop else None,
         reason=args.reason.strip(),
         summary=summary_of(kind, add.name if add else None, drop.name if drop else None, nba_date, shadow),
-        projection=projection, state=SHADOW if shadow else PROPOSED, expires_at=expires, created_at=now, updated_at=now,
+        projection=projection, action=action, state=SHADOW if shadow else PROPOSED, expires_at=expires,
+        created_at=now, updated_at=now,
     )
     log.info("ai_proposal_created", proposal_id=row.id, team_id=team.team_id, kind=kind, day=day,
              add=add.espn_id if add else None, drop=drop.espn_id if drop else None, conversation_id=conversation_id,
