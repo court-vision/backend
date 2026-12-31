@@ -29,7 +29,7 @@ from services import draft_board_engine as engine
 from services import draft_live
 from services import optimizer_client as oc
 from services.draft_board_service import BoardSession, DraftBoardService, _Picks, _Priors, _SeasonReads
-from services.draft_in_season import DatedWeek
+from services.draft_in_season import DatedWeek, LiveInjury
 from services.fantasy_weeks import SampleWeek
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
@@ -129,7 +129,7 @@ def in_season() -> engine.BoardFacts:
     """Dec 11: Wemby four games in, today's injury report, and this morning's stored boards."""
     return facts(_SeasonReads(
         first_day=TODAY, rows=[row(WEMBY, "Victor Wembanyama", 58.0, "SAS", pts=28.0, reb=12.0)],
-        as_of=date(2026, 12, 10), injuries={GUARD: "DAY_TO_DAY"},
+        as_of=date(2026, 12, 10), injuries={GUARD: LiveInjury("DAY_TO_DAY", "Ankle"), WEMBY: LiveInjury("OUT", "Knee", date(2026, 12, 20))},
         calendar=facts().calendar,
     ), stored_ranks())
 
@@ -289,7 +289,7 @@ def test_in_season_the_request_carries_this_season_and_today():
 
     json.dumps(body, allow_nan=False)
     assert body["first_day"] == "2026-12-11"
-    assert body["live_injury"] == {str(GUARD): "DAY_TO_DAY"}
+    assert body["live_injury"] == {str(GUARD): "DAY_TO_DAY", str(WEMBY): "OUT"}
     [season] = body["season_rows"]
     assert (season["player_id"], season["gp"], season["fpts_avg"], season["team"]) == (WEMBY, 60, 58.0, "SAS")
     assert season["line"]["pts"] == 28.0
@@ -393,7 +393,7 @@ def test_in_season_the_rows_carry_the_stored_boards_and_a_reason():
     # ESPN's rank and auction value this morning, with the day the rank became it
     assert (wemby.market_rank, wemby.auction_value, wemby.espn_rank_since) == (1, 65.0, date(2026, 12, 9))
     assert (wemby.move_1d, wemby.move_7d) == (1, 6)
-    assert wemby.rank_reason == "Out until about Dec 20"
+    assert wemby.rank_reason == "Out until about Dec 20 (ESPN's estimate): Knee"
     assert (wemby.value_source, wemby.season_gp, wemby.season_fpts_avg) == ("live", 4, 58.0)
     # the live projection's line is this season's, whatever season the baseline was
     assert by_id[GUARD].value_season is None and by_id[GUARD].espn_rank_since_first_stored is True
@@ -401,7 +401,7 @@ def test_in_season_the_rows_carry_the_stored_boards_and_a_reason():
     assert [r.player_id for r in resp.data] == [WEMBY, GUARD, ROOKIE]
     season = resp.meta.in_season
     assert (season.games_from, season.model, season.live_as_of, season.live) == (TODAY, "three-part-1", TODAY, 2)
-    assert (season.season_as_of, season.injured, season.blended) == (date(2026, 12, 10), 1, 1)
+    assert (season.season_as_of, season.injured, season.blended) == (date(2026, 12, 10), 2, 1)
     assert resp.meta.live_ranks.board == "points" and resp.meta.live_ranks.espn_as_of == TODAY
 
 
