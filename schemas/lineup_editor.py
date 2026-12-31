@@ -220,6 +220,9 @@ class ApplyLineupMovesData(ApiModel):
     lineup: LineupState                          # the board re-read after the write
     applied_moves: list[LineupMoveResult]
     verified: bool                               # every move confirmed by the re-read
+    # The day the moves to or from IR count from, when that is after the lineup's: sent once the day's games have started,
+    # they are tomorrow's, and `lineup` doesn't have them
+    ir_counts_from: Optional[str] = None
     audit_id: Optional[int] = None
 
 
@@ -277,7 +280,8 @@ class DaySent(ApiModel):
     scoring_period_id: int
     outcome: DayOutcome
     lineup: Optional[LineupState] = None         # a day that was sent: its board, read again after the write
-    verified: bool = False                       # that board shows every move
+    verified: bool = False                       # that board shows every move, or tomorrow's those of `ir_counts_from`
+    ir_counts_from: Optional[str] = None         # as `ApplyLineupMovesData`'s
     refusal: Optional[DayRefusal] = None         # waits and refused
 
 

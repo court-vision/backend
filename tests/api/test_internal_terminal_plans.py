@@ -150,7 +150,7 @@ def writes(monkeypatch):
     """The three write paths a send makes its write through. `.made` is what each was asked;
     `.fails` an error the next one raises, `.answers` a failure it answers instead; `.verified`
     whether ESPN's read after it shows it."""
-    seen = SimpleNamespace(made=[], fails=None, answers=None, verified=True)
+    seen = SimpleNamespace(made=[], fails=None, answers=None, verified=True, ir_counts_from=None)
 
     def made(kind, req):
         seen.made.append((kind, req.model_dump(exclude_none=True)))
@@ -158,7 +158,8 @@ def writes(monkeypatch):
             raise seen.fails
         if seen.answers is not None:
             return SimpleNamespace(status=seen.answers[0], message=seen.answers[1], data=None)
-        return SimpleNamespace(status=ApiStatus.SUCCESS, message="sent", data=SimpleNamespace(verified=seen.verified))
+        return SimpleNamespace(status=ApiStatus.SUCCESS, message="sent",
+                               data=SimpleNamespace(verified=seen.verified, ir_counts_from=seen.ir_counts_from))
 
     async def lineup(team, league_info, req, **kw):
         return made("lineup", req)
@@ -321,6 +322,13 @@ def test_a_send_plans_again_and_makes_the_fresh_write(authed_client, owned, week
         "expected_scoring_period_id": 61, "roster_version": "v2"})]
     assert week.reads == ["lineup", "lineup"]
     gone(send(authed_client, p["id"]))                          # a send uses its plan up
+
+
+@pytest.mark.api
+def test_a_move_to_ir_in_the_evening_says_from_when_it_counts(authed_client, owned, week, planner, writes):
+    writes.ir_counts_from = "2026-12-24"
+    p = plan(authed_client, SWAP)
+    assert sent(authed_client, p["id"]) == (True, "ESPN has it, and the move to or from IR counts from Thu Dec 24")
 
 
 @pytest.mark.api

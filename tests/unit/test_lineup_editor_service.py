@@ -13,7 +13,7 @@ branches on.
 """
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 
 import httpx
@@ -506,6 +506,102 @@ def test_the_same_moves_again_are_a_new_write(harness):
     first, second = (call["idempotency_key"] for call in harness.writer_calls)
     assert first != second and first.rsplit(":", 1)[0] == second.rsplit(":", 1)[0]
     assert [audit["key"] for audit in harness.audits] == [first, second]
+
+
+# ---- to and from IR, once the day's games have started -------------------------------------
+
+
+EVENING, MORNING = datetime(2026, 10, 20, 23, 30, tzinfo=timezone.utc), datetime(2026, 10, 20, 15, tzinfo=timezone.utc)
+TO_IR = [(8, UT, IR)]
+WEDNESDAY = "2026-10-21"
+
+
+@pytest.fixture
+def evening(harness, monkeypatch):
+    """After the 7 PM ET tip, in a league with a seat on IR: a player who is out holds the one UT seat."""
+    monkeypatch.setattr(svc, "_now", lambda: EVENING)
+
+    def on(*slots, period=12, **kw):
+        out, guard, *more = slots
+        assert not more
+        return state([player(8, out, [PG, UT, BE, IR], status="OUT"), player(11, guard, [PG, G, UT, BE, IR])],
+                     period=period, **kw).model_copy(update={"slot_counts": {**COUNTS, "13": 1}, "final_scoring_period_id": 160})
+    harness.on = on
+    return harness
+
+
+def to_ir(moves=TO_IR, **kw):
+    return asyncio.run(svc.LineupEditorService.apply_manual(TEAM, LEAGUE, manual(moves, **kw)))
+
+
+@pytest.mark.unit
+def test_a_move_to_ir_after_the_first_tip_is_looked_for_on_tomorrows_board(evening):
+    evening.reads = [evening.on(UT, BE), evening.on(IR, BE, period=13), evening.on(UT, BE, version="v2")]
+    resp = to_ir()
+    assert evening.read_periods == [12, 13, None]
+    assert resp.data.verified and resp.data.ir_counts_from == WEDNESDAY and evening.updates == [(1, "applied", 200, None)]
+    assert resp.data.lineup.roster_version == "v2"          # today's board, for the page that asked
+    assert resp.message == "1 move(s) sent to ESPN, IR counts from Wed Oct 21"
+
+
+@pytest.mark.unit
+def test_one_that_espn_still_took_for_today_says_nothing_of_tomorrow(evening):
+    evening.reads = [evening.on(UT, BE), evening.on(IR, BE, period=13), evening.on(IR, BE)]
+    data = to_ir().data
+    assert data.verified and data.ir_counts_from is None
+
+
+@pytest.mark.unit
+def test_one_before_the_tip_or_on_a_later_day_is_like_any_other(evening, monkeypatch):
+    evening.reads = [evening.on(UT, BE, period=14, current=12), evening.on(IR, BE, period=14, current=12)]
+    later = to_ir(period=14).data
+    monkeypatch.setattr(svc, "_now", lambda: MORNING)
+    evening.reads = [evening.on(UT, BE), evening.on(IR, UT)]
+    today = to_ir([(8, UT, IR), (11, BE, UT)]).data
+    assert evening.read_periods == [14, 14, 12, None]
+    assert later.verified and today.verified and later.ir_counts_from is None and today.ir_counts_from is None
+
+
+@pytest.mark.unit
+def test_nobody_is_sent_into_the_seat_of_one_who_goes_to_ir_tomorrow(evening):
+    """ESPN answered such a send with "Too many players in the UTIL slot (maximum 3)" (2026-12-31)."""
+    evening.reads = [evening.on(UT, BE)]
+    with pytest.raises(svc.RosterMoveInvalid) as err:
+        to_ir([(8, UT, IR), (11, BE, UT)])
+    assert err.value.data["errors"] == [{"player_id": 8, "code": "IR_FROM_TOMORROW", "message": (
+        "Today's games have started, so P8 goes to IR from Wed Oct 21 and has the UT seat until then: bench him first")}]
+    assert evening.writer_calls == []
+
+
+@pytest.mark.unit
+def test_the_other_moves_of_the_send_have_to_show_today(evening):
+    """The bench guard to an open G counts tonight. Where today's board doesn't have him there, the send isn't confirmed."""
+    both = [(8, UT, IR), (11, BE, G)]
+    counts = {"slot_counts": {"11": 1, "12": 1, "5": 1, "13": 1}}
+    def on(*slots, **kw):
+        return evening.on(*slots, **kw).model_copy(update=counts)
+    evening.reads = [on(UT, BE), on(IR, BE, period=13), on(UT, G)]      # tomorrow has a lineup of its own
+    made = to_ir(both).data
+    evening.reads = [on(UT, BE), on(IR, G, period=13), on(UT, BE)]
+    lacking = to_ir(both).data
+    assert (made.verified, made.ir_counts_from) == (True, WEDNESDAY)
+    assert (lacking.verified, lacking.ir_counts_from) == (False, WEDNESDAY)
+
+
+@pytest.mark.unit
+def test_todays_board_unread_after_it_gives_back_the_one_from_before(evening):
+    evening.reads = [evening.on(UT, BE), evening.on(IR, BE, period=13), ServiceUnavailableError("ESPN_DOWN", "down")]
+    data = to_ir().data
+    assert data.verified and data.ir_counts_from == WEDNESDAY
+    assert data.lineup.roster_version == "v1" and data.lineup.fetched_at == "valued"
+
+
+@pytest.mark.unit
+def test_one_with_no_answer_is_asked_for_on_tomorrows_board_too(evening):
+    evening.writer = [FantasyWriterUnavailable("down")]
+    evening.reads = [evening.on(UT, BE), evening.on(IR, BE, period=13), evening.on(UT, BE)]
+    assert to_ir().data.verified and evening.read_periods == [12, 13, None]
+    assert evening.updates[0][1] == "applied"
 
 
 # ---- evaluate ---------------------------------------------------------------------------

@@ -27,10 +27,9 @@ behave the same (James, 2026-10-23).
 
 from __future__ import annotations
 
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Awaitable, Callable, Collection, Optional
 
-from cv_core.nba_calendar import EASTERN
 from cv_core.errors import AppError
 from cv_core.logging import get_logger
 from core.settings import settings
@@ -53,6 +52,7 @@ from services.moves.lineup_editor_service import (
 from services.leagues.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
 from services.moves import move_door
 from services.moves.move_door import By, RosterWriteBlocked, Transaction
+from services.moves.next_day import day_label, next_day_period
 from services.leagues.providers import get_provider_adapter, provider_name, unavailable_message
 
 log = get_logger("roster_transaction")
@@ -99,28 +99,6 @@ def _scheduled_drop(team_id: int, player_id: int):
             .where((Row.team == team_id) & (Row.status == "pending") & (Row.drop_player_id == player_id))
             .order_by(Row.nba_date, Row.id)
             .first())
-
-
-def _day_label(d: date) -> str:
-    return f"{d:%a %b} {d.day}"
-
-
-def next_day_period(state: LineupState, now: datetime) -> Optional[int]:
-    """Tomorrow's ESPN day when a move sent at `now` may count from it, else None (today).
-    ESPN takes a transaction made after the day's first tip-off as next-day business (the
-    scheduled pickup executor's swap the day before relies on it). Right at the tip ESPN may
-    still take it for today, so the day it counts from is read off ESPN's boards after the
-    write (`apply`). None too on a day without games, before the tip, on the season's last
-    day, which has no tomorrow, and when ESPN reports no last day: tomorrow's board can't
-    then be read to check the move."""
-    if not state.nba_date or not state.first_game_time_et or state.scoring_period_id is None:
-        return None
-    final = state.final_scoring_period_id
-    if final is None or state.scoring_period_id >= final:
-        return None
-    tip = EASTERN.localize(datetime.combine(date.fromisoformat(state.nba_date),
-                                            time.fromisoformat(state.first_game_time_et)))
-    return state.scoring_period_id + 1 if now >= tip else None
 
 
 def _player(player_id: int, name: str, team: str) -> RosterTransactionPlayer:
@@ -178,7 +156,7 @@ class RosterTransactionService:
             pickup = await run_db("txn.scheduled_drop", _scheduled_drop, team.team_id, drop)
             if pickup is not None:
                 raise _invalid("drop_is_scheduled", f"{holder.name} is already being dropped for {pickup.add_name} "
-                                                    f"on {_day_label(pickup.nba_date)} — cancel that pickup to "
+                                                    f"on {day_label(pickup.nba_date)} — cancel that pickup to "
                                                     "drop them now", drop)
 
         if req.proposal_id is not None:
@@ -228,7 +206,7 @@ class RosterTransactionService:
         return RosterTransactionResp(
             status=ApiStatus.SUCCESS,
             message=", ".join(parts) + f" — sent to {provider_name(league_info.provider)}"
-                    + (f", counts from {_day_label(counts_from)}" if counts_from > today else "")
+                    + (f", counts from {day_label(counts_from)}" if counts_from > today else "")
                     + ("" if verified else ", not yet confirmed"),
             data=RosterTransactionData(lineup=fresh, added=added, dropped=dropped, verified=verified,
                                        audit_id=audit_id, scoring_period_id=fresh.scoring_period_id,

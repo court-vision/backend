@@ -34,6 +34,7 @@ from typing import Any, Awaitable, Callable, ClassVar, Iterator, Mapping, NamedT
 
 from cv_core.errors import ConflictError, ProviderAuthError, ServiceUnavailableError
 from cv_core.logging import get_logger
+from cv_core.sports import sport_of
 from db.base import run_db
 from schemas.common import LeagueInfo
 from schemas.lineup_editor import LineupState
@@ -101,6 +102,9 @@ class SlotMoves:
 
     kind: ClassVar[str] = "lineup"
     moves: Sequence[SlotMove]
+    # The ESPN day a move to or from IR shows on, when that isn't the board's (services/moves/next_day.py). They alone are
+    # looked for there: ESPN takes the moves of one send whole or not at all, and that day may have a lineup of its own
+    ir_shows_on: Optional[int] = None
 
     def logged(self) -> list[dict[str, Any]]:
         return [{"player_id": m.player_id, "from_slot_id": m.from_slot_id, "to_slot_id": m.to_slot_id,
@@ -115,12 +119,18 @@ class SlotMoves:
 
     def day(self, state: LineupState) -> Optional[int]:
         """The ESPN day it shows on; None: today, whichever that is by then."""
-        return state.scoring_period_id if state.future else None
+        return self.ir_shows_on or (state.scoring_period_id if state.future else None)
 
     def day_unanswered(self, state: LineupState) -> Optional[int]:
         # Today too is asked for by its number: once ESPN's day has turned that read is refused, while the plain one
         # would be the next day's lineup, which says nothing about this write
-        return state.scoring_period_id
+        return self.ir_shows_on or state.scoring_period_id
+
+    def is_on(self, board: LineupState) -> bool:
+        """Whether that day's board has them."""
+        ir = sport_of(board).ir_slot_id
+        return shows(board, [m for m in self.logged()
+                             if self.ir_shows_on is None or ir in (m["from_slot_id"], m["to_slot_id"])])
 
     async def allowed(self, team_id: int) -> None:
         pass
@@ -159,6 +169,9 @@ class Transaction:
 
     def day_unanswered(self, state: LineupState) -> Optional[int]:
         return self.shows_on
+
+    def is_on(self, board: LineupState) -> bool:
+        return shows(board, self.logged())
 
     async def allowed(self, team_id: int) -> None:
         """Raises when the user protects the player it drops, and when that can't be read."""
@@ -284,9 +297,6 @@ async def send(move: Move, by: By, state: LineupState, *,
         return get_provider_adapter(provider).read_lineup(team_id, by.league_info, fallback_slot_counts=by.roster_slots,
                                                           scoring_period_id=day)
 
-    def is_shown(board: LineupState) -> bool:
-        return shows(board, moves)
-
     try:
         await move.allowed(team_id)
         if before_send is not None:
@@ -312,7 +322,7 @@ async def send(move: Move, by: By, state: LineupState, *,
         except FantasyWriterUnavailable as exc:
             move.taken(team_id)         # it may have been
             try:
-                found = await after_no_answer(exc, lambda: read(move.day_unanswered(state)), is_shown)
+                found = await after_no_answer(exc, lambda: read(move.day_unanswered(state)), move.is_on)
             except asyncio.CancelledError:
                 await settle("failed", exc.espn_status, MAY_BE_MADE)
                 raise
@@ -325,7 +335,7 @@ async def send(move: Move, by: By, state: LineupState, *,
         move.taken(team_id)
         try:
             await run_db("move.took", _took, log_id, result.espn_status)
-            board, shown, reads = await read_until_shown(lambda: read(move.day(state)), is_shown)
+            board, shown, reads = await read_until_shown(lambda: read(move.day(state)), move.is_on)
         except asyncio.CancelledError:
             # Dime's turn timing out, or a shutdown, while waiting for the move to show. ESPN took it: the row says so first
             await settle("applied_unverified", result.espn_status, "verify_read_cancelled")

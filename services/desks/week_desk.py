@@ -115,6 +115,7 @@ from services.numbers.fantasy_client import dumped
 from services.moves.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
 from services.desks.matchup_service import MatchupService
 from services.desks.past_week_service import NOT_FINISHED, NOT_STORED, PastWeekService
+from services.moves.next_day import day_label
 from services.moves.roster_protection import RosterProtectionService
 from services.moves.roster_transaction_service import RosterTransactionService
 from services.moves.scheduled_pickup_service import ScheduledPickupService
@@ -977,6 +978,10 @@ def _why_not(code: str, message: str, data: Optional[Mapping[str, Any]], stale: 
     return (errors[0].get("message") if errors else None) or message
 
 
+def _ir_later(day: Optional[str]) -> str:
+    return f", and the move to or from IR counts from {day_label(day)}" if day else ""
+
+
 async def _make_lineups(team: OwnedTeamContext, league_info: LeagueInfo, write: WriteLineups,
                         plan: Mapping[str, Any]) -> tuple[bool, str]:
     """Several days' lineups in one send. The first that isn't made ends it, and the sentence names the days ESPN has
@@ -998,7 +1003,8 @@ async def _make_lineups(team: OwnedTeamContext, league_info: LeagueInfo, write: 
     unseen = [name for name, day in days if day.outcome == "sent" and not day.verified]
     if unseen:
         return True, f"{', '.join(unseen)}: {UNSEEN}"
-    return True, "ESPN has them" if len(made) > 1 else SEEN_LINEUP
+    return True, ("ESPN has them" if len(made) > 1 else SEEN_LINEUP) + "".join(
+        _ir_later(day.ir_counts_from) for _, day in days)
 
 
 async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: PlanWrite,
@@ -1037,7 +1043,9 @@ async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: PlanWrit
         return True, "called off: nothing goes to ESPN"
     if resp.data is None or not resp.data.verified:
         return True, UNSEEN
-    return True, SEEN_LINEUP if isinstance(write, WriteLineup) else SEEN_ROSTER
+    if isinstance(write, WriteLineup):
+        return True, SEEN_LINEUP + _ir_later(getattr(resp.data, "ir_counts_from", None))
+    return True, SEEN_ROSTER
 
 
 async def _send(team: OwnedTeamContext, kept: Mapping[str, Any]) -> tuple[bool, str]:
