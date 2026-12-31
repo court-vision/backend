@@ -7,6 +7,7 @@ backend/migrations/ is the single source of truth for the shared database
 
 from pathlib import Path
 
+import psycopg2
 from yoyo import get_backend, read_migrations
 from yoyo.connections import parse_uri
 from yoyo.exceptions import LockTimeout
@@ -65,7 +66,7 @@ def _only_one(backend) -> None:
 
 
 def apply_migrations(database_url: str) -> list[str]:
-    """Bring the database schema up to date. Returns the ids applied this call."""
+    """Bring the database schema up to date, and see that the service can work on it. Returns the ids applied this call."""
     migrations = read_migrations(str(MIGRATIONS_DIR))
 
     with get_backend(_with_lock_timeout(database_url)) as backend:
@@ -82,7 +83,17 @@ def apply_migrations(database_url: str) -> list[str]:
     applied = [m.id for m in pending]
     if applied:
         log.info("migrations_applied", ids=applied)
+    _opens_as_the_service(database_url)
     return applied
+
+
+def _opens_as_the_service(database_url: str) -> None:
+    """One connection as the app opens them, in its role. The migrations run as the login itself, and Railway only asks a new
+    build whether it answers (/ping), so a build that can't take its role would go live and then fail every request. This
+    raises instead: the build doesn't start, and the one before it goes on."""
+    from .base import OPTIONS
+
+    psycopg2.connect(database_url, connect_timeout=10, options=OPTIONS).close()
 
 
 def _predates_migrations(backend) -> bool:

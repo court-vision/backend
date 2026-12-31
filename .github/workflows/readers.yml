@@ -7,7 +7,7 @@ on:
     paths: ["migrations/**", ".github/workflows/readers.yml"]
 
 concurrency:
-  group: readers-${{ github.head_ref }}
+  group: readers-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
