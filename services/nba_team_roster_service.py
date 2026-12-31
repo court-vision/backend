@@ -54,14 +54,15 @@ class NBATeamRosterService:
             latest_date = max(s.as_of_date for s in season_stats)
             player_ids = {s.player_id for s in season_stats}
 
-            injury_map: dict[int, str] = {}
+            injury_map: dict[int, PlayerInjury] = {}
             if player_ids:
                 for injury in PlayerInjury.get_injured_players():
                     if injury.player_id in player_ids:
-                        injury_map[injury.player_id] = injury.status
+                        injury_map[injury.player_id] = injury
 
             players = []
             for s in season_stats:
+                hurt = injury_map.get(s.player_id)
                 gp = s.gp or 1  # guard against division by zero
                 fg_pct = (s.fgm / s.fga) if s.fga and s.fga > 0 else None
                 fg3_pct = (s.fg3m / s.fg3a) if s.fg3a and s.fg3a > 0 else None
@@ -83,7 +84,8 @@ class NBATeamRosterService:
                         fg_pct=round(fg_pct, 3) if fg_pct is not None else None,
                         fg3_pct=round(fg3_pct, 3) if fg3_pct is not None else None,
                         ft_pct=round(ft_pct, 3) if ft_pct is not None else None,
-                        injury_status=injury_map.get(s.player_id),
+                        injury_status=hurt.status if hurt else None,
+                        expected_return=hurt.expected_return if hurt else None,
                     )
                 )
 

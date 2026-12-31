@@ -19,9 +19,11 @@ from cv_core.db.models.nba.daily_rankings import (
     SOURCE_ESPN,
     DailyRanking,
 )
+from cv_core.db.models.nba.player_injuries import PlayerInjury
 from cv_core.db.models.nba.player_profiles import PlayerProfile
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
+from cv_core.nba_calendar import nba_date_et
 from services.live_rankings_service import LiveRankingsService
 
 pytestmark = pytest.mark.integration
@@ -109,6 +111,17 @@ def test_the_board_is_this_mornings_with_each_move_and_espn_beside_it(players):
     assert (star.name, star.team, star.position) == ("Steady Star", "DEN", "C")
     assert (star.games, star.season_gp, star.injury_status) == (58.5, 12, "DTD")
     assert (guard.team, guard.injury_status, big.team, big.position) == (None, None, None, None)
+
+
+def test_a_flagged_player_has_the_day_he_is_expected_back(players):
+    a_week_of_boards()
+    back = date(2027, 3, 2)
+    for pid in (STAR, GUARD):
+        PlayerInjury.upsert_injury(pid, nba_date_et(), "Out", injury_type="Ankle", expected_return=back)
+
+    # Hurt since the board was built: its flag says he plays, so no day stands beside it
+    assert {p.player_id: p.expected_return for p in board().data.players} == {
+        STAR: back, GUARD: None, WING: None, BIG: None}
 
 
 def test_a_board_too_far_back_is_not_called_yesterday_or_last_week(players):

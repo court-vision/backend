@@ -122,15 +122,15 @@ def test_espn_s_injury_list_as_it_last_stood(player):
                                   expected_return=back, observed_at=at, confidence=70)
 
     def ask(today=DAY):
-        return availability_service.espn_list([player.id], today)
+        return AvailabilityReport.espn_list(today, [player.id])
 
     assert ask() == {}
     said("out", NOW - timedelta(hours=2), DAY + timedelta(days=9))
     said("out", NOW - timedelta(hours=1), DAY + timedelta(days=5))
     said("out", NOW, source="nba_report")                    # the NBA's report gives no day
-    assert ask() == {player.id: ("Knee", DAY + timedelta(days=5))}
+    assert ask() == {player.id: ("out", "Knee", DAY + timedelta(days=5))}
     said("available", NOW)                                   # ESPN has left him off its list since
-    assert ask() == {player.id: ("Knee", None)}
+    assert ask() == {player.id: ("available", "Knee", None)}
     assert ask(DAY + timedelta(days=3)) == {}                # a list that stopped coming says nothing
 
 
