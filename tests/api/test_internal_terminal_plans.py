@@ -7,6 +7,7 @@ a send plans again and makes the fresh write only when it is still the one plann
 it isn't made is `ok` false with the sentence the shell prints.
 """
 
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -111,7 +112,7 @@ class Planner:
         op, day = ask["op"], ask["day"] if ask["day"] is not None else 0
         plan = {"id": 0, "team": ask["team"], "day": None, "moves": [], "carries": None, "add": None, "games": None,
                 "lands": None, "drop": None, "timing": None, "leaves": None, "scheduled": False, "gain": 1.5,
-                "addsLeft": None}
+                "addsLeft": None, "choice": False, "over": None, "benched": False}
         if op["kind"] in ("swap", "start", "bench", "set"):
             players = ([op["a"], op["b"]] if op["kind"] == "swap" else [m[0] for m in op["moves"]] if op["kind"] == "set"
                        else [op["p"]])
@@ -123,7 +124,8 @@ class Planner:
                      "moves": moves}
         elif op["kind"] == "add" and day >= self.later:
             plan.update(kind="add", day=DAYS[day], scheduled=True)
-            write = {"kind": "schedule", "add": op["fa"], "drop": op["drop"], "day": day, "scoring_period_id": 60 + day}
+            write = {"kind": "schedule", "add": op["fa"], "drop": op["drop"], "day": day, "scoring_period_id": 60 + day,
+                     "start_over_idle": not op["bench"]}
         elif op["kind"] == "add":
             plan.update(kind="add")
             write = {"kind": "transact", "add": op["fa"], "drop": op["drop"], "scoring_period_id": 60,
@@ -249,7 +251,8 @@ def test_an_add_is_planned_with_the_market_s_free_agents(authed_client, owned, w
     plan(authed_client, {"kind": "add", "fa": 4432, "drop": None})
     asked = planner.asked[0][1]
     assert asked["pool"] == POOL and asked["desk"] == {"pool_teams": ["SAS"]}
-    assert asked["ask"]["op"] == {"kind": "add", "fa": 4432, "drop": None}
+    # A `cv` too old to show who sits for a scheduled pickup says nothing of it: he joins the bench
+    assert asked["ask"]["op"] == {"kind": "add", "fa": 4432, "drop": None, "bench": True}
     assert week.pools == 1
 
 
@@ -346,11 +349,29 @@ def test_a_drop_is_a_roster_transaction(authed_client, owned, week, planner, wri
 
 
 @pytest.mark.api
-def test_an_add_on_a_later_day_is_a_scheduled_pickup(authed_client, owned, week, planner, writes):
-    p = plan(authed_client, {"kind": "add", "fa": 4432, "drop": None}, day=2)
+@pytest.mark.parametrize("bench", [False, True])
+def test_an_add_on_a_later_day_is_a_scheduled_pickup(authed_client, owned, week, planner, writes, bench):
+    p = plan(authed_client, {"kind": "add", "fa": 4432, "drop": None, "bench": bench}, day=2)
     assert sent(authed_client, p["id"]) == (
         True, "queued: it tries before Thu 12/24's games, and the Week desk's pickups list shows how it goes")
-    assert writes.made == [("schedule", {"add_player_id": 4432, "scoring_period_id": 62})]
+    assert writes.made == [("schedule", {"add_player_id": 4432, "scoring_period_id": 62, "start_over_idle": not bench})]
+
+
+@pytest.mark.api
+@pytest.mark.asyncio
+async def test_the_desk_says_for_a_chip_who_sits_for_a_scheduled_pickup(week, planner):
+    """`propose_move`'s question (`services/ai/proposals.py`): the date's own day of this week, or nothing."""
+    team, tuesday = SimpleNamespace(team_id=7, user_id=42), date(2026, 12, 22)
+    planner.later = 0
+    planned = await svc.pickup_plan(team, 4432, 4066261, tuesday, bench=True)
+    assert planned["scheduled"] is True and planned["choice"] is False
+    [(_, asked)] = planner.asked
+    assert (asked["ask"]["day"], asked["ask"]["op"]) == (
+        0, {"kind": "add", "fa": 4432, "drop": 4066261, "bench": True})
+    assert asked["pool"] == POOL
+    assert await svc.pickup_plan(team, 4432, None, date(2026, 12, 30)) is None
+    planner.error = "no free agent 4432 in the market"
+    assert await svc.pickup_plan(team, 4432, None, tuesday) is None
 
 
 @pytest.mark.api
@@ -763,7 +784,7 @@ def chips(monkeypatch):
 
     def row(id, kind, **kw):
         fields = dict(id=id, kind=kind, team_id=7, user_id=42, state="proposed", expires_at=soon,
-                      nba_date=date(2026, 12, 22), add_player_id=None, drop_player_id=None, moves=None)
+                      nba_date=date(2026, 12, 22), add_player_id=None, drop_player_id=None, moves=None, action=None)
         return SimpleNamespace(**{**fields, **kw})
 
     seen = SimpleNamespace(read=[], rows={
@@ -771,7 +792,9 @@ def chips(monkeypatch):
                                    {"espn_id": MAXEY, "from_slot_id": 4, "to_slot_id": 12}]),
         2: row(2, "transaction", add_player_id=NEW_GUY, drop_player_id=MAXEY),
         3: row(3, "transaction", drop_player_id=MAXEY),
-        4: row(4, "scheduled", add_player_id=NEW_GUY, drop_player_id=MAXEY),
+        4: row(4, "scheduled", add_player_id=NEW_GUY, drop_player_id=MAXEY,
+               action={"start_over_idle": True, "over": None}),
+        10: row(10, "scheduled", add_player_id=NEW_GUY, drop_player_id=MAXEY),
         5: row(5, "scheduled", add_player_id=NEW_GUY, nba_date=date(2026, 12, 30)),
         6: row(6, "lineup", state="dismissed", moves=[]),
         7: row(7, "lineup", expires_at=soon - timedelta(hours=2), moves=[]),
@@ -807,9 +830,10 @@ def test_a_lineup_chip_is_planned_as_its_moves_on_its_day_and_sent_as_the_chip(a
 
 @pytest.mark.api
 @pytest.mark.parametrize("chip,op,day,write", [
-    (2, {"kind": "add", "fa": NEW_GUY, "drop": MAXEY}, None, "transact"),
+    (2, {"kind": "add", "fa": NEW_GUY, "drop": MAXEY, "bench": True}, None, "transact"),
     (3, {"kind": "drop", "p": MAXEY}, None, "transact"),
-    (4, {"kind": "add", "fa": NEW_GUY, "drop": MAXEY}, 0, "schedule")])
+    (4, {"kind": "add", "fa": NEW_GUY, "drop": MAXEY, "bench": False}, 0, "schedule"),
+    (10, {"kind": "add", "fa": NEW_GUY, "drop": MAXEY, "bench": True}, 0, "schedule")])
 def test_an_add_or_drop_chip_is_the_terminal_s_own_add_or_drop(authed_client, owned, week, planner, writes, chips,
                                                               chip, op, day, write):
     planner.later = 0 if write == "schedule" else 1
@@ -819,6 +843,7 @@ def test_an_add_or_drop_chip_is_the_terminal_s_own_add_or_drop(authed_client, ow
     assert sent(authed_client, p["id"])[0] is True
     [(kind, req)] = writes.made
     assert kind == write and req["proposal_id"] == chip
+    assert write != "schedule" or req["start_over_idle"] is not op["bench"]
 
 
 @pytest.mark.api

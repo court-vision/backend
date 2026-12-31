@@ -638,7 +638,7 @@ class TestProposeMove:
     def test_the_definition_takes_nba_ids_and_a_reason(self):
         tool = tools.AGENT_TOOLS[_APP - 3]
         assert tool["name"] == "propose_move" and tool["input_schema"]["additionalProperties"] is False
-        assert set(tool["input_schema"]["properties"]) == {"team_id", "add", "drop", "day", "reason"}
+        assert set(tool["input_schema"]["properties"]) == {"team_id", "add", "drop", "day", "bench", "reason"}
         assert tool["input_schema"]["required"] == ["team_id", "reason"]
         assert "propose_move" in tools.AGENT_TOOL_NAMES
 

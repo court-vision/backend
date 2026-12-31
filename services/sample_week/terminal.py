@@ -84,7 +84,8 @@ def _sent(write: PlanWrite) -> Planned:
         return SentRoster(do="roster", add=write.add, drop=write.drop)
     if write.kind == "cancel":
         return SentCancel(do="cancel_pickup", id=write.pickup)
-    return SentPickup(do="pickup", add=write.add, drop=write.drop, day=write.day)
+    return SentPickup(do="pickup", add=write.add, drop=write.drop, day=write.day,
+                      start_over_idle=write.start_over_idle)
 
 
 def _protection(state: sample.State, op: OpProtect) -> SampleTerminalPlanResp:

@@ -222,6 +222,8 @@ async def get_automations(team: Any, user_id: int, now: Optional[datetime] = Non
             "drop": _player(p.drop_player_id, names, p.drop_name, p.drop_team),
             "from_stream_lane": p.lane_id is not None,
             **({"scheduled_by_you": True} if getattr(p, "made_by_autopilot", False) else {}),
+            # On a full lineup: he takes the spot of a starter with no game (else he joins the bench)
+            **({"starts_over_idle_starter": True} if getattr(p, "start_over_idle", False) else {}),
         } for p in pickups],
         "holds": await _holds(team.team_id, today),
         # The roster lock: players the user protected, which nothing drops (lanes, pickups, Dime)

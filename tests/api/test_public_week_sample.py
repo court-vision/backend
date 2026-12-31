@@ -216,7 +216,7 @@ def terminal(monkeypatch):
             "drop": {"kind": "transact", "add": None, "drop": op.get("p"), "scoring_period_id": 29,
                      "roster_version": "v"},
             "add": {"kind": "schedule", "add": op.get("fa"), "drop": op.get("drop"), "day": 3,
-                    "scoring_period_id": 31},
+                    "scoring_period_id": 31, "start_over_idle": not op.get("bench", True)},
             "auto": {"kind": "lineups", "days": [
                 {"day": day, "scoring_period_id": 28 + day, "lineup": [[MAXEY, UT], [HART, PG]],
                  "moves": [{"player_id": MAXEY, "from_slot_id": PG, "to_slot_id": UT}]} for day in (1, 2)]},
@@ -269,7 +269,10 @@ def test_a_macro_on_the_sample_week_names_its_free_agents_only_for_fa(client, te
 @pytest.mark.parametrize("op,sent", [
     ({"kind": "swap", "a": MAXEY, "b": HART}, {"do": "lineup", "day": 2, "moves": [[MAXEY, UT], [HART, PG]]}),
     ({"kind": "drop", "p": HART}, {"do": "roster", "add": None, "drop": HART}),
-    ({"kind": "add", "fa": CAMARA, "drop": HART}, {"do": "pickup", "add": CAMARA, "drop": HART, "day": 3})])
+    ({"kind": "add", "fa": CAMARA, "drop": HART}, {"do": "pickup", "add": CAMARA, "drop": HART, "day": 3,
+                                                       "start_over_idle": False}),
+    ({"kind": "add", "fa": CAMARA, "drop": HART, "bench": False}, {"do": "pickup", "add": CAMARA, "drop": HART, "day": 3,
+                                                                   "start_over_idle": True})])
 def test_a_write_on_the_sample_is_planned_with_the_send_that_makes_it(client, terminal, op, sent):
     r = post(client, "/terminal/plans", day=2, op=op, sent=[{"do": "protect", "player": KESSLER}])
     assert r.status_code == 200, r.text

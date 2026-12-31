@@ -131,6 +131,9 @@ class OpAdd(ApiModel):
     kind: Literal["add"]
     fa: int = Field(gt=0, description="The free agent's ESPN player id")
     drop: Optional[int] = Field(default=None, gt=0, description="Who leaves for him; null: an open spot")
+    bench: bool = Field(default=True, description=(
+        "Scheduled for a day with a full lineup: he joins the bench. False: he starts over a starter with no game, "
+        "which the plan then says. A `cv` too old to show who sits leaves it out"))
 
 
 class OpAuto(ApiModel):
@@ -259,6 +262,7 @@ class WriteSchedule(ApiModel):
     drop: Optional[int] = Field(default=None, gt=0)
     day: int = Field(ge=0, lt=MAX_DAYS)
     scoring_period_id: int = Field(gt=0)
+    start_over_idle: bool = False                # on a full lineup he starts over a starter with no game
 
 
 class WriteCancel(ApiModel):

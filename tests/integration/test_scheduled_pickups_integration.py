@@ -309,6 +309,7 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
     flows_forward = (Path(MIGRATIONS_DIR) / "0077__pickups_in_flows.sql").read_text()   # 0077's timed_by, and its trigger
     in_flows = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()   # 0081 takes the triggers away
     without = (Path(MIGRATIONS_DIR) / "0121__drop_pickups_timed_by.sql").read_text()       # and 0121 the column
+    may_start = (Path(MIGRATIONS_DIR) / "0128__a_scheduled_pickup_may_start.sql").read_text()
 
     def table_exists():
         return db.execute_sql("SELECT to_regclass('usr.scheduled_pickups')").fetchone()[0] is not None
@@ -332,6 +333,7 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
         db.execute_sql(flows_forward)
         db.execute_sql(in_flows)
         db.execute_sql(without)
+        db.execute_sql(may_start)
     assert table_exists() and "'scheduled'" in _source_check_values()
     assert "NOT VALID" not in _source_check_values()
 
@@ -355,3 +357,15 @@ def test_0121_takes_timed_by_away_and_its_rollback_puts_it_back(user, team):
     for _ in range(2):
         db.execute_sql(forward)
     assert column() is None and ScheduledPickup.get_by_id(pickup.id).status == "pending"
+
+
+def test_0128_leaves_the_pickups_before_it_on_the_bench_and_its_rollback_puts_the_table_back(user, team):
+    forward = (Path(MIGRATIONS_DIR) / "0128__a_scheduled_pickup_may_start.sql").read_text()
+    rollback = (Path(MIGRATIONS_DIR) / "0128__a_scheduled_pickup_may_start.rollback.sql").read_text()
+    before = _pickup(user, team, start_over_idle=True)
+    for _ in range(2):                                                        # either file may run again
+        db.execute_sql(rollback)
+    for _ in range(2):
+        with db.atomic():
+            db.execute_sql(forward)
+    assert ScheduledPickup.get_by_id(before.id).start_over_idle is False
