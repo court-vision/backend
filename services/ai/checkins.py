@@ -23,6 +23,14 @@ A check-in is a turn Dime starts itself. Its kinds, each about one fantasy day
   shadow ones: what it commits on an automation at AI is sent, and anything else
   waits for the user to send.
 
+A pre-lock, night or event check-in runs only when there is something to decide (James, 2026-12-31: "Skip
+quiet check-ins"). The decision graph reads its board first (`_screen`; services/ai/checkin_graph_runs.py), and
+when every question on it was in front of Claude already, that morning or since, the check-in ends as `skipped`
+(QUIET) without a turn: no conversation, no cost, and no place in the day's cap. The news it took stays with it,
+for the next one that runs to hear of, and the morning goes over the day's calls when the night follow-up was
+skipped. The morning, the weekly, an ask, and one the user starts always run, and so does any the graph can't
+say it of.
+
 Each runs once per team, kind and day (claimed by inserting its row), inside a
 window; a window that closes before the check-in could run leaves it `missed`
 (never one that closed before the team's autopilot was switched on). The user can
@@ -60,6 +68,7 @@ AI (or with autopilot on); anywhere else there are none.
 from __future__ import annotations
 
 import asyncio
+import json
 from dataclasses import asdict, dataclass
 from datetime import date, datetime, time, timedelta, timezone
 from time import monotonic, time as wall_clock
@@ -84,6 +93,8 @@ from schemas.flows import CheckinAnswer
 from cv_core import schedule_service
 from services import automation_settings
 from services.ai import agent, autonomy, conversations, levels, spend
+from services.ai.checkin_graph import Board
+from services.ai.tools import CHECKIN_BOARD_NAME, ToolContext, ToolOutcome, in_eastern, run_tool
 from services.scheduled_pickup_service import et_at
 
 MORNING, WEEKLY, PRE_LOCK, NIGHT = "morning", "weekly", "pre_lock", "night"
@@ -96,6 +107,11 @@ ASK = "ask"
 RUNNING, DONE, FAILED, MISSED, SKIPPED = "running", "done", "failed", "missed", "skipped"
 # States that count toward the day's cap: a check-in that ran (or is running)
 _RAN = (RUNNING, DONE, FAILED)
+# The check-ins that run only when there is something new to decide, and why one of them was skipped
+QUIETABLE = frozenset({PRE_LOCK, NIGHT, EVENT})
+QUIET = "nothing_new"
+# How long finding that out may take, before the check-in just runs
+_SCREEN_FOR = timedelta(seconds=60)
 
 # The windows, in Eastern time
 MORNING_AT, MORNING_CLOSES_AT = time(9), time(14)
@@ -577,9 +593,11 @@ _READING = (
 )
 
 
-def board_call(kind: str, team_id: int, nba_date: date, taken: Sequence[Any] = ()) -> tuple[str, dict[str, Any]]:
-    """The lookup every check-in but an ask's opens with: its team's board, looking back where its kind does,
-    with a card for each player its events (`taken`) name."""
+def board_call(kind: str, team_id: int, nba_date: date, taken: Sequence[Any] = (), *,
+               follow_up: bool = False) -> tuple[str, dict[str, Any]]:
+    """The lookup every check-in but an ask's opens with: its team's board, looking back where its kind does
+    (or to the day before, for a night follow-up that was skipped: `follow_up`), with a card for each player its
+    events (`taken`) name."""
     from services.ai import checkin_board
     ask: dict[str, Any] = {"team_id": team_id}
     if kind == NIGHT:
@@ -587,6 +605,8 @@ def board_call(kind: str, team_id: int, nba_date: date, taken: Sequence[Any] = (
     elif kind == WEEKLY:
         ask |= {"night": (nba_date - timedelta(days=1)).isoformat(),
                 "calls_since": (nba_date - timedelta(days=7)).isoformat()}
+    elif follow_up:
+        ask |= dict.fromkeys(("night", "calls_since"), (nba_date - timedelta(days=1)).isoformat())
     named = list(dict.fromkeys(e.player_id for e in taken))[:checkin_board.CARDS]
     if named:
         ask["players"] = named
@@ -614,10 +634,13 @@ def acting_rules(rows: list[str], *, event: bool = False) -> str:
 
 
 def brief(kind: str, nba_date: date, team_id: int, *, manual: bool,
-          acting: Optional[list[str]] = None, events: Sequence[str] = ()) -> str:
+          acting: Optional[list[str]] = None, events: Sequence[str] = (), passed_over: Sequence[str] = (),
+          questions: Sequence[str] = (), follow_up: bool = False) -> str:
     """The check-in's opening message: what it is, its rules (shadow, or which automations Dime acts
-    on), what came in since the last check-in (`events`, one line each), the steps for its kind, and how
-    far to read. Acting on none and no events, it is step 3's brief but for that last part."""
+    on), what came in since the last check-in (`events`, one line each, and what check-ins that were skipped
+    heard: `passed_over`), what on the board made it run (`questions`), the steps for its kind (a night
+    follow-up's first, when that was skipped: `follow_up`), and how far to read. Acting on none and no
+    events, it is step 3's brief but for that last part."""
     who = ("The user asked for it from the AI desk." if manual
            else "It started because news came in about the roster." if kind == EVENT
            else "It started on its schedule.")
@@ -642,6 +665,17 @@ def brief(kind: str, nba_date: date, team_id: int, *, manual: bool,
                 "What came in since your last check-in (weigh it in your calls, and log a call on any that "
                 "changes one):")
         news = lead + "\n" + "\n".join(events) + "\n\n"
+    if passed_over:
+        news += ("Also in since your last check-in, when it raised nothing new to decide, so you weren't asked:\n"
+                 + "\n".join(passed_over) + "\n\n")
+    if questions:
+        news += ("What a rule-based look at the board found that you haven't weighed since your last morning check-in, "
+                 "which is why this one runs. They are questions, not advice, and it misses things: judge them against "
+                 "the rest of the board.\n" + "\n".join(questions) + "\n\n")
+    if follow_up:
+        day = nba_date - timedelta(days=1)
+        news += (f"The night follow-up about {day.strftime('%A')} {day.isoformat()} was left for you, so start with "
+                 f"it. {_STEPS[NIGHT]}\n\n")
     return f"{head}\n\n{news}{_STEPS[kind]}\n\n{_READING}\n\n{close}"
 
 
@@ -797,7 +831,8 @@ async def _start(team_id: int, user_id: int, kind: str, nba_date: date, due_at: 
         await _freed(team_id, checkin_id)
         return None
     try:
-        await _open_conversation(checkin_id, user_id, team_id, _title(kind, nba_date, ask))
+        if manual or kind not in QUIETABLE:     # one that may be skipped gets its own with its turn (`_turn_of`)
+            await _open_conversation(checkin_id, user_id, team_id, _title(kind, nba_date, ask))
     except Exception:
         get_logger().exception("ai_checkin_start_failed", checkin_id=checkin_id, team_id=team_id, kind=kind)
         await spend.cancel(reservation_id)
@@ -861,7 +896,7 @@ async def run(checkin_id: int, reservation_id: Optional[int] = None, *, retried:
     this run is the second (`_RUNS` at most, and a scheduled one only while its window is open): it is told
     what the first had decided, and pays for its own answer. `reservation_id` is the budget its start put by
     for the first. `retried`: whether whoever calls asks again when this run is cut off too."""
-    wait = settings.autopilot_checkin_timeout_seconds + settings.autopilot_checkin_stagger_seconds + 30
+    wait = (_SCREEN_FOR + _hold()).total_seconds()
     async with locks.held(locks.CHECKIN, checkin_id, wait_seconds=wait):
         row = await _begin(checkin_id, _now())
         if row is None:
@@ -880,6 +915,7 @@ async def _go(row: AiCheckin, reservation_id: Optional[int], *, retried: bool) -
     from services.ai import acting, asks
     checkin_id, team_id, user_id, kind, nba_date = row.id, row.team_id_id, row.user_id_id, row.kind, row.nba_date
     turn: Optional[agent.Turn] = None
+    found = Screened()
     state, reason = FAILED, "start_failed"
     worn_out = row.runs > _RUNS
     if row.runs > 1:
@@ -899,7 +935,16 @@ async def _go(row: AiCheckin, reservation_id: Optional[int], *, retried: bool) -
             if reservation_id is None:
                 reason = "budget"
             else:
-                turn, header_line = await _turn_of(row, reservation_id, ask, taken)
+                if kind in QUIETABLE and not row.manual and row.runs == 1:
+                    found = await _screen(row, taken)
+                if found.new == []:
+                    state, reason = SKIPPED, QUIET
+                else:
+                    turn, header_line = await _turn_of(row, reservation_id, ask, taken, found)
+    except asyncio.CancelledError:
+        if turn is None and reservation_id is not None:     # nothing was asked, and a next run puts its own by
+            await spend.cancel(reservation_id)
+        raise
     except Exception:
         get_logger().exception("ai_checkin_start_failed", checkin_id=checkin_id, team_id=team_id, kind=kind)
     if turn is not None:
@@ -907,7 +952,9 @@ async def _go(row: AiCheckin, reservation_id: Optional[int], *, retried: bool) -
         return CheckinAnswer(outcome="done" if state == DONE else "failed")
     if reservation_id is not None:
         await spend.cancel(reservation_id)
-    if not worn_out:        # what it died on twice isn't given to another check-in, which would begin from nothing
+    # What it died on twice isn't given to another check-in, which would begin from nothing; and news that raised
+    # no question is answered: given back, it would start the next event check-in at once
+    if not worn_out and reason != QUIET:
         await _release_events(checkin_id)
     if row.conversation_id_id is not None:
         await conversations.release(row.conversation_id_id, unless_pending=True)
@@ -915,6 +962,45 @@ async def _go(row: AiCheckin, reservation_id: Optional[int], *, retried: bool) -
     await _freed(team_id, checkin_id)
     await _look_again(team_id, checkin_id)
     return CheckinAnswer(outcome="skipped" if state == SKIPPED else "failed")
+
+
+@dataclass(frozen=True)
+class Screened:
+    """What the look before a check-in found: the questions on its board that are new since Claude last looked
+    (None: it can't say, so the check-in runs), and the board it read."""
+
+    new: Optional[list[Any]] = None
+    board: Optional[ToolOutcome] = None
+
+
+async def _screen(row: AiCheckin, taken: Sequence[Any]) -> Screened:
+    """Whether a check-in between two mornings has anything to decide. Whatever goes wrong here, it runs."""
+    from services.ai import checkin_board, checkin_graph_runs, events
+    checkin_id, team_id, now = row.id, row.team_id_id, _now()
+    board: Optional[ToolOutcome] = None
+    try:
+        async with asyncio.timeout(_SCREEN_FOR.total_seconds()):
+            seen = await checkin_graph_runs.looked_at(team_id, now)
+            if seen is None:
+                return Screened()
+            news = {e.player_id for e in taken}
+            if len(news) > checkin_board.CARDS:         # those past it get no card, so nobody weighs their news
+                get_logger().info("ai_checkin_look", checkin_id=checkin_id, quiet=None, why="much_news")
+                return Screened()
+            # A check-in that was skipped kept its news, which can still make a question Claude had a new one
+            news |= {e.player_id for e in await events.passed_over(team_id, checkin_id)}
+            name, ask = board_call(row.kind, team_id, row.nba_date, taken)
+            read = await run_tool(name, ask, ctx=ToolContext(user_id=row.user_id_id, checkin_id=checkin_id,
+                                                             checkin_run=row.runs))
+            if read.is_error:
+                return Screened()           # its turn reads it again, and is told what to do without it
+            board = read
+            data = in_eastern(json.loads(read.content))
+            on_it = Board(data, now, ask.get("players") or [])
+            return Screened(await checkin_graph_runs.before(checkin_id, on_it, seen, news), board)
+    except Exception:
+        get_logger().exception("ai_checkin_look_failed", checkin_id=checkin_id, team_id=team_id)
+        return Screened(board=board)
 
 
 async def _still_open(row: AiCheckin, now: datetime) -> bool:
@@ -926,9 +1012,18 @@ async def _still_open(row: AiCheckin, now: datetime) -> bool:
     return any(s.kind == row.kind and s.nba_date == row.nba_date and now < s.closes_at for s in slots)
 
 
-async def _turn_of(row: AiCheckin, reservation_id: int, ask: Optional[AiAsk],
-                   taken: Sequence[Any]) -> tuple[agent.Turn, str]:
-    """The check-in's turn and its header, from what is stored: any process can run it, and run it again."""
+@db_operation("ai.checkin_follow_up_owed")
+def _follow_up_owed(team_id: int, nba_date: date) -> bool:
+    """Whether the night follow-up about the day before was skipped, so that day's calls are the morning's to judge."""
+    return (AiCheckin.select()
+            .where(AiCheckin.team_id == team_id, AiCheckin.kind == NIGHT, AiCheckin.state == SKIPPED,
+                   AiCheckin.reason == QUIET, AiCheckin.nba_date == nba_date - timedelta(days=1)).exists())
+
+
+async def _turn_of(row: AiCheckin, reservation_id: int, ask: Optional[AiAsk], taken: Sequence[Any],
+                   found: Screened) -> tuple[agent.Turn, str]:
+    """The check-in's turn and its header, from what is stored: any process can run it, and run it again.
+    `found` is what the look before its first run did."""
     from services.ai import events
     checkin_id, team_id, user_id, kind, nba_date = row.id, row.team_id_id, row.user_id_id, row.kind, row.nba_date
     autopilot = await _autopilot_row(team_id)
@@ -940,8 +1035,12 @@ async def _turn_of(row: AiCheckin, reservation_id: int, ask: Optional[AiAsk],
         row.conversation_id_id = conversation_id
     header_line = await agent.header(user_id, team_id, conversation_id=conversation_id)
     acting = autonomy.acting_rows(autopilot)
+    follow_up = kind == MORNING and await _follow_up_owed(team_id, nba_date)
     if ask is None:
-        message = brief(kind, nba_date, team_id, manual=row.manual, acting=acting, events=events.brief_lines(taken))
+        message = brief(kind, nba_date, team_id, manual=row.manual, acting=acting, events=events.brief_lines(taken),
+                        passed_over=events.brief_lines(await events.passed_over(team_id, checkin_id)),
+                        questions=[f"- {fork.asks} ({fork.why})" if fork.why else f"- {fork.asks}"
+                                   for fork in found.new or ()], follow_up=follow_up)
     else:
         message = ask_brief(team_id, ask.what, _aware(ask.due_at), _aware(ask.created_at), acting)
     if row.runs > 1:
@@ -951,7 +1050,9 @@ async def _turn_of(row: AiCheckin, reservation_id: int, ask: Optional[AiAsk],
                       tools=agent.CHECKIN_TOOLS if ask is not None else agent.CHECKIN_RUN_TOOLS,
                       allowed=agent.CHECKIN_ALLOWED if ask is not None else agent.CHECKIN_RUN_ALLOWED,
                       # An ask is the user's errand and may need none of the board
-                      opening=() if ask is not None else (board_call(kind, team_id, nba_date, taken),),
+                      opening=() if ask is not None else (board_call(kind, team_id, nba_date, taken,
+                                                                     follow_up=follow_up),),
+                      opened={} if found.board is None else {CHECKIN_BOARD_NAME: found.board},
                       checkin_id=checkin_id, checkin_run=row.runs,
                       live_chips=ask is not None, limits=agent.Limits.checkin()), header_line
 

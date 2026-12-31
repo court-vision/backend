@@ -31,7 +31,9 @@ kicked:
   every look at the team.
 
 Every check-in takes the team's pending events when it starts, so nothing is
-answered twice and nothing waits past the next one. An event that can no longer
+answered twice and nothing waits past the next one. One that is skipped because
+its events raise no question (services/ai/checkins.py `_screen`) keeps them too,
+and the next that runs hears of them (`passed_over`). An event that can no longer
 be answered is dropped: his game tipped (`tipped`), news more than half a day
 old (`stale`), or the row left AI before a check-in took it (`level`). What an
 event check-in commits counts under Late scratches (autonomy.rows_of), so it is
@@ -48,6 +50,8 @@ import time as _time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Iterable, Optional, Sequence
+
+from peewee import fn
 
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN
@@ -323,6 +327,19 @@ def of_checkins(checkin_ids: Sequence[int]) -> dict[int, list[AutopilotEvent]]:
               .order_by(AutopilotEvent.received_at, AutopilotEvent.id)):
         out.setdefault(e.checkin_id_id, []).append(e)
     return out
+
+
+@db_operation("ai.event_passed_over")
+def passed_over(team_id: int, checkin_id: int) -> list[AutopilotEvent]:
+    """What the team's quiet check-ins took since Claude last ran one, before `checkin_id`: news that changed
+    nothing then, which Claude hasn't heard of."""
+    from services.ai.checkins import ASK, DONE, QUIET, SKIPPED
+    before = (AiCheckin.team_id == team_id) & (AiCheckin.id < checkin_id)
+    last = AiCheckin.select(fn.MAX(AiCheckin.id)).where(before, AiCheckin.state == DONE, AiCheckin.kind != ASK).scalar()
+    quiet = AiCheckin.select(AiCheckin.id).where(before, AiCheckin.id > (last or 0), AiCheckin.state == SKIPPED,
+                                                 AiCheckin.reason == QUIET)
+    return list(AutopilotEvent.select().where(AutopilotEvent.checkin_id.in_(quiet))
+                .order_by(AutopilotEvent.received_at, AutopilotEvent.id))
 
 
 def event_view(e: AutopilotEvent) -> dict[str, Any]:
