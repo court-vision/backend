@@ -2,9 +2,11 @@
 nothing, and never handed back once the league is at another mark."""
 
 import asyncio
+import json
 
 import pytest
 
+from core import shared_state
 from services.desks import week_hold
 
 pytestmark = pytest.mark.unit
@@ -72,6 +74,11 @@ def test_another_process_takes_it_up(shared_redis):
     keep()
     week_hold.clear()                                # what this process alone kept
     assert run(week_hold.take(USER, TEAM, "week", MARK)) == WEEK
+
+
+def test_what_the_build_before_kept_is_nothing_kept(shared_redis):
+    run(shared_state.keep(f"week:{TEAM}:week", json.dumps({"user_id": USER, "stamp": 3, "value": WEEK}), ttl_s=60))
+    assert run(week_hold.take(USER, TEAM, "week", MARK)) is None
 
 
 def test_a_redis_that_can_t_be_asked_is_nothing_kept(shared_redis):

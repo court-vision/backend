@@ -43,7 +43,9 @@ _own: OrderedDict[str, tuple[float, str]] = OrderedDict()
 
 
 def _name(team_id: int, what: str) -> str:
-    return f"week:{team_id}:{what}"
+    # Two builds read and write here while one takes over from the other, so another form of what is kept takes another
+    # name (`week:` was the one before)
+    return f"desk:{team_id}:{what}"
 
 
 async def take(user_id: int, team_id: int, what: str, mark: str) -> Optional[dict[str, Any]]:
