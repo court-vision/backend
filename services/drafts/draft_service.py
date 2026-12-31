@@ -1038,40 +1038,42 @@ class DraftService:
 
         `and_later` takes the draft back to where this pick was made: the picks after it go with it, all or none.
         Keepers stay, since they were spent before the draft began."""
-        pick = DraftPick.get_or_none(
-            (DraftPick.session == session_id) & (DraftPick.overall_pick == overall_pick)
-        )
-        if pick is None:
-            raise NotFoundError("DRAFT_PICK_NOT_FOUND", f"Pick {overall_pick} is not recorded")
-        session = DraftService._session_or_404(session_id)
-        if undone_on_espn is not None:
-            player = DraftService._resolve_player(DraftPickCreate(espn_player_id=undone_on_espn))
-            his = duplicate_pick_of([pick], player.id if player else None, undone_on_espn, player.name if player else None)
-            if his is None:
-                raise NotFoundError("DRAFT_PICK_NOT_FOUND", f"Pick {overall_pick} is another player's by now")
-        gone = [pick]
-        if and_later:
-            gone.extend(DraftPick.select().where(
-                (DraftPick.session == session_id) & (DraftPick.overall_pick > overall_pick) & (DraftPick.source != "keeper")
-            ))
-        # The one ESPN itself took back needs no leave
-        if not all(pick_is_undoable(session, p) for p in (gone if undone_on_espn is None else gone[1:])):
-            raise BadRequestError(
-                "DRAFT_PICK_NOT_UNDOABLE",
-                "ESPN recorded this pick, so this room cannot unrecord it: the draft is ESPN's "
-                "and the next sync would restore it. Only the league's commissioner can undo a "
-                "pick in ESPN, and the room follows that when it happens.",
-            )
-        # Undoing a pick in a finished draft means the draft is not finished:
-        # the room reopens, so the last pick can close it again. A reopened
-        # room holds its draft again, and a newer room may have taken it in
-        # the meantime — refused up front, before anything is deleted.
-        total = total_picks_of(session)
-        held = DraftPick.select().where(DraftPick.session == session_id).count()
-        reopens = session.status == "completed" and bool(total) and held - len(gone) < total
-        if reopens and session.espn_league_id is not None:
-            DraftService._check_room_free(session.user_id, session.espn_league_id, exclude_id=session.id)
         with db.atomic():
+            # The autopicker may be writing: its picks are in before the room is read, or refused after
+            lock_room(session_id)
+            pick = DraftPick.get_or_none(
+                (DraftPick.session == session_id) & (DraftPick.overall_pick == overall_pick)
+            )
+            if pick is None:
+                raise NotFoundError("DRAFT_PICK_NOT_FOUND", f"Pick {overall_pick} is not recorded")
+            session = DraftService._session_or_404(session_id)
+            if undone_on_espn is not None:
+                player = DraftService._resolve_player(DraftPickCreate(espn_player_id=undone_on_espn))
+                his = duplicate_pick_of([pick], player.id if player else None, undone_on_espn, player.name if player else None)
+                if his is None:
+                    raise NotFoundError("DRAFT_PICK_NOT_FOUND", f"Pick {overall_pick} is another player's by now")
+            gone = [pick]
+            if and_later:
+                gone.extend(DraftPick.select().where(
+                    (DraftPick.session == session_id) & (DraftPick.overall_pick > overall_pick) & (DraftPick.source != "keeper")
+                ))
+            # The one ESPN itself took back needs no leave
+            if not all(pick_is_undoable(session, p) for p in (gone if undone_on_espn is None else gone[1:])):
+                raise BadRequestError(
+                    "DRAFT_PICK_NOT_UNDOABLE",
+                    "ESPN recorded this pick, so this room cannot unrecord it: the draft is ESPN's "
+                    "and the next sync would restore it. Only the league's commissioner can undo a "
+                    "pick in ESPN, and the room follows that when it happens.",
+                )
+            # Undoing a pick in a finished draft means the draft is not finished:
+            # the room reopens, so the last pick can close it again. A reopened
+            # room holds its draft again, and a newer room may have taken it in
+            # the meantime — refused up front, before anything is deleted.
+            total = total_picks_of(session)
+            held = DraftPick.select().where(DraftPick.session == session_id).count()
+            reopens = session.status == "completed" and bool(total) and held - len(gone) < total
+            if reopens and session.espn_league_id is not None:
+                DraftService._check_room_free(session.user_id, session.espn_league_id, exclude_id=session.id)
             DraftPick.delete().where(DraftPick.id.in_([p.id for p in gone])).execute()
             if reopens:
                 session.status = "active"

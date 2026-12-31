@@ -23,7 +23,7 @@ from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.draft import DraftPickCreate, DraftSessionCreate, DraftSessionUpdate
-from services.drafts import draft_board_engine
+from services.drafts import draft_board_engine, draft_service
 from services.drafts.draft_service import DraftService
 
 pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
@@ -617,6 +617,22 @@ async def test_an_undo_can_go_back_to_a_pick(user):
     await DraftService.remove_pick(session.id, 3, and_later=True)
     left = (await DraftService.get_session(session.id)).data
     assert ([p.overall_pick for p in left.picks], left.status, left.completed_at) == ([1, 2], "active", None)
+
+
+async def test_going_back_takes_what_the_autopicker_wrote_meanwhile(user, monkeypatch):
+    """Its picks are in by the time the undo has the room, and the undo reads the room only then."""
+    session = await _session(user, kind="mock")
+    for i in (1, 2, 3):
+        await DraftService.add_pick(session.id, DraftPickCreate(player_name=f"Player {i}", overall_pick=i))
+    take = draft_service.lock_room
+
+    def after_the_autopicker(session_id):
+        DraftPick.create(session=session_id, overall_pick=4, round=1, slot=4, player_name="Player 4", source="mock")
+        take(session_id)
+
+    monkeypatch.setattr(draft_service, "lock_room", after_the_autopicker)
+    await DraftService.remove_pick(session.id, 2, and_later=True)
+    assert [p.overall_pick for p in _stored(session.id)] == [1]
 
 
 async def test_going_back_to_a_pick_keeps_the_keepers(user):
