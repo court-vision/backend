@@ -1022,7 +1022,7 @@ def test_a_kept_week_is_the_one_of_the_version_the_league_is_at(monkeypatch, cop
     monkeypatch.setattr(svc.MatchupService, "weekly_of", staticmethod(weekly))
 
     def days(version):
-        league_now = LeagueNow(1, 11, {}, None, version=version, checked_at=datetime.now(timezone.utc),
+        league_now = LeagueNow(1, {}, None, version=version, checked_at=datetime.now(timezone.utc),
                                epoch=inflight.write_epoch()) if copied else None
         return asyncio.run(svc._matchup(team_ctx(23), league_now, version)).days
 
@@ -1055,7 +1055,7 @@ def test_a_matchup_from_our_copy_is_kept_as_of_when_espn_was_asked(monkeypatch):
     at = datetime(2026, 12, 28, 15, 0, tzinfo=timezone.utc)
     monkeypatch.setattr(svc.matchup_hold, "time", SimpleNamespace(time=at.timestamp, monotonic=lambda: 1000.0))
     checked = at - timedelta(seconds=9)
-    league_now = LeagueNow(1, 11, {}, None, version=3, checked_at=checked, epoch=inflight.write_epoch())
+    league_now = LeagueNow(1, {}, None, version=3, checked_at=checked, epoch=inflight.write_epoch())
     seen = {}
 
     async def ours(user_id, team_id, avg_window="season", league_now=None):

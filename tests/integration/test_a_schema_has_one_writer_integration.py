@@ -13,7 +13,7 @@ from db.migrate import MIGRATIONS_DIR, apply_migrations
 
 pytestmark = pytest.mark.integration
 
-THE_LEAGUE_S = ("league_copies", "league_copy_days", "lineup_snapshots", "lineup_snapshot_players", "move_outcomes",
+THE_LEAGUE_S = ("league_copies", "league_copy_days", "league_readers", "lineup_snapshots", "lineup_snapshot_players", "move_outcomes",
                 "daily_matchup_scores")
 
 
