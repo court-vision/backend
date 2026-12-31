@@ -42,6 +42,8 @@ class WeekAdd(ApiModel):
     player: int
     drop: Optional[int] = Field(default=None, description="Who leaves for him; null: into an open spot")
     from_: Optional[Day] = Field(default=None, alias="from", description="The day it is scheduled for; null: made now")
+    bench: bool = Field(default=False, description=(
+        "Scheduled, he joins the bench of a full lineup, where he would start over a starter with no game"))
     took: Optional[int] = Field(default=None, description="The staged drop it took over, given back when it is let go")
 
 

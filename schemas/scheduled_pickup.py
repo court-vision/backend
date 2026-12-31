@@ -3,7 +3,9 @@ A free-agent pickup a user schedules for a later ESPN day — the week grid's
 "pick him up on Thursday" — and what became of it.
 
 `SchedulePickupReq` names the player to add (ESPN id), optionally the player to
-drop, and the ESPN day D. The row that comes back carries its first-attempt
+drop, and the ESPN day D. He takes an open spot of D's lineup by himself; whether he
+also starts on a full one, over a starter with no game, is the user's to say
+(`start_over_idle`). The row that comes back carries its first-attempt
 time (`not_before_at`), its deadline (D's first tip-off), and, once settled,
 the outcome: executed (with the audit ids and the seat he was given for D),
 skipped (he was gone — the no-op), failed (ESPN refused, the connection
@@ -34,6 +36,9 @@ class SchedulePickupReq(ApiModel):
     drop_player_id: Optional[int] = Field(default=None, gt=0)  # ESPN player id to release; omit for an open seat
     scoring_period_id: int = Field(gt=0)                       # the ESPN day the pickup is for (after today)
     proposal_id: Optional[int] = Field(default=None, gt=0)     # the AI desk's chip this schedules (see RosterTransactionReq)
+    start_over_idle: bool = Field(default=False, description=(
+        "On a full lineup he starts over a starter with no game that day; false: he joins the bench. Sent true only "
+        "by what showed the user who sits, a chip's pickup too"))
 
 
 class ScheduledPickupPlayer(ApiModel):
@@ -57,6 +62,7 @@ class ScheduledPickup(ApiModel):
     deadline_at: Optional[datetime] = None       # D's first tip-off; None = until the day passes
     next_attempt_at: Optional[datetime] = None   # a deferred retry
     attempts: int = 0
+    start_over_idle: bool = False                # on a full lineup he starts over a starter with no game
     audit_id: Optional[int] = None               # usr.roster_moves row of the add/drop
     lineup_audit_id: Optional[int] = None        # usr.roster_moves row of the seat-on-D move
     seated_slot_id: Optional[int] = None

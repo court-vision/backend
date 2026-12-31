@@ -47,10 +47,11 @@ def _req(user, team, **kw):
 
 def test_a_stored_row_is_claimed_by_its_attempt(user, team):
     pickup_id = pickup_flow._next_id()
-    row = pickup_flow._store(pickup_id, _req(user, team), NOW)
+    row = pickup_flow._store(pickup_id, _req(user, team, start_over_idle=True), NOW)
     assert (row.id, row.status) == (pickup_id, "pending")
     claimed = pickups._claim_due(NOW, pickup_id)
     assert claimed.id == pickup_id and claimed.attempts == 1 and claimed.reason == pickups.IN_PROGRESS
+    assert claimed.start_over_idle is True                                    # as its owner left the desk's box
     assert pickup_flow.due_at(claimed) == NOW + pickups.LEASE
 
 

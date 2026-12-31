@@ -69,7 +69,7 @@ def row(**kw):
                   drop_name="Anthony Edwards", drop_team="MIN", reason="4 games left", summary="Add Kawhi Leonard, drop Anthony Edwards, today. Goes to ESPN when you send it.",
                   projection={"scoring": "categories", "before": {}, "after": {}, "change": 1}, state="proposed",
                   moves=None, expires_at=datetime(2026, 10, 21, 23, 0, tzinfo=timezone.utc), created_at=NOW,
-                  updated_at=NOW, sent_at=None, audit_id=None, pickup_id=None)
+                  updated_at=NOW, sent_at=None, audit_id=None, pickup_id=None, action=None)
     fields.update(kw)
     return SimpleNamespace(**fields)
 
@@ -336,12 +336,24 @@ def proposing(checks, monkeypatch):
     monkeypatch.setattr(mod, "_first_tip", lambda d: h.first_tip)
     monkeypatch.setattr(mod, "project_matchup", project)
     monkeypatch.setattr(mod, "_insert", insert)
+    h.on_the_desk = None
+    h.desk_asked = []
+
+    async def pickup_plan(team, add, drop, on, *, bench=False):
+        h.desk_asked.append((team.team_id, add, drop, on, bench))
+        if isinstance(h.on_the_desk, Exception):
+            raise h.on_the_desk
+        return h.on_the_desk
+    from services.desks import week_desk
+    monkeypatch.setattr(week_desk, "pickup_plan", pickup_plan)
+    h.auto_lineup = False
+    monkeypatch.setattr(mod, "_auto_lineup", lambda user_id, team_id: h.auto_lineup)
     return h
 
 
-def propose(**kw):
+def propose(shadow=False, by_dime=False, **kw):
     args = mod.ProposeMoveInput(team_id=21, reason="4 games left at 2.4 blocks", **kw)
-    return run(mod.propose_move(11, 7, TEAM, LEAGUE, args, NOW))
+    return run(mod.propose_move(11, 7, TEAM, LEAGUE, args, NOW, shadow=shadow, by_dime=by_dime))
 
 
 @pytest.mark.unit
@@ -374,6 +386,61 @@ def test_a_move_for_a_later_day_is_scheduled_for_that_espn_day(proposing):
     assert f["summary"] == "Add Kawhi Leonard, drop Anthony Edwards, Fri 10/23. Scheduled: made for you ahead of Friday's games."
     assert out["kind"] == "scheduled" and out[mod.CHIP_KEY]["scoring_period_id"] == 4
     assert proposing.validate_args == (KAWHI, EDWARDS, True)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("shadow", [True, False], ids=["a check-in", "an ask the user timed"])
+@pytest.mark.parametrize("auto_lineup", [False, True])
+def test_a_pickup_dime_may_send_itself_sits_somebody_only_where_auto_lineup_starts_him_again(proposing, auto_lineup, shadow):
+    proposing.on_the_desk, proposing.auto_lineup = {"choice": True, "over": JOKIC_SITS, "benched": False}, auto_lineup
+    out = propose(shadow=shadow, by_dime=True, add=NBA_KAWHI, drop=NBA_EDWARDS, day=4)
+    assert proposing.inserted[0]["action"]["start_over_idle"] is auto_lineup and out["start"]["bench"] is not auto_lineup
+
+
+JOKIC_SITS = {"who": {"espnId": JOKIC, "nbaId": NBA_JOKIC, "name": "Nikola Jokic"}, "team": "DEN"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bench", [False, True])
+def test_a_scheduled_chip_says_who_sits_for_him_and_starts_him_unless_told_not_to(proposing, bench):
+    proposing.on_the_desk = {"choice": True, "over": JOKIC_SITS, "benched": bench}
+    out = propose(add=NBA_KAWHI, drop=NBA_EDWARDS, day=4, bench=bench)
+
+    assert proposing.desk_asked == [(21, KAWHI, EDWARDS, date(2026, 10, 23), bench)]
+    jokic = {"espn_id": JOKIC, "nba_player_id": NBA_JOKIC, "name": "Nikola Jokic", "team": "DEN"}
+    assert proposing.inserted[0]["action"] == {"start_over_idle": not bench, "over": jokic}
+    assert out[mod.CHIP_KEY]["start"] == {"over": jokic, "bench": bench}
+    # The model reads him by his NBA id, like every player
+    assert out["start"]["bench"] is bench and out["start"]["over"]["player_id"] == NBA_JOKIC
+    assert any("counts his game that day" in note for note in out["notes"]) is bench    # what the projection takes
+    assert "espn" not in str({k: v for k, v in out.items() if k != mod.CHIP_KEY})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("desk", [
+    None,                                                                       # the desk doesn't weigh him
+    {"choice": False, "over": None, "benched": False},                          # an open spot, or nobody can sit
+    RuntimeError("the features service is down"),
+])
+def test_a_scheduled_chip_with_nothing_to_choose_says_nothing_of_it(proposing, desk):
+    proposing.on_the_desk = desk
+    out = propose(add=NBA_KAWHI, drop=NBA_EDWARDS, day=4)
+    assert proposing.inserted[0]["action"] is None and out["start"] is None and out[mod.CHIP_KEY]["start"] is None
+    assert out["projection"] == proposing.projection and out["notes"] == []
+
+
+@pytest.mark.unit
+def test_a_chip_whose_players_only_shift_names_nobody_who_sits(proposing):
+    proposing.on_the_desk = {"choice": True, "over": None, "benched": False}
+    out = propose(add=NBA_KAWHI, drop=NBA_EDWARDS, day=4)
+    assert out[mod.CHIP_KEY]["start"] == out["start"] == {"over": None, "bench": False}
+
+
+@pytest.mark.unit
+def test_a_move_for_today_offers_no_choice(proposing):
+    proposing.on_the_desk = {"choice": True, "over": JOKIC_SITS, "benched": False}
+    out = propose(add=NBA_KAWHI, drop=NBA_EDWARDS)
+    assert proposing.desk_asked == [] and out[mod.CHIP_KEY]["start"] is None
 
 
 @pytest.mark.unit

@@ -69,6 +69,7 @@ def get_live_players_today(request: Request) -> dict:
             "fg3a": row.fg3a,
             "ftm": row.ftm,
             "fta": row.fta,
+            "on_court": row.on_court,
             "last_updated": row.last_updated.isoformat() if row.last_updated else None,
         }
         for row in rows

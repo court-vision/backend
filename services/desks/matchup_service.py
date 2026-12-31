@@ -318,6 +318,7 @@ class MatchupService(MatchupHistoryService):
                         game_status=effective_status,
                         period=stat.period if effective_status == 2 else None,
                         game_clock=effective_clock,
+                        on_court=effective_status == 2 and getattr(stat, "on_court", False),
                         last_updated=stat.last_updated.isoformat() if stat.last_updated else None,
                     )
                 opponent, tip = game_words(p.team, games)

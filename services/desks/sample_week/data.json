@@ -16,10 +16,10 @@
   ],
   "roster": [
     {"id": 4431678, "nba_id": 1630178, "name": "Tyrese Maxey", "team": "PHI", "slot": 0, "eligible": [0, 5, 11], "avg": 40, "season": 37.5, "injury": "OUT", "monday": 38.5},
-    {"id": 4593803, "nba_id": 1631114, "name": "Jalen Williams", "team": "OKC", "slot": 1, "eligible": [1, 2, 5, 6, 11], "avg": 42, "monday": 41, "tonight": {"fpts": 21.5, "status": "live", "period": 2, "clock": "7:48"}},
+    {"id": 4593803, "nba_id": 1631114, "name": "Jalen Williams", "team": "OKC", "slot": 1, "eligible": [1, 2, 5, 6, 11], "avg": 42, "monday": 41, "tonight": {"fpts": 21.5, "status": "live", "period": 2, "clock": "7:48", "on_court": true}},
     {"id": 4433134, "nba_id": 1630567, "name": "Scottie Barnes", "team": "TOR", "slot": 2, "eligible": [2, 3, 6, 11], "avg": 41, "tonight": {"fpts": 44, "status": "final"}},
     {"id": 4277961, "nba_id": 1628991, "name": "Jaren Jackson Jr.", "team": "MEM", "slot": 3, "eligible": [3, 4, 6, 11], "avg": 38.5, "monday": 40.5},
-    {"id": 3112335, "nba_id": 203999, "name": "Nikola Jokić", "team": "DEN", "slot": 4, "eligible": [4, 11], "avg": 57.5, "tonight": {"fpts": 41.5, "status": "live", "period": 3, "clock": "4:12"}},
+    {"id": 3112335, "nba_id": 203999, "name": "Nikola Jokić", "team": "DEN", "slot": 4, "eligible": [4, 11], "avg": 57.5, "tonight": {"fpts": 41.5, "status": "live", "period": 3, "clock": "4:12", "on_court": true}},
     {"id": 3908809, "nba_id": 1629636, "name": "Darius Garland", "team": "CLE", "slot": 5, "eligible": [0, 5, 11], "avg": 35.5, "monday": 36},
     {"id": 4701230, "nba_id": 1630552, "name": "Jalen Johnson", "team": "ATL", "slot": 6, "eligible": [2, 3, 6, 11], "avg": 45, "monday": 47},
     {"id": 4871144, "nba_id": 1630578, "name": "Alperen Şengün", "team": "HOU", "slot": 11, "eligible": [4, 11], "avg": 45, "monday": 44.5, "tonight": {"fpts": 33, "status": "live", "period": 3, "clock": "4:12"}},
@@ -30,7 +30,7 @@
     {"id": 4594327, "nba_id": 1631099, "name": "Keegan Murray", "team": "SAC", "slot": 12, "eligible": [2, 3, 6, 11], "avg": 26, "season": 30.5}
   ],
   "opponents": [
-    {"id": 4594268, "nba_id": 1630162, "name": "Anthony Edwards", "team": "MIN", "slot": 1, "avg": 50, "tonight": {"fpts": 48.5, "status": "live", "period": 3, "clock": "2:05"}},
+    {"id": 4594268, "nba_id": 1630162, "name": "Anthony Edwards", "team": "MIN", "slot": 1, "avg": 50, "tonight": {"fpts": 48.5, "status": "live", "period": 3, "clock": "2:05", "on_court": true}},
     {"id": 4066261, "nba_id": 1628389, "name": "Bam Adebayo", "team": "MIA", "slot": 4, "avg": 40.5, "tonight": {"fpts": 39, "status": "final"}},
     {"id": 4432573, "nba_id": 1631094, "name": "Paolo Banchero", "team": "ORL", "slot": 2, "avg": 44.5, "monday": 41, "tonight": {"fpts": 44, "status": "live", "period": 4, "clock": "9:30"}},
     {"id": 4432166, "nba_id": 1630595, "name": "Cade Cunningham", "team": "DET", "slot": 5, "avg": 47, "monday": 46.5},
@@ -39,7 +39,7 @@
     {"id": 4433255, "nba_id": 1631096, "name": "Chet Holmgren", "team": "OKC", "slot": 6, "avg": 38, "monday": 37.5, "tonight": {"fpts": 18, "status": "live", "period": 2, "clock": "7:48"}},
     {"id": 3155942, "nba_id": 1627734, "name": "Domantas Sabonis", "team": "SAC", "slot": 11, "avg": 47.5},
     {"id": 4278049, "nba_id": 1629627, "name": "Zion Williamson", "team": "NOP", "slot": 3, "avg": 41.5, "monday": 42},
-    {"id": 5104157, "nba_id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "slot": 11, "avg": 56, "monday": 55, "tonight": {"fpts": 27, "status": "live", "period": 2, "clock": "7:48"}},
+    {"id": 5104157, "nba_id": 1641705, "name": "Victor Wembanyama", "team": "SAS", "slot": 11, "avg": 56, "monday": 55, "tonight": {"fpts": 27, "status": "live", "period": 2, "clock": "7:48", "on_court": true}},
     {"id": 4395725, "nba_id": 1629639, "name": "Tyler Herro", "team": "MIA", "slot": 12, "avg": 33, "tonight": {"fpts": 31.5, "status": "final"}},
     {"id": 4683021, "nba_id": 1642276, "name": "Kel'el Ware", "team": "MIA", "slot": 12, "avg": 29, "tonight": {"fpts": 22, "status": "final"}},
     {"id": 4066336, "nba_id": 1628374, "name": "Lauri Markkanen", "team": "UTA", "slot": 12, "avg": 35.5}

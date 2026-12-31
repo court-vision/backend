@@ -49,11 +49,11 @@ WINDOW = MatchupWindow(include_live=True, overlay_date=TONIGHT, display_date=TON
 GUARD, WING, CENTER = 101, 102, 103          # ESPN ids
 
 
-def line(espn_id: int, fpts: int, age: float = 1.0, status: int = 2) -> SimpleNamespace:
+def line(espn_id: int, fpts: int, age: float = 1.0, status: int = 2, on_court: bool = False) -> SimpleNamespace:
     """A player's row of nba.live_player_stats as `Basketball.live_rows` hands it over."""
     return SimpleNamespace(
         player_id=espn_id - 100, espn_id=espn_id, name_normalized=f"p{espn_id}", game_status=status,
-        game_clock="PT04M41.00S", period=2, last_updated=NOW - timedelta(seconds=age), fpts=fpts,
+        game_clock="PT04M41.00S", period=2, on_court=on_court, last_updated=NOW - timedelta(seconds=age), fpts=fpts,
         pts=fpts, reb=0, ast=0, stl=0, blk=0, tov=0, min=12, fgm=0, fga=0, fg3m=0, fg3a=0, ftm=0, fta=0,
     )
 
@@ -127,6 +127,19 @@ def test_final_lines_no_longer_written_still_count_and_show_their_age(desk) -> N
     """A settled game's rows stop moving: the desk reads the age as a pipeline gone quiet."""
     desk.lines = {GUARD: line(GUARD, 31, age=3600, status=3)}
     assert desk.data().live_age_ms == 3_600_000
+
+
+def test_it_says_who_is_on_the_court_while_his_game_is_in_play(desk) -> None:
+    """A game read as over, or one whose lines went quiet mid-game, has nobody on the court."""
+    def on_court() -> dict[int, bool]:
+        data = desk.data()
+        return {p.player_id: p.live.on_court for p in data.your_team.roster + data.opponent_team.roster if p.live}
+
+    desk.lines = {GUARD: line(GUARD, 18, on_court=True), WING: line(WING, 6), CENTER: line(CENTER, 9, on_court=True)}
+    assert on_court() == {GUARD: True, WING: False, CENTER: True}
+
+    desk.lines = {GUARD: line(GUARD, 18, status=3, on_court=True), CENTER: line(CENTER, 9, age=91 * 60, on_court=True)}
+    assert on_court() == {GUARD: False, CENTER: False}
 
 
 def test_with_no_line_on_either_roster_there_is_no_age(desk) -> None:
