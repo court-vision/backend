@@ -366,16 +366,32 @@ async def test_a_tracked_room_refuses_to_undo_espns_own_pick(user, players):
 
 
 async def test_a_tracked_room_follows_an_undo_made_on_espn(user, players):
-    """The commissioner undid it there, so ESPN's own pick goes, and the number is free for
-    whoever is picked instead."""
+    """The commissioner undid it there, so ESPN's own pick goes, and the number is free for whoever is
+    picked instead. The same undo may come again after that, and takes nobody else out."""
     session = await _session(user, kind="mock")
     await DraftService.update_session(session.id, DraftSessionUpdate(espn_league_id=426893740))
     await DraftService.add_pick(session.id, DraftPickCreate(player_id=1, source="espn_sync"))
 
-    assert (await DraftService.remove_pick(session.id, 1, undone_on_espn=True)).data == 1
+    assert (await DraftService.remove_pick(session.id, 1, undone_on_espn=101)).data == 1
     assert (await DraftService.get_session(session.id)).data.pick_count == 0
     again = await DraftService.add_pick(session.id, DraftPickCreate(player_id=2, overall_pick=1, source="espn_sync"))
     assert again.data.overall_pick == 1 and again.data.player_id == 2
+
+    with pytest.raises(NotFoundError) as exc:
+        await DraftService.remove_pick(session.id, 1, undone_on_espn=101)
+    assert exc.value.error_code == "DRAFT_PICK_NOT_FOUND"
+    assert [p.player_id for p in (await DraftService.get_session(session.id)).data.picks] == [2]
+
+
+async def test_an_undo_on_espn_finds_a_player_nba_players_does_not_know(user, players):
+    """ESPN can name somebody who isn't in `nba.players` yet: his pick has only the ESPN id."""
+    session = await _session(user, kind="mock")
+    await DraftService.update_session(session.id, DraftSessionUpdate(espn_league_id=426893741))
+    await DraftService.add_pick(session.id, DraftPickCreate(espn_player_id=999, source="espn_sync"))
+
+    with pytest.raises(NotFoundError):
+        await DraftService.remove_pick(session.id, 1, undone_on_espn=998)
+    assert (await DraftService.remove_pick(session.id, 1, undone_on_espn=999)).data == 1
 
 
 async def test_a_tracked_room_still_undoes_a_pick_it_recorded_by_hand(user, players):

@@ -289,7 +289,7 @@ async def add_draft_pick(
         "hand-entered pick or the autopicker's. A pick ESPN reported is ESPN's record: removing it "
         "here would change nothing on their side and the next sync would restore it, so it is "
         "refused with `DRAFT_PICK_NOT_UNDOABLE`. The room that hears ESPN say a pick was undone "
-        "sends `undone_on_espn`, and then ESPN's pick goes too."
+        "names the player in `undone_on_espn`, and then ESPN's pick goes too, while it is still his."
     ),
     responses={
         200: {"description": "Pick undone"},
@@ -299,8 +299,10 @@ async def add_draft_pick(
 )
 async def remove_draft_pick(
     overall_pick: int,
-    undone_on_espn: bool = Query(
-        False, description="ESPN's draft room says its commissioner undid this pick, and the room follows it"
+    undone_on_espn: Optional[int] = Query(
+        None,
+        description="ESPN's draft room says its commissioner undid this pick, and the room follows it: the ESPN id "
+        "of the player whose pick it was. When the number is another player's by now, there is nothing to undo (404)",
     ),
     session: OwnedDraftSessionContext = Depends(get_owned_session),
 ):

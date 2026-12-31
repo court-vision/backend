@@ -1002,16 +1002,26 @@ class DraftService:
 
     @staticmethod
     @db_operation("drafts.remove_pick")
-    def remove_pick(session_id: int, overall_pick: int, undone_on_espn: bool = False) -> DraftPickDeleteResponse:
-        """`undone_on_espn`: the room is following an undo that happened in ESPN's draft room,
-        so ESPN's own pick goes too. Without it such a pick is refused (`pick_is_undoable`)."""
+    def remove_pick(session_id: int, overall_pick: int, undone_on_espn: Optional[int] = None) -> DraftPickDeleteResponse:
+        """`undone_on_espn`: the room is following an undo that happened in ESPN's draft room, of this
+        player (his ESPN id), so ESPN's own pick goes too. Without it such a pick is refused
+        (`pick_is_undoable`).
+
+        He has to be named because the same undo can come again once the number has a new player: a
+        reloaded room replays the whole draft, and a second tab may be behind the first. Then there is
+        nothing left to undo, as with a pick that is already gone."""
         pick = DraftPick.get_or_none(
             (DraftPick.session == session_id) & (DraftPick.overall_pick == overall_pick)
         )
         if pick is None:
             raise NotFoundError("DRAFT_PICK_NOT_FOUND", f"Pick {overall_pick} is not recorded")
         session = DraftService._session_or_404(session_id)
-        if not (undone_on_espn or pick_is_undoable(session, pick)):
+        if undone_on_espn is not None:
+            player = DraftService._resolve_player(DraftPickCreate(espn_player_id=undone_on_espn))
+            his = duplicate_pick_of([pick], player.id if player else None, undone_on_espn, player.name if player else None)
+            if his is None:
+                raise NotFoundError("DRAFT_PICK_NOT_FOUND", f"Pick {overall_pick} is another player's by now")
+        elif not pick_is_undoable(session, pick):
             raise BadRequestError(
                 "DRAFT_PICK_NOT_UNDOABLE",
                 "ESPN recorded this pick, so this room cannot unrecord it: the draft is ESPN's "
