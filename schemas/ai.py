@@ -201,6 +201,15 @@ class AiCancelPickupAction(ApiModel):
     lane_id: Optional[int] = Field(None, description="The stream lane that scheduled it, if one did")
 
 
+class AiPickupStart(ApiModel):
+    """A pickup for a later day whose lineup is full, where he can start all the same: the tray's box. What
+    it says is sent as `SchedulePickupReq.start_over_idle`."""
+
+    over: Optional[AiProposalPlayer] = Field(None, description="The starter with no game who would sit; none: others "
+                                                               "only shift to make room")
+    bench: bool = Field(False, description="Dime proposed that he joins the bench instead")
+
+
 class AiProposalChip(ApiModel):
     """A move the agent proposed and the server checked: the chip the AI desk shows. Staged, it goes
     into the Week desk's tray (rendered in the AI desk) and is sent by its slider through the Week
@@ -226,6 +235,9 @@ class AiProposalChip(ApiModel):
     add: Optional[AiProposalPlayer] = None
     drop: Optional[AiProposalPlayer] = None
     moves: list[AiProposalMove] = Field(default_factory=list, description="A lineup chip's slot moves; empty otherwise")
+    start: Optional[AiPickupStart] = Field(None, description="A scheduled pickup's, when his day's lineup is full and "
+                                                             "he can start over a starter with no game; none: nothing "
+                                                             "to choose, or it couldn't be worked out")
     summary: str = Field(..., description="One sentence: the move, its day, and what sending does")
     reason: str = Field(..., description="The agent's reason, as it wrote it")
     change: Optional[float] = Field(None, description="Projected change for the matchup (points, or category wins); "

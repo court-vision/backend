@@ -753,6 +753,16 @@ async def _planned(team: OwnedTeamContext, team_name: str, op: features.WriteOp,
     return Planned(plan=plan, write=WRITE.validate_python(answer.get("write")))
 
 
+async def pickup_plan(team: OwnedTeamContext, add: int, drop: Optional[int], on: date, *,
+                      bench: bool = False) -> Optional[features.WritePlan]:
+    """What the desk says a pickup scheduled for `on` will do: whether his day's lineup is full, and who sits
+    if he starts (`choice`, `over`). None when the desk can't plan it: he isn't among the free agents it
+    weighs, or the week can't be read."""
+    op: features.WriteOp = {"kind": "add", "fa": add, "drop": drop, "bench": bench}
+    planned = await _planned(team, "", op, None, None, on=on)
+    return planned.plan if isinstance(planned, Planned) else None
+
+
 def _fills_today(op: features.WriteOp, day: Optional[int], week: Week) -> bool:
     """Whether an op asks for today's best lineup, which the lineup editor plans (`_today_plan`)."""
     return op["kind"] == "auto" and (op.get("week") or day in (None, week.body["today_day"])) \
@@ -808,7 +818,8 @@ async def _asked(team: OwnedTeamContext, op: Mapping[str, Any], day: Optional[in
     if row.kind == proposals.LINEUP:
         moved = {"kind": "set", "moves": [[m.player_id, m.to_slot_id] for m in proposals.row_moves(row)]}
     elif row.kind in (proposals.TRANSACTION, proposals.SCHEDULED) and row.add_player_id is not None:
-        moved = {"kind": "add", "fa": row.add_player_id, "drop": row.drop_player_id}
+        moved = {"kind": "add", "fa": row.add_player_id, "drop": row.drop_player_id,
+                 "bench": not proposals.starts_over_idle(row)}
     elif row.kind == proposals.TRANSACTION and row.drop_player_id is not None:
         moved = {"kind": "drop", "p": row.drop_player_id}
     else:
@@ -992,7 +1003,7 @@ async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: Union[Pl
         else:
             resp = await ScheduledPickupService.schedule(team, league_info, SchedulePickupReq(
                 add_player_id=write.add, drop_player_id=write.drop, scoring_period_id=write.scoring_period_id,
-                proposal_id=proposal))
+                proposal_id=proposal, start_over_idle=write.start_over_idle))
     except RosterStale:
         return False, STALE_LINEUP if isinstance(write, LINEUP_WRITES) else STALE_ROSTER
     except RosterMoveInvalid as exc:

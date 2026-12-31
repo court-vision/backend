@@ -61,7 +61,8 @@ def test_a_press_goes_to_the_service_as_it_reads_one(authed_client, owned, week,
     assert r.status_code == 200, r.text
     data = r.json()["data"]
     assert data["desk"]["choices"]["staged"] == {"2": {"5104157": 11}}
-    assert asked[0][1]["act"] == {"do": "add", "pick": {"player": 4432, "drop": 4066261, "from": 2, "took": None}}
+    assert asked[0][1]["act"] == {"do": "add", "pick": {"player": 4432, "drop": 4066261, "from": 2, "bench": False,
+                                                          "took": None}}
     assert asked[0][1]["look"]["stats"] == 4432 and "ms" not in data["desk"]
     assert (data["period"], data["boards_id"], data["boards"]) == (10, "b1", [None])
     assert week.reads == ["live"]

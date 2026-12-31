@@ -114,6 +114,7 @@ def _fields(pickup_id: int, req: SchedulePickup, now: datetime) -> dict[str, Any
         drop_name=req.drop_name, drop_team=req.drop_team, scoring_period_id=req.scoring_period_id,
         nba_date=req.nba_date, not_before_at=req.not_before_at, deadline_at=req.deadline_at,
         status=PENDING, created_at=now, updated_at=now, made_by_autopilot=req.made_by_autopilot,
+        start_over_idle=req.start_over_idle,
     )
 
 

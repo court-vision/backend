@@ -102,6 +102,8 @@ class SchedulePickup(Message):
     """the day's first tip, after which it has expired; none: until the day passes"""
     made_by_autopilot: bool = False
     """whether Dime scheduled it"""
+    start_over_idle: bool = False
+    """whether he starts over a starter with no game when that day's lineup is full"""
 
 
 class CancelPickup(Message):

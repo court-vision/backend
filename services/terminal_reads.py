@@ -387,7 +387,8 @@ PICKUP_WORDS = {
 }
 # A pickup made as an add alone, into an open spot: why the player to drop stayed.
 KEPT_DROP = ("drop_locked", "drop_missing", "drop_protected")
-SEAT_WORDS = {"no_open_slot": "no open spot", "not_on_board": "ESPN hadn't listed him yet"}
+SEAT_WORDS = {"no_open_slot": "no open spot", "not_on_board": "ESPN hadn't listed him yet",
+              "day_passed": "his day had passed"}
 
 
 def _log_move(m: ActivityMove) -> TerminalLogMove:

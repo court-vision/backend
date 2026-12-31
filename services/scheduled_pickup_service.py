@@ -516,6 +516,7 @@ def to_schema(row, nba_ids: Optional[dict[int, int]] = None) -> ScheduledPickup:
         attempts=row.attempts, audit_id=row.audit_id, lineup_audit_id=row.lineup_audit_id,
         seated_slot_id=row.seated_slot_id, seated_slot=_slot_name(row.seated_slot_id),
         created_at=row.created_at, executed_at=row.executed_at, lane_id=getattr(row, "lane_id", None),
+        start_over_idle=bool(getattr(row, "start_over_idle", False)),
     )
 
 
@@ -577,18 +578,20 @@ class ScheduledPickupService:
         blocked = budget_block(state.acquisitions, nba_date)
         if blocked:
             raise _invalid("acquisition_limit", blocked)
+        starts = req.start_over_idle
         if req.proposal_id is not None:
             # An AI desk chip: the same move it shows, still proposed, before the pickup is stored
             from services.ai import proposals  # the proposals module checks moves with this one
-            await proposals.for_send(req.proposal_id, team.user_id, team.team_id, kind=proposals.SCHEDULED,
-                                     add=add, drop=drop, scoring_period_id=day)
+            chip = await proposals.for_send(req.proposal_id, team.user_id, team.team_id, kind=proposals.SCHEDULED,
+                                            add=add, drop=drop, scoring_period_id=day)
+            starts = proposals.starts_over_idle(chip) if starts is None else starts
 
         window = await run_db("pickup.window", _window_for, nba_date)
         fields = dict(
             add_player_id=add, drop_player_id=drop, add_name=pool_entry.name, add_team=pool_entry.pro_team,
             drop_name=holder.name if holder else None, drop_team=holder.team if holder else None,
             scoring_period_id=day, nba_date=nba_date, not_before_at=window.not_before_at,
-            deadline_at=window.deadline_at, made_by_autopilot=by_autopilot,
+            deadline_at=window.deadline_at, made_by_autopilot=by_autopilot, start_over_idle=bool(starts),
         )
         # The Pickup object stores the row and times its attempts
         from services import pickup_flow
@@ -596,7 +599,7 @@ class ScheduledPickupService:
                                             before_send)
         log.info("scheduled_pickup_created", team_id=team.team_id, pickup_id=stored.id, add=add, drop=drop,
                  day=day, nba_date=nba_date.isoformat(), rule=window.rule,
-                 not_before_at=window.not_before_at.isoformat())
+                 not_before_at=window.not_before_at.isoformat(), start_over_idle=bool(starts))
         if req.proposal_id is not None:
             from services.ai import proposals
             await proposals.mark_sent(req.proposal_id, pickup_id=stored.id)
@@ -612,13 +615,14 @@ class ScheduledPickupService:
         """Whether the pickup a chip of Dime's names is stored, when the process that scheduled it died before
         it heard. If it isn't, it never will be (pickup_flow.got_in)."""
         from services import pickup_flow
+        from services.ai import proposals
         window = await run_db("pickup.window", _window_for, chip.nba_date)
         return await pickup_flow.got_in(chip.pickup_id, SchedulePickup(
             user_id=chip.user_id_id, team_id=chip.team_id_id, add_player_id=chip.add_player_id,
             drop_player_id=chip.drop_player_id, add_name=chip.add_name or "", add_team=chip.add_team,
             drop_name=chip.drop_name, drop_team=chip.drop_team, scoring_period_id=chip.scoring_period_id,
             nba_date=chip.nba_date, not_before_at=window.not_before_at, deadline_at=window.deadline_at,
-            made_by_autopilot=True))
+            made_by_autopilot=True, start_over_idle=proposals.starts_over_idle(chip)))
 
     @staticmethod
     async def list_for_team(team) -> ScheduledPickupListResp:
@@ -941,12 +945,14 @@ class ScheduledPickupService:
     async def _seat_on_day(row, now: datetime, league_info, slots, adapter, *, period: int,
                            preferred: Optional[int]) -> Seated:
         """Move the new player from the bench into an active slot for day D: an open one, or for a
-        stream lane's pickup an idle starter's (`_start_for_idle`). Best effort: every failure is a
-        note on the row, never a change to the pickup's outcome."""
+        stream lane's pickup, and one its owner asked it for, an idle starter's (`_start_for_idle`).
+        Best effort: every failure is a note on the row, never a change to the pickup's outcome."""
         day = row.scoring_period_id
         try:
             board = await adapter.read_lineup(row.team_id, league_info, fallback_slot_counts=slots,
                                               scoring_period_id=day if day > period else None)
+            if board.scoring_period_id is not None and board.scoring_period_id != day:
+                return Seated(note="seat:day_passed")                    # ESPN's day turned since the add
             if board.future:
                 board = without_locks(board)
             me = next((p for p in board.players if p.player_id == row.add_player_id), None)
@@ -982,21 +988,24 @@ class ScheduledPickupService:
 
     @staticmethod
     async def _start_for_idle(row, now: datetime, league_info: LeagueInfo, board: LineupState) -> list[Move]:
-        """The moves that start a stream lane's pickup on day D's full lineup: he comes off the bench,
-        a starter who doesn't play sits, and others shift only to make that fit. Nobody else is moved:
-        auto-lineup sets the rest nearer the tip, when more is known. None when the day's best fill
-        leaves him on the bench, for a pickup that isn't a lane's, and on a team without auto-lineup:
-        ESPN carries a day's lineup into the days after it, and there nobody would put the starter who
-        sat back for his own next game. Raises when the features service can't plan."""
+        """The moves that start a pickup on day D's full lineup: he comes off the bench, a starter who
+        doesn't play sits, and others shift only to make that fit. Nobody else is moved: auto-lineup, or
+        the owner, sets the rest nearer the tip, when more is known. None when the day's best fill leaves
+        him on the bench. ESPN carries a day's lineup into the days after it, so somebody has to put the
+        starter who sat back for his own next game. A stream lane's pickup starts where auto-lineup does
+        that, and one the owner scheduled where they said so (`start_over_idle`, the box on the desk's
+        tray, which says who sits); any other joins the bench. Raises when the features service can't plan."""
         from services import pre_game   # here: it reads this module's clock
 
-        if getattr(row, "lane_id", None) is None:
+        asked, lane = bool(getattr(row, "start_over_idle", False)), getattr(row, "lane_id", None) is not None
+        if not (asked or lane):
             return []
         on = await run_db("pickup.automation", _automation, row.user_id, row.team_id)
-        if not on.auto_lineup:
+        if not (asked or on.auto_lineup):
             return []
-        context = {"team_id": row.team_id, "caller": "lane_pickup"}
-        window = pre_game.windows(on, row.deadline_at).get(pre_game.LINEUP) if row.deadline_at else None
+        context = {"team_id": row.team_id, "caller": "lane_pickup" if lane else "pickup"}
+        window = (pre_game.windows(on, row.deadline_at).get(pre_game.LINEUP)
+                  if on.auto_lineup and row.deadline_at else None)
         if board.future or (window is not None and now < window.opens):
             board, verdicts = without_tags(board), None        # auto-lineup is still to come, with the day's own
         else:

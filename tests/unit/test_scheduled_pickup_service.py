@@ -92,7 +92,8 @@ def row(**kw):
                 add_team="LAC", drop_name="Anthony Edwards", drop_team="MIN", scoring_period_id=3, nba_date=DAY_D,
                 not_before_at=NOW - timedelta(minutes=5), deadline_at=DEADLINE, next_attempt_at=NOW + svc.LEASE,
                 attempts=1, status="pending", reason=None, detail=None, audit_id=None, lineup_audit_id=None,
-                seated_slot_id=None, created_at=NOW - timedelta(days=1), updated_at=NOW, executed_at=None)
+                seated_slot_id=None, created_at=NOW - timedelta(days=1), updated_at=NOW, executed_at=None,
+                start_over_idle=False)
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -969,12 +970,46 @@ def test_a_lanes_pickup_the_days_fill_would_not_start_stays_on_the_bench(h, monk
 
 
 @pytest.mark.unit
-def test_without_auto_lineup_or_a_lane_nobody_is_benched_for_a_pickup(h, monkeypatch):
+def test_nobody_is_benched_for_a_pickup_unless_a_lane_or_its_owner_says_so(h, monkeypatch):
     arrange_full(h, monkeypatch)
-    assert execute(h, row()).detail == "seat:no_open_slot"          # the user's own pickup
+    assert execute(h, row()).detail == "seat:no_open_slot"          # the user's own, with the box unticked
     arrange_full(h, monkeypatch)
     h.auto_lineup = False
     assert execute(h, row(lane_id=7)).detail == "seat:no_open_slot"
+    assert h.planned == [] and h.lineup_calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("auto_lineup", [True, False])
+def test_a_scheduled_pickup_its_owner_ticked_starts_over_an_idle_starter(h, monkeypatch, auto_lineup):
+    """The box on the desk's tray says that the one who sits stays benched without auto-lineup, so it isn't
+    asked for here."""
+    arrange_full(h, monkeypatch)
+    h.auto_lineup = auto_lineup
+    r = execute(h, row(start_over_idle=True))
+
+    assert (r.outcome, r.seated_slot, r.detail) == ("executed", "UT", None)
+    assert [(a["player_id"], a["to_slot_id"]) for a in h.audits[1]["moves"]] == [(KAWHI, UT), (JOKIC, BE)]
+    assert h.planned[0][1]["context"] == {"team_id": 21, "caller": "pickup"}
+
+
+@pytest.mark.unit
+def test_on_the_day_without_auto_lineup_the_days_own_tags_and_verdicts_count(h, monkeypatch):
+    embiid = player(EMBIID, "Joel Embiid", PG, team="PHI", game=True).model_copy(update={"injury_status": "OUT"})
+    arrange_full(h, monkeypatch, day_of=True, embiid=embiid)
+    h.auto_lineup = False
+    assert execute(h, row(start_over_idle=True), now=ROLLOVER + timedelta(minutes=2)).seated_slot == "UT"
+    board, asked = h.planned[0]
+    assert tags_and_locks(board)[EMBIID] == ("OUT", False) and asked["verdicts"] == {202681: ("out", None)}
+
+
+@pytest.mark.unit
+def test_a_day_that_turned_between_the_add_and_the_seat_is_left_alone(h, monkeypatch):
+    """ESPN answers a read without a day with its own day: past 3 AM ET that is the next one's lineup."""
+    arrange_full(h, monkeypatch, day_of=True)
+    h.after_txn[None] = h.after_txn[None].model_copy(update={"scoring_period_id": 4, "current_scoring_period_id": 4})
+    r = execute(h, row(start_over_idle=True))
+    assert (r.outcome, r.seated_slot, r.detail) == ("executed", None, "seat:day_passed")
     assert h.planned == [] and h.lineup_calls == []
 
 
@@ -1165,6 +1200,7 @@ def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(sched
         seen.for_send.append((proposal_id, user_id, team_id, kind, add, drop, scoring_period_id, len(h.flow_writes)))
         if seen.refuse:
             raise seen.refuse
+        return SimpleNamespace(kind=kind, action={"start_over_idle": True, "over": None})
 
     async def mark_sent(proposal_id, *, audit_id=None, pickup_id=None, now=None):
         seen.sent.append((proposal_id, audit_id, pickup_id))
@@ -1193,6 +1229,12 @@ def test_schedule_checks_an_ai_chip_before_storing_and_marks_it_sent_after(sched
     schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, proposal_id=32),
              by_autopilot=True, before_send=name)
     assert seen.named == [(7, 2)] and len(h.flow_writes) == 3
+    # It starts as the chip says, unless the user said otherwise on it; without a chip, only when asked
+    assert [w.start_over_idle for w in h.flow_writes] == [True, False, True]
+    schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, proposal_id=33,
+                               start_over_idle=False))
+    schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3, start_over_idle=True))
+    assert [w.start_over_idle for w in h.flow_writes][3:] == [False, True]
 
 
 @pytest.mark.unit

@@ -71,6 +71,7 @@ class SentPickup(ApiModel):
     add: int
     drop: Optional[int] = None
     day: Day
+    start_over_idle: bool = False                # on a full lineup he starts over a starter with no game
 
 
 class SentCancel(ApiModel):
