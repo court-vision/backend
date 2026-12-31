@@ -34,7 +34,7 @@ from typing import Any, Awaitable, Callable, Collection, Literal, Optional, Unio
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from api.deps import OwnedTeamContext, ensure_team_owned, load_owned_league_info, refuse_other_sports
+from services.owned_teams import OwnedTeamContext, ensure_team_owned, load_owned_league_info, refuse_other_sports
 from cv_core.errors import AppError
 from cv_core.logging import get_logger
 from db.base import db_operation, run_db
@@ -818,7 +818,7 @@ async def _get_draft_rooms(args: MyTeamsInput, ctx: ToolContext | None) -> dict[
 
 
 async def _get_draft_room(args: DraftRoomInput, ctx: ToolContext | None) -> dict[str, Any]:
-    from api.deps import _owned_session
+    from services.owned_teams import _owned_session
 
     if ctx is None:
         raise AppError("AI_NO_CALLER", "This lookup needs a signed-in user")
@@ -1404,7 +1404,7 @@ async def _get_league_activity(args: league.LeagueActivityInput, ctx: ToolContex
 
 
 async def _get_draft_board(args: league.DraftBoardInput, ctx: ToolContext | None) -> dict[str, Any]:
-    from api.deps import _owned_session
+    from services.owned_teams import _owned_session
 
     if ctx is None:
         raise AppError("AI_NO_CALLER", "This lookup needs a signed-in user")

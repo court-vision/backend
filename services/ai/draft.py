@@ -56,7 +56,7 @@ from typing import Any, Optional
 from peewee import IntegrityError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from api.deps import OwnedDraftSessionContext, _owned_session
+from services.owned_teams import OwnedDraftSessionContext, _owned_session
 from cv_core.errors import AppError, ConflictError, ServiceUnavailableError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import nba_date_et

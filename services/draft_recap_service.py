@@ -16,7 +16,7 @@ from schemas.draft import DraftRecapResp
 from services import draft_recap_engine
 
 if TYPE_CHECKING:  # pragma: no cover
-    from api.deps import OwnedDraftSessionContext
+    from services.owned_teams import OwnedDraftSessionContext
     from services.scoring.resolver import ResolvedScoring
 
 

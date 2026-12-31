@@ -45,11 +45,13 @@ def execute_mocked_db_operations_without_postgres(monkeypatch):
     """
     from api import deps
     from core import health
+    from services import owned_teams
 
     async def direct_run_db(operation_name, fn, *args, **kwargs):
         return await asyncio.to_thread(fn, *args, **kwargs)
 
     monkeypatch.setattr(deps, "run_db", direct_run_db)
+    monkeypatch.setattr(owned_teams, "run_db", direct_run_db)
     monkeypatch.setattr(health, "run_db", direct_run_db)
 
 

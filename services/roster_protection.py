@@ -455,7 +455,7 @@ async def seed(team, league_info: LeagueInfo, *, n: Optional[int] = None,
 
 async def seed_for(team_id: int, user_id: int) -> list[str]:
     """`seed` for a team by id, with its owner's league credentials (a check-in's start)."""
-    from api.deps import ensure_team_owned, load_owned_league_info, sport_played
+    from services.owned_teams import ensure_team_owned, load_owned_league_info, sport_played
     team = await run_db("ai.owned_team", ensure_team_owned, team_id, user_id)
     if team is None or sport_played(team) is not NBA:
         return []

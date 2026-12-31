@@ -46,7 +46,7 @@ from typing import Any, Awaitable, Collection, Iterable, Mapping, Optional, Sequ
 from pydantic import BaseModel, ConfigDict, Field
 from typestry import features
 
-from api.deps import OwnedTeamContext
+from services.owned_teams import OwnedTeamContext
 from cv_core.errors import NotFoundError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN, fantasy_day

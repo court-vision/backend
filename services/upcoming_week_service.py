@@ -14,7 +14,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Mapping, Optional
 
-from api.deps import OwnedTeamContext, load_owned_league_info
+from services.owned_teams import OwnedTeamContext, load_owned_league_info
 from cv_core import schedule_service
 from cv_core.errors import BadRequestError, NotFoundError
 from schemas.common import ApiStatus, FantasyProvider

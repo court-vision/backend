@@ -59,7 +59,7 @@ from schemas.league import LeagueSummary
 from services import league_open
 
 if TYPE_CHECKING:       # it imports the routes' dependencies
-    from api.deps import OwnedTeamContext
+    from services.owned_teams import OwnedTeamContext
 
 log = get_logger("league_reader")
 

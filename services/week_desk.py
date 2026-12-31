@@ -62,7 +62,7 @@ from typestry import Route, features
 
 from pydantic import TypeAdapter
 
-from api.deps import OwnedTeamContext, load_owned_league_info
+from services.owned_teams import OwnedTeamContext, load_owned_league_info
 from core import shared_state
 from cv_core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
 from core.inflight import write_stamp

@@ -68,7 +68,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from pydantic import ValidationError
 
-from api.deps import OwnedTeamContext, sport_played
+from services.owned_teams import OwnedTeamContext, sport_played
 from cv_core.logging import get_logger
 from cv_core.sports import NBA, Sport
 from db.base import run_db
@@ -438,7 +438,7 @@ async def _espn_side(team: OwnedTeamContext, facts: SportFacts, *, since: dateti
     """The team's part of ESPN's transaction list for the window. None when the team has no
     ESPN side to read (another provider's, another season's). Never raises: whatever goes
     wrong costs ESPN's side only, and is said (`read` false)."""
-    from api.deps import load_owned_league_info
+    from services.owned_teams import load_owned_league_info
     from cv_core.nba_calendar import fantasy_day
     from schemas.common import FantasyProvider
     from services import espn_transactions, league_reader

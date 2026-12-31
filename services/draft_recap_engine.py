@@ -49,7 +49,7 @@ from services.player_value_service import PlayerValueService
 from services.scoring.category_value import rankable_categories
 
 if TYPE_CHECKING:  # pragma: no cover
-    from api.deps import OwnedDraftSessionContext
+    from services.owned_teams import OwnedDraftSessionContext
     from services.scoring.resolver import ResolvedScoring
 
 

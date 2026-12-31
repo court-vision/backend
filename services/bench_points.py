@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from api.deps import OwnedTeamContext
+from services.owned_teams import OwnedTeamContext
 from cv_core.errors import BadRequestError, NotFoundError
 from db.base import run_db
 from cv_core.db.models.lineup_snapshots import LineupSnapshot as SnapshotRow, LineupSnapshotPlayer as SnapshotPlayerRow

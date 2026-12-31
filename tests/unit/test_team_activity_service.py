@@ -459,7 +459,7 @@ class Espn:
     """A team whose league ESPN answers for: what the service asked, and what it gets back."""
 
     def __init__(self, monkeypatch, *, league=None, listed=(), read=True, rows=None, raises=None):
-        from api import deps
+        from services import owned_teams
         from schemas.common import LeagueInfo
         from cv_core import season
         from services import espn_transactions, league_reader
@@ -490,7 +490,7 @@ class Espn:
             return {i: (1000 + i, f"Player {i}") for i in espn_ids}
 
         monkeypatch.setattr(season, "_season_source", lambda: "2026-27")
-        monkeypatch.setattr(deps, "load_owned_league_info", load)
+        monkeypatch.setattr(owned_teams, "load_owned_league_info", load)
         monkeypatch.setattr(espn_transactions, "read_days", read_days)
         monkeypatch.setattr(league_reader, "version", version)
         monkeypatch.setattr(svc, "run_db", run_db)

@@ -30,7 +30,7 @@ from typing import Iterable, Mapping, Optional
 
 from peewee import JOIN, IntegrityError
 
-from api.deps import refuse_other_sports
+from services.owned_teams import refuse_other_sports
 from cv_core.errors import BadRequestError, ConflictError, NotFoundError
 from db.base import db, db_operation
 from db.models.drafts import DraftPick, DraftSession

@@ -13,7 +13,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
-from api.deps import ensure_team_owned, load_owned_league_info, refuse_other_sports
+from services.owned_teams import ensure_team_owned, load_owned_league_info, refuse_other_sports
 from cv_core.errors import AuthorizationError, ConflictError, NotFoundError
 from cv_core.logging import get_logger
 from core.settings import settings

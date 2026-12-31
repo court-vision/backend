@@ -33,7 +33,7 @@ from zoneinfo import ZoneInfo
 from cv_core.notifications import VERDICT_SOURCES
 from typestry import features
 
-from api.deps import OwnedTeamContext, load_owned_league_info
+from services.owned_teams import OwnedTeamContext, load_owned_league_info
 from cv_core.errors import BadRequestError, NotFoundError, ServiceUnavailableError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import nba_date_et

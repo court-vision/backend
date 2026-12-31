@@ -189,7 +189,7 @@ async def _level_of(team_id: int, user_id: int) -> tuple[str, bool]:
 
 async def _team(team_id: int, user_id: int) -> tuple[Any, Any]:
     """The team as the routes get it (owned, credentials hydrated), or (None, None)."""
-    from api.deps import ensure_team_owned, load_owned_league_info, sport_played
+    from services.owned_teams import ensure_team_owned, load_owned_league_info, sport_played
     team = await run_db("daily_actions_job.team", ensure_team_owned, team_id, user_id)
     if team is None or sport_played(team) is not NBA:       # it only knows how to run a basketball team
         return None, None

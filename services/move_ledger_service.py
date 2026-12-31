@@ -9,7 +9,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Optional
 
-from api.deps import OwnedTeamContext
+from services.owned_teams import OwnedTeamContext
 from cv_core.errors import NotFoundError
 from db.base import run_db
 from schemas.common import ApiStatus, FantasyProvider

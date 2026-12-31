@@ -186,7 +186,7 @@ def _board():
 
 @pytest.fixture
 def room(monkeypatch):
-    import api.deps
+    from services import owned_teams
     from services.draft_board_service import DraftBoardService
     from services.draft_service import DraftService
 
@@ -203,7 +203,7 @@ def room(monkeypatch):
         return SimpleNamespace(data=SimpleNamespace(name="Mock 1", status="drafting", pick_count=6,
                                                     my_next_pick=7, picks_until_my_turn=0))
 
-    monkeypatch.setattr(api.deps, "_owned_session", lambda room_id, user_id: ctx if room_id == 5 else None)
+    monkeypatch.setattr(owned_teams, "_owned_session", lambda room_id, user_id: ctx if room_id == 5 else None)
     monkeypatch.setattr(tools, "run_db", _run_db)
     monkeypatch.setattr(DraftBoardService, "get_board", get_board)
     monkeypatch.setattr(DraftService, "get_session", get_session)

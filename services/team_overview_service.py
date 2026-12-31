@@ -73,7 +73,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequence
 
-from api.deps import OwnedTeamContext, ensure_team_owned, load_owned_league_info
+from services.owned_teams import OwnedTeamContext, ensure_team_owned, load_owned_league_info
 from core import shared_state
 from cv_core.errors import AppError
 from core.inflight import InFlight, write_epoch

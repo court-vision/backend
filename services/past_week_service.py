@@ -35,7 +35,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 from typing import Any, Iterable, Mapping, Optional
 
-from api.deps import OwnedTeamContext, load_owned_league_info
+from services.owned_teams import OwnedTeamContext, load_owned_league_info
 from cv_core.errors import BadRequestError, NotFoundError
 from db.base import run_db
 from cv_core.db.models.lineup_snapshots import LineupSnapshot as SnapshotRow

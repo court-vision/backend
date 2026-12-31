@@ -667,13 +667,13 @@ def test_a_recap_for_a_session_you_do_not_own_is_a_404(authed_client, draft_reca
 @pytest.fixture
 def draft_import_service(monkeypatch):
     """Stub the import service and the credential hydration behind it."""
-    from api import deps
+    from services import owned_teams
     from schemas.common import FantasyProvider, LeagueInfo
     from schemas.draft import DraftImportResp, DraftImportResponse
     from services import draft_import_service as module
 
     monkeypatch.setattr(
-        deps, "_hydrate_owned_league_info",
+        owned_teams, "_hydrate_owned_league_info",
         lambda team_id, user_id: LeagueInfo(
             provider=FantasyProvider.ESPN, league_id=552315826,
             team_name="Replay Team Four", year=2027, espn_s2="s2", swid="{SWID}",
@@ -733,12 +733,12 @@ def test_an_import_for_a_session_you_do_not_own_is_a_404(authed_client, draft_im
 @pytest.mark.api
 def test_an_unfinished_draft_answers_409(authed_client, monkeypatch):
     """The gate itself is the service's; this pins the status it surfaces as."""
-    from api import deps
+    from services import owned_teams
     from schemas.common import FantasyProvider, LeagueInfo
     from services import draft_import_service as module
 
     monkeypatch.setattr(
-        deps, "_hydrate_owned_league_info",
+        owned_teams, "_hydrate_owned_league_info",
         lambda team_id, user_id: LeagueInfo(
             provider=FantasyProvider.ESPN, league_id=1, team_name="T", year=2027,
         ),
