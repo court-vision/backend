@@ -20,8 +20,9 @@ re-reads the board, the pool and the adds left, re-plans the rest of the matchup
 (the stream planner on the features service, `optimizer_client.answer_plan`), and
 for each switch the plan makes that day inserts a scheduled pickup carrying its
 lane's id, which is then made like any other (locks, waivers, the
-roster check, the seat, the email). Otherwise it records a keep. A projected player
-who is gone is not a failure: the plan picks again.
+roster check, the seat, the email), but for the seat: with no slot open, and auto-lineup on, he
+takes the slot of a starter who doesn't play that day. Otherwise it records a keep. A projected
+player who is gone is not a failure: the plan picks again.
 
 The flow. A team's lanes are one durable flow (services/steps/lane_flow.py): its Lane object on
 Restate, keyed by the team, holds a timer for the next decision, asks for the decisions that
