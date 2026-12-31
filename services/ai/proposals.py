@@ -728,11 +728,12 @@ async def _start(team: Any, add: _Who, drop: Optional[_Who], nba_date: date, *, 
 
 async def propose_move(user_id: int, conversation_id: int, team: Any, league_info: LeagueInfo,
                        args: ProposeMoveInput, now: Optional[datetime] = None, *,
-                       shadow: bool = False) -> dict[str, Any]:
+                       shadow: bool = False, by_dime: bool = False) -> dict[str, Any]:
     """Check the move and store it; returns the model's view of the proposal, with the frontend's
     chip under `CHIP_KEY` for the turn loop to lift off. Raises `AppError` (which the tool runner
     hands the model as a readable refusal) for a move that can't be made. `shadow` (a check-in's
-    proposal) stores it checked the same way, as what Dime would have done, never sendable."""
+    proposal) stores it checked the same way, as what Dime would have done, never sendable. `by_dime`:
+    Dime may send it with nobody there, as in a check-in and in an ask the user timed."""
     now = now or datetime.now(timezone.utc)
     state = await _board(team, league_info)
 
@@ -809,7 +810,7 @@ async def propose_move(user_id: int, conversation_id: int, team: Any, league_inf
     action: Optional[dict[str, Any]] = None
     if kind == SCHEDULED and add is not None:
         # What Dime sends by itself sits nobody without auto-lineup, which would start him again
-        bench = args.bench or (shadow and not await run_db("ai.auto_lineup", _auto_lineup, user_id, team.team_id))
+        bench = args.bench or (by_dime and not await run_db("ai.auto_lineup", _auto_lineup, user_id, team.team_id))
         action, _ = await asyncio.gather(_start(team, add, drop, nba_date, bench=bench), projected())
         if action is not None and bench and projection is not None:
             notes.append("The matchup projection counts his game that day, which a player on the bench doesn't score; "

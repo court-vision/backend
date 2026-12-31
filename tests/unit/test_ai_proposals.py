@@ -350,9 +350,9 @@ def proposing(checks, monkeypatch):
     return h
 
 
-def propose(shadow=False, **kw):
+def propose(shadow=False, by_dime=False, **kw):
     args = mod.ProposeMoveInput(team_id=21, reason="4 games left at 2.4 blocks", **kw)
-    return run(mod.propose_move(11, 7, TEAM, LEAGUE, args, NOW, shadow=shadow))
+    return run(mod.propose_move(11, 7, TEAM, LEAGUE, args, NOW, shadow=shadow, by_dime=by_dime))
 
 
 @pytest.mark.unit
@@ -388,10 +388,11 @@ def test_a_move_for_a_later_day_is_scheduled_for_that_espn_day(proposing):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("shadow", [True, False], ids=["a check-in", "an ask the user timed"])
 @pytest.mark.parametrize("auto_lineup", [False, True])
-def test_a_check_ins_pickup_sits_somebody_only_where_auto_lineup_starts_him_again(proposing, auto_lineup):
+def test_a_pickup_dime_may_send_itself_sits_somebody_only_where_auto_lineup_starts_him_again(proposing, auto_lineup, shadow):
     proposing.on_the_desk, proposing.auto_lineup = {"choice": True, "over": JOKIC_SITS, "benched": False}, auto_lineup
-    out = propose(shadow=True, add=NBA_KAWHI, drop=NBA_EDWARDS, day=4)
+    out = propose(shadow=shadow, by_dime=True, add=NBA_KAWHI, drop=NBA_EDWARDS, day=4)
     assert proposing.inserted[0]["action"]["start_over_idle"] is auto_lineup and out["start"]["bench"] is not auto_lineup
 
 
