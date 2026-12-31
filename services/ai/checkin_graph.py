@@ -17,10 +17,15 @@ So a pick is `change` (make the fork's move), `hold` (don't) or `claude` (ask). 
 words a check-in logs its own calls in (services/ai/decisions.py), and `compare` holds the picks
 against those calls.
 
+What the picks are for is `new_to_decide`: a check-in between Dime's mornings runs only when they hold
+something Claude hasn't looked at since (James, 2026-12-31, on a card: "Skip quiet check-ins"). In 55
+check-ins the graph's own moves were worse than Dime's, but it was good at telling when there was
+nothing to decide, so it never makes a move: it says whether to ask.
+
 Everything here is a pure function of a board as `get_checkin_board` laid it out, so a stored
 check-in can be worked out again under later rules: raise `VERSION` when a pick could come out
-differently. Nothing here acts. services/ai/checkin_graph_runs.py runs it beside Dime and keeps the
-result.
+differently. services/ai/checkin_graph_runs.py runs it, before a check-in to say whether there is one,
+and beside Dime after it, and keeps the result.
 
 The thresholds are set from the calls Claude made on both check-in teams from Dec 22 to 24, 2026: it
 left every swap worth 6% of the starter's night alone, citing recent games or a back-to-back, and made
@@ -30,14 +35,15 @@ ten games were far better, and went by season price alone once the matchup was d
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
-from typing import Any, Iterable, Mapping, Optional, Sequence
+from datetime import date, datetime, time, timedelta
+from typing import Any, Collection, Iterable, Mapping, Optional, Sequence
 
-from cv_core.nba_calendar import fantasy_day
+from cv_core.nba_calendar import EASTERN, fantasy_day
 
-VERSION = 1
+VERSION = 2
 
 CHANGE, HOLD, CLAUDE = "change", "hold", "claude"
 CODE, JEV = "code", "jev"
@@ -58,6 +64,8 @@ YES, NO = 0.7, 0.3
 FRESH = timedelta(hours=36)
 
 LINES = ("season", "last_10", "last_5")
+# What in a fork's `move` is a player; the rest is a pickup, a lane or a hold
+MOVED = frozenset({"start", "sit", "ir", "activate", "add", "drop", "gone"})
 
 
 @dataclass
@@ -82,6 +90,12 @@ class Fork:
     @property
     def name(self) -> str:
         return self.key.replace(":", "_")
+
+    @property
+    def about(self) -> set[int]:
+        """The players the question is about: the ones it moves, and those whose cards it needs."""
+        moved = [v for k, v in self.move.items() if k in MOVED]
+        return {*self.players, *(pid for v in moved for pid in (v if isinstance(v, list) else [v]))}
 
     def view(self) -> dict[str, Any]:
         out: dict[str, Any] = {"key": self.key, "asks": self.asks, "move": self.move, "by": self.by, "pick": self.pick,
@@ -232,14 +246,43 @@ def _swap(b: Board, swap: Mapping[str, Any]) -> Fork:
     return fork
 
 
+def _fill_to_come(b: Board) -> bool:
+    """Whether auto-lineup has yet to make today's fill, which is then not a check-in's to make. It does so once, in
+    its window: what the fill would still change after that (a late scratch) is nobody else's."""
+    auto = b.automations.get("auto_lineup") or {}
+    closes = (auto.get("window_et") or {}).get("closes_et")
+    if not (auto.get("runs") and auto.get("applies") and closes) or auto.get("wrote_today"):
+        return False
+    return b.at < EASTERN.localize(datetime.combine(b.today, time.fromisoformat(closes)))
+
+
+def _reserve(b: Board) -> list[Fork]:
+    """IR's seats once they are taken: a player who is out could have one, which somebody has to leave, and
+    one who holds one can play again. Either costs a player, so it is Claude's to weigh."""
+    seated = {pid for pid, row in b.roster.items() if row["slot"] == "IR"}
+    if b.tonight.get("blocked") or not seated:
+        return []
+    moving = {m.get("player_id") for m in b.tonight.get("to_ir", ())}
+    forks = []
+    for pid, row in b.roster.items():
+        status = str(row["status"] or "").lower()
+        if pid in seated and (not status or status.startswith("available")):
+            forks.append(Fork(f"back:{pid}", f"Activate {row['name']} from IR", {"activate": pid}, pick=CLAUDE,
+                              why="he can play again"))
+        elif pid not in seated | moving and status.startswith("out") and "IR" in (row["eligible"] or "").split("/"):
+            # Not `ir:`, the move with a seat free: turning down one, which costs a player, says nothing of the other
+            forks.append(Fork(f"room:{pid}", f"Make room on IR for {row['name']}", {"ir": pid}, pick=CLAUDE,
+                              why="he is out, and IR's seats are taken"))
+    return forks
+
+
 def _lineup(b: Board) -> list[Fork]:
     if b.tonight.get("blocked"):
         return []                      # nobody can change this team's lineup now, so there is nothing to call
     forks = [Fork(f"ir:{m['player_id']}", f"Move {m['name']} to IR", {"ir": m["player_id"]}, pick=CHANGE,
                   why="he is out and IR has a seat") for m in b.tonight.get("to_ir", ()) if m.get("player_id") is not None]
     fill = [m for m in b.tonight.get("fill", ()) if m.get("role") == "start" and m.get("player_id") is not None]
-    if fill and not (b.automations.get("auto_lineup") or {}).get("applies"):
-        # Where auto-lineup applies its fill, the fill is not a check-in's to make
+    if fill and not _fill_to_come(b):
         forks.append(Fork("fill", "Start " + ", ".join(m["name"] for m in fill), {"start": [m["player_id"] for m in fill]},
                           pick=CHANGE, why="they play tonight in place of players who don't"))
     return forks + [_swap(b, swap) for swap in b.tonight.get("swaps", ()) if _id(swap["start"]) is not None]
@@ -411,7 +454,7 @@ NEEDED = ("week", "lineup", "pickups", "automations")
 
 def forks(b: Board) -> list[Fork]:
     """Every call the board puts in front of a check-in. Those only Jev can settle have no pick yet."""
-    found = [*_lineup(b), *_absences(b), *_pickups(b), *_lanes(b), *_holds(b)]
+    found = [*_lineup(b), *_reserve(b), *_absences(b), *_pickups(b), *_lanes(b), *_holds(b)]
     add = _adds(b)
     if add is not None:
         found.append(add)
@@ -419,6 +462,27 @@ def forks(b: Board) -> list[Fork]:
     if missing:
         found.append(Fork("unread", "Read what the board is missing", pick=CLAUDE, why=", ".join(missing)))
     return found
+
+
+# ------------------------------- what is new ------------------------------- #
+
+
+def _asked(view: Mapping[str, Any]) -> str:
+    """What a pick puts to Claude, the same however it was reached: a price or a probability that moves a
+    little is no new question."""
+    return json.dumps([view["key"], view["move"]], sort_keys=True)
+
+
+def looked_at(views: Iterable[Mapping[str, Any]]) -> set[str]:
+    """What the picks of a check-in that Claude ran put in front of it."""
+    return {_asked(view) for view in views if view["pick"] != HOLD}
+
+
+def new_to_decide(found: Iterable[Fork], seen: Collection[str], news: Collection[int]) -> list[Fork]:
+    """The picks that ask for a move, or for Claude, and that Claude hasn't had in front of it (`seen`), or not
+    with what has come in since about one of its players (`news`). One that names no move (its candidates have no
+    price) is always new: nothing says that it is the one Claude had."""
+    return [f for f in found if f.pick != HOLD and (not f.move or _asked(f.view()) not in seen or f.about & set(news))]
 
 
 # ------------------------------- Jev ------------------------------- #
