@@ -20,6 +20,8 @@ pytestmark = pytest.mark.unit
 NOW = datetime(2026, 12, 24, 16, 0, tzinfo=timezone.utc)
 TODAY = date(2026, 12, 24)
 WEMBY, STARTER, BENCH, FREE, OTHER = 1641705, 102, 103, 201, 202
+# Auto-lineup makes the fill, and its window is still to come at NOW (11 AM ET)
+AUTO = {"runs": True, "applies": True, "window_et": {"opens_et": "17:30", "closes_et": "18:45"}, "wrote_today": []}
 NAMES = {WEMBY: "Victor Wembanyama", STARTER: "Steady Starter", BENCH: "Bench Bat", FREE: "Free Guy", OTHER: "Other Guy"}
 
 
@@ -27,8 +29,9 @@ def who(pid: int) -> dict[str, Any]:
     return {"player_id": pid, "name": NAMES[pid]}
 
 
-def row(pid: int, slot: str, tonight: Any, price: float, *, status: str | None = None, flags: tuple[str, ...] = ()) -> list[Any]:
-    return [pid, NAMES[pid], "SAS", slot, "C", price, [tonight, None], status, list(flags)]
+def row(pid: int, slot: str, tonight: Any, price: float, *, status: str | None = None, flags: tuple[str, ...] = (),
+        eligible: str = "C") -> list[Any]:
+    return [pid, NAMES[pid], "SAS", slot, eligible, price, [tonight, None], status, list(flags)]
 
 
 def card(pid: int, price: float | None = None, last_10: float = 25.0, **kw: Any) -> dict[str, Any]:
@@ -60,7 +63,7 @@ def board(*, cards: tuple[dict[str, Any], ...] = (), pickups: tuple[list[Any], .
         "tonight": {"fill": [], "to_ir": [], "unfilled": [], "swaps": [], **(tonight or {})},
         "pickups": {"open_roster_spots": 0, "columns": list(PICKUP_COLUMNS), "rows": list(pickups)},
         "drops": {"columns": list(DROP_COLUMNS), "rows": []},
-        "automations": {"auto_lineup": {"runs": True, "applies": True}, **(automations or {})},
+        "automations": {"auto_lineup": AUTO, **(automations or {})},
         "news": [], "players": {"line_columns": list(LINE_COLUMNS), "game_columns": list(GAME_COLUMNS), "players": list(held.values())},
         **parts,
     }
@@ -98,11 +101,16 @@ def test_an_empty_spot_is_filled_and_a_pinned_player_is_left_alone():
     assert forks(board(roster=pinned, tonight=swap(12.0)))[f"start:{BENCH}"].pick == HOLD
 
 
-def test_the_fill_is_a_call_only_where_auto_lineup_doesn_t_apply_it():
+@pytest.mark.parametrize("auto,call", [
+    ({}, False), ({"applies": False}, True), ({"runs": False}, True),
+    ({"window_et": {"opens_et": "09:30", "closes_et": "11:01"}}, False),
+    ({"window_et": {"opens_et": "09:30", "closes_et": "10:45"}}, True),       # it closed without a write
+    ({"wrote_today": [{"at": "09:40", "moves": 0, "status": "noop"}]}, True),   # a scratch since then
+])
+def test_the_fill_is_a_call_only_when_auto_lineup_isn_t_about_to_make_it(auto, call):
     fill = {"fill": [{**who(BENCH), "role": "start"}, {**who(STARTER), "role": "bench"}]}
-    assert "fill" not in forks(board(tonight=fill))
-    fork = forks(board(tonight=fill, automations={"auto_lineup": {"runs": True, "applies": False}}))["fill"]
-    assert (fork.pick, fork.move) == (CHANGE, {"start": [BENCH]})
+    fork = forks(board(tonight=fill, automations={"auto_lineup": {**AUTO, **auto}})).get("fill")
+    assert (fork is not None) == call and (fork is None or (fork.pick, fork.move) == (CHANGE, {"start": [BENCH]}))
 
 
 def test_a_lineup_nobody_can_change_is_no_call():
@@ -112,6 +120,34 @@ def test_a_lineup_nobody_can_change_is_no_call():
 
 def test_a_seat_on_ir_is_used():
     assert forks(board(tonight={"to_ir": [{**who(STARTER), "to_slot": "IR", "role": "shift"}]}))[f"ir:{STARTER}"].pick == CHANGE
+
+
+@pytest.mark.parametrize("seat,status,flagged,found", [
+    ("OUT", "OUT", "C/IR", {f"room:{STARTER}"}),
+    ("OUT", "out (ours; ESPN says QUESTIONABLE)", "C/IR", {f"room:{STARTER}"}),
+    ("OUT", "OUT", "C", set()),                                                 # ESPN won't have him there
+    ("OUT", "QUESTIONABLE", "C/IR", set()),
+    (None, None, "C", {f"back:{BENCH}"}),
+    ("available (ours; ESPN says DAY_TO_DAY)", None, "C", {f"back:{BENCH}"}),
+    ("DAY_TO_DAY", None, "C", set()),
+])
+def test_ir_with_no_seat_left_or_a_healthy_man_in_one_is_claude_s(seat, status, flagged, found):
+    roster = [row(STARTER, "UT", "out", 23.0, status=status, eligible=flagged), row(BENCH, "IR", None, 24.0, status=seat)]
+    ir = {k: f.pick for k, f in forks(board(roster=roster)).items() if k.split(":")[0] in ("ir", "room", "back")}
+    assert ir == dict.fromkeys(found, CLAUDE)
+    assert not {"ir", "room", "back"} & {k.split(":")[0] for k in forks(board(roster=roster, tonight={"blocked": "locked"}))}
+
+
+def test_nobody_leaves_ir_for_a_man_with_a_seat_or_on_a_team_that_uses_none():
+    out = row(STARTER, "UT", "out", 23.0, status="OUT", eligible="C/IR")
+    assert not {"ir:102", "room:102"} & set(forks(board(roster=[out, row(BENCH, "BE", 32.0, 24.0)])))
+    seated = board(roster=[out, row(BENCH, "IR", "out", 24.0, status="OUT")], tonight={"to_ir": [{**who(STARTER), "to_slot": "IR"}]})
+    assert forks(seated)[f"ir:{STARTER}"].pick == CHANGE
+    # Claude wouldn't give a player up for the seat this morning: one that has come free since is another question
+    full = graph.forks(board(roster=[out, row(BENCH, "IR", "out", 24.0, status="OUT")]))
+    seen = graph.looked_at(f.view() for f in full)
+    assert graph.new_to_decide(full, seen, ()) == []
+    assert [f.key for f in graph.new_to_decide(graph.forks(seated), seen, ())] == [f"ir:{STARTER}"]
 
 
 # ------------------------------- adds ------------------------------- #
@@ -227,6 +263,45 @@ def test_the_board_s_own_day_wins_over_the_check_in_s_start():
     late = datetime(2026, 12, 24, 7, 59, 50, tzinfo=timezone.utc)      # ten seconds before the day turns at 3 AM ET
     assert Board({"team_id": 23}, late).today == date(2026, 12, 23)
     assert Board({"team_id": 23, "today": "2026-12-24"}, late).today == TODAY
+
+
+# ------------------------------- what is new ------------------------------- #
+
+
+def test_a_question_is_new_until_claude_has_had_it_whoever_made_the_pick():
+    morning = graph.forks(board(tonight=swap(6.0)))
+    assert [f.key for f in graph.new_to_decide(morning, set(), ())] == [f"start:{BENCH}"]      # the add is a hold
+    seen = graph.looked_at(f.view() for f in morning)
+    # Dearer, and settled by Jev this time: still the same question. Another starter to sit is another
+    later = graph.forks(board(tonight=swap(2.0)))
+    graph.settle(later, {})
+    assert later[0].pick == CLAUDE and graph.new_to_decide(later, seen, ()) == []
+    assert [f.move for f in graph.new_to_decide(graph.forks(board(tonight=swap(6.0, sit=WEMBY))), seen, ())] == [
+        {"start": BENCH, "sit": WEMBY}]
+
+
+def test_what_was_a_hold_in_the_morning_is_new_when_it_no_longer_is():
+    morning = graph.looked_at(f.view() for f in graph.forks(board(tonight=swap(0.5))))
+    assert morning == set() and len(graph.new_to_decide(graph.forks(board(tonight=swap(6.0))), morning, ())) == 1
+
+
+def test_a_question_that_names_no_move_is_always_new():
+    unpriced = graph.Fork("add", "Add a free agent", pick=CLAUDE, why="no season prices to weigh them by")
+    assert graph.new_to_decide([unpriced], graph.looked_at([unpriced.view()]), ()) == [unpriced]
+
+
+def test_news_about_a_player_makes_his_question_new_again():
+    out = [row(STARTER, "UT", "out", 23.0, status="OUT"), row(WEMBY, "C", 58.0, 58.0)]
+    plans = {"holds": [{"hold_id": WEMBY, "kind": "pin", "player": who(OTHER)}]}        # its id is no player's
+    b = board(roster=out, named=(STARTER,), automations=plans)
+    found = graph.forks(b)
+    graph.settle(found, {})             # is he out for long? Jev isn't sure, so it was Claude's in the morning too
+    seen = graph.looked_at(f.view() for f in found)
+    assert graph.new_to_decide(found, seen, ()) == []
+    assert [f.key for f in graph.new_to_decide(found, seen, (STARTER,))] == [f"out:{STARTER}"]
+    assert graph.new_to_decide(found, seen, (WEMBY,)) == []
+    fill = graph.forks(board(tonight={"fill": [{**who(BENCH), "role": "start"}]}, automations={"auto_lineup": {}}))
+    assert fill[0].about == {BENCH}
 
 
 # ------------------------------- Jev ------------------------------- #
