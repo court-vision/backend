@@ -31,7 +31,8 @@ The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_on
   `permission denied for table …` there is the boundary, not the test.
 - The roles belong to the database server, and a dump leaves them out: before one is restored on another server, run
   `CREATE ROLE backend NOLOGIN; CREATE ROLE data_platform NOLOGIN; CREATE ROLE features NOLOGIN;`.
-- `stats_s2` is left from before 0102. Nothing reads or writes it.
+- `stats_s2` is left from before 0102. No service reads or writes it, but the Developer desk's query tool may read it: look
+  there before you drop it.
 
 A pull request that changes a migration also runs the database tests of data-platform, features and gofer's notifier on the
 tables it makes, with the code on their `main` (`.github/workflows/readers.yml`). Red there means that a service in production
