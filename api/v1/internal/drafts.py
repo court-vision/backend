@@ -186,7 +186,8 @@ async def delete_draft_session(session: OwnedDraftSessionContext = Depends(get_o
         "part of the score (`punts`); the needs are shown on every recommendation as "
         "`category_fit` and deliberately left out of it.\n\n"
         "Rows with market data carry `availability` (`likely`/`tossup`/`gone`) for the caller's "
-        "next pick — the pick after that while the caller is on the clock.\n\n"
+        "next pick — the pick after that while the caller is on the clock. In a draft held in "
+        "season it goes by ESPN's rank that morning, not by the preseason's ADP.\n\n"
         "Rows come back in the order `meta.rank_basis` names: ESPN's published rank for the "
         "league's format in an ESPN room (a league ESPN runs, a room with no league, or one "
         "following an ESPN draft), with `board_rank` as each row's place and players ESPN does "
@@ -287,7 +288,8 @@ async def add_draft_pick(
         "A room that follows an ESPN draft may only undo what Court Vision recorded itself — a "
         "hand-entered pick or the autopicker's. A pick ESPN reported is ESPN's record: removing it "
         "here would change nothing on their side and the next sync would restore it, so it is "
-        "refused with `DRAFT_PICK_NOT_UNDOABLE`."
+        "refused with `DRAFT_PICK_NOT_UNDOABLE`. The room that hears ESPN say a pick was undone "
+        "names the player in `undone_on_espn`, and then ESPN's pick goes too, while it is still his."
     ),
     responses={
         200: {"description": "Pick undone"},
@@ -296,9 +298,15 @@ async def add_draft_pick(
     },
 )
 async def remove_draft_pick(
-    overall_pick: int, session: OwnedDraftSessionContext = Depends(get_owned_session)
+    overall_pick: int,
+    undone_on_espn: Optional[int] = Query(
+        None,
+        description="ESPN's draft room says its commissioner undid this pick, and the room follows it: the ESPN id "
+        "of the player whose pick it was. When the number is another player's by now, there is nothing to undo (404)",
+    ),
+    session: OwnedDraftSessionContext = Depends(get_owned_session),
 ):
-    return respond(await DraftService.remove_pick(session.session_id, overall_pick))
+    return respond(await DraftService.remove_pick(session.session_id, overall_pick, undone_on_espn))
 
 
 @router.post(
@@ -344,6 +352,7 @@ async def sync_draft_init(
         "finishes on that button alone. `until: end` runs every remaining pick, yours included, "
         "and completes the session.\n\n"
         "Each seat takes the best available by ADP (ESPN's editorial rank where there is no ADP), "
+        "or in season by ESPN's rank that morning (`drafted_by`), "
         "with a small preference for reaching a few names down the board, and never past a hard "
         "position cap — if every remaining player would break the caps of the seat on the clock, "
         "the run stops and says so rather than breaching one. There is no roster-need modelling: "
@@ -387,6 +396,9 @@ async def advance_mock_draft(
         "Each pick carries `value_over_slot`: what the player was worth against the player CV "
         "ranked at that pick number. `surplus_cv` and `surplus_market` say the same in rank terms, "
         "against our board and against ESPN's ADP.\n\n"
+        "ESPN's ranks and prices are those of the day the room was drafted when that was in season "
+        "(`meta.espn_ranks_as_of`), so the grade goes by the list the room drafted from; ADP is "
+        "always the preseason's.\n\n"
         "Seats are graded A–F on the sum of their picks' `value_over_slot`, **ranked against the "
         "other seats in this room only** — a grade says who drafted best here, not how the room "
         "compares to any other league. An auction has no value ladder to price a pick number "

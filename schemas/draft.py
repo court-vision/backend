@@ -21,6 +21,8 @@ ClientPickSource = Literal["manual", "espn_sync", "import", "keeper"]
 MockUntil = Literal["my_turn", "end"]
 ScoringFormat = Literal["points", "categories"]
 MockStopReason = Literal["my_turn", "end", "pool_exhausted", "cap_blocked"]
+# What the mock seats take players by
+MockQueue = Literal["adp", "espn_rank", "cv_value"]
 # Which of ESPN's two boards a rank or an auction value is read from (services.drafts.draft_market)
 RankType = Literal["standard", "roto"]
 # What orders the pick cards, and whose projection the pool was valued from
@@ -413,11 +415,18 @@ class MockAdvanceResp(ApiModel):
     fallback: bool = Field(
         description=(
             "The seats drafted by CV value because the season has no market snapshot yet, not "
-            "by ADP. True exactly when `market_as_of` is null."
+            "by ESPN's list. True exactly when `market_as_of` is null."
         ),
     )
     market_as_of: Optional[date] = Field(
-        default=None, description="Snapshot date of the ADP the seats drafted from"
+        default=None, description="Day of the ESPN list the seats drafted from (`drafted_by`)"
+    )
+    drafted_by: MockQueue = Field(
+        description=(
+            "What the seats took players by. `adp`: ESPN's average draft position, before opening "
+            "night. `espn_rank`: ESPN's rank that morning, in a draft held in season, when ADP is "
+            "still the preseason's. `cv_value`: Court Vision's value (`fallback`)."
+        ),
     )
 
 
@@ -658,7 +667,8 @@ class DraftBoardRow(ApiModel):
         description=(
             "Whether the player is likely to survive to the caller's next pick (the pick after "
             "that, when the caller is on the clock): `likely`, `tossup` or `gone`, from the gap "
-            "between ADP (or market rank) and that pick. None without a confirmed slot or market "
+            "between ADP (or market rank) and that pick, and in season between `market_rank` and "
+            "that pick, ADP being the preseason's. None without a confirmed slot or market "
             "data. Deliberately a bucket, not a probability — ESPN publishes a point estimate, "
             "and a percentage would imply a calibration we do not have."
         ),
@@ -1156,8 +1166,17 @@ class RecapPickResp(ApiModel):
     team: Optional[str] = None
     value: Optional[float] = Field(default=None, description="League-scored value; null for a pick nothing can score")
     cv_rank: Optional[int] = None
-    market_rank: Optional[int] = None
-    adp: Optional[float] = None
+    market_rank: Optional[int] = Field(
+        default=None,
+        description=(
+            "ESPN's rank for the league's format: the day the room was drafted for a draft held in "
+            "season (`meta.espn_ranks_as_of`), else the last preseason snapshot's (`meta.market_as_of`)"
+        ),
+    )
+    adp: Optional[float] = Field(
+        default=None,
+        description="Average draft position in real ESPN drafts, from the preseason (`meta.market_as_of`)",
+    )
     surplus_cv: Optional[int] = Field(default=None, description="cv_rank − overall_pick; positive = taken later than his rank")
     surplus_market: Optional[float] = Field(default=None, description="adp − overall_pick; positive = later than ESPN's crowd")
     value_over_slot: Optional[float] = Field(
@@ -1166,7 +1185,10 @@ class RecapPickResp(ApiModel):
     )
     market_value: Optional[float] = Field(
         default=None,
-        description="ESPN's auction value for the league's format; null for a player ESPN does not price",
+        description=(
+            "ESPN's auction value for the league's format, from the same list as `market_rank`; null "
+            "for a player ESPN does not price"
+        ),
     )
     surplus_espn: Optional[int] = Field(
         default=None,
@@ -1277,7 +1299,17 @@ class RecapMeta(ApiModel):
     draft_type: DraftType
     categories: List[CategoryDefResp] = []
     projections_as_of: Optional[date] = None
-    market_as_of: Optional[date] = None
+    market_as_of: Optional[date] = Field(
+        default=None, description="Day of the preseason market snapshot, which ADP is always from"
+    )
+    espn_ranks_as_of: Optional[date] = Field(
+        default=None,
+        description=(
+            "For a draft held in season, the morning of the ESPN ranks and auction values its picks are "
+            "priced on: the day it was drafted, or the newest stored within three days before. Null when "
+            "they are the preseason snapshot's (`market_as_of`)."
+        ),
+    )
 
 
 class DraftRecapResp(BaseResponse):

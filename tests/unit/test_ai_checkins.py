@@ -163,9 +163,22 @@ class TestBrief:
         # The night looks back on its own day, the week's first morning on last night and all of last week's calls
         assert ask("night", MON) == {"team_id": 23, "night": "2026-11-09", "calls_since": "2026-11-09"}
         assert ask("weekly", MON) == {"team_id": 23, "night": "2026-11-08", "calls_since": "2026-11-02"}
+        # The morning does too when the night's own follow-up was skipped
+        _, given = checkins.board_call("morning", 23, TUE, follow_up=True)
+        assert given == {"team_id": 23, "night": "2026-11-09", "calls_since": "2026-11-09"}
         # A card for whoever its events name, once each and no more than a board has
         named = [SimpleNamespace(player_id=pid) for pid in (7, 9, 7, *range(20, 40))]
         assert ask("event", TUE, named)["players"] == [7, 9, *range(20, 28)]
+
+    def test_it_says_what_it_is_asked_about_what_it_missed_and_whose_follow_up_it_does(self):
+        text = checkins.brief("pre_lock", TUE, 23, manual=False, events=["- one"], passed_over=["- two"],
+                              questions=["- Start Wemby over Embiid (+8.1)"])
+        parts = ["What came in since", "- one", "raised nothing new to decide", "- two", "questions, not advice",
+                 "- Start Wemby over Embiid (+8.1)", checkins._STEPS["pre_lock"]]
+        assert [text.index(p) for p in parts] == sorted(text.index(p) for p in parts)
+        morning = checkins.brief("morning", TUE, 23, manual=False, follow_up=True)
+        assert "about Monday 2026-11-09 was left for you" in morning
+        assert morning.index(checkins._STEPS["night"]) < morning.index(checkins._STEPS["morning"])
 
     def test_the_title_says_the_kind_and_the_day(self):
         assert checkins.title_of("night", MON) == "Night follow-up · Mon Nov 9"
@@ -439,7 +452,8 @@ def starting(monkeypatch):
     state = SimpleNamespace(reservation=55, claim=7, cancelled=[], released=[], settled=[], claims=[],
                             created=[], launched=[], header_error=None, autopilot=None, holds=[], kept=[], keeps=True,
                             create_error=None, row=None, given_back=[], calls=[], ask=None, events=[], handed=[],
-                            looked_up=[])
+                            looked_up=[], seen=None, look=None, looks=[], read=tools.ToolOutcome('{"team_id": 23}', False),
+                            reads=[], passed_over=[], follow_up=False)
 
     async def autopilot_row(team_id):
         return state.autopilot
@@ -483,6 +497,25 @@ def starting(monkeypatch):
 
     async def events_of(checkin_id):
         return state.events
+
+    async def looked_at(team_id, now):
+        return state.seen
+
+    async def read_board(name, raw, *, ctx=None, allowed=None):
+        state.reads.append((name, raw, ctx.user_id, ctx.checkin_id))
+        return state.read
+
+    async def before(checkin_id, board, seen, news):
+        state.looks.append((checkin_id, board.data, board.named, seen, news))
+        if isinstance(state.look, BaseException):
+            raise state.look
+        return state.look
+
+    async def passed_over(team_id, checkin_id):
+        return state.passed_over
+
+    async def follow_up_owed(team_id, nba_date):
+        return state.follow_up
 
     async def ask_of(checkin_ids):
         return {i: state.ask for i in checkin_ids if state.ask is not None}
@@ -530,11 +563,16 @@ def starting(monkeypatch):
     monkeypatch.setattr(checkins, "_calls_so_far", calls_so_far)
     monkeypatch.setattr(asks, "_of_checkins", ask_of)
     monkeypatch.setattr(checkin_flow, "hand_over", hand_over)
+    monkeypatch.setattr(checkin_graph_runs, "looked_at", looked_at)
+    monkeypatch.setattr(checkin_graph_runs, "before", before)
+    monkeypatch.setattr(checkins, "run_tool", read_board)
+    monkeypatch.setattr(events, "passed_over", passed_over)
+    monkeypatch.setattr(checkins, "_follow_up_owed", follow_up_owed)
     return state
 
 
-def _start(manual=False):
-    return run(checkins._start(23, 42, "morning", TUE, et(TUE, 9), manual=manual, now=et(TUE, 9, 5)))
+def _start(manual=False, kind="morning"):
+    return run(checkins._start(23, 42, kind, TUE, et(TUE, 9), manual=manual, now=et(TUE, 9, 5)))
 
 
 class TestStart:
@@ -710,6 +748,101 @@ class TestTheStep:
     def test_one_claimed_for_an_ask_it_never_took_leaves_it_to_the_next(self, starting, freed):
         assert self._go(starting, kind="ask", manual=True) == "failed"
         assert starting.settled == [(7, "failed", "cut_off", None, 0)] and freed == [(23, 7)]
+
+
+FORK = SimpleNamespace(asks="Start Wemby over Embiid", why="+8.1, 30% of the starter's night")
+NEWS = SimpleNamespace(summary="Wemby cleared to play", player_id=1641705)
+
+
+class TestQuiet:
+    """A check-in between two mornings runs only when its board holds something Claude hasn't looked at."""
+
+    @pytest.mark.parametrize("kind", ["pre_lock", "night", "event"])
+    def test_with_nothing_new_it_is_skipped_without_a_turn(self, starting, freed, looks, kind):
+        starting.seen, starting.look, starting.events = {"q"}, [], [NEWS]
+        starting.row = _row(kind=kind, conversation_id_id=None)
+        assert run(checkins._go(starting.row, 55, retried=True)).outcome == "skipped"
+        assert starting.settled == [(7, "skipped", "nothing_new", None, 0)] and starting.launched == []
+        assert starting.reads == [(*checkins.board_call(kind, 23, TUE, [NEWS]), 42, 7)]
+        assert starting.looks == [(7, {"team_id": 23}, (1641705,), {"q"}, {1641705})]
+        # Nothing was spent and no chat is left behind. It keeps its news: given back, that would start the next
+        # check-in at once, for the same answer
+        assert (starting.cancelled, starting.created, starting.released, starting.given_back) == ([55], [], [], [])
+        assert freed == looks == [(23, 7)]
+
+    def test_a_new_question_is_put_to_claude_with_the_board_that_raised_it(self, starting):
+        starting.seen, starting.look, starting.passed_over = set(), [FORK, SimpleNamespace(asks="Read it", why="")], [NEWS]
+        starting.row = _row(kind="pre_lock", conversation_id_id=None)
+        assert run(checkins._go(starting.row, 55, retried=True)).outcome == "done"
+        turn = starting.launched[0][0]
+        assert turn.message == checkins.brief(
+            "pre_lock", TUE, 23, manual=False, passed_over=["- Wemby cleared to play (player_id 1641705)"],
+            questions=["- Start Wemby over Embiid (+8.1, 30% of the starter's night)", "- Read it"])
+        assert turn.opened == {"get_checkin_board": starting.read} and turn.opening[0][0] == "get_checkin_board"
+        assert starting.created == [(42, 23, "checkin", "Pre-lock check-in · Tue Nov 10")] and starting.cancelled == []
+
+    @pytest.mark.parametrize("look,read,opened", [
+        (None, tools.ToolOutcome('{"team_id": 23}', False), True),                  # Jev can't be asked
+        (RuntimeError("down"), tools.ToolOutcome('{"team_id": 23}', False), True),
+        ([], tools.ToolOutcome("ESPN is down", True), False),                       # its turn reads it again
+    ])
+    def test_whatever_the_look_can_t_tell_runs(self, starting, look, read, opened):
+        starting.seen, starting.look, starting.read = set(), look, read
+        starting.row = _row(kind="night")
+        assert run(checkins._go(starting.row, 55, retried=True)).outcome == "done"
+        assert bool(starting.launched[0][0].opened) == opened
+
+    def test_the_news_of_the_ones_skipped_before_it_counts_too(self, starting):
+        starting.seen, starting.look, starting.row = {"q"}, [], _row(kind="pre_lock")
+        starting.passed_over = [NEWS]
+        assert run(checkins._go(starting.row, 55, retried=True)).outcome == "skipped"
+        assert starting.looks == [(7, {"team_id": 23}, (), {"q"}, {1641705})]       # its card isn't asked for again
+
+    @pytest.mark.parametrize("about,ends", [(10, "skipped"), (11, "done")])
+    def test_with_news_about_more_players_than_a_board_has_cards_for_it_runs(self, starting, about, ends):
+        starting.seen, starting.look, starting.row = {"q"}, [], _row(kind="event")
+        starting.events = [SimpleNamespace(**{**vars(NEWS), "player_id": i}) for i in range(about)]
+        assert run(checkins._go(starting.row, 55, retried=True)).outcome == ends
+        assert len(starting.reads) == (ends == "skipped")
+
+    def test_a_look_that_takes_too_long_is_given_up_on(self, starting, monkeypatch):
+        async def slow(checkin_id, board, seen, news):
+            await asyncio.sleep(5)
+        monkeypatch.setattr(checkin_graph_runs, "before", slow)
+        monkeypatch.setattr(checkins, "_SCREEN_FOR", timedelta(milliseconds=20))
+        starting.seen, starting.row = set(), _row(kind="night")
+        assert run(checkins._go(starting.row, 55, retried=True)).outcome == "done"
+
+    @pytest.mark.parametrize("has", [
+        {"kind": "morning"}, {"kind": "weekly"}, {"kind": "pre_lock", "manual": True}, {"kind": "pre_lock", "runs": 2}])
+    def test_the_morning_the_user_s_own_and_a_second_run_never_look(self, starting, monkeypatch, has):
+        async def still_open(row, now):
+            return True
+        monkeypatch.setattr(checkins, "_still_open", still_open)
+        starting.seen, starting.look, starting.row = set(), [], _row(**has)
+        assert run(checkins._go(starting.row, 55, retried=True)).outcome == "done" and starting.reads == []
+
+    def test_before_claude_s_first_look_of_the_day_nothing_is_read_for_it(self, starting):
+        starting.look, starting.row = [], _row(kind="pre_lock")
+        assert run(checkins._go(starting.row, 55, retried=True)).outcome == "done" and starting.reads == []
+
+    def test_one_stopped_in_its_look_hands_back_its_budget_and_stays_for_the_next_run(self, starting):
+        starting.seen, starting.look, starting.row = set(), asyncio.CancelledError(), _row(kind="pre_lock")
+        with pytest.raises(asyncio.CancelledError):
+            run(checkins._go(starting.row, 55, retried=True))
+        assert starting.cancelled == [55] and starting.settled == []
+
+    def test_one_that_may_be_skipped_has_no_chat_until_it_runs(self, starting):
+        starting.seen, starting.look = set(), []
+        assert _start(kind="pre_lock") == 7 and starting.created == []
+        assert _start(kind="pre_lock", manual=True) == 7 and len(starting.created) == 1
+
+    def test_the_morning_follows_up_on_a_night_that_was_skipped(self, starting):
+        starting.follow_up = True
+        _start()
+        turn = starting.launched[0][0]
+        assert turn.opening == (checkins.board_call("morning", 23, TUE, follow_up=True),)
+        assert turn.message == checkins.brief("morning", TUE, 23, manual=False, follow_up=True)
 
 
 def test_a_scheduled_one_is_run_again_only_while_its_window_is_open(monkeypatch):

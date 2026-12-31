@@ -5,12 +5,16 @@ The point is not realism. It is that a full draft — category fit, availability
 hard caps and all — can be played in a dozen keystrokes, so the recommendation
 engine is exercised a hundred times before anyone's real draft.
 
-**Each seat takes the best available by `adp ?? market_rank`**, with a small
-preference for reaching a few names down the board, and never past a hard
-position cap. That is the whole model. There is deliberately no roster-need
-modelling: league-mate modelling is a v2 question, and an autopicker that
-"knows" needs would be a worse copy of it while reading as though the mock's
-standings meant something. The seats are a clock, not opponents.
+**Each seat takes the best available on the list a real ESPN room drafts from**:
+`adp ?? market_rank` before opening night, and ESPN's rank that morning in a
+draft held in season, when ADP is still October's crowd (in a live ESPN draft on
+2026-12-31 the picks followed the morning's ranks, and October's ADP hardly at
+all). With a small preference for reaching a few names down the board, and never
+past a hard position cap. That is the whole model. There is deliberately no
+roster-need modelling: league-mate modelling is a v2 question, and an
+autopicker that "knows" needs would be a worse copy of it while reading as
+though the mock's standings meant something. The seats are a clock, not
+opponents.
 
 **Who decides the picks** ("Facts in Python, processing in Rust", steps 5b and
 5d): the features service (`typestry.features.DRAFT_MOCK`), from the turns to play,
@@ -35,12 +39,13 @@ was deleted):
 2. **A cap stops the run; it is never breached.** If every remaining player
    would break the seat-on-the-clock's caps, the advance stops and says so.
    Silently relaxing a cap would make the room's own `CAP` badges a lie.
-3. **The pool is the market snapshot** (~450 ranked players in production) —
-   which is also where primary positions come from, so the exact ESPN cap rule
-   applies. Only when the season has no market snapshot at all are the seats
-   drafted by CV value: the service is sent the room's board facts and ranks
-   them itself, and the response flags it, because "drafted by ADP" and
-   "drafted by our own ranking" are not the same claim.
+3. **The pool is who that list ranks** (~450 players in the snapshot, 400 in
+   season). Primary positions come from the snapshot, so the exact ESPN cap rule
+   applies; a player it doesn't carry counts by his coarse position. Only when
+   the season has no market snapshot at all are the seats drafted by CV value:
+   the service is sent the room's board facts and ranks them itself, and the
+   response flags it, because "drafted by ADP" and "drafted by our own ranking"
+   are not the same claim.
 
 `DraftMockService` is the one place that reads and writes, and it writes
 `DraftPick` rows directly: `DraftPickCreate.source` excludes `mock` on purpose (only the
@@ -74,10 +79,12 @@ from schemas.draft import (
     MockAdvanceRequest,
     MockAdvanceResp,
     MockAdvanceResponse,
+    MockQueue,
     MockStopReason,
     MockUntil,
     RankType,
 )
+from services.drafts import draft_live
 from services.numbers import fantasy_client
 from services.drafts.draft_board_service import BoardSession, DraftBoardService
 from services.drafts.draft_service import (
@@ -115,7 +122,7 @@ class MockCandidate:
     player_id: int
     espn_id: Optional[int] = None
     name: Optional[str] = None
-    order_key: float = 0.0      # adp ?? market_rank ?? cv_rank; lower drafts sooner
+    order_key: float = 0.0      # his place on the list the seats draft from; lower drafts sooner
 
 
 @dataclass(frozen=True)
@@ -154,7 +161,7 @@ class MockResult:
 
 
 def order_key_of(adp: Optional[float], market_rank: Optional[int]) -> Optional[float]:
-    """Where the market expects a player to go: ADP, else the editorial rank.
+    """Where the market expects a player to go before opening night: ADP, else the editorial rank.
 
     The same preference order the board's availability buckets use — ADP is what
     real drafts did, the editorial rank is what ESPN says they should have done.
@@ -201,7 +208,8 @@ class MockPool:
     candidates: list[MockCandidate]
     primary: dict[int, str]                     # ESPN primary position (caps count on this)
     coarse: dict[int, Optional[str]]            # nba_api G/F/C, the cap fallback
-    market_as_of: Optional[date] = None
+    market_as_of: Optional[date] = None         # the day of the list the queue is in the order of
+    drafted_by: MockQueue = "adp"
     fallback: bool = False
     # With no market snapshot: the room's board facts, which the service ranks by CV value itself.
     # `candidates` is then empty.
@@ -228,6 +236,7 @@ class MockDecision:
     result: MockResult
     fallback: bool
     market_as_of: Optional[date]
+    drafted_by: MockQueue
 
 
 def request_of(plan: MockPlan, until: MockUntil) -> features.MockRequest:
@@ -389,7 +398,8 @@ class DraftMockService:
         run: list[MockResult] = []
         await asyncio.to_thread(fantasy_client.answer, features.DRAFT_MOCK, body, context,
                                 check=lambda found: run.append(result_of(plan, until, body, found)))
-        return MockDecision(result=run[0], fallback=pool.fallback, market_as_of=pool.market_as_of)
+        return MockDecision(result=run[0], fallback=pool.fallback, market_as_of=pool.market_as_of,
+                            drafted_by=pool.drafted_by)
 
     @staticmethod
     def _write(
@@ -431,6 +441,7 @@ class DraftMockService:
             completed=completed,
             fallback=decision.fallback,
             market_as_of=decision.market_as_of,
+            drafted_by=decision.drafted_by,
         )
         return MockAdvanceResponse(
             status=ApiStatus.SUCCESS,
@@ -521,8 +532,10 @@ class DraftMockService:
     def _pool(session_id: int, scoring, drafted: frozenset[int] | set[int]) -> MockPool:
         """Who is left to draft, in the order the other seats would take them.
 
-        The market snapshot is both the queue and the source of the primary
-        positions caps count on, so the ordinary path is two indexed queries.
+        Before opening night the market snapshot is both the queue and the
+        source of the primary positions caps count on, so the ordinary path is
+        two indexed queries. In season the queue is ESPN's rank of the morning
+        (`services.drafts.draft_live`), the order the room's board shows.
         With no snapshot for the season there is no ADP to draft by and no
         cheaper honest answer than CV value: the room's board facts are read (a
         board-sized fetch, the dev database's only path) for the features
@@ -531,14 +544,23 @@ class DraftMockService:
         season = settings.nba_season
         market = {rec.player_id: rec for rec in DraftMarket.latest_for_season(season)}
         if market:
-            return DraftMockService._market_pool(market, drafted, rank_type_for(scoring.is_categories))
+            day = DraftBoardService._counts_from(session_id, season)
+            ranks = draft_live.load(season, day) if day is not None else None
+            return DraftMockService._market_pool(
+                market, drafted, rank_type_for(scoring.is_categories),
+                ranks.board(scoring.is_categories) if ranks is not None else None)
         from services.drafts import draft_board_engine
-        return MockPool(candidates=[], primary={}, coarse={}, fallback=True,
+        return MockPool(candidates=[], primary={}, coarse={}, fallback=True, drafted_by="cv_value",
                         facts=draft_board_engine.fetch_facts(frozenset(), session_id))
 
     @staticmethod
-    def _market_pool(market: Mapping[int, DraftMarket], drafted, rank_type: RankType = "standard") -> MockPool:
-        wanted = set(market) | set(drafted)
+    def _market_pool(
+        market: Mapping[int, DraftMarket], drafted, rank_type: RankType = "standard",
+        today: Optional[draft_live.BoardRanks] = None,
+    ) -> MockPool:
+        """The queue off the market snapshot, or in season off `today`, the morning's stored board."""
+        listed = today if today is not None and today.espn_as_of is not None else None
+        wanted = set(market) | set(drafted) | (set(listed.espn) if listed is not None else set())
         players = {
             rec.id: rec
             for rec in Player.select(Player.id, Player.name, Player.espn_id, Player.position)
@@ -548,16 +570,12 @@ class DraftMockService:
         coarse: dict[int, Optional[str]] = {}
         candidates: list[MockCandidate] = []
         market_as_of: Optional[date] = None
+        order: dict[int, float] = {}
         for pid, rec in market.items():
             market_as_of = rec.as_of_date
             name = NBA.position(rec.default_position_id)
             if name:
                 primary[pid] = name
-            player = players.get(pid)
-            if player is not None:
-                coarse[pid] = player.position
-            if pid in drafted:
-                continue
             # ADP is one crowd number ESPN does not split by format, so it
             # leads either way; the rank behind it must be the board this room
             # drafts off, or an unranked-in-ADP player is queued by the wrong one.
@@ -568,11 +586,20 @@ class DraftMockService:
                 float(rec.adp) if rec.adp is not None else None,
                 int(rank) if rank is not None else None,
             )
-            if key is None or player is None:
+            if key is not None:
+                order[pid] = key
+        if listed is not None:
+            order = {pid: float(now.rank) for pid, now in listed.espn.items()}
+            market_as_of = listed.espn_as_of
+        for pid in {*market, *order}:
+            player = players.get(pid)
+            if player is None:
                 continue
-            candidates.append(MockCandidate(
-                player_id=pid, espn_id=player.espn_id, name=player.name, order_key=key
-            ))
+            coarse[pid] = player.position
+            if pid in order and pid not in drafted:
+                candidates.append(MockCandidate(
+                    player_id=pid, espn_id=player.espn_id, name=player.name, order_key=order[pid]
+                ))
         # The positions of players already on a seat, which the exact cap rule
         # needs to count them: a roster player the snapshot does not carry sends
         # that seat to the coarse fallback.
@@ -585,6 +612,7 @@ class DraftMockService:
             primary=primary,
             coarse=coarse,
             market_as_of=market_as_of,
+            drafted_by="espn_rank" if listed is not None else "adp",
             fallback=False,
         )
 

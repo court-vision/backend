@@ -67,7 +67,8 @@ class Autopilot(BaseModel):
 
 class AiCheckin(BaseModel):
     """One turn Dime started itself: `kind` morning | weekly | pre_lock | night | event | ask (the
-    user's ask, run at its time), about the game day `nba_date`. `state` running | done | failed | missed | skipped."""
+    user's ask, run at its time), about the game day `nba_date`. `state` running | done | failed | missed | skipped
+    (`reason`: nothing_new when its board held nothing Claude hadn't looked at)."""
 
     id = BigAutoField(primary_key=True)
     team_id = ForeignKeyField(Team, column_name="team_id", on_delete="CASCADE")
@@ -122,7 +123,8 @@ class AiDecision(BaseModel):
 class AiCheckinGraph(BaseModel):
     """What the decision graph's rules at `version` made of a check-in's board, beside what the
     check-in did (services/dime/checkin_graph.py). `forks` are its picks, each with its `result` against
-    the check-in's own `calls`; `missed` is what the check-in changed that no fork is about. The model
+    the check-in's own `calls`; `missed` is what the check-in changed that no fork is about. One that was
+    skipped because no fork was new has its picks alone. The model
     and its cost are Jev's: no model and 0 when the numbers settled every fork, and no cost when Jev's
     answer didn't say."""
 

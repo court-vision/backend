@@ -9,6 +9,7 @@ tests/integration/test_dime_draft_integration.py.
 
 import asyncio
 import json
+from datetime import date
 from types import SimpleNamespace
 
 import pytest
@@ -126,6 +127,8 @@ class TestBriefs:
             {"label": "Value over replacement", "value": 40.1, "in_score": True}]
         assert board["category_need"][0]["category"] == "blk"
         assert "draft_pick" not in text
+        # Before the season the crowd's ADP says who is still there by then
+        assert "a player whose adp is well after #14" in text
         # The user's last pick has no pick after it
         assert "It is the user's last pick." in draft.brief(draft.PICK, _room(), _detail(), board=_board(),
                                                             for_pick=11)
@@ -133,9 +136,11 @@ class TestBriefs:
     def test_a_note_in_season_says_what_the_board_s_numbers_carry(self):
         board = _board(in_season={"games_from": "2026-11-15", "prior_games": 10, "adp_as_of": "2026-10-31"})
         for seat in (False, True):
-            text = draft.brief(draft.PICK, _room(), _detail(), board=board, seat=seat, for_pick=11)
+            text = draft.brief(draft.PICK, _room(), _detail(), board=board, seat=seat, for_pick=11, following=14)
             assert "This draft is held during the season" in text
             assert "count only the games from 2026-11-15 on" in text and "playbook's draft rules" in text
+            # ADP is October's: ESPN's rank this morning says who is still there at the next pick
+            assert "don't time a pick by it" in text and "a player whose market_rank is well after #14" in text
             carried = json.loads(text.split("cite these numbers):\n", 1)[1].split("\n\n", 1)[0])
             assert carried["in_season"]["games_from"] == "2026-11-15"
         # Before the season the brief says nothing of it
@@ -162,6 +167,7 @@ class TestBriefs:
         text = draft.brief(draft.PICK, _room(), _detail(), board=board, for_pick=11)
         assert "places a player gained on Court Vision's standard points board" in text
         assert "market_rank is ESPN's rank of 2026-11-23" in text and "playbook's draft rules" in text
+        assert "availability goes by it" in text
         carried = json.loads(text.split("cite these numbers):\n", 1)[1].split("\n\n", 1)[0])
         first, second = carried["recommendations"][:2]
         assert (first["move_7d"], first["rank_reason"], first["espn_rank_since"]) == (
@@ -175,6 +181,15 @@ class TestBriefs:
         plain = _board(in_season={"games_from": "2026-11-23", "prior_games": 10, "adp_as_of": "2026-10-31"})
         text = draft.brief(draft.PICK, _room(), _detail(), board=plain, for_pick=11)
         assert "standard points board" not in text and "espn_rank_since" not in text
+
+    def test_holding_the_seat_in_an_espn_draft_the_choice_is_the_pick(self):
+        plan = SimpleNamespace(plan="Punt FT%, bigs early", punts=["ft_pct"])
+        room = _room(kind="live", espn_league_id=999)
+        text = draft.brief(draft.PICK, room, _detail(), board=_board(), plan=plan, for_pick=11, holds=True)
+        assert "drafted for them as soon as they are on the clock, and it can't be undone" in text
+        assert "the user makes the pick" not in text and "recommend_pick once" in text
+        assert "Punt FT%, bigs early" in text and "draft_pick" not in text
+        assert "the user makes the pick" in draft.brief(draft.PICK, room, _detail(), board=_board(), for_pick=11)
 
     def test_a_pick_note_ahead_of_the_pick_says_how_far(self):
         text = draft.brief(draft.PICK, _room(), _detail(), board=_board(picks_until_my_turn=2), for_pick=11)
@@ -218,12 +233,24 @@ class TestBriefs:
 
 
 class TestSeatable:
-    def test_an_unlinked_active_snake_mock_with_a_seat_is_draftable(self):
-        assert draft.seatable(_room()) is None
+    @pytest.mark.parametrize("change", [
+        {},                                              # a mock following nothing
+        {"kind": "live", "espn_league_id": 999},         # a league's own draft
+        {"espn_league_id": 999},                         # a mock that follows an ESPN lobby
+    ])
+    def test_a_mock_and_a_room_that_follows_espn_are_draftable(self, change):
+        assert draft.seatable(_room(**change)) is None
+
+    def test_nothing_is_simulated_in_a_room_that_follows_espn(self):
+        assert draft._simulated_seat_blocker(_room()) is None
+        assert "follows an ESPN draft" in draft._simulated_seat_blocker(_room(espn_league_id=999))
+        assert "finished" in draft._simulated_seat_blocker(_room(status="completed"))
 
     @pytest.mark.parametrize("change, words", [
-        ({"kind": "live"}, "only in a mock room"),
-        ({"espn_league_id": 999}, "follows an ESPN lobby"),
+        ({"kind": "manual"}, "in a mock, or in a room that follows your ESPN draft"),
+        ({"kind": "import", "espn_league_id": 999}, "in a mock, or in a room that follows your ESPN draft"),
+        ({"kind": "live"}, "which draft to follow"),
+        ({"kind": "live", "espn_league_id": 999, "pick_order": ()}, "the draft order comes from there"),
         ({"status": "completed"}, "finished"),
         ({"draft_type": "auction"}, "snake rooms only"),
         ({"rounds": None}, "pick order and rounds"),
@@ -237,9 +264,9 @@ class TestSeatable:
 # ------------------------------- the recap ------------------------------- #
 
 
-def _pick(n, slot, adp, *, by_me=False, source="mock", vos=0.0):
+def _pick(n, slot, adp, *, by_me=False, source="mock", vos=0.0, rank=None):
     return SimpleNamespace(overall_pick=n, round=(n - 1) // 4 + 1, slot=slot, by_me=by_me, source=source,
-                           player_id=100 + n, player_name=f"P{n}", adp=adp,
+                           player_id=100 + n, player_name=f"P{n}", adp=adp, market_rank=rank,
                            surplus_market=(adp - n) if adp is not None else None, value_over_slot=vos)
 
 
@@ -256,7 +283,7 @@ class TestRecap:
                                      season_value=None if categories else 900.0 - s, value_rank=float(s))
                      for s in (1, 2, 3, 4)]
         meta = SimpleNamespace(format="categories" if categories else "points", complete=False, picks_made=8,
-                               my_slot=3, graded_by="value_over_slot")
+                               my_slot=3, graded_by="value_over_slot", espn_ranks_as_of=None)
         return SimpleNamespace(data=picks, seats=seats, standings=standings, meta=meta, message="")
 
     def test_each_seat_says_how_far_it_reached_ahead_of_adp(self):
@@ -280,6 +307,24 @@ class TestRecap:
         assert [p["pick"] for p in seat["reaches"]] == [2]
         assert seat["reach"] == -1.3             # (13 - 5 - 12) / 3: it waited a pick on average
 
+    def test_a_draft_held_in_season_is_measured_on_espns_ranks_of_that_day(self):
+        recap = self._recap()
+        recap.meta.espn_ranks_as_of = date(2026, 12, 31)
+        # Taken at 17 with October's ADP at 33 and ESPN's rank at 10 that morning: a steal's half, no reach
+        recap.data = [_pick(17, 3, 33.0, by_me=True, source="dime", rank=10), _pick(18, 4, 20.0, rank=31),
+                      _pick(19, 2, 2.0)]
+        out = draft.recap_of(recap)
+        by = {s["slot"]: s for s in out["seats"]}
+        assert (out["measured_by"], out["espn_ranks_as_of"]) == ("espn_rank", "2026-12-31")
+        assert by[3]["reach"] == -7.0 and by[3]["reaches"] == [] == by[3]["steals"]
+        assert by[4]["reaches"] == [{"pick": 18, "name": "P18", "espn_rank": 31}]
+        # Not on ESPN's list that day: left out of the average, whatever October said
+        assert by[2]["reach"] is None and by[2]["steals"] == []
+        assert out["my_picks"][0]["espn_rank"] == 10 and "adp" not in out["my_picks"][0]
+        # Before the season it is the crowd's ADP
+        assert draft.recap_of(self._recap())["measured_by"] == "adp"
+        assert "espn_ranks_as_of" not in draft.recap_of(self._recap())
+
     def test_category_leagues_name_each_seat_s_strongest_and_weakest(self):
         seat = draft.recap_of(self._recap())["seats"][0]
         assert seat["strongest"] == ["PTS", "BLK"] and seat["weakest"] == ["REB", "FT_PCT"]
@@ -290,6 +335,10 @@ class TestRecap:
         out = draft.recap_of(self._recap())
         assert [(p["pick"], p["by_dime"]) for p in out["my_picks"]] == [(3, True), (6, False)]
         assert out["format"] == "categories" and out["picks_made"] == 8 and out["complete"] is False
+
+    def test_a_pick_dime_sent_to_espn_is_dime_s_though_espn_is_its_source(self):
+        out = draft.recap_of(self._recap(), dime_picks=frozenset({6}))
+        assert [(p["pick"], p["by_dime"]) for p in out["my_picks"]] == [(3, True), (6, True)]
 
     def test_a_recap_with_no_seats_says_so(self):
         empty = SimpleNamespace(data=[], seats=[], standings=[], meta=None, message="No picks yet")

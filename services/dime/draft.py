@@ -18,11 +18,15 @@ with that board:
 - **plan**: a plan the draft is played to, with `set_draft_plan` setting the
   room's punts. The Draft lab no longer asks for one (2026-11-26); a room that
   has one keeps it, and the seat still drafts to it.
-- **seat**: in a mock room Dime can hold the user's seat. The seat loop runs the
-  other seats to the user's turn with the autopicker, then Dime makes the pick
-  with `draft_pick`, through the room's own pick path (recorded `dime`), and so
-  on to the end. Only a mock: in a live ESPN draft Court Vision records picks and
-  writes none, so there Dime advises.
+- **seat**: Dime can hold the user's seat. In a mock the seat loop runs the other
+  seats to the user's turn with the autopicker, then Dime makes the pick with
+  `draft_pick`, through the room's own pick path (recorded `dime`), and so on to
+  the end. In a room that follows an ESPN draft (James, 2026-12-31) there is no
+  loop: Dime chooses with `recommend_pick` as it does for any pick, and while it
+  holds the seat the room in the user's browser sends that player to ESPN when the
+  user is on the clock, through the Draft Tap and only while the user has drafting
+  switched on there. ESPN allows one connection per team, the user's own tab, so
+  nothing here could send it. `_mark_took` notes which picks were Dime's.
 - **recap**: after the draft, Dime reads the recap (`get_draft_recap`, a read the
   AI desk has too) and, in a real draft, saves what the season starts from and
   league-mates' habits to its notes.
@@ -33,14 +37,15 @@ with that board:
 
 Every note is one agent turn in its own conversation (kind `draft`), started from
 the room by the user (the button, the notes switch, or the seat), so it spends on
-the AI desk's line. One note runs per room at a time. Nothing here reaches ESPN.
+the AI desk's line. One note runs per room at a time. Nothing in this module writes
+to ESPN.
 
 Dime in the room comes with the AI desk: with AI_ENABLED off, or for an account not
 on AI_AGENT_USER_IDS, the room's view says so and every start is refused. The
 draft-only tools are in no tool list but a draft conversation's. The account's own
 switch (usr.ai_settings.draft_rooms, on by default) turns it off for one user: the
 view reports `switched_off`, a start is refused with 409, and a seat Dime holds is
-handed back before its next pick. With the account's memory off, a
+handed back: in an ESPN draft at once, in a mock before its next pick. With the account's memory off, a
 real draft's plan and recap stay in the room: the briefs ask for no recall or
 remember, and `set_draft_plan` saves nothing.
 """
@@ -63,7 +68,7 @@ from cv_core.nba_calendar import nba_date_et
 from core.settings import settings
 from db.base import db, db_operation, run_db
 from db.models.dime_draft import AiDraftNote, AiDraftRoom
-from db.models.drafts import DraftPick
+from db.models.drafts import DraftPick, DraftSession
 from schemas.draft import DraftPickCreate, DraftSessionUpdate, MockAdvanceRequest
 
 PLAN, PICK, RECAP = "plan", "pick", "recap"
@@ -73,14 +78,18 @@ SEAT_OFF, SEAT_DRAFTING, SEAT_STOPPING = "off", "drafting", "stopping"
 
 # The room asks for Dime's pick once the user's pick is this many picks away (or nearer)
 NOTE_LEAD = 2
-# How many times Dime picks again for one pick after the player it chose was drafted first
-RETAKES = 1
+# How many times Dime picks again for one pick after the player it chose was drafted first: once for
+# each pick another seat can make between the room's asking and the user's turn, so that Dime still has
+# a player when the clock starts
+RETAKES = NOTE_LEAD
 # Notes shown in the room, newest first
 VIEW_NOTES = 40
 # A note still `running` this long past its turn's own deadline died with its process
 _STALE_MARGIN = timedelta(seconds=60)
 # A seat loop touches its row before every step; one this quiet died with its process
 _SEAT_QUIET = timedelta(seconds=60)
+# How long after the seat is handed back a pick Dime sent to ESPN may still reach the room
+_ON_ITS_WAY = timedelta(seconds=5)
 # A 30-round, 20-team draft is 30 of the user's picks; the loop never runs past this many steps
 _SEAT_STEPS = 200
 # The seat's turn while another note is being written in the room: it looks again this often
@@ -183,11 +192,14 @@ GET_DRAFT_RECAP: dict[str, Any] = {
         "One of the user's draft rooms graded after the fact (a finished draft, or one still running): each "
         "seat's grade (A-F, against the other seats in this room only), its place, its value over slot (what "
         "its picks were worth against the player the board ranked at each pick number), and how it drafted "
-        "against ESPN's ADP: reach (how many picks ahead of ADP its players went, on average; negative means "
-        "it waited) with its biggest reaches and steals. In a category league each seat's strongest and "
+        "against ESPN: reach (how many picks ahead of where ESPN had them its players went, on average; "
+        "negative means it waited) with its biggest reaches and steals. Where ESPN had them (measured_by) is "
+        "adp, the crowd's, for a draft before the season, and espn_rank, ESPN's own list of the draft's day "
+        "(espn_ranks_as_of), for one held during it. In a category league each seat's strongest and "
         "weakest categories as drafted; in a points league its projected season value and rank. Then the "
-        "user's own picks with each one's ADP and value over slot, and which of them Dime made (by_dime). "
-        "league_team_id matches get_league's. Who drafts by ADP and who reaches, and where a roster starts."
+        "user's own picks with each one's place at ESPN and value over slot, and which of them Dime made "
+        "(by_dime). league_team_id matches get_league's. Who drafts by ESPN's list and who reaches, and "
+        "where a roster starts."
     ),
     "input_schema": {
         "type": "object",
@@ -299,6 +311,56 @@ def _take_seat(session_id: int, user_id: int, quiet_before: datetime) -> bool:
     return False
 
 
+@db_operation("ai.draft_seat_hold")
+def _hold_seat(session_id: int, user_id: int) -> None:
+    """The user's seat in a room that follows an ESPN draft: held from now on, with no loop behind it.
+    One already held keeps the time it was handed over."""
+    now = _now()
+    AiDraftRoom.insert(session_id=session_id, user_id=user_id, created_at=now,
+                       updated_at=now).on_conflict_ignore().execute()
+    (AiDraftRoom.update(seat=SEAT_DRAFTING, seat_reason=None, updated_at=now)
+     .where(AiDraftRoom.session_id == session_id, AiDraftRoom.seat == SEAT_OFF).execute())
+
+
+@db_operation("ai.draft_took")
+def _mark_took(session_id: int) -> None:
+    """In a room that follows an ESPN draft, the picks Dime made: while it holds the seat, one of its
+    choices that ESPN names for the user's team at that very pick. Read off the picks as they are
+    recorded, whether the room heard of one live or in ESPN's snapshot after a reload. A pick from
+    before the seat was handed over stays the user's, and one the commissioner took back is nobody's.
+
+    Handed back, only a pick that was on its way at that moment is still Dime's: what was recorded
+    before is marked as the seat goes (`_hand_back`), and what comes later is the user's."""
+    room = AiDraftRoom.get_or_none(AiDraftRoom.session_id == session_id)
+    if room is None or (room.seat == SEAT_OFF and room.seat_reason is None):
+        return  # never handed over
+    until = room.updated_at + _ON_ITS_WAY if room.seat == SEAT_OFF else None
+    picks = {p.overall_pick: p for p in
+             DraftPick.select(DraftPick.overall_pick, DraftPick.round, DraftPick.player, DraftPick.created_at)
+             .where(DraftPick.session == session_id, DraftPick.by_me == True)}  # noqa: E712
+    notes = AiDraftNote.select(AiDraftNote.id, AiDraftNote.for_pick, AiDraftNote.pick, AiDraftNote.took).where(
+        AiDraftNote.session_id == session_id, AiDraftNote.kind == PICK, AiDraftNote.seat == False,  # noqa: E712
+        AiDraftNote.state == DONE, AiDraftNote.pick.is_null(False))
+    for note in notes:
+        made = picks.get(note.for_pick)
+        if made is None or made.player_id != note.pick.get("player_id"):
+            took = None
+        elif made.created_at >= room.updated_at and (until is None or made.created_at < until):
+            took = {**note.pick, "overall_pick": made.overall_pick, "round": made.round}
+        else:
+            continue
+        if took != note.took:
+            AiDraftNote.update(took=took).where(AiDraftNote.id == note.id).execute()
+
+
+@db_operation("ai.draft_took_picks")
+def _took_picks(session_id: int) -> frozenset[int]:
+    """The overall picks `_mark_took` found to be Dime's."""
+    return frozenset(n.for_pick for n in AiDraftNote.select(AiDraftNote.for_pick).where(
+        AiDraftNote.session_id == session_id, AiDraftNote.kind == PICK, AiDraftNote.seat == False,  # noqa: E712
+        AiDraftNote.took.is_null(False)))
+
+
 @db_operation("ai.draft_seat_release")
 def _release_seat(session_id: int, quiet_before: datetime) -> None:
     """The user asked for the seat back: a live loop stops after the pick it is making; one that went
@@ -323,6 +385,29 @@ def _touch_seat(session_id: int) -> Optional[str]:
 def _seat_off(session_id: int, reason: str) -> None:
     (AiDraftRoom.update(seat=SEAT_OFF, seat_reason=reason, updated_at=_now())
      .where(AiDraftRoom.session_id == session_id).execute())
+
+
+@db_operation("ai.draft_seats_held_espn")
+def _held_on_espn(user_id: int) -> list[int]:
+    follows = DraftSession.select(DraftSession.id).where(DraftSession.espn_league_id.is_null(False))
+    return [row.session_id_id for row in AiDraftRoom.select(AiDraftRoom.session_id).where(
+        AiDraftRoom.user_id == user_id, AiDraftRoom.seat != SEAT_OFF, AiDraftRoom.session_id.in_(follows))]
+
+
+async def _hand_back(session_id: int, reason: str) -> None:
+    """The seat in a room that follows an ESPN draft is the user's again. One that is theirs already
+    keeps the time it was handed back."""
+    row = await _room(session_id)
+    if row is not None and row.seat != SEAT_OFF:
+        await _mark_took(session_id)
+        await _seat_off(session_id, reason)
+
+
+async def hand_back_switched_off(user_id: int) -> None:
+    """The account switched Dime in draft rooms off: the seats it holds in ESPN drafts are the user's
+    again, and stay so when it is switched on. A mock's loop sees the switch by itself."""
+    for session_id in await _held_on_espn(user_id):
+        await _hand_back(session_id, "switched_off")
 
 
 def _drop_undone_now(session_id: int) -> int:
@@ -452,11 +537,15 @@ def _quiet_before(now: datetime) -> datetime:
     return now - timedelta(seconds=settings.dime_draft_timeout_seconds) - _SEAT_QUIET
 
 
-def _seat_live(row: Optional[AiDraftRoom], notes: list[AiDraftNote], now: datetime) -> bool:
-    """Dime holds the seat and its loop is still beating: a note being written, or a heartbeat inside
-    the quiet window (a seat whose process died reads as stopped)."""
+def _seat_live(room: OwnedDraftSessionContext, row: Optional[AiDraftRoom], notes: list[AiDraftNote],
+               now: datetime) -> bool:
+    """Dime holds the seat. In a mock its loop is still beating: a note being written, or a heartbeat
+    inside the quiet window (a seat whose process died reads as stopped). A room that follows an ESPN
+    draft has no loop: the seat is Dime's until the user takes it back or the draft ends."""
     if row is None or row.seat == SEAT_OFF:
         return False
+    if follows_espn(room):
+        return room.status == "active"
     quiet = row.updated_at is not None and row.updated_at < _quiet_before(now)
     return any(n.state == RUNNING for n in notes) or not quiet
 
@@ -468,22 +557,36 @@ def _status(value: Any) -> str:
     return getattr(value, "value", value)
 
 
+def follows_espn(room: OwnedDraftSessionContext) -> bool:
+    """The room's picks come from an ESPN draft (a league's, or a mock lobby's): the user's are made
+    there, and so are Dime's."""
+    return room.espn_league_id is not None
+
+
 def seatable(room: OwnedDraftSessionContext) -> Optional[str]:
-    """Why Dime can't hold the user's seat in this room, or None when it can: a mock following
-    nothing, a snake with a shape and the user's seat set, still running (the autopicker's rules)."""
-    if room.kind != "mock":
-        return "Dime takes your seat only in a mock room: a live ESPN draft is yours to pick in, with Dime's notes"
-    if room.espn_league_id is not None:
-        return "This mock follows an ESPN lobby, whose picks come from there"
+    """Why Dime can't hold the user's seat in this room, or None when it can: a mock, or a room that
+    follows an ESPN draft; a snake with a shape and the user's seat set, still running."""
+    if room.kind not in ("mock", "live"):
+        return "Dime takes your seat in a mock, or in a room that follows your ESPN draft"
     if room.status != "active":
         return "This draft is finished"
+    if room.kind == "live" and not follows_espn(room):
+        return "Open your ESPN draft room first, so this room knows which draft to follow"
     if room.draft_type != "snake":
         return "Dime drafts snake rooms only"
     if not room.pick_order or not room.rounds:
-        return "Set the room's pick order and rounds first"
+        return ("Open your ESPN draft room first: the draft order comes from there" if follows_espn(room)
+                else "Set the room's pick order and rounds first")
     if room.my_slot is None:
         return "Set your seat first"
     return None
+
+
+def _simulated_seat_blocker(room: OwnedDraftSessionContext) -> Optional[str]:
+    """Why the seat loop, and the pick it records here itself, can't go on in this room."""
+    if follows_espn(room):
+        return "This room follows an ESPN draft, whose picks come from there"
+    return seatable(room)
 
 
 def following_pick(detail: Any) -> Optional[int]:
@@ -576,14 +679,14 @@ def _season_words(board: Optional[dict[str, Any]]) -> str:
             "his minutes for who is out on his team, and the games he is expected to play from "
             f"{found.get('games_from')} on), a game he misses costs the gap to a replacement, and its injury "
             "flags are today's. season_gp and season_fpts_avg are what he has done so far. ADP is the "
-            "preseason crowd's." + _live_words(found) + " Weigh a hot or cold start by your playbook's draft "
-            "rules.\n\n"
+            "preseason crowd's, so don't time a pick by it." + _live_words(found) + " Weigh a hot or cold "
+            "start by your playbook's draft rules.\n\n"
         )
     return (
         "This draft is held during the season: the board's values blend this season's games (season_gp, "
         f"season_fpts_avg) with the projection, count only the games from {found.get('games_from')} on, and "
-        "its injury flags are today's. ADP is the preseason crowd's." + _live_words(found) + " Weigh a hot or "
-        "cold start by your playbook's draft rules.\n\n"
+        "its injury flags are today's. ADP is the preseason crowd's, so don't time a pick by it."
+        + _live_words(found) + " Weigh a hot or cold start by your playbook's draft rules.\n\n"
     )
 
 
@@ -599,8 +702,10 @@ def _live_words(found: dict[str, Any]) -> str:
         )
     if found.get("espn_ranks_as_of"):
         words += (
-            f" market_rank is ESPN's rank of {found.get('espn_ranks_as_of')}, and espn_rank_since the day ESPN "
-            "last changed it: a rank ESPN has left alone through a player's rise or fall is a stale one."
+            f" market_rank is ESPN's rank of {found.get('espn_ranks_as_of')}, the list the room's managers "
+            "draft from: availability goes by it, and so should you when you judge who will last. "
+            "espn_rank_since is the day ESPN last changed it: a rank ESPN has left alone through a player's "
+            "rise or fall is a stale one."
         )
     return words
 
@@ -632,18 +737,21 @@ def _real(room: OwnedDraftSessionContext) -> bool:
     return room.kind != "mock" and room.team_id is not None
 
 
-def _following_line(following: Optional[int]) -> str:
+def _following_line(following: Optional[int], board: Optional[dict[str, Any]] = None) -> str:
+    """What of ESPN's says who is still there then: its rank once the season runs, the crowd's ADP before."""
     if following is None:
         return "It is the user's last pick.\n\n"
-    return (f"The user's pick after this one is #{following}: a player whose adp is well after #{following} "
+    listed = "market_rank" if (board or {}).get("in_season") else "adp"
+    return (f"The user's pick after this one is #{following}: a player whose {listed} is well after #{following} "
             "will likely still be there then, so taking him now needs a reason.\n\n")
 
 
 def brief(kind: str, room: OwnedDraftSessionContext, detail: Any, *, board: Optional[dict[str, Any]] = None,
           plan: Optional[AiDraftNote] = None, seat: bool = False, for_pick: Optional[int] = None,
-          memory: bool = True, following: Optional[int] = None) -> str:
+          memory: bool = True, following: Optional[int] = None, holds: bool = False) -> str:
     """The note's message. With the account's memory off, it asks for no recall or remember (the
-    tools would only answer that memory is off) and a real draft's plan stays in the room."""
+    tools would only answer that memory is off) and a real draft's plan stays in the room. `holds`:
+    Dime holds the user's seat in a room that follows an ESPN draft, so its choice is the pick."""
     name = f' ("{detail.name}")' if getattr(detail, "name", None) else ""
     where = f"room_id {room.session_id}{name}: {_room_words(room, detail)}"
     rnd = round_of_pick(for_pick, detail.league_size)
@@ -678,7 +786,7 @@ def brief(kind: str, room: OwnedDraftSessionContext, detail: Any, *, board: Opti
             + _season_words(board) +
             "The room's board, read just now (get_draft_board's result; cite these numbers):\n"
             f"{_board_block(board or {})}\n\n"
-            + _following_line(following) +
+            + _following_line(following, board) +
             "Make the pick:\n"
             "- Take who the plan and the board say. Going past the top recommendations needs a reason the board "
             "shows (a position run, a punt, a cap), and so does taking a player who will likely last.\n"
@@ -690,12 +798,17 @@ def brief(kind: str, room: OwnedDraftSessionContext, detail: Any, *, board: Opti
         when = "now: the user is on the clock" if (board or {}).get("picks_until_my_turn") == 0 else \
             f"in {(board or {}).get('picks_until_my_turn')} picks"
         return (
-            f"[Your pick for {where}. The user's {at} is {when}. The board highlights the player you choose, "
-            "with your reason under his row; the user makes the pick.]\n\n"
+            f"[Your pick for {where}. The user's {at} is {when}. "
+            + ("You hold the user's seat in this ESPN draft: the player you choose is drafted for them as soon as "
+               "they are on the clock, and it can't be undone."
+               if holds else
+               "The board highlights the player you choose, with your reason under his row; the user makes the pick.")
+            + "]\n\n"
+            + (f"{_plan_line(plan)}\n\n" if holds and plan is not None else "")
             + _season_words(board) +
             "The room's board, read just now (get_draft_board's result; cite these numbers):\n"
             f"{_board_block(board or {})}\n\n"
-            + _following_line(following) +
+            + _following_line(following, board) +
             "Choose one player for this pick:\n"
             "- Weigh the user's roster so far (roster, and category_need in a category league) against the "
             "recommendations: who fills what this team lacks, at a value the board backs. availability says "
@@ -715,8 +828,9 @@ def brief(kind: str, room: OwnedDraftSessionContext, detail: Any, *, board: Opti
         "note on that team (where the roster is thin, which categories it should win, the picks to watch), with "
         "a recheck day two weeks into the season.\n"
         "- For each league-mate whose picks show a habit (several reaches at one position, drafting strictly by "
-        "ADP, waiting on centers), remember it as an opponent note naming the league_team_id; only where several "
+        "ESPN's list, waiting on centers), remember it as an opponent note naming the league_team_id; only where several "
         "picks show it.\n"
+        "- If you made the user's picks (by_dime), say what you'd do differently.\n"
         if real else
         "- This is a mock (or a room without a team): say how the user's seat did against the room and why. If "
         "you made its picks (by_dime), say what you'd do differently. remember a lesson only when recall shows "
@@ -724,7 +838,7 @@ def brief(kind: str, room: OwnedDraftSessionContext, detail: Any, *, board: Opti
     )
     return (
         f"[Draft recap for {where}. The user asked for it from the Draft desk.]\n\n"
-        "- get_draft_recap for the room: every seat's grade, its value over slot, how it drafted against ADP, "
+        "- get_draft_recap for the room: every seat's grade, its value over slot, how it drafted against ESPN, "
         "and the user's picks.\n"
         + steps +
         "\nEnd with a short recap for the user beside the board: the grade and place, the best and worst pick, "
@@ -770,7 +884,8 @@ async def room_view(user_id: int, room: OwnedDraftSessionContext) -> dict[str, A
     from services.dime.agent_service import has_access
     out: dict[str, Any] = {
         "enabled": enabled(), "available": False, "switched_off": False, "lead": NOTE_LEAD,
-        "notes_on": False, "seat": {"state": SEAT_OFF, "reason": None, "live": False}, "can_seat": None,
+        "notes_on": False, "can_seat": None,
+        "seat": {"state": SEAT_OFF, "reason": None, "live": False, "espn": follows_espn(room)},
         "running": None, "notes": [], "chat_id": None,
     }
     if not (out["enabled"] and has_access(user_id)):
@@ -782,14 +897,19 @@ async def room_view(user_id: int, room: OwnedDraftSessionContext) -> dict[str, A
     now = _now()
     await _sweep(room.session_id, _stale_before(now))
     await _drop_undone(room.session_id)
+    if follows_espn(room):
+        await _mark_took(room.session_id)
     row = await _room(room.session_id)
     notes = await _notes(room.session_id, VIEW_NOTES)
-    seat = row.seat if row is not None else SEAT_OFF
+    seat, reason = (row.seat, row.seat_reason) if row is not None else (SEAT_OFF, None)
+    if seat != SEAT_OFF and follows_espn(room) and room.status != "active":
+        # No loop to hand the seat back when the draft ends
+        seat, reason = SEAT_OFF, "done"
     running = next((n.id for n in notes if n.state == RUNNING), None)
     out.update({
         "notes_on": bool(row.notes) if row is not None else False,
-        "seat": {"state": seat, "reason": row.seat_reason if row is not None else None,
-                 "live": _seat_live(row, notes, now)},
+        "seat": {"state": seat, "reason": reason, "live": _seat_live(room, row, notes, now),
+                 "espn": follows_espn(room)},
         "can_seat": seatable(room) is None,
         "seat_blocker": seatable(room),
         "running": running,
@@ -882,10 +1002,12 @@ async def start(user_id: int, room: OwnedDraftSessionContext, kind: str, *, seat
                                   timedelta(seconds=settings.dime_draft_timeout_seconds + 30))
         await _attach(note_id, conversation_id)
         header_line = await agent.header(user_id, room.team_id, conversation_id=conversation_id)
-        plan = await _plan_of(room.session_id) if kind == PICK and seat else None
+        holds = kind == PICK and not seat and follows_espn(room) and _seat_live(
+            room, await _room(room.session_id), [], now)
+        plan = await _plan_of(room.session_id) if kind == PICK and (seat or holds) else None
         turn = agent.Turn(conversation_id=conversation_id, user_id=user_id,
                           message=brief(kind, room, detail, board=board, plan=plan, seat=seat, for_pick=for_pick,
-                                        memory=switches.memory,
+                                        memory=switches.memory, holds=holds,
                                         following=following_pick(detail) if kind == PICK else None),
                           history=conversations.History(), reservation_id=reservation_id,
                           tools=agent.DRAFT_TOOLS, allowed=agent.DRAFT_ALLOWED, draft_note_id=note_id,
@@ -902,6 +1024,13 @@ async def start(user_id: int, room: OwnedDraftSessionContext, kind: str, *, seat
         raise
     task = _keep(asyncio.create_task(_run(turn, header_line, note_id, room.session_id, kind, seat)))  # noqa: TID251 a note goes on when its reader leaves. A deploy cuts it
     return Started(note_id, task)
+
+
+async def written(started: Started) -> None:
+    """Until a note this call started is settled, or has had all the time a turn gets. The note goes
+    on by itself if the caller leaves."""
+    if started.task is not None:
+        await asyncio.wait({started.task}, timeout=settings.dime_draft_timeout_seconds + _STALE_MARGIN.total_seconds())
 
 
 async def _run(turn: Any, header_line: str, note_id: int, session_id: int, kind: str, seat: bool) -> None:
@@ -1047,8 +1176,11 @@ async def chat_line(user_id: int, conversation_id: int) -> str:
     await _sweep(room.session_id, _stale_before(now))
     notes = await _notes(room.session_id, VIEW_NOTES)
     parts.append(_dime_pick_words(notes, detail))
-    if _seat_live(await _room(room.session_id), notes, now):
-        parts.append("You hold the user's seat in this mock and draft it pick by pick, until the user takes it back.")
+    if _seat_live(room, await _room(room.session_id), notes, now):
+        parts.append("You hold the user's seat in this ESPN draft: the player you choose for each pick is drafted there "
+                     "when the user is on the clock, until the user takes the seat back."
+                     if follows_espn(room) else
+                     "You hold the user's seat in this mock and draft it pick by pick, until the user takes it back.")
     parts.append(f"The user is writing from the room, beside its board: read it with get_draft_board (room_id "
                  f"{room.session_id}) before naming players. The user makes the picks and sets the punts, so say "
                  "what you would do and leave both to them.")
@@ -1059,8 +1191,9 @@ async def chat_line(user_id: int, conversation_id: int) -> str:
 
 
 async def set_seat(user_id: int, room: OwnedDraftSessionContext, on: bool) -> dict[str, Any]:
-    """Hand Dime the user's seat in a mock (it drafts to the end, pick by pick), or take it back (after
-    the pick it is making)."""
+    """Hand Dime the user's seat, or take it back. In a mock it drafts to the end, pick by pick, and
+    hands back after the pick it is making. In a room that follows an ESPN draft it only says whose the
+    seat is: the room in the user's browser sends what Dime chooses, and a pick already sent stands."""
     if on:
         await ensure_on(user_id)
     now = _now()
@@ -1068,8 +1201,12 @@ async def set_seat(user_id: int, room: OwnedDraftSessionContext, on: bool) -> di
         blocker = seatable(room)
         if blocker is not None:
             raise ConflictError("AI_DRAFT_NO_SEAT", blocker)
-        if await _take_seat(room.session_id, user_id, _quiet_before(now)):
+        if follows_espn(room):
+            await _hold_seat(room.session_id, user_id)
+        elif await _take_seat(room.session_id, user_id, _quiet_before(now)):
             _keep(asyncio.create_task(seat_loop(user_id, room.session_id)))  # noqa: TID251 a loop that plays Dime's seat in a mock draft. A deploy cuts it: it should be a flow
+    elif follows_espn(room):
+        await _hand_back(room.session_id, "stopped")
     else:
         await _release_seat(room.session_id, _quiet_before(now))
     return await room_view(user_id, room)
@@ -1111,7 +1248,7 @@ async def seat_loop(user_id: int, session_id: int) -> str:
             if room is None:
                 reason = "gone"
                 return reason
-            blocker = seatable(room)
+            blocker = _simulated_seat_blocker(room)
             if blocker is not None:
                 reason = "done" if room.status != "active" else "blocked"
                 return reason
@@ -1222,7 +1359,7 @@ async def draft_pick(user_id: int, note_id: Optional[int], args: DraftPickInput)
     if note.took:
         raise AppError("AI_DRAFT_ALREADY_PICKED", f"You already took {note.took.get('name')} at this pick")
     room = await _owned_room(user_id, args.room_id)
-    blocker = seatable(room)
+    blocker = _simulated_seat_blocker(room)
     if blocker is not None:
         raise AppError("AI_DRAFT_TOOL_REFUSED", blocker)
     detail = await _detail(room.session_id)
@@ -1278,7 +1415,7 @@ async def recommend_pick(user_id: int, note_id: Optional[int], args: RecommendPi
 
 # ------------------------------- get_draft_recap ------------------------------- #
 
-# A pick taken this many picks ahead of (or after) ESPN's ADP is a reach (or a steal)
+# A pick taken this many picks ahead of (or after) where ESPN had him is a reach (or a steal)
 REACH_PICKS = 10
 
 
@@ -1286,25 +1423,34 @@ def _r(value: Optional[float], places: int = 1) -> Optional[float]:
     return round(value, places) if value is not None else None
 
 
-def recap_of(recap: Any, *, league_team_ids: tuple[int, ...] = ()) -> dict[str, Any]:
-    """get_draft_recap's result from the room's recap (services/drafts/draft_recap_service.py): pure."""
+def recap_of(recap: Any, *, league_team_ids: tuple[int, ...] = (),
+             dime_picks: frozenset[int] = frozenset()) -> dict[str, Any]:
+    """get_draft_recap's result from the room's recap (services/drafts/draft_recap_service.py): pure.
+    `dime_picks` are the overall picks Dime made on ESPN, whose source is ESPN's.
+
+    Where ESPN had a player is the crowd's ADP in a draft before the season. In one held during it that
+    is weeks old, so it is ESPN's rank of the draft's day, and `measured_by` says which."""
     meta = recap.meta
     picks = list(recap.data or [])
+    ranks_of = getattr(meta, "espn_ranks_as_of", None)
+    place = "espn_rank" if ranks_of is not None else "adp"
     by_slot: dict[int, list[Any]] = {}
     for p in picks:
         if p.slot is not None:
             by_slot.setdefault(p.slot, []).append(p)
     standings = {s.slot: s for s in (recap.standings or [])}
 
+    def espn_had(p: Any) -> Optional[float]:
+        return p.market_rank if ranks_of is not None else p.adp
+
     def named(p: Any) -> dict[str, Any]:
-        return {"pick": p.overall_pick, "name": p.player_name, "adp": _r(p.adp)}
+        return {"pick": p.overall_pick, "name": p.player_name, place: _r(espn_had(p))}
 
     seats = []
     for seat in recap.seats or []:
         mine = by_slot.get(seat.slot, [])
-        # How many picks ahead of ESPN's ADP each pick was made (negative: after it), from the pick
-        # and the ADP themselves
-        ahead = [(p, p.adp - p.overall_pick) for p in mine if p.adp is not None]
+        # How many picks ahead of where ESPN had him each pick was made (negative: after it)
+        ahead = [(p, had - p.overall_pick) for p in mine if (had := espn_had(p)) is not None]
         gaps = [gap for _, gap in ahead]
         reaches = [p for p, gap in sorted(ahead, key=lambda x: -x[1]) if gap >= REACH_PICKS]
         steals = [p for p, gap in sorted(ahead, key=lambda x: x[1]) if gap <= -REACH_PICKS]
@@ -1317,7 +1463,7 @@ def recap_of(recap: Any, *, league_team_ids: tuple[int, ...] = ()) -> dict[str, 
             "grade": seat.grade,
             "place": seat.position,
             "value_over_slot": _r(seat.value_over_slot),
-            # Positive: its players went that many picks ahead of ESPN's ADP on average
+            # Positive: its players went that many picks ahead of where ESPN had them on average
             "reach": _r(sum(gaps) / len(gaps)) if gaps else None,
             "reaches": [named(p) for p in reaches[:2]],
             "steals": [named(p) for p in steals[:2]],
@@ -1338,10 +1484,13 @@ def recap_of(recap: Any, *, league_team_ids: tuple[int, ...] = ()) -> dict[str, 
         "picks_made": meta.picks_made if meta else len(picks),
         "my_slot": meta.my_slot if meta else None,
         "graded_by": meta.graded_by if meta else None,
+        "measured_by": place,
+        **({"espn_ranks_as_of": ranks_of.isoformat()} if ranks_of is not None else {}),
         "seats": seats,
         "my_picks": [
             {"pick": p.overall_pick, "round": p.round, "player_id": p.player_id, "name": p.player_name,
-             "adp": _r(p.adp), "value_over_slot": _r(p.value_over_slot), "by_dime": _status(p.source) == "dime"}
+             place: _r(espn_had(p)), "value_over_slot": _r(p.value_over_slot),
+             "by_dime": _status(p.source) == "dime" or p.overall_pick in dime_picks}
             for p in picks if p.by_me
         ],
     }
@@ -1355,7 +1504,11 @@ async def _recap_of_room(room: OwnedDraftSessionContext) -> dict[str, Any]:
     from services.scoring.resolver import resolve_scoring_for_room
     scoring = resolve_scoring_for_room(room.league, room.scoring_format)
     recap = await DraftRecapService.get_recap(scoring, room)
-    return {"room_id": room.session_id, **recap_of(recap, league_team_ids=room.pick_order)}
+    if follows_espn(room):
+        await _mark_took(room.session_id)
+    dime_picks = await _took_picks(room.session_id) if follows_espn(room) else frozenset()
+    return {"room_id": room.session_id,
+            **recap_of(recap, league_team_ids=room.pick_order, dime_picks=dime_picks)}
 
 
 async def get_draft_recap(user_id: int, args: DraftRecapInput) -> dict[str, Any]:

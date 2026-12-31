@@ -55,13 +55,50 @@ def test_a_read_newer_than_the_morning_shown_is_not_counted():
 def test_an_absence_is_the_reason_before_anything_else():
     hurt = {"known": {"return_date": "2026-12-08", "out_next": True}, "recent_minutes": 20.0, "season_minutes": 30.0}
 
-    assert reason_of(hurt, TODAY, moved=-9) == "Out until about Dec 8"
+    assert reason_of(hurt, TODAY, moved=-9, espn_back=date(2026, 12, 8)) == "Out until about Dec 8 (ESPN's estimate)"
     assert reason_of({"known": {"out_for_season": True, "note": 41}}, TODAY) == "Out for the season (from a note)"
     assert reason_of({"known": {"return_date": "2026-12-08", "note": 41}}, TODAY) == (
         "Out until about Dec 8 (from a note)")
     # A return date that has come is no longer a reason
     assert reason_of({"known": {"return_date": "2026-11-23"}}, TODAY) is None
-    assert reason_of({"known": {"out_next": True}}, TODAY) == "Out of his team's next game"
+    # ... while he is not ruled out of the next game
+    assert reason_of({"known": {"return_date": "2026-11-23", "out_next": True}, "streak": 4}, TODAY) == (
+        "Out, no return date: 4 games missed")
+
+
+def test_a_player_who_is_back_gets_no_return_line():
+    # A preseason note's day stays on file after he plays, and the projection doesn't read it then
+    on_file = {"return_date": "2027-04-01", "out_next": False, "out_for_season": False}
+    assert reason_of({"known": on_file, "streak": 0}, TODAY) is None
+    assert reason_of({"known": on_file, "streak": 0, "note": {"id": 3, "usage": 0.9}}, TODAY) == (
+        "Note: a smaller share of the offense")
+    # While he is out it counts, and it isn't ESPN's
+    for parts in ({"streak": 3}, {"streak": 0, "not_yet_played": True}):
+        assert reason_of({"known": on_file, **parts}, TODAY).startswith("Out until about Apr 1")
+    assert reason_of({"known": on_file, "streak": 3}, TODAY, espn_back=date(2027, 3, 2)) == (
+        "Out until about Apr 1: 3 games missed")
+
+
+def test_an_absence_says_until_when_then_with_what_and_how_long():
+    def line(known, injury="Ankle", **parts):
+        return reason_of({"known": known, **parts}, TODAY, injury=injury, season_end=date(2027, 4, 11),
+                         espn_back=date.fromisoformat(known["return_date"]) if "return_date" in known else None)
+
+    march = {"return_date": "2027-03-02", "out_next": True}
+    assert line(march, streak=29) == "Out until about Mar 2 (ESPN's estimate): Ankle, 29 games missed"
+    assert line({**march, "note": 41}, streak=1) == "Out until about Mar 2 (from a note): Ankle, 1 game missed"
+    assert line(march, streak=17, not_yet_played=True) == (
+        "Out until about Mar 2 (ESPN's estimate): Ankle, hasn't played this season")
+    # ESPN gives a player who is done for the year a day next fall
+    assert line({"return_date": "2027-10-01", "out_next": True}, streak=8) == (
+        "Out for the season (ESPN's estimate): Ankle, 8 games missed")
+    assert line({"out_for_season": True, "note": 41}, streak=8) == (
+        "Out for the season (from a note): Ankle, 8 games missed")
+    # Nobody has given a day: that itself is worth saying, but not of a player who has missed nothing yet
+    assert line({"out_next": True}, "Left Hamstring; Strain", streak=3) == (
+        "Out, no return date: Left Hamstring Strain, 3 games missed")
+    assert line({"out_next": True}, "Illness", streak=0) == "Out of his team's next game: Illness"
+    assert line({"out_next": True}, None, streak=0) == "Out of his team's next game"
 
 
 def test_a_note_in_force_says_what_it_sets_and_how_long_it_holds():

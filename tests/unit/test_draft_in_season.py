@@ -37,6 +37,17 @@ def test_a_draft_before_opening_night_keeps_the_preseason_valuation():
     assert ins.games_from(TODAY, None, None) is None
 
 
+def test_a_recap_goes_by_the_day_the_room_was_drafted():
+    drafted = date(2026, 12, 31)
+    assert ins.draft_day(OPENING, END, kind="live", started=drafted) == drafted
+    assert ins.draft_day(OPENING, END, kind="mock", started=OPENING) == OPENING
+    # A preseason draft, an import, a room whose day nobody knows, and no calendar
+    assert ins.draft_day(OPENING, END, kind="live", started=date(2026, 10, 12)) is None
+    assert ins.draft_day(OPENING, END, kind="import", started=drafted) is None
+    assert ins.draft_day(OPENING, END, kind="live", started=None) is None
+    assert ins.draft_day(None, None, kind="live", started=drafted) is None
+
+
 def test_the_day_a_room_drafts():
     made = datetime(2026, 10, 1, 12)
     # The first pick says when

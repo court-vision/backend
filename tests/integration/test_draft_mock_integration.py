@@ -38,8 +38,11 @@ from typestry import features
 from api import deps
 from cv_core.errors import BadRequestError, ConflictError, ServiceUnavailableError
 from core.settings import settings
+from cv_core import schedule_service
+from db.base import db
 from db.models.drafts import DraftPick, DraftSession
 from cv_core.db.models.leagues import League
+from cv_core.db.models.nba.daily_rankings import BOARD_POINTS, SOURCE_ESPN, DailyRanking
 from cv_core.db.models.nba.draft_market import DraftMarket
 from cv_core.db.models.nba.player_season_stats import PlayerSeasonStats
 from cv_core.db.models.nba.players import Player
@@ -173,7 +176,7 @@ async def test_the_services_picks_are_the_draft_that_is_written(team, pool, repl
     assert data.picks_made == 52
     assert data.stopped_reason == "end" and data.stopped_at is None
     assert data.completed is True and data.fallback is False
-    assert data.market_as_of == date(2026, 9, 1)
+    assert data.market_as_of == date(2026, 9, 1) and data.drafted_by == "adp"
     # the stand-in's draft, pick for pick: the market's queue in order (nobody meets the centre
     # cap in thirteen picks of it)
     assert _sequence(session.id) == [(n, pool[n - 1]) for n in range(1, 53)]
@@ -469,6 +472,29 @@ async def test_a_room_that_keeps_moving_is_given_up_on_with_nothing_simulated(te
 # ---- no market snapshot ----------------------------------------------------
 
 
+async def test_in_season_the_seats_draft_by_espns_ranks_of_the_morning(team, pool, replay, asked, monkeypatch):
+    """October's crowd has the pool in order; ESPN's list this morning has it the other way round,
+    without its old number one and with a player the snapshot never carried."""
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: date(2025, 12, 11))
+    Player.create(id=905_000, espn_id=505_000, name="Late Riser", name_normalized="late riser", position="G")
+    listed = [905_000, *reversed(pool[1:])]
+    with db.atomic():
+        DailyRanking.replace_day(date(2025, 12, 11), settings.nba_season, SOURCE_ESPN, BOARD_POINTS,
+                                 [{"player_id": pid, "rank": n} for n, pid in enumerate(listed, start=1)])
+    session = await _room(team, replay)
+
+    data = await _advance(session.id)
+
+    assert (data.drafted_by, data.fallback, data.market_as_of) == ("espn_rank", False, date(2025, 12, 11))
+    assert _sequence(session.id) == [(n, listed[n - 1]) for n in range(1, MY_SLOT)]
+    payload = asked[0][1]
+    assert [c["player_id"] for c in payload["candidates"]] == listed
+    # ESPN's positions still come off the snapshot; the riser's cap falls back to his coarse one
+    people = {p["player_id"]: p for p in payload["people"]}
+    assert people[pool[4]]["primary"] == "C" and people[905_000] == {
+        "player_id": 905_000, "primary": None, "coarse": "G"}
+
+
 async def test_with_no_market_the_service_ranks_the_rooms_board(team, pool, replay, asked):
     """Every dev database's only path: nothing has published an ADP, so the seats draft by the
     board's own ranking, which the service works out from the room's board facts, and the advance
@@ -478,7 +504,7 @@ async def test_with_no_market_the_service_ranks_the_rooms_board(team, pool, repl
 
     data = await _advance(session.id, until="end")
 
-    assert data.fallback is True and data.market_as_of is None
+    assert data.fallback is True and data.market_as_of is None and data.drafted_by == "cv_value"
     assert data.picks_made == 52 and data.completed is True
     [(route, payload)] = asked
     assert route is features.DRAFT_MOCK and payload["candidates"] is None

@@ -46,9 +46,9 @@ request and lays the answer out in rows.
 - Picks:  the room's recorded picks (`_read_picks`): who is drafted, by which
           seat, and which pick numbers are spent, which is where the draft has
           got to (`_with_geometry`).
-- In season: this season's rows, today's injury report, the dated calendar and
-          the stored daily boards (`_season_reads`). The service prices an
-          in-season board from the pricing engine's own state.
+- In season: this season's rows, today's injury report and the dated calendar
+          (`_season_reads`). The service prices an in-season board from the
+          pricing engine's own state.
 
 `cv_rank` is the service's place for a player over the FULL pool, picked players
 included, so it reads as a pre-draft big-board rank: it stays stable as picks
@@ -82,7 +82,7 @@ from cv_core.db.models.nba.player_projections import PlayerProjection
 from cv_core.db.models.nba.players import Player
 from schemas.draft import DraftBoardResp, DraftBoardRow, DraftType, RankBasis, RankSource
 from cv_core import schedule_service
-from services.drafts import draft_in_season, draft_live
+from services.drafts import draft_in_season
 from services.scoring.fantasy_weeks import NON_STARTING_SLOTS as _NON_STARTING_SLOTS
 from services.scoring.fantasy_weeks import week_from_calendar
 from services.drafts.draft_service import draft_front, next_pick_for_slot, resolve_lagging_picks
@@ -173,9 +173,9 @@ class _SeasonReads:
     first_day: date                                     # the first day counted
     rows: list[PoolRow]                                 # this season's per-game lines
     as_of: Optional[date]                               # the newest of them
-    injuries: dict[int, str]                            # today's flags, board vocabulary
+    injuries: dict[int, draft_in_season.LiveInjury]     # today's flags, and what each is out with
     calendar: tuple[draft_in_season.DatedWeek, ...]     # the whole season, dated
-    ranks: Optional[draft_live.StoredRanks] = None      # the stored daily boards beside it
+    season_end: Optional[date] = None                   # the regular season's last day
 
 
 @dataclass(frozen=True)
@@ -240,29 +240,50 @@ class DraftBoardService:
         room whose draft started before opening night. The stored live projection
         is not among them: the features service prices an in-season board from the
         pricing engine's own state."""
-        today = schedule_service.get_nba_today()
-        try:
-            bounds = schedule_service.get_season_bounds(season)
-        except (FileNotFoundError, ValueError):
-            return None
-        kind = drafted = None
-        if session_id is not None:
-            room = (DraftSession.select(DraftSession.kind, DraftSession.status, DraftSession.started_at,
-                                        DraftSession.created_at)
-                    .where(DraftSession.id == session_id).first())
-            if room is not None:
-                kind = room.kind
-                drafted = draft_in_season.drafted_on(room.started_at, room.created_at, room.status, today)
-        first_day = draft_in_season.games_from(
-            today, bounds.opening_night, bounds.regular_season_end, kind=kind, started=drafted
-        )
+        first_day = DraftBoardService._counts_from(session_id, season)
         if first_day is None:
             return None
         as_of, rows = draft_in_season.load_season_rows(season)
         return _SeasonReads(first_day=first_day, rows=rows, as_of=as_of,
                             injuries=draft_in_season.load_live_injuries(nba_date_et()),
                             calendar=DraftBoardService._dated_calendar(),
-                            ranks=draft_live.load(season, first_day))
+                            season_end=DraftBoardService._season_span(season)[1])
+
+    @staticmethod
+    def _counts_from(session_id: Optional[int], season: str) -> Optional[date]:
+        """The day a draft held in season counts from (today), or None for the preseason valuation."""
+        today = schedule_service.get_nba_today()
+        opening_night, season_end = DraftBoardService._season_span(season)
+        kind, drafted = DraftBoardService._drafted(session_id, today)
+        return draft_in_season.games_from(today, opening_night, season_end, kind=kind, started=drafted)
+
+    @staticmethod
+    def _draft_day(session_id: int, season: str) -> Optional[date]:
+        """The day in season a room was drafted, whatever day it is now; None for a preseason draft."""
+        opening_night, season_end = DraftBoardService._season_span(season)
+        kind, drafted = DraftBoardService._drafted(session_id, schedule_service.get_nba_today())
+        return draft_in_season.draft_day(opening_night, season_end, kind=kind, started=drafted)
+
+    @staticmethod
+    def _season_span(season: str) -> tuple[Optional[date], Optional[date]]:
+        """Opening night and the regular season's last day; a pair of None with no calendar."""
+        try:
+            bounds = schedule_service.get_season_bounds(season)
+        except (FileNotFoundError, ValueError):
+            return None, None
+        return bounds.opening_night, bounds.regular_season_end
+
+    @staticmethod
+    def _drafted(session_id: Optional[int], today: date) -> tuple[Optional[str], Optional[date]]:
+        """What kind of room it is, and the fantasy day its draft happens."""
+        if session_id is None:
+            return None, None
+        room = (DraftSession.select(DraftSession.kind, DraftSession.status, DraftSession.started_at,
+                                    DraftSession.created_at)
+                .where(DraftSession.id == session_id).first())
+        if room is None:
+            return None, None
+        return room.kind, draft_in_season.drafted_on(room.started_at, room.created_at, room.status, today)
 
     @staticmethod
     def _read_picks(session_id: Optional[int]) -> "_Picks":

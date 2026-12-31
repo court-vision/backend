@@ -1,6 +1,6 @@
 """The stored daily boards beside a Draft lab board in season (services/drafts/draft_live.py)
 over a real database: nba.daily_rankings as the data platform writes it, and the
-room's own read of it (DraftBoardService._season_reads).
+room's own read of it (draft_board_engine.fetch_facts).
 
 Tiny boards written by hand, a day at a time, so every move and date in the
 answers can be read off the test.
@@ -23,8 +23,7 @@ from cv_core.db.models.nba.daily_rankings import (
 from cv_core.db.models.nba.players import Player
 from cv_core.db.models.users import User
 from cv_core import schedule_service
-from services.drafts import draft_live
-from services.drafts.draft_board_service import DraftBoardService
+from services.drafts import draft_board_engine, draft_live
 from services.drafts.draft_live import EspnNow
 
 pytestmark = pytest.mark.integration
@@ -136,18 +135,35 @@ def test_the_read_is_shared_for_a_few_minutes(players):
     assert draft_live.load(SEASON, TODAY).board(categories=False).moves[GUARD] == (3, 8)
 
 
-def test_a_room_in_season_reads_them_and_a_preseason_room_does_not(players):
+def test_a_room_in_season_reads_them_and_a_preseason_room_does_not(players, monkeypatch):
     a_week_of_boards()
     user = User.create(email="draftlive@courtvision.dev", clerk_user_id="user_draftlive", created_at=datetime.utcnow())
     room = DraftSession.create(user=user.user_id, kind="mock", status="active", draft_type="snake",
                                pick_order=[1, 2], my_slot=1, rounds=13, created_at=datetime(2026, 11, 22, 12))
 
-    reads = DraftBoardService._season_reads(room.id, SEASON)
+    facts = draft_board_engine.fetch_facts(frozenset(), room.id)
 
-    assert reads is not None and reads.first_day == TODAY and reads.ranks.as_of == TODAY
-    assert reads.ranks.board(categories=False).moves[GUARD] == (1, 6)
+    assert facts.reads is not None and facts.reads.first_day == TODAY and facts.ranks.as_of == TODAY
+    assert facts.ranks.board(categories=False).moves[GUARD] == (1, 6)
+    # Everyone ESPN ranks this morning is named, a player October's snapshot never had included
+    assert facts.names[GUARD][0] == "Rising Guard"
     # A room that drafted before opening night reads none of this
     early = DraftSession.create(user=user.user_id, kind="mock", status="completed", draft_type="snake",
                                 pick_order=[1, 2], my_slot=1, rounds=13, created_at=datetime(2026, 10, 1, 12),
                                 started_at=datetime(2026, 10, 12, 1))
-    assert DraftBoardService._season_reads(early.id, SEASON) is None
+    for graded in (False, True):
+        found = draft_board_engine.fetch_facts(frozenset(), early.id, graded=graded)
+        assert found.reads is None and found.ranks is None
+
+    # The recap of a room drafted on the 20th goes by the 20th's list, today's board by today's
+    done = DraftSession.create(user=user.user_id, kind="live", status="completed", draft_type="snake",
+                               pick_order=[1, 2], my_slot=1, rounds=13, created_at=datetime(2026, 11, 20, 12),
+                               started_at=datetime(2026, 11, 20, 23))
+    graded = draft_board_engine.fetch_facts(frozenset(), done.id, graded=True)
+    espn = graded.ranks.board(categories=False)
+    assert espn.espn_as_of == date(2026, 11, 20) and espn.espn[GUARD].rank == 9
+    assert draft_board_engine.fetch_facts(frozenset(), done.id).ranks.board(categories=False).espn[GUARD].rank == 6
+    # And still does once the season is over, when no board counts from today
+    monkeypatch.setattr(schedule_service, "get_nba_today", lambda: date(2027, 6, 1))
+    late = draft_board_engine.fetch_facts(frozenset(), done.id, graded=True)
+    assert late.reads is None and late.ranks.board(categories=False).espn[GUARD].rank == 9

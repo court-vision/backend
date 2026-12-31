@@ -29,7 +29,7 @@ from services.drafts import draft_board_engine as engine
 from services.drafts import draft_live
 from services.numbers import optimizer_client as oc
 from services.drafts.draft_board_service import BoardSession, DraftBoardService, _Picks, _Priors, _SeasonReads
-from services.drafts.draft_in_season import DatedWeek
+from services.drafts.draft_in_season import DatedWeek, LiveInjury
 from services.scoring.fantasy_weeks import SampleWeek
 from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
@@ -74,7 +74,7 @@ def row(pid, name, fpts, team, **stats) -> PoolRow:
                    fpts_avg=fpts, fpts_total=round(fpts * 60, 1), espn_id=pid + 500, name_normalized=name.lower())
 
 
-def facts(reads=None) -> engine.BoardFacts:
+def facts(reads=None, ranks=None) -> engine.BoardFacts:
     """Wemby and a wing on a projection, a guard on his 2024-25 line, a rookie only ESPN ranks, and
     a player I drafted whom neither the pool nor ESPN carries. The wing is drafted by seat 2."""
     pool = {
@@ -111,23 +111,27 @@ def facts(reads=None) -> engine.BoardFacts:
             DatedWeek(start=date(2026, 12, 7),
                       week=SampleWeek(number=8, days=(frozenset({"SAS", "T01"}), frozenset(), frozenset({"T02"})))),
         ),
-        reads=reads,
+        reads=reads, ranks=ranks,
     )
 
 
-def in_season_reads() -> _SeasonReads:
-    """Dec 11: Wemby four games in, today's injury report, and this morning's stored boards."""
+def stored_ranks() -> draft_live.StoredRanks:
+    """The daily boards stored the morning of Dec 11, ESPN's points ranks among them."""
     espn = {WEMBY: draft_live.EspnNow(rank=1, value=65.0, since=date(2026, 12, 9), since_first_stored=False),
             GUARD: draft_live.EspnNow(rank=4, value=None, since=date(2026, 11, 20), since_first_stored=True)}
     boards = {BOARD_POINTS: draft_live.BoardRanks(moves={WEMBY: (1, 6), GUARD: (None, None)}, espn_as_of=TODAY,
                                                   espn=espn),
               BOARD_CATEGORIES: draft_live.BoardRanks()}
-    return _SeasonReads(
+    return draft_live.StoredRanks(as_of=TODAY, day=date(2026, 12, 10), week=date(2026, 12, 4), boards=boards)
+
+
+def in_season() -> engine.BoardFacts:
+    """Dec 11: Wemby four games in, today's injury report, and this morning's stored boards."""
+    return facts(_SeasonReads(
         first_day=TODAY, rows=[row(WEMBY, "Victor Wembanyama", 58.0, "SAS", pts=28.0, reb=12.0)],
-        as_of=date(2026, 12, 10), injuries={GUARD: "DAY_TO_DAY"},
+        as_of=date(2026, 12, 10), injuries={GUARD: LiveInjury("DAY_TO_DAY", "Ankle"), WEMBY: LiveInjury("OUT", "Knee", date(2026, 12, 20))},
         calendar=facts().calendar,
-        ranks=draft_live.StoredRanks(as_of=TODAY, day=date(2026, 12, 10), week=date(2026, 12, 4), boards=boards),
-    )
+    ), stored_ranks())
 
 
 def session(**fields) -> BoardSession:
@@ -239,12 +243,12 @@ def test_a_room_goes_as_the_service_takes_it():
     assert [p["player_id"] for p in body["people"]] == [WEMBY, ROOKIE, WING, GUARD, STRANGER]
     assert people[WEMBY] == {
         "player_id": WEMBY, "current_team": "SAS", "coarse": "C", "in_market": True, "rank": 2,
-        "snapshot_rank": 2, "adp": 1.8, "primary": "C", "slots": ["C", "PF/C", "F/C", "UT"], "injury": None,
+        "adp": 1.8, "primary": "C", "slots": ["C", "PF/C", "F/C", "UT"], "injury": None,
     }
     assert people[ROOKIE]["injury"] == "OUT" and people[ROOKIE]["primary"] == "PG"
     assert people[GUARD] == {
         "player_id": GUARD, "current_team": None, "coarse": "G", "in_market": False, "rank": None,
-        "snapshot_rank": None, "adp": None, "primary": None, "slots": None, "injury": None,
+        "adp": None, "primary": None, "slots": None, "injury": None,
     }
     # the caller's picks joined with the room's own
     assert body["room"] == {
@@ -281,19 +285,18 @@ def test_a_category_room_sends_its_categories_and_no_weights():
 
 
 def test_in_season_the_request_carries_this_season_and_today():
-    body = engine.request_of(resolve_scoring(league()), frozenset(), frozenset(), facts(in_season_reads()), session())
+    body = engine.request_of(resolve_scoring(league()), frozenset(), frozenset(), in_season(), session())
 
     json.dumps(body, allow_nan=False)
     assert body["first_day"] == "2026-12-11"
-    assert body["live_injury"] == {str(GUARD): "DAY_TO_DAY"}
+    assert body["live_injury"] == {str(GUARD): "DAY_TO_DAY", str(WEMBY): "OUT"}
     [season] = body["season_rows"]
     assert (season["player_id"], season["gp"], season["fpts_avg"], season["team"]) == (WEMBY, 60, 58.0, "SAS")
     assert season["line"]["pts"] == 28.0
-    # ESPN's rank is this morning's, the snapshot's stays for availability
+    # ESPN's rank is this morning's, not the snapshot's: 1 for Wemby's 2, one for the guard it never
+    # carried, none for the rookie it had first
     people = {p["player_id"]: p for p in body["people"]}
-    assert (people[WEMBY]["rank"], people[WEMBY]["snapshot_rank"]) == (1, 2)
-    assert (people[GUARD]["rank"], people[GUARD]["snapshot_rank"]) == (4, None)
-    assert (people[ROOKIE]["rank"], people[ROOKIE]["snapshot_rank"]) == (None, 1)
+    assert [people[pid]["rank"] for pid in (WEMBY, GUARD, ROOKIE)] == [1, 4, None]
 
 
 # ---- the answer --------------------------------------------------------------------------------
@@ -382,7 +385,7 @@ def test_in_season_the_rows_carry_the_stored_boards_and_a_reason():
                    "injured_since_projection": 0},
         engine=ENGINE,
     )
-    resp = engine.response_of(resolve_scoring(league()), frozenset(), frozenset(), facts(in_season_reads()),
+    resp = engine.response_of(resolve_scoring(league()), frozenset(), frozenset(), in_season(),
                               session(), found)
 
     by_id = {r.player_id: r for r in resp.data}
@@ -390,7 +393,7 @@ def test_in_season_the_rows_carry_the_stored_boards_and_a_reason():
     # ESPN's rank and auction value this morning, with the day the rank became it
     assert (wemby.market_rank, wemby.auction_value, wemby.espn_rank_since) == (1, 65.0, date(2026, 12, 9))
     assert (wemby.move_1d, wemby.move_7d) == (1, 6)
-    assert wemby.rank_reason == "Out until about Dec 20"
+    assert wemby.rank_reason == "Out until about Dec 20 (ESPN's estimate): Knee"
     assert (wemby.value_source, wemby.season_gp, wemby.season_fpts_avg) == ("live", 4, 58.0)
     # the live projection's line is this season's, whatever season the baseline was
     assert by_id[GUARD].value_season is None and by_id[GUARD].espn_rank_since_first_stored is True
@@ -398,7 +401,7 @@ def test_in_season_the_rows_carry_the_stored_boards_and_a_reason():
     assert [r.player_id for r in resp.data] == [WEMBY, GUARD, ROOKIE]
     season = resp.meta.in_season
     assert (season.games_from, season.model, season.live_as_of, season.live) == (TODAY, "three-part-1", TODAY, 2)
-    assert (season.season_as_of, season.injured, season.blended) == (date(2026, 12, 10), 1, 1)
+    assert (season.season_as_of, season.injured, season.blended) == (date(2026, 12, 10), 2, 1)
     assert resp.meta.live_ranks.board == "points" and resp.meta.live_ranks.espn_as_of == TODAY
 
 
@@ -648,7 +651,7 @@ def test_the_stand_in_reads_a_category_room_off_its_seats():
 
 
 def test_the_stand_in_says_a_board_is_in_season_and_shows_this_seasons_games():
-    body = engine.request_of(resolve_scoring(league()), frozenset(), frozenset(), facts(in_season_reads()), session())
+    body = engine.request_of(resolve_scoring(league()), frozenset(), frozenset(), in_season(), session())
     found = features_standin.draft_board(body)
 
     by_id = {p["player_id"]: p for p in found["players"]}

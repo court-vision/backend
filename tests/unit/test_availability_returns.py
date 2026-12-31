@@ -4,6 +4,8 @@ from datetime import date
 
 import pytest
 
+from cv_core.db.models.nba.availability import AvailabilityReport, OnEspnList
+
 from services.nba import availability_service as svc
 
 pytestmark = pytest.mark.unit
@@ -14,13 +16,15 @@ DAYS = ["2027-01-04", "2027-01-05", "2027-01-06"]
 
 @pytest.fixture(autouse=True)
 def espn_list(monkeypatch):
-    monkeypatch.setattr(svc, "espn_list", lambda ids, today: {
-        1: ("Knee", date(2027, 1, 5)),          # back during the week
-        2: ("Knee", date(2026, 12, 30)),        # back before it
-        3: ("Knee", date(2027, 1, 7)),          # back after it
-        4: ("Knee", None),                      # nobody says when
-        5: ("Knee", date(2026, 12, 27)),        # due back yesterday, and still out
-    })
+    days = {
+        1: date(2027, 1, 5),          # back during the week
+        2: date(2026, 12, 30),        # back before it
+        3: date(2027, 1, 7),          # back after it
+        4: None,                      # nobody says when
+        5: date(2026, 12, 27),        # due back yesterday, and still out
+    }
+    monkeypatch.setattr(AvailabilityReport, "espn_list",
+                        lambda today, ids: {pid: OnEspnList("out", "Knee", back) for pid, back in days.items()})
 
 
 def said(pid):

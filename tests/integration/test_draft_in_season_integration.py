@@ -59,7 +59,8 @@ def players(integration_db, monkeypatch):
     for pid in (910_001, 910_002):
         DraftMarket.create(player=pid, season="2026-27", source="espn", as_of_date=date(2026, 10, 31),
                            overall_rank=pid - 910_000, adp=float(pid - 910_000), injury_status=None)
-    PlayerInjury.upsert_injury(910_002, nba_date_et(), "Out")
+    PlayerInjury.upsert_injury(910_002, nba_date_et(), "Out", injury_type="Knee",
+                               expected_return=date(2027, 1, 9))
     return User.create(email="inseason@courtvision.dev", clerk_user_id="user_inseason",
                        created_at=datetime.utcnow())
 
@@ -87,7 +88,7 @@ def test_a_room_drafting_now_reads_this_season(players):
     # A player only this season carries is read by name, so the service can value him
     assert facts.names[910_003] == ("Late Arrival", 10_003)
     # Today's report, an injury the Oct 31 snapshot didn't have
-    assert reads.injuries == {910_002: "OUT"}
+    assert reads.injuries == {910_002: ("OUT", "Knee", date(2027, 1, 9))}
     assert DraftBoardService._injury_of(facts.market[910_002]) is None
     # The whole season's calendar, dated: the service counts the days still to come
     assert facts.calendar == DraftBoardService._dated_calendar() and len(facts.calendar) > 20

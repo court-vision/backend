@@ -37,7 +37,7 @@ class DimeDraftPick(ApiModel):
 
 
 class DimeDraftTook(DimeDraftPick):
-    """The pick Dime recorded, holding the seat."""
+    """The pick Dime made, holding the seat."""
     overall_pick: int
     round: Optional[int]
 
@@ -60,7 +60,9 @@ class DimeDraftNote(ApiModel):
     plan: Optional[str] = Field(None, description="A plan note: the plan it set")
     punts: Optional[list[str]] = Field(None, description="A plan note: the room's punts it set")
     punts_before: Optional[list[str]] = Field(None, description="A plan note: the room's punts before it")
-    took: AsKept[Optional[DimeDraftTook]] = Field(None, description="A seat note: the pick it recorded")
+    took: AsKept[Optional[DimeDraftTook]] = Field(None, description=(
+        "The pick Dime made, holding the seat: the one a mock's seat note recorded, or, in a room that follows an "
+        "ESPN draft, Dime's pick once ESPN named him for the user's team at for_pick"))
     pick: AsKept[Optional[DimeDraftPick]] = Field(None, description=(
         "Dime's pick (a pick note that is not the seat's): the player it would take at for_pick, whom the "
         "board highlights"))
@@ -74,7 +76,11 @@ class DimeDraftSeat(ApiModel):
     state: Literal["off", "drafting", "stopping"]
     reason: Optional[str] = Field(None, description=(
         "Why it last stopped: done, stopped, pick_failed, cap_blocked, pool_exhausted, blocked, or an error code"))
-    live: bool = Field(False, description="Its loop is still running (one whose process died reads false)")
+    live: bool = Field(False, description="Dime is drafting it now: in a mock its loop is still running (one whose "
+                                          "process died reads false), in a room that follows an ESPN draft the "
+                                          "draft isn't over")
+    espn: bool = Field(False, description="The room follows an ESPN draft, so nothing on the server drafts the seat: "
+                                          "the room in the user's browser sends Dime's pick to ESPN")
 
 
 class DimeDraftRoom(ApiModel):
@@ -88,7 +94,8 @@ class DimeDraftRoom(ApiModel):
     notes_on: bool = Field(description="The old notes switch, kept on the room; the Draft lab no longer reads it "
                                        "(Dime's pick comes whenever Dime in draft rooms is on)")
     seat: DimeDraftSeat
-    can_seat: Optional[bool] = Field(None, description="Dime can hold the user's seat here (a mock following nothing)")
+    can_seat: Optional[bool] = Field(None, description="Dime can hold the user's seat here (a mock, or a room that "
+                                                      "follows an ESPN draft)")
     seat_blocker: Optional[str] = Field(None, description="Why it can't, in a line")
     running: Optional[int] = Field(None, description="The note being written now")
     notes: list[DimeDraftNote] = Field(default_factory=list, description="Newest first")
@@ -107,6 +114,7 @@ class DimeDraftRoomReq(ApiModel):
 
 class DimeDraftNoteReq(ApiModel):
     kind: Literal["plan", "pick", "recap"]
+    wait: bool = Field(False, description="Answer once the note is written, not as it starts")
 
 
 class DimeDraftNoteResp(BaseResponse):
@@ -114,7 +122,8 @@ class DimeDraftNoteResp(BaseResponse):
 
 
 class DimeDraftSeatReq(ApiModel):
-    on: bool = Field(description="true: Dime drafts the user's seat to the end; false: hand it back after this pick")
+    on: bool = Field(description="true: Dime drafts the user's seat to the end; false: hand it back (in a mock, after "
+                                "the pick it is making)")
 
 
 class DimeDraftChatReq(ApiModel):

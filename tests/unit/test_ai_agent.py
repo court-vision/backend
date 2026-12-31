@@ -276,6 +276,19 @@ class TestTurn:
         # The board's figures are sources; the notes and calls on it are the agent's own words
         assert row["ungrounded_numbers"] == 2
 
+    def test_an_opening_lookup_made_already_is_handed_over_and_not_made_again(self, agent_on, recorded, monkeypatch):
+        calls = _tools(monkeypatch, {"get_checkin_board": {"team_id": 22, "fresh": True}})
+        fake = _client(monkeypatch, [msg("tool_use", tool_use("tu1", "get_checkin_board", {"team_id": 22})),
+                                     msg("end_turn", text("Nothing to do."))])
+        turn = _turn(message="[Pre-lock check-in]")
+        turn.opening = (("get_checkin_board", {"team_id": 22}),)
+        turn.opened = {"get_checkin_board": agent.ToolOutcome('{"team_id": 22}', is_error=False)}
+        turn.allowed = agent.CHECKIN_RUN_ALLOWED
+        _run(turn)
+        assert json.loads(fake.calls[0]["messages"][2]["content"][0]["content"]) == {"result_id": "r1", "team_id": 22}
+        # Asked for again by the model, it is read again
+        assert len(calls) == 1 and recorded.rows[0]["results"]["r2"]["data"]["fresh"] is True
+
     def test_a_turn_stopped_in_its_opening_lookups_never_asked_the_model(self, agent_on, recorded, monkeypatch):
         async def stopped(turn, emit):
             raise asyncio.CancelledError

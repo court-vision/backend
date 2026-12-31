@@ -56,7 +56,7 @@ from services.dime.service import DECLINED, FALLBACK_BETA, OK, _create, _Run, _s
 
 # A change to the prompt or to the answer's schema is a new version: it is stored
 # with every read, so a change in what the analyst writes can be traced to it.
-PROMPT_VERSION = "analyst-2"
+PROMPT_VERSION = "analyst-3"
 MAX_TOKENS = 8_000  # a backstop the model never sees; the answer is a short object
 # A read is one attempt. The client's retry would hide a first attempt that went
 # out and never answered behind whatever the second came to, and the month would
@@ -142,8 +142,12 @@ What you are given, as one JSON object:
 - `as_of`: the morning of the read. Every date you write is on or after it.
 - `reasons`: why he was picked for a read today.
 - `projection`: what the model assumes about him this morning. `out_now`, `return_date` \
-and `out_for_season` are how it reads his availability: a `return_date` is the first \
-game it has him back for, and `out_now` with no date means it knows only that he is out. \
+and `out_for_season` are how it reads his availability. With no note standing, \
+`return_date` is the day ESPN's injury list gives (`expected_return` in `availability`), \
+which the model believes only in part, since players tend to come back later than ESPN \
+says: `timeline` has the chance it gives each game. When ESPN gives none, it is a day \
+someone wrote down before the season, which the model takes at its word, and only while \
+he is out. `out_now` with no date means it knows only that he is out. \
 `missed_in_a_row` is how many of his team's last games he has missed, and `games_played` \
 his games this season. `minutes_usual` is what he plays when his team is whole, \
 `minutes_last_five` what he played over his last five games, and `minutes` what the model \
@@ -154,13 +158,16 @@ his share of the offense against his usual one (1.0 is his usual share).
 - `recent_games`: his last games, newest first, with his minutes, points, rebounds and \
 assists.
 - `availability`: the availability feed's latest `verdict` on him and the game it is \
-for, with the feed's `reason`, the verdict he had `before` it, and the feed's \
-`expected_return` when it gives one. Absent when the feed has no recent report on him.
+for, with the feed's `reason`, the verdict he had `before` it, and as \
+`expected_return` the day ESPN's list has him back, when it gives one. Absent when the feed has no recent report on him.
 - `teammates`: his team's rotation, most minutes first, with each one's usual `minutes`, \
 whether the model has him `out`, the feed's `status` for him and the `expected_return` \
 the model holds for him.
 - `items`: the stored news items and availability reports about him of the last two \
-weeks, newest first, with the source and when it was published, Eastern time. Each has \
+weeks, newest first, with the source and when it was published, Eastern time. For a \
+player who is out they end with older news of his injury, which may be months old: what \
+was done and the timetable he was given then. It still counts while nothing newer \
+replaces it, so weigh it by its date. Each has \
 a `ref`. Only an item with `citable` true can back a note: injury, availability, lineup \
 and transaction items. A rumor or a performance recap never backs a change.
 - `own_note`: the note you left on an earlier morning, if there is one, in the fields \
@@ -188,7 +195,8 @@ unless the items support a new one.
   - Games: `return_date`, the single most likely first game back, with \
 `return_earliest` and `return_latest` around it when the news gives a range or a \
 re-evaluation date. Or `out_for_season` true, with no dates. Leave these null when the \
-news says nothing the model does not already assume.
+news says nothing the model does not already assume. ESPN's day alone is no reason for \
+a note, since the model has it already.
   - Role: `minutes` a game, `usage` (his share of the offense against his usual one), or \
 both, as targets while the note holds. With them give the end: `until_date`, or \
 `until_player_id`, a teammate from `teammates` who is out and whose return ends it. Give \
