@@ -52,14 +52,13 @@ def test_every_route_has_a_name_of_its_own(paths):
 
 @pytest.mark.api
 class TestFormerBareDictEndpoints:
-    """These five (and a sixth route, since removed) returned undocumented dicts
-    until 2026-08; the frontend consumes four of them, so their hand-written TS
+    """These four (and two more routes, since removed) returned undocumented dicts
+    until 2026-08; the frontend consumes them, so their hand-written TS
     types could never be replaced by codegen. Now they declare models the
     handlers must satisfy."""
 
     @pytest.mark.parametrize("path,method,ref", [
         ("/v1/live/players/today", "get", "LivePlayersResp"),
-        ("/v1/live/scoreboard", "get", "ScoreboardResp"),
         ("/v1/internal/api-keys/", "get", "ApiKeyListResp"),
         ("/v1/internal/api-keys/", "post", "CreateApiKeyResp"),
         ("/v1/internal/api-keys/{key_id}", "delete", "RevokeApiKeyResp"),
