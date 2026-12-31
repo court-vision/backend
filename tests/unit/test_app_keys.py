@@ -17,6 +17,13 @@ pytestmark = [pytest.mark.unit]
     ("GET", "/v1/internal/ai/usage"),
     ("GET", "/v1/internal/ai/checkins"),
     ("GET", "/v1/internal/teams/21/lineup"),
+    ("GET", "/v1/internal/ai/conversations"),
+    ("GET", "/v1/internal/ai/conversations/7"),
+    ("GET", "/v1/internal/ai/timeline"),
+    ("GET", "/v1/internal/ai/asks"),
+    ("GET", "/v1/internal/ai/notes"),
+    ("GET", "/v1/internal/ai/proposals/7"),
+    ("GET", "/v1/internal/teams/21/move-outcomes"),
     ("GET", "/v1/internal/app/me"),
     ("DELETE", "/v1/internal/app/me"),
 ])
@@ -37,6 +44,17 @@ def test_what_the_app_reads_is_open_to_every_key(method, path, may_move):
     ("PUT", "/v1/internal/teams/21/protections/5104157"),
     ("DELETE", "/v1/internal/teams/21/protections/5104157"),
     ("DELETE", "/v1/internal/teams/21/holds/3"),
+    # Dime's answer is paid for, and may be a move of its own on a team that is at AI
+    ("POST", "/v1/internal/ai/conversations"),
+    ("POST", "/v1/internal/ai/conversations/7/turns"),
+    ("DELETE", "/v1/internal/ai/conversations/7"),
+    ("POST", "/v1/internal/ai/checkins"),
+    ("DELETE", "/v1/internal/ai/asks/7"),
+    ("POST", "/v1/internal/ai/notes"),
+    ("PATCH", "/v1/internal/ai/notes/7"),
+    ("DELETE", "/v1/internal/ai/notes/7"),
+    ("POST", "/v1/internal/ai/proposals/7/dismiss"),
+    ("POST", "/v1/internal/teams/21/holds"),
 ])
 def test_a_move_takes_a_key_that_may_move(method, path):
     app_keys.refuse_other_routes(method, path, True)
@@ -51,8 +69,9 @@ def test_a_move_takes_a_key_that_may_move(method, path):
     ("DELETE", "/v1/internal/teams/remove"),
     ("GET", "/v1/internal/teams/21"),
     ("PUT", "/v1/internal/ai/settings"),
-    # Setting a hold is Dime's, applied on the AI desk
-    ("POST", "/v1/internal/teams/21/holds"),
+    # What an answer or a call of Dime's was worth is said on the AI desk
+    ("POST", "/v1/internal/ai/turns/7/feedback"),
+    ("PUT", "/v1/internal/ai/decisions/7/verdict"),
     ("GET", "/v1/internal/teams/21/lineup/plan"),
     ("POST", "/v1/internal/teams/21/league/moves/test"),
     ("POST", "/v1/internal/teams/21/lineup/moves\n"),

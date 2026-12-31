@@ -8,8 +8,10 @@ from fastapi.testclient import TestClient
 from api import deps
 from core import app_keys
 from core.rate_limit import limiter
+from cv_core.errors import NotFoundError
 from services.accounts import app_sign_in, cv_sign_in
 from services.accounts.cv_sign_in import CvUser
+from services.dime.agent_service import AgentService
 from tests.api.conftest import make_test_app
 from tests.api.test_cv_sign_in import _filled, _internal_routes
 
@@ -88,7 +90,13 @@ def test_a_signed_out_phone_is_401_wherever_it_calls(phone):
 
 READS = [
     "DELETE /v1/internal/app/me",
+    "GET /v1/internal/ai/asks",
     "GET /v1/internal/ai/checkins",
+    "GET /v1/internal/ai/conversations",
+    "GET /v1/internal/ai/conversations/{conversation_id}",
+    "GET /v1/internal/ai/notes",
+    "GET /v1/internal/ai/proposals/{proposal_id}",
+    "GET /v1/internal/ai/timeline",
     "GET /v1/internal/ai/usage",
     "GET /v1/internal/app/me",
     "GET /v1/internal/matchups/live/{team_id}",
@@ -100,6 +108,7 @@ READS = [
     "GET /v1/internal/teams/{team_id}/activity",
     "GET /v1/internal/teams/{team_id}/holds",
     "GET /v1/internal/teams/{team_id}/lineup",
+    "GET /v1/internal/teams/{team_id}/move-outcomes",
     "GET /v1/internal/teams/{team_id}/pickups",
     "GET /v1/internal/teams/{team_id}/player-lines",
     "GET /v1/internal/teams/{team_id}/protections",
@@ -113,6 +122,7 @@ MOVES = [
     "DELETE /v1/internal/teams/{team_id}/protections/{player_id}",
     "DELETE /v1/internal/teams/{team_id}/stream-lanes/{lane_id}",
     "PATCH /v1/internal/teams/{team_id}/stream-lanes/{lane_id}",
+    "POST /v1/internal/teams/{team_id}/holds",
     "POST /v1/internal/teams/{team_id}/lineup/moves",
     "POST /v1/internal/teams/{team_id}/pickups",
     "POST /v1/internal/teams/{team_id}/roster/transactions",
@@ -120,9 +130,21 @@ MOVES = [
     "POST /v1/internal/teams/{team_id}/stream-lanes/plan",
     "PUT /v1/internal/teams/{team_id}/protections/{player_id}",
 ]
+# What a person has Dime do: the route, what it is sent, and what of Dime's service it calls
+DIME = {
+    "DELETE /v1/internal/ai/asks/{ask_id}": (None, "cancel_ask"),
+    "DELETE /v1/internal/ai/conversations/{conversation_id}": (None, "delete"),
+    "DELETE /v1/internal/ai/notes/{note_id}": (None, "delete_note"),
+    "PATCH /v1/internal/ai/notes/{note_id}": ({"text": "Never drop Wembanyama"}, "edit_note"),
+    "POST /v1/internal/ai/checkins": ({"team_id": 7}, "run_checkin"),
+    "POST /v1/internal/ai/conversations": ({"team_id": 7}, "create"),
+    "POST /v1/internal/ai/conversations/{conversation_id}/turns": ({"message": "Who should I drop?"}, "start_turn"),
+    "POST /v1/internal/ai/notes": ({"kind": "plan", "text": "Never drop Wembanyama"}, "add_note"),
+    "POST /v1/internal/ai/proposals/{proposal_id}/dismiss": (None, "dismiss_proposal"),
+}
 
 
-@pytest.mark.parametrize("key,opens", [(BEARER, READS), (MOVER, READS + MOVES)], ids=["reads", "moves"])
+@pytest.mark.parametrize("key,opens", [(BEARER, READS), (MOVER, [*READS, *MOVES, *DIME])], ids=["reads", "moves"])
 def test_every_other_internal_route_refuses_a_good_key(phone, key, opens):
     """The whole API, route by route: a key opens what core/app_keys.py names for it and nothing more."""
     routes = _internal_routes(phone.app)
@@ -133,7 +155,7 @@ def test_every_other_internal_route_refuses_a_good_key(phone, key, opens):
             opened.append(f"{method} {path}")
             continue
         r = phone.request(method, _filled(path), headers=key)
-        expected = {"APP_KEY_READ_ONLY"} if f"{method} {path}" in MOVES else REFUSALS
+        expected = {"APP_KEY_READ_ONLY"} if f"{method} {path}" in {*MOVES, *DIME} else REFUSALS
         assert r.json()["error_code"] in expected, f"{method} {path} answered {r.status_code}"
     assert sorted(opened) == sorted(opens)
 
@@ -147,6 +169,23 @@ def test_a_move_is_for_the_persons_own_team(phone, monkeypatch, route):
     r = phone.request(method, _filled(path), headers=MOVER)
     assert (r.status_code, r.json()["error_code"]) == (404, "TEAM_NOT_FOUND")
     assert asked == [(7, 11)]
+
+
+@pytest.mark.parametrize("route", DIME)
+def test_dime_hears_who_the_key_is_of(phone, monkeypatch, route):
+    """Each of them hands Dime's service the person of the key, which looks for what is named among theirs alone."""
+    body, call = DIME[route]
+    asked = []
+
+    async def none_of_theirs(*args, **kwargs):
+        asked.append(args)
+        raise NotFoundError("NOT_THEIRS", "Not one of yours")
+
+    monkeypatch.setattr(AgentService, call, none_of_theirs)
+    method, path = route.split()
+    r = phone.request(method, _filled(path), headers=MOVER, json=body)
+    assert (r.status_code, r.json()["error_code"]) == (404, "NOT_THEIRS")
+    assert len(asked) == 1 and 11 in asked[0]
 
 
 def test_a_key_that_only_reads_is_told_how_to_get_one_that_moves(phone, monkeypatch):
