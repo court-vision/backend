@@ -1,16 +1,23 @@
 """
-A team Dime runs, as a durable flow on Restate (Backboard row `restate-flows`): the Team object, keyed by
-the team, which holds when its check-ins are looked at next and what has come in about its players.
+A team somebody saved, as a durable flow on Restate (Backboard row `restate-flows`): the Team object, keyed by
+the team, which holds when it is looked at next and what has come in about its players.
 
     flows:   a timer for the team's next look, held by Restate
     flows    ->  backend  /flows/teams/{team}/look   `look`, at that time, or as soon as something comes in
-    backend  ->  Restate  Team/{team}/look           `freed`: a check-in has ended
+    backend  ->  Restate  Team/{team}/look           its settings changed, or a check-in has ended (`freed`)
 
-A look records the verdicts and news it is given as the team's events (services/ai/events.py), starts the
-check-in that is due (services/ai/checkins.py), which takes them, and answers when to look next: the next
-check-in's opening, or, while one runs, the time it is given up on. The check-in itself is a flow of its own
-(services/checkin_flow.py) that takes up to minutes, so its end is told rather than waited for. One that no
-run brings to its end tells no one: the look at its stale time fails it, and what waited for it goes then.
+A look does two things, whichever of them is due, and answers when the sooner of their next times is:
+
+- **Dime's part**, on a team Dime runs. It records the verdicts and news it is given as the team's events
+  (services/ai/events.py) and starts the check-in that is due (services/ai/checkins.py), which takes them. Its next time
+  is the next check-in's opening, or, while one runs, the time it is given up on. The check-in itself is a flow of its own
+  (services/checkin_flow.py) that takes up to minutes, so its end is told rather than waited for. One that no run brings
+  to its end tells no one: the look at its stale time fails it, and what waited for it goes then.
+- **What is due before the first tip** (services/pre_game.py), on any team that has it on: its daily actions, then its
+  lineup alert or auto-lineup.
+
+Neither costs the other its turn. When Dime's part fails, what is due before the tip still runs, and then the look fails,
+so the flows service keeps what the team heard and asks again.
 """
 
 from __future__ import annotations
@@ -21,14 +28,14 @@ from typing import Optional
 from cv_core.logging import get_logger
 from db.base import db, run_db
 from schemas.flows import TEAM_LOOK, Look, LookAtTeam, TeamAnswer
-from services import ask_flow, flows_client
+from services import ask_flow, flows_client, pre_game
 from services.ai import checkins, events
 
 log = get_logger("team_flow")
 
-# When each team is looked at next: its next check-in while Dime runs it, and, whoever started it (an ask
+# When each team is looked at next for Dime: its next check-in while Dime runs it, and, whoever started it (an ask
 # runs on a team whose check-ins are off too), when the check-in now running counts as dead.
-TEAM_TIMES_SQL = """
+DIMES_TIMES_SQL = """
 SELECT team_id, MIN(at) AS at FROM (
     SELECT a.team_id, a.next_checkin_at AS at
     FROM usr.autopilot a JOIN usr.teams t ON t.team_id = a.team_id AND t.user_id = a.user_id
@@ -45,11 +52,39 @@ def _now() -> datetime:
 
 
 def _next_look(team_id: int) -> Optional[datetime]:
-    row = db.execute_sql(f"SELECT at FROM ({TEAM_TIMES_SQL}) teams WHERE team_id = %s", (team_id,)).fetchone()
+    row = db.execute_sql(f"SELECT at FROM ({DIMES_TIMES_SQL}) teams WHERE team_id = %s", (team_id,)).fetchone()
     return row[0] if row is not None else None
 
 
+def times(now: datetime) -> dict[int, datetime]:
+    """When each team that waits for anything is looked at next. Blocking DB."""
+    out = pre_game.next_times(now)
+    for team_id, at in db.execute_sql(DIMES_TIMES_SQL).fetchall():
+        out[team_id] = min(at, out.get(team_id, at))
+    return out
+
+
 async def look(team_id: int, req: LookAtTeam) -> TeamAnswer:
+    failed: Optional[Exception] = None
+    did: list[str] = []
+    dimes_next: Optional[datetime] = None
+    try:
+        did, dimes_next = await _dimes_part(team_id, req)
+    except Exception as exc:
+        failed = exc
+    before_tip = await pre_game.look(team_id)
+    if failed is not None:
+        raise failed
+    did += before_tip.did
+    due_at = min((at for at in (dimes_next, before_tip.due_at) if at is not None), default=None)
+    answer = TeamAnswer(did="; ".join(did) or "nothing was due", due_at=due_at)
+    log.info("team_looked", team_id=team_id, verdicts=len(req.verdicts), news=len(req.news), did=answer.did,
+             due_at=due_at.isoformat() if due_at else None)
+    return answer
+
+
+async def _dimes_part(team_id: int, req: LookAtTeam) -> tuple[list[str], Optional[datetime]]:
+    """What the look did for Dime, in words, and when Dime needs the next one."""
     did: list[str] = []
     for checkin_id in await checkins.sweep_team(team_id, _now()):
         did.append(f"gave up on check-in {checkin_id}")
@@ -63,11 +98,7 @@ async def look(team_id: int, req: LookAtTeam) -> TeamAnswer:
     did += [f"started a {s.kind} check-in" for s in out["started"]]
     if out["missed"] or out["skipped"]:
         did.append(f"{out['missed']} missed, {out['skipped']} skipped")
-    due_at = await run_db("team_flow.next_look", _next_look, team_id)
-    answer = TeamAnswer(did="; ".join(did) or "nothing was due", due_at=due_at)
-    log.info("team_looked", team_id=team_id, verdicts=len(req.verdicts), news=len(req.news), did=answer.did,
-             due_at=due_at.isoformat() if due_at else None)
-    return answer
+    return did, await run_db("team_flow.next_look", _next_look, team_id)
 
 
 async def freed(team_id: int, checkin_id: int) -> None:

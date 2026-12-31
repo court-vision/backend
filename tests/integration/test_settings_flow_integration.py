@@ -69,35 +69,40 @@ def step(user, sent):
     return got, {(t.object, t.key) for t in got.timed}
 
 
-PRE_GAME = {("Calendar", "pre-game")}
+def looks_at(*teams):
+    return {("Team", str(team.team_id)) for team in teams}
 
 
-def test_the_account_s_settings_and_when_pre_game_has_to_look(me):
-    _team(me)
+def test_the_account_s_settings_and_when_its_teams_have_to_be_looked_at(me):
+    follows, own = _team(me), _team(me, "Its own")
+    _team(_user(2), "Not theirs")
+    NotificationTeamPreference.create(user=me.user_id, team_id=own.team_id, lineup_alerts_enabled=True,
+                                      alert_minutes_before=20, daily_actions_level="off")
     first = req("account", {"lineup_alerts_enabled": True, "alert_minutes_before": 45, "email": "fan@courtvision.dev"})
     got, timed = step(me, first)
     row = NotificationPreference.get(NotificationPreference.user == me.user_id)
     assert (row.lineup_alerts_enabled, row.alert_minutes_before, row.email, row.late_scratch_level, row.delivery) == (
         True, 45, "fan@courtvision.dev", "off", None)
-    assert got.outcome == "saved" and timed == PRE_GAME
+    # The team with values of its own keeps the times it had
+    assert got.outcome == "saved" and timed == looks_at(follows)
     assert abs(got.timed[0].due_at - _now()) < timedelta(seconds=30)
 
-    # Its answer was lost and the step runs again: nothing differs any more, and it still says pre-game has to look
+    # Its answer was lost and the step runs again: nothing differs any more, and it still names the team
     assert step(me, first)[0] == got
 
-    # Saved again seconds later, one that changes nothing pre-game reads has it look for nothing
+    # Saved again seconds later, one that changes no time has nobody looked at
     for values, looks in (({"alert_minutes_before": 45, "email": None}, False), ({"late_scratch_level": "act"}, False),
                           ({"channels": {"lineup_alert": "off"}}, False), ({"alert_minutes_before": 30}, True),
                           ({"daily_actions_level": "act"}, True), ({"daily_actions_level": None}, False), ({}, False)):
         got, timed = step(me, req("account", values))
-        assert got.outcome == "saved" and timed == (PRE_GAME if looks else set()), values
+        assert got.outcome == "saved" and timed == (looks_at(follows) if looks else set()), values
     row = NotificationPreference.get(NotificationPreference.user == me.user_id)
     assert (row.alert_minutes_before, row.email, row.late_scratch_level, row.daily_actions_level) == (30, None, "act", "act")
     assert row.channels == {"lineup_alert": "off"}
 
 
 def test_a_first_save_that_switches_nothing_on_times_nothing(me):
-    """What pre-game reads of such a row is the same as with none."""
+    """No team has a time from such a row, as with none."""
     _team(me)
     got, timed = step(me, req("account", {"lineup_alerts_enabled": False, "late_scratch_level": "notify"}))
     assert got.outcome == "saved" and timed == set()
@@ -106,19 +111,19 @@ def test_a_first_save_that_switches_nothing_on_times_nothing(me):
 def test_a_team_s_own_values_and_back_to_the_account_s(me):
     team = _team(me)
     got, timed = step(me, req("team", {"lineup_alerts_enabled": True, "alert_minutes_before": 20}, team))
-    assert got.outcome == "saved" and timed == PRE_GAME
+    assert got.outcome == "saved" and timed == looks_at(team)
     assert step(me, req("team", {"late_scratch_level": "notify", "email": "own@courtvision.dev"}, team))[1] == set()
-    assert step(me, req("team", {"alert_minutes_before": None}, team))[1] == PRE_GAME
+    assert step(me, req("team", {"alert_minutes_before": None}, team))[1] == looks_at(team)
     row = NotificationTeamPreference.get(NotificationTeamPreference.team_id == team.team_id)
     assert (row.lineup_alerts_enabled, row.alert_minutes_before, row.late_scratch_level, row.email) == (
         True, None, "notify", "own@courtvision.dev")
 
     back = req("team_default", {}, team)
-    assert step(me, back)[1] == PRE_GAME and NotificationTeamPreference.select().count() == 0
-    assert step(me, back)[1] == PRE_GAME                       # run again: it had taken the row, and says the same
+    assert step(me, back)[1] == looks_at(team) and NotificationTeamPreference.select().count() == 0
+    assert step(me, back)[1] == looks_at(team)                 # run again: it had taken the row, and says the same
     assert step(me, req("team_default", {}, team))[1] == set()     # another, with nothing left to take
     NotificationTeamPreference.create(user=me.user_id, team_id=team.team_id, late_scratch_level="act")
-    assert step(me, req("team_default", {}, team))[1] == set()     # a row that held nothing pre-game reads
+    assert step(me, req("team_default", {}, team))[1] == set()     # a row that held no time
     assert NotificationTeamPreference.select().count() == 0
 
 
@@ -130,7 +135,7 @@ def test_a_team_that_is_not_the_user_s_is_refused(me):
     assert NotificationTeamPreference.select().count() == 0 and Autopilot.select().count() == 0
 
 
-def test_dime_s_levels_time_the_team_and_what_the_switch_does_to_the_lineup_times_pre_game(me):
+def test_dime_s_levels_time_the_team_and_so_does_what_the_switch_does_to_the_lineup(me):
     team = _team(me)
     key = ("Team", str(team.team_id))
     on = req("dime", {"checkins": True, "autopilot": None, "levels": {}}, team)
@@ -146,9 +151,9 @@ def test_dime_s_levels_time_the_team_and_what_the_switch_does_to_the_lineup_time
     got, timed = step(me, req("dime", {"levels": {"lanes": "ai"}}, team))
     assert timed == {key} and got.timed[0].due_at == later
 
-    # The switch puts the lineup at Act, which pre-game's daily actions rest on
+    # The switch turns the lineup alert on, so the team has a time before the tip that it didn't have
     got, timed = step(me, req("dime", {"autopilot": True, "levels": {}}, team))
-    assert timed == {key} | PRE_GAME
+    assert timed == {key} and got.timed[0].due_at <= _now()
 
     # Off: the team is looked at once more, which clears its time
     got, timed = step(me, req("dime", {"checkins": False, "levels": {}}, team))
@@ -271,6 +276,6 @@ def test_a_save_lands_when_restate_is_out_of_reach(me, monkeypatch):
     assert run(route.update_preferences(NotificationPreferenceReq(lineup_alerts_enabled=True), user)).data.lineup_alerts_enabled
     run(checkins.set_autopilot(me.user_id, team.team_id, levels.Change(checkins=True)))
     assert Autopilot.get(Autopilot.team_id == team.team_id).paused_at is None
-    assert sent == [("Calendar", "pre-game"), ("Team", str(team.team_id))]
+    assert sent == [("Team", str(team.team_id))] * 2
     with pytest.raises(AppError):
         run(checkins.set_autopilot(me.user_id, team.team_id, levels.Change()))      # nothing to change: never sent

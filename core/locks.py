@@ -21,6 +21,7 @@ from psycopg2.errors import LockNotAvailable
 from core.settings import settings
 
 CHECKIN = 0x43564349        # "CVCI": one of Dime's check-ins (usr.ai_checkins.id)
+PRE_GAME = 0x43565047       # "CVPG": what is done on a team before a first tip (usr.teams.team_id)
 
 
 class StillHeld(Exception):

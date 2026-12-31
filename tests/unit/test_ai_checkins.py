@@ -1248,27 +1248,6 @@ class TestShadowProposals:
 # ------------------------------- the automations ------------------------------- #
 
 
-class TestFillSetting:
-    def test_a_team_s_own_email_runs_while_the_account_s_is_off(self):
-        # Nothing saved anywhere: nothing runs (the window is the row's default)
-        assert automations.fill_setting(None, None) == automations.FillSetting(False, False, 90)
-        prefs = SimpleNamespace(lineup_alerts_enabled=False, auto_lineup_enabled=True, alert_minutes_before=90)
-        assert automations.fill_setting(prefs, None).runs is False
-        team = SimpleNamespace(lineup_alerts_enabled=True, auto_lineup_enabled=True, alert_minutes_before=60)
-        assert automations.fill_setting(prefs, team) == automations.FillSetting(True, True, 60)
-        # No account row: only the team's own setting runs, with the row's defaults for the rest
-        own = SimpleNamespace(lineup_alerts_enabled=True, auto_lineup_enabled=None, alert_minutes_before=None)
-        assert automations.fill_setting(None, own) == automations.FillSetting(True, False, 90)
-
-    def test_a_team_override_wins_where_it_is_set(self):
-        prefs = SimpleNamespace(lineup_alerts_enabled=True, auto_lineup_enabled=False, alert_minutes_before=90)
-        assert automations.fill_setting(prefs, None) == automations.FillSetting(True, False, 90)
-        team = SimpleNamespace(lineup_alerts_enabled=None, auto_lineup_enabled=True, alert_minutes_before=None)
-        assert automations.fill_setting(prefs, team) == automations.FillSetting(True, True, 90)
-        off = SimpleNamespace(lineup_alerts_enabled=False, auto_lineup_enabled=True, alert_minutes_before=None)
-        assert automations.fill_setting(prefs, off) == automations.FillSetting(False, False, 90)
-
-
 def test_the_check_in_window_math_matches_et_at():
     # The slots are built from the same ET-to-UTC helper the scheduled pickups use
     assert et(TUE, 9) == et_at(TUE, time(9))

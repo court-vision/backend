@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from schemas.flows import TEAM_LOOK, LookAtTeam, VerdictKey
-from services import ask_flow, flows_client, team_flow
+from services import ask_flow, flows_client, pre_game, team_flow
 from services.ai import checkins, events
 
 pytestmark = [pytest.mark.unit]
@@ -29,6 +29,7 @@ def run(coro):
 def team(monkeypatch):
     s = SimpleNamespace(calls=[], dead=[], received={"off": False, "recorded": 1, "started": []},
                         ran={"started": [], "missed": 0, "skipped": 0}, due=NEXT, sent=[],
+                        before_tip=pre_game.Looked([], None),
                         row=SimpleNamespace(paused_at=None, next_checkin_at=NEXT))
 
     async def sweep_team(team_id, now):
@@ -49,6 +50,10 @@ def team(monkeypatch):
         s.calls.append(name)
         return s.due
 
+    async def before_tip(team_id):
+        s.calls.append("before_tip")
+        return s.before_tip
+
     async def freed(team_id, checkin_id):
         s.calls.append(("asks", team_id, checkin_id))
 
@@ -66,6 +71,7 @@ def team(monkeypatch):
     monkeypatch.setattr(checkins, "_autopilot_row", autopilot_row)
     monkeypatch.setattr(events, "receive", receive)
     monkeypatch.setattr(team_flow, "run_db", run_db)
+    monkeypatch.setattr(pre_game, "look", before_tip)
     monkeypatch.setattr(ask_flow, "freed", freed)
     monkeypatch.setattr(flows_client, "send", send)
     return s
@@ -78,7 +84,7 @@ def started(kind):
 def test_a_look_on_time_runs_what_is_due_and_answers_when_to_look_next(team):
     team.ran["started"] = [started("morning")]
     got = run(team_flow.look(21, LookAtTeam(verdicts=[], news=[])))
-    assert team.calls == ["sweep", ("run_due", 21), "team_flow.next_look"]
+    assert team.calls == ["sweep", ("run_due", 21), "team_flow.next_look", "before_tip"]
     assert got.due_at == NEXT and got.did == "started a morning check-in"
 
 
@@ -98,9 +104,20 @@ def test_a_check_in_whose_process_died_is_given_up_on_and_its_asks_told(team):
 
 
 def test_a_look_that_failed_answers_nothing_so_what_came_in_is_kept(team):
+    """What is due before the tip has run all the same: Dime's trouble costs nobody their lineup."""
     team.ran = RuntimeError("the database hiccuped")
     with pytest.raises(RuntimeError):
         run(team_flow.look(21, LookAtTeam(verdicts=[], news=[40])))
+    assert team.calls[-1] == "before_tip"
+
+
+@pytest.mark.parametrize("dimes, before_tip, sooner", [(NEXT, NEXT - timedelta(hours=1), NEXT - timedelta(hours=1)),
+                                                       (NEXT, NEXT + timedelta(hours=1), NEXT), (None, NEXT, NEXT),
+                                                       (NEXT, None, NEXT), (None, None, None)])
+def test_the_next_look_is_the_sooner_of_dimes_and_what_is_due_before_the_tip(team, dimes, before_tip, sooner):
+    team.due, team.before_tip = dimes, pre_game.Looked(["lineup: applied"], before_tip)
+    got = run(team_flow.look(21, LookAtTeam(verdicts=[], news=[])))
+    assert got.due_at == sooner and got.did == "lineup: applied"
 
 
 def test_a_check_in_that_ended_has_its_team_looked_at_once(team):

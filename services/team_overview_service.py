@@ -101,9 +101,9 @@ from schemas.team_overview import (
     TeamOverview,
     TeamsOverviewData,
 )
-from services import league_reader, matchup_hold, matchup_whatif
+from services import automation_settings, league_reader, matchup_hold, matchup_whatif, pre_game
 from services.ai import autonomy, checkins, levels
-from services.ai.automations import FILL_WINDOW_CLOSES, _pending_pickups, _todays_writes, fill_setting
+from services.ai.automations import _pending_pickups, _todays_writes
 from services.availability_service import AvailabilityService
 from services.daily_actions_service import DailyActionsService
 from services.league_projection_service import LeagueProjectionUnavailable, league_projection
@@ -175,12 +175,13 @@ class Rules:
     can_write: bool = False                           # the board can be written at all
     late_scratch: str = autonomy.OFF                  # the levels the list's moves fall under
     daily_actions: str = autonomy.OFF
-    # when Daily actions at Act makes its one pass today (as the pre-game window opens); None on a
-    # day without games or a board on another day
+    # when Daily actions at Act makes its one pass today; None when it isn't at Act, on a day without
+    # games, or for a board on another day
     actions_due_at: Optional[datetime] = None
     fill_applies: bool = False                        # auto-lineup writes this team's fill
     fill_ran: bool = False                            # and has today (applied, or nothing to move)
-    fill_closes_at: Optional[datetime] = None         # its window's end; None on a day without games
+    fill_opens_at: Optional[datetime] = None          # its window; None on a day without games
+    fill_closes_at: Optional[datetime] = None
     dime_acts: frozenset[str] = frozenset()           # the rows Dime sends itself
     next_checkin_at: Optional[datetime] = None        # Dime's next scheduled check-in
     fill_failed: bool = False                         # the fill's write today was refused or failed
@@ -671,7 +672,9 @@ def rules_of(team_id: int, acct: Account, plan: Optional[_Plan], view: Mapping[s
     """The team's rules today. Without its plan (the read failed) neither the fill nor the swap is
     counted on, since what they wrote today is unknown."""
     prefs, team_pref, row = acct.prefs, acct.team_prefs.get(team_id), acct.autopilot.get(team_id)
-    fill = fill_setting(prefs, team_pref)
+    on = automation_settings.of(prefs, team_pref)
+    windows = pre_game.windows(on, acct.tip_at) if acct.tip_at is not None else {}
+    actions, fill = windows.get(pre_game.DAILY_ACTIONS), windows.get(pre_game.LINEUP)
     writes = list(plan.writes) if plan is not None else []
     fill_ran = any(w.source == "auto" and w.status in COUNTED_AUTO_STATUSES for w in writes)
     fill_failed = not fill_ran and any(w.source == "auto" and w.status in FAILED_STATUSES for w in writes)
@@ -688,11 +691,11 @@ def rules_of(team_id: int, acct: Account, plan: Optional[_Plan], view: Mapping[s
         can_write=can_write,
         late_scratch=view.get(autonomy.LATE_SCRATCH, autonomy.OFF),
         daily_actions=view.get(autonomy.DAILY_ACTIONS, autonomy.OFF),
-        actions_due_at=(acct.tip_at - timedelta(minutes=settings.lineup_alert_window_minutes)
-                        if acct.tip_at is not None and on_today else None),
-        fill_applies=fill.applies and plan is not None and on_today,
+        actions_due_at=actions.opens if actions is not None and on_today else None,
+        fill_applies=on.auto_lineup and plan is not None and on_today,
         fill_ran=fill_ran,
-        fill_closes_at=acct.tip_at - FILL_WINDOW_CLOSES if acct.tip_at is not None else None,
+        fill_opens_at=fill.opens if fill is not None else None,
+        fill_closes_at=fill.closes if fill is not None else None,
         dime_acts=frozenset(autonomy.acting_rows(row)) if acct.dime else frozenset(),
         next_checkin_at=_aware(plan.checkin.due_at) if plan is not None and plan.checkin is not None else None,
         fill_failed=fill_failed,
@@ -728,16 +731,15 @@ def levels_of(team_id: int, acct: Account) -> dict[str, str]:
     return {r["row"]: r["level"] for r in view["rows"]}
 
 
-def _fill_at(acct: Account, rules: Rules, team_id: int) -> Optional[datetime]:
+def _fill_at(acct: Account, rules: Rules) -> Optional[datetime]:
     """When today's auto-lineup is due on the team; None when it won't run (or already has)."""
-    if not rules.fill_applies or rules.fill_ran or not rules.can_write or acct.tip_at is None:
+    if not rules.fill_applies or rules.fill_ran or not rules.can_write:
         return None
     if rules.fill_failed:      # its retry isn't counted on for the items, so it isn't promised here either
         return None
     if rules.fill_closes_at is None or acct.now >= rules.fill_closes_at:
         return None
-    minutes = fill_setting(acct.prefs, acct.team_prefs.get(team_id)).minutes_before
-    return acct.tip_at - timedelta(minutes=minutes)
+    return rules.fill_opens_at
 
 
 @dataclass(frozen=True)
@@ -1039,7 +1041,7 @@ async def team_overview(team: OwnedTeamContext, acct: Account, version: Optional
     points_league = (live.scoring_format if live is not None else out["scoring_format"]) != "categories"
     upcoming = None
     if plan is not None:
-        upcoming = next_of(now, fill_at=_fill_at(acct, rules, team_id), pickups=plan.pickups, lanes=plan.lanes,
+        upcoming = next_of(now, fill_at=_fill_at(acct, rules), pickups=plan.pickups, lanes=plan.lanes,
                            checkin=plan.checkin)
     runs_itself = acct.dime and autonomy.switch_on(row) and autonomy.checkins_on(row)
     return TeamOverview(

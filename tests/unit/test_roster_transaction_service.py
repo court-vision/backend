@@ -79,7 +79,7 @@ def pickup(*, id=1, team_id=21, status="pending", drop=EDWARDS, add_name="Kawhi 
 @pytest.fixture
 def harness(monkeypatch):
     h = SimpleNamespace(reads=[], read_days=[], pool={}, pool_calls=[], writer=[], writer_calls=[], audits=[],
-                        updates=[], lane_holders=set(), pickups=[], scheduled_calls=[])
+                        updates=[], taken=[], lane_holders=set(), pickups=[], scheduled_calls=[])
 
     async def fake_read(team_id, league_info, **kwargs):
         h.read_days.append(kwargs.get("scoring_period_id"))     # None: today's board
@@ -123,6 +123,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc, "_lane_holders", lambda team_id: h.lane_holders)   # no lane unless a test sets one
     monkeypatch.setattr(svc, "_scheduled_drop", scheduled_drop)                # no pickups unless a test adds one
     monkeypatch.setattr(svc, "_audit_insert", audit_insert)
+    monkeypatch.setattr(svc, "_audit_taken", lambda audit_id, status: h.taken.append((audit_id, status, len(h.read_days))))
     monkeypatch.setattr(svc, "_audit_update", audit_update)
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     monkeypatch.setattr(svc, "_now", lambda: MORNING)                         # before the first tip unless a test moves it
@@ -423,6 +424,7 @@ def test_add_and_drop_are_one_transaction_verified_by_the_reread(harness):
                               {"player_id": EDWARDS, "action": "drop", "name": "Anthony Edwards"}]
     assert audit["key"] == f"21:txn:1:v1:{KAWHI}:{EDWARDS}:attempt-1"
     assert harness.updates == [(1, "applied", 200, None)]
+    assert harness.taken == [(1, 200, 1)]            # noted as taken before the re-read, which can take seconds
     assert harness.pool_calls == [([KAWHI], 1)]
 
 

@@ -92,7 +92,7 @@ class DailyActionsResp(BaseResponse):
 # ------------------------------- Pipeline route (Daily actions at Act) ------------------------------- #
 
 class DailyActionsRunReq(ApiModel):
-    """One team's pass, from data-platform's daily_actions pipeline (once a day before the first tip)."""
+    """One team's pass, once a day before the first tip (services/pre_game.py)."""
 
     team_id: int = Field(gt=0)
     user_id: int = Field(gt=0)

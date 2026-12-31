@@ -1,9 +1,8 @@
 """
 Daily actions at Act (the Daily actions row of the automations table at
-/account?v=automation): once a day before the first tip-off, data-platform's
-daily_actions pipeline posts each team at Act here
-(POST /v1/internal/jobs/daily-actions/run), and Court Vision makes what the Week
-desk's list says (services/daily_actions_service.py), of two kinds only:
+/account?v=automation): once a day before the first tip-off, a look at each team at
+Act comes here (services/pre_game.py), and Court Vision makes what the Week desk's
+list says (services/daily_actions_service.py), of two kinds only:
 
 1. IR moves (`ir_in`, `ir_out` rows): an injured player who sits today into IR's
    open seat, a healthy one off IR into an open roster spot, all of one read in one
@@ -24,7 +23,7 @@ A pickup is held to:
 - the league's add limit (`budget_block`, with the team's pickups still to be made),
 - the spots the team's add-only scheduled pickups need: each needs an open spot on
   its day, so that many spots stay open,
-- the day: the board's ESPN day must be the pipeline's, before its first tip-off (a
+- the day: the board's ESPN day must be the look's, before its first tip-off (a
   later add is next-day business on ESPN, and the list is about tonight).
 
 A team at AI is Dime's (its own adds and drops answer the list), so it is skipped,
@@ -35,7 +34,7 @@ Every outcome comes back, never raised: applied (at least one write went;
 `ir_moves`, `adds`), noop (nothing of these kinds on the list), skipped (with why),
 rejected (ESPN refused the first write, so nothing went), failed (the board or the
 writer couldn't be reached first, or a spot is open and the free-agent pool couldn't be
-read, so the next poll tries again). Once a write has gone, a later refusal or outage
+read, so a later look tries again). Once a write has gone, a later refusal or outage
 ends the pass as applied with `held` saying what didn't go.
 """
 
@@ -60,6 +59,7 @@ from schemas.daily_actions import (
     DailyActionsRunResp,
 )
 from schemas.lineup_editor import LineupMoveResult
+from services import automation_settings
 from services.acquisitions import budget_block
 from services.ai import autonomy, levels
 from services.daily_actions_service import DailyActionsService, open_spots, tipped
@@ -183,7 +183,8 @@ async def _level_of(team_id: int, user_id: int) -> tuple[str, bool]:
     """The team's Daily actions level below AI, and whether the row is at AI on it."""
     prefs, overrides = await levels.prefs_of(user_id, [team_id])
     pilot = await run_db("daily_actions_job.autopilot", _autopilot, team_id)
-    return levels.daily_actions_below_ai(prefs, overrides.get(team_id)), autonomy.at_ai(pilot, autonomy.DAILY_ACTIONS)
+    on = automation_settings.of(prefs, overrides.get(team_id))
+    return on.daily_actions, autonomy.at_ai(pilot, autonomy.DAILY_ACTIONS)
 
 
 async def _team(team_id: int, user_id: int) -> tuple[Any, Any]:

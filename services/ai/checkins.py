@@ -82,6 +82,7 @@ from cv_core.sports import NBA
 from schemas.common import ApiStatus
 from schemas.flows import CheckinAnswer
 from cv_core import schedule_service
+from services import automation_settings
 from services.ai import agent, autonomy, conversations, levels, spend
 from services.scheduled_pickup_service import et_at
 
@@ -1338,6 +1339,7 @@ def team_view(team_id: int, row: Optional[Autopilot], upcoming: Optional[Slot], 
     """The team's switch, its next check-in and its automations table (`prefs` and `team_pref` are the
     account's notification preferences and the team's override, which hold lineup's, late scratches' and
     daily actions' levels below AI)."""
+    on = automation_settings.of(prefs, team_pref)
     return {
         "team_id": team_id,
         "on": row is not None and row.paused_at is None,
@@ -1348,9 +1350,8 @@ def team_view(team_id: int, row: Optional[Autopilot], upcoming: Optional[Slot], 
         "next": None if upcoming is None else {"kind": upcoming.kind, "date": upcoming.nba_date,
                                                "due_at": upcoming.due_at},
         "autopilot": autonomy.switch_on(row),
-        "rows": autonomy.table(row, lineup_below_ai=levels.lineup_below_ai(prefs, team_pref),
-                               late_scratch_below_ai=levels.late_scratch_below_ai(prefs, team_pref),
-                               daily_actions_below_ai=levels.daily_actions_below_ai(prefs, team_pref)),
+        "rows": autonomy.table(row, lineup_below_ai=levels.lineup_below_ai(on), late_scratch_below_ai=on.late_scratch,
+                               daily_actions_below_ai=on.daily_actions),
     }
 
 

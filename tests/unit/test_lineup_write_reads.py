@@ -99,7 +99,7 @@ class FakeEspn:
 @pytest.fixture
 def world(monkeypatch):
     espn = FakeEspn()
-    w = SimpleNamespace(espn=espn, valuations=[], writes=[], writer=[], audits=[], updates=[])
+    w = SimpleNamespace(espn=espn, valuations=[], writes=[], writer=[], audits=[], updates=[], taken=[])
 
     async def values_for(league_info, espn_ids, **kwargs):
         w.valuations.append(list(espn_ids))
@@ -135,6 +135,7 @@ def world(monkeypatch):
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", write)
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(svc, "_audit_insert", audit_insert)
+    monkeypatch.setattr(svc, "_audit_taken", lambda audit_id, status: w.taken.append((audit_id, status, len(espn.calls))))
     monkeypatch.setattr(svc, "_audit_update", lambda audit_id, status, **kw: w.updates.append((audit_id, status)))
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     with freeze_time(NOON_ET):
@@ -174,6 +175,7 @@ def test_todays_write_reads_espn_twice_and_values_only_the_board_it_returns(worl
     assert "current_scoring_period_id" not in world.writes[0]          # ROSTER, as before
     assert world.audits[0][:2] == (date(2026, 10, 31), TODAY)
     assert resp.data.verified is True and world.updates == [(1, "applied")]
+    assert world.taken == [(1, 200, 1)]               # noted as taken before the re-read, which can take seconds
     assert resp.data.lineup.model_dump(mode="json") == reference(world)
     assert resp.data.lineup.players[0].value_kind == "cat_value"
     assert written_days(logs) == [(TODAY, TODAY)]     # the log line shows it went out as today's

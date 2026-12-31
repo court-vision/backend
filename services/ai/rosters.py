@@ -4,9 +4,8 @@ Each team's roster as Dime last read it (usr.autopilot_rosters, migration 0075).
 Dime reads a team's roster from ESPN (services/ai/events.roster_ids), so without these rows the
 database couldn't tell whether a news item or a verdict change is about a player Dime cares for, and
 every team would be asked about every one of them (125 calls on 2026-12-17, none of which recorded
-anything). The data platform reads them at each look at the news and the availability: the functions
-usr.dime_teams_of_players and usr.dime_teams_of_news (migration 0083) name the teams that listen
-(unpaused, still its owner's, Late scratches at AI) and have the player on the roster stored here,
+anything). When verdicts or news come in, the teams that listen (unpaused, still its owner's, Late
+scratches at AI) and have the player on the roster stored here hear of it (services/facts_flow.py),
 and only those are looked at (services/team_flow.py).
 
 The rows follow the roster three ways:
@@ -72,6 +71,16 @@ async def remember(team_id: int, player_ids: Iterable[int], read_since: Optional
 def _is_stored(team_id: int) -> bool:
     return bool(db.execute_sql(
         "SELECT EXISTS (SELECT 1 FROM usr.autopilot_rosters WHERE team_id = %s)", (team_id,)).fetchone()[0])
+
+
+def having(player_ids: Iterable[int], team_ids: Iterable[int]) -> dict[int, set[int]]:
+    """Which of these players each of these teams has, by its stored roster: {team: players}. Blocking DB."""
+    out: dict[int, set[int]] = {}
+    for team_id, player_id in db.execute_sql(
+            "SELECT team_id, player_id FROM usr.autopilot_rosters WHERE team_id = ANY (%s) AND player_id = ANY (%s)",
+            (sorted(team_ids), sorted(player_ids))).fetchall():
+        out.setdefault(team_id, set()).add(player_id)
+    return out
 
 
 def _moved(team_id: int, added_espn: Optional[int], dropped_espn: Optional[int]) -> None:

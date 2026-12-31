@@ -5,16 +5,15 @@ object, keyed by the user, since the account's own settings reach every team of 
     Account desk, AI desk    api/v1/internal/notifications.py, services/ai/checkins.py `set_autopilot`
     backend  ->  Restate  Account/{user}/save    `put`
     flows    ->  backend  /flows/accounts/{user}/save      `save_step`: the rows, in one transaction
-    flows:   Calendar/pre-game and Team/{team} have their time from the answer (`timed`)
+    flows:   Team/{team} has its time from the answer (`timed`)
 
-What is due on a team rests on settings: when its lineup alert goes and its daily actions run (pre-game, the
-data platform's), and when Dime next checks in. So the save that changes one also tells the object that
-holds the time, in one flow, and nothing has to watch the tables for it.
+What is due on a team rests on settings: when its lineup alert goes and its daily actions run
+(services/pre_game.py), and when Dime next checks in. So the save that changes one also has the team looked at, in
+one flow, and nothing has to watch the tables for it. The account's own settings reach every team of the user's.
 
 A save never fails because of the scheduler: when the flows don't answer, the step's write is made here (once
-a command that may still run can't any more, `good_until`), and the objects are told as well as can be. A word
-that is lost costs a day at most: the flows read every timer back from the rows each morning (services/flow_timers.py
-here and in the data platform, whose list has pre-game's).
+a command that may still run can't any more, `good_until`), and the teams are told as well as can be. A word
+that is lost costs a day at most: the flows read every timer back from the rows each morning (services/flow_timers.py).
 
 A save is stored once. Each leaves its answer in usr.settings_saves in the transaction that stores it, under
 the user and its `good_until`, a time taken to the microsecond for each request, so it says which save it is.
@@ -43,15 +42,14 @@ from cv_core.db.models.teams import Team
 from cv_core.db.saved_teams import plays
 from cv_core.sports import NBA
 from schemas.flows import (
-    ACCOUNT_SAVE, CALENDAR_LOOK, TEAM_LOOK, Look, SaveSettings, SettingsAnswer, SettingsKind, SettingsRefusal, Timer,
+    ACCOUNT_SAVE, TEAM_LOOK, Look, SaveSettings, SettingsAnswer, SettingsKind, SettingsRefusal, Timer,
 )
 from schemas.notifications import NotificationPreferenceReq, NotificationTeamPreferenceReq
-from services import flows_client
+from services import automation_settings, flows_client, pre_game
 from services.ai import levels
 
 log = get_logger("settings_flow")
 
-PRE_GAME = "pre-game"      # the Calendar object's key for the data platform's pre-game job
 RECEIPTS_KEPT = timedelta(hours=1)      # long past the last moment a save's answer may still be asked for
 
 
@@ -87,23 +85,21 @@ async def put(user_id: int, kind: SettingsKind, values: Mapping[str, Any], team_
 
 
 async def _tell(timed: list[Timer]) -> None:
-    """Have the objects look again themselves: the flow that would have told them didn't run."""
+    """Have the teams looked at: the flow that would have told them didn't run."""
     now = _now()
     for timer in timed:
         if _aware(timer.due_at) > now:
             continue            # a time it holds already, or finds in the rows
-        command = TEAM_LOOK if timer.object == "Team" else CALENDAR_LOOK
-        await flows_client.send(command, timer.key, Look(why="settings were saved"),
-                                idempotency_key=f"look-{timer.object}-{timer.key}-{uuid.uuid4()}")
+        await flows_client.send(TEAM_LOOK, timer.key, Look(why="settings were saved"),
+                                idempotency_key=f"look-team-{timer.key}-{uuid.uuid4()}")
 
 
 async def team_added(user_id: int, team_id: int) -> None:
-    """A team was added: it takes its account's settings, so pre-game has it to look at when any of its
-    automations is on. Never raises."""
+    """A team was added: it takes its account's settings, so it is looked at when they have anything on that is
+    due before a tip. Never raises."""
     try:
-        if await run_db("settings.pre_game_on", _pre_game_on, user_id):
-            await flows_client.send(CALENDAR_LOOK, PRE_GAME, Look(why=f"team {team_id} was added"),
-                                    idempotency_key=f"look-{PRE_GAME}-team-{team_id}")
+        if await run_db("settings.before_tip_on", pre_game.on_team, team_id):
+            await flows_client.send(TEAM_LOOK, team_id, Look(why="it was added"), idempotency_key=f"team-added-{team_id}")
     except Exception:
         log.exception("team_added_not_told", team_id=team_id)
 
@@ -160,26 +156,18 @@ def _saved(user_id: int, req: SaveSettings, timed: list[Timer]) -> SettingsAnswe
 # ---- what a time rests on -------------------------------------------------------------------------
 
 
-def _account_times(row: Optional[NotificationPreference]) -> tuple:
-    """The account's settings that pre-game's times rest on (no row: as the data platform reads none)."""
-    if row is None:
-        return False, 90, "off"
-    return bool(row.lineup_alerts_enabled), row.alert_minutes_before, row.daily_actions_level or "off"
+def _before_tip(user_id: int) -> dict[int, tuple]:
+    """What each of the user's teams' times before a first tip rest on."""
+    rows = automation_settings.read([user_id])
+    return {team_id: rows.of(user_id, team_id).before_tip
+            for (team_id,) in Team.select(Team.team_id).where(Team.user_id == user_id).order_by(Team.team_id).tuples()}
 
 
-def _team_times(row: Optional[NotificationTeamPreference]) -> tuple:
-    """The team's own values for them."""
-    return (None, None, None) if row is None else (
-        row.lineup_alerts_enabled, row.alert_minutes_before, row.daily_actions_level)
-
-
-def _pre_game_now() -> Timer:
-    return Timer(object="Calendar", key=PRE_GAME, due_at=_now())
-
-
-def _pre_game_on(user_id: int) -> bool:
-    alerts, _, daily = _account_times(NotificationPreference.get_or_none(NotificationPreference.user == user_id))
-    return alerts or daily == "act"
+def _changed(user_id: int, before: Mapping[int, tuple]) -> list[Timer]:
+    """The teams whose times a save has changed, to be looked at now."""
+    now = _now()
+    return [Timer(object="Team", key=str(team_id), due_at=now) for team_id, times in _before_tip(user_id).items()
+            if times != before.get(team_id)]
 
 
 # ---- the writes -----------------------------------------------------------------------------------
@@ -196,7 +184,7 @@ def _stored(channels: Optional[dict]) -> Optional[dict]:
 def _account(user_id: int, req: SaveSettings) -> list[Timer]:
     asked = NotificationPreferenceReq(**req.values)
     prefs = NotificationPreference.get_or_none(NotificationPreference.user == user_id)
-    before = _account_times(prefs)
+    before = _before_tip(user_id)
     if prefs is not None:
         # Only the fields the caller sent are written, so a save of one setting (the channels
         # table's) leaves the rest as stored. A null level, delivery or channels keeps the stored
@@ -226,7 +214,7 @@ def _account(user_id: int, req: SaveSettings) -> list[Timer]:
             delivery=asked.delivery,
             channels=_stored(asked.channels),
         )
-    return [_pre_game_now()] if _account_times(prefs) != before else []
+    return _changed(user_id, before)
 
 
 def _own(user_id: int, team_id: int) -> Optional[NotificationTeamPreference]:
@@ -235,8 +223,7 @@ def _own(user_id: int, team_id: int) -> Optional[NotificationTeamPreference]:
 
 
 def _team(user_id: int, team_id: int, req: SaveSettings) -> list[Timer]:
-    row = _own(user_id, team_id)
-    before = _team_times(row)
+    row, before = _own(user_id, team_id), _before_tip(user_id)
     # Only the fields the caller actually sent are written, as the request model promises: an
     # omitted field keeps whatever the override already held, while an explicit null clears it
     # back to the global preference.
@@ -249,22 +236,21 @@ def _team(user_id: int, team_id: int, req: SaveSettings) -> list[Timer]:
         if supplied:  # only the columns sent, as on the account's row
             row.save(only=[*supplied, "updated_at"])
     else:
-        row = NotificationTeamPreference.create(user=user_id, team_id=team_id, **supplied)
-    return [_pre_game_now()] if _team_times(row) != before else []
+        NotificationTeamPreference.create(user=user_id, team_id=team_id, **supplied)
+    return _changed(user_id, before)
 
 
 def _team_default(user_id: int, team_id: int, req: SaveSettings) -> list[Timer]:
-    row = _own(user_id, team_id)
+    row, before = _own(user_id, team_id), _before_tip(user_id)
     if row is not None:
         row.delete_instance()
-    return [_pre_game_now()] if _team_times(row) != _team_times(None) else []
+    return _changed(user_id, before)
 
 
 def _dime(user_id: int, team_id: int, req: SaveSettings) -> list[Timer]:
-    before = _team_times(_own(user_id, team_id))
+    before = _before_tip(user_id)
     after = levels.write(team_id, user_id, levels.Change(**req.values), _now())
-    timed = [_pre_game_now()] if _team_times(_own(user_id, team_id)) != before else []
-    return [*timed, *team_timer(after)]
+    return _changed(user_id, before) or team_timer(after)       # one word for the team: a look does both parts
 
 
 def team_timer(row: Autopilot) -> list[Timer]:

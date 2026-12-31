@@ -348,8 +348,6 @@ class Settings(BaseSettings):
     # and push can't be turned on.
     notifier_url: Optional[str] = None
     notifier_token: Optional[SecretStr] = None
-    # Lineup alerts: the broad outer gate, in minutes before the first tip. Must be >= the longest a user can pick (150)
-    lineup_alert_window_minutes: int = 150
 
     # Deployment metadata (Railway injects these at runtime; unset locally)
     railway_git_commit_sha: Optional[str] = None

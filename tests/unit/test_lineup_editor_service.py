@@ -132,6 +132,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", fake_apply)
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(svc, "_audit_insert", audit_insert)
+    monkeypatch.setattr(svc, "_audit_taken", lambda audit_id, provider_status: None)
     monkeypatch.setattr(svc, "_audit_update", audit_update)
     monkeypatch.setattr(svc, "_auto_counted_today", lambda team_id, nba_date: h.counted)
     monkeypatch.setattr(svc, "_audit_noop", lambda *a: h.noops.append(a))

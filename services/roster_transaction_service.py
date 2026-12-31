@@ -60,6 +60,7 @@ from services.lineup_editor_service import (
     RosterWriteUnavailable,
     RosterWriteUnknown,
     _audit_insert,
+    _audit_taken,
     _audit_update,
     _roster_slots,
     attempt_key,
@@ -421,6 +422,7 @@ class RosterTransactionService:
         ai_events.forget_roster(team_id)
 
         try:
+            await run_db("roster_txn.audit_taken", _audit_taken, audit_id, result.espn_status)
             # ESPN's reads can trail the write: read again a little later while it doesn't show yet.
             fresh, verified, reads = await read_until_shown(read, shows)
         except asyncio.CancelledError:

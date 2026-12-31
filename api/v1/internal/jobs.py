@@ -13,6 +13,7 @@ from schemas.analyst import AnalystReadReq, AnalystReadResp, AnalystSpendResp
 from schemas.common import ApiStatus
 from schemas.daily_actions import DailyActionsRunReq, DailyActionsRunResp
 from schemas.lineup_editor import LineupEvaluateReq, LineupEvaluationResp
+from services import pre_game
 from services.ai import analyst, bill, spend_report
 from services.daily_actions_job import DailyActionsJob
 from services.lineup_editor_service import LineupEditorService
@@ -20,27 +21,30 @@ from services.lineup_editor_service import LineupEditorService
 router = APIRouter(prefix="/jobs", tags=["internal jobs"], dependencies=[Security(verify_pipeline_token)])
 
 
-@router.post("/lineup/evaluate", response_model=LineupEvaluationResp)
+@router.post("/lineup/evaluate", response_model=LineupEvaluationResp, deprecated=True)
 async def evaluate_lineup(req: LineupEvaluateReq):
     """Plan today's fill-only moves for one team; apply them when `apply` is set.
 
-    Called by data-platform's lineup-alerts pipeline for every opted-in team.
+    Called by data-platform's lineup-alerts pipeline until its look before the first tip is gone: a team's own
+    look here does the same (services/pre_game.py), and only one of the two has the team at a time.
     Business outcomes are reported in `data.outcome`, never raised.
     """
-    return respond(await LineupEditorService.evaluate(req))
+    async with pre_game.alone_on(req.team_id):
+        return respond(await LineupEditorService.evaluate(req))
 
 
-@router.post("/daily-actions/run", response_model=DailyActionsRunResp)
+@router.post("/daily-actions/run", response_model=DailyActionsRunResp, deprecated=True)
 async def run_daily_actions(req: DailyActionsRunReq):
     """Make one team's daily actions at Act: the Week desk's IR moves and a free agent for each
     open roster spot, never a drop.
 
-    Called by data-platform's daily_actions pipeline once a day per team at Act, before the
-    first tip. The outcome is reported in `data.outcome`, never raised: applied (with the IR
+    Called by data-platform's daily_actions pipeline until its look before the first tip is gone, as
+    `evaluate_lineup` is. The outcome is reported in `data.outcome`, never raised: applied (with the IR
     moves and pickups made, and `held` when something was left), noop, skipped (why), rejected
     or failed (nothing went).
     """
-    return respond(await DailyActionsJob.run(req))
+    async with pre_game.alone_on(req.team_id):
+        return respond(await DailyActionsJob.run(req))
 
 
 @router.post("/analyst/read", response_model=AnalystReadResp)

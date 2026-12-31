@@ -78,6 +78,11 @@ if TYPE_CHECKING:
 
 log = get_logger("lineup_editor")
 
+# What an audit row's error says of a write that ESPN may have taken: it was being sent (the process died there), or it got
+# no answer and the roster couldn't be read
+IN_FLIGHT = "in_flight"
+UNANSWERED = (IN_FLIGHT, MAY_BE_MADE)
+
 
 # ------------------------------- errors ------------------------------- #
 
@@ -215,7 +220,7 @@ def _audit_insert(user_id: int, team_id: int, nba_date: date, period: Optional[i
     `trigger_player_id` is the NBA id whose verdict an 'availability' row answers."""
     from db.models.roster_moves import RosterMove
     row = RosterMove.create(user=user_id, team=team_id, nba_date=nba_date, scoring_period_id=period,
-                            source=source, kind=kind, status="failed", moves=moves, error="in_flight",
+                            source=source, kind=kind, status="failed", moves=moves, error=IN_FLIGHT,
                             idempotency_key=key, trigger_player_id=trigger_player_id)
     return int(row.id)
 
@@ -227,6 +232,41 @@ def _audit_update(audit_id: int, status: str, *, provider_status: Optional[int] 
      .where(RosterMove.id == audit_id).execute())
     if status in signup_steps.SENT:
         signup_steps.move_sent(audit_id)
+
+
+def _audit_taken(audit_id: int, provider_status: Optional[int]) -> None:
+    """ESPN took it. Noted before the roster is read back, which can take seconds: if this process dies
+    meanwhile, the row doesn't say that nothing went. `_audit_update` settles it after the read."""
+    from db.models.roster_moves import RosterMove
+    (RosterMove.update(status="applied_unverified", provider_status=provider_status, error="not_read_back")
+     .where(RosterMove.id == audit_id).execute())
+
+
+def unanswered(status: str, error: Optional[str]) -> bool:
+    """Whether a row says that its write failed, but ESPN may have taken it all the same."""
+    return status == "failed" and error in UNANSWERED
+
+
+def _moved(moves: list[dict]) -> set[tuple]:
+    return {(m["player_id"], m.get("action") or m.get("to_slot_id")) for m in moves}
+
+
+def unanswered_rows(team_id: int, day: date, source: str) -> list[Any]:
+    """The writes of a source on a day that nobody has an answer for, newest first, less those made again since."""
+    from db.models.roster_moves import COUNTED_AUTO_STATUSES, RosterMove
+    rows = list(RosterMove.select().where((RosterMove.team == team_id) & (RosterMove.nba_date == day)
+                                          & (RosterMove.source == source)).order_by(RosterMove.id.desc()))
+    if source == "auto" and any(row.status in COUNTED_AUTO_STATUSES for row in rows):
+        return []       # the day has its one lineup
+    since = {move for row in rows if row.status in signup_steps.SENT for move in _moved(row.moves)}
+    return [row for row in rows if unanswered(row.status, row.error) and not _moved(row.moves) <= since]
+
+
+def _shows(board: LineupState, moves: list[dict]) -> bool:
+    """Whether a roster has the moves of an audit row, of either kind."""
+    slots = {p.player_id: p.lineup_slot_id for p in board.players}
+    return all(m["player_id"] in slots if m.get("action") == "add" else m["player_id"] not in slots if m.get("action") == "drop"
+               else slots.get(m["player_id"]) == m["to_slot_id"] for m in moves)
 
 
 def _auto_counted_today(team_id: int, nba_date: date) -> bool:
@@ -480,6 +520,26 @@ class LineupEditorService:
             return done("failed", reason=exc.message, state=state, plan=plan)
         return done("applied", state=fresh, plan=plan, verified=verified, audit_id=audit_id)
 
+    @staticmethod
+    async def settle_unanswered(team_id: int, user_id: int, day: date, source: str) -> None:
+        """Ask ESPN's roster about the day's writes that nobody has an answer for (`unanswered`), and set those it shows
+        to applied. Nothing is read when there are none; raises what a read of the roster raises."""
+        rows = await run_db("lineup.unanswered", unanswered_rows, team_id, day, source)
+        if not rows:
+            return
+        league_info, roster_slots = await run_db("lineup.job_team", _load_team_for_job, team_id, user_id)
+        board = await get_provider_adapter(league_info.provider).read_lineup(
+            team_id, league_info, fallback_slot_counts=roster_slots)
+        if board.nba_date != day.isoformat():
+            return
+        found: set[tuple] = set()
+        for row in rows:
+            if (source == "auto" and found) or _moved(row.moves) <= found or not _shows(board, row.moves):
+                continue        # one lineup a day counts, and a move that was tried twice was made once
+            await run_db("lineup.audit_update", _audit_update, row.id, "applied", provider_status=row.provider_status)
+            found |= _moved(row.moves)
+        log.info("lineup_unanswered_settled", team_id=team_id, source=source, asked=len(rows), moves_found=len(found))
+
     # ---- the write chain ----
 
     @staticmethod
@@ -531,6 +591,7 @@ class LineupEditorService:
             return found.board, True, audit_id
 
         try:
+            await run_db("lineup.audit_taken", _audit_taken, audit_id, result.espn_status)
             # ESPN's reads can trail the write: read again a little later while it doesn't show yet.
             fresh, verified, reads = await read_until_shown(read, shows)
         except asyncio.CancelledError:
@@ -540,9 +601,8 @@ class LineupEditorService:
                          provider_status=result.espn_status, error="verify_read_cancelled")
             raise
         except Exception as exc:
-            # ESPN took the write and only the read-back failed. Leaving the row at its in_flight
-            # `failed` seed would drop it out of the counted statuses, and the next auto run would
-            # send the same moves a second time — so settle it as applied, just unverified.
+            # ESPN took the write and only the read-back failed: the row stays applied, just unverified,
+            # and says why.
             await run_db("lineup.audit_update", _audit_update, audit_id, "applied_unverified",
                          provider_status=result.espn_status, error=f"verify_read_failed: {exc}")
             MOVE_SHOWN.refused(UNREAD, source=source, team=team_id, kind="lineup")
