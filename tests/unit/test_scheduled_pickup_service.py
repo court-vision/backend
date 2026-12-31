@@ -25,6 +25,7 @@ from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.scheduled_pickup import PickupLane, SchedulePickupReq
 from services.numbers import fantasy_client
 from services.clients import fantasy_writer_client
+from services.moves import move_door
 from services.steps import pickup_flow
 from services.moves import lineup_editor_service as editor
 from services.moves import roster_transaction_service as txn
@@ -144,7 +145,7 @@ def h(monkeypatch):
     async def direct_run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    def audit_insert(user_id, team_id, nba_date, period, source, moves, key, kind="lineup"):
+    def audit_insert(user_id, team_id, nba_date, period, source, moves, key, *, kind, trigger_player_id):
         h.audits.append({"team_id": team_id, "nba_date": nba_date, "period": period, "source": source,
                          "moves": moves, "key": key, "kind": kind})
         return len(h.audits)
@@ -184,12 +185,11 @@ def h(monkeypatch):
     monkeypatch.setattr(EspnService, "get_player_pool_entries", staticmethod(fake_pool))
     monkeypatch.setattr(fantasy_writer_client, "apply_transaction", fake_txn)
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", fake_lineup)
-    for module in (svc, txn, editor):
+    for module in (svc, txn, editor, move_door):
         monkeypatch.setattr(module, "run_db", direct_run_db)
-    for module in (txn, editor):
-        monkeypatch.setattr(module, "_audit_insert", audit_insert)
-        monkeypatch.setattr(module, "_audit_taken", lambda audit_id, provider_status: None)
-        monkeypatch.setattr(module, "_audit_update", audit_update)
+    monkeypatch.setattr(move_door, "_note", audit_insert)
+    monkeypatch.setattr(move_door, "_took", lambda audit_id, provider_status: None)
+    monkeypatch.setattr(move_door, "_settle", audit_update)
     monkeypatch.setattr(svc, "_load_team_for_job", lambda team_id, user_id: h.team)
     monkeypatch.setattr(svc, "_settle_row", settle_row)
     monkeypatch.setattr(svc, "_defer_row", defer_row)
@@ -1214,10 +1214,10 @@ def test_schedule_gates(scheduling, monkeypatch):
         schedule(SchedulePickupReq(add_player_id=KAWHI, scoring_period_id=3))
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     yahoo = LEAGUE.model_copy(update={"provider": FantasyProvider.YAHOO})
-    with pytest.raises(editor.RosterWriteBlocked):
+    with pytest.raises(move_door.RosterWriteBlocked):
         run(svc.ScheduledPickupService.schedule(TEAM, yahoo, SchedulePickupReq(add_player_id=KAWHI, scoring_period_id=3)))
     h.boards[None] = state([], can_write=False, reason="not_team_owner")
-    with pytest.raises(editor.RosterWriteBlocked) as exc:
+    with pytest.raises(move_door.RosterWriteBlocked) as exc:
         schedule(SchedulePickupReq(add_player_id=KAWHI, scoring_period_id=3))
     assert exc.value.data == {"reason": "not_team_owner"}
 
@@ -1393,7 +1393,7 @@ def test_a_drop_whose_protection_cant_be_read_waits(h, monkeypatch):
 
 @pytest.mark.unit
 def test_a_drop_protected_under_the_attempt_is_refused_before_espn_and_never_marked_sent(h, monkeypatch):
-    """Protected between this attempt's own check and the write: the write chain's check refuses it
+    """Protected between this attempt's own check and the write: the door's check refuses it
     before the in-flight mark, so the row settles skipped instead of waiting on a write that never left."""
     from services.moves import roster_protection
     reads = []
@@ -1410,7 +1410,7 @@ def test_a_drop_protected_under_the_attempt_is_refused_before_espn_and_never_mar
 
 @pytest.mark.unit
 def test_a_drop_protected_while_the_send_is_claimed_is_still_never_sent(h, monkeypatch):
-    """Protected after the write chain's first check, while the in-flight mark was being taken
+    """Protected after the door's first check, while the in-flight mark was being taken
     (protecting finds the pickup held, so it can't cancel it): the check after the mark refuses
     it, nothing reaches ESPN, and settling skipped clears the mark."""
     from services.moves import roster_protection

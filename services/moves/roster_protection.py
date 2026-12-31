@@ -10,9 +10,9 @@ A protected player can't leave the roster through Court Vision, and nothing in i
 dropping him, until the user unprotects him. Only drops: lineup (slot) moves still move him.
 
 Where it is enforced. Every add/drop Court Vision sends -- the Week desk's, a scheduled
-pickup's, a stream lane's, Dime's chips and autopilot -- runs through the roster
-transaction's write chain (`RosterTransactionService._write`), which refuses a protected
-drop before anything is audited or sent (`guard`). That is the guarantee, and it fails
+pickup's, a stream lane's, Dime's chips and autopilot -- goes through one door
+(services/moves/move_door.py), which refuses a protected
+drop before anything is sent (`guard`). That is the guarantee, and it fails
 closed: a protection that can't be read refuses the drop. The earlier refusals (the desk's
 routes, the pickup executor, a lane's start, Dime's `propose_move`) are there to give the
 reason sooner and in words, and the suggestion filters (the daily swap's drop candidates,
@@ -204,7 +204,7 @@ async def for_teams(team_ids: Iterable[int]) -> dict[int, list[Protected]]:
 
 
 async def guard(team_id: int, drop: Optional[int], name: Optional[str] = None) -> None:
-    """The check before ESPN (`RosterTransactionService._write`): a protected drop is refused,
+    """The check right before ESPN (services/moves/move_door.py): a protected drop is refused,
     and an unreadable protection refuses too."""
     if drop is None:
         return

@@ -28,6 +28,7 @@ import json
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
+from functools import partial
 from typing import Any, AsyncIterator, Container, Iterable, Mapping, Optional, Sequence
 
 from metrics_client import check, in_a_row, metric
@@ -50,12 +51,13 @@ from db.models.roster_moves import RosterMove
 from schemas.common import FantasyProvider
 from schemas.daily_actions import DailyActionsRunData, DailyActionsRunReq
 from schemas.lineup_editor import LineupEvaluateReq, LineupEvaluationData, LineupMoveResult
-from services.moves import automation_settings
+from services.moves import automation_settings, move_door
 from services.clients import notifier_client
 from services.moves import autonomy
 from services.moves.automation_settings import AutomationSettings
 from services.moves.daily_actions_job import DailyActionsJob
-from services.moves.lineup_editor_service import LineupEditorService, _slot_name, unanswered, unanswered_rows
+from services.moves.lineup_editor_service import LineupEditorService, _load_team_for_job, _slot_name
+from services.moves.move_door import unanswered, unanswered_rows
 from services.moves.scheduled_pickup_service import et_at
 
 log = get_logger("pre_game")
@@ -358,7 +360,8 @@ async def _settle_unanswered(found: TeamDue, source: str) -> Optional[str]:
     """Have ESPN's roster say whether it took what was sent today and never answered for, before anything else is made of
     it. What went wrong when the roster couldn't be read, in a word: it is asked again at the next try."""
     try:
-        await LineupEditorService.settle_unanswered(found.team.team_id, found.user_id, found.at.day, source)
+        await move_door.settle_unanswered(found.team.team_id, found.at.day, source, partial(
+            run_db, "lineup.job_team", _load_team_for_job, found.team.team_id, found.user_id))
     except ProviderAuthError:
         return None         # what comes next reads the roster as well, and tells the owner of a refused sign-in
     except Exception as exc:

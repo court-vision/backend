@@ -11,7 +11,7 @@ and only those are looked at (services/steps/team_flow.py).
 The rows follow the roster three ways:
 - every fresh ESPN read of a team's board in `events.roster_ids` writes the whole roster
   (`remember`): the event path, Dime's own tool, and each check-in look of a team that listens;
-- every add or drop Court Vision sends moves it (`moved`, from RosterTransactionService._write,
+- every add or drop Court Vision sends moves it (`moved`, from services/moves/move_door.py,
   which every one goes through), so Dime's own pickups and the owner's moves made here count at once;
 - a team that starts to listen is looked at at once (services/moves/levels.py), and the look reads it.
 A move made on ESPN itself shows at the team's next look, three or more a day.

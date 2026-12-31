@@ -13,7 +13,7 @@ import pytest
 from api.v1.internal import lineup_editor as routes
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState, LineupStateResp
-from services.moves import lineup_editor_service as svc
+from services.moves import lineup_editor_service as svc, move_door
 from services.leagues.providers.capabilities import unavailable_message
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="T", year=2027, espn_s2="x", swid="{y}")
@@ -95,9 +95,9 @@ def test_unowned_team_is_404(authed_client, owned, monkeypatch):
 @pytest.mark.api
 @pytest.mark.parametrize("error, status, code", [
     (svc.RosterWriteDisabled(), 403, "ROSTER_WRITE_DISABLED"),
-    (svc.RosterWriteBlocked(data={"reason": "not_team_owner"}), 409, "ROSTER_WRITE_BLOCKED"),
-    (svc.RosterWriteRejected(message="Invalid Selection.", data={"espn_status": 400}), 409, "ROSTER_WRITE_REJECTED"),
-    (svc.RosterWriteUnavailable(), 503, "ROSTER_WRITE_UNAVAILABLE"),
+    (move_door.RosterWriteBlocked(data={"reason": "not_team_owner"}), 409, "ROSTER_WRITE_BLOCKED"),
+    (move_door.RosterWriteRejected(message="Invalid Selection.", data={"espn_status": 400}), 409, "ROSTER_WRITE_REJECTED"),
+    (move_door.RosterWriteUnavailable(), 503, "ROSTER_WRITE_UNAVAILABLE"),
 ])
 def test_write_failures_have_real_statuses(authed_client, owned, monkeypatch, error, status, code):
     _league(monkeypatch, ESPN)
