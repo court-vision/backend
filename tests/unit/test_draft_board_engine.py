@@ -124,7 +124,7 @@ def in_season_reads() -> _SeasonReads:
               BOARD_CATEGORIES: draft_live.BoardRanks()}
     return _SeasonReads(
         first_day=TODAY, rows=[row(WEMBY, "Victor Wembanyama", 58.0, "SAS", pts=28.0, reb=12.0)],
-        as_of=date(2026, 12, 10), injuries={GUARD: LiveInjury("DAY_TO_DAY", "Ankle"), WEMBY: LiveInjury("OUT", "Knee")},
+        as_of=date(2026, 12, 10), injuries={GUARD: LiveInjury("DAY_TO_DAY", "Ankle"), WEMBY: LiveInjury("OUT", "Knee", date(2026, 12, 20))},
         calendar=facts().calendar,
         ranks=draft_live.StoredRanks(as_of=TODAY, day=date(2026, 12, 10), week=date(2026, 12, 4), boards=boards),
     )

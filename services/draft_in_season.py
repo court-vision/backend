@@ -95,6 +95,7 @@ def load_season_rows(season: str) -> tuple[Optional[date], list[PoolRow]]:
 class LiveInjury(NamedTuple):
     status: str                 # the board's vocabulary
     injury: Optional[str]       # "Ankle"
+    back: Optional[date] = None  # the day ESPN's list has him back
 
 
 def load_live_injuries(as_of: date) -> dict[int, LiveInjury]:
@@ -105,7 +106,7 @@ def load_live_injuries(as_of: date) -> dict[int, LiveInjury]:
     for report in PlayerInjury.get_injured_players(as_of):
         status = report_status(report.status)
         if status is not None:
-            out[int(report.player_id)] = LiveInjury(status, report.injury_type)
+            out[int(report.player_id)] = LiveInjury(status, report.injury_type, report.expected_return)
     return out
 
 

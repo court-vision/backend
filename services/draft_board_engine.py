@@ -348,7 +348,8 @@ def response_of(
             rank_reason=(draft_live.reason_of(
                 p.get("live_parts"), today,
                 moved=move_7d if move_7d is not None else move_1d, names=names,
-                injury=hurt[pid].injury if pid in hurt else None, season_end=season_end,
+                injury=hurt[pid].injury if pid in hurt else None,
+                espn_back=hurt[pid].back if pid in hurt else None, season_end=season_end,
             ) if today is not None else None),
             espn_rank_since=since,
             espn_rank_since_first_stored=since_first,

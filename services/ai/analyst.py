@@ -143,9 +143,11 @@ What you are given, as one JSON object:
 - `reasons`: why he was picked for a read today.
 - `projection`: what the model assumes about him this morning. `out_now`, `return_date` \
 and `out_for_season` are how it reads his availability. With no note standing, \
-`return_date` is the day ESPN's injury list gives. The model believes that day only in \
-part, since players tend to come back later than ESPN says: `timeline` has the chance it \
-gives each game. `out_now` with no date means it knows only that he is out. \
+`return_date` is the day ESPN's injury list gives (`expected_return` in `availability`), \
+which the model believes only in part, since players tend to come back later than ESPN \
+says: `timeline` has the chance it gives each game. When ESPN gives none, it is a day \
+someone wrote down before the season, which the model takes at its word, and only while \
+he is out. `out_now` with no date means it knows only that he is out. \
 `missed_in_a_row` is how many of his team's last games he has missed, and `games_played` \
 his games this season. `minutes_usual` is what he plays when his team is whole, \
 `minutes_last_five` what he played over his last five games, and `minutes` what the model \
