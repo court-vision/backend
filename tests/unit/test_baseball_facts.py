@@ -446,5 +446,6 @@ def test_a_day_is_over_when_both_games_are(monkeypatch):
     players = [SimpleNamespace(player_id=1, team="CLE", position="SS"), SimpleNamespace(player_id=2, team="CLE", position="C")]
     assert {i: r.game_status for i, r in BASEBALL.live_rows(players, bl.TODAY).items()} == {1: ON, 2: ON}
     games[1] = bl.game(2, "MIN", "CLE", FINAL, 18)
-    # the one who sat out both has no line
-    assert {i: r.game_status for i, r in BASEBALL.live_rows(players, bl.TODAY).items()} == {1: FINAL}
+    # the one who sat out both is done too, with nothing on his line
+    rows = BASEBALL.live_rows(players, bl.TODAY)
+    assert {i: (r.game_status, dict(r.line)) for i, r in rows.items()} == {1: (FINAL, {"ab": 4}), 2: (FINAL, {})}

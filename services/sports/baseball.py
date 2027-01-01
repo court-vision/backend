@@ -173,14 +173,15 @@ class Baseball(EspnSport):
         return {player_id: Counts(line) for player_id, line in lines.items()}
 
     def live_rows(self, roster: Iterable[Any], day: date) -> dict[int, Any]:
-        """A day with two games is final when both are, and on from the first one's start."""
+        """A day with two games is final when both are, and on from the first one's start. Who sat them out
+        has a row with nothing on it."""
         players = list(roster)
         lines = {**self.box_scores([p.player_id for p in players], [day]), **self.sent(players)}
         by_team = self._by_team(day)
         out: dict[int, Any] = {}
         for p in players:
             row, stands = lines.get((p.player_id, day)), {g.game_status for g in by_team.get(p.team, ())}
-            if not stands - {TO_COME} or (row is None and stands == {FINAL}):
+            if not stands - {TO_COME}:
                 continue
             out[p.player_id] = replace(row or StatRow(p.player_id), game_status=FINAL if stands == {FINAL} else ON)
         return out

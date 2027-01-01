@@ -5,7 +5,7 @@ of the reads:
     GET  /week/sample              -> about()         breakouts, the teams' schedules, the finished weeks
     POST /week/sample/desk         -> desk(ask)       POST /teams/{id}/desk, with the pickups, lanes and
                                                       protected players a real desk reads apart; `sport`
-                                                      asks for football's week instead (football.py)
+                                                      asks for another sport's instead (to_look_at.py)
     POST /week/sample/desk/market  -> market(ask)     POST /teams/{id}/desk/market
     GET  /week/sample/player-lines -> player_lines(window)    GET /teams/{id}/player-lines
     POST /week/sample/actions      -> actions(ask)    GET  /teams/{id}/actions
@@ -63,7 +63,7 @@ from services.numbers.fantasy_client import dumped
 from services.moves.lineup_editor_service import planner_players, slot_counts_of, unfilled_results
 from services.leagues.lineup_planner import IrAction, Plan
 from services.nba.player_lines_service import PlayerLinesService
-from services.desks.sample_week import football
+from services.desks.sample_week import to_look_at
 from services.desks.sample_week import week as sample
 from services.moves.scheduled_pickup_service import et_at
 from services.moves.stream_lane_service import (
@@ -79,7 +79,7 @@ from services.moves.stream_lane_service import (
     solve_lanes,
 )
 from cv_core.espn_vocab import normalize_nba_abbrev
-from cv_core.sports import NFL
+from cv_core.sports import NBA
 
 CONTEXT = {"team": "sample"}
 # The sample never moves by itself, so every ask reads the same week: the desk asks its market again
@@ -93,10 +93,9 @@ def _week(state: sample.State) -> week_desk.Week:
                           boards_id=week_desk.boards_id(body["boards"]))
 
 
-def _football() -> week_desk.Week:
-    body = football.facts()
-    return week_desk.Week(body=body, read_at=int(football.NOW.timestamp() * 1000), history=[],
-                          boards_id=week_desk.boards_id(body["boards"]))
+def _to_look_at(league: to_look_at.SampleLeague) -> week_desk.Week:
+    return week_desk.Week(body=league.facts, read_at=int(league.now.timestamp() * 1000), history=league.history(),
+                          boards_id=week_desk.boards_id(league.facts["boards"]))
 
 
 def _finished(period: int) -> week_desk.Week:
@@ -138,10 +137,11 @@ async def desk(ask: SampleDeskReq) -> SampleDeskResp:
     """The sample desk after a press."""
     state = sample.after(ask.sent)
     today = None
-    if ask.sport == NFL.key:
-        week = _football()
+    if ask.sport != NBA.key:
+        league = to_look_at.league(ask.sport)
+        week = _to_look_at(league)
         # Not marked a sample's, which is what lets one take a send: this one is to look at, as its board says.
-        facts = week_desk.desk_facts(week, ask, now=football.NOW, lanes=(), pickups=(), protected=(), schedules={})
+        facts = week_desk.desk_facts(week, ask, now=league.now, lanes=(), pickups=(), protected=(), schedules={})
     elif ask.period is not None:
         week, facts = _finished(ask.period), week_desk.FINISHED
     else:

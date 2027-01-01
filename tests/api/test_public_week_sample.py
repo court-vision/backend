@@ -107,6 +107,19 @@ def test_the_football_sample_is_a_week_to_look_at(client, asked):
     assert len(asked) == 1
 
 
+def test_the_baseball_sample_is_a_week_to_look_at(client, asked):
+    """Two days played, today, and a board for each day from it on."""
+    data = post(client, "/desk", sport="mlb").json()["data"]
+    assert (data["period"], data["today_day"]) == (16, 2)
+    assert [b and (b["sport"], b["nba_date"], b["can_write"]) for b in data["boards"]] == [
+        None, None, *(("mlb", f"2026-07-{d}", False) for d in range(22, 27))]
+    [(_, sent)] = asked
+    assert [d["day_type"] for d in sent["week"]["week"]["days"]] == ["past"] * 2 + ["today"] + ["future"] * 4
+    assert len(sent["desk"]["history"]) == 3 and "sample" not in sent["desk"]
+    refused = post(client, "/desk", sport="mlb", period=1)
+    assert refused.status_code == 422 and "the baseball sample is one week" in refused.text
+
+
 def test_the_market_weighs_who_is_left_and_a_day_s_own_players(client, asked):
     week = post(client, "/desk/market", sent=[{"do": "roster", "add": CAMARA, "drop": HART}]).json()["data"]
     assert len(week["pool"]) == 23 and CAMARA not in [f["player_id"] for f in week["pool"]]
