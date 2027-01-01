@@ -320,6 +320,17 @@ class AiDecisionBlock(ApiModel):
 AiAskState = Literal["pending", "running", "done", "failed", "cancelled", "missed", "skipped"]
 
 
+class AiAskMove(ApiModel):
+    """The one move an ask comes down to, which the user may let Dime send itself when the ask runs."""
+
+    summary: str = Field(..., description="The move in plain words, e.g. 'Add Kel'el Ware, drop Jalen Green, for Fri 1/1'")
+    date: date_type = Field(..., description="The day it is for")
+    approved: bool = Field(..., description="The user lets Dime send it; until then it waits for them as a chip, "
+                                          "unless `automatic`")
+    automatic: bool = Field(..., description="Dime may send it unapproved as well: the automation it counts under "
+                                             "is at AI on the team")
+
+
 class AiAskBlock(ApiModel):
     """Something the user asked Dime to do at a time, saved (or cancelled) in this chat: shown with its time,
     a Cancel while it waits, and its check-in's conversation once it ran. Shown as it stands now."""
@@ -336,6 +347,7 @@ class AiAskBlock(ApiModel):
                                                     "switched off on the server at its time), start_failed")
     checkin_id: Optional[int] = Field(None, description="The check-in that ran it")
     conversation_id: Optional[int] = Field(None, description="That check-in's conversation, to open it")
+    move: Optional[AiAskMove] = Field(None, description="The move it comes down to, when the user named one")
 
 
 AiBlock = Annotated[Union[AiTable, AiChart, AiProposal, AiPlace, AiDecisionBlock, AiAskBlock],
@@ -802,6 +814,13 @@ class AiAskView(ApiModel):
     asked_in: Optional[int] = Field(None, description="The conversation it was asked in")
     checkin_id: Optional[int] = Field(None, description="The check-in that ran it")
     conversation_id: Optional[int] = Field(None, description="That check-in's conversation")
+    move: Optional[AiAskMove] = Field(None, description="The move it comes down to, when the user named one")
+
+
+class AiAskApprovalReq(ApiModel):
+    """Body for PUT /v1/internal/ai/asks/{ask_id}/approval."""
+
+    approved: bool = Field(..., description="true: Dime may send the ask's move itself; false takes that back")
 
 
 class AiAsksData(ApiModel):
@@ -817,7 +836,7 @@ class AiAsksResp(BaseResponse):
 
 
 class AiAskResp(BaseResponse):
-    """Response for DELETE /v1/internal/ai/asks/{ask_id}."""
+    """Response for DELETE /v1/internal/ai/asks/{ask_id} and PUT /v1/internal/ai/asks/{ask_id}/approval."""
 
     data: Optional[AiAskView] = None
 

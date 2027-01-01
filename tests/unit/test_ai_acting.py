@@ -16,6 +16,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
+from peewee import IntegrityError
 
 from cv_core.errors import AppError, ProviderAuthError
 from core.settings import settings
@@ -384,6 +385,13 @@ def sent(nba_date, adds=1):
 
 
 class TestCommit:
+    def test_a_move_whose_action_can_t_be_stored_is_still_told_as_sent(self, h, monkeypatch):
+        async def refused(**fields):
+            raise IntegrityError("violates check constraint")
+        monkeypatch.setattr(acting, "_record", refused)
+        v = commit()
+        assert (v.outcome, v.action_id) == ("sent", None) and h.sends == [31]
+
     def test_below_ai_it_is_a_review_and_nothing_happens(self, h):
         h.autopilot = pilot(ai_rows=["lineup"])       # the lineup at AI is not this move's row
         v = commit()
@@ -446,6 +454,103 @@ class TestCommit:
         first, second = run(both())
         assert first.outcome == "sent" and second.outcome == "blocked" and second.rule == "cap_day"
         assert h.sends == [31]
+
+
+MOVE = {"kind": "transaction", "date": "2026-10-21", "moves": [],
+        "add": {"espn_id": KAWHI, "nba_player_id": 202695, "name": "Kawhi Leonard", "team": "LAC"},
+        "drop": {"espn_id": EDWARDS, "nba_player_id": NBA_EDWARDS, "name": "Anthony Edwards", "team": "MIN"}}
+ASKED = SimpleNamespace(id=9, team_id_id=21, runs=1, kind="ask")
+
+
+class TestApproved:
+    """The one move the user approved on an ask, which the check-in that runs the ask may send."""
+
+    @pytest.fixture
+    def a(self, h, monkeypatch):
+        """Nothing at AI on the team, and an ask that names move 31, approved an hour ago."""
+        h.autopilot = pilot()
+        h.ask = SimpleNamespace(id=4, move=MOVE, approved_at=NOW - timedelta(hours=1))
+
+        async def of_checkins(ids):
+            return {9: h.ask} if ids == [9] else {}
+
+        async def used(checkin_id):
+            return any(f["checkin_id"] == checkin_id and f["capability"] == "ask" for f in h.recorded)
+
+        monkeypatch.setattr(acting.asks, "_of_checkins", of_checkins)
+        monkeypatch.setattr(acting, "_approval_used", used)
+        # An ask's proposals are chips from the start
+        h.rows[31] = prop(state="proposed")
+        return h
+
+    def commit(self, pid=31, checkin=ASKED, decision_id=60):
+        return run(acting.commit(11, checkin, decision_id, pid, now=NOW))
+
+    @pytest.mark.parametrize("team", [None, pilot(), pilot(ai_rows=["lineup"]),
+                                      pilot(paused_at=NOW - timedelta(days=2), paused_by="user")],
+                             ids=["never set up", "nothing at AI", "another row at AI", "paused before"])
+    def test_it_is_sent_whatever_the_team_s_automations_say(self, a, team):
+        a.autopilot = team
+        v = self.commit()
+        assert (v.level, v.outcome, v.message) == ("ai", "sent", "Sent by Dime: Added Kawhi Leonard, dropped Anthony Edwards")
+        assert a.sends == [31]
+        assert (a.recorded[0]["capability"], a.recorded[0]["adds"]) == ("ask", 1)
+
+    @pytest.mark.parametrize("change", [
+        dict(add_player_id=JOKIC), dict(drop_player_id=JOKIC), dict(drop_player_id=None), dict(add_player_id=None),
+        dict(nba_date=TOMORROW, kind="scheduled"), dict(kind="lineup", add_player_id=None, drop_player_id=None, moves=[])],
+        ids=["another add", "another drop", "no drop", "no add", "another day", "a lineup"])
+    def test_any_other_move_stays_the_user_s_to_send(self, a, change):
+        a.rows[31] = prop(state="proposed", **change)
+        assert self.commit() == acting.Verdict("review") and a.sends == [] and a.recorded == []
+
+    def test_without_the_approval_or_outside_the_ask_it_stays_the_user_s_to_send(self, a):
+        for checkin in (SimpleNamespace(id=9, team_id_id=21, runs=1, kind="morning"), CHECKIN,
+                        SimpleNamespace(id=10, team_id_id=21, runs=1, kind="ask")):
+            assert self.commit(checkin=checkin) == acting.Verdict("review")
+        a.ask.approved_at = None                       # never given, or taken back
+        assert self.commit() == acting.Verdict("review")
+        a.ask.approved_at, a.ask.move = NOW, None
+        assert self.commit() == acting.Verdict("review") and a.sends == []
+
+    def test_a_pause_made_since_the_approval_stops_it(self, a):
+        a.autopilot = pilot(paused_at=NOW - timedelta(minutes=5), paused_by="user")
+        v = self.commit()
+        assert (v.outcome, v.rule, a.sends) == ("blocked", "paused", [])
+        assert v.message == "Dime was paused on this team after you approved the move; left as a chip for the user"
+
+    def test_it_is_the_user_s_move_so_dime_s_own_limits_don_t_count_it(self, a):
+        a.earlier = [sent(TODAY), sent(TODAY)]         # Dime's two adds for the day are made
+        assert self.commit().outcome == "sent"
+
+    def test_the_league_s_limit_a_protected_player_and_the_server_s_switches_still_stop_it(self, a, protect, monkeypatch):
+        a.board = roster().model_copy(update={"acquisitions": pool(used=7)})
+        assert self.commit().rule == "league_limit"
+
+        a.recorded.clear(), a.actions.clear()
+        a.board = roster()
+        protect({21: [EDWARDS]})
+        assert self.commit().rule == "user_protected"
+
+        for switch, rule in (("roster_writes_enabled", "writes_off"), ("autopilot_enabled", "autopilot_off")):
+            a.recorded.clear(), a.actions.clear()
+            monkeypatch.setattr(settings, switch, False)
+            assert self.commit().rule == rule
+        assert a.sends == []
+
+    def test_it_is_good_for_one_try(self, a):
+        a.raises = RosterWriteRejected("ESPN said no")
+        assert self.commit().outcome == "refused"
+        a.raises = None
+        a.rows[32] = prop(id=32, state="proposed")     # the same move, proposed again
+        assert self.commit(32, decision_id=61) == acting.Verdict("review") and a.sends == [31]
+
+    def test_one_that_goes_wrong_never_pauses_dime(self, a):
+        """Refused moves pause Dime on a team; this one was the user's, and Dime may not be on there at all."""
+        a.autopilot = None
+        a.raises = RosterWriteRejected("ESPN said no")
+        v = self.commit()
+        assert (v.outcome, v.paused, a.paused) == ("refused", None, [])
 
 
 class TestPolicy:

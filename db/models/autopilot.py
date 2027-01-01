@@ -149,7 +149,8 @@ class AiCheckinGraph(BaseModel):
 
 class AutopilotAction(BaseModel):
     """A change a check-in committed on an automation at AI: `capability` the automation it counts
-    under (lineup | daily_actions | lanes | late_scratch), the proposal's `kind`, the day it is for, how many players it adds,
+    under (lineup | daily_actions | lanes | late_scratch, or ask for the move the user approved on their
+    ask, which counts under none), the proposal's `kind`, the day it is for, how many players it adds,
     and what became of it: `outcome` sent | blocked (a rule; `rule` names it) | refused (the route
     or ESPN) | failed. A sent one with the rule `unconfirmed` went to ESPN as the app stopped, and nobody
     heard whether it was taken. `audit_id` is the usr.roster_moves row of an ESPN write."""
@@ -240,7 +241,9 @@ class AutopilotRoster(BaseModel):
 class AiAsk(BaseModel):
     """Something the user asked Dime to do at `due_at` (migration 0055; services/dime/asks.py), saved
     from the chat `conversation_id`. `state` pending | started (it ran as the check-in `checkin_id`,
-    of kind ask, whose state says how) | cancelled | missed | skipped | failed (with the `reason`)."""
+    of kind ask, whose state says how) | cancelled | missed | skipped | failed (with the `reason`).
+    `move` is the one move it comes down to, when the user named it, and `approved_at` when they let
+    Dime send that move itself (migration 0132; services/dime/ask_moves.py)."""
 
     id = BigAutoField(primary_key=True)
     user_id = ForeignKeyField(User, column_name="user_id", on_delete="CASCADE")
@@ -252,6 +255,8 @@ class AiAsk(BaseModel):
     state = TextField(default="pending")
     reason = TextField(null=True)
     checkin_id = ForeignKeyField(AiCheckin, column_name="checkin_id", null=True, on_delete="SET NULL")
+    move = BinaryJSONField(null=True)
+    approved_at = DateTimeField(null=True)
     created_at = DateTimeField(default=_now)
     updated_at = DateTimeField(default=_now)
 

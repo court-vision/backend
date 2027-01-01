@@ -680,10 +680,13 @@ def brief(kind: str, nba_date: date, team_id: int, *, manual: bool,
     return f"{head}\n\n{news}{_STEPS[kind]}\n\n{_READING}\n\n{close}"
 
 
-def ask_brief(team_id: int, what: str, due_at: datetime, asked_at: datetime, acting: Optional[list[str]]) -> str:
+def ask_brief(team_id: int, what: str, due_at: datetime, asked_at: datetime, acting: Optional[list[str]], *,
+              move: Optional[str] = None, call: str = "", approved: bool = False, automatic: bool = False) -> str:
     """The opening message of a check-in that runs the user's ask (services/dime/asks.py): their words, and
     the rules of a turn whose proposals are live chips. Late scratches act only in event check-ins, so
-    they are left out of what Dime does itself here."""
+    they are left out of what Dime does itself here. `move`: the one move the ask comes down to, in words, with
+    the `call` that proposes it, whether the user let Dime send it (`approved`) and whether an automation at AI
+    does (`automatic`; services/dime/ask_moves.py)."""
     from services.dime.asks import et_words
     rows = [r for r in acting or [] if r != autonomy.LATE_SCRATCH]
     if rows:
@@ -693,22 +696,34 @@ def ask_brief(team_id: int, what: str, due_at: datetime, asked_at: datetime, act
                  "you have used). Anything else you propose is a chip the user sends themselves from this "
                  "conversation. ")
     else:
-        rules = ("No automation is at AI on this team, so you send nothing yourself: what you propose is a chip "
-                 "the user sends from this conversation. ")
+        rules = ("No automation is at AI on this team, so you send nothing yourself" + (
+                 " but the move they approved, below: anything else" if approved else ": what") +
+                 " you propose is a chip the user sends from this conversation. ")
     rules += ("log_decision records each call you make, holds included, a change citing its chip. A move the policy "
               "blocks or ESPN refuses is left as a chip for the user; don't try it again here. Never say a move was "
               "made unless log_decision's action says sent. The user isn't here while you work: they read this "
               "conversation later.")
     head = (f"[The user's ask for team_id {team_id}, due {et_words(due_at)} ET; they asked you for it in a chat on "
             f"{et_words(asked_at)} ET. {rules}]")
+    change = ("- If it calls for a change, propose it (propose_lineup, propose_move, or steer, set_lane or cancel_pickup) "
+              "and log it as a change citing the chip; run your playbook's checks before an add or a drop. If nothing "
+              "should change, log a hold and say why.\n")
+    if move is not None and approved:
+        change = (f"- The user named the move and approved it: {move}. You send it yourself, and the move is settled: "
+                  "don't weigh it again, and put no other in its place. All you decide is whether what they asked holds "
+                  f"now, taken at its word. If it does, call {call}, and log it as a change citing the chip: that sends "
+                  "it. If it doesn't hold, or you can't tell, log a hold and say what you found.\n")
+    elif move is not None:
+        waits = "" if automatic else ", which waits for them: they haven't let you send it"
+        change = (f"- The user named the move: {move}. If what they asked holds now, taken at its word, call {call}, and "
+                  f"log it as a change citing the chip{waits}. If it doesn't hold, or you can't tell, log a hold and "
+                  "say what you found.\n")
     return (
         f"{head}\n\nWhat they asked:\n\"{what}\"\n\n"
         "Do it now:\n"
         "- recall your notes on the team, then read what the ask needs (get_lineup, get_players, "
         "get_automations, get_matchup, ...; get_checkin_board is all of the team in one read).\n"
-        "- If it calls for a change, propose it (propose_lineup, propose_move, or steer, set_lane or cancel_pickup) "
-        "and log it as a change citing the chip; run your playbook's checks before an add or a drop. If nothing "
-        "should change, log a hold and say why.\n"
+        f"{change}"
         "- If it can't be done as asked (the player's game has locked, the player is no longer on the team), say "
         "so, and do the nearest thing that helps or nothing.\n\n"
         "End with a short note for the user: what you did, what you left for them to send, and why, in a few "
@@ -1043,7 +1058,11 @@ async def _turn_of(row: AiCheckin, reservation_id: int, ask: Optional[AiAsk], ta
                         questions=[f"- {fork.asks} ({fork.why})" if fork.why else f"- {fork.asks}"
                                    for fork in found.new or ()], follow_up=follow_up)
     else:
-        message = ask_brief(team_id, ask.what, _aware(ask.due_at), _aware(ask.created_at), acting)
+        from services.dime import ask_moves
+        named = {"move": ask_moves.summary(ask.move), "call": ask_moves.call(ask.move, nba_date),
+                 "approved": ask.approved_at is not None,
+                 "automatic": ask_moves.automatic(ask.move, autopilot)} if ask.move else {}
+        message = ask_brief(team_id, ask.what, _aware(ask.due_at), _aware(ask.created_at), acting, **named)
     if row.runs > 1:
         message = f"{message}\n\n{again_brief(await _calls_so_far(checkin_id))}"
     return agent.Turn(conversation_id=conversation_id, user_id=user_id, message=message,

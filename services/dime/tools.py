@@ -1522,8 +1522,11 @@ async def _get_add_limits(args: adds.GetAddLimitsInput, ctx: ToolContext | None)
 # then. Only the user's own turns save or cancel one.
 
 async def _schedule_ask(args: asks.ScheduleAskInput, ctx: ToolContext | None) -> dict[str, Any]:
-    team = await _owned_team(ctx, args.team_id)
-    return await asks.schedule(ctx.user_id, ctx.conversation_id, ctx.checkin_id, team.team_id, args)
+    if args.move is None:
+        team, league_info = await _owned_team(ctx, args.team_id), None
+    else:
+        team, league_info = await _owned(ctx, args.team_id)
+    return await asks.schedule(ctx.user_id, ctx.conversation_id, ctx.checkin_id, team, args, league_info)
 
 
 async def _cancel_ask(args: asks.CancelAskInput, ctx: ToolContext | None) -> dict[str, Any]:

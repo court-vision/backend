@@ -771,7 +771,6 @@ class ScheduledPickupService:
 
         add, drop = row.add_player_id, row.drop_player_id
         on_board = {p.player_id: p for p in state.players}
-        seat_free = has_open_seat(state)
         note: Optional[str] = None
 
         if add in on_board:
@@ -781,7 +780,7 @@ class ScheduledPickupService:
 
         holder = on_board.get(drop) if drop is not None else None
         if drop is not None and holder is None:
-            if not seat_free:
+            if not await ScheduledPickupService._goes_alone(row, state):
                 return await settle(row, now, SKIPPED, "drop_missing", team_name=team_name)
             drop, note = None, "drop_missing"
         if period < day and state.nba_date and state.first_game_time_et:
@@ -821,7 +820,8 @@ class ScheduledPickupService:
             holder, pool_entry = await RosterTransactionService._validate(league_info, state, add, drop,
                                                                           check_locks=check_locks, protected=protected)
         except RosterTransactionInvalid as exc:
-            decision = on_refusal(exc.data["reason"], period=period, day=day, nba_date=nba_date, seat_free=seat_free)
+            decision = on_refusal(exc.data["reason"], period=period, day=day, nba_date=nba_date,
+                                  seat_free=await ScheduledPickupService._goes_alone(row, state))
             if decision.action == "defer":
                 return await defer(row, now, exc.data["reason"], after=decision.after, at=decision.at,
                                    detail=exc.message, team_name=team_name)
@@ -905,6 +905,15 @@ class ScheduledPickupService:
                                                            period=period, preferred=preferred)
         return await settle(row, now, EXECUTED, note if note else (None if verified else "unverified"),
                             audit_id=audit_id, seated=seated, verified=verified, team_name=team_name)
+
+    @staticmethod
+    async def _goes_alone(row, state: LineupState) -> bool:
+        """Whether the add may go without its drop: into an open seat, and never for a swap the user approved
+        on their ask, which is made as they read it or not at all."""
+        if not has_open_seat(state):
+            return False
+        from services.dime import acting
+        return not getattr(row, "made_by_autopilot", False) or not await acting.approved_as_is(row.id)
 
     @staticmethod
     async def _holder_slot_on_day(row, league_info, slots, adapter, holder: Optional[LineupPlayer],

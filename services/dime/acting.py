@@ -10,6 +10,12 @@ levels (services/moves/autonomy.py) say what happens next:
     ai       every row the move counts under is at AI: the proposal becomes a chip,
              is held to the policy, and is sent by the server
 
+One move needs no level: the one the user named on an ask and let Dime send (`_approval`;
+services/dime/ask_moves.py). When that ask runs, that very move is sent whatever the rows and check-ins
+say. It is the user's move, so it counts toward none of Dime's own limits (the add cap, auto-pause) and is
+filed under `ask`. The server's switches, a pause made after the approval, the league's limits and a protected
+player still stop it.
+
 Sending goes through exactly the routes the user's own sends take, with the chip's
 `proposal_id`, so every check those routes make still runs and the chip is marked
 sent: a roster transaction (`RosterTransactionService.apply`), a scheduled pickup
@@ -79,13 +85,13 @@ from cv_core.sports import NBA
 from core.settings import settings
 from db.base import db_operation, run_db
 from db.models.ai_conversations import AiProposal
-from db.models.autopilot import AiCheckin, AiDecision, Autopilot, AutopilotAction
+from db.models.autopilot import AiAsk, AiCheckin, AiDecision, Autopilot, AutopilotAction
 from cv_core import schedule_service
 from services.clients import notifier_client
 from services.moves import roster_protection, steering
 from services.leagues.acquisitions import budget_block, matchup_room, season_room
 from services.moves import autonomy
-from services.dime import proposals
+from services.dime import ask_moves, asks, proposals
 from services.moves.scheduled_pickup_service import rollover_at
 from services.moves.move_door import IN_FLIGHT
 from services.leagues.write_readback import MAY_BE_MADE
@@ -113,6 +119,8 @@ SWITCHES = frozenset({R_AI_OFF, R_AUTOPILOT_OFF, R_PAUSED, R_NOT_ALLOWED, R_WRIT
 # The chips whose send is an ESPN write (a lane start writes nothing at once, but its pickups will)
 _WRITES = frozenset({proposals.TRANSACTION, proposals.SCHEDULED, proposals.LINEUP})
 MESSAGE_MAX = 400
+# What the move the user approved on an ask is filed under, in place of an automation: it counts toward nothing
+ASK = "ask"
 
 
 def _now() -> datetime:
@@ -174,30 +182,33 @@ def _action_of(proposal_id: int) -> Optional[AutopilotAction]:
 
 
 @db_operation("acting.pickup_row")
-def _pickup_committed_under(pickup_id: int) -> Optional[str]:
-    """The automation a pickup Dime scheduled counts under: its chip's action (the chip carries the
-    pickup it became). None when no action names it."""
-    row = (AutopilotAction.select(AutopilotAction.capability)
+def _pickup_committed_under(pickup_id: int) -> tuple[Optional[str], Optional[datetime]]:
+    """The automation a pickup Dime scheduled counts under, from its chip's action (the chip carries the pickup
+    it became), and for one the user approved on their ask (`ASK`) when they did. Nones when no action names it."""
+    row = (AutopilotAction.select(AutopilotAction.capability, AiAsk.approved_at)
            .join(AiProposal, on=(AutopilotAction.proposal_id == AiProposal.id))
+           .join(AiAsk, JOIN.LEFT_OUTER, on=(AiAsk.checkin_id == AutopilotAction.checkin_id))
            .where((AiProposal.pickup_id == pickup_id) & (AiProposal.kind == proposals.SCHEDULED)
                   & (AutopilotAction.outcome == SENT))
-           .order_by(AutopilotAction.id.desc()).first())
-    return row.capability if row is not None else None
+           .order_by(AutopilotAction.id.desc()).tuples().first())
+    if row is None:
+        return None, None
+    capability, approved_at = row
+    return capability, approved_at if capability == ASK else None
 
 
 @db_operation("acting.record")
 def _record(**fields: Any) -> Optional[AutopilotAction]:
-    try:
-        return AutopilotAction.create(**fields)
-    except IntegrityError:          # another decision recorded this proposal first
-        return None
+    """The action, or None when another decision recorded this proposal first. Anything else the table refuses is raised."""
+    return next(iter(AutopilotAction.insert(**fields).on_conflict_ignore().returning(AutopilotAction).execute()), None)
 
 
 @db_operation("acting.adds_sent")
 def _adds_sent(team_id: int, start: date, end: date) -> int:
-    """Dime's own adds that went out for days start..end."""
+    """Dime's own adds that went out for days start..end (the ones the user approved are theirs)."""
     total = (AutopilotAction.select(fn.COALESCE(fn.SUM(AutopilotAction.adds), 0))
              .where((AutopilotAction.team_id == team_id) & (AutopilotAction.outcome == SENT)
+                    & (AutopilotAction.capability != ASK)
                     & (AutopilotAction.nba_date.between(start, end)))
              .scalar())
     return int(total or 0)
@@ -237,10 +248,33 @@ def _pending_days(team_id: int) -> list[date]:
 @db_operation("acting.count_since")
 def _count_since(team_id: int, since: datetime, outcome: str, rule: Optional[str] = None) -> int:
     where = ((AutopilotAction.team_id == team_id) & (AutopilotAction.outcome == outcome)
-             & (AutopilotAction.created_at >= since))
+             & (AutopilotAction.capability != ASK) & (AutopilotAction.created_at >= since))
     if rule is not None:
         where &= AutopilotAction.rule == rule
     return AutopilotAction.select().where(where).count()
+
+
+@db_operation("acting.approval_used")
+def _approval_used(checkin_id: int) -> bool:
+    return (AutopilotAction.select().where((AutopilotAction.checkin_id == checkin_id)
+                                           & (AutopilotAction.capability == ASK)).exists())
+
+
+async def _approval(checkin: Any, row: Any) -> Optional[datetime]:
+    """When the user let Dime send this move: the check-in runs their ask, and the proposal is the very move
+    they approved on it, not tried yet. None for any other: an approval is good for one try."""
+    if getattr(checkin, "kind", None) != ASK or await _approval_used(checkin.id):
+        return None
+    ask = (await asks._of_checkins([checkin.id])).get(checkin.id)
+    if ask is None or ask.approved_at is None or not ask_moves.is_it(ask.move, row):
+        return None
+    return _aware(ask.approved_at)
+
+
+def _paused_since(autopilot: Any, approved_at: datetime) -> bool:
+    """Dime was paused on the team after the user approved the move. One that was paused already isn't asked: a
+    team needs no check-ins for the user's own move."""
+    return autopilot is not None and autopilot.paused_at is not None and _aware(autopilot.paused_at) > approved_at
 
 
 async def _team(team_id: int, user_id: int) -> tuple[Any, Any]:
@@ -313,16 +347,20 @@ def live_summary(row: Any) -> str:
 # ------------------------------- the policy ------------------------------- #
 
 
-async def blocked_by(team: Any, league_info: Any, row: Any, autopilot: Any, now: datetime
-                     ) -> Optional[tuple[str, str]]:
-    """The first rule the move breaks, as (rule, the sentence the user reads); None when it may go."""
+async def blocked_by(team: Any, league_info: Any, row: Any, autopilot: Any, now: datetime,
+                     approved_at: Optional[datetime] = None) -> Optional[tuple[str, str]]:
+    """The first rule the move breaks, as (rule, the sentence the user reads); None when it may go.
+    `approved_at`: when the user approved this very move on their ask (`_approval`)."""
     from services.dime import checkins
     team_id = team.team_id
     if not settings.ai_enabled:
         return R_AI_OFF, "The AI is switched off"
     if not settings.autopilot_enabled:
         return R_AUTOPILOT_OFF, "Autopilot is switched off on the server"
-    if autopilot is None or autopilot.paused_at is not None:
+    if approved_at is not None:
+        if _paused_since(autopilot, approved_at):
+            return R_PAUSED, "Dime was paused on this team after you approved the move"
+    elif autopilot is None or autopilot.paused_at is not None:
         return R_PAUSED, "Autopilot is paused on this team"
     if not checkins.allowed(team_id, team.user_id):
         return R_NOT_ALLOWED, "This team's account no longer has CV AI"
@@ -336,8 +374,7 @@ async def blocked_by(team: Any, league_info: Any, row: Any, autopilot: Any, now:
 
     pending: list[date] = []
     if row.add_player_id is not None:
-        day_used = await _adds_sent(team_id, row.nba_date, row.nba_date)
-        if day_used >= settings.autopilot_adds_per_day:
+        if approved_at is None and await _adds_sent(team_id, row.nba_date, row.nba_date) >= settings.autopilot_adds_per_day:
             return R_CAP_DAY, (f"Dime has made its {settings.autopilot_adds_per_day} add(s) for "
                                f"{row.nba_date:%a %b} {row.nba_date.day}")
         # Before the board: a pickup made between the two reads is then counted twice, never missed
@@ -365,23 +402,34 @@ async def pickup_block(team_id: int, user_id: int, pickup_id: Optional[int] = No
     comes due (services/moves/scheduled_pickup_service.py): the switches, the team's pause and the level
     of the automation the pickup was committed under as they are now, not as they were when it was
     scheduled. That automation is daily actions, or late scratches for a pickup an event check-in
-    scheduled (`pickup_id` finds which; without one, or with no action on record, daily actions).
+    scheduled (`pickup_id` finds which; without one, or with no action on record, daily actions). One the
+    user approved on their ask waits for no automation, and only a pause made since stops it.
     (reason, sentence) when the pickup may no longer go; None when it may. The add caps aren't
     asked again: the pickup counted toward them when it was scheduled."""
     from services.dime import checkins
     if not settings.ai_enabled or not settings.autopilot_enabled:
         return P_OFF, "Dime is switched off on the server"
     autopilot = await _autopilot_row(team_id)
-    if autopilot is None or autopilot.paused_at is not None:
+    row, approved_at = await _pickup_committed_under(pickup_id) if pickup_id is not None else (None, None)
+    if approved_at is not None:
+        if _paused_since(autopilot, _aware(approved_at)):
+            return P_PAUSED, "Dime was paused on this team after you approved the move"
+    elif autopilot is None or autopilot.paused_at is not None:
         return P_PAUSED, "Dime is paused on this team"
     if not checkins.allowed(team_id, user_id):
         return P_NOT_ALLOWED, "This team's account no longer has CV AI"
-    row = await _pickup_committed_under(pickup_id) if pickup_id is not None else None
+    if approved_at is not None:
+        return None
     if row != autonomy.LATE_SCRATCH:
         row = autonomy.DAILY_ACTIONS
     if not autonomy.at_ai(autopilot, row):
         return P_NOT_ACTING, f"{autonomy.LABELS[row]} aren't at AI on this team any more"
     return None
+
+
+async def approved_as_is(pickup_id: int) -> bool:
+    """Whether the user approved this very pickup on their ask: it is then made as they read it or not at all."""
+    return (await _pickup_committed_under(pickup_id))[0] == ASK
 
 
 # ------------------------------- the send ------------------------------- #
@@ -543,11 +591,13 @@ def _lock(team_id: int) -> asyncio.Lock:
     return _locks.setdefault(team_id, asyncio.Lock())
 
 
-def _entry(checkin: AiCheckin, user_id: int, decision_id: int, row: AiProposal, now: datetime) -> dict[str, Any]:
-    """An action's row, without what became of the move."""
+def _entry(checkin: AiCheckin, user_id: int, decision_id: int, row: AiProposal, now: datetime, *,
+           approved: bool) -> dict[str, Any]:
+    """An action's row, without what became of the move. `approved`: it is the move the user approved."""
     event = autonomy.is_event(getattr(checkin, "kind", None))
+    under = ASK if approved else autonomy.primary(autonomy.rows_of(row, event=event))
     return dict(team_id=checkin.team_id_id, user_id=user_id, checkin_id=checkin.id, decision_id=decision_id,
-                proposal_id=row.id, capability=autonomy.primary(autonomy.rows_of(row, event=event)), kind=row.kind,
+                proposal_id=row.id, capability=under, kind=row.kind,
                 nba_date=row.nba_date, adds=autonomy.adds_of(row), created_at=now)
 
 
@@ -590,7 +640,8 @@ async def settle_cut_off(checkin: AiCheckin) -> None:
         verdict = await _became(row)
         if verdict is None or verdict.outcome is None:
             continue
-        await _record(**_entry(checkin, checkin.user_id_id, decision_id, row, _now()), outcome=verdict.outcome,
+        approved = await _approval(checkin, row) is not None
+        await _record(**_entry(checkin, checkin.user_id_id, decision_id, row, _now(), approved=approved), outcome=verdict.outcome,
                       rule=verdict.rule, message=verdict.message[:MESSAGE_MAX], audit_id=verdict.audit_id)
         log.warning("autopilot_action_cut_off", team_id=checkin.team_id_id, proposal_id=row.id, kind=row.kind,
                     outcome=verdict.outcome, rule=verdict.rule, audit_id=verdict.audit_id, checkin_id=checkin.id)
@@ -599,7 +650,8 @@ async def settle_cut_off(checkin: AiCheckin) -> None:
 async def commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_id: int,
                  now: Optional[datetime] = None) -> Verdict:
     """What a check-in's change does under the team's levels: a review (nothing sent) unless every
-    row the move counts under acts, and then the chip held to the policy and sent. Never raises for
+    row the move counts under acts, or the user approved this very move on the ask the check-in runs,
+    and then the chip held to the policy and sent. Never raises for
     the move itself: whatever happens is the verdict, which the decision carries."""
     async with _lock(checkin.team_id_id):
         return await _commit(user_id, checkin, decision_id, proposal_id, now or _now())
@@ -612,7 +664,8 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
         return Verdict(autonomy.REVIEW)
     autopilot = await _autopilot_row(team_id)
     event = autonomy.is_event(getattr(checkin, "kind", None))
-    if not autonomy.chip_acts(autopilot, row, event=event):
+    approved_at = await _approval(checkin, row)
+    if approved_at is None and not autonomy.chip_acts(autopilot, row, event=event):
         return Verdict(autonomy.REVIEW)
     ai = autonomy.AI
     if row.state == proposals.SHADOW:
@@ -630,11 +683,11 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
     team, league_info = await _team(team_id, user_id)
     if team is None:
         return Verdict(autonomy.REVIEW, message="The team is no longer the user's")
-    base = _entry(checkin, user_id, decision_id, row, now)
+    base = _entry(checkin, user_id, decision_id, row, now, approved=approved_at is not None)
 
     verdict: Optional[Verdict] = None
     try:
-        block = await blocked_by(team, league_info, row, autopilot, now)
+        block = await blocked_by(team, league_info, row, autopilot, now, approved_at)
     except Exception as exc:          # a read the policy needs failed: nothing was sent
         outcome, rule, message = _classify(exc)
         verdict = Verdict(ai, outcome, rule, f"{message}; left as a chip for the user")
@@ -659,11 +712,16 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
                     log.exception("autopilot_send_failed", team_id=team_id, proposal_id=row.id)
                 verdict = Verdict(ai, outcome, rule, f"{message}; left as a chip for the user")
 
-    recorded = await _record(**base, outcome=verdict.outcome, rule=verdict.rule,
-                             message=verdict.message[:MESSAGE_MAX], audit_id=verdict.audit_id)
+    try:
+        recorded = await _record(**base, outcome=verdict.outcome, rule=verdict.rule,
+                                 message=verdict.message[:MESSAGE_MAX], audit_id=verdict.audit_id)
+    except IntegrityError:          # the move is made all the same, and the verdict has to say so
+        log.exception("autopilot_action_unrecorded", team_id=team_id, proposal_id=row.id, outcome=verdict.outcome)
+        recorded = None
     log.info("autopilot_action", team_id=team_id, proposal_id=row.id, kind=row.kind, outcome=verdict.outcome,
              rule=verdict.rule, audit_id=verdict.audit_id, checkin_id=checkin.id)
-    paused = await _after(team, league_info, verdict, now) if verdict.outcome != SENT else None
+    # The user's own move going wrong is no reason for Dime to stop itself
+    paused = await _after(team, league_info, verdict, now) if verdict.outcome != SENT and approved_at is None else None
     return Verdict(ai, verdict.outcome, verdict.rule, verdict.message, verdict.audit_id,
                    recorded.id if recorded else None, paused)
 

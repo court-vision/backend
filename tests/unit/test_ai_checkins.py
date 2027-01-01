@@ -723,7 +723,7 @@ class TestTheStep:
     def test_one_whose_conversation_the_user_is_using_gets_another(self, starting, kind, ask, title):
         starting.keeps = False
         if ask is not None:
-            starting.ask = SimpleNamespace(what=ask, due_at=et(TUE, 18), created_at=et(MON, 20))
+            starting.ask = SimpleNamespace(what=ask, due_at=et(TUE, 18), created_at=et(MON, 20), move=None, approved_at=None)
         assert self._go(starting, kind=kind, runs=2, conversation_id_id=30) == "done"
         assert [c for c, _ in starting.kept] == [30] and starting.released == []
         assert starting.created == [(42, 23, conversations.CHECKIN, title)]
@@ -739,7 +739,8 @@ class TestTheStep:
         assert starting.settled == [(7, "skipped", "no_events", None, 0)]
 
     def test_an_ask_runs_with_the_user_s_words_and_live_chips(self, starting):
-        starting.ask = SimpleNamespace(what="Swap out Embiid if he sits", due_at=et(TUE, 18), created_at=et(MON, 20))
+        starting.ask = SimpleNamespace(what="Swap out Embiid if he sits", due_at=et(TUE, 18), created_at=et(MON, 20),
+                                       move=None, approved_at=None)
         assert self._go(starting, kind="ask", manual=True, runs=2) == "done"
         turn = starting.launched[0][0]
         assert "Swap out Embiid if he sits" in turn.message and "cut it off" in turn.message
