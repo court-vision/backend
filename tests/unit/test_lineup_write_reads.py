@@ -25,7 +25,7 @@ import pytest
 from freezegun import freeze_time
 from structlog.testing import capture_logs
 
-from cv_core.errors import BadRequestError, ProviderTimeout
+from cv_core.errors import AppError, BadRequestError, ProviderTimeout
 from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import ApplyLineupMovesReq, LineupMoveReq, SendLineupsReq
 from cv_core import schedule_service
@@ -308,6 +308,24 @@ def test_a_player_who_has_left_the_roster_is_left_out_except_of_a_chip(world):
     with pytest.raises(svc.RosterMoveInvalid) as exc:
         send(day(LATER, {**START, 30: UT}, proposal_id=5))
     assert [(e["player_id"], e["code"]) for e in exc.value.data["errors"]] == [(30, "UNKNOWN_PLAYER")]
+
+
+@pytest.mark.unit
+def test_a_chip_is_looked_at_also_when_there_is_nothing_to_send(world, monkeypatch):
+    """Slots that leave out what the chip still needs aren't "ESPN has it"."""
+    from services.dime import proposals
+    asked = []
+
+    async def for_send(proposal_id, user_id, team_id, **kw):
+        asked.append((proposal_id, kw["scoring_period_id"], kw["moves"]))
+        if proposal_id == 6:
+            raise AppError("AI_PROPOSAL_MISMATCH", "not this chip", status_code=422)
+
+    monkeypatch.setattr(proposals, "for_send", for_send)
+    assert send(day(LATER, START, proposal_id=5))[0].outcome == "had_it"
+    with pytest.raises(AppError, match="not this chip"):
+        send(day(LATER, {}, proposal_id=6))
+    assert asked == [(5, LATER, []), (6, LATER, [])] and world.writes == []
 
 
 @pytest.mark.unit

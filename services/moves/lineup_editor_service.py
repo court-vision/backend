@@ -354,6 +354,7 @@ class LineupEditorService:
         moves = [Move(s.player_id, here.get(s.player_id, sport_of(state).bench_slot_id), s.to_slot_id) for s in ask.slots
                  if (s.player_id in here or ask.proposal_id is not None) and here.get(s.player_id) != s.to_slot_id]
         if not moves and state.scoring_period_id == ask.scoring_period_id:
+            await LineupEditorService._as_the_chip(team, state, moves, ask.proposal_id)
             return DaySent(scoring_period_id=ask.scoring_period_id, outcome="had_it")
         await _as_shown(adapter, team.team_id, league_info, state, ask.scoring_period_id,
                         ask.roster_version if as_shown else None)
@@ -376,14 +377,7 @@ class LineupEditorService:
         if errors:
             raise RosterMoveInvalid(data={"errors": [e.model_dump() for e in errors]})
 
-        if proposal_id is not None:
-            # An AI desk chip: every move it still needs on this board (each player to the slot it names,
-            # from wherever the board has him) and nothing else, still proposed, before ESPN is asked
-            from services.dime import proposals  # the proposals module checks moves with this one
-            await proposals.for_send(proposal_id, team.user_id, team.team_id, kind=proposals.LINEUP,
-                                     scoring_period_id=state.scoring_period_id,
-                                     moves=[(m.player_id, m.to_slot_id) for m in moves], board=state)
-
+        await LineupEditorService._as_the_chip(team, state, moves, proposal_id)
         later = of_ir if next_day is not None else []
         fresh, verified, audit_id = await move_door.send(
             SlotMoves(moves, later=later, later_day=next_day),
@@ -409,6 +403,18 @@ class LineupEditorService:
             await steering.pin_benched(proposal_id, state, by="dime" if source == "autopilot" else "user")
         return ApplyLineupMovesData(lineup=fresh, applied_moves=_describe(moves, state), verified=verified,
                                     ir_counts_from=ir_counts_from, audit_id=audit_id)
+
+    @staticmethod
+    async def _as_the_chip(team, state: LineupState, moves: list[Move], proposal_id: Optional[int]) -> None:
+        """Raises unless the moves are those of the AI desk's chip they are sent for (None: of no chip): every move it still
+        needs on this board, each player to the slot it names from wherever the board has him, and nothing else. It has to
+        be proposed still. Asked before ESPN is."""
+        if proposal_id is None:
+            return
+        from services.dime import proposals  # the proposals module checks moves with this one
+        await proposals.for_send(proposal_id, team.user_id, team.team_id, kind=proposals.LINEUP,
+                                 scoring_period_id=state.scoring_period_id,
+                                 moves=[(m.player_id, m.to_slot_id) for m in moves], board=state)
 
     @staticmethod
     async def _today_again(team, league_info: LeagueInfo, adapter, state: LineupState) -> LineupState:
