@@ -53,7 +53,7 @@ def league(kind):
 
 
 @pytest.fixture
-def espn(monkeypatch):
+def espn(monkeypatch, league_at):
     """The league as ESPN answers it, and `mlb.*` with the day's games and the box scores `lines`."""
     at = SimpleNamespace(kind="points", asked=[], lines={}, history={})
 
