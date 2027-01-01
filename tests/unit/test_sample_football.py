@@ -1,21 +1,22 @@
 """
-services/desks/sample_week/football.py: the made-up football week as the facts a real team's is read into.
+services/desks/sample_week/to_look_at.py, football's: a made-up week as the facts a real team's is read into.
 17:40 ET on Sunday 2026-11-15 of week 10, whose lineup day is Tuesday the 10th.
 """
 
 import pytest
 
 from cv_core.sports import NFL
-from services.desks.sample_week import football
+from services.desks.sample_week import to_look_at
 
 pytestmark = pytest.mark.unit
 
+SAMPLE = to_look_at.league("nfl")
 ALLEN, HENRY, LAMB, NIX, KRAFT, SEAHAWKS = 3918298, 3043078, 4241389, 4426338, 4572680, -16026
 
 
 @pytest.fixture(scope="module")
 def body():
-    return football.facts()
+    return SAMPLE.facts
 
 
 def players(side):
@@ -63,8 +64,9 @@ def test_the_score_is_what_the_starters_did_by_espn_s_own_scoring(body):
 
 
 def test_every_player_is_on_a_team_of_the_league_and_has_done_only_what_it_counts():
-    for p in [*football.DATA["roster"], *football.DATA["opponents"]]:
+    for p in [*SAMPLE.data["roster"], *SAMPLE.data["opponents"]]:
         assert p["team"] in NFL.pro_teams.values()
-        assert set(p.get("line", {})) <= set(NFL.stats)
-        started = p["team"] in football.GAMES and football.GAMES[p["team"]]["game_status"] > 1
-        assert ("line" in p) == (started and p["slot"] != NFL.ir_slot_id)
+        line = p["lines"].get("0")
+        assert set(line or {}) <= set(NFL.stats)
+        started = any(g.game_status > 1 for g in SAMPLE.plays(p, 0))
+        assert (line is not None) == (started and p["slot"] != NFL.ir_slot_id)
