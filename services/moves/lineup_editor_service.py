@@ -27,6 +27,7 @@ from __future__ import annotations
 import json
 import time
 from collections import Counter
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional, Sequence
 
@@ -67,8 +68,17 @@ from schemas.lineup_editor import (
 from services.moves import move_door, steering
 from services.leagues.lineup_planner import Move, Plan, PlannerPlayer, apply_moves, validate_moves
 from services.leagues.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
-from services.moves.move_door import By, RosterWriteBlocked, RosterWriteRejected, RosterWriteUnavailable, SlotMoves
-from services.moves.next_day import day_label, next_day_period
+from services.moves.move_door import (
+    By,
+    RosterWriteBlocked,
+    RosterWritePartial,
+    RosterWriteRejected,
+    RosterWriteUnavailable,
+    RosterWriteUnknown,
+    Sent,
+    SlotMoves,
+)
+from services.moves.next_day import day_label, ir_waits, next_day_period
 from services.leagues.providers import get_provider_adapter, provider_name, unavailable_message
 
 if TYPE_CHECKING:
@@ -232,6 +242,25 @@ def _of_ir(moves: Sequence[Move], state: LineupState) -> list[Move]:
     return [m for m in moves if ir in (m.from_slot_id, m.to_slot_id)]
 
 
+def _ir_not_yet(state: LineupState) -> list[MoveErrorResp]:
+    return [MoveErrorResp(player_id=None, code="IR_NOT_YET", message=ir_waits(state))]
+
+
+def move_errors(state: LineupState, moves: Sequence[Move], now: datetime) -> list[MoveErrorResp]:
+    """Why the moves can't be made on the day's board, as far as that board says. Whether ESPN takes tomorrow's moves to and
+    from IR yet, today's board says (`LineupEditorService._write`)."""
+    players, of_ir = planner_players(state), _of_ir(moves, state)
+    if state.future and of_ir and (state.scoring_period_id or 0) - (state.current_scoring_period_id or 0) > 1:
+        return _ir_not_yet(state)
+    if not state.future and of_ir and next_day_period(state, now) is not None:
+        # They count from tomorrow, so tonight's game holds nobody back who goes to IR, or comes off it to the bench
+        sport = sport_of(state)
+        free = {m.player_id for m in of_ir if m.to_slot_id in (sport.ir_slot_id, sport.bench_slot_id)}
+        players = [replace(p, locked=False) if p.player_id in free else p for p in players]
+    return [MoveErrorResp(player_id=e.player_id, code=e.code, message=e.message)
+            for e in validate_moves(players, slot_counts_of(state), moves)]
+
+
 def _tomorrow(state: LineupState) -> date:
     return date.fromisoformat(state.nba_date or "") + timedelta(days=1)
 
@@ -320,6 +349,7 @@ class LineupEditorService:
         Where nothing was made or left before it, it is refused as a write of one day is, with an error status."""
         adapter = _writes_lineups(league_info)
         days: list[DaySent] = []
+        on_or_off_ir: set[int] = set()      # whom a day of this send has moved to or from IR
         started = time.monotonic()
         for ask in req.days:
             if days and days[-1].outcome in ("refused", "not_sent"):
@@ -332,7 +362,7 @@ class LineupEditorService:
                                                          "here. Send this again in a minute")
                 if time.monotonic() - started > BEGIN_WITHIN_S:
                     raise RosterWriteUnavailable(message="ESPN is slow just now, so we stopped here. Send this again")
-                days.append(await LineupEditorService._send_day(team, league_info, adapter, ask, as_shown))
+                days.append(await LineupEditorService._send_day(team, league_info, adapter, ask, as_shown, on_or_off_ir))
             except Exception as exc:
                 left = req.leave_full_days and _short_of_a_place(exc)
                 if not days and not left:
@@ -348,7 +378,8 @@ class LineupEditorService:
                                message=f"{count['sent']} lineup(s) sent to {provider_name(league_info.provider)}")
 
     @staticmethod
-    async def _send_day(team, league_info: LeagueInfo, adapter, ask: LineupDayReq, as_shown: bool) -> DaySent:
+    async def _send_day(team, league_info: LeagueInfo, adapter, ask: LineupDayReq, as_shown: bool,
+                        on_or_off_ir: set[int]) -> DaySent:
         """One day of `send_days`: the moves the board still needs, or none when ESPN has it so."""
         state = await LineupEditorService._board_to_write(adapter, team.team_id, league_info, ask.scoring_period_id,
                                                           _roster_slots(team))
@@ -357,12 +388,17 @@ class LineupEditorService:
         # `validate_moves` names him
         moves = [Move(s.player_id, here.get(s.player_id, sport_of(state).bench_slot_id), s.to_slot_id) for s in ask.slots
                  if (s.player_id in here or ask.proposal_id is not None) and here.get(s.player_id) != s.to_slot_id]
+        # A move to or from IR reaches every later day, those with a lineup of their own too: a whole lineup worked out for
+        # one of them before that move doesn't take it back
+        ir = sport_of(state).ir_slot_id
+        moves = [m for m in moves if m.player_id not in on_or_off_ir or ir not in (m.from_slot_id, m.to_slot_id)]
         if not moves and state.scoring_period_id == ask.scoring_period_id:
             await LineupEditorService._as_the_chip(team, state, moves, ask.proposal_id)
             return DaySent(scoring_period_id=ask.scoring_period_id, outcome="had_it")
         await _as_shown(adapter, team.team_id, league_info, state, ask.scoring_period_id,
                         ask.roster_version if as_shown else None)
         made = await LineupEditorService._write(team, league_info, adapter, state, moves, "manual", ask.proposal_id)
+        on_or_off_ir.update(m.player_id for m in _of_ir(moves, state))
         return DaySent(scoring_period_id=ask.scoring_period_id, outcome="sent", lineup=made.lineup,
                        verified=made.verified, ir_counts_from=made.ir_counts_from)
 
@@ -370,32 +406,39 @@ class LineupEditorService:
     async def _write(team, league_info: LeagueInfo, adapter, state: LineupState, moves: list[Move], source: str,
                      proposal_id: Optional[int]) -> ApplyLineupMovesData:
         """The moves checked against the day's board and sent through the door."""
-        players, counts = planner_players(state), slot_counts_of(state)
-        errors = [MoveErrorResp(player_id=e.player_id, code=e.code, message=e.message)
-                  for e in validate_moves(players, counts, moves)]
-        # Once the day's games have started, a move to or from IR is tomorrow's
-        of_ir = [] if state.future else _of_ir(moves, state)
-        next_day = next_day_period(state, _now()) if of_ir else None
-        if next_day is not None and not errors:
-            errors = _seats_kept(players, counts, moves, of_ir, state)
+        of_ir, errors = _of_ir(moves, state), move_errors(state, moves, _now())
+        # Once today's games have started, a move to or from IR is tomorrow's, whichever of the two boards it was made on. On
+        # tomorrow's it can't be made before
+        today, next_day = state, None
+        if of_ir and not errors:
+            if state.future:
+                today = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team),
+                                                  with_values=False)
+            next_day = next_day_period(today, _now())
+            if state.future and next_day != state.scoring_period_id:
+                errors = _ir_not_yet(state)
+            elif not state.future and next_day is not None:
+                errors = _seats_kept(planner_players(state), slot_counts_of(state), moves, of_ir, state)
         if errors:
             raise RosterMoveInvalid(data={"errors": [e.model_dump() for e in errors]})
 
         await LineupEditorService._as_the_chip(team, state, moves, proposal_id)
-        later = of_ir if next_day is not None else []
-        fresh, verified, audit_id = await move_door.send(
-            SlotMoves(moves, later=later, later_day=next_day),
-            By(team.user_id, team.team_id, league_info, _roster_slots(team), source), state)
+        by = By(team.user_id, team.team_id, league_info, _roster_slots(team), source)
         ir_counts_from: Optional[str] = None
-        if later:
-            if len(later) == len(moves):        # looked for on tomorrow's board, and the page shows today's
-                fresh = await LineupEditorService._today_again(team, league_info, adapter, state)
-            slots = {p.player_id: p.lineup_slot_id for p in fresh.players}
-            missing = [m for m in moves if slots.get(m.player_id) != m.to_slot_id]
-            if not missing:
-                verified = True                 # sent right at the tip, and ESPN took it all for today
-            elif any(m in later for m in missing):
-                ir_counts_from = _tomorrow(state).isoformat()
+        if today is not state:
+            fresh, verified, audit_id = await LineupEditorService._send_ahead(by, today, state, moves, of_ir)
+        else:
+            later = of_ir if next_day is not None else []
+            fresh, verified, audit_id = await move_door.send(SlotMoves(moves, later=later, later_day=next_day), by, state)
+            if later:
+                if len(later) == len(moves):        # looked for on tomorrow's board, and the page shows today's
+                    fresh = await LineupEditorService._today_again(team, league_info, adapter, state)
+                slots = {p.player_id: p.lineup_slot_id for p in fresh.players}
+                missing = [m for m in moves if slots.get(m.player_id) != m.to_slot_id]
+                if not missing:
+                    verified = True                 # sent right at the tip, and ESPN took it all for today
+                elif any(m in later for m in missing):
+                    ir_counts_from = _tomorrow(state).isoformat()
         if fresh is state:
             # The verify read failed, so the board handed back is the one read before the
             # write, without values; it goes out as a full read would have returned it.
@@ -407,6 +450,45 @@ class LineupEditorService:
             await steering.pin_benched(proposal_id, state, by="dime" if source == "autopilot" else "user")
         return ApplyLineupMovesData(lineup=fresh, applied_moves=_describe(moves, state), verified=verified,
                                     ir_counts_from=ir_counts_from, audit_id=audit_id)
+
+    @staticmethod
+    async def _send_ahead(by: By, today: LineupState, state: LineupState, moves: list[Move], of_ir: list[Move]) -> Sent:
+        """Tomorrow's moves (`state` is its board), some of them to or from IR, once today's games have started. ESPN takes
+        those as today's only and counts them from tomorrow (services/moves/next_day.py). So they go out first and
+        together, since a full roster has no place for one half of a swap. The rest follows as tomorrow's own lineup, and
+        so does the start of a player who comes off IR, which he does to the bench."""
+        sport = sport_of(state)
+        ir, bench = sport.ir_slot_id, sport.bench_slot_id
+        tonight = {p.player_id: p.lineup_slot_id for p in today.players}
+
+        def as_todays(m: Move) -> Move:
+            to_ir, here = m.to_slot_id == ir, tonight.get(m.player_id, m.from_slot_id)
+            # Moved to or from IR already this evening, he is there from tomorrow, and today's board doesn't say so
+            return Move(m.player_id, m.from_slot_id if (here == ir) == to_ir else here, ir if to_ir else bench)
+
+        first = [as_todays(m) for m in of_ir]
+        sent = await move_door.send(SlotMoves(first, later=first, later_day=state.scoring_period_id), by, today)
+        if all(m in of_ir and m.to_slot_id in (ir, bench) for m in moves):
+            return sent if sent.board is not today else sent._replace(board=state)      # it couldn't be read after the send
+        if not sent.shown:
+            raise RosterWritePartial(message="ESPN has the move to or from IR and hasn't shown it yet, so the rest of the "
+                                             "lineup waits. Send it again in a minute")
+        here = {p.player_id: p.lineup_slot_id for p in sent.board.players}
+        rest = [Move(m.player_id, here.get(m.player_id, m.from_slot_id), m.to_slot_id) for m in moves
+                if here.get(m.player_id) != m.to_slot_id]
+        try:
+            sent = await move_door.send(SlotMoves(rest), by, sent.board)
+            # The IR moves too: somebody else may have moved one of them again in between
+            return sent._replace(shown=sent.shown and SlotMoves(moves).is_on(sent.board))
+        except RosterWriteUnknown as exc:
+            exc.message = f"The move to or from IR is made. Of the rest we can't say: {exc.message}"
+            raise
+        except AppError as exc:
+            message = f"The move to or from IR is made, and the rest of the lineup isn't: {exc.message}"
+            if isinstance(exc, RosterWriteUnavailable):
+                raise RosterWritePartial(message=message) from exc
+            exc.message = message
+            raise
 
     @staticmethod
     async def _as_the_chip(team, state: LineupState, moves: list[Move], proposal_id: Optional[int]) -> None:

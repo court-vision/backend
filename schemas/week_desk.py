@@ -51,6 +51,8 @@ class WeekChoices(ApiModel):
     """Everything staged on the desk, none of it on ESPN yet."""
     staged: dict[Day, Staged] = Field(default_factory=dict, description="Per day index, that day's staged moves")
     held: list[Day] = Field(default_factory=list, max_length=MAX_DAYS, description="Days autoslot planned whole")
+    before_ir: dict[Day, Staged] = Field(default_factory=dict, description=(
+        "Per held day, the places its plan had for those whom an earlier day's IR move puts elsewhere"))
     drops: list[int] = Field(default_factory=list, max_length=MAX_DROPPING, description="Players staged to drop now")
     add: Optional[WeekAdd] = Field(default=None, description="The add kept in the tray")
     mode: Literal["espn", "best"] = Field(default="espn", description="Lineups as set on ESPN, or each day's best")

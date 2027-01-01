@@ -18,7 +18,7 @@ makes, and the same checks (`RosterTransactionService._validate`, the budget).
 `propose_lineup` is the third kind, **lineup**: slot moves on one day's board
 (start, bench, shift), named one by one or planned by the server's own fill
 (`services.moves.day_plan`, what the Week desk's "Optimize today" makes), and
-checked with the Week desk's `validate_moves` -- the player is on the board and
+checked with the Week desk's `move_errors` -- the player is on the board and
 in the slot the chip moves him from, unlocked, eligible for the slot, and the
 board after the moves fits the league's slot counts. ESPN keeps one lineup per
 day, so a lineup chip is for today's board or a later day's, and is written at
@@ -84,10 +84,11 @@ from services.moves.lineup_editor_service import (
     VERDICT_STATUS,
     _roster_slots,
     _slot_name,
+    move_errors,
     planner_players,
     slot_counts_of,
 )
-from services.leagues.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID, IR_SLOT_ID, Move, validate_moves
+from services.leagues.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID, IR_SLOT_ID, Move
 from services.leagues.providers import get_provider_adapter
 from services.moves.roster_transaction_service import (
     RosterTransactionInvalid,
@@ -929,6 +930,8 @@ def lineup_view(board: _DayBoard, team_id: int, planned: day_plan.DayPlan, holds
     plan = planned.fill
     assert plan is not None
     to_ir = [a.move for a in planned.ir or () if a.kind == "ir_in" and a.move is not None]
+    if board.index > board.today_index + 1:
+        to_ir = []      # ESPN takes it on the day before at the earliest (services/moves/next_day.py)
     pinned = {h.player_id for h in steering.on_day(holds, board.nba_date, steering.PIN)}
     by_id = {p.player_id: p for p in state.players}
     players = []
@@ -1020,7 +1023,7 @@ def _lineup_problems(state: LineupState, moves: Sequence[Move],
     names = {p.player_id: p.name for p in state.players}
     gone = [m.player_id for m in moves if m.player_id in dropped]
     problems += [flagged_drops.words(names.get(pid, str(pid))) for pid in dict.fromkeys(gone)]
-    errors = validate_moves(planner_players(state), slot_counts_of(state), list(moves))
+    errors = move_errors(state, moves, datetime.now(timezone.utc))
     problems += [e.message for e in errors if e.player_id not in dropped]
     return problems
 

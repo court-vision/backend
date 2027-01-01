@@ -5,6 +5,7 @@ service. What is checked: the browser's ask reaches the service as it reads it, 
 back, and refusals keep their codes.
 """
 
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -69,11 +70,20 @@ def test_a_press_goes_to_the_service_as_it_reads_one(authed_client, owned, week,
 
 
 @pytest.mark.api
+def test_the_places_a_plan_had_before_an_ir_move_go_back_to_the_desk(authed_client, owned, week, monkeypatch):
+    asked = serve(monkeypatch, {features.WEEK_DESK: desk_answer})
+    choices = {"staged": {"5": {"5104157": 13}}, "held": [5], "before_ir": {"5": {"5104157": 11}}}
+    assert authed_client.post("/v1/internal/teams/7/desk", json={"choices": choices}).status_code == 200
+    sent = json.loads(json.dumps(asked[0][1]["choices"]))
+    assert {k: sent[k] for k in choices} == choices
+
+
+@pytest.mark.api
 def test_an_empty_body_is_the_week_as_espn_holds_it(authed_client, owned, week, monkeypatch):
     asked = serve(monkeypatch, {features.WEEK_DESK: desk_answer})
     assert authed_client.post("/v1/internal/teams/7/desk").status_code == 200
-    assert asked[0][1]["choices"] == {"staged": {}, "held": [], "drops": [], "add": None, "mode": "espn",
-                                      "view_day": None}
+    assert asked[0][1]["choices"] == {"staged": {}, "held": [], "before_ir": {}, "drops": [], "add": None,
+                                      "mode": "espn", "view_day": None}
     assert week.reads == ["kept"]
 
 

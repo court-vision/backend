@@ -67,6 +67,7 @@ ERROR_CODE_STATUS: dict[str, int] = {
     "ROSTER_WRITE_REJECTED": 409,
     "ROSTER_WRITE_UNAVAILABLE": 503,
     "ROSTER_WRITE_UNKNOWN": 503,
+    "ROSTER_WRITE_PARTIAL": 503,
     # Roster transactions (services.moves.roster_transaction_service)
     "ROSTER_TRANSACTION_INVALID": 422,
     # Scheduled pickups (services.moves.scheduled_pickup_service)
