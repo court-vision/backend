@@ -260,6 +260,17 @@ async def test_in_season_they_draft_by_rank_alone(user):
     assert made.drafted_by == "espn_rank" and drafted(session) == list(range(FIRST, FIRST + 12))
 
 
+async def test_a_list_that_ran_out_is_still_the_list(user, asked):
+    """Everybody ESPN ranks is taken, in two advances as in one: nobody is drafted off another list."""
+    DraftMarket.delete().where(DraftMarket.player_id >= FIRST + 3).execute()
+    session = await room(user, my_slot=4)
+    Projection.create(player_id=FIRST + 9, day=LISTED, line={"outs": 300})
+    for until in ("my_turn", "end"):
+        made = (await DraftMockService.advance(session.id, MockAdvanceRequest(until=until))).data
+    assert (made.picks_made, made.stopped_reason, made.drafted_by, made.fallback) == (0, "pool_exhausted", "adp", False)
+    assert drafted(session) == [FIRST + 2, FIRST + 1, FIRST] and asked[-1][1]["candidates"] == []
+
+
 async def test_with_no_list_the_service_ranks_them_itself(user, asked):
     DraftMarket.delete().execute()
     Projection.create(player_id=FIRST, day=LISTED, line={"outs": 300})

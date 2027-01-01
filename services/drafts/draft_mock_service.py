@@ -574,22 +574,22 @@ class DraftMockService:
         facts = facts_for(scoring.sport)
         board = priced_board.fetch_facts(facts, frozenset(), session_id, graded=False)
         rank_type = rank_type_for(scoring.is_categories)
-        queue: list[tuple[bool, float, int]] = []
+        ranked: list[tuple[bool, float, int]] = []
         for pid, listed in board.market.items():
             adp = listed.get("adp") if board.reads is None else None
             key = order_key_of(adp, market_rank_of(listed, rank_type))
-            if key is not None and pid in board.names and pid not in drafted:
-                queue.append((adp is None, key, pid))
+            if key is not None and pid in board.names:
+                ranked.append((adp is None, key, pid))
         slots = {pid: tuple(names) for pid, names in board.slots.items()}
-        if not queue:
+        if not ranked:
             return MockPool(candidates=[], primary={}, coarse={}, fallback=True, drafted_by="cv_value", facts=board,
                             slots=slots)
         return MockPool(
             candidates=[MockCandidate(player_id=pid, name=board.names[pid][0], espn_id=board.names[pid][1],
                                       order_key=float(place))
-                        for place, (_, _, pid) in enumerate(sorted(queue), start=1)],
+                        for place, (_, _, pid) in enumerate(sorted(ranked), start=1) if pid not in drafted],
             primary=board.primary, coarse={}, slots=slots, market_as_of=board.market_as_of,
-            drafted_by="espn_rank" if all(unlisted for unlisted, _, _ in queue) else "adp",
+            drafted_by="espn_rank" if all(unlisted for unlisted, _, _ in ranked) else "adp",
         )
 
     @staticmethod
