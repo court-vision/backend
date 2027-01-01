@@ -10,6 +10,7 @@ import pytest
 from fastapi import APIRouter, HTTPException
 from fastapi.testclient import TestClient
 from peewee import OperationalError
+from structlog.testing import capture_logs
 
 from cv_core.errors import (
     AuthenticationError,
@@ -164,6 +165,21 @@ def test_validation_error_is_422_with_errors(raiser):
     errors = body["data"]["errors"]
     assert isinstance(errors, list) and errors[0]["loc"] == ["query", "n"]
     assert body["data"]["correlation_id"]
+
+
+@pytest.mark.api
+def test_what_was_sent_is_neither_logged_nor_answered_when_it_doesnt_fit(authed_client, monkeypatch):
+    """Half of an ESPN sign-in is still a secret."""
+    from api import deps
+    monkeypatch.setattr(deps, "_get_or_create_user_context", lambda *_: deps.UserContext(user_id=11))
+    league = {"provider": "espn", "espn_s2": "AEBsecret"}
+    with capture_logs() as logs:
+        answers = [authed_client.post("/v1/internal/connections/espn", json={"espn_s2": "AEBsecret"}),
+                   authed_client.post("/v1/internal/teams/add", json={"league_info": league})]
+    assert [r.status_code for r in answers] == [422, 422]
+    assert answers[0].json()["data"]["errors"][0]["loc"] == ["body", "swid"]
+    assert len([line for line in logs if line["event"] == "validation_error"]) == 2
+    assert "AEBsecret" not in "".join(r.text for r in answers) + str(logs)
 
 
 @pytest.mark.api

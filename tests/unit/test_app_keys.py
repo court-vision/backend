@@ -62,6 +62,9 @@ def test_what_the_app_reads_is_open_to_every_key(method, path, may_move):
     ("PUT", "/v1/internal/ai/settings"),
     ("DELETE", "/v1/internal/app/phones/3"),
     ("DELETE", "/v1/internal/cv/terminals/3"),
+    ("POST", "/v1/internal/connections/espn"),
+    ("GET", "/v1/internal/connections/3/espn/teams"),
+    ("POST", "/v1/internal/teams/add"),
 ])
 def test_a_move_takes_a_key_that_may_move(method, path):
     app_keys.refuse_other_routes(method, path, True)
@@ -72,8 +75,8 @@ def test_a_move_takes_a_key_that_may_move(method, path):
 
 @pytest.mark.parametrize("method,path", [
     ("POST", "/v1/internal/teams/"),
-    ("POST", "/v1/internal/teams/add"),
     ("DELETE", "/v1/internal/teams/remove"),
+    ("PUT", "/v1/internal/teams/update"),
     ("GET", "/v1/internal/teams/21"),
     ("POST", "/v1/internal/ai/checkins"),
     # Setting a hold is Dime's, applied on the AI desk
@@ -96,11 +99,11 @@ def test_a_move_takes_a_key_that_may_move(method, path):
     ("POST", "/v1/internal/cv/logins/WDJB-MJHT/approve"),
     ("GET", "/v1/internal/cv/me"),
     ("POST", "/v1/internal/api-keys/"),
-    # It sees which ESPN sign-ins still work, and never connects one or looks through it
-    ("POST", "/v1/internal/connections/espn"),
+    # It connects an ESPN account and adds its teams, and never takes one away, or comes near Yahoo's sign-in
+    ("GET", "/v1/internal/connections/espn"),
     ("POST", "/v1/internal/connections/3/verify"),
-    ("GET", "/v1/internal/connections/3/espn/teams"),
     ("DELETE", "/v1/internal/connections/3"),
+    ("GET", "/v1/internal/yahoo/authorize"),
     ("GET", "/x/v1/internal/teams/"),
     ("GET", "/v1/internal/teams/\n"),
 ])

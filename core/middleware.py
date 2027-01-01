@@ -111,7 +111,8 @@ def render_error(request: Request, exc: BaseException) -> JSONResponse:
         )
 
     if isinstance(exc, RequestValidationError):
-        errors = jsonable_encoder(exc.errors())
+        # Without `input`, what was sent: it can be an ESPN sign-in with half of it missing
+        errors = jsonable_encoder([{k: v for k, v in e.items() if k != "input"} for e in exc.errors()])
         log.info("validation_error", path=path, errors=errors)
         return error_json_response(
             request,
