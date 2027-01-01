@@ -367,7 +367,7 @@ def has_credentials(team, payload: dict) -> bool:
     return bool(secrets)
 
 
-def persist(user_id: int, team, payload: dict) -> Optional[int]:
+def persist(user_id: int, team, payload: dict, *, verified: bool = False) -> Optional[int]:
     """Move the credentials in `payload` into the encrypted store.
 
     Returns the connection id, or None when the store is disabled. `team` is
@@ -376,6 +376,7 @@ def persist(user_id: int, team, payload: dict) -> Optional[int]:
 
     Half an ESPN pair is dropped rather than stored: it authenticates nothing,
     and writing it would replace the whole pair for every team on the account.
+    `verified` is whether ESPN has just accepted the pair (espn_cookies.confirm).
     """
     if not crypto.is_enabled():
         return None
@@ -395,7 +396,7 @@ def persist(user_id: int, team, payload: dict) -> Optional[int]:
     # the guid the OAuth callback stored, which the tokens do not carry, so
     # the row is chosen for them (see _account_for).
     account = _account_for(user_id, provider, team, secrets) if provider != "espn" else None
-    connection, _ = _upsert_connection(user_id, provider, secrets, account=account)
+    connection, _ = _upsert_connection(user_id, provider, secrets, account=account, verified=verified)
     team.provider_connection_id = connection.id
     team.league_info = json.dumps(public)
     team.save()

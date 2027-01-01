@@ -3,12 +3,15 @@
 bearer tokens, API keys, ESPN/Yahoo credentials or emails leave the process.
 """
 
+import json
+import logging
 from types import SimpleNamespace
 
+import httpx
 import pytest
 import sentry_sdk
 
-from core.telemetry import FILTERED, init_sentry, scrub_request, scrub_string
+from core.telemetry import FILTERED, init_sentry, scrub_http_log, scrub_request, scrub_string
 
 
 def _event():
@@ -124,6 +127,62 @@ def test_cvs_secrets_are_redacted_with_no_key_in_front():
                                        "call": f"user_of('{token}')", "fn": "cv_sign_in.claim"}})
     assert scrubbed["vars"] == {"args": [f"'{FILTERED}'"], "req": f"CvLoginClaimReq(device_code='{FILTERED}')",
                                 "call": f"user_of('{FILTERED}')", "fn": "cv_sign_in.claim"}
+
+
+ESPN_S2 = "AEB" + "x7Kq%2Fb9Z" * 30
+SWID = "{3F2A9C1E-1B2C-4D5E-8F90-A1B2C3D4E5F6}"
+
+
+def _ways_a_frame_holds_an_espn_sign_in():
+    from schemas.common import LeagueInfo
+    from schemas.connections import EspnConnectReq
+
+    pair = {"espn_s2": ESPN_S2, "swid": SWID}
+    body = json.dumps({"league_info": {"league_id": 5, **pair}})
+    return {
+        "a model": repr(LeagueInfo(league_id=5, team_name="T", year=2027, **pair)),
+        "a request": repr(EspnConnectReq(**pair)),
+        "a dict": repr(pair),
+        "a body": repr(body.encode()),
+        "a body in a string": json.dumps({"body": body}),
+        "a body with a letter too many": repr(json.dumps({**pair, "espn_s2": "AEBé" + ESPN_S2[:40]}, ensure_ascii=False).encode()),
+        "cut off": repr(pair)[:60],
+        "what a call was handed": repr(("connections.store_espn", 11, ESPN_S2, SWID)),
+        "a cookie header": f"espn_s2={ESPN_S2}; SWID={SWID}",
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("way", _ways_a_frame_holds_an_espn_sign_in())
+def test_an_espn_sign_in_is_blanked_however_a_frame_holds_it(way):
+    scrubbed = scrub_string(_ways_a_frame_holds_an_espn_sign_in()[way])
+    assert FILTERED in scrubbed
+    assert "x7Kq" not in scrubbed and "3F2A9C1E" not in scrubbed
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("text", [
+    "LeagueInfo(league_id=5, team_name='T', error_code='LEAGUE_NOT_FOUND')",
+    '{"code": "fantasy", "tokens": 1200}',
+    "/app/.venv/lib/python3.12/site-packages/services/leagues/providers/http.py in provider_get",
+])
+def test_what_helps_to_find_a_fault_stays(text):
+    assert scrub_string(text) == text
+
+
+@pytest.mark.unit
+def test_the_line_httpx_logs_for_a_request_has_no_swid(caplog):
+    http = logging.getLogger("httpx")
+    before = list(http.filters)
+    scrub_http_log()
+    try:
+        with caplog.at_level(logging.INFO, logger="httpx"), httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(200))
+        ) as client:
+            client.get("https://fan.api.espn.com/apis/v2/fans/%7B3F2A9C1E-1B2C-4D5E-8F90-A1B2C3D4E5F6%7D")
+    finally:
+        http.filters[:] = before
+    assert caplog.messages == [f'HTTP Request: GET https://fan.api.espn.com/apis/v2/fans/{FILTERED} "HTTP/1.1 200 OK"']
 
 
 @pytest.mark.unit

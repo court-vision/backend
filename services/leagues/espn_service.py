@@ -39,7 +39,7 @@ ACQUISITION_STATUS = {"FREEAGENT": "free_agent", "WAIVERS": "waivers"}
 # ESPN's account ("fan") API: one ESPN account, looked up by its SWID, with its
 # fantasy entries. It answers 200 for any SWID it knows whatever the cookies, so
 # it proves the account exists but not that the cookies work -- see
-# connection_service._check_espn_cookies. Its server answers an unencoded `{`
+# espn_cookies.check. Its server answers an unencoded `{`
 # with 400; httpx percent-encodes the braces.
 ESPN_FAN_ENDPOINT = "https://fan.api.espn.com/apis/v2/fans/{}"
 ESPN_ACCOUNT_NOT_FOUND = "ESPN_ACCOUNT_NOT_FOUND"

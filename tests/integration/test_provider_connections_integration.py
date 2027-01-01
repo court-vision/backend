@@ -14,14 +14,17 @@ import pytest
 from cryptography.fernet import Fernet
 
 from cv_core import crypto
+from cv_core.errors import ProviderAuthError
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from cv_core.db.models.provider_connections import ProviderConnection
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from schemas.common import FantasyProvider, LeagueInfo
+from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
+from schemas.espn import ValidateLeagueResp
 from services.accounts import connection_service
 from services.leagues import credential_service
+from services.leagues.espn_service import EspnService
 from services.leagues.team_service import TeamService
 
 pytestmark = [pytest.mark.integration]
@@ -129,6 +132,27 @@ def test_a_refresh_through_one_team_reaches_every_team_on_the_account(user):
     b = Team.get_by_id(b.team_id)
     assert b.provider_connection_id == a.provider_connection_id
     assert credential_service.hydrate(b, {})["espn_s2"] == "AEB-new"
+
+
+@pytest.mark.asyncio
+async def test_a_dead_pair_sent_with_a_public_league_leaves_the_good_one(user, monkeypatch):
+    """A public league answers whatever the cookies are, and every team on the account goes by the one pair kept."""
+    async def logged_out(espn_s2, swid):
+        return {"anon": True, "preferences": []}
+
+    async def a_public_league(league_info, team_id=None):
+        return ValidateLeagueResp(status=ApiStatus.SUCCESS, valid=True, message="")
+
+    good, _ = credential_service.store_espn_cookies(user.user_id, "AEB-GOOD", SWID)
+    monkeypatch.setattr(EspnService, "fetch_fan", staticmethod(logged_out))
+    monkeypatch.setattr(TeamService, "_validate_league", staticmethod(a_public_league))
+
+    with pytest.raises(ProviderAuthError):
+        await TeamService.add_team(user.user_id, LeagueInfo(
+            provider=FantasyProvider.ESPN, league_id=5, team_name="A", year=2027, espn_s2="AEB-DEAD", swid=SWID))
+
+    assert credential_service.load_provider_tokens(user.user_id, good) == {"espn_s2": "AEB-GOOD", "swid": SWID}
+    assert not Team.select().where(Team.user_id == user.user_id).exists()
 
 
 def _fingerprint(user, connection_id):

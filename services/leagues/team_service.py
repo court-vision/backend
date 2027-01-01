@@ -22,7 +22,7 @@ from db.base import db_operation, db, run_db
 from schemas.common import ApiStatus, LeagueInfo, LeagueInfoPublic, FantasyProvider
 from schemas.espn import ValidateLeagueResp
 from schemas.team import TeamGetResp, TeamAddResp, TeamRemoveResp, TeamUpdateResp, TeamResponse
-from services.leagues import credential_service, espn_team_match
+from services.leagues import credential_service, espn_cookies, espn_team_match
 from services.steps import settings_flow
 from services.measures import signup_steps
 from cv_core.espn_vocab import find_espn_team
@@ -167,6 +167,7 @@ class TeamService:
     @staticmethod
     def _create_or_find(
         user_id: int, team_identifier: str, league_info: LeagueInfo, league_teams: list[dict] | None = None,
+        *, verified: bool = False,
     ) -> SavedTeam:
         """The user's team for `league_info`: the one already saved, or a new one.
 
@@ -175,6 +176,7 @@ class TeamService:
         moves to this season instead of answering with last season's league.
         `league_teams` (the league's `teams` in this season's payload) lets a
         team saved before its ESPN id was known be recognized after a rename.
+        `verified`: see `_confirm_cookies`.
         """
         with db.atomic():
             existing = TeamService._saved_copy(user_id, team_identifier, league_info, league_teams)
@@ -182,12 +184,12 @@ class TeamService:
                 stored = json.loads(existing.league_info)
                 season = _season_of(stored)
                 if league_info.provider == FantasyProvider.ESPN and season is not None and season < int(league_info.year):
-                    TeamService._move_to_season(user_id, existing, stored, team_identifier, league_info)
+                    TeamService._move_to_season(user_id, existing, stored, team_identifier, league_info, verified=verified)
                     return SavedTeam(existing.team_id, created=False, has_league=False, moved_from_season=season)
                 return SavedTeam(existing.team_id, created=False, has_league=existing.league_id is not None)
             serialized = TeamService.serialize_league_info(league_info)
             team = Team.create(user_id=user_id, team_identifier=team_identifier, league_info=serialized)
-            credential_service.persist(user_id, team, json.loads(serialized))
+            credential_service.persist(user_id, team, json.loads(serialized), verified=verified)
             signup_steps.team_made(user_id)
             return SavedTeam(team.team_id, created=True, has_league=False)
 
@@ -236,7 +238,9 @@ class TeamService:
         return found is not None and found.get("id") == int(league_info.espn_team_id)
 
     @staticmethod
-    def _move_to_season(user_id: int, team: Team, stored: dict, team_identifier: str, league_info: LeagueInfo) -> None:
+    def _move_to_season(
+        user_id: int, team: Team, stored: dict, team_identifier: str, league_info: LeagueInfo, *, verified: bool = False,
+    ) -> None:
         """Rewrite a saved team as `league_info`'s season of it, keeping what the add does not carry.
 
         The league link is cleared: it is last season's league, and the
@@ -254,7 +258,7 @@ class TeamService:
         team.team_identifier = team_identifier
         team.league = None
         team.save(only=[Team.league_info, Team.team_identifier, Team.league])
-        credential_service.persist(user_id, team, data)
+        credential_service.persist(user_id, team, data, verified=verified)
         get_logger().info("team_moved_to_season", team_id=team.team_id,
                           from_season=_season_of(stored), to_season=int(league_info.year))
 
@@ -264,7 +268,7 @@ class TeamService:
         return TeamService._to_team_response(team, league_info)
 
     @staticmethod
-    def _persist_update(user_id: int, team_id: int, league_info: LeagueInfo) -> None:
+    def _persist_update(user_id: int, team_id: int, league_info: LeagueInfo, *, verified: bool = False) -> None:
         serialized = TeamService.serialize_league_info(league_info)
         with db.atomic():
             team = Team.get_or_none((Team.user_id == user_id) & (Team.team_id == team_id))
@@ -276,7 +280,7 @@ class TeamService:
             team.team_identifier = espn_team_match.team_identifier(
                 league_info.sport, league_info.league_id, league_info.team_name)
             team.save(only=[Team.league_info, Team.team_identifier])
-            credential_service.persist(user_id, team, json.loads(serialized))
+            credential_service.persist(user_id, team, json.loads(serialized), verified=verified)
 
     @staticmethod
     def _resolve_connection_handle(
@@ -328,6 +332,26 @@ class TeamService:
         return merged
 
     @staticmethod
+    async def _confirm_cookies(sent: LeagueInfo, league_info: LeagueInfo) -> tuple[LeagueInfo, bool]:
+        """Ask ESPN about a cookie pair that came with the request (`sent`), before it is kept.
+
+        The league read that follows says nothing about it: ESPN shows a public league to anybody. And keeping it
+        replaces the pair that every other team on the account is read and moved with. `league_info` is what the request
+        became: half a pair was made whole from what is stored, and that mix is what would be kept, so that is what ESPN
+        is asked about. Half a pair that stayed half is never kept (credential_service.persist).
+
+        Raises what connecting the account raises. Returns the league info, and whether ESPN accepted the pair: it can
+        do neither for an account with no private league.
+        """
+        if sent.provider != FantasyProvider.ESPN or not (sent.espn_s2 or sent.swid):
+            return league_info, False
+        espn_s2, swid = (league_info.espn_s2 or "").strip(), credential_service.normalize_swid(league_info.swid)
+        if not espn_s2 or not swid:
+            return league_info, False
+        verdict, _ = await espn_cookies.confirm(espn_s2, swid)
+        return league_info.model_copy(update={"espn_s2": espn_s2, "swid": swid}), verdict == "accepted"
+
+    @staticmethod
     def _merge_stored_credentials(user_id: int, team_id: int, incoming: LeagueInfo) -> LeagueInfo:
         """Fill in any credential the caller left blank from the one on file.
 
@@ -366,10 +390,12 @@ class TeamService:
     @staticmethod
     async def add_team(user_id: int, league_info: LeagueInfo) -> TeamAddResp:
         TeamService._refuse_unless_on_offer(league_info)
+        sent = league_info
         league_info = await run_db(
             "teams.resolve_connection", TeamService._resolve_connection_handle,
             user_id, league_info,
         )
+        league_info, verified = await TeamService._confirm_cookies(sent, league_info)
         validation_result = await TeamService._validate_league(league_info)
         if not validation_result.valid:
             # Once more with the team name stripped (mobile clients send trailing whitespace)
@@ -382,6 +408,7 @@ class TeamService:
         saved = await run_db(
             "teams.create_or_find", TeamService._create_or_find,
             user_id, team_identifier, league_info, (validation_result.league_payload or {}).get("teams"),
+            verified=verified,
         )
         if not saved.has_league:
             await LeagueService.sync_for_team(saved.team_id, league_info, espn_payload=validation_result.league_payload)
@@ -415,6 +442,7 @@ class TeamService:
     @staticmethod
     async def update_team(user_id: int, team_id: int, league_info: LeagueInfo) -> TeamUpdateResp:
         TeamService._refuse_unless_on_offer(league_info)
+        sent = league_info
         # An `espn_connection_id` (moving the team to another stored ESPN
         # account) resolves before the merge, so it wins over the cookies on
         # file. No default here: a team with none on file keeps having none.
@@ -428,10 +456,11 @@ class TeamService:
             "teams.merge_credentials", TeamService._merge_stored_credentials,
             user_id, team_id, league_info,
         )
+        league_info, verified = await TeamService._confirm_cookies(sent, league_info)
         validation_result = await TeamService._validate_league(league_info, team_id)
         if not validation_result.valid:
             raise TeamService._rejected(validation_result)
-        await run_db("teams.persist_update", TeamService._persist_update, user_id, team_id, league_info)
+        await run_db("teams.persist_update", TeamService._persist_update, user_id, team_id, league_info, verified=verified)
         await LeagueService.sync_for_team(team_id, league_info, espn_payload=validation_result.league_payload)
         response = await run_db("teams.response", TeamService._response_for, team_id, league_info)
         return TeamUpdateResp(status=ApiStatus.SUCCESS, message="Team updated successfully",

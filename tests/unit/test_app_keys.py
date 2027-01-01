@@ -99,7 +99,7 @@ def test_a_move_takes_a_key_that_may_move(method, path):
     ("POST", "/v1/internal/cv/logins/WDJB-MJHT/approve"),
     ("GET", "/v1/internal/cv/me"),
     ("POST", "/v1/internal/api-keys/"),
-    # It connects an ESPN account and adds its teams, and never takes one away, or comes near Yahoo's sign-in
+    # It connects an ESPN account and adds its teams, and never takes one away or signs in to Yahoo
     ("GET", "/v1/internal/connections/espn"),
     ("POST", "/v1/internal/connections/3/verify"),
     ("DELETE", "/v1/internal/connections/3"),
