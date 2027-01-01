@@ -17,6 +17,7 @@ class Benchmark(ApiModel):
     line: Optional[float] = None         # the playoff line: the last team in
     best: Optional[float] = None
     worst: Optional[float] = None
+    average: Optional[float] = None
     teams: int = 0
 
 
@@ -42,6 +43,14 @@ class TeamProjection(ApiModel):
     players_unprojected: list[str] = []
 
 
+class TeamScore(ApiModel):
+    """A roster's points in one matchup: its score when final, else what it has (`so_far`) plus
+    what the rest is expected to add."""
+    league_team_id: int
+    score: float
+    so_far: float
+
+
 class MatchupBenchmark(Benchmark):
     """One matchup across the league: scores when final, ESPN's settled score (through
     yesterday) plus the days left when current, projections when to come."""
@@ -57,6 +66,7 @@ class MatchupBenchmark(Benchmark):
     opponent_score: Optional[float] = None
     win_chance: Optional[float] = None
     result: Optional[str] = None                  # W | L | T, when final
+    scores: list[TeamScore] = []                  # every roster's: what the benchmark is of
 
 
 class LeagueBenchmarks(ApiModel):

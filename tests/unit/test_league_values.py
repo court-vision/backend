@@ -39,7 +39,11 @@ PRICED = {}                                      # each player's points a game a
 def player(name, team, value, slots=("UT",), chance=1.0, projected=True, slot=None, unplayed=False):
     PRICED[name] = (value, chance)
     return lp.ProjPlayer(name=name, team=team, slots=frozenset(slots), projected=projected, slot=slot,
-                         unplayed=unplayed)
+                         unplayed=unplayed, player_id=nba_id(name))
+
+
+def nba_id(name):
+    return int.from_bytes(name.encode()[:3])
 
 
 # ------------------------------- a day's seats ------------------------------- #
@@ -204,11 +208,17 @@ def _fake_reads(monkeypatch, listed, today_left=None, unplayed=()):
     monkeypatch.setattr(lps, "run_db", direct)
     monkeypatch.setattr(fantasy_client, "league_weights", lambda info: {"pts": 1.0, "reb": 1.2})
     monkeypatch.setattr(lvs, "value_free_agents", value)
+    monkeypatch.setattr(lvs.PlayerInjury, "get_injured_players", lambda: [
+        SimpleNamespace(player_id=nba_id("A1"), expected_return=date(2027, 1, 20)),
+        SimpleNamespace(player_id=nba_id("B1"), expected_return=None),
+        SimpleNamespace(player_id=nba_id("A2"), expected_return=date(2027, 1, 5))])   # ESPN's roster has him active
     return serve(monkeypatch, {
         features.LEAGUE_VALUES: lambda body: rust_priced(league, free_agents, body["window"])})
 
 
 EDGE = {"total": -12.5, "ahead": 4, "tiers": 10, "best": 1, "worst": 7}
+TIER = {"tier": 1, "you": 781.0, "rank": 1, "average": 640.0, "vs_average": 141.0, "median": 630.0, "best": 781.0,
+        "worst": 520.0, "teams": 8}
 TRACK = {"id": "lineup", "higher": True, "you": 3456.2, "median": 3400.0, "line": 3380.5, "best": 3900.1,
          "worst": 2800.0, "rank": 3, "teams": 8}
 
@@ -232,7 +242,7 @@ def rust_priced(league, free_agents, window):
         "free_agents": [price(p, None) for p in free_agents], "final_matchup": 8, "season_end": "2027-04-11",
         "window": {"key": window["key"], "first_matchup": window["first"], "last_matchup": window["last"],
                    "weeks": [window["first"]], "days": 7, "incomplete_weeks": []},
-        "starters": 10, "edge": EDGE, "tracks": [TRACK], "engine": {"as_of": MON.isoformat()}, "ms": 1.0})
+        "starters": 10, "edge": EDGE, "tracks": [TRACK], "lineup_tiers": [TIER], "engine": {"as_of": MON.isoformat()}, "ms": 1.0})
 
 
 def _fa(pid, name, team, avg, status="free_agent"):
@@ -278,6 +288,15 @@ def test_where_the_points_come_from_is_the_service_s_answer(monkeypatch):
     out = LeagueValuesData(**asyncio.run(lvs.league_values(_league_info(), today=MON)))
     assert out.starters == 10 and out.edge.model_dump() == EDGE
     assert [t.model_dump() for t in out.tracks] == [TRACK]
+    assert [t.model_dump() for t in out.lineup_tiers] == [TIER]
+
+
+def test_a_hurt_player_says_when_espn_expects_him_back(monkeypatch):
+    _fake_reads(monkeypatch, [])
+    out = LeagueValuesData(**asyncio.run(lvs.league_values(_league_info(), today=MON)))
+    assert {p.name: (p.injury_status, p.expected_return) for p in out.players if p.name[0] in "AB"} == {
+        "A1": ("DAY_TO_DAY", "2027-01-20"), "A2": (None, None), "A3": (None, None),
+        "B1": ("DAY_TO_DAY", None), "B2": (None, None)}
 
 
 def test_tonight_s_games_under_way_reach_the_pricing(monkeypatch):

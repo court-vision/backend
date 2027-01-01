@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any, Optional, Sequence
 
 from typestry import features
 
+from cv_core.db.models.nba.player_injuries import PlayerInjury
 from cv_core.errors import BadRequestError, ProviderError, ServiceUnavailableError
 from cv_core.logging import get_logger
 from cv_core.sports import NBA, Sport
@@ -86,6 +87,15 @@ def value_free_agents(free_agents: list, snapshot, rostered: set[int], facts: Sp
                               projected=facts is not BASKETBALL, espn_id=f.player_id)
         out.append((f, p))
     return out
+
+
+def expected_returns(hurt: set[int], facts: SportFacts = BASKETBALL) -> dict[int, str]:
+    """NBA id -> the day ESPN expects him back, of the hurt players it names one for. Sync: runs
+    through run_db."""
+    if facts is not BASKETBALL:
+        return {}
+    return {r.player_id: r.expected_return.isoformat() for r in PlayerInjury.get_injured_players()
+            if r.expected_return is not None and r.player_id in hurt}
 
 
 def _row(p: lp.ProjPlayer, price: features.PlayerPrice, sport: Sport = NBA, **meta: Any) -> dict[str, Any]:
@@ -182,13 +192,17 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         check=lambda answer: check_values(answer, rosters, len(pool)))
     as_of = result["engine"]["as_of"]
     rosters, pool = as_priced(result, rosters, pool)
+    hurt = {p.player_id for (_, _, es), roster in zip(entries, rosters) for e, p in zip(es, roster.players)
+            if e.injury_status != "ACTIVE" and p.player_id is not None}
+    back = await run_db("league_values.returns", expected_returns, hurt, facts) if hurt else {}
 
     players = []
     for (tid, team_name, es), roster, prices in zip(entries, rosters, result["rostered"]):
         for e, p, price in zip(es, roster.players, prices):
             players.append(_row(p, price, facts.sport, espn_id=e.player_id, league_team_id=tid, team_name=team_name,
                                 mine=tid == mine, slot=p.slot, availability=None,
-                                injury_status=e.injury_status if e.injury_status != "ACTIVE" else None))
+                                injury_status=e.injury_status if e.injury_status != "ACTIVE" else None,
+                                expected_return=back.get(p.player_id) if p.player_id is not None else None))
     free = [_row(p, price, facts.sport, espn_id=f.player_id, league_team_id=None, team_name=None, mine=False, slot=None,
                  availability=f.acquisition_status, injury_status=f.injury_status)
             for (f, p), price in zip(pool, result["free_agents"])]
@@ -217,6 +231,7 @@ async def league_values(league_info: LeagueInfo, *, window: Optional[str] = None
         "ranked_players": len(result["free_agents"]) + sum(len(r.players) for r in rosters),
         "starters": result["starters"],
         "tiers": result["tiers"],
+        "lineup_tiers": result["lineup_tiers"],
         "edge": result["edge"],
         "tracks": result["tracks"],
         "notes": notes_for(result["window"], date.fromisoformat(as_of), unprojected,

@@ -17,6 +17,11 @@ pytestmark = [pytest.mark.unit]
     ("GET", "/v1/internal/ai/usage"),
     ("GET", "/v1/internal/ai/checkins"),
     ("GET", "/v1/internal/teams/21/lineup"),
+    ("GET", "/v1/internal/teams/21/league/projections"),
+    ("GET", "/v1/internal/teams/21/league/values"),
+    ("GET", "/v1/internal/teams/21/league/trades"),
+    # What a trade would do is asked with its players, and nothing is sent
+    ("POST", "/v1/internal/teams/21/league/moves/test"),
     ("GET", "/v1/internal/app/me"),
     ("DELETE", "/v1/internal/app/me"),
 ])
@@ -54,7 +59,8 @@ def test_a_move_takes_a_key_that_may_move(method, path):
     # Setting a hold is Dime's, applied on the AI desk
     ("POST", "/v1/internal/teams/21/holds"),
     ("GET", "/v1/internal/teams/21/lineup/plan"),
-    ("POST", "/v1/internal/teams/21/league/moves/test"),
+    ("GET", "/v1/internal/teams/21/league"),
+    ("POST", "/v1/internal/teams/21/league/sync"),
     ("POST", "/v1/internal/teams/21/lineup/moves\n"),
     # Another phone, or the list of them, is the person's on Court Vision
     ("POST", "/v1/internal/app/sign-ins"),

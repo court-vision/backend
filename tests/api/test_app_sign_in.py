@@ -99,6 +99,9 @@ READS = [
     "GET /v1/internal/teams/overview",
     "GET /v1/internal/teams/{team_id}/activity",
     "GET /v1/internal/teams/{team_id}/holds",
+    "GET /v1/internal/teams/{team_id}/league/projections",
+    "GET /v1/internal/teams/{team_id}/league/trades",
+    "GET /v1/internal/teams/{team_id}/league/values",
     "GET /v1/internal/teams/{team_id}/lineup",
     "GET /v1/internal/teams/{team_id}/pickups",
     "GET /v1/internal/teams/{team_id}/player-lines",
@@ -106,6 +109,7 @@ READS = [
     "GET /v1/internal/teams/{team_id}/stream-lanes",
     "POST /v1/internal/teams/{team_id}/desk",
     "POST /v1/internal/teams/{team_id}/desk/market",
+    "POST /v1/internal/teams/{team_id}/league/moves/test",
 ]
 MOVES = [
     "DELETE /v1/internal/teams/{team_id}/holds/{hold_id}",

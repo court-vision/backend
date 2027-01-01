@@ -25,7 +25,7 @@ def _own_team(monkeypatch, team):
 
 def _benchmark(you):
     return {"you": you, "rank": 2, "median": 1100.0, "low": 1050.0, "high": 1150.0, "line": 1120.0,
-            "best": 1250.0, "worst": 980.0, "teams": 10}
+            "best": 1250.0, "worst": 980.0, "average": 1104.5, "teams": 10}
 
 
 def _projection():
@@ -44,7 +44,9 @@ def _projection():
                    "players_unprojected": []}],
         "matchups": [{**_benchmark(1180.0), "matchup": 6, "weeks": [6], "start": "2026-11-23",
                       "end": "2026-11-29", "status": "current", "opponent": "Rival",
-                      "opponent_league_team_id": 5, "opponent_score": 1100.0, "win_chance": 0.64}],
+                      "opponent_league_team_id": 5, "opponent_score": 1100.0, "win_chance": 0.64,
+                      "scores": [{"league_team_id": 3, "score": 1180.0, "so_far": 412.5},
+                                 {"league_team_id": 5, "score": 1100.0, "so_far": 390.0}]}],
         "notes": ["The calendar is missing games in weeks 7 and 8."],
     }
 
@@ -67,6 +69,8 @@ def test_projections_answer_for_an_owned_team(authed_client, as_user_42, monkeyp
     data = body["data"]
     assert data["benchmarks"]["regular_season"]["line"] == 1120.0
     assert data["teams"][0]["playoff_odds"] == 0.81 and data["matchups"][0]["win_chance"] == 0.64
+    assert data["matchups"][0]["average"] == 1104.5
+    assert data["matchups"][0]["scores"][1] == {"league_team_id": 5, "score": 1100.0, "so_far": 390.0}
 
 
 @pytest.mark.api
