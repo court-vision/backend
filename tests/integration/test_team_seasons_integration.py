@@ -40,12 +40,15 @@ def user(integration_db):
 
 @pytest.fixture
 def espn(monkeypatch):
-    """ESPN's league read (mTeam + mSettings), one payload per season; records the seasons read."""
+    """ESPN's league read (mTeam + mSettings), one payload per season; records the seasons read. The account behind a
+    cookie pair has no league of its own here, so ESPN neither accepts nor refuses the pair."""
     from services.leagues import espn_service as module
 
     state = {"teams": {}, "reads": []}
 
     async def fake(provider, url, **kwargs):
+        if "/fans/" in url:
+            return {"preferences": []}
         season = int(url.split("/seasons/")[1].split("/")[0])
         state["reads"].append(season)
         payload = copy.deepcopy(SETTINGS)

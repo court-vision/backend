@@ -16,7 +16,7 @@ from core.health import health_response
 from cv_core.logging import setup_logging, get_logger
 from core.settings import settings
 from core.shared_state import start_shared_state, stop_shared_state
-from core.telemetry import init_sentry
+from core.telemetry import init_sentry, scrub_http_log
 from core.tracing import RequestSpanMiddleware, init_tracing
 from core.watchdog import start_loop_watchdog
 from core.warmup import warm_request_path
@@ -42,6 +42,7 @@ from api.v1.public import (rankings, players, games, teams as public_teams, owne
 # Sentry must be initialised before the app exists so its ASGI integration wraps it.
 # No SENTRY_DSN (dev, tests) -> nothing happens.
 init_sentry(settings, ignore_errors=[RateLimitExceeded])
+scrub_http_log()
 
 # Every request's time, split into where it went, for the data-platform
 # dashboard's Latency page (and Railway's Traces page when tracing is on there).
