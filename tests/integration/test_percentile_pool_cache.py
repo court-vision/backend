@@ -19,7 +19,8 @@ from cv_core.db.models.nba.players import Player
 from schemas.common import ApiStatus
 from schemas.player import PercentileData, PlayerPercentilesResp
 from services.nba import player_service
-from services.nba.player_service import PlayerService, _recent_seasons, _season_opening_night, scaled_min_games
+from services.nba.player_service import PlayerService, _recent_seasons, scaled_min_games
+from services.sports.basketball_totals import season_opening_night
 
 pytestmark = pytest.mark.integration
 
@@ -61,7 +62,7 @@ def _percentiles_before_the_cache(player_id: int, min_games: int = 20) -> Player
             q = q.where(PlayerGameStats.game_date < end)
         return list(q.group_by(PlayerGameStats.player_id).dicts())
 
-    opening = _season_opening_night()
+    opening = season_opening_night()
     all_players = _pool(opening, None)
     if not all_players and opening is not None:
         all_players = _pool(date(opening.year - 1, 8, 1), opening)

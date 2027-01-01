@@ -27,8 +27,8 @@ from cv_core.db.models.nba.player_injuries import PlayerInjury
 from db.base import db_operation
 from cv_core.season import previous_season
 from core.settings import settings
-from cv_core.schedule_service import get_season_bounds
 from services.scoring.points import DEFAULT_POINTS
+from services.sports.basketball_totals import season_opening_night
 
 
 def _parse_window_size(window: str) -> int | None:
@@ -145,14 +145,6 @@ def _fetch_advanced_stats(player_id: int) -> Optional[AdvancedStatsData]:
     )
 
 
-def _season_opening_night():
-    """Opening night of the active season, or None if the calendar isn't available."""
-    try:
-        return get_season_bounds().opening_night
-    except Exception:
-        return None
-
-
 def _recent_seasons(model):
     """Where-clause: rows of the active season or the one before it (or not yet tied to a game)."""
     return (model.season >= previous_season(settings.nba_season)) | model.season.is_null()
@@ -163,7 +155,7 @@ def _season_scoped_logs(all_logs: list) -> tuple[list, Optional[str]]:
 
     Returns (logs, note) where note explains a fallback (None when current-season data exists).
     """
-    opening = _season_opening_night()
+    opening = season_opening_night()
     if opening is None:
         return all_logs, None
     current = [g for g in all_logs if g.game_date >= opening]
@@ -229,7 +221,7 @@ def _cached_percentile_pool(compute) -> list[dict]:
         # cannot answer later calls if caching comes back on.
         reset_percentile_pool_cache()
         return compute()
-    key = (settings.nba_season, _season_opening_night())
+    key = (settings.nba_season, season_opening_night())
     # Taken before the query: a pool whose query straddles a window's end is
     # filed under the earlier window and rebuilt in the next, never the reverse.
     window, _ = percentile_pool_window()
@@ -564,7 +556,7 @@ class PlayerService:
 
         def _scoped_pool():
             # Season-scoped pool (career-to-date otherwise); before opening night use last season.
-            opening = _season_opening_night()
+            opening = season_opening_night()
             rows = _pool(opening, None)
             if not rows and opening is not None:
                 rows = _pool(date(opening.year - 1, 8, 1), opening)

@@ -85,6 +85,7 @@ class LineupPlayer(ApiModel):
     game_time_et: Optional[str] = None           # "19:30"
     # The game's own date, where the lineup covers several (a football week); None: the board's day
     game_date: Optional[str] = None
+    starts: bool = False                         # he is named to start that game: baseball's pitchers
     game_started: bool = False                   # derived from nba.games + now (ET)
     locked: bool = False                         # lineup_locked or game_started
     playable: bool = False                       # has a game and is not OUT
@@ -120,6 +121,17 @@ class AcquisitionState(ApiModel):
     waiver_hours: Optional[int] = None           # how long a dropped player sits on waivers; None = not sent
 
 
+class LineupLimit(ApiModel):
+    """The most of a stat the league counts for this team in the board's matchup, a baseball league's starts:
+    a day that begins with all of it used counts no more of it."""
+    stat: str                                    # by its sport's key: "gs"
+    label: str
+    most: float
+    before: float                                # used on the matchup's days before the board's
+    today: float = 0.0                           # used on the board's day so far
+    last_day: date                               # the matchup's
+
+
 class LineupState(ApiModel):
     provider: FantasyProvider
     sport: SportKey = "nba"
@@ -144,6 +156,7 @@ class LineupState(ApiModel):
     roster_version: str                          # changes whenever any slot assignment changes
     fetched_at: str
     acquisitions: Optional[AcquisitionState] = None   # None when the league sends no acquisition settings
+    limit: Optional[LineupLimit] = None          # None where the league has none
 
     @property
     def future(self) -> bool:

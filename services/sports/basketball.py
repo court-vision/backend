@@ -11,7 +11,7 @@ from cv_core import schedule_service
 from cv_core.season import current_season
 from cv_core.season_calendar import Calendar
 from cv_core.sports import NBA
-from services.scoring.models import StatLine
+from services.scoring.models import Line, StatLine
 from services.sports.base import GameOn, Resolve, SportFacts
 
 if TYPE_CHECKING:
@@ -162,6 +162,14 @@ class Basketball(SportFacts):
                    for s in LivePlayerStats.get_live_stats_by_names([p.name for p in rest], day)} if rest else {}
         named = {p.player_id: by_name.get(normalize_name(p.name)) for p in rest}
         return {**{i: row for i, row in named.items() if row is not None}, **rows}
+
+    def averages(self, ids: Sequence[int], days: Optional[int] = None) -> dict[int, Line]:
+        from services.sports import basketball_totals
+
+        return dict(basketball_totals.averages(ids, days))
+
+    def line(self, row: Any) -> Line:
+        return StatLine.from_row(row)
 
     def points(self, row: Any, scoring: ResolvedScoring, position: Optional[str]) -> float:
         """Stored fpts when the league's weights are the default."""

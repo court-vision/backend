@@ -46,11 +46,15 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 from typestry import features
 
 from cv_core.logging import get_logger
+from cv_core.sports import NBA, Sport
 from db.base import run_db
 from schemas.common import FantasyProvider
+from schemas.matchup import MatchupLimit, MatchupMinimum
 from services.numbers import fantasy_client
 from services.numbers.matchup_projection import Move, SidePlayer
+from services.scoring import limits
 from services.scoring.models import StatLine
+from services.sports import BASKETBALL, SportFacts, facts_of
 
 log = get_logger("matchup_whatif")
 
@@ -71,8 +75,27 @@ def game_days(week: Mapping[str, Any], team: Optional[str], from_day: int) -> tu
     return tuple(sorted(int(d) for d in games if int(d) >= from_day))
 
 
-def counts(p: Any, provider: FantasyProvider) -> bool:
-    """Whether the projection counts a roster player: off IR and not injured (the provider builds' rule)."""
+def _week_of(facts: SportFacts, md: Any, today: date) -> Optional[dict[str, Any]]:
+    """A matchup read's days as `game_days` reads a week of the calendar, by the sport's own games: a
+    rained out one isn't among them, and the one played in its place is. Blocking."""
+    if not md.matchup_period_start or not md.matchup_period_end:
+        return None
+    start, end = date.fromisoformat(md.matchup_period_start), date.fromisoformat(md.matchup_period_end)
+    if not start <= today <= end:
+        return None
+    games: dict[str, dict[str, bool]] = {}
+    for day, on in facts.games(facts.days(start, end)).items():
+        for game in on:
+            for team in (game.home_team_id, game.away_team_id):
+                games.setdefault(team, {})[str(facts.steps(start, day))] = True
+    return {"start_date": start, "end_date": end, "games": games, "current_day_index": facts.steps(start, today)}
+
+
+def counts(p: Any, provider: FantasyProvider, sport: Sport = NBA) -> bool:
+    """Whether the projection counts a roster player: off IR and not injured (the provider builds' rule).
+    Where a lineup is for the whole week, whoever is on its bench stays there."""
+    if sport.lineup_period == "week":
+        return sport.slot_ids.get(p.lineup_slot) in sport.active_slot_ids
     benched = ("IR", "IL", "IL+", "BE") if provider == FantasyProvider.YAHOO else ("IR", "")
     return p.lineup_slot not in benched and not p.injured
 
@@ -93,23 +116,26 @@ def share_left(overlay: Any) -> float:
 
 
 def side_of(roster: Iterable[Any], week: Mapping[str, Any], today_index: int, provider: FantasyProvider, *,
-            live: bool = False) -> list[SidePlayer]:
+            live: bool = False, sport: Sport = NBA) -> list[SidePlayer]:
     """A matchup read's roster as the projection sees it. `live`: the roster carries today's box
     scores (`LiveMatchupPlayer.live`), and the score so far counts them, so a player whose game is
     final doesn't count tonight again, and one whose game is in progress counts what is left of it
-    (`share_left`)."""
+    (`share_left`, or what the sport says of it: `SportFacts.work_left`)."""
     out = []
     for p in roster:
         days = game_days(week, p.team, today_index)
         overlay = getattr(p, "live", None) if live else None
-        tonight_left: Optional[float] = None
-        if overlay is not None and overlay.game_status >= FINAL:
+        tonight_left: Optional[float] = getattr(p, "_left", None) if live else None
+        if tonight_left is not None:            # his sport says it, for one with no line yet too
+            if tonight_left <= 0 or today_index not in days:
+                days, tonight_left = tuple(d for d in days if d != today_index), None
+        elif overlay is not None and overlay.game_status >= FINAL:
             days = tuple(d for d in days if d != today_index)
         elif overlay is not None and overlay.game_status == IN_PROGRESS and today_index in days:
             tonight_left = share_left(overlay)
         # `avg_points`: the engine's per-game price, 0 when it doesn't price him (step 7e); no line
-        out.append(SidePlayer(p.nba_player_id, p.name, p.team, float(p.avg_points or 0.0), days, counts(p, provider),
-                              None, tonight_left))
+        out.append(SidePlayer(p.nba_player_id, p.name, p.team, float(p.avg_points or 0.0), days,
+                              counts(p, provider, sport), None, tonight_left))
     return out
 
 
@@ -145,10 +171,11 @@ def base_of(md: Any) -> Optional[list[features.SideTotals]]:
 
 def request(*, start: date, today: date, last_day: int, scoring: fantasy_client.Scoring, current: tuple[float, float],
             you: Sequence[SidePlayer], opponent: Sequence[SidePlayer], moves: Sequence[Move] = (),
-            base: Optional[Sequence[features.SideTotals]] = None) -> features.MatchupRequest:
+            base: Optional[Sequence[features.SideTotals]] = None, limit: Optional[MatchupLimit] = None,
+            minimum: Optional[MatchupMinimum] = None) -> features.MatchupRequest:
     """A matchup as the service takes it: the moves' adds once each, by NBA id. A category league also
     sends `base`, each side's totals so far (`base_of`); no stored line since step 7e (the engine
-    prices each night's line itself)."""
+    prices each night's line itself). `limit` and `minimum` are the read's own."""
     adds: dict[int, SidePlayer] = {}
     for m in moves:
         if m.add is not None and m.add.player_id is not None:
@@ -170,6 +197,10 @@ def request(*, start: date, today: date, last_day: int, scoring: fantasy_client.
     if categories is not None:
         body["categories"] = categories
         body["base"] = list(base) if base is not None else None
+    if limit is not None:
+        body["limit"] = limits.both_sides(limit)
+    if minimum is not None:
+        body["minimum"] = limits.minimum(minimum)
     return body
 
 
@@ -294,10 +325,11 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
     try:
         if md is None or _paused():
             return None
-        from cv_core import schedule_service
-
-        today = today or schedule_service.get_nba_today()
-        week = week or schedule_service.get_current_matchup(today)
+        facts = facts_of(md)
+        today = today or facts.today()
+        if week is None:
+            week = (facts.week_of(today) if facts is BASKETBALL
+                    else await run_db("matchup_whatif.games", _week_of, facts, md, today))
         # our calendar's week must be the read's matchup, or the game days are another week's
         if week is None or week["start_date"].isoformat() != md.matchup_period_start \
                 or week["end_date"].isoformat() != md.matchup_period_end:
@@ -318,11 +350,12 @@ async def projection(md: Any, league_info: Any, team_id: int, *, caller: str, li
         today_index = int(week["current_day_index"])
         # today's box scores count in the score so far only when they are today's
         live = live and getattr(md, "game_date", None) == today.isoformat()
-        you = side_of(md.your_team.roster, week, today_index, provider, live=live)
-        opponent = side_of(md.opponent_team.roster, week, today_index, provider, live=live)
+        you = side_of(md.your_team.roster, week, today_index, provider, live=live, sport=facts.sport)
+        opponent = side_of(md.opponent_team.roster, week, today_index, provider, live=live, sport=facts.sport)
         current = (float(md.your_team.current_score or 0.0), float(md.opponent_team.current_score or 0.0))
-        body = request(start=week["start_date"], today=today, last_day=(week["end_date"] - week["start_date"]).days,
-                       scoring=scoring, current=current, you=you, opponent=opponent, base=base)
+        body = request(start=week["start_date"], today=today, last_day=facts.steps(week["start_date"], week["end_date"]),
+                       scoring=scoring, current=current, you=you, opponent=opponent, base=base,
+                       limit=getattr(md, "limit", None), minimum=getattr(md, "minimum", None))
         found = await _ask(body, ctx)
         if found.chance_before is None:
             return None

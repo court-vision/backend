@@ -1,6 +1,6 @@
 """Head-to-head category scoring: per-category team totals, comparisons, overlays, projections."""
 
-from typing import Iterable
+from typing import Iterable, Mapping, Optional
 
 from cv_core.scoring_vocab import rate_of
 from services.scoring.models import (
@@ -8,7 +8,8 @@ from services.scoring.models import (
     CategoryDef,
     CategoryItemResult,
     CategoryTeamScoreData,
-    StatLine,
+    Line,
+    sum_lines,
 )
 
 
@@ -27,15 +28,26 @@ class CategoryScoring:
 
     # ---- totals -------------------------------------------------------------
 
-    def totals_from_line(self, total: StatLine) -> dict[str, float]:
+    def _rate(self, c: CategoryDef, counts: Mapping[str, float]) -> Optional[float]:
+        """A rate category off the counts behind it. One with nothing to divide by is 0 where more is
+        better, and has no total where less is: a staff that hasn't pitched hasn't the best ERA."""
+        rate = rate_of(counts, c.ratios)
+        if rate is not None:
+            return round(rate, self.RATE_DECIMALS)
+        return 0.0 if c.higher_is_better else None
+
+    def totals_from_line(self, total: Line) -> dict[str, float]:
+        """Each category's total; a rate that has none is left out (`_rate`)."""
         out: dict[str, float] = {}
         for c in self.categories:
-            value = total.get(c.key)
-            out[c.key] = round(value, self.RATE_DECIMALS) if c.is_rate else value
+            counts = {k: total.get(k) for r in c.ratios for k in (r.numerator, r.denominator)}
+            value = self._rate(c, counts) if c.is_rate else total.get(c.key)
+            if value is not None:
+                out[c.key] = value
         return out
 
-    def team_totals(self, lines: Iterable[StatLine]) -> dict[str, float]:
-        return self.totals_from_line(StatLine.sum(lines))
+    def team_totals(self, lines: Iterable[Line]) -> dict[str, float]:
+        return self.totals_from_line(sum_lines(lines))
 
     # ---- comparison ---------------------------------------------------------
 
@@ -76,14 +88,12 @@ class CategoryScoring:
 
     # ---- overlay / projection ----------------------------------------------
 
-    def overlay(self, base: CategoryTeamScoreData, delta: StatLine) -> CategoryTeamScoreData:
+    def overlay(self, base: CategoryTeamScoreData, delta: Line) -> CategoryTeamScoreData:
         """Add raw stats (e.g. tonight's live box scores) on top of a provider snapshot.
 
         Counting categories add directly. Rate categories are recomputed from
         makes/attempts only when the base carries them; otherwise they are left
-        untouched rather than approximated. One with nothing to divide by is 0
-        where more is better, and has no total where less is: a staff that hasn't
-        pitched hasn't the best ERA.
+        untouched rather than approximated.
         """
         totals = dict(base.totals)
         raw = dict(base.raw) if base.raw is not None else None
@@ -93,18 +103,16 @@ class CategoryScoring:
             if not c.is_rate:
                 totals[c.key] = totals.get(c.key, 0.0) + delta.get(c.key)
             elif raw is not None and c.ratios and all(r.numerator in raw and r.denominator in raw for r in c.ratios):
-                rate = rate_of(raw, c.ratios)
+                rate = self._rate(c, raw)
                 if rate is not None:
-                    totals[c.key] = round(rate, self.RATE_DECIMALS)
-                elif c.higher_is_better:
-                    totals[c.key] = 0.0
+                    totals[c.key] = rate
                 else:
                     totals.pop(c.key, None)
         return CategoryTeamScoreData(totals=totals, raw=raw, wins=base.wins, losses=base.losses,
                                      ties=base.ties, live_adjusted=True)
 
     def project(self, base: CategoryTeamScoreData,
-                roster: Iterable[tuple[StatLine, int, bool]]) -> dict[str, float]:
+                roster: Iterable[tuple[Line, int, bool]]) -> dict[str, float]:
         """Project end-of-week totals: base + Σ(avg line × games remaining) for counted players."""
-        future = StatLine.sum(avg.scaled(games) for avg, games, counts in roster if counts and games > 0)
+        future = sum_lines(avg.scaled(games) for avg, games, counts in roster if counts and games > 0)
         return self.overlay(base, future).totals

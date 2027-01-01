@@ -19,7 +19,7 @@ from schemas.matchup import (
 )
 from schemas.common import FantasyProvider
 from services.leagues.matchup_days import (
-    DayRosters, RosterSide, build_day, fantasy_today as _fantasy_today, matchup_today,
+    DayRosters, RosterSide, build_day, fantasy_today as _fantasy_today, limits_used_up, matchup_today, used_on,
 )
 from services.scoring.resolver import resolve_scoring_for_team
 from services.sports import BASKETBALL, facts_for, facts_of
@@ -107,11 +107,17 @@ class MatchupHistoryService:
         def stats_for_day(day: date_type) -> dict[int, object]:
             return {nid: stat for (nid, d), stat in stat_rows.items() if d == day}
 
-        days = [
-            build_day(md, day, today, period_start, stats_for_day(day), games_by_date.get(day, []), resolve, scoring,
-                      rosters=by_day.get(day))
-            for day in dates
-        ]
+        starters, limit = facts.starters(dates), getattr(md, "limit", None)
+        used, days = [0.0, 0.0], []         # of the league's limit, before each day
+        for day in dates:
+            if limit is not None and day == today:
+                used = [limit.you.before, limit.opponent.before]        # as ESPN has it
+            built = build_day(md, day, today, period_start, stats_for_day(day), games_by_date.get(day, []), resolve,
+                              scoring, rosters=by_day.get(day), starters=starters.get(day, ()),
+                              used_up=limits_used_up(limit, used))
+            days.append(built)
+            if limit is not None and built.day_type == "past":
+                used = [n + more for n, more in zip(used, used_on(built, limit.stat, scoring.sport))]
         return WeeklyMatchupResp(
             status=ApiStatus.SUCCESS,
             message="Weekly matchup data fetched successfully",
