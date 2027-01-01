@@ -3,7 +3,7 @@ Public API routes for team information.
 """
 
 from fastapi import APIRouter, Request, Path, Query
-from schemas.teams import TeamScheduleResp, NBATeamStatsResp, NBATeamRosterResp, NBATeamLiveGameResp
+from schemas.teams import TeamScheduleResp, NBATeamsResp, NBATeamStatsResp, NBATeamRosterResp, NBATeamLiveGameResp
 from services.nba.team_schedule_service import TeamScheduleService
 from services.nba.nba_team_stats_service import NBATeamStatsService
 from services.nba.nba_team_roster_service import NBATeamRosterService
@@ -15,6 +15,22 @@ from core.responses import respond
 from core.rate_limit import limiter, PUBLIC_RATE_LIMIT
 
 router = APIRouter(prefix="/teams", tags=["Teams"])
+
+
+@router.get(
+    "/",
+    response_model=NBATeamsResp,
+    summary="Get every team's season stats",
+    description="Returns the latest season-to-date statistics of all NBA teams in one answer, for records, standings and league ranks.",
+    responses={
+        200: {"description": "Stats retrieved successfully"},
+        429: {"description": "Rate limit exceeded"},
+    },
+)
+@limiter.limit(PUBLIC_RATE_LIMIT)
+async def get_nba_teams(request: Request) -> NBATeamsResp:
+    """Get season stats for every team."""
+    return await serve_cached_envelope(request, caches.TEAMS, caches.key(), NBATeamStatsService.get_all_team_stats)
 
 
 @router.get(

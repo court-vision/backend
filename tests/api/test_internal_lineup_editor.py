@@ -1,5 +1,5 @@
 """
-/v1/internal/teams/{id}/lineup[/plan|/moves] over the test app: ownership via the
+/v1/internal/teams/{id}/lineup[/plan|/moves] and /lineups over the test app: ownership via the
 usual `ensure_team_owned` stub, the credential loader stubbed at the route, and
 the service replaced per test so every documented status is exercised:
 200 (board / later day / Yahoo empty state), 400 SCORING_PERIOD_OUT_OF_RANGE, 403 ROSTER_WRITE_DISABLED, 409 ROSTER_STALE
@@ -12,7 +12,14 @@ import pytest
 
 from api.v1.internal import lineup_editor as routes
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
-from schemas.lineup_editor import LineupState, LineupStateResp
+from schemas.lineup_editor import (
+    DayRefusal,
+    DaySent,
+    LineupState,
+    LineupStateResp,
+    SendLineupsData,
+    SendLineupsResp,
+)
 from services.moves import lineup_editor_service as svc, move_door
 from services.leagues.providers.capabilities import unavailable_message
 
@@ -133,6 +140,31 @@ def test_malformed_body_is_rejected_before_the_service(authed_client, owned, mon
     monkeypatch.setattr(svc.LineupEditorService, "apply_manual", staticmethod(fake))
     r = authed_client.post("/v1/internal/teams/7/lineup/moves", json={**BODY, "moves": []})
     assert r.status_code == 422 and called == []
+
+
+DAYS = {"days": [{"scoring_period_id": d, "slots": [{"player_id": 11, "to_slot_id": 11}]} for d in (1, 2)]}
+
+
+@pytest.mark.api
+def test_several_days_go_in_one_request_and_come_back_one_by_one(authed_client, owned, monkeypatch):
+    _league(monkeypatch, ESPN)
+    asked = []
+
+    async def send_days(team, league_info, req):
+        asked.append(req)
+        refusal = DayRefusal(status_code=409, code="ROSTER_STALE", message="m", data={"lineup": {}})
+        return SendLineupsResp(status=ApiStatus.SUCCESS, message="ok", data=SendLineupsData(days=[
+            DaySent(scoring_period_id=1, outcome="sent", lineup=STATE, verified=True),
+            DaySent(scoring_period_id=2, outcome="refused", refusal=refusal)]))
+    monkeypatch.setattr(svc.LineupEditorService, "send_days", staticmethod(send_days))
+    r = authed_client.post("/v1/internal/teams/7/lineups", json=DAYS)
+    assert r.status_code == 200 and [d["outcome"] for d in r.json()["data"]["days"]] == ["sent", "refused"]
+    assert asked[0].leave_full_days is False and asked[0].days[0].roster_version is None
+
+    # Soonest first, each day once.
+    for days in ([DAYS["days"][1], DAYS["days"][0]], [DAYS["days"][0]] * 2, []):
+        assert authed_client.post("/v1/internal/teams/7/lineups", json={"days": days}).status_code == 422
+    assert len(asked) == 1
 
 
 @pytest.mark.api

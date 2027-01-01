@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 
 from cv_core.errors import BadRequestError, ServiceUnavailableError
+from cv_core.nba_calendar import EASTERN
 from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp, StreamerResp
@@ -562,7 +563,7 @@ def test_a_used_up_season_cap_blocks_the_pickup_too(harness):
 def test_no_pickup_for_tonight_once_the_first_game_has_started(harness):
     harness.board = swap_board(harness, adds(matchup_used=1))          # the first tip is at 7 PM ET
     harness.pool = pool(pick(99, "Kawhi", value=20.0))
-    tip = svc.EASTERN.localize(datetime.combine(OPENING, time(19, 0)))
+    tip = EASTERN.localize(datetime.combine(OPENING, time(19, 0)))
     harness.now = tip - timedelta(minutes=1)
     assert rows(read()) == [("add_drop", 99, 12)]
     harness.now = tip
@@ -571,6 +572,17 @@ def test_no_pickup_for_tonight_once_the_first_game_has_started(harness):
 
     harness.board = swap_board(harness, adds(matchup_used=7))          # none left: that is why
     assert read().data.adds_blocked == "Every add this matchup allows is used (7 of 7)"
+
+
+@pytest.mark.unit
+def test_no_move_to_ir_for_tonight_once_the_first_game_has_started(harness):
+    """It would count from tomorrow, and the seat stays his tonight: the fill can't lean on it either."""
+    harness.board = state(full_board())
+    tip = EASTERN.localize(datetime.combine(OPENING, time(19, 0)))
+    for harness.now in (tip - timedelta(minutes=1), tip):
+        read()
+    assert [(a["fill"], a["ir_first_"], a["ir"]) for a in harness.plan_calls] == [
+        ("verdicts", True, "verdicts"), ("verdicts", False, None)]
 
 
 @pytest.mark.unit

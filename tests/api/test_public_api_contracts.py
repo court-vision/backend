@@ -32,6 +32,7 @@ def isolated_limits():
 
 
 @pytest.mark.parametrize("path,module,service,method", [
+    ("/v1/teams/", "nba.nba_team_stats_service", "NBATeamStatsService", "get_all_team_stats"),
     ("/v1/teams/BAD/schedule", "nba.team_schedule_service", "TeamScheduleService", "get_team_schedule"),
     ("/v1/teams/BAD/stats", "nba.nba_team_stats_service", "NBATeamStatsService", "get_team_stats"),
     ("/v1/teams/BAD/roster", "nba.nba_team_roster_service", "NBATeamRosterService", "get_team_roster"),

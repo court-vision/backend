@@ -62,11 +62,12 @@ from schemas.lineup_editor import LineupMoveResult
 from services.moves import automation_settings
 from services.leagues.acquisitions import budget_block
 from services.moves import autonomy, levels
-from services.moves.daily_actions_service import DailyActionsService, open_spots, tipped
+from services.moves.daily_actions_service import DailyActionsService, open_spots
 from services.moves import move_door
 from services.moves.lineup_editor_service import _roster_slots
 from services.leagues.lineup_planner import Move
 from services.moves.move_door import By, RosterWriteRejected, RosterWriteUnavailable, SlotMoves, Transaction
+from services.moves.next_day import tipped
 from services.leagues.providers import get_provider_adapter
 from services.moves.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
 

@@ -22,6 +22,8 @@ from schemas.lineup_editor import (
     ApplyLineupMovesResp,
     LineupPlanResp,
     LineupStateResp,
+    SendLineupsReq,
+    SendLineupsResp,
 )
 from services.leagues import league_reader
 from services.moves.daily_actions_service import DailyActionsService
@@ -53,7 +55,16 @@ async def get_lineup_plan(team: OwnedTeamContext = Depends(get_team_of_any_sport
     return respond(await LineupEditorService.plan_today(team, league_info))
 
 
-@router.post("/{team_id}/lineup/moves", response_model=ApplyLineupMovesResp)
+@router.post("/{team_id}/lineups", response_model=SendLineupsResp)
+async def send_lineups(req: SendLineupsReq, team: OwnedTeamContext = Depends(get_team_of_any_sport)):
+    """Send one or several days' lineups to ESPN, soonest first, each worked out on the board ESPN has by then. The
+    answer says how each day went: a refused day ends the send, and the days before it stay made. When it is the first,
+    it is an error, as for a single day."""
+    league_info = await load_owned_league_info(team)
+    return respond(await LineupEditorService.send_days(team, league_info, req))
+
+
+@router.post("/{team_id}/lineup/moves", response_model=ApplyLineupMovesResp, deprecated=True)
 async def apply_lineup_moves(req: ApplyLineupMovesReq, team: OwnedTeamContext = Depends(get_team_of_any_sport)):
     """Send slot moves to ESPN as one transaction for the board's day (`expected_scoring_period_id`,
     today or later), then return the re-read board."""

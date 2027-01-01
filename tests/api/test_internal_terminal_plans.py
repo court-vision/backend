@@ -17,7 +17,8 @@ from typestry import features
 
 from cv_core.errors import AppError, ServiceUnavailableError
 from schemas.common import ApiStatus
-from schemas.lineup_editor import LineupPlayer
+from schemas.lineup_editor import LineupPlayer, DaySent
+from services.moves import lineup_editor_service
 from services.desks import week_desk as svc
 from services.moves.lineup_editor_service import LineupEditorService, RosterMoveInvalid, RosterStale
 from services.moves.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
@@ -83,7 +84,7 @@ def week(monkeypatch):
         return {"id": "p1", "rows": POOL}
 
     async def league_info(team):
-        return SimpleNamespace(team_name=TEAM_NAME)
+        return SimpleNamespace(team_name=TEAM_NAME, provider="espn")
 
     monkeypatch.setattr(svc, "_week", read)
     monkeypatch.setattr(svc, "_facts", facts)
@@ -149,7 +150,7 @@ def writes(monkeypatch):
     """The three write paths a send makes its write through. `.made` is what each was asked;
     `.fails` an error the next one raises, `.answers` a failure it answers instead; `.verified`
     whether ESPN's read after it shows it."""
-    seen = SimpleNamespace(made=[], fails=None, answers=None, verified=True)
+    seen = SimpleNamespace(made=[], fails=None, answers=None, verified=True, ir_counts_from=None)
 
     def made(kind, req):
         seen.made.append((kind, req.model_dump(exclude_none=True)))
@@ -157,7 +158,8 @@ def writes(monkeypatch):
             raise seen.fails
         if seen.answers is not None:
             return SimpleNamespace(status=seen.answers[0], message=seen.answers[1], data=None)
-        return SimpleNamespace(status=ApiStatus.SUCCESS, message="sent", data=SimpleNamespace(verified=seen.verified))
+        return SimpleNamespace(status=ApiStatus.SUCCESS, message="sent",
+                               data=SimpleNamespace(verified=seen.verified, ir_counts_from=seen.ir_counts_from))
 
     async def lineup(team, league_info, req, **kw):
         return made("lineup", req)
@@ -320,6 +322,13 @@ def test_a_send_plans_again_and_makes_the_fresh_write(authed_client, owned, week
         "expected_scoring_period_id": 61, "roster_version": "v2"})]
     assert week.reads == ["lineup", "lineup"]
     gone(send(authed_client, p["id"]))                          # a send uses its plan up
+
+
+@pytest.mark.api
+def test_a_move_to_ir_in_the_evening_says_from_when_it_counts(authed_client, owned, week, planner, writes):
+    writes.ir_counts_from = "2026-12-24"
+    p = plan(authed_client, SWAP)
+    assert sent(authed_client, p["id"]) == (True, "ESPN has it, and the move to or from IR counts from Thu Dec 24")
 
 
 @pytest.mark.api
@@ -670,12 +679,13 @@ def auto(monkeypatch, planner):
         moves = [SimpleNamespace(player_id=p, to_slot_id=slot) for p, slot in seen.fill]
         return SimpleNamespace(message="planned", data=SimpleNamespace(moves=moves, roster_version=seen.version))
 
-    async def apply_lineup(team, league_info, period, lineup):
+    async def send_day(team, league_info, adapter, ask, as_shown):
+        period = ask.scoring_period_id
         if period in seen.refuse:
             raise seen.refuse[period]
-        seen.lineups.append((period, lineup))
-        data = None if period in seen.has_it else SimpleNamespace(verified=period not in seen.unseen)
-        return SimpleNamespace(status=ApiStatus.SUCCESS, message="sent", data=data)
+        seen.lineups.append((period, {s.player_id: s.to_slot_id for s in ask.slots}))
+        return DaySent(scoring_period_id=period, outcome="had_it" if period in seen.has_it else "sent",
+                          verified=period not in seen.has_it | seen.unseen)
 
     async def cancel(team, pickup_id):
         if pickup_id in seen.refuse:
@@ -685,7 +695,8 @@ def auto(monkeypatch, planner):
 
     seen.unseen = set()
     monkeypatch.setattr(LineupEditorService, "plan_today", staticmethod(plan_today))
-    monkeypatch.setattr(LineupEditorService, "apply_lineup", staticmethod(apply_lineup))
+    monkeypatch.setattr(LineupEditorService, "_send_day", staticmethod(send_day))
+    monkeypatch.setattr(lineup_editor_service, "_writes_lineups", lambda league_info: None)
     monkeypatch.setattr(ScheduledPickupService, "cancel", staticmethod(cancel))
     monkeypatch.setitem(BODY, "boards", [{"roster_version": "v1"}])
     return seen

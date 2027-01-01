@@ -233,6 +233,7 @@ No authentication required. Rate-limited to **100 requests/minute per endpoint p
 | `GET` | `/v1/players/` | List NBA players with optional filters (team, position, name) |
 | `GET` | `/v1/players/search` | Search the complete player dimension by name, NBA ID, or ESPN ID |
 | `GET` | `/v1/players/stats` | Player stats by ESPN ID, NBA ID, or name+team |
+| `GET` | `/v1/players/season` | Every player's team, season averages and injury, in one answer |
 | `GET` | `/v1/players/{player_id}/profile` | Player identity and latest biographical profile snapshot |
 | `GET` | `/v1/players/{player_id}/games` | Recent game log (box scores) |
 | `GET` | `/v1/players/{player_id}/trends` | Performance trends and ownership change |
@@ -241,6 +242,7 @@ No authentication required. Rate-limited to **100 requests/minute per endpoint p
 | `GET` | `/v1/players/{player_id}/ownership` | Fantasy ownership percentage + trend |
 | `GET` | `/v1/games/{game_date}` | NBA games on a specific date (with live overlay for today) |
 | `GET` | `/v1/games/{game_date}/{game_id}` | One game: score by period, score history and every line; a finished game as it stood at the final buzzer |
+| `GET` | `/v1/teams/` | Every NBA team's latest statistics, in one answer |
 | `GET` | `/v1/teams/{team_abbrev}/schedule` | NBA team schedule |
 | `GET` | `/v1/teams/{team_abbrev}/stats` | Latest NBA team statistics |
 | `GET` | `/v1/teams/{team_abbrev}/roster` | Last known season-stat roster, including inactive players |

@@ -5,7 +5,8 @@ After today's first tip ESPN makes an add and drop as tomorrow's business: the p
 plays out today on today's roster, flagged as dropped, and ESPN refuses any other move of him
 ("X has already been flagged as dropped", met by a Dime chip on 2026-12-23). Tomorrow's board
 already leaves him out, so the players on today's board and off tomorrow's are those, and only
-today's board holds any: ESPN makes every other move at once.
+today's board holds any. (A move to IR counts from tomorrow too, services/moves/next_day.py, but ESPN still
+moves that player among today's seats.)
 
 The automations and Dime plan on a board with them held (`held`: locked, as a player whose game has
 started is), so no fill, IR move, late-scratch swap or chip moves them, and Dime's proposals that
@@ -21,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Mapping, Optional
 from cv_core.logging import get_logger
 from schemas.common import FantasyProvider
 from schemas.lineup_editor import LineupState
+from services.moves.next_day import next_day_period
 
 if TYPE_CHECKING:
     from services.leagues.league_reader import LeagueNow
@@ -51,7 +53,6 @@ async def read(team_id: int, league_info: Any, state: LineupState, *,
     Tomorrow's board is read for today's own ESPN team (its id, never a name or SWID match), and a
     board for another team or day, or with nobody on it, names nobody."""
     from services.leagues.providers import get_provider_adapter
-    from services.moves.roster_transaction_service import next_day_period
 
     if getattr(league_info, "provider", None) != FantasyProvider.ESPN or state.future:
         return frozenset()

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Query, Request, Path
 from schemas.player import PlayerStatsResp, PlayerPercentilesResp, PlayerStatusResp, PlayerOwnershipResp
 from schemas.players_list import PlayersListResp
 from schemas.player_games import PlayerGamesResp
+from schemas.player_lines import SeasonPlayersResp
 from schemas.player_trends import PlayerTrendsResp
 from schemas.market import PlayerProjectionResp, SeasonKey
 from schemas.player_profiles import PlayerProfileResp, PlayerSearchResp
@@ -15,6 +16,7 @@ from services.nba.player_profile_service import PlayerProfileService
 from services.nba.player_service import PlayerService, percentile_pool_window
 from services.nba.players_list_service import PlayersListService
 from services.nba.player_games_service import PlayerGamesService
+from services.nba.season_players_service import SeasonPlayersService
 from services.nba.trends_service import TrendsService
 from services.nba.ownership_service import OwnershipService
 from core import public_read_cache as caches
@@ -136,6 +138,22 @@ async def list_players(
         limit=limit,
         offset=offset,
     ))
+
+
+@router.get(
+    "/season",
+    response_model=SeasonPlayersResp,
+    summary="Get every player's season averages",
+    description="Returns every NBA player with a game this season: his team, his averages a game and whether he is hurt, in one answer. Before opening night it is last season's.",
+    responses={
+        200: {"description": "Averages retrieved successfully"},
+        429: {"description": "Rate limit exceeded"},
+    },
+)
+@limiter.limit(PUBLIC_RATE_LIMIT)
+async def get_season_players(request: Request) -> SeasonPlayersResp:
+    """Every player's averages a game this season."""
+    return await serve_cached_envelope(request, caches.PLAYERS_SEASON, caches.key(), SeasonPlayersService.everyone)
 
 
 @router.get(
