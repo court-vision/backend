@@ -52,6 +52,7 @@ from schemas.live_rankings import (
     LiveRankingsPlayer,
     LiveRankingsResp,
 )
+from services.nba.return_days import expected_back
 
 BOARDS = (BOARD_POINTS, BOARD_CATEGORIES)
 
@@ -188,7 +189,7 @@ class LiveRankingsService:
             for rec in Player.select(Player.id, Player.name, Player.position).where(Player.id.in_(list(ids)))
         } if ids else {}
         teams = _teams(ids)
-        back = {hurt.player_id: hurt.expected_return for hurt in PlayerInjury.get_injured_players()}
+        back = expected_back(PlayerInjury.get_injured_players())
 
         places: dict[int, dict[str, LiveBoardPlace]] = {}
         facts: dict[int, DailyRanking] = {}

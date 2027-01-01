@@ -149,14 +149,16 @@ def no_kept_lineups():
 @pytest.fixture(autouse=True)
 def no_live_projection(request, monkeypatch):
     """The Breakouts list and Dime's projection notes read the morning's stored live projection,
-    kept per process (`live_projection.kept`). Outside the database-backed suite a test sees none
+    kept per process (`live_projection.kept`), and the days hurt players return read its notes. Outside the database-backed suite a test sees none
     unless it stubs its own (`live_snapshot` below), so no unit test reaches for a database through
     it; and one test's kept read never answers for the next."""
+    from services.nba import return_days
     from services.numbers import live_projection
 
     live_projection.forget()
     if not request.node.get_closest_marker("integration"):
         monkeypatch.setattr(live_projection, "kept", lambda season, day: None)
+        monkeypatch.setattr(return_days, "_noted", lambda player_ids, today: {})
     yield
     live_projection.forget()
 

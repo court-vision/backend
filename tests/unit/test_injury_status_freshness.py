@@ -79,6 +79,7 @@ def test_no_current_report_is_no_status(current_status):
 
 def test_current_report_carries_its_age(current_status):
     current_status["report"] = SimpleNamespace(
+        player_id=1630578,
         status="Questionable",
         injury_type=None,
         injury_detail=None,

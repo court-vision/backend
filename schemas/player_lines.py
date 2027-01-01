@@ -48,7 +48,7 @@ class SeasonPlayer(PlayerLine):
     team: Optional[str] = None                   # the team his last game was for
     position: Optional[str] = None               # "F-C"
     injury_status: Optional[str] = None
-    expected_return: Optional[date] = None       # the day ESPN expects him back, while he is hurt
+    expected_return: Optional[date] = None       # the day he is expected back, while he is hurt (services/nba/return_days.py)
 
 
 class SeasonPlayersData(ApiModel):

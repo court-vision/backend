@@ -10,6 +10,7 @@ from cv_core.db.models.nba.player_injuries import PlayerInjury
 from db.base import DB_RUNTIME_ERRORS, db_operation
 from schemas.common import ApiStatus
 from schemas.teams import NBATeamRosterResp, NBATeamRosterData, NBATeamRosterPlayer
+from services.nba.return_days import expected_back
 
 
 class NBATeamRosterService:
@@ -59,6 +60,7 @@ class NBATeamRosterService:
                 for injury in PlayerInjury.get_injured_players():
                     if injury.player_id in player_ids:
                         injury_map[injury.player_id] = injury
+            back = expected_back(injury_map.values())
 
             players = []
             for s in season_stats:
@@ -85,7 +87,7 @@ class NBATeamRosterService:
                         fg3_pct=round(fg3_pct, 3) if fg3_pct is not None else None,
                         ft_pct=round(ft_pct, 3) if ft_pct is not None else None,
                         injury_status=hurt.status if hurt else None,
-                        expected_return=hurt.expected_return if hurt else None,
+                        expected_return=back.get(s.player_id),
                     )
                 )
 

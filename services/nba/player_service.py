@@ -17,6 +17,7 @@ from schemas.player import (
 )
 from cv_core.errors import BadRequestError, NotFoundError
 from services.nba.game_context import GameContext
+from services.nba.return_days import expected_back
 from cv_core.nba_calendar import nba_date_et
 from schemas.common import ApiStatus
 from cv_core.db.models.nba.players import Player
@@ -346,6 +347,7 @@ class PlayerService:
                 message="No current injury report",
                 data=None,
             )
+        back = expected_back([injury], today).get(player_id)
         return PlayerStatusResp(
             status=ApiStatus.SUCCESS,
             message="Player status fetched successfully",
@@ -353,7 +355,7 @@ class PlayerService:
                 status=injury.status,
                 injury_type=injury.injury_type,
                 injury_detail=injury.injury_detail,
-                expected_return=str(injury.expected_return) if injury.expected_return else None,
+                expected_return=back.isoformat() if back else None,
                 report_date=str(injury.report_date),
                 report_age_days=(today - injury.report_date).days,
             ),
