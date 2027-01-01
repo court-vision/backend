@@ -48,8 +48,10 @@ def _tested():
         "matchups": [{"matchup": 6, "status": "current", "playoffs": False, "weeks": [6], "start": "2026-11-23",
                       "end": "2026-11-29", "schedule_incomplete": False, "opponent": "Theirs",
                       "opponent_league_team_id": 5,
-                      "before": {"you": 1400.0, "rank": 3, "opponent_score": 1350.0, "win_chance": 0.6},
-                      "after": {"you": 1410.0, "rank": 3, "opponent_score": 1345.0, "win_chance": 0.65}}],
+                      "before": {"you": 1400.0, "rank": 3, "opponent_score": 1350.0, "win_chance": 0.6,
+                                 "partner": 1350.0},
+                      "after": {"you": 1410.0, "rank": 3, "opponent_score": 1345.0, "win_chance": 0.65,
+                                "partner": 1345.0}}],
         "simulations": 10000, "in_playoffs": False, "incomplete_weeks": [], "notes": ["The move counts from Mon Nov 30"],
     }
 
@@ -70,6 +72,9 @@ def test_a_move_is_tested_for_an_owned_team(authed_client, as_user_42, monkeypat
     assert res.status_code == 200
     body = res.json()
     assert body["status"] == "success" and body["data"]["you"]["change"]["regular_season_week"] == 20.0
+    # what the app adds up over the weeks it shows, for both sides
+    (matchup,) = body["data"]["matchups"]
+    assert [matchup[k]["partner"] for k in ("before", "after")] == [1350.0, 1345.0]
     move = seen["move"]
     assert (move.give, move.get, move.add, move.drop, move.partner, seen["league_id"]) == ((11,), (21,), (), (), 5, 1)
 
