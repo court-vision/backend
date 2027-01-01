@@ -314,8 +314,9 @@ class LineupEditorService:
         """Several days' lineups, one after another, soonest first. ESPN carries an edit into the days after it, so a
         day's moves are worked out on the board ESPN has for it once the days before it are made.
 
-        The first day that is refused ends the send: what was made stays made, and the answer says how each day went. So does
-        a send that takes too long (BEGIN_WITHIN_S).
+        The first day that is refused ends the send: what was made stays made, and the answer says how each day went. No day
+        begins after one that ESPN took and hasn't shown yet, since its own board may be the one from before that, nor in
+        a send that has taken too long (BEGIN_WITHIN_S).
         Where nothing was made or left before it, it is refused as a write of one day is, with an error status."""
         adapter = _writes_lineups(league_info)
         days: list[DaySent] = []
@@ -326,6 +327,9 @@ class LineupEditorService:
                 continue
             as_shown = not any(d.outcome == "sent" for d in days)
             try:
+                if days and days[-1].outcome == "sent" and not days[-1].verified:
+                    raise RosterWriteUnavailable(message="ESPN hasn't shown the lineup before this one yet, so we stopped "
+                                                         "here. Send this again in a minute")
                 if time.monotonic() - started > BEGIN_WITHIN_S:
                     raise RosterWriteUnavailable(message="ESPN is slow just now, so we stopped here. Send this again")
                 days.append(await LineupEditorService._send_day(team, league_info, adapter, ask, as_shown))

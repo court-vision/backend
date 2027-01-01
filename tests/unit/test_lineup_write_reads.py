@@ -265,6 +265,16 @@ def test_no_day_begins_once_a_send_has_taken_too_long(world, monkeypatch):
 
 
 @pytest.mark.unit
+def test_no_day_begins_after_one_that_espn_hasnt_shown(world):
+    """The next day's board may be the one from before it, and its moves would be worked out wrong."""
+    world.espn.fail_on_call = 2                       # the read after today's write
+    sent = send(day(TODAY, SWAPPED), day(LATER, START), day(LATER + 1, SWAPPED))
+    assert [(d.outcome, d.verified) for d in sent] == [("sent", False), ("refused", False), ("not_sent", False)]
+    assert sent[1].refusal.status_code == 503 and "Send this again" in sent[1].refusal.message
+    assert [w["scoring_period_id"] for w in world.writes] == [TODAY]
+
+
+@pytest.mark.unit
 def test_a_refused_day_ends_the_send_and_the_days_before_it_stay_made(world):
     sent = send(day(TODAY, SWAPPED), day(LATER, {8: G}), day(LATER + 1, START))
     assert [d.outcome for d in sent] == ["sent", "refused", "not_sent"]

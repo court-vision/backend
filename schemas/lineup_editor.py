@@ -264,7 +264,8 @@ class SendLineupsReq(ApiModel):
 
 
 # sent: made. had_it: ESPN had it so, and nothing was sent. waits: short of a place, and left (`leave_full_days`).
-# refused: not made, with why; it ends the send. not_sent: a day after the one that ended it.
+# refused: not made, or nobody can say (ROSTER_WRITE_UNKNOWN), with why; it ends the send.
+# not_sent: a day after the one that ended it.
 DayOutcome = Literal["sent", "had_it", "waits", "refused", "not_sent"]
 
 
