@@ -54,9 +54,9 @@ def test_a_pitcher_is_worth_something_on_the_days_he_starts(body):
 def test_what_counts_goes_by_the_slot(body):
     """Ohtani pitched on Tuesday too, from a hitter's slot."""
     tuesday = players(body["week"]["days"][1]["your_team"])[OHTANI]
-    pitched = {key for key in SAMPLE.data["roster"][8]["lines"]["1"] if key not in tuesday["stats"]}
-    assert {"outs", "k", "er"} <= pitched and set(tuesday["stats"]) <= set(MLB.stats)
-    assert tuesday["fpts"] < 5
+    assert {"outs", "k", "er"} <= set(SAMPLE.data["roster"][8]["lines"]["1"])
+    assert tuesday["stats"] == {"g": 1, "pa": 4, "ab": 3, "bb": 1}
+    assert tuesday["fpts"] == 1  # the walk
 
 
 def test_the_score_is_what_the_lineup_did_by_espn_s_own_scoring(body):
@@ -80,6 +80,6 @@ def test_a_lineup_as_espn_sets_a_new_league_up(body):
 
 def test_every_player_has_done_only_what_his_team_had_a_game_for():
     for p in [*SAMPLE.data["roster"], *SAMPLE.data["opponents"]]:
-        assert p["team"] in MLB.pro_teams.values()
+        assert p["team"] in MLB.pro_teams.values() and p["slot"] in SAMPLE._eligible(p)
         for day, line in p["lines"].items():
             assert set(line) <= set(MLB.stats) and any(g.game_status > 1 for g in SAMPLE.plays(p, int(day)))
