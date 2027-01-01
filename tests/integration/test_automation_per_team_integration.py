@@ -57,7 +57,7 @@ def _levels(user, teams):
 
 @pytest.fixture
 def seeded(integration_db):
-    db.execute_sql("DELETE FROM usr.account_automation_0049")      # the chain's own run left it empty
+    db.execute_sql("DROP TABLE IF EXISTS usr.account_automation_0049")      # as 0131 leaves it
     me, plain = _user(1), _user(2)
     NotificationPreference.create(user=me.user_id, lineup_alerts_enabled=True, auto_lineup_enabled=True,
                                   late_scratch_level="notify", alert_minutes_before=60)
@@ -70,7 +70,7 @@ def seeded(integration_db):
                               "checkins_on": False})
     theirs = _team(plain, "Plain")
     yield me, plain, (inherits, own, partial), theirs
-    db.execute_sql("DELETE FROM usr.account_automation_0049")
+    db.execute_sql("DROP TABLE IF EXISTS usr.account_automation_0049")
 
 
 def test_0049_is_applied_by_the_chain(integration_db):

@@ -102,12 +102,12 @@ def test_features_reads_every_sport_s_facts():
 
 def test_every_table_has_its_one_writer():
     """In every schema there is, so a new one without its grants fails here by itself, and so does a table made in another
-    way than by a migration. `ops` is moxie's, `stats_s2` holds old names, and `public` is yoyo's."""
+    way than by a migration. `ops` is moxie's, and `public` is yoyo's."""
     writers = as_the_owner("""
         SELECT schemaname || '.' || tablename, schemaname = 'usr',
                string_agg(role, ', ') FILTER (WHERE has_table_privilege(role, format('%%I.%%I', schemaname, tablename), 'INSERT'))
         FROM pg_tables, unnest(ARRAY['backend', 'data_platform', 'features']) role
-        WHERE schemaname NOT IN ('ops', 'stats_s2', 'public', 'information_schema') AND schemaname NOT LIKE 'pg\\_%%'
+        WHERE schemaname NOT IN ('ops', 'public', 'information_schema') AND schemaname NOT LIKE 'pg\\_%%'
           AND tablename <> 'notification_log'
         GROUP BY schemaname, tablename""")
     assert {table.split(".")[0] for table, *_ in writers} >= {"nba", "nfl", "mlb", "league", "usr"}
