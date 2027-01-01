@@ -577,14 +577,14 @@ def dime(h, monkeypatch):
     from services.dime import acting
     d = SimpleNamespace(pilot=SimpleNamespace(team_id=21, user_id=11, ai_rows=["daily_actions"], autopilot=False,
                                               restore=None, paused_at=None, paused_by=None, paused_reason=None),
-                        committed_under=None, asked=[])
+                        committed_under=None, committed_at=None, asked=[])
 
     async def autopilot_row(team_id):
         return d.pilot
 
     async def committed_under(pickup_id):
         d.asked.append(pickup_id)
-        return d.committed_under
+        return d.committed_under, d.committed_at
 
     monkeypatch.setattr(acting, "_autopilot_row", autopilot_row)
     monkeypatch.setattr(acting, "_pickup_committed_under", committed_under)
@@ -641,6 +641,28 @@ def test_a_pickup_an_event_check_in_scheduled_is_skipped_once_late_scratches_lea
     assert (r.outcome, r.reason) == ("skipped", "dime_not_acting")
     assert r.detail == "Late scratches and news aren't at AI on this team any more"
     assert h.txn_calls == [] and h.marked == [] and h.reads == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("pilot", ["none", "paused before", "nothing at AI"])
+def test_a_pickup_the_user_approved_on_an_ask_waits_for_no_automation(h, dime, pilot):
+    arrange_day_before(h)
+    dime.committed_under, dime.committed_at = "ask", NOW - timedelta(hours=6)
+    dime.pilot.ai_rows = []
+    if pilot == "none":
+        dime.pilot = None
+    elif pilot == "paused before":
+        dime.pilot.paused_at = NOW - timedelta(days=3)
+    assert execute(h, row(made_by_autopilot=True)).outcome == "executed"
+
+
+@pytest.mark.unit
+def test_a_pause_since_stops_a_pickup_the_user_approved(h, dime):
+    arrange_day_before(h)
+    dime.committed_under, dime.committed_at = "ask", NOW - timedelta(hours=6)
+    dime.pilot.paused_at = NOW - timedelta(hours=1)
+    r = execute(h, row(made_by_autopilot=True))
+    assert (r.outcome, r.reason) == ("skipped", "dime_paused") and h.txn_calls == []
 
 
 @pytest.mark.unit

@@ -103,6 +103,8 @@ MOVE_ROUTES: Routes = (
     (_DELETE, re.compile(r"/v1/internal/(app/phones|cv/terminals)/\d+")),
     # Dime: a message to it, and a look at a team now. Either is paid for, and may end in a move on a team that is at AI
     (_POST, re.compile(r"/v1/internal/ai/(conversations(/\d+/turns)?|checkins)")),
+    # The one move that Dime may send for its person when an ask's time comes
+    (_PUT, re.compile(r"/v1/internal/ai/asks/\d+/approval")),
     # What was asked for later, what it keeps in mind, and a chat
     (_DELETE, re.compile(r"/v1/internal/ai/(asks|notes|conversations)/\d+")),
     (_POST, re.compile(r"/v1/internal/ai/notes")),

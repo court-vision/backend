@@ -219,6 +219,13 @@ class TestTheActionsLog:
         assert run(acting._count_since(team.team_id, since, "blocked", "protected")) == 0
         assert run(acting._count_since(team.team_id, since, "refused")) == 1
         assert run(acting._count_since(team.team_id, _now() + timedelta(minutes=1), "refused")) == 0
+        # The user's own move, which they let Dime send, counts toward none of it
+        _action(team, capability=acting.ASK)
+        _action(team, capability=acting.ASK, outcome="refused", rule="espn_rejected", message="ESPN refused it",
+                created_at=_now() - timedelta(minutes=1))
+        assert run(acting._adds_sent(team.team_id, DAY, DAY)) == 1
+        assert run(acting._count_since(team.team_id, since, "refused")) == 1
+        AutopilotAction.delete().where(AutopilotAction.capability == acting.ASK).execute()
         got = run(acting.actions_of([d.id]))
         assert got[d.id]["outcome"] == "sent" and got[d.id]["at"].endswith("+00:00")
         recent = run(acting._recent(team.team_id, 3))
@@ -274,10 +281,11 @@ class TestTheWrites:
                       drop_name="Anthony Edwards", not_before_at=_now() + timedelta(hours=10), made_by_autopilot=True)
         daily = ScheduledPickup.create(**fields)
         scratch = ScheduledPickup.create(**{**fields, "add_player_id": 99})
+        approved = ScheduledPickup.create(**{**fields, "add_player_id": 96})
         refused = ScheduledPickup.create(**{**fields, "add_player_id": 98})
         unknown = ScheduledPickup.create(**{**fields, "add_player_id": 97})
         for pickup, capability, outcome in ((daily, "daily_actions", "sent"), (scratch, "late_scratch", "sent"),
-                                            (refused, "late_scratch", "refused")):
+                                            (approved, acting.ASK, "sent"), (refused, "late_scratch", "refused")):
             p = _proposal(team, conv, kind="scheduled", state="sent", pickup_id=pickup.id)
             _action(team, checkin_id=checkin_id, proposal_id=p.id, kind="scheduled", capability=capability,
                     outcome=outcome)
@@ -285,8 +293,10 @@ class TestTheWrites:
         cancel = _proposal(team, conv, kind="cancel_pickup", state="sent", pickup_id=unknown.id,
                            action={"pickup_id": unknown.id})
         _action(team, checkin_id=checkin_id, proposal_id=cancel.id, kind="cancel_pickup", capability="late_scratch")
-        got = [run(acting._pickup_committed_under(r.id)) for r in (daily, scratch, refused, unknown)]
-        assert got == ["daily_actions", "late_scratch", None, None]
+        got = [run(acting._pickup_committed_under(r.id)) for r in (daily, scratch, approved, refused, unknown)]
+        assert [under for under, _ in got] == ["daily_actions", "late_scratch", "ask", None, None]
+        # And when, which is what a pause is held against for one the user approved
+        assert [at is not None for _, at in got] == [True, True, True, False, False]
 
     def test_a_pickup_says_whether_dime_scheduled_it(self, team):
         fields = dict(user=team.user_id_id, team=team.team_id, scoring_period_id=21, nba_date=DAY + timedelta(days=1),

@@ -14,6 +14,7 @@ from api.deps import UserContext, get_db_user
 from core.event_stream import events_of
 from schemas.ai import (
     AI_TURN_EVENTS,
+    AiAskApprovalReq,
     AiAskResp,
     AiAsksResp,
     AiAutopilotReq,
@@ -469,6 +470,30 @@ async def cancel_ask(
 ) -> AiAskResp:
     data = await AgentService.cancel_ask(user.user_id, ask_id)
     return AiAskResp(status=ApiStatus.SUCCESS, message="Ask cancelled", data=data)
+
+
+@router.put(
+    "/asks/{ask_id}/approval",
+    response_model=AiAskResp,
+    summary="Let Dime send the move an ask names, or take that back",
+    description=(
+        "While the ask waits. Once approved, Dime sends that very move itself when the ask runs and what the user "
+        "asked holds, whatever the team's automations say. Any other move, and this one unapproved, waits as a chip."
+    ),
+    responses={
+        **_AGENT_ERRORS,
+        404: {"description": "No such ask for this caller (AI_ASK_NOT_FOUND)"},
+        409: {"description": "It names no move (AI_ASK_NO_MOVE), or it ran or closed already (AI_ASK_CLOSED)"},
+    },
+)
+async def approve_ask(
+    req: AiAskApprovalReq,
+    ask_id: int = Path(..., gt=0),
+    user: UserContext = Depends(get_db_user),
+) -> AiAskResp:
+    data = await AgentService.approve_ask(user.user_id, ask_id, req.approved)
+    return AiAskResp(status=ApiStatus.SUCCESS, message="Dime may send it" if req.approved else "Approval taken back",
+                     data=data)
 
 
 @router.get(

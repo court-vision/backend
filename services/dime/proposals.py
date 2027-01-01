@@ -320,15 +320,19 @@ def dow(d: date) -> str:
     return d.strftime("%a")
 
 
+def move_words(add_name: Optional[str], drop_name: Optional[str]) -> str:
+    """An add, a drop or both, in plain words."""
+    if add_name and drop_name:
+        return f"Add {add_name}, drop {drop_name}"
+    if add_name:
+        return f"Add {add_name} into an open roster spot"
+    return f"Drop {drop_name}"
+
+
 def summary_of(kind: str, add_name: Optional[str], drop_name: Optional[str], nba_date: date,
                shadow: bool = False) -> str:
     """What will happen, in plain words, as the chip says it (a shadow one: what would have)."""
-    if add_name and drop_name:
-        move = f"Add {add_name}, drop {drop_name}"
-    elif add_name:
-        move = f"Add {add_name} into an open roster spot"
-    else:
-        move = f"Drop {drop_name}"
+    move = move_words(add_name, drop_name)
     when = "today" if kind == TRANSACTION else f"{dow(nba_date)} {nba_date.month}/{nba_date.day}"
     if shadow:
         return f"{move}, {when}. {SHADOW_WORDS}"
@@ -637,10 +641,12 @@ def _day_label(d: date) -> str:
 
 
 async def _problems(team: Any, league_info: LeagueInfo, state: LineupState, kind: str,
-                    add: Optional[_Who], drop: Optional[_Who], nba_date: date) -> list[str]:
+                    add: Optional[_Who], drop: Optional[_Who], nba_date: date, *, later: bool = False) -> list[str]:
     """Why the move can't be made as it stands, in the order the Week desk would find them;
     [] when it can. The roster transaction's own checks first (the pool, the board), then the
-    desk's guards, then the roster's room and the league's add limits."""
+    desk's guards, then the roster's room and the league's add limits. `later`: it is made at a time
+    still to come, whatever its day (an ask's move, services/dime/ask_moves.py), so who is locked or on
+    waivers this minute says nothing about it."""
     problems: list[str] = []
     if not state.can_write:
         problems.append(f"Roster changes are blocked for this team ({state.write_blocked_reason or 'unknown reason'}).")
@@ -658,7 +664,8 @@ async def _problems(team: Any, league_info: LeagueInfo, state: LineupState, kind
         problems.append(roster_protection.dime_words(drop.name) + ".")
     try:
         await RosterTransactionService._validate(league_info, state, add.espn_id if add else None,
-                                                 drop.espn_id if drop else None, for_future_day=kind == SCHEDULED)
+                                                 drop.espn_id if drop else None,
+                                                 for_future_day=later or kind == SCHEDULED)
     except RosterTransactionInvalid as exc:
         problems.append(exc.message)
     if drop is not None:
@@ -703,6 +710,32 @@ async def _board(team: Any, league_info: LeagueInfo, scoring_period_id: Optional
 
 
 # ------------------------------- propose_move ------------------------------- #
+
+
+async def who_moves(state: LineupState, add_id: Optional[int], drop_id: Optional[int]
+                    ) -> tuple[Optional[_Who], Optional[_Who]]:
+    """Who a move adds and who it drops: NBA ids in, ESPN ids resolved here and never shown to the model.
+    Refuses an add Court Vision has no ESPN id for, and a drop who isn't on the board."""
+    wanted = [pid for pid in (add_id, drop_id) if pid is not None]
+    identities = await run_db("ai.identities", _identities, wanted)
+    missing = [pid for pid in wanted if pid not in identities]
+    if missing:
+        raise AppError("PLAYER_NOT_FOUND", f"No NBA player with id {missing[0]}")
+    add: Optional[_Who] = None
+    drop: Optional[_Who] = None
+    if add_id is not None:
+        who = identities[add_id]
+        if who.espn_id is None:
+            raise AppError("AI_PROPOSAL_INVALID", f"Court Vision has no ESPN id for {who.name}, so he can't be added")
+        add = _Who(who.espn_id, who.nba_id, who.name, who.team)
+    if drop_id is not None:
+        who = identities[drop_id]
+        held = next((p for p in state.players if p.nba_player_id == drop_id), None) or \
+            next((p for p in state.players if who.espn_id is not None and p.player_id == who.espn_id), None)
+        if held is None:
+            raise AppError("AI_PROPOSAL_INVALID", f"{who.name} is not on the roster")
+        drop = _Who(held.player_id, who.nba_id, held.name, held.team or who.team)
+    return add, drop
 
 
 def _auto_lineup(user_id: int, team_id: int) -> bool:
@@ -765,28 +798,7 @@ async def propose_move(user_id: int, conversation_id: int, team: Any, league_inf
     nba_date = start + timedelta(days=day)
     scoring_period_id = state.scoring_period_id + (nba_date - date.fromisoformat(state.nba_date)).days
 
-    # Who: NBA ids in, ESPN ids resolved here and never shown to the model
-    wanted = [pid for pid in (args.add, args.drop) if pid is not None]
-    identities = await run_db("ai.identities", _identities, wanted)
-    missing = [pid for pid in wanted if pid not in identities]
-    if missing:
-        raise AppError("PLAYER_NOT_FOUND", f"No NBA player with id {missing[0]}")
-    on_board = {p.nba_player_id: p for p in state.players if p.nba_player_id is not None}
-    by_espn = {p.player_id: p for p in state.players}
-    add: Optional[_Who] = None
-    drop: Optional[_Who] = None
-    if args.add is not None:
-        who = identities[args.add]
-        if who.espn_id is None:
-            raise AppError("AI_PROPOSAL_INVALID", f"Court Vision has no ESPN id for {who.name}, so he can't be added")
-        add = _Who(who.espn_id, who.nba_id, who.name, who.team)
-    if args.drop is not None:
-        who = identities[args.drop]
-        held = on_board.get(args.drop) or (by_espn.get(who.espn_id) if who.espn_id is not None else None)
-        if held is None:
-            raise AppError("AI_PROPOSAL_INVALID", f"{who.name} is not on the roster")
-        drop = _Who(held.player_id, who.nba_id, held.name, held.team or who.team)
-
+    add, drop = await who_moves(state, args.add, args.drop)
     problems = await _problems(team, league_info, state, kind, add, drop, nba_date)
     if problems:
         raise AppError("AI_PROPOSAL_INVALID", problems[0])

@@ -68,6 +68,7 @@ def test_what_the_app_reads_is_open_to_every_key(method, path, may_move):
     ("DELETE", "/v1/internal/ai/conversations/7"),
     ("POST", "/v1/internal/ai/checkins"),
     ("DELETE", "/v1/internal/ai/asks/7"),
+    ("PUT", "/v1/internal/ai/asks/7/approval"),
     ("POST", "/v1/internal/ai/notes"),
     ("PATCH", "/v1/internal/ai/notes/7"),
     ("DELETE", "/v1/internal/ai/notes/7"),

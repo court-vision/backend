@@ -313,6 +313,11 @@ class AgentService:
         ensure_access(user_id)
         return AiAskView(**await asks.cancel(user_id, ask_id))
 
+    @staticmethod
+    async def approve_ask(user_id: int, ask_id: int, approved: bool) -> AiAskView:
+        ensure_access(user_id)
+        return AiAskView(**await asks.approve(user_id, ask_id, approved))
+
     # ---- the account's AI features (services/dime/ai_settings.py) ----
 
     @staticmethod

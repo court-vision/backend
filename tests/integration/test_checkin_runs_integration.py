@@ -457,7 +457,7 @@ def test_a_pickup_dime_scheduled_before_the_run_died_is_sent_and_counted(first_r
     chip, other = AiProposal.get_by_id(chip.id), AiProposal.get_by_id(other.id)
     assert (chip.state, chip.pickup_id) == ("sent", pickup_id) and first_run.adds() == 1
     assert (other.state, other.pickup_id) == ("proposed", None)
-    assert asyncio.run(acting._pickup_committed_under(pickup_id)) == "daily_actions"
+    assert asyncio.run(acting._pickup_committed_under(pickup_id))[0] == "daily_actions"
 
 
 def test_a_pickup_still_on_its_way_to_be_stored_never_is(first_run, turns, handed):

@@ -24,6 +24,10 @@ on Restate, keyed by the team, stores and cancels them, holds a timer for the ne
 team waits for it (one at a time per team, as every check-in): that check-in's end tells the object to
 look again, and if the word is lost (its process died) the object looks at the check-in's stale time.
 One still waiting an hour past its time is missed.
+
+An ask may carry one move, the one the user named (`move`; services/dime/ask_moves.py), and the user may let Dime
+send it with a press on the desk (`approve`). Then Dime sends that move itself when the ask runs, whatever the
+team's automations say, and still no other.
 """
 
 from __future__ import annotations
@@ -39,10 +43,12 @@ from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from db.base import db, db_operation
-from db.models.autopilot import AiAsk, AiCheckin
+from db.models.autopilot import AiAsk, AiCheckin, Autopilot
 from cv_core.db.models.teams import Team
 from schemas.flows import ScheduleAsk
 from services.clients import flows_client
+from services.dime import ask_moves
+from services.dime.ask_moves import AskMoveInput
 
 log = get_logger("ai.asks")
 
@@ -88,6 +94,7 @@ class ScheduleAskInput(BaseModel):
     team_id: int = Field(..., gt=0, lt=2**31)
     at: datetime
     what: str = Field(..., min_length=3, max_length=WHAT_MAX)
+    move: Optional[AskMoveInput] = None
 
     @field_validator("what")
     @classmethod
@@ -121,9 +128,11 @@ SCHEDULE_ASK: dict[str, Any] = {
         "(\"at 6:30 tonight check whether he plays\", \"Saturday morning find me a stream for Sunday\"); what "
         "they want now, you do now. at: when, in Eastern time (2026-11-22T18:30, or with an offset). what: what "
         "to do, complete enough to act on alone, since you won't have this chat then: name the team's players, "
-        "the condition and what to do either way. Each ask runs one of your turns on the check-ins budget. When "
-        "it runs, a change on an automation at AI on the team is sent as in a check-in, and anything else is "
-        "a chip the user sends. Tell the user the time back in Eastern. A team holds 10 asks waiting at most. "
+        "the condition and what to do either way. move: the one move it comes down to, when the user "
+        "named the players; two moves are two asks. Each ask runs one of your turns on the check-ins budget. When "
+        "it runs, a change on an automation at AI on the team is sent as in a check-in, and so is the `move` once the "
+        "user has let you; anything else is a chip the user sends. Tell the user the time back in Eastern, with ET "
+        "after it every time you write it, and do what the answer's `note` says. A team holds 10 asks waiting at most. "
         "Only in the user's own turn, never in a check-in."
     ),
     "input_schema": {
@@ -134,6 +143,7 @@ SCHEDULE_ASK: dict[str, Any] = {
                    "description": "When to do it, Eastern: 2026-11-22T18:30 (or 2026-11-22T18:30:00-05:00)"},
             "what": {"type": "string", "minLength": 3, "maxLength": WHAT_MAX,
                      "description": "What to do, in a sentence or two, complete on its own"},
+            "move": ask_moves.SCHEMA,
         },
         "required": ["team_id", "at", "what"],
         "additionalProperties": False,
@@ -167,8 +177,11 @@ ASK_TOOL_NAMES = frozenset(t["name"] for t in ASK_TOOLS)
 
 
 def _joined():
-    return (AiAsk.select(AiAsk, AiCheckin)
-            .join(AiCheckin, JOIN.LEFT_OUTER, on=(AiAsk.checkin_id == AiCheckin.id), attr="ci"))
+    """The asks, each with the check-in that ran it (`ci`) and its team's automations (`pilot`)."""
+    return (AiAsk.select(AiAsk, AiCheckin, Autopilot)
+            .join(AiCheckin, JOIN.LEFT_OUTER, on=(AiAsk.checkin_id == AiCheckin.id), attr="ci")
+            .switch(AiAsk)
+            .join(Autopilot, JOIN.LEFT_OUTER, on=(AiAsk.team_id == Autopilot.team_id), attr="pilot"))
 
 
 def _checkin_of(row: AiAsk) -> Optional[AiCheckin]:
@@ -216,6 +229,20 @@ def close(ask_id: int, state: str, reason: Optional[str], now: datetime) -> bool
             .where(AiAsk.id == ask_id, AiAsk.state == PENDING).execute()) > 0
 
 
+@db_operation("ai.ask_set_move")
+def _set_move(ask_id: int, move: dict[str, Any], now: datetime) -> bool:
+    """The move a waiting ask carries, put on it once, as it is saved: what the user approves never changes."""
+    return (AiAsk.update(move=move, updated_at=now)
+            .where(AiAsk.id == ask_id, AiAsk.state == PENDING, AiAsk.move.is_null(True)).execute()) > 0
+
+
+@db_operation("ai.ask_approve")
+def _set_approval(ask_id: int, approved_at: Optional[datetime], now: datetime) -> bool:
+    """The user lets Dime send the ask's move (or no longer does): only while it waits."""
+    return (AiAsk.update(approved_at=approved_at, updated_at=now)
+            .where(AiAsk.id == ask_id, AiAsk.state == PENDING, AiAsk.move.is_null(False)).execute()) > 0
+
+
 @db_operation("ai.ask_take")
 def take(ask_id: int, checkin_id: int, now: datetime) -> bool:
     """The check-in that runs the ask takes it (checkins._start): one conditional write, so a cancel or
@@ -246,8 +273,8 @@ def _of_team(user_id: int, team_id: int, since: datetime) -> tuple[list[AiAsk], 
 def _of_day(user_id: int, team_id: int, start: datetime, end: datetime) -> list[AiAsk]:
     """The team's asks due in [start, end) that never ran (waiting, cancelled, missed, ...): the ones
     that ran are their check-ins."""
-    return list(AiAsk.select().where(AiAsk.user_id == user_id, AiAsk.team_id == team_id, AiAsk.due_at >= start,
-                                     AiAsk.due_at < end, AiAsk.state != STARTED)
+    return list(_joined().where(AiAsk.user_id == user_id, AiAsk.team_id == team_id, AiAsk.due_at >= start,
+                                AiAsk.due_at < end, AiAsk.state != STARTED)
                 .order_by(AiAsk.due_at, AiAsk.id))
 
 
@@ -292,7 +319,16 @@ def view(row: AiAsk, checkin: Optional[AiCheckin] = None) -> dict[str, Any]:
         "asked_in": row.conversation_id_id,
         "checkin_id": row.checkin_id_id,
         "conversation_id": ci.conversation_id_id if ci is not None else None,
+        "move": _move_view(row),
     }
+
+
+def _move_view(row: AiAsk) -> Optional[dict[str, Any]]:
+    """The move the ask carries, as the desk shows it (an `AiAskMove`)."""
+    if not row.move:
+        return None
+    return {"summary": ask_moves.summary(row.move), "date": row.move["date"], "approved": row.approved_at is not None,
+            "automatic": ask_moves.automatic(row.move, getattr(row, "pilot", None))}
 
 
 def block_of(v: dict[str, Any]) -> dict[str, Any]:
@@ -300,15 +336,19 @@ def block_of(v: dict[str, Any]) -> dict[str, Any]:
     stored with the turn."""
     return {"ask_id": v["ask_id"], "team_id": v["team_id"], "what": v["what"], "due_at": v["due_at"].isoformat(),
             "state": v["state"], "reason": v["reason"], "checkin_id": v["checkin_id"],
-            "conversation_id": v["conversation_id"]}
+            "conversation_id": v["conversation_id"], "move": v["move"]}
 
 
 def _for_model(v: dict[str, Any]) -> dict[str, Any]:
-    return {"ask_id": v["ask_id"], "team_id": v["team_id"], "at_et": et_words(v["due_at"]), "what": v["what"],
-            "state": v["state"]}
+    out = {"ask_id": v["ask_id"], "team_id": v["team_id"], "at_et": f"{et_words(v['due_at'])} ET", "what": v["what"],
+           "state": v["state"]}
+    return {**out, "move": v["move"]} if v["move"] is not None else out
 
 
 # ------------------------------- what Dime calls ------------------------------- #
+
+NEEDS_THE_PRESS = ("The user hasn't approved the move yet. Tell them to press \"Let Dime send it\" under this ask on the "
+                   "AI desk, and that without it the move waits for them as a chip at that time")
 
 
 def _user_turn_only(checkin_id: Optional[int], what: str) -> None:
@@ -316,10 +356,11 @@ def _user_turn_only(checkin_id: Optional[int], what: str) -> None:
         raise AppError("AI_ASK_NOT_HERE", f"Only the user {what} an ask, in their own turn; this is a check-in")
 
 
-async def schedule(user_id: int, conversation_id: Optional[int], checkin_id: Optional[int], team_id: int,
-                   args: ScheduleAskInput, now: Optional[datetime] = None) -> dict[str, Any]:
-    """Save the ask (the caller checked the team is the user's). Returns the model's view, with the chat's
-    block under `ASK_KEY`."""
+async def schedule(user_id: int, conversation_id: Optional[int], checkin_id: Optional[int], team: Any,
+                   args: ScheduleAskInput, league_info: Any = None, now: Optional[datetime] = None) -> dict[str, Any]:
+    """Save the ask (the caller checked the team is the user's, and read its league for one with a move).
+    Returns the model's view, with the chat's block under `ASK_KEY`."""
+    team_id = team.team_id
     _user_turn_only(checkin_id, "saves")
     if conversation_id is None:
         raise AppError("AI_NO_CONVERSATION", "An ask can only be saved inside a conversation")
@@ -333,6 +374,7 @@ async def schedule(user_id: int, conversation_id: Optional[int], checkin_id: Opt
                                          "or pick a later time")
     if at > now + AHEAD:
         raise AppError("AI_ASK_INVALID", "An ask can be at most two weeks ahead")
+    move = await ask_moves.check(team, league_info, args.move, at) if args.move is not None else None
     from services.steps import ask_flow
     row = await ask_flow.schedule(ScheduleAsk(ask_id=await _next_id(), user_id=user_id, team_id=team_id,
                                               conversation_id=conversation_id, what=args.what, due_at=at,
@@ -340,9 +382,13 @@ async def schedule(user_id: int, conversation_id: Optional[int], checkin_id: Opt
     if row is None:
         raise AppError("AI_ASK_LIMIT", f"This team already has {PER_TEAM} asks waiting: the user can cancel one "
                                        "on the AI desk, or you can with cancel_ask")
+    # Not in the flow's message: one cut off in between leaves an ask with no move, which is a chip at its time
+    if move is not None and await _set_move(row.id, move, now):
+        row.move = move
     v = view(row)
-    log.info("ai_ask_saved", ask_id=row.id, team_id=team_id, due_at=at.isoformat())
-    return {**_for_model(v), "saved": True, "now_et": et_words(now), ASK_KEY: block_of(v)}
+    log.info("ai_ask_saved", ask_id=row.id, team_id=team_id, due_at=at.isoformat(), move=v["move"] is not None)
+    out = {**_for_model(v), "saved": True, "now_et": f"{et_words(now)} ET", ASK_KEY: block_of(v)}
+    return {**out, "note": NEEDS_THE_PRESS} if v["move"] is not None and not v["move"]["automatic"] else out
 
 
 async def cancel_from_chat(user_id: int, checkin_id: Optional[int], team_id: int,
@@ -386,6 +432,22 @@ async def cancel(user_id: int, ask_id: int) -> dict[str, Any]:
     if row is None:
         raise NotFoundError("AI_ASK_NOT_FOUND", "Ask not found")
     return await _cancel(row)
+
+
+async def approve(user_id: int, ask_id: int, approved: bool, now: Optional[datetime] = None) -> dict[str, Any]:
+    """The user lets Dime send the move their ask names, or takes that back, while the ask waits."""
+    now = now or _now()
+    row = await get(ask_id, user_id)
+    if row is None:
+        raise NotFoundError("AI_ASK_NOT_FOUND", "Ask not found")
+    if not row.move:
+        raise ConflictError("AI_ASK_NO_MOVE", "That ask names no move, so there is nothing to approve")
+    if not await _set_approval(ask_id, now if approved else None, now):
+        fresh = await get(ask_id) or row
+        raise ConflictError("AI_ASK_CLOSED", f"That ask is {state_of(fresh, _checkin_of(fresh))} already, so this "
+                                             "changes nothing")
+    log.info("ai_ask_approved", ask_id=ask_id, team_id=row.team_id_id, approved=approved)
+    return view(await get(ask_id) or row)
 
 
 async def of_day(user_id: int, team_id: int, start: datetime, end: datetime) -> list[dict[str, Any]]:

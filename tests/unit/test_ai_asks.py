@@ -45,10 +45,17 @@ class TestInput:
 
 def _row(**kw):
     base = dict(id=4, team_id_id=22, user_id_id=42, what="Start Herb Jones if Embiid sits", state="pending",
-                reason=None, conversation_id_id=31, checkin_id_id=None,
+                reason=None, conversation_id_id=31, checkin_id_id=None, move=None, approved_at=None,
                 due_at=datetime(2026, 11, 22, 23, 30, tzinfo=timezone.utc),
                 created_at=datetime(2026, 11, 22, 18, 0, tzinfo=timezone.utc))
     return SimpleNamespace(**{**base, **kw})
+
+
+MOVE = {"kind": "transaction", "date": "2026-11-22", "moves": [],
+        "add": {"espn_id": 6450, "nba_player_id": 202695, "name": "Kawhi Leonard", "team": "LAC"},
+        "drop": {"espn_id": 4594268, "nba_player_id": 1630162, "name": "Anthony Edwards", "team": "MIN"}}
+NAMED = "Add Kawhi Leonard, drop Anthony Edwards, for Sun 11/22"
+CALL = "propose_move for day 6 (2026-11-22) with add 202695 (Kawhi Leonard) and drop 1630162 (Anthony Edwards)"
 
 
 class TestViews:
@@ -67,7 +74,23 @@ class TestViews:
         assert block["due_at"] == "2026-11-22T23:30:00+00:00"
         assert (block["state"], block["checkin_id"], block["conversation_id"]) == ("done", 9, 77)
         as_said("block", {"type": "ask", "id": "a1", **block})
-        assert view["asked_in"] == 31
+        assert view["asked_in"] == 31 and view["move"] is None
+
+    def test_a_named_move_shows_what_it_is_and_whether_dime_may_send_it(self):
+        waits = asks.view(_row(move=MOVE, pilot=None))["move"]
+        assert waits == {"summary": "Add Kawhi Leonard, drop Anthony Edwards, for Sun 11/22", "date": "2026-11-22",
+                         "approved": False, "automatic": False}
+        as_said("block", {"type": "ask", "id": "a1", **asks.block_of(asks.view(_row(move=MOVE)))})
+        assert asks.view(_row(move=MOVE, approved_at=NOW))["move"]["approved"] is True
+        # An automation at AI sends it as it is, so there is nothing to ask the user
+        at_ai = SimpleNamespace(ai_rows=["daily_actions"], autopilot=False, paused_at=None)
+        assert asks.view(_row(move=MOVE, pilot=at_ai))["move"]["automatic"] is True
+        at_ai.paused_at = NOW
+        assert asks.view(_row(move=MOVE, pilot=at_ai))["move"]["automatic"] is False
+
+    def test_dime_is_told_every_time_with_its_zone(self):
+        said = asks._for_model(asks.view(_row()))
+        assert said["at_et"] == "Sun Nov 22, 6:30 PM ET" and "move" not in said
 
 
 class TestBrief:
@@ -86,6 +109,29 @@ class TestBrief:
         assert "late scratches" not in text
         only_late = checkins.ask_brief(22, "Swap him", at, at, ["late_scratch"])
         assert "No automation is at AI on this team" in only_late
+
+    def test_a_move_the_user_approved_is_sent_or_held_and_never_weighed_again(self):
+        text = self._named(approved=True)
+        assert "you send nothing yourself but the move they approved, below: anything else you propose is a chip" in text
+        assert f"- The user named the move and approved it: {NAMED}. You send it yourself" in text
+        assert "don't weigh it again, and put no other in its place" in text and f"call {CALL}, and log it" in text
+        assert "If it doesn't hold, or you can't tell, log a hold" in text
+        assert "run your playbook's checks" not in text
+
+    def test_a_named_move_without_the_approval_waits_for_the_user(self):
+        text = self._named()
+        assert "so you send nothing yourself: what you propose is a chip" in text and "approved it" not in text
+        assert f"The user named the move: {NAMED}." in text
+        assert "citing the chip, which waits for them: they haven't let you send it. If it doesn't" in text
+
+    def test_an_automation_at_ai_sends_the_named_move_without_an_approval(self):
+        text = self._named(["daily_actions"], automatic=True)
+        assert "What you do yourself on this team: daily actions" in text and "haven't let you" not in text
+
+    @staticmethod
+    def _named(acting=(), **kw):
+        at = datetime(2026, 11, 22, 23, 30, tzinfo=timezone.utc)
+        return checkins.ask_brief(22, "Add Kawhi if he isn't out", at, at, list(acting), move=NAMED, call=CALL, **kw)
 
 
 @pytest.fixture

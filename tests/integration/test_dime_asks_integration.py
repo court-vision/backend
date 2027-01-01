@@ -8,6 +8,9 @@ refused budget skips it), its conversation titled with the ask, its brief the us
 proposals live. One past its hour of grace is missed; one cancelled as it starts leaves no check-in.
 The timeline shows the day's waiting asks and the ask beside the check-in that ran it, and a chat's
 ask block reads as the ask stands now.
+
+An ask may carry one move, checked as it is saved, which the user lets Dime send (migration 0131): the run
+then sends that very move and no other, whatever the team's automations say.
 """
 
 import asyncio
@@ -16,20 +19,24 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
+from peewee import IntegrityError
 
 from cv_core.errors import ConflictError, NotFoundError
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
-from db.models.ai_conversations import AiConversation, AiSpend
-from db.models.autopilot import AiAsk, AiCheckin
+from db.models.ai_conversations import AiConversation, AiProposal, AiSpend
+from db.models.autopilot import AiAsk, AiCheckin, AiDecision, Autopilot, AutopilotAction
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.flows import CancelAsk, ScheduleAsk
 from services.steps import ask_flow, checkin_flow
 from services.clients import flows_client
-from services.dime import agent, asks, checkins, conversations, spend, timeline, tools
+from services.leagues.owned_teams import OwnedTeamContext
+from services.moves import roster_protection
+from services.dime import acting, agent, ask_moves, asks, checkins, conversations, proposals, spend, timeline, tools
+from tests.unit.test_ai_proposals import board, state
 
 pytestmark = [pytest.mark.integration]
 
@@ -129,7 +136,8 @@ class TestSaving:
         block = data[asks.ASK_KEY]
         assert block["state"] == "pending" and block["what"].startswith("Check whether Embiid")
         assert datetime.fromisoformat(block["due_at"]) == row.due_at
-        assert data["at_et"] == asks.et_words(row.due_at) and data["saved"] is True
+        assert data["at_et"] == f"{asks.et_words(row.due_at)} ET" and data["saved"] is True
+        assert block["move"] is None and "move" not in data and "note" not in data
 
     def test_refused_in_a_check_in_in_the_past_too_far_ahead_or_past_ten_waiting(self, mine):
         me, team, chat = mine
@@ -335,6 +343,161 @@ class TestRunning:
         assert calls == [] and AiAsk.get_by_id(ask.id).state == "pending"
 
 
+KAWHI = {"espn_id": 6450, "nba_player_id": 202695, "name": "Kawhi Leonard", "team": "LAC"}
+EDWARDS = {"espn_id": 4594268, "nba_player_id": 1630162, "name": "Anthony Edwards", "team": "MIN"}
+
+
+def _move(**kw):
+    return {"kind": "transaction", "date": checkins.fantasy_day(_now()).isoformat(), "add": KAWHI, "drop": EDWARDS,
+            "moves": [], **kw}
+
+
+class TestTheApprovedMove:
+    """From the chat to ESPN's door, with the model, the board and the door stood in for."""
+
+    @pytest.fixture
+    def league(self, mine, monkeypatch):
+        """The team's league as tools.py and acting.py read it, and what reached ESPN's door."""
+        me, team, _ = mine
+        sent = []
+
+        async def read_team(*args, **kw):
+            return OwnedTeamContext(team.team_id, me.user_id, team.league_info, None, None), None
+
+        async def read_board(*args, **kw):
+            return state(board())
+
+        async def check(team, league_info, args, at):
+            return _move(add={**KAWHI, "nba_player_id": args.add}, drop={**EDWARDS, "nba_player_id": args.drop})
+
+        async def send(team, league_info, row, checkin):
+            sent.append((row.add_name, row.drop_name))
+            return f"Added {row.add_name}, dropped {row.drop_name}", None
+
+        async def no_seed(team_id, user_id):
+            return []
+
+        monkeypatch.setattr(roster_protection, "seed_for", no_seed)     # it reads the league's draft
+        monkeypatch.setattr(tools, "_owned", read_team)
+        monkeypatch.setattr(ask_moves, "check", check)
+        monkeypatch.setattr(acting, "_team", read_team)
+        monkeypatch.setattr(proposals, "_board", read_board)
+        monkeypatch.setattr(acting, "_send", send)
+        monkeypatch.setattr(settings, "roster_writes_enabled", True)
+        return sent
+
+    def _proposes(self, me, team, **kw):
+        """What the model does when the time comes: it proposes a move and logs it as its change."""
+        async def act(turn):
+            fields = dict(user_id=me.user_id, conversation_id=turn.conversation_id, team_id=team.team_id,
+                          kind="transaction", day=1, scoring_period_id=20, nba_date=checkins.fantasy_day(_now()),
+                          add_player_id=KAWHI["espn_id"], add_name="Kawhi Leonard", drop_player_id=EDWARDS["espn_id"],
+                          drop_name="Anthony Edwards", reason="He isn't out", summary="Add Kawhi Leonard, drop Anthony Edwards",
+                          state="proposed", expires_at=_now() + timedelta(hours=8))
+            chip = AiProposal.create(**{**fields, **kw})
+            ctx = tools.ToolContext(user_id=me.user_id, conversation_id=turn.conversation_id, checkin_id=turn.checkin_id,
+                                    checkin_run=turn.checkin_run, live_chips=turn.live_chips)
+            out = await tools.run_tool("log_decision", {"team_id": team.team_id, "area": "adds_drops", "call": "change",
+                                                        "summary": "Add Kawhi Leonard", "reason": "He isn't out",
+                                                        "proposal_id": chip.id}, ctx=ctx, allowed=agent.CHECKIN_ALLOWED)
+            assert not out.is_error, out.content
+        return act
+
+    def _run(self, team):
+        async def go():
+            out = await asks.run_team(team.team_id)
+            await _drain()
+            return out
+        assert _counts(run(go())) == (1, 0, 0)
+
+    def _due(self, ask_id):
+        """The ask's time comes."""
+        AiAsk.update(due_at=_now() - timedelta(minutes=1)).where(AiAsk.id == ask_id).execute()
+
+    def _saved(self, me, team, chat):
+        out = run(tools.run_tool("schedule_ask", {
+            "team_id": team.team_id, "at": (_now() + timedelta(hours=1)).isoformat(), "what": "Add Kawhi if he isn't out",
+            "move": {"add": 202695, "drop": 1630162}}, ctx=_ctx(me, chat), allowed=agent.ALLOWED))
+        assert not out.is_error, out.content
+        return json.loads(out.content)
+
+    def test_the_user_s_press_lets_dime_send_it_and_nothing_is_at_ai(self, mine, league, monkeypatch):
+        me, team, chat = mine
+        data = self._saved(me, team, chat)
+        assert data["note"] == asks.NEEDS_THE_PRESS
+        assert data["move"] == data[asks.ASK_KEY]["move"]
+        assert data["move"]["approved"] is False and data["move"]["summary"].startswith("Add Kawhi Leonard, drop Anthony Edwards, for ")
+        view = run(asks.approve(me.user_id, data["ask_id"], True))
+        assert (view["state"], view["move"]["approved"]) == ("pending", True)
+
+        self._due(data["ask_id"])
+        calls = _fake_turn(monkeypatch, self._proposes(me, team))
+        self._run(team)
+        assert "The user named the move and approved it: Add Kawhi Leonard, drop Anthony Edwards, for " in calls[0].message
+        assert league == [("Kawhi Leonard", "Anthony Edwards")] and Autopilot.select().count() == 0
+        action = AutopilotAction.get()
+        assert (action.capability, action.outcome, action.adds) == ("ask", "sent", 1)
+        assert action.decision_id_id == AiDecision.get().id
+        # What was approved is over with the ask
+        with pytest.raises(ConflictError, match="done already"):
+            run(asks.approve(me.user_id, data["ask_id"], False))
+
+    @pytest.mark.parametrize("case", ["never pressed", "taken back", "another player", "another drop", "no move on it"])
+    def test_anything_else_waits_for_the_user(self, mine, league, monkeypatch, case):
+        me, team, chat = mine
+        ask_id = self._saved(me, team, chat)["ask_id"]
+        if case != "never pressed":
+            run(asks.approve(me.user_id, ask_id, True))
+        if case == "taken back":
+            assert run(asks.approve(me.user_id, ask_id, False))["move"]["approved"] is False
+        if case == "no move on it":
+            AiAsk.update(move=None, approved_at=None).where(AiAsk.id == ask_id).execute()
+        other = {"another player": dict(add_player_id=99, add_name="Somebody Else"),
+                 "another drop": dict(drop_player_id=3112335, drop_name="Nikola Jokic")}.get(case, {})
+        self._due(ask_id)
+        _fake_turn(monkeypatch, self._proposes(me, team, **other))
+        self._run(team)
+        assert league == [] and AutopilotAction.select().count() == 0
+        assert AiProposal.get().state == "proposed" and AiDecision.get().call == "change"
+
+    def test_an_automation_at_ai_sends_it_without_the_press(self, mine, league, monkeypatch):
+        me, team, chat = mine
+        Autopilot.create(team_id=team.team_id, user_id=me.user_id, ai_rows=["daily_actions"])
+        ask_id = self._saved(me, team, chat)["ask_id"]
+        assert [a["move"]["automatic"] for a in run(asks.team_asks(me.user_id, team.team_id))["waiting"]] == [True]
+        self._due(ask_id)
+        _fake_turn(monkeypatch, self._proposes(me, team))
+        self._run(team)
+        assert league == [("Kawhi Leonard", "Anthony Edwards")] and AutopilotAction.get().capability == "daily_actions"
+
+    def test_only_the_user_s_own_waiting_ask_that_names_a_move_is_approved(self, mine):
+        me, team, chat = mine
+        later = _now() + timedelta(hours=1)
+        plain, named = _ask(me, team, chat, later), _ask(me, team, chat, later)
+        AiAsk.update(move=_move()).where(AiAsk.id == named.id).execute()
+        with pytest.raises(ConflictError, match="names no move"):
+            run(asks.approve(me.user_id, plain.id, True))
+        with pytest.raises(NotFoundError):
+            run(asks.approve(_user(2).user_id, named.id, True))
+        run(asks.cancel(me.user_id, named.id))
+        with pytest.raises(ConflictError, match="cancelled already"):
+            run(asks.approve(me.user_id, named.id, True))
+        assert AiAsk.select().where(AiAsk.approved_at.is_null(False)).count() == 0
+
+    def test_a_move_never_changes_once_it_is_on_the_ask(self, mine):
+        me, team, chat = mine
+        ask = _ask(me, team, chat, _now() + timedelta(hours=1))
+        assert run(asks._set_move(ask.id, _move(), _now())) is True
+        assert run(asks._set_move(ask.id, _move(drop=None), _now())) is False
+        assert AiAsk.get_by_id(ask.id).move["drop"] == EDWARDS
+
+    def test_the_database_keeps_an_approval_with_its_move(self, mine):
+        me, team, chat = mine
+        ask = _ask(me, team, chat, _now() + timedelta(hours=1))
+        with pytest.raises(IntegrityError), db.atomic():
+            AiAsk.update(approved_at=_now()).where(AiAsk.id == ask.id).execute()
+
+
 class TestSteps:
     """The Ask object's steps (services/steps/ask_flow.py), as the flows service calls them."""
 
@@ -436,7 +599,7 @@ class TestViews:
         ask = _ask(me, team, chat, _now() + timedelta(hours=1))
         _ask(me, team, chat, _now() + timedelta(hours=2), state="cancelled")
         listed = run(asks.waiting_for_model(team.team_id, me.user_id))
-        assert [a["ask_id"] for a in listed] == [ask.id] and listed[0]["at_et"] == asks.et_words(ask.due_at)
+        assert [a["ask_id"] for a in listed] == [ask.id] and listed[0]["at_et"] == f"{asks.et_words(ask.due_at)} ET"
 
 
 def test_0055_rollback_applies_and_the_forward_file_restores_it(integration_db):
@@ -451,3 +614,19 @@ def test_0055_rollback_applies_and_the_forward_file_restores_it(integration_db):
     check = db.execute_sql("SELECT pg_get_constraintdef(oid) FROM pg_constraint "
                            "WHERE conname = 'ai_checkins_kind_check'").fetchone()[0]
     assert "'ask'" in check and "'event'" in check
+
+
+def test_0131_rollback_applies_and_the_forward_file_restores_it(integration_db):
+    def there():
+        return db.execute_sql("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'usr' "
+                              "AND table_name = 'ai_asks' AND column_name IN ('move', 'approved_at')").fetchone()[0]
+    files = [(Path(MIGRATIONS_DIR) / f"0131__a_move_the_user_approved{end}").read_text() for end in (".rollback.sql", ".sql")]
+    try:
+        db.execute_sql(files[0])
+        assert there() == 0
+    finally:
+        db.execute_sql(files[1])
+    assert there() == 2
+    check = db.execute_sql("SELECT pg_get_constraintdef(oid) FROM pg_constraint "
+                           "WHERE conname = 'autopilot_actions_capability_check'").fetchone()[0]
+    assert "'ask'" in check and "'late_scratch'" in check

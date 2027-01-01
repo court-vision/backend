@@ -160,6 +160,7 @@ DIME = {
     "POST /v1/internal/ai/conversations/{conversation_id}/turns": ({"message": "Who should I drop?"}, "start_turn"),
     "POST /v1/internal/ai/notes": ({"kind": "plan", "text": "Never drop Wembanyama"}, "add_note"),
     "POST /v1/internal/ai/proposals/{proposal_id}/dismiss": (None, "dismiss_proposal"),
+    "PUT /v1/internal/ai/asks/{ask_id}/approval": ({"approved": True}, "approve_ask"),
 }
 DRAFT_MOVES = [
     "DELETE /v1/internal/drafts/{session_id}",
