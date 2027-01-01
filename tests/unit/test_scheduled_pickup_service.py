@@ -573,18 +573,19 @@ def test_room_left_in_the_matchup_sends(h):
 @pytest.fixture
 def dime(h, monkeypatch):
     """Dime acts on adds and drops on team 21, and may: every switch on, the team unpaused, daily actions at AI.
-    `committed_under` is the automation the pickup's chip was committed under (None: no action on record)."""
+    `committed_under` is the automation the pickup's chip was committed under (None: no action on record), and
+    `approved_at` when the user approved it, for one from their ask."""
     from services.dime import acting
     d = SimpleNamespace(pilot=SimpleNamespace(team_id=21, user_id=11, ai_rows=["daily_actions"], autopilot=False,
                                               restore=None, paused_at=None, paused_by=None, paused_reason=None),
-                        committed_under=None, committed_at=None, asked=[])
+                        committed_under=None, approved_at=None, asked=[])
 
     async def autopilot_row(team_id):
         return d.pilot
 
     async def committed_under(pickup_id):
         d.asked.append(pickup_id)
-        return d.committed_under, d.committed_at
+        return d.committed_under, d.approved_at
 
     monkeypatch.setattr(acting, "_autopilot_row", autopilot_row)
     monkeypatch.setattr(acting, "_pickup_committed_under", committed_under)
@@ -647,7 +648,7 @@ def test_a_pickup_an_event_check_in_scheduled_is_skipped_once_late_scratches_lea
 @pytest.mark.parametrize("pilot", ["none", "paused before", "nothing at AI"])
 def test_a_pickup_the_user_approved_on_an_ask_waits_for_no_automation(h, dime, pilot):
     arrange_day_before(h)
-    dime.committed_under, dime.committed_at = "ask", NOW - timedelta(hours=6)
+    dime.committed_under, dime.approved_at = "ask", NOW - timedelta(hours=6)
     dime.pilot.ai_rows = []
     if pilot == "none":
         dime.pilot = None
@@ -659,10 +660,34 @@ def test_a_pickup_the_user_approved_on_an_ask_waits_for_no_automation(h, dime, p
 @pytest.mark.unit
 def test_a_pause_since_stops_a_pickup_the_user_approved(h, dime):
     arrange_day_before(h)
-    dime.committed_under, dime.committed_at = "ask", NOW - timedelta(hours=6)
+    dime.committed_under, dime.approved_at = "ask", NOW - timedelta(hours=6)
     dime.pilot.paused_at = NOW - timedelta(hours=1)
     r = execute(h, row(made_by_autopilot=True))
     assert (r.outcome, r.reason) == ("skipped", "dime_paused") and h.txn_calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("approved", [True, False])
+@pytest.mark.parametrize("why", ["drop_missing", "drop_locked", "drop_protected"])
+def test_a_swap_the_user_approved_never_becomes_an_add_alone(h, dime, protect, why, approved):
+    """They approved this player for that one. Another pickup of Dime's still takes the open seat."""
+    arrange_day_of(h)
+    jokic = player(JOKIC, "Nikola Jokic", UT, game=True)
+    if why == "drop_missing":
+        h.boards[None] = state([jokic], period=3, current=3, nba_date="2026-10-22")
+    elif why == "drop_locked":
+        edwards = player(EDWARDS, "Anthony Edwards", PG, team="MIN", locked=True)
+        h.boards[None] = state([jokic, edwards], period=3, current=3, nba_date="2026-10-22")
+    else:
+        protect({21: [EDWARDS]})
+    if approved:
+        dime.pilot.ai_rows, dime.committed_under, dime.approved_at = [], "ask", NOW - timedelta(hours=6)
+    r = execute(h, row(made_by_autopilot=True))
+    assert r.reason == why
+    if approved:
+        assert r.outcome == "skipped" and h.txn_calls == []
+    else:
+        assert r.outcome == "executed" and h.txn_calls[0]["drop_player_id"] is None
 
 
 @pytest.mark.unit

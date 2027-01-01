@@ -1,6 +1,6 @@
 """
 The one move an ask may carry, and the user's approval of it (usr.ai_asks.move and approved_at, migration
-0131; Backboard row `dime-approved-moves`).
+0132; Backboard row `dime-approved-moves`).
 
 "At 3:30 pick up Ware for Green, but only if he isn't out": the user has settled the move, and only a
 condition is left to look at when the time comes. James, 2027-01-01: "There should some middle ground for
@@ -92,6 +92,10 @@ async def _day(args: AskMoveInput, at: datetime) -> date:
         raise AppError("AI_ASK_INVALID", f"A move made then is too late for {proposals._day_label(args.date or made_on)}")
     if index > (week["end_date"] - start).days:
         raise AppError("AI_ASK_INVALID", "A move made then can only be for a day of the matchup it is made in")
+    if args.slots is None and args.add is None and index != today:
+        # As propose_move has it: what is made for a later day is a scheduled pickup, which needs an add
+        raise AppError("AI_ASK_INVALID", "A drop on its own can only be made on its day, before that day's first game: "
+                                         "time the ask for then, or name the player to add as well")
     return start + timedelta(days=index)
 
 

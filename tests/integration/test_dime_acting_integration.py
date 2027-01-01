@@ -23,7 +23,7 @@ from peewee import IntegrityError
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.ai_conversations import AiProposal
-from db.models.autopilot import AiDecision, AiSettings, Autopilot, AutopilotAction
+from db.models.autopilot import AiAsk, AiDecision, AiSettings, Autopilot, AutopilotAction
 from cv_core.db.models.notifications import NotificationTeamPreference
 from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
@@ -200,6 +200,8 @@ class TestTheActionsLog:
             with pytest.raises(IntegrityError), db.atomic():
                 AutopilotAction.create(**{**dict(team_id=team.team_id, user_id=team.user_id_id, capability="lineup",
                                                  kind="lineup", nba_date=DAY, outcome="sent", message="x"), **bad})
+        with pytest.raises(IntegrityError):                            # only a second action is passed over
+            _action(team, capability="trades")
         # The proposal, decision and check-in may go; the log stays
         AiProposal.delete().where(AiProposal.id == p.id).execute()
         assert AutopilotAction.get_by_id(first.id).proposal_id_id is None
@@ -293,10 +295,39 @@ class TestTheWrites:
         cancel = _proposal(team, conv, kind="cancel_pickup", state="sent", pickup_id=unknown.id,
                            action={"pickup_id": unknown.id})
         _action(team, checkin_id=checkin_id, proposal_id=cancel.id, kind="cancel_pickup", capability="late_scratch")
+        # The ask that check-in ran was approved hours before its action was written down
+        pressed = _now() - timedelta(hours=3)
+        AiAsk.create(user_id=team.user_id_id, team_id=team.team_id, what="Add him if he isn't out", due_at=_now(),
+                     state="started", checkin_id=checkin_id, move={"kind": "transaction"}, approved_at=pressed)
         got = [run(acting._pickup_committed_under(r.id)) for r in (daily, scratch, approved, refused, unknown)]
-        assert [under for under, _ in got] == ["daily_actions", "late_scratch", "ask", None, None]
-        # And when, which is what a pause is held against for one the user approved
-        assert [at is not None for _, at in got] == [True, True, True, False, False]
+        assert got == [("daily_actions", None), ("late_scratch", None), ("ask", pressed), (None, None), (None, None)]
+        assert [run(acting.approved_as_is(r.id)) for r in (daily, approved, unknown)] == [False, True, False]
+
+    def test_a_pause_made_before_the_action_was_recorded_stops_the_approved_pickup(self, team, monkeypatch):
+        """The app stopped between the pickup and its action, the user paused Dime, and the action was written down
+        as the check-in ran again: the pause is still newer than the approval."""
+        monkeypatch.setattr(checkins, "allowed", lambda team_id, user_id: True)
+        monkeypatch.setattr(acting.settings, "ai_enabled", True)
+        monkeypatch.setattr(acting.settings, "autopilot_enabled", True)
+        checkin_id, conv = _checkin(team)
+        pickup = ScheduledPickup.create(user=team.user_id_id, team=team.team_id, scoring_period_id=21,
+                                        nba_date=DAY + timedelta(days=1), add_player_id=6450, add_name="Kawhi Leonard",
+                                        not_before_at=_now() + timedelta(hours=10), made_by_autopilot=True)
+        AiAsk.create(user_id=team.user_id_id, team_id=team.team_id, what="Add him if he isn't out", due_at=_now(),
+                     state="started", checkin_id=checkin_id, move={"kind": "transaction"},
+                     approved_at=_now() - timedelta(hours=3))
+        chip = _proposal(team, conv, kind="scheduled", state="sent", pickup_id=pickup.id)
+        _action(team, checkin_id=checkin_id, proposal_id=chip.id, kind="scheduled", capability=acting.ASK)
+
+        def block(paused_at):
+            Autopilot.update(paused_at=paused_at).where(Autopilot.team_id == team.team_id).execute()
+            return run(acting.pickup_block(team.team_id, team.user_id_id, pickup.id))
+
+        Autopilot.create(team_id=team.team_id, user_id=team.user_id_id)
+        assert block(None) is None
+        assert block(_now() - timedelta(days=1)) is None              # it was paused before the approval
+        assert block(_now() - timedelta(minutes=5)) == (
+            acting.P_PAUSED, "Dime was paused on this team after you approved the move")
 
     def test_a_pickup_says_whether_dime_scheduled_it(self, team):
         fields = dict(user=team.user_id_id, team=team.team_id, scoring_period_id=21, nba_date=DAY + timedelta(days=1),
@@ -318,6 +349,7 @@ def test_0044_rollback_applies_and_the_forward_file_restores_it(team):
     forward = (Path(MIGRATIONS_DIR) / "0044__dime_acting.sql").read_text()
     rollback = (Path(MIGRATIONS_DIR) / "0044__dime_acting.rollback.sql").read_text()
     daily_forward = (Path(MIGRATIONS_DIR) / "0057__daily_actions_level.sql").read_text()
+    ask_forward = (Path(MIGRATIONS_DIR) / "0132__a_move_the_user_approved.sql").read_text()
     RosterMove.create(user=team.user_id_id, team=team.team_id, nba_date=DAY, source="autopilot", kind="lineup",
                       status="applied", moves=[])
     try:
@@ -329,6 +361,7 @@ def test_0044_rollback_applies_and_the_forward_file_restores_it(team):
     finally:
         db.execute_sql(forward)
         db.execute_sql(daily_forward)          # 0057 widened the source CHECK after it ('daily_actions')
+        db.execute_sql(ask_forward)            # and 0132 the capability CHECK ('ask')
     assert {"ai_rows", "autopilot", "restore"} <= _columns("autopilot")
     assert {"memory", "draft_rooms"} <= _columns("ai_settings")
     assert "outcome" in _columns("autopilot_actions") and "made_by_autopilot" in _columns("scheduled_pickups")

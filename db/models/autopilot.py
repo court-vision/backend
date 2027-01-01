@@ -243,7 +243,7 @@ class AiAsk(BaseModel):
     from the chat `conversation_id`. `state` pending | started (it ran as the check-in `checkin_id`,
     of kind ask, whose state says how) | cancelled | missed | skipped | failed (with the `reason`).
     `move` is the one move it comes down to, when the user named it, and `approved_at` when they let
-    Dime send that move itself (migration 0131; services/dime/ask_moves.py)."""
+    Dime send that move itself (migration 0132; services/dime/ask_moves.py)."""
 
     id = BigAutoField(primary_key=True)
     user_id = ForeignKeyField(User, column_name="user_id", on_delete="CASCADE")

@@ -9,7 +9,7 @@ proposals live. One past its hour of grace is missed; one cancelled as it starts
 The timeline shows the day's waiting asks and the ask beside the check-in that ran it, and a chat's
 ask block reads as the ask stands now.
 
-An ask may carry one move, checked as it is saved, which the user lets Dime send (migration 0131): the run
+An ask may carry one move, checked as it is saved, which the user lets Dime send (migration 0132): the run
 then sends that very move and no other, whatever the team's automations say.
 """
 
@@ -616,11 +616,11 @@ def test_0055_rollback_applies_and_the_forward_file_restores_it(integration_db):
     assert "'ask'" in check and "'event'" in check
 
 
-def test_0131_rollback_applies_and_the_forward_file_restores_it(integration_db):
+def test_0132_rollback_applies_and_the_forward_file_restores_it(integration_db):
     def there():
         return db.execute_sql("SELECT count(*) FROM information_schema.columns WHERE table_schema = 'usr' "
                               "AND table_name = 'ai_asks' AND column_name IN ('move', 'approved_at')").fetchone()[0]
-    files = [(Path(MIGRATIONS_DIR) / f"0131__a_move_the_user_approved{end}").read_text() for end in (".rollback.sql", ".sql")]
+    files = [(Path(MIGRATIONS_DIR) / f"0132__a_move_the_user_approved{end}").read_text() for end in (".rollback.sql", ".sql")]
     try:
         db.execute_sql(files[0])
         assert there() == 0

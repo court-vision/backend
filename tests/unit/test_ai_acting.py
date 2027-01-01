@@ -16,6 +16,7 @@ from datetime import date, timedelta
 from types import SimpleNamespace
 
 import pytest
+from peewee import IntegrityError
 
 from cv_core.errors import AppError, ProviderAuthError
 from core.settings import settings
@@ -384,6 +385,13 @@ def sent(nba_date, adds=1):
 
 
 class TestCommit:
+    def test_a_move_whose_action_can_t_be_stored_is_still_told_as_sent(self, h, monkeypatch):
+        async def refused(**fields):
+            raise IntegrityError("violates check constraint")
+        monkeypatch.setattr(acting, "_record", refused)
+        v = commit()
+        assert (v.outcome, v.action_id) == ("sent", None) and h.sends == [31]
+
     def test_below_ai_it_is_a_review_and_nothing_happens(self, h):
         h.autopilot = pilot(ai_rows=["lineup"])       # the lineup at AI is not this move's row
         v = commit()

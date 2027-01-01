@@ -70,6 +70,16 @@ class TestCheck:
             check(**SWAP, date="2026-10-21")
         assert check(**SWAP, date="2026-10-24")["date"] == "2026-10-24"
 
+    def test_a_drop_alone_is_for_the_day_it_is_made_on(self, week):
+        """propose_move makes none for a later day, so the user isn't asked to approve one."""
+        assert check(drop=NBA_EDWARDS)["date"] == "2026-10-21"
+        with pytest.raises(AppError, match="A drop on its own can only be made on its day") as e:
+            check(drop=NBA_EDWARDS, date="2026-10-22")
+        assert e.value.error_code == "AI_ASK_INVALID"
+        week.first_open = 3                            # timed after the day's first tip
+        with pytest.raises(AppError, match="A drop on its own can only be made on its day"):
+            check(drop=NBA_EDWARDS)
+
     def test_its_day_is_in_the_matchup_it_is_made_in(self, week):
         with pytest.raises(AppError, match="a day of the matchup it is made in"):
             check(**SWAP, date="2026-10-26")

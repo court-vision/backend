@@ -1,4 +1,4 @@
--- Migration 0131: the move an ask carries, and the user's approval of it (the Backboard row `dime-approved-moves`).
+-- Migration 0132: the move an ask carries, and the user's approval of it (the Backboard row `dime-approved-moves`).
 --
 -- "At 3:30 pick up Ware for Green, but only if he isn't out." Until now Dime could look at 3:30 and not send: a move of its own
 -- needs the team's Daily actions at AI, which also lets it make moves nobody named. Now the ask holds the one move the

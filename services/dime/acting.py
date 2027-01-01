@@ -85,7 +85,7 @@ from cv_core.sports import NBA
 from core.settings import settings
 from db.base import db_operation, run_db
 from db.models.ai_conversations import AiProposal
-from db.models.autopilot import AiCheckin, AiDecision, Autopilot, AutopilotAction
+from db.models.autopilot import AiAsk, AiCheckin, AiDecision, Autopilot, AutopilotAction
 from cv_core import schedule_service
 from services.clients import notifier_client
 from services.moves import roster_protection, steering
@@ -183,22 +183,24 @@ def _action_of(proposal_id: int) -> Optional[AutopilotAction]:
 
 @db_operation("acting.pickup_row")
 def _pickup_committed_under(pickup_id: int) -> tuple[Optional[str], Optional[datetime]]:
-    """The automation a pickup Dime scheduled counts under, and when it was committed: its chip's action
-    (the chip carries the pickup it became). Nones when no action names it."""
-    row = (AutopilotAction.select(AutopilotAction.capability, AutopilotAction.created_at)
+    """The automation a pickup Dime scheduled counts under, from its chip's action (the chip carries the pickup
+    it became), and for one the user approved on their ask (`ASK`) when they did. Nones when no action names it."""
+    row = (AutopilotAction.select(AutopilotAction.capability, AiAsk.approved_at)
            .join(AiProposal, on=(AutopilotAction.proposal_id == AiProposal.id))
+           .join(AiAsk, JOIN.LEFT_OUTER, on=(AiAsk.checkin_id == AutopilotAction.checkin_id))
            .where((AiProposal.pickup_id == pickup_id) & (AiProposal.kind == proposals.SCHEDULED)
                   & (AutopilotAction.outcome == SENT))
-           .order_by(AutopilotAction.id.desc()).first())
-    return (row.capability, row.created_at) if row is not None else (None, None)
+           .order_by(AutopilotAction.id.desc()).tuples().first())
+    if row is None:
+        return None, None
+    capability, approved_at = row
+    return capability, approved_at if capability == ASK else None
 
 
 @db_operation("acting.record")
 def _record(**fields: Any) -> Optional[AutopilotAction]:
-    try:
-        return AutopilotAction.create(**fields)
-    except IntegrityError:          # another decision recorded this proposal first
-        return None
+    """The action, or None when another decision recorded this proposal first. Anything else the table refuses is raised."""
+    return next(iter(AutopilotAction.insert(**fields).on_conflict_ignore().returning(AutopilotAction).execute()), None)
 
 
 @db_operation("acting.adds_sent")
@@ -408,19 +410,26 @@ async def pickup_block(team_id: int, user_id: int, pickup_id: Optional[int] = No
     if not settings.ai_enabled or not settings.autopilot_enabled:
         return P_OFF, "Dime is switched off on the server"
     autopilot = await _autopilot_row(team_id)
-    row, committed_at = await _pickup_committed_under(pickup_id) if pickup_id is not None else (None, None)
-    approved = row == ASK and committed_at is not None
-    if _paused_since(autopilot, _aware(committed_at)) if approved else (autopilot is None or autopilot.paused_at is not None):
+    row, approved_at = await _pickup_committed_under(pickup_id) if pickup_id is not None else (None, None)
+    if approved_at is not None:
+        if _paused_since(autopilot, _aware(approved_at)):
+            return P_PAUSED, "Dime was paused on this team after you approved the move"
+    elif autopilot is None or autopilot.paused_at is not None:
         return P_PAUSED, "Dime is paused on this team"
     if not checkins.allowed(team_id, user_id):
         return P_NOT_ALLOWED, "This team's account no longer has CV AI"
-    if approved:
+    if approved_at is not None:
         return None
     if row != autonomy.LATE_SCRATCH:
         row = autonomy.DAILY_ACTIONS
     if not autonomy.at_ai(autopilot, row):
         return P_NOT_ACTING, f"{autonomy.LABELS[row]} aren't at AI on this team any more"
     return None
+
+
+async def approved_as_is(pickup_id: int) -> bool:
+    """Whether the user approved this very pickup on their ask: it is then made as they read it or not at all."""
+    return (await _pickup_committed_under(pickup_id))[0] == ASK
 
 
 # ------------------------------- the send ------------------------------- #
@@ -703,8 +712,12 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
                     log.exception("autopilot_send_failed", team_id=team_id, proposal_id=row.id)
                 verdict = Verdict(ai, outcome, rule, f"{message}; left as a chip for the user")
 
-    recorded = await _record(**base, outcome=verdict.outcome, rule=verdict.rule,
-                             message=verdict.message[:MESSAGE_MAX], audit_id=verdict.audit_id)
+    try:
+        recorded = await _record(**base, outcome=verdict.outcome, rule=verdict.rule,
+                                 message=verdict.message[:MESSAGE_MAX], audit_id=verdict.audit_id)
+    except IntegrityError:          # the move is made all the same, and the verdict has to say so
+        log.exception("autopilot_action_unrecorded", team_id=team_id, proposal_id=row.id, outcome=verdict.outcome)
+        recorded = None
     log.info("autopilot_action", team_id=team_id, proposal_id=row.id, kind=row.kind, outcome=verdict.outcome,
              rule=verdict.rule, audit_id=verdict.audit_id, checkin_id=checkin.id)
     # The user's own move going wrong is no reason for Dime to stop itself
