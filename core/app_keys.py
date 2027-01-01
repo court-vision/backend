@@ -4,17 +4,18 @@ What the iPhone app's key is, and what it reaches.
 The app never holds a Clerk session. Signing in (services/accounts/app_sign_in.py) gets it a key of its own, which it
 keeps in the phone's Keychain and sends where a browser sends its session: `Authorization: Bearer cva_…`.
 The key lives for months, so it reaches only what the app's screens use, and every other route answers 403. A
-stolen key can't make API keys, connect or read a fantasy account, or let another device in.
+stolen key can't make API keys, connect a fantasy account or read what one signs in with, or let another device in.
 
 - Every key reads: `APP_ROUTES`.
 - A key may move only when its sign-in came back to the app through the address that iOS gives to our app alone
   (services/accounts/app_sign_in.py): `MOVE_ROUTES`. Any app can claim the other way back, the scheme, so a key handed out
-  that way only reads, for good, and so does every key from before there were two ways.
+  that way only reads, for good, and so does every key from before there were two ways. The settings count as moves: what
+  a team is set to is what Court Vision or Dime then sends to ESPN for it.
 
 It is accepted in one place, `api.deps.signed_in_user`. A route guarded by Clerk's own dependencies
 (`core.clerk_auth`) takes it for a broken Clerk token, a 401, so nothing is open by omission.
 
-A new screen's routes get a line here, and one that changes a team gets it in `MOVE_ROUTES`. Never take one away
+A new screen's routes get a line here, and one that changes a team or a setting gets it in `MOVE_ROUTES`. Never take one away
 while a version of the app that calls it is in use: an app on a phone is not the newest until its person updates it.
 """
 
@@ -32,6 +33,7 @@ CODE_PREFIX = "cvc_"
 
 _GET = frozenset({"GET"})
 _POST = frozenset({"POST"})
+_PUT = frozenset({"PUT"})
 _DELETE = frozenset({"DELETE"})
 
 Routes = tuple[tuple[frozenset[str], re.Pattern[str]], ...]
@@ -48,11 +50,16 @@ APP_ROUTES: Routes = (
     (_GET, re.compile(r"/v1/internal/teams/\d+/(player-lines|lineup|pickups|stream-lanes|protections|holds)")),
     (_GET, re.compile(r"/v1/internal/matchups/(past|upcoming)-weeks/\d+")),
     (_GET, re.compile(r"/v1/internal/streamers/breakout")),
+    # Account: what runs by itself on each team, how its person hears of it and on which devices, which ESPN sign-ins
+    # still work, and what else is signed in
+    (_GET, re.compile(r"/v1/internal/notifications/(preferences|team-preferences|push)")),
+    (_GET, re.compile(r"/v1/internal/connections/")),
+    (_GET, re.compile(r"/v1/internal/(app/phones|cv/terminals)")),
     # Whose key it is, and signing out: this key itself
     (frozenset({"GET", "DELETE"}), re.compile(r"/v1/internal/app/me")),
 )
 
-# What the Week desk does to a team
+# What the Week desk does to a team, and the Account desk to what it is set to
 MOVE_ROUTES: Routes = (
     # Now, on ESPN: a day's lineup, and an add or a drop
     (_POST, re.compile(r"/v1/internal/teams/\d+/lineup/moves")),
@@ -65,6 +72,11 @@ MOVE_ROUTES: Routes = (
     # What holds those back: who is never dropped, and a hold of Dime's, which a person only clears
     (frozenset({"PUT", "DELETE"}), re.compile(r"/v1/internal/teams/\d+/protections/\d+")),
     (_DELETE, re.compile(r"/v1/internal/teams/\d+/holds/\d+")),
+    # What runs by itself, how its person hears of it, and Dime's memory and place in draft rooms
+    (_PUT, re.compile(r"/v1/internal/notifications/(preferences|team-preferences/\d+)")),
+    (_PUT, re.compile(r"/v1/internal/ai/(settings|autopilot/\d+)")),
+    # Signing another phone or a terminal out
+    (_DELETE, re.compile(r"/v1/internal/(app/phones|cv/terminals)/\d+")),
 )
 
 
@@ -88,5 +100,5 @@ def refuse_other_routes(method: str, path: str, may_move: bool) -> None:
         return
     log.warning("app_key_route_refused", method=method, path=path, may_move=may_move)
     if _named(MOVE_ROUTES, method, path):
-        raise AuthorizationError("APP_KEY_READ_ONLY", "Sign in again on this phone to make moves.")
+        raise AuthorizationError("APP_KEY_READ_ONLY", "Sign in again on this phone to make moves and change settings.")
     raise AuthorizationError("APP_KEY_NOT_ALLOWED", "The app can't do this. Do it on courtvision.dev.")

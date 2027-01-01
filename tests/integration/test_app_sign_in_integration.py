@@ -84,8 +84,10 @@ def test_a_sign_in_from_start_to_sign_out(app):
     assert me.status_code == 200
     assert (me.json()["data"]["email"], me.json()["data"]["name"]) == (person.email, "Wemby's iPhone")
     assert app.get("/v1/internal/teams/", headers={"Authorization": f"Bearer {key}"}).status_code == 200
-    # What the app has no screen for
-    assert app.get("/v1/internal/app/phones", headers={"Authorization": f"Bearer {key}"}).status_code == 403
+    # Its own row in the list of what is signed in, and a route the app has no screen for
+    phones = app.get("/v1/internal/app/phones", headers={"Authorization": f"Bearer {key}"})
+    assert (phones.status_code, [p["name"] for p in phones.json()["data"]]) == (200, ["Wemby's iPhone"])
+    assert app.get("/v1/internal/teams/21/lineup/plan", headers={"Authorization": f"Bearer {key}"}).status_code == 403
 
     assert app.delete("/v1/internal/app/me", headers={"Authorization": f"Bearer {key}"}).status_code == 200
     assert _me(app, key).json()["error_code"] == "APP_KEY_INVALID"
