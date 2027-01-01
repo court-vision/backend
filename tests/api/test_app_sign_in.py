@@ -2,6 +2,8 @@
 taken (api.deps.signed_in_user). The flow against the real tables is in
 tests/integration/test_app_sign_in_integration.py."""
 
+import inspect
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -205,17 +207,18 @@ def test_a_move_is_for_the_persons_own_team(phone, monkeypatch, route):
 def test_dime_hears_who_the_key_is_of(phone, monkeypatch, route):
     """Each of them hands Dime's service the person of the key, which looks for what is named among theirs alone."""
     body, call = DIME[route]
+    takes = inspect.signature(getattr(AgentService, call))
     asked = []
 
     async def none_of_theirs(*args, **kwargs):
-        asked.append(args)
+        asked.append(takes.bind(*args, **kwargs).arguments["user_id"])
         raise NotFoundError("NOT_THEIRS", "Not one of yours")
 
     monkeypatch.setattr(AgentService, call, none_of_theirs)
     method, path = route.split()
     r = phone.request(method, _filled(path), headers=MOVER, json=body)
     assert (r.status_code, r.json()["error_code"]) == (404, "NOT_THEIRS")
-    assert len(asked) == 1 and 11 in asked[0]
+    assert asked == [11]
 
 
 @pytest.mark.parametrize("route", DRAFT_MOVES)
