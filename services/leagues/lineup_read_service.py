@@ -33,7 +33,7 @@ from __future__ import annotations
 import hashlib
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection, Literal, Mapping, Optional
 
 from cv_core.nba_calendar import EASTERN
 from cv_core.errors import BadRequestError
@@ -43,13 +43,21 @@ from cv_core.logging import get_logger
 from core.settings import settings
 from db.base import run_db
 from schemas.common import FantasyProvider, LeagueInfo
-from schemas.lineup_editor import AcquisitionState, LineupPlayer, LineupSlotDef, LineupState, WriteBlockedReason
+from schemas.lineup_editor import (
+    AcquisitionState,
+    LineupLimit,
+    LineupPlayer,
+    LineupSlotDef,
+    LineupState,
+    WriteBlockedReason,
+)
 from services.leagues.acquisitions import matchup_game_days, parse_acquisitions, with_game_days
 from cv_core.espn_vocab import find_espn_team, normalize_swid
 from services.leagues.espn_team_match import persist_espn_identity
 from services.leagues.espn_service import EspnService
 from services.leagues.lineup_planner import OUT_STATUSES
-from services.leagues.matchup_days import game_date, index_games, starts_at
+from services.leagues.matchup_days import game_date, index_games, opponent_of, starts_at
+from services.scoring.limits import most_of, used_in
 from services.sports import BASKETBALL, SportFacts, facts_of
 from cv_core.sports import NBA, Sport
 from services.leagues import espn_trim
@@ -268,6 +276,10 @@ def _value_fields(player_id: int, prices: Any) -> dict[str, Any]:
     }
 
 
+def _games_and_starters(facts: SportFacts, day: date) -> tuple[list[Any], Collection[int]]:
+    return facts.games_on(day), facts.starters([day]).get(day, ())
+
+
 def _persist_espn_team_id(team_id: int, espn_team_id: int, team_name: Optional[str] = None) -> bool:
     """Record the provider's team id (and current name) on the STORED json."""
     return persist_espn_identity(team_id, espn_team_id, team_name)
@@ -281,12 +293,46 @@ async def _ask_espn(team_id: int, league_info: LeagueInfo, scoring_period_id: Op
     # league's was 1.3 MB for a 10-team league. Asked again in full when the id is no
     # longer in the league, so the name and SWID matches still find a renamed team.
     known = [league_info.espn_team_id] if league_info.espn_team_id is not None else None
-    payload = await EspnService.fetch_league(league_info, LINEUP_VIEWS, scoring_period_id=scoring_period_id,
-                                             roster_for=known)
+    more = facts_of(league_info).lineup_views
+    ask: dict[str, Any] = {"scoring_period_id": scoring_period_id}
+    if more:
+        ask["headers"] = espn_trim.current_schedule()
+    views = [*LINEUP_VIEWS, *more]
+    payload = await EspnService.fetch_league(league_info, views, roster_for=known, **ask)
     if known and not espn_trim.rosters_included(payload, known):
         log.info("lineup_roster_filter_missed", team_id=team_id, espn_team_id=known[0])
-        payload = await EspnService.fetch_league(league_info, LINEUP_VIEWS, scoring_period_id=scoring_period_id)
+        payload = await EspnService.fetch_league(league_info, views, **ask)
     return payload
+
+
+def _used_on(payload: Mapping[str, Any], espn_team_id: int, facts: SportFacts, day: date, stat: str) -> float:
+    """What a team has used of a limited stat on the day this read of the league is of."""
+    entries = next(t for t in payload["teams"] if t.get("id") == espn_team_id)["roster"]["entries"]
+    rows = ((facts.sent_by(_entry_player(e)).get(day), e.get("lineupSlotId")) for e in entries)
+    return used_in((facts.line(facts.counted(row, slot)) for row, slot in rows
+                    if row is not None and slot in facts.sport.active_slot_ids), stat)
+
+
+async def _board_limit(payload: Mapping[str, Any], espn_team_id: int, facts: SportFacts, day: Optional[date],
+                       todays: Callable[[], Awaitable[Mapping[str, Any]]]) -> Optional[LineupLimit]:
+    """What the league's limit has left on the board's day, and all of it in a later matchup. On a later day
+    of the matchup under way today's starts are gone too: they are counted on `todays` read of the league,
+    since a later day's has the slots of that day."""
+    settings = payload.get("settings") or {}
+    most = most_of(settings, facts.sport)
+    found = facts.matchup_on((settings.get("scheduleSettings") or {}).get("matchupPeriods"), day) if most and day else None
+    if most is None or found is None:
+        return None
+    period, first, last = found
+    sides = [side for m in payload.get("schedule") or [] if m.get("matchupPeriodId") == period
+             for side in (m.get("home"), m.get("away")) if side and side.get("teamId") == espn_team_id]
+    before, today, now = most.used(sides[0]) if sides else 0.0, 0.0, facts.today()
+    if day == now:
+        today = _used_on(payload, espn_team_id, facts, now, most.stat)
+    elif first <= now <= last:
+        before += _used_on(await todays(), espn_team_id, facts, now, most.stat)
+    return LineupLimit(stat=most.stat, label=facts.sport.stats[most.stat].label, most=most.over(len(facts.days(first, last))),
+                       before=before, today=today, last_day=last)
 
 
 class LineupReadService:
@@ -341,9 +387,10 @@ class LineupReadService:
                 scoring_period_id, current, today, parsed.final_scoring_period_id, facts)
 
         team_game_map: dict[str, Any] = {}
+        starters: Collection[int] = ()
         first_tip: Optional[datetime] = None
         if nba_date is not None:
-            games = await run_db("lineup.games", facts.games_on, nba_date)
+            games, starters = await run_db("lineup.games", _games_and_starters, facts, nba_date)
             _, team_game_map = index_games(games)
             first_tip = min((tip for g in games if (tip := starts_at(g, nba_date)) is not None), default=None)
 
@@ -357,7 +404,7 @@ class LineupReadService:
             opponent = game_time = None
             started = False
             if game is not None:
-                opponent = f"vs {game.away_team_id}" if game.home_team_id == e.pro_team else f"@ {game.home_team_id}"
+                opponent = opponent_of(e.pro_team, game)
                 if (tip := starts_at(game, nba_date)) is not None:
                     game_time = tip.strftime("%H:%M")
                     started = tip <= now_et
@@ -378,6 +425,7 @@ class LineupReadService:
                 opponent=opponent,
                 game_time_et=game_time,
                 game_date=game_date(e.pro_team, team_game_map, nba_date),
+                starts=e.player_id in starters,         # a sport that names them knows a player by ESPN's id
                 game_started=started,
                 locked=e.lineup_locked or started,
                 playable=game is not None and not is_out,
@@ -408,6 +456,8 @@ class LineupReadService:
             fetched_at=(league_now.checked_at.astimezone(EASTERN) if league_now is not None else now_et)
             .isoformat(timespec="seconds"),
             acquisitions=await _with_matchup_dates(parsed.acquisitions, payload, league_info.year, facts),
+            limit=await _board_limit(payload, parsed.espn_team_id, facts, nba_date,
+                                     lambda: _ask_espn(team_id, league_info, current)),
         )
 
         renamed = (league_info.team_name or "").strip() != (parsed.team_name or "").strip()

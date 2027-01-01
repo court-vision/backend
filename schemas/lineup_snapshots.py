@@ -4,7 +4,9 @@ ESPN day (league.lineup_snapshots, written nightly by data-platform), or the sam
 shape read live from ESPN's per-day history when the row is not there yet.
 """
 
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
+
+from pydantic import PrivateAttr
 
 from schemas.common import ApiModel, BaseResponse, FantasyProvider
 
@@ -23,6 +25,8 @@ class LineupSnapshotPlayer(ApiModel):
     injured: bool = False
     injury_status: Optional[str] = None          # as ESPN reported it that day
     applied_total: Optional[float] = None        # ESPN's points for him that day; None = no game
+    # What ESPN's history says he did, by lineup day, in the sports read there (SportFacts.sent_by)
+    _sent: dict[Any, Any] = PrivateAttr(default_factory=dict)
 
 
 class LineupSnapshot(ApiModel):

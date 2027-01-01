@@ -25,6 +25,9 @@ through D-1, so no row of a week holds its last day.
 
 A week is finished once ESPN has rolled past its last day (3 AM ET,
 `fantasy_today`). ESPN teams only: Yahoo leagues have no stored lineups.
+
+Nobody stores another sport's lineups, so there both reads ask ESPN: its schedule
+has every week's opponent and final, and its history the lineups of each day.
 """
 
 from __future__ import annotations
@@ -43,6 +46,7 @@ from schemas.common import ApiStatus, FantasyProvider, LeagueInfo
 from schemas.lineup_snapshots import LineupSnapshot
 from schemas.matchup import (
     DailyMatchupData,
+    MatchupLimit,
     PastWeek,
     PastWeeksData,
     PastWeeksResp,
@@ -51,23 +55,34 @@ from schemas.matchup import (
     WeeklyMatchupResp,
 )
 from cv_core import schedule_service
-from services.leagues import league_overview
+from services.leagues import espn_trim, league_overview
 from services.leagues.espn_service import EspnService
-from services.leagues.lineup_snapshot_service import LeagueRef, _league_rows, _load_snapshots, league_ref, public_league_info
+from services.leagues.lineup_snapshot_service import (
+    LeagueRef,
+    LineupSnapshotService,
+    _league_rows,
+    _load_snapshots,
+    league_ref,
+    public_league_info,
+)
 from services.leagues.matchup_days import (
     DayRosters,
     RosterSide,
     comparison_to_schema,
-    counts_for_the_day,
+    counted_rows,
     fantasy_today,
     player_stat_line,
 )
 from services.desks.matchup_history_service import MatchupHistoryService
+from services.scoring.limits import matchup_limit, most_of
+from services.scoring.models import CategoryComparisonData
+from services.scoring.providers.espn_settings import espn_comparison
 from services.scoring.resolver import ResolvedScoring, resolve_scoring_for_team
 from services.sports import BASKETBALL, SportFacts, facts_of
-from services.desks.upcoming_week_service import VIEWS, span_of
+from services.desks.upcoming_week_service import span_of
 
 NOT_KEPT = "PAST_WEEKS_NOT_KEPT"
+FINISHED_VIEWS = ["mTeam", "mSettings", "mMatchup"]     # mMatchup has what each category came to in every week
 NOT_STORED = "WEEK_NOT_STORED"
 NOT_FINISHED = "WEEK_NOT_FINISHED"
 
@@ -226,6 +241,20 @@ def points_final(you_name: str, opp_name: str, you: float, opp: float, source: s
     )
 
 
+def _outcome(won: Optional[bool]) -> str:
+    return "tie" if won is None else "win" if won else "loss"
+
+
+def category_final(you_name: str, opp_name: str, cmp: CategoryComparisonData, won: Optional[bool],
+                   source: str) -> WeekFinal:
+    return WeekFinal(
+        your_team_name=you_name, opponent_team_name=opp_name,
+        your_score=float(cmp.wins), opponent_score=float(cmp.losses),
+        result=_outcome(won),
+        scoring_format="categories", category_comparison=comparison_to_schema(cmp), score_source=source,
+    )
+
+
 def final_from_days(days: list[DailyMatchupData], scoring: ResolvedScoring, you_name: str, opp_name: str,
                     espn: Optional[tuple[float, float]]) -> WeekFinal:
     """The week's final from its built days (or ESPN's own points totals when given)."""
@@ -235,22 +264,13 @@ def final_from_days(days: list[DailyMatchupData], scoring: ResolvedScoring, you_
         def counted_lines(side: str):
             for d in days:
                 team = getattr(d, side)
-                dated = team.roster_source != "current"
-                for p in team.roster:
-                    if dated and not counts_for_the_day(p):
-                        continue
+                for p in counted_rows(team.roster, scoring.sport, active_only=team.roster_source != "current"):
                     line = player_stat_line(p)
                     if line is not None:
                         yield line
 
         cmp = cats.compare(cats.team_totals(counted_lines("your_team")), cats.team_totals(counted_lines("opponent_team")))
-        won = cats.week_won(cmp)
-        return WeekFinal(
-            your_team_name=you_name, opponent_team_name=opp_name,
-            your_score=float(cmp.wins), opponent_score=float(cmp.losses),
-            result="tie" if won is None else "win" if won else "loss",
-            scoring_format="categories", category_comparison=comparison_to_schema(cmp), score_source="box_scores",
-        )
+        return category_final(you_name, opp_name, cmp, cats.week_won(cmp), "box_scores")
     if espn is not None:
         return points_final(you_name, opp_name, espn[0], espn[1], "provider")
     you = round(sum(d.your_team.total_fpts or 0.0 for d in days), 2)
@@ -258,17 +278,28 @@ def final_from_days(days: list[DailyMatchupData], scoring: ResolvedScoring, you_
     return points_final(you_name, opp_name, you, opp, "box_scores")
 
 
-def build_week(team_id: int, ref: LeagueRef, own_id: int, week: StoredWeek, today: date) -> WeeklyMatchupData:
-    """A finished week, every day past, both sides on the lineups stored for each day.
+Lineups = dict[tuple[int, date], LineupSnapshot]
 
-    A day with no stored lineup for a side (rare: the nightly capture heals its
-    own gaps) lists that side's stored roster nearest that day, marked
+
+def build_week(team_id: int, ref: LeagueRef, own_id: int, week: StoredWeek, today: date) -> WeeklyMatchupData:
+    """A finished week, every day past, both sides on the lineups stored for each day."""
+    teams = [own_id] + ([week.opponent] if week.opponent is not None else [])
+    snaps = _load_snapshots(ref, teams, week.dates)
+    you_name, opp_name, days = _on_lineups(team_id, own_id, week, week.dates, today, snaps)
+    applied = {key: snap.applied_stat_total for key, snap in snaps.items()}
+    final = final_from_days(days, resolve_scoring_for_team(team_id), you_name, opp_name,
+                            provider_points(week, applied, own_id))
+    return WeeklyMatchupData(matchup_period=week.period, days=days, final=final)
+
+
+def _on_lineups(team_id: int, own_id: int, week: StoredWeek, dates: list[date], today: date, snaps: Lineups,
+                limit: Optional[MatchupLimit] = None) -> tuple[str, str, list[DailyMatchupData]]:
+    """Both sides' names and a finished week's days, on each day's own lineups.
+
+    A day with no lineup for a side (rare: the nightly capture heals its
+    own gaps) lists that side's roster nearest that day, marked
     `current` like any day with no record, so every player on it counts.
     """
-    dates = week.dates
-    teams = [own_id] + ([week.opponent] if week.opponent is not None else [])
-    snaps: dict[tuple[int, date], LineupSnapshot] = _load_snapshots(ref, teams, dates)
-
     def side(team: Optional[int], day: date) -> RosterSide:
         snap = snaps.get((team, day)) if team is not None else None
         if snap is None:
@@ -300,13 +331,11 @@ def build_week(team_id: int, ref: LeagueRef, own_id: int, week: StoredWeek, toda
         matchup_period_end=week.end.isoformat(),
         your_team=SimpleNamespace(team_name=you_name, team_id=own_id, roster=stand_in(own_id)),
         opponent_team=SimpleNamespace(team_name=opp_name, team_id=week.opponent or 0, roster=stand_in(week.opponent)),
+        limit=limit,
     )
     rosters = {d: DayRosters(your=side(own_id, d), opp=side(week.opponent, d)) for d in dates}
     built = MatchupHistoryService._build_weekly_from_db(md, team_id, dates, week.start, today, rosters).data
-    applied = {key: snap.applied_stat_total for key, snap in snaps.items()}
-    final = final_from_days(built.days, resolve_scoring_for_team(team_id), you_name, opp_name,
-                            provider_points(week, applied, own_id))
-    return WeeklyMatchupData(matchup_period=week.period, days=built.days, final=final)
+    return you_name, opp_name, built.days
 
 
 def _finished_week(team_id: int, ref: LeagueRef, info: LeagueInfo, matchup_periods: dict, period: int,
@@ -368,32 +397,106 @@ def _matchup_periods(team: OwnedTeamContext) -> dict:
     return dict(getattr(team.league, "matchup_periods", None) or {}) if team.league is not None else {}
 
 
-def scheduled_finals(payload: Mapping[str, Any], mine: int, facts: SportFacts) -> list[PastWeek]:
-    """A team's finished matchups as ESPN's schedule has them, for a sport whose lineups nobody stores nightly."""
+# ------------------------------- the sports whose lineups nobody stores nightly ------------------------------- #
+
+
+@dataclass(frozen=True)
+class Scheduled:
+    """A finished matchup of one team, as ESPN's schedule has it."""
+    period: int
+    start: date
+    end: date
+    you: Mapping[str, Any]              # each side as ESPN sends it
+    opponent: Mapping[str, Any]
+    your_name: str
+    opponent_name: str
+    won: Optional[bool]                 # None: a tie
+    decimals: int                       # of its sport's scores
+
+    def final(self, scoring: ResolvedScoring) -> WeekFinal:
+        if scoring.categories is None:
+            you, opp = (round(float(side.get("totalPoints") or 0.0), self.decimals) for side in (self.you, self.opponent))
+            final = points_final(self.your_name, self.opponent_name, you, opp, "provider")
+            return final.model_copy(update={"result": _outcome(self.won)})
+        cmp = espn_comparison(self.you, self.opponent, scoring.categories, scoring.sport)
+        return category_final(self.your_name, self.opponent_name, cmp, self.won, "provider")
+
+
+def scheduled(payload: Mapping[str, Any], mine: int, facts: SportFacts) -> list[Scheduled]:
+    """A team's finished matchups, first to last."""
     names = {t.get("id"): league_overview.team_name(t) for t in payload.get("teams") or []}
     periods = ((payload.get("settings") or {}).get("scheduleSettings") or {}).get("matchupPeriods") or {}
-    out: list[PastWeek] = []
-    for m in league_overview.matchups(payload, categories=False):
-        span = span_of(facts, periods, m.matchup)
-        if m.winner is None or span is None or mine not in (m.home, m.away) or m.home is None or m.away is None:
+    out: list[Scheduled] = []
+    for m in payload.get("schedule") or []:
+        home, away, winner = m.get("home") or {}, m.get("away") or {}, m.get("winner")
+        ids = (home.get("teamId"), away.get("teamId"))
+        if winner not in ("HOME", "AWAY", "TIE") or mine not in ids or None in ids:
             continue
-        ours, theirs = (m.home_score, m.away_score) if m.home == mine else (m.away_score, m.home_score)
-        opponent = names.get(m.away if m.home == mine else m.home)
-        out.append(PastWeek(
-            matchup_period=m.matchup, start_date=span[0].isoformat(), end_date=span[1].isoformat(),
-            opponent_team_name=opponent, days=facts.steps(*span) + 1, stored_days=0,
-            final=points_final(names.get(mine) or "", opponent or "Opponent", ours or 0.0, theirs or 0.0, "provider")))
-    return out
+        span = span_of(facts, periods, int(m["matchupPeriodId"]))
+        if span is None:
+            continue
+        you, opponent = (home, away) if ids[0] == mine else (away, home)
+        out.append(Scheduled(
+            period=int(m["matchupPeriodId"]), start=span[0], end=span[1], you=you, opponent=opponent,
+            your_name=names.get(mine) or "", opponent_name=names.get(opponent["teamId"]) or "Opponent",
+            won=None if winner == "TIE" else (winner == "HOME") == (you is home), decimals=facts.score_decimals))
+    return sorted(out, key=lambda week: week.period)
 
 
-async def _from_schedule(team: OwnedTeamContext, facts: SportFacts) -> PastWeeksData:
+def scheduled_finals(weeks: Iterable[Scheduled], scoring: ResolvedScoring, facts: SportFacts) -> list[PastWeek]:
+    return [PastWeek(
+        matchup_period=w.period, start_date=w.start.isoformat(), end_date=w.end.isoformat(),
+        opponent_team_name=w.opponent_name, days=facts.steps(w.start, w.end) + 1, stored_days=0,
+        final=w.final(scoring)) for w in weeks]
+
+
+def _full_limit(settings: Mapping[str, Any], facts: SportFacts, days: int) -> Optional[MatchupLimit]:
+    """The league's limit as a week of so many days began."""
+    most = most_of(settings, facts.sport)
+    return None if most is None else matchup_limit(most, facts.sport, days, (None, None), (0.0, 0.0))
+
+
+async def _finished(team: OwnedTeamContext, facts: SportFacts
+                    ) -> tuple[LeagueInfo, Mapping[str, Any], list[Scheduled]]:
     info = await load_owned_league_info(team)
-    payload = await EspnService.fetch_league(info, VIEWS)
+    known = info.espn_team_id
+    ask: dict[str, Any] = {} if known is None else {"roster_for": [known], "headers": espn_trim.season_filter(known)}
+    payload = await EspnService.fetch_league(info, FINISHED_VIEWS, **ask)
     ours = EspnService.resolve_team(info, payload.get("teams") or [])
+    if ask and ours is not None and ours["id"] != known:        # the saved id is of another season's team
+        payload = await EspnService.fetch_league(info, FINISHED_VIEWS)
     if ours is None:
         raise BadRequestError("TEAM_NAME_NOT_IN_LEAGUE",
                               f"Team '{info.team_name}' not found in league {info.league_id}")
-    return PastWeeksData(team_id=team.team_id, weeks=scheduled_finals(payload, int(ours["id"]), facts))
+    return info, payload.get("settings") or {}, scheduled(payload, int(ours["id"]), facts)
+
+
+async def _season_from_espn(team: OwnedTeamContext, facts: SportFacts) -> PastWeeksData:
+    _, _, weeks = await _finished(team, facts)
+    scoring = await run_db("past_weeks.scoring", resolve_scoring_for_team, team.team_id)
+    return PastWeeksData(team_id=team.team_id, weeks=scheduled_finals(weeks, scoring, facts))
+
+
+async def _week_from_espn(team: OwnedTeamContext, facts: SportFacts, period: int) -> WeeklyMatchupData:
+    info, settings, weeks = await _finished(team, facts)
+    found = next((w for w in weeks if w.period == period), None)
+    if found is None:
+        raise BadRequestError(NOT_FINISHED, f"Week {period} isn't a finished week of this team")
+    dates = facts.days(found.start, found.end)
+    mine, theirs = int(found.you["teamId"]), int(found.opponent["teamId"])
+    by_day = await LineupSnapshotService.rosters_for_matchup_days(
+        info, {mine: found.your_name, theirs: found.opponent_name}, dates)
+    snaps = {(side, day): snap for day, sides in by_day.items() for side, snap in sides.items()}
+    if not snaps:
+        raise NotFoundError(NOT_STORED, f"ESPN didn't send week {period}'s lineups")
+    week = StoredWeek(period=period, start=found.start, end=found.end, opponent=theirs)
+
+    def build() -> WeeklyMatchupData:
+        _, _, days = _on_lineups(team.team_id, mine, week, dates, facts.today(), snaps,
+                                 _full_limit(settings, facts, len(dates)))
+        return WeeklyMatchupData(sport=facts.sport.key, matchup_period=period, days=days,
+                                 final=found.final(resolve_scoring_for_team(team.team_id)))
+    return await run_db("past_weeks.week", build)
 
 
 class PastWeekService:
@@ -405,17 +508,19 @@ class PastWeekService:
         facts = facts_of(team.league)
         if facts is not BASKETBALL:
             return PastWeeksResp(status=ApiStatus.SUCCESS, message="Past weeks retrieved",
-                                 data=await _from_schedule(team, facts))
+                                 data=await _season_from_espn(team, facts))
         data = await run_db("past_weeks.season", _season, team.team_id, league_ref(info), info,
                             _matchup_periods(team), fantasy_today())
         return PastWeeksResp(status=ApiStatus.SUCCESS, message="Past weeks retrieved", data=data)
 
     @staticmethod
     async def week(team: OwnedTeamContext, period: int) -> WeeklyMatchupResp:
-        """One finished week, built from the stored lineups."""
+        """One finished week, on the lineups that counted."""
         info = _espn_info(team)
-        if facts_of(team.league) is not BASKETBALL:
-            raise NotFoundError(NOT_STORED, f"Week {period}'s lineups aren't stored")
+        facts = facts_of(team.league)
+        if facts is not BASKETBALL:
+            return WeeklyMatchupResp(status=ApiStatus.SUCCESS, message="Past week retrieved",
+                                     data=await _week_from_espn(team, facts, period))
         data = await run_db("past_weeks.week", _finished_week, team.team_id, league_ref(info), info,
                             _matchup_periods(team), period, fantasy_today())
         return WeeklyMatchupResp(status=ApiStatus.SUCCESS, message="Past week retrieved", data=data)
