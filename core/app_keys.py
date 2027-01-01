@@ -7,16 +7,17 @@ The key lives for months, so it reaches only what the app's screens use, and eve
 stolen key can't make API keys, connect a fantasy account or read what one signs in with, or let another device in.
 
 - Every key reads: `APP_ROUTES`.
-- A key may move only when its sign-in came back to the app through the address that iOS gives to our app alone
-  (services/accounts/app_sign_in.py): `MOVE_ROUTES`. Any app can claim the other way back, the scheme, so a key handed out
-  that way only reads, for good, and so does every key from before there were two ways. The settings count as moves: what
-  a team is set to is what Court Vision or Dime then sends to ESPN for it.
+- A key may move, on a team or in a draft room, only when its sign-in came back to the app through the address that
+  iOS gives to our app alone (services/accounts/app_sign_in.py): `MOVE_ROUTES`. Any app can claim the other way back, the
+  scheme, so a key handed out that way only reads, for good, and so does every key from before there were two ways. The
+  settings count as moves: what a team is set to is what Court Vision or Dime then sends to ESPN for it.
 
 It is accepted in one place, `api.deps.signed_in_user`. A route guarded by Clerk's own dependencies
 (`core.clerk_auth`) takes it for a broken Clerk token, a 401, so nothing is open by omission.
 
-A new screen's routes get a line here, and one that changes a team or a setting gets it in `MOVE_ROUTES`. Never take one away
-while a version of the app that calls it is in use: an app on a phone is not the newest until its person updates it.
+A new screen's routes get a line here, and one that changes a team, a draft or a setting, or has Dime work, gets it in
+`MOVE_ROUTES`. Never take one away while a version of the app that calls it is in use: an app on a phone is not the newest until
+its person updates it.
 """
 
 import re
@@ -34,6 +35,7 @@ CODE_PREFIX = "cvc_"
 _GET = frozenset({"GET"})
 _POST = frozenset({"POST"})
 _PUT = frozenset({"PUT"})
+_PATCH = frozenset({"PATCH"})
 _DELETE = frozenset({"DELETE"})
 
 Routes = tuple[tuple[frozenset[str], re.Pattern[str]], ...]
@@ -54,16 +56,23 @@ APP_ROUTES: Routes = (
     # one would do to both, which is a POST for the players it is asked about. Nothing here sends a trade
     (_GET, re.compile(r"/v1/internal/teams/\d+/league/(projections|values|trades)")),
     (_POST, re.compile(r"/v1/internal/teams/\d+/league/moves/test")),
+    # Draft: every room, one with its picks, its board, how a finished one went, and who has the seat, Dime or the person
+    (_GET, re.compile(r"/v1/internal/drafts")),
+    (_GET, re.compile(r"/v1/internal/drafts/\d+(/(board|recap|dime))?")),
     # Account: what runs by itself on each team, how its person hears of it and on which devices, which ESPN sign-ins
     # still work, and what else is signed in
     (_GET, re.compile(r"/v1/internal/notifications/(preferences|team-preferences|push)")),
     (_GET, re.compile(r"/v1/internal/connections/")),
     (_GET, re.compile(r"/v1/internal/(app/phones|cv/terminals)")),
+    # Dime: the past chats and one of them, a day of its check-ins, what it is asked to do later, what it keeps in mind and
+    # how its moves went. A move that it offers is read again right before it goes out
+    (_GET, re.compile(r"/v1/internal/ai/(conversations(/\d+)?|timeline|asks|notes|proposals/\d+)")),
+    (_GET, re.compile(r"/v1/internal/teams/\d+/move-outcomes")),
     # Whose key it is, and signing out: this key itself
     (frozenset({"GET", "DELETE"}), re.compile(r"/v1/internal/app/me")),
 )
 
-# What the Week desk does to a team, and the Account desk to what it is set to
+# What the Week desk does to a team, what a person does in a draft room or has Dime do, and what the Account desk sets
 MOVE_ROUTES: Routes = (
     # Now, on ESPN: a day's lineup, and an add or a drop
     (_POST, re.compile(r"/v1/internal/teams/\d+/lineup/moves")),
@@ -76,11 +85,27 @@ MOVE_ROUTES: Routes = (
     # What holds those back: who is never dropped, and a hold of Dime's, which a person only clears
     (frozenset({"PUT", "DELETE"}), re.compile(r"/v1/internal/teams/\d+/protections/\d+")),
     (_DELETE, re.compile(r"/v1/internal/teams/\d+/holds/\d+")),
+    # Draft: a new room, a finished ESPN draft brought into one, the person's seat in it, a pick and taking one back, the
+    # other seats' picks in a mock, and handing Dime the seat. None of them says anything to ESPN: in a live draft the pick
+    # goes there from the person's own browser
+    (_POST, re.compile(r"/v1/internal/drafts")),
+    (_PATCH, re.compile(r"/v1/internal/drafts/\d+")),
+    (_POST, re.compile(r"/v1/internal/drafts/\d+/(import|picks|mock/advance|dime/seat)")),
+    (_DELETE, re.compile(r"/v1/internal/drafts/\d+/picks/\d+")),
     # What runs by itself, how its person hears of it, and Dime's memory and place in draft rooms
     (_PUT, re.compile(r"/v1/internal/notifications/(preferences|team-preferences/\d+)")),
     (_PUT, re.compile(r"/v1/internal/ai/(settings|autopilot/\d+)")),
     # Signing another phone or a terminal out
     (_DELETE, re.compile(r"/v1/internal/(app/phones|cv/terminals)/\d+")),
+    # Dime: a message to it, and a look at a team now. Either is paid for, and may end in a move on a team that is at AI
+    (_POST, re.compile(r"/v1/internal/ai/(conversations(/\d+/turns)?|checkins)")),
+    # What was asked for later, what it keeps in mind, and a chat
+    (_DELETE, re.compile(r"/v1/internal/ai/(asks|notes|conversations)/\d+")),
+    (_POST, re.compile(r"/v1/internal/ai/notes")),
+    (_PATCH, re.compile(r"/v1/internal/ai/notes/\d+")),
+    # A change that it offers: let go, or a hold of its set on the team (the service takes one only from an offer)
+    (_POST, re.compile(r"/v1/internal/ai/proposals/\d+/dismiss")),
+    (_POST, re.compile(r"/v1/internal/teams/\d+/holds")),
 )
 
 
