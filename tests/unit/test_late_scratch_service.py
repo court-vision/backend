@@ -21,6 +21,7 @@ from schemas.common import FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupPlayer, LineupReactReq, LineupState
 from services.clients import fantasy_writer_client
 from services.moves import late_scratch_service as late, lineup_editor_service as svc
+from services.moves import move_door
 from services.numbers import optimizer_client
 from services.moves.day_plan import DayPlan
 from services.steps.late_scratch_flow import retries
@@ -97,17 +98,17 @@ def h(monkeypatch):
     async def direct_run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    def audit_insert(user_id, team_id, nba_date, period, source, moves, key, **kw):
-        h.audits.append({"team_id": team_id, "source": source, "moves": moves, **kw})
+    def audit_insert(user_id, team_id, nba_date, period, source, moves, key, *, kind, trigger_player_id):
+        h.audits.append({"team_id": team_id, "source": source, "moves": moves, "trigger_player_id": trigger_player_id})
         return len(h.audits)
 
     monkeypatch.setattr(svc.LineupReadService, "read", staticmethod(fake_read))
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", fake_apply)
-    monkeypatch.setattr(svc, "run_db", direct_run_db)
+    monkeypatch.setattr(move_door, "run_db", direct_run_db)
     monkeypatch.setattr(late, "run_db", direct_run_db)
-    monkeypatch.setattr(svc, "_audit_insert", audit_insert)
-    monkeypatch.setattr(svc, "_audit_taken", lambda audit_id, provider_status: None)
-    monkeypatch.setattr(svc, "_audit_update", lambda audit_id, status, **kw: h.updates.append((audit_id, status)))
+    monkeypatch.setattr(move_door, "_note", audit_insert)
+    monkeypatch.setattr(move_door, "_took", lambda audit_id, provider_status: None)
+    monkeypatch.setattr(move_door, "_settle", lambda audit_id, status, **kw: h.updates.append((audit_id, status)))
     monkeypatch.setattr(late, "_load_team_for_job", lambda team_id, user_id: (LEAGUE, {}))
     monkeypatch.setattr(late, "_teams", lambda: list(h.teams))
     monkeypatch.setattr(late.day_plan, "plan", fake_plan)
@@ -304,7 +305,7 @@ def test_a_write_that_raises_after_it_was_sent_is_uncertain(h, monkeypatch):
     def audit_update(audit_id, status, **kw):
         raise RuntimeError("duplicate key value violates unique constraint")
 
-    monkeypatch.setattr(svc, "_audit_update", audit_update)
+    monkeypatch.setattr(move_door, "_settle", audit_update)
     team = react(change()).teams[0]
 
     assert (team.outcome, team.reason) == ("failed", "write_uncertain")

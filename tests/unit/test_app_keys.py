@@ -22,6 +22,12 @@ pytestmark = [pytest.mark.unit]
     ("GET", "/v1/internal/drafts/7/board"),
     ("GET", "/v1/internal/drafts/7/recap"),
     ("GET", "/v1/internal/drafts/7/dime"),
+    ("GET", "/v1/internal/notifications/preferences"),
+    ("GET", "/v1/internal/notifications/team-preferences"),
+    ("GET", "/v1/internal/notifications/push"),
+    ("GET", "/v1/internal/connections/"),
+    ("GET", "/v1/internal/app/phones"),
+    ("GET", "/v1/internal/cv/terminals"),
     ("GET", "/v1/internal/app/me"),
     ("DELETE", "/v1/internal/app/me"),
 ])
@@ -49,6 +55,13 @@ def test_what_the_app_reads_is_open_to_every_key(method, path, may_move):
     ("DELETE", "/v1/internal/drafts/7/picks/22"),
     ("POST", "/v1/internal/drafts/7/mock/advance"),
     ("POST", "/v1/internal/drafts/7/dime/seat"),
+    # What a team is set to is what gets sent for it later
+    ("PUT", "/v1/internal/notifications/preferences"),
+    ("PUT", "/v1/internal/notifications/team-preferences/21"),
+    ("PUT", "/v1/internal/ai/autopilot/21"),
+    ("PUT", "/v1/internal/ai/settings"),
+    ("DELETE", "/v1/internal/app/phones/3"),
+    ("DELETE", "/v1/internal/cv/terminals/3"),
 ])
 def test_a_move_takes_a_key_that_may_move(method, path):
     app_keys.refuse_other_routes(method, path, True)
@@ -62,7 +75,7 @@ def test_a_move_takes_a_key_that_may_move(method, path):
     ("POST", "/v1/internal/teams/add"),
     ("DELETE", "/v1/internal/teams/remove"),
     ("GET", "/v1/internal/teams/21"),
-    ("PUT", "/v1/internal/ai/settings"),
+    ("POST", "/v1/internal/ai/checkins"),
     # Setting a hold is Dime's, applied on the AI desk
     ("POST", "/v1/internal/teams/21/holds"),
     ("GET", "/v1/internal/teams/21/lineup/plan"),
@@ -73,14 +86,21 @@ def test_a_move_takes_a_key_that_may_move(method, path):
     ("POST", "/v1/internal/drafts/7/sync/init"),
     ("POST", "/v1/internal/drafts/7/dime/notes"),
     ("POST", "/v1/internal/drafts/7/dime/chat"),
-    # Another phone, or the list of them, is the person's on Court Vision
+    # Handing a team back to the account's settings, and a browser's push, are Court Vision's
+    ("DELETE", "/v1/internal/notifications/team-preferences/21"),
+    ("POST", "/v1/internal/notifications/push/devices"),
+    ("POST", "/v1/internal/notifications/push/devices/remove"),
+    ("POST", "/v1/internal/notifications/push/test"),
+    # It lists what is signed in and can end it, and never lets another in
     ("POST", "/v1/internal/app/sign-ins"),
-    ("GET", "/v1/internal/app/phones"),
-    ("DELETE", "/v1/internal/app/phones/3"),
     ("POST", "/v1/internal/cv/logins/WDJB-MJHT/approve"),
     ("GET", "/v1/internal/cv/me"),
     ("POST", "/v1/internal/api-keys/"),
-    ("GET", "/v1/internal/connections/"),
+    # It sees which ESPN sign-ins still work, and never connects one or looks through it
+    ("POST", "/v1/internal/connections/espn"),
+    ("POST", "/v1/internal/connections/3/verify"),
+    ("GET", "/v1/internal/connections/3/espn/teams"),
+    ("DELETE", "/v1/internal/connections/3"),
     ("GET", "/x/v1/internal/teams/"),
     ("GET", "/v1/internal/teams/\n"),
 ])

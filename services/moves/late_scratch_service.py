@@ -18,8 +18,8 @@ Dime's event check-ins (services/dime/events.py), so it is not read here:
    benched just for being out: only for a better-tier bench player with a game.
    Nothing else on the board moves, so a hand-set lineup is not re-planned by a news
    event.
-3. At notify it is a plan (the email suggests it). At act, write it through the lineup
-   write chain as source 'availability' with his NBA id: once per player per team per
+3. At notify it is a plan (the email suggests it). At act, send it (services/moves/move_door.py)
+   as source 'availability' with his NBA id: once per player per team per
    day (migration 0035's partial unique index) and at most LATE_SCRATCH_SWAPS_PER_DAY a
    team a day. ROSTER_WRITES_ENABLED off, or the board not writable, makes it a plan.
 
@@ -50,15 +50,10 @@ from db.base import run_db
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupReactData, LineupReactReq, LineupReactResp, LineupReactTeam, LineupState
 from services.moves import autonomy
-from services.moves.lineup_editor_service import (
-    LineupEditorService,
-    RosterWriteRejected,
-    RosterWriteUnavailable,
-    _load_team_for_job,
-    move_results,
-)
-from services.moves import day_plan, flagged_drops
+from services.moves.lineup_editor_service import _load_team_for_job, move_results
+from services.moves import day_plan, flagged_drops, move_door
 from services.leagues.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID
+from services.moves.move_door import By, RosterWriteRejected, RosterWriteUnavailable, SlotMoves
 from services.leagues.providers import get_provider_adapter
 
 log = get_logger("late_scratch")
@@ -276,11 +271,8 @@ class LateScratchService:
             return done("skipped", reason="daily_cap", moves=moves)
 
         try:
-            fresh, verified, audit_id = await LineupEditorService._write(
-                user_id=user_id, team_id=team_id, league_info=league_info, state=state,
-                moves=list(plan.moves), source=SOURCE, fallback_slot_counts=roster_slots,
-                trigger_player_id=req.player_id,
-            )
+            fresh, verified, audit_id = await move_door.send(
+                SlotMoves(plan.moves), By(user_id, team_id, league_info, roster_slots, SOURCE, req.player_id), state)
         except RosterWriteRejected as exc:
             return done("rejected", reason=exc.message, moves=moves)
         except ProviderAuthError as exc:

@@ -119,13 +119,13 @@ from services.clients import flows_client
 from services.moves import roster_protection
 from services.leagues.acquisitions import in_current_matchup, matchup_room, season_room
 from services.moves.lineup_editor_service import (
-    RosterWriteBlocked,
     RosterWriteDisabled,
     _load_team_for_job,
     _roster_slots,
     slot_counts_of,
 )
 from services.leagues.lineup_planner import ACTIVE_SLOT_IDS, IR_SLOT_ID, OUT_STATUSES
+from services.moves.move_door import RosterWriteBlocked
 from services.leagues.providers import get_provider_adapter, unavailable_message
 from services.leagues.providers.identity import nba_ids_by_espn_id
 from services.moves.scheduled_pickup_service import (

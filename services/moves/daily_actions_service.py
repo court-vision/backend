@@ -512,7 +512,7 @@ class DailyActionsService:
         verdicts, holds, protected = await asyncio.gather(
             _verdicts_for(team.team_id, state, today),
             steering.holds_for(team.team_id, today) if today else _answer([]),
-            # Never a protected player as the drop (the write chain refuses one anyway)
+            # Never a protected player as the drop (no drop of one is ever sent: services/moves/move_door.py)
             roster_protection.ids_soft(team.team_id) if pool_fits else _answer(frozenset()),
         )
         # The fill as auto-lineup will make it, with Dime's holds (services/moves/steering.py), over our

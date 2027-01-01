@@ -214,8 +214,8 @@ def world(monkeypatch):
         assert (req.team_id, req.user_id, req.nba_date) == (24, 11, DAY)
         return DailyActionsRunResp(status=ApiStatus.SUCCESS, message="", data=answer(w.actions))
 
-    async def settle_unanswered(team_id, user_id, day, source):
-        assert (team_id, user_id, day) == (24, 11, DAY)
+    async def settle_unanswered(team_id, day, source, load):
+        assert (team_id, day) == (24, DAY) and load.args[1:] == (pre_game._load_team_for_job, 24, 11)
         made = {"auto": "lineup", "daily_actions": "actions"}[source]
         got = w.unanswered.get(made)
         if isinstance(got, Exception):
@@ -242,7 +242,7 @@ def world(monkeypatch):
     monkeypatch.setattr(pre_game, "_lineup_sent", lambda team_id, day: w.sent_before.get("lineup"))
     monkeypatch.setattr(pre_game, "_actions_sent", lambda team_id, day: w.sent_before.get("actions"))
     monkeypatch.setattr(pre_game, "_lineup_unanswered", lambda team_id, day: lineup("failed", reason="No answer came."))
-    monkeypatch.setattr(pre_game.LineupEditorService, "settle_unanswered", staticmethod(settle_unanswered))
+    monkeypatch.setattr(pre_game.move_door, "settle_unanswered", settle_unanswered)
     monkeypatch.setattr(pre_game.LineupEditorService, "evaluate", staticmethod(evaluate))
     monkeypatch.setattr(pre_game.DailyActionsJob, "run", staticmethod(run))
     monkeypatch.setattr(pre_game.notifier_client, "alert", alert)

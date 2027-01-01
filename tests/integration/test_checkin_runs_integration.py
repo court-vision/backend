@@ -33,7 +33,7 @@ from services.steps import checkin_flow, pickup_flow
 from services.clients import flows_client
 from services.dime import acting, agent, checkin_graph_runs, checkins, conversations, decisions, proposals, spend, tools
 from services.dime.checkin_board import ROSTER_COLUMNS
-from services.moves.lineup_editor_service import RosterWriteUnknown, _audit_insert, _audit_update
+from services.moves.move_door import RosterWriteUnknown, _note, _settle
 from services.leagues.write_readback import MAY_BE_MADE
 
 pytestmark = [pytest.mark.integration]
@@ -333,15 +333,15 @@ class _FirstRun:
         return chip
 
     def wrote(self, chip=None, *, add=WEMBY, drop=KORNET, source="autopilot", status=None, error=None):
-        """The write's own record, as the write chain leaves it: named on its chip, and in flight until it is
+        """The write's own record, as the door leaves it: named on its chip, and in flight until it is
         settled."""
         moves = [{"player_id": add, "action": "add", "name": "Wemby"}, {"player_id": drop, "action": "drop", "name": "Kornet"}]
-        audit_id = _audit_insert(self.me.user_id, self.team.team_id, self.row.nba_date, 20, source, moves, "k",
+        audit_id = _note(self.me.user_id, self.team.team_id, self.row.nba_date, 20, source, moves, "k",
                                  kind="transaction")
         if chip is not None:
             asyncio.run(proposals.name_write(chip.id, self.id, self.row.runs, audit_id))
         if status is not None:
-            _audit_update(audit_id, status, error=error)
+            _settle(audit_id, status, error=error)
         return audit_id
 
     def scheduling(self, chip, by_dime=True):

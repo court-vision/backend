@@ -24,7 +24,7 @@ from services.moves import automation_settings
 from services.leagues import league_reader
 from services.dime import acting, decisions, proposals
 from services.moves import autonomy, levels
-from services.moves.lineup_editor_service import RosterWriteRejected, RosterWriteUnknown
+from services.moves.move_door import RosterWriteRejected, RosterWriteUnknown
 from tests.ai_events import as_said
 from tests.notifier_standin import stand_in
 from tests.unit.test_ai_proposals import (

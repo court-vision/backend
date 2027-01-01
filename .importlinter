@@ -55,10 +55,10 @@ ignored_imports =
     services.moves.automations -> services.dime.proposals
     services.moves.automations -> services.dime.steering
     services.moves.lineup_editor_service -> services.dime.proposals
+    services.moves.move_door -> services.dime.events
+    services.moves.move_door -> services.dime.rosters
     services.moves.roster_protection -> services.steps.pickup_flow
-    services.moves.roster_transaction_service -> services.dime.events
     services.moves.roster_transaction_service -> services.dime.proposals
-    services.moves.roster_transaction_service -> services.dime.rosters
     services.moves.scheduled_pickup_service -> services.dime.acting
     services.moves.scheduled_pickup_service -> services.dime.proposals
     services.moves.scheduled_pickup_service -> services.dime.steering

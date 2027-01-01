@@ -18,7 +18,7 @@ from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.common import FantasyProvider, LeagueInfo
 from services.leagues import credential_service
-from services.moves import lineup_editor_service
+from services.moves import move_door
 from services.measures import signup_steps
 from services.leagues.espn_service import EspnService
 from services.leagues.team_service import TeamService
@@ -76,8 +76,8 @@ def test_only_the_first_move_that_espn_took_counts_and_only_one_somebody_asked_f
     team_id = _add(user, "Paint Beasts").team_id
 
     def move(source: str, status: str) -> None:
-        audit_id = lineup_editor_service._audit_insert(user, team_id, date(2026, 12, 28), 70, source, [], None)
-        lineup_editor_service._audit_update(audit_id, status)
+        audit_id = move_door._note(user, team_id, date(2026, 12, 28), 70, source, [], None)
+        move_door._settle(audit_id, status)
 
     assert steps(move, "auto", "applied") == []
     assert steps(move, "manual", "rejected") == []
@@ -88,8 +88,8 @@ def test_only_the_first_move_that_espn_took_counts_and_only_one_somebody_asked_f
 def test_what_goes_wrong_with_the_count_never_reaches_the_move(user, steps, monkeypatch):
     team_id = _add(user, "Paint Beasts").team_id
     monkeypatch.setattr(signup_steps, "_only_one", lambda rows: Team.raw("SELECT no such thing").execute())
-    audit_id = lineup_editor_service._audit_insert(user, team_id, date(2026, 12, 28), 70, "manual", [], None)
-    assert steps(lineup_editor_service._audit_update, audit_id, "applied") == []
+    audit_id = move_door._note(user, team_id, date(2026, 12, 28), 70, "manual", [], None)
+    assert steps(move_door._settle, audit_id, "applied") == []
     from db.models.roster_moves import RosterMove
     assert RosterMove.get_by_id(audit_id).status == "applied"
     assert _add(user, "Splash Dept.", 556).created and Team.select().where(Team.user_id == user).count() == 2

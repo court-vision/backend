@@ -1,5 +1,5 @@
 """
-services.leagues.write_readback: a write chain reads the board again, a little later each
+services.leagues.write_readback: the door reads the board again, a little later each
 time, while ESPN's read still shows the board from before the write.
 """
 

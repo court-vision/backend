@@ -2,7 +2,7 @@
 Integration: the late-scratch swap's reads and writes against the real schema
 (services/moves/late_scratch_service.py). Which move answers a verdict is tested in
 tests/unit/test_late_scratch_service.py; here are the teams it asks, the verdicts
-it reads (and the Late scratches level that picks them), the swaps it counts, and the audit row the write chain seeds with the
+it reads (and the Late scratches level that picks them), the swaps it counts, and the row of the move log that has the
 player whose verdict it answers.
 """
 
@@ -19,7 +19,7 @@ from db.models.roster_moves import RosterMove
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from services.moves import late_scratch_service as late
-from services.moves import lineup_editor_service as svc
+from services.moves import move_door
 
 pytestmark = [pytest.mark.integration]
 
@@ -38,10 +38,10 @@ def team(integration_db):
 
 
 def _swap(team, trigger, status="applied", day=DAY):
-    audit_id = svc._audit_insert(team.user_id_id, team.team_id, day, 24, "availability",
+    audit_id = move_door._note(team.user_id_id, team.team_id, day, 24, "availability",
                                  [{"player_id": 3, "from_slot_id": 12, "to_slot_id": 11}], "k",
                                  trigger_player_id=trigger)
-    svc._audit_update(audit_id, status)
+    move_door._settle(audit_id, status)
     return audit_id
 
 
