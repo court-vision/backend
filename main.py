@@ -13,7 +13,6 @@ from core.event_stream import App
 from core.middleware import setup_middleware
 from cv_core.correlation_middleware import RequestContextMiddleware
 from core.health import health_response
-from core.inflight import WriteFenceMiddleware
 from cv_core.logging import setup_logging, get_logger
 from core.settings import settings
 from core.shared_state import start_shared_state, stop_shared_state
@@ -143,7 +142,6 @@ app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
 # Add middlewares (order matters - the last added is outermost)
-app.add_middleware(WriteFenceMiddleware)      # Innermost: other processes' writes, seen before the route runs
 app.add_middleware(RequestContextMiddleware)  # Correlation id + one http_request log line
 setup_middleware(app)                         # Exception handlers + CORS
 if settings.request_timings_enabled:

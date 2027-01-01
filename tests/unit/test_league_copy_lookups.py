@@ -23,7 +23,7 @@ from services.leagues.league_reader import LeagueNow
 pytestmark = pytest.mark.unit
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=123, team_name="Atlas", year=2027)
-OURS: Any = LeagueNow(1, {}, None, version=7, checked_at=datetime(2026, 11, 24, 15, tzinfo=timezone.utc), epoch=0)
+OURS: Any = LeagueNow(1, {}, None, checked_at=datetime(2026, 11, 24, 15, tzinfo=timezone.utc), mark="version 7, moved None")
 
 
 class Seen(Exception):

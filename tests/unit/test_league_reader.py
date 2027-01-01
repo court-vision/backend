@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core import guests, inflight, shared_state
+from core import guests
 from cv_core.db.league_copy import Check, Copy
 from services.leagues import league_open, league_reader
 
@@ -35,13 +35,15 @@ class Flows:
         self.look(ago=3)
         self.exists = True
         self.readers = frozenset({JAMES})
+        self.moved_at = None            # when a move in it last began, or was last heard of
+        self.days_at = None             # when its later days were last asked about
         self.opened, self.points, self.days_read = [], [], []
 
     def look(self, ago: float = 0.0):
         self.checked_at = datetime.now(timezone.utc) - timedelta(seconds=ago)
 
     def last_check(self, league_id):
-        return Check(self.checked_at, self.readers) if self.exists else None
+        return (Check(self.checked_at, self.readers) if self.exists else None), self.days_at, self.moved_at
 
     def read(self, league_id, period=TODAY):
         if not self.exists:
@@ -63,7 +65,7 @@ def flows(monkeypatch):
         return fn(*args)
 
     monkeypatch.setattr(league_reader, "run_db", direct)
-    monkeypatch.setattr(league_reader.league_copy, "last_check", it.last_check)
+    monkeypatch.setattr(league_reader, "_last_check", it.last_check)
     monkeypatch.setattr(league_reader.league_copy, "read", it.read)
     monkeypatch.setattr(league_reader.league_copy, "ahead", it.ahead)
     monkeypatch.setattr(league_open.settings, "espn_year", 2027)
@@ -71,13 +73,7 @@ def flows(monkeypatch):
     for outcome in ("ok", "refused", "failed"):
         monkeypatch.setattr(league_reader.READ, outcome,
                             lambda why=None, outcome=outcome, **labels: it.points.append((outcome, why)))
-    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(hours=1))
     return it
-
-
-def a_write(monkeypatch, ago: float):
-    """The last write to a provider that this process knows of."""
-    monkeypatch.setattr(inflight, "_learned_at", datetime.now(timezone.utc) - timedelta(seconds=ago))
 
 
 def read(team=None):
@@ -94,9 +90,9 @@ def test_a_page_draws_an_open_league_from_the_copy(flows):
     """Even the first one that this process draws: the beat has looked."""
     found = read_now()
 
-    assert (found.payload["id"], found.payload["scoringPeriodId"], found.version) == (7, TODAY, 4)
+    assert (found.payload["id"], found.payload["scoringPeriodId"], found.mark) == (7, TODAY, "version 4, moved None")
     most_owned = found.most_owned(100)
-    assert most_owned is not None and len(most_owned) == 100 and found.epoch == inflight.write_epoch()
+    assert most_owned is not None and len(most_owned) == 100
     assert flows.opened == [7] and flows.points == [("ok", None)]               # it is still open, and that is said
 
 
@@ -111,47 +107,29 @@ def test_the_first_page_after_a_while_reads_espn_itself_and_the_next_finds_the_c
 
 
 @pytest.mark.parametrize("looked, drawn", [
-    (3, True),          # the beat has looked since
-    (10.5, False),      # it did by its own clock, which may be ahead of ours
-    (12, False),
+    (2, True),          # it has been looked at since
+    (3.5, False),       # it was by its own clock, which may be ahead of ours, and ESPN can trail a move for a moment
+    (9, False),
 ])
-def test_a_look_counts_only_when_it_began_after_the_last_write(flows, looked, drawn, monkeypatch):
+def test_after_a_move_a_look_counts_only_when_it_began_a_moment_later(flows, looked, drawn):
     flows.look(ago=looked)
-    a_write(monkeypatch, ago=11)
+    flows.moved_at = datetime.now(timezone.utc) - timedelta(seconds=5)
 
-    assert (read() is not None) == drawn
-
-
-def test_for_a_few_seconds_after_a_write_every_page_reads_espn_itself(flows, monkeypatch):
-    """ESPN's answers can trail it, and a look that did would be kept for the pages after this one."""
-    flows.look()
-    a_write(monkeypatch, ago=9)
-
-    assert read() is None
-    assert flows.points == [("refused", league_reader.MOVED)] and flows.opened == [7]      # so the beat looks meanwhile
+    assert (read() is not None) == drawn and flows.opened == [7]
+    assert flows.points == [("ok", None) if drawn else ("refused", league_reader.MOVED)]
 
 
-def test_a_move_sent_by_another_process_since_the_request_began_counts(flows, shared_redis, monkeypatch):
-    """An answer of Dime's goes on for minutes, and it learned of the writes when it began."""
-    asyncio.run(inflight.observe_shared_writes())
-    a_write(monkeypatch, ago=300)
-    flows.look(ago=5)
+def test_a_league_nobody_moved_in_is_drawn_from_the_copy_whatever_happens_in_others(flows):
+    flows.look(ago=9)
     assert read() is not None
 
-    asyncio.run(shared_state.bump_counter(inflight.SHARED_WRITES))              # what the other one's write leaves
-    assert read() is None and flows.points[-1] == ("refused", league_reader.MOVED)
 
-
-def test_a_write_while_it_is_read_leaves_the_league_marked_as_from_before_it(flows, monkeypatch):
-    kept = flows.read
-
-    def a_write_meanwhile(league_id):
-        inflight._bump_write_epoch()
-        return kept(league_id)
-
-    monkeypatch.setattr(league_reader.league_copy, "read", a_write_meanwhile)
-
-    assert read().epoch != inflight.write_epoch()       # so nothing kept of it outlives this page
+def test_a_move_that_begins_while_it_is_read_leaves_the_league_marked_as_from_before_it(flows):
+    before = datetime.now(timezone.utc) - timedelta(minutes=5)
+    flows.moved_at = before
+    found = read_now()
+    flows.moved_at = datetime.now(timezone.utc)
+    assert found.mark == f"version 4, moved {before}"       # so nothing kept of it outlives this page
 
 
 def test_a_league_without_a_copy_yet_is_read_from_espn(flows):
@@ -210,6 +188,20 @@ def test_a_day_nobody_read_before_is_read_when_it_is_asked_for(flows):
     assert flows.days_read == [([TODAY + 1], OURS)]
 
 
+@pytest.mark.parametrize("asked_ago, drawn", [
+    (1, True),
+    (300, False),       # from before the move, which the look at the league hasn't seen or hasn't told of
+    (None, True),       # it has: tomorrow was read with it, and the copy says which days are still owed (league_copy.ahead)
+])
+def test_after_a_move_the_later_days_are_drawn_once_they_were_asked_about_too(flows, asked_ago, drawn):
+    now = datetime.now(timezone.utc)
+    flows.look(ago=2)
+    flows.moved_at = now - timedelta(seconds=5)
+    flows.days_at = asked_ago and now - timedelta(seconds=asked_ago)
+    tomorrow = asyncio.run(read_now().day(TODAY + 1, OURS))
+    assert (tomorrow is not None) == drawn
+
+
 def test_days_that_cant_be_read_are_read_from_espn(flows, monkeypatch):
     def down(league_id, periods, team_id):
         raise ConnectionError("no database")
@@ -228,7 +220,7 @@ def test_nothing_the_copy_meets_reaches_the_page(flows, monkeypatch):
     def down(league_id):
         raise ConnectionError("no database")
 
-    monkeypatch.setattr(league_reader.league_copy, "last_check", down)
+    monkeypatch.setattr(league_reader, "_last_check", down)
 
     assert read() is None and flows.points == [("failed", "ConnectionError")]
 

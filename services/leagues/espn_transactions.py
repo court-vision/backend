@@ -24,7 +24,7 @@ been seen yet, so the parse keeps what it knows and drops the rest without faili
 
 Nothing is stored. A day's list is kept in this process (`read_day`): a day ESPN has moved
 past for hours, since nothing is filed under it any more, today's for a minute, a day ahead
-for a few. Those last two only while our copy of the league is at the same version
+for a few. Those last two only while the league is at the same mark
 (services/leagues/league_reader.py), so a page that was told of a move reads the list with it. A
 league whose read just failed is left alone for half a minute, so a page that asks again
 doesn't wait on ESPN again.
@@ -154,20 +154,20 @@ def _keep(key: tuple, until: float, found: tuple[Transaction, ...], now: float) 
     _kept[key] = (until, found)
 
 
-def _day_key(league: tuple, period: int, today: int, version: Optional[int]) -> tuple:
-    return (*league, period, None if _settled(period, today) else version)
+def _day_key(league: tuple, period: int, today: int, mark: str) -> tuple:
+    return (*league, period, None if _settled(period, today) else mark)
 
 
-async def read_day(league_info: LeagueInfo, period: int, *, today: int, version: Optional[int] = None
+async def read_day(league_info: LeagueInfo, period: int, *, today: int, mark: str = ""
                    ) -> tuple[Transaction, ...]:
-    """The league's transactions filed under one ESPN day, kept as the module says. `version`: the one our
-    copy of the league is at. Raises what the provider read raises (a refused cookie, an outage, a full queue)."""
+    """The league's transactions filed under one ESPN day, kept as the module says. `mark`: the league's
+    (services/leagues/league_reader.py). Raises what the provider read raises (a refused cookie, an outage, a full queue)."""
     from services.leagues.espn_service import EspnService
     from services.leagues.providers.http import provider_get
     from utils.constants import espn_league_url
 
     league = _league_key(league_info)
-    key, now = _day_key(league, int(period), today, version), time.monotonic()
+    key, now = _day_key(league, int(period), today, mark), time.monotonic()
     kept = _kept.get(key)
     if kept is not None and now < kept[0]:
         return kept[1]
@@ -180,7 +180,7 @@ async def read_day(league_info: LeagueInfo, period: int, *, today: int, version:
     return found
 
 
-async def read_days(league_info: LeagueInfo, periods: Iterable[int], *, today: int, version: Optional[int] = None
+async def read_days(league_info: LeagueInfo, periods: Iterable[int], *, today: int, mark: str = ""
                     ) -> tuple[list[Transaction], bool]:
     """The league's transactions filed under `periods`, and whether every day was read. A day
     that failed, or wasn't in by the deadline, is left out and the read says so; one day's
@@ -190,7 +190,7 @@ async def read_days(league_info: LeagueInfo, periods: Iterable[int], *, today: i
     found: list[Transaction] = []
     missing: list[int] = []
     for period in wanted:
-        kept = _kept.get(_day_key(league, period, today, version))
+        kept = _kept.get(_day_key(league, period, today, mark))
         if kept is not None and now < kept[0]:
             found.extend(kept[1])
         else:
@@ -203,7 +203,7 @@ async def read_days(league_info: LeagueInfo, periods: Iterable[int], *, today: i
 
     async def one(period: int) -> tuple[Transaction, ...]:
         async with gate:
-            return await read_day(league_info, period, today=today, version=version)
+            return await read_day(league_info, period, today=today, mark=mark)
 
     tasks = {asyncio.ensure_future(one(p)): p for p in missing}  # noqa: TID251 reads side by side, stopped at the deadline
     done, late = await asyncio.wait(tasks, timeout=DEADLINE_S)

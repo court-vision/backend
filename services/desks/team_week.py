@@ -186,31 +186,24 @@ async def _matchup(team: OwnedTeamContext, league_now: Optional[LeagueNow]):
     """The provider's matchup read once, the week's days built from it and tonight's box scores
     laid over it. Returns (matchup resp, weekly resp, live data or None)."""
     user_id, team_id = team.user_id, team.team_id
-    epoch = matchup_hold.reading() if league_now is None else league_now.epoch
+    mark = await league_reader.mark(team_id) if league_now is None else league_now.mark
     matchup = await MatchupService.get_matchup_by_team_id(user_id, team_id, avg_window="season", league_now=league_now)
     if matchup.status != ApiStatus.SUCCESS or not matchup.data:
         return matchup, None, None
     if not _priced(matchup.data):
         raise _no_prices()
-    kept = matchup_hold.keep(user_id, team_id, matchup, epoch, as_of=league_now.checked_at if league_now else None)
+    kept = matchup_hold.keep(user_id, team_id, matchup, mark, as_of=league_now.checked_at if league_now else None)
     weekly, live = await asyncio.gather(
         MatchupService.weekly_of(team_id, matchup.data),
-        MatchupService.get_live_matchup_by_team_id(user_id, team_id, reuse_from=kept.read_ms),
+        MatchupService.get_live_matchup_by_team_id(user_id, team_id, kept=kept),
         return_exceptions=True,
     )
     if isinstance(weekly, BaseException):
         raise weekly
     if isinstance(live, BaseException):
         log.warning("team_week_live_failed", team_id=team_id, error=f"{type(live).__name__}: {live}")
-        live = None
-    elif live.status != ApiStatus.SUCCESS or live.data is None \
-            or live.data.matchup_period != matchup.data.matchup_period or not _priced(live.data):
-        # a write dropped the read just kept and the overlay read the provider again, into another
-        # matchup period or without prices: the days are the first read's, so its matchup stands in
-        live = None
-    else:
-        live = live.data
-    return matchup, weekly, live
+        return matchup, weekly, None
+    return matchup, weekly, live.data if live.status == ApiStatus.SUCCESS else None
 
 
 async def read_facts(team: OwnedTeamContext) -> Facts:

@@ -4,10 +4,8 @@ few seconds so a Week desk on the 15 s beat does not ask ESPN on every poll,
 and the rules that keep an old lineup from being handed back.
 """
 
-import asyncio
 import pytest
 
-from core.inflight import provider_write
 from schemas.common import ApiStatus
 from schemas.matchup import MatchupResp
 from services.leagues import matchup_hold
@@ -16,6 +14,7 @@ pytestmark = pytest.mark.unit
 
 USER, TEAM = 7, 28
 READ = MatchupResp(status=ApiStatus.SUCCESS, message="read", data=None)
+MARK = "version 12, moved None"
 
 
 @pytest.fixture
@@ -35,32 +34,32 @@ def clock(monkeypatch):
 
 
 def keep(user_id: int = USER, team_id: int = TEAM) -> matchup_hold.Kept:
-    return matchup_hold.keep(user_id, team_id, READ, matchup_hold.reading())
+    return matchup_hold.keep(user_id, team_id, READ, MARK)
 
 
 def test_a_caller_holding_the_read_gets_it_again(clock) -> None:
     kept = keep()
     clock.tick(15)
-    again = matchup_hold.reusable(USER, TEAM, kept.read_ms)
+    again = matchup_hold.reusable(USER, TEAM, kept.read_ms, MARK)
     assert again is kept and again.matchup is READ
 
 
 def test_a_caller_with_no_stamp_never_reuses(clock) -> None:
     """A first read, and the read a desk makes after a move."""
     keep()
-    assert matchup_hold.reusable(USER, TEAM, None) is None
+    assert matchup_hold.reusable(USER, TEAM, None, MARK) is None
 
 
 def test_nothing_kept_is_nothing_to_reuse(clock) -> None:
-    assert matchup_hold.reusable(USER, TEAM, 1) is None
+    assert matchup_hold.reusable(USER, TEAM, 1, MARK) is None
 
 
 def test_a_read_is_kept_for_hold_seconds(clock) -> None:
     kept = keep()
     clock.tick(matchup_hold.HOLD_SECONDS)
-    assert matchup_hold.reusable(USER, TEAM, kept.read_ms) is kept
+    assert matchup_hold.reusable(USER, TEAM, kept.read_ms, MARK) is kept
     clock.tick(0.1)
-    assert matchup_hold.reusable(USER, TEAM, kept.read_ms) is None
+    assert matchup_hold.reusable(USER, TEAM, kept.read_ms, MARK) is None
 
 
 def test_the_15_second_beat_reads_the_provider_on_every_other_poll(clock) -> None:
@@ -68,7 +67,7 @@ def test_the_15_second_beat_reads_the_provider_on_every_other_poll(clock) -> Non
     provider_reads = 0
     stamp = None
     for _ in range(4):
-        kept = matchup_hold.reusable(USER, TEAM, stamp)
+        kept = matchup_hold.reusable(USER, TEAM, stamp, MARK)
         if kept is None:
             provider_reads += 1
             kept = keep()
@@ -77,45 +76,30 @@ def test_the_15_second_beat_reads_the_provider_on_every_other_poll(clock) -> Non
     assert provider_reads == 2
 
 
-def write(during=lambda: None):
-    """One provider write, with what `during` returns while it runs."""
-    async def bracket():
-        async with provider_write():
-            return during()
-    return asyncio.run(bracket())
-
-
-def test_a_read_from_before_a_write_is_not_handed_back(clock) -> None:
+@pytest.mark.parametrize("now", ["version 13, moved None", "version 12, moved 2026-12-31 10:00:00+00:00"])
+def test_a_read_from_before_a_move_or_a_change_of_the_league_is_not_handed_back(clock, now) -> None:
     kept = keep()
-    write()
-    assert matchup_hold.reusable(USER, TEAM, kept.read_ms) is None
-
-
-def test_a_read_that_began_during_a_write_is_not_handed_back(clock) -> None:
-    """It may have reached ESPN before the write did."""
-    epoch = write(matchup_hold.reading)
-    kept = matchup_hold.keep(USER, TEAM, READ, epoch)
-    assert matchup_hold.reusable(USER, TEAM, kept.read_ms) is None
+    assert matchup_hold.reusable(USER, TEAM, kept.read_ms, now) is None
 
 
 def test_a_read_older_than_the_callers_is_not_handed_back(clock) -> None:
     """Another replica served the caller a newer one."""
     kept = keep()
-    assert matchup_hold.reusable(USER, TEAM, kept.read_ms + 1) is None
+    assert matchup_hold.reusable(USER, TEAM, kept.read_ms + 1, MARK) is None
     # The same or an older stamp is fine: two tabs of one team share the newest read.
     kept = keep()
-    assert matchup_hold.reusable(USER, TEAM, kept.read_ms - 5_000) is kept
+    assert matchup_hold.reusable(USER, TEAM, kept.read_ms - 5_000, MARK) is kept
 
 
 def test_a_read_is_its_teams_and_its_owners(clock) -> None:
     kept = keep()
-    assert matchup_hold.reusable(USER, TEAM + 1, kept.read_ms) is None
-    assert matchup_hold.reusable(USER + 1, TEAM, kept.read_ms) is None
+    assert matchup_hold.reusable(USER, TEAM + 1, kept.read_ms, MARK) is None
+    assert matchup_hold.reusable(USER + 1, TEAM, kept.read_ms, MARK) is None
 
 
 def test_only_the_newest_teams_are_kept(clock, monkeypatch) -> None:
     monkeypatch.setattr(matchup_hold, "MAX_TEAMS", 2)
     first, second, third = keep(team_id=1), keep(team_id=2), keep(team_id=3)
-    assert matchup_hold.reusable(USER, 1, first.read_ms) is None
-    assert matchup_hold.reusable(USER, 2, second.read_ms) is second
-    assert matchup_hold.reusable(USER, 3, third.read_ms) is third
+    assert matchup_hold.reusable(USER, 1, first.read_ms, MARK) is None
+    assert matchup_hold.reusable(USER, 2, second.read_ms, MARK) is second
+    assert matchup_hold.reusable(USER, 3, third.read_ms, MARK) is third

@@ -66,7 +66,6 @@ from pydantic import TypeAdapter
 from services.leagues.owned_teams import OwnedTeamContext, load_owned_league_info
 from core import shared_state
 from cv_core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
-from core.inflight import write_stamp
 from cv_core.db.league_copy import FREE_AGENTS
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN
@@ -216,8 +215,8 @@ async def _week(team: OwnedTeamContext, read: Read, *, strict: bool = False) -> 
     old as it is. `strict` (the terminal's asks) never falls back on a kept read: today's board that
     can't be read now raises `team_week.LineupUnread`, whether the week under it is a kept one or
     was read whole, and so does a whole week that can't be."""
-    stamp = write_stamp()
-    kept = None if read == "all" else await week_hold.take(team.user_id, team.team_id, WEEK)
+    mark = await league_reader.mark(team.team_id)
+    kept = None if read == "all" else await week_hold.take(team.user_id, team.team_id, WEEK, mark)
     week = Week(**kept) if kept is not None else None
     if week is not None and read == "kept":
         return week
@@ -226,7 +225,7 @@ async def _week(team: OwnedTeamContext, read: Read, *, strict: bool = False) -> 
         if body is not None:
             week = replace(week, body=body, read_at=_now_ms() if fresh else week.read_at,
                            boards_id=boards_id(body["boards"]))
-            await week_hold.keep(team.user_id, team.team_id, WEEK, asdict(week), stamp)
+            await week_hold.keep(team.user_id, team.team_id, WEEK, asdict(week), mark)
             return week
     try:
         facts = await team_week.read_facts(team)
@@ -244,15 +243,15 @@ async def _week(team: OwnedTeamContext, read: Read, *, strict: bool = False) -> 
     now = _now_ms()
     week = Week(body=facts.body, read_at=now, history=await _history(team, facts.body["week"]),
                 boards_id=boards_id(facts.body["boards"]), whole_at=now)
-    await week_hold.keep(team.user_id, team.team_id, WEEK, asdict(week), stamp)
+    await week_hold.keep(team.user_id, team.team_id, WEEK, asdict(week), mark)
     return week
 
 
 async def _finished(team: OwnedTeamContext, period: int) -> Union[Week, NoWeek]:
     """A finished week, from its stored lineups."""
-    stamp = write_stamp()
+    mark = await league_reader.mark(team.team_id)
     what = f"past:{period}"
-    kept = await week_hold.take(team.user_id, team.team_id, what)
+    kept = await week_hold.take(team.user_id, team.team_id, what, mark)
     if kept is not None:
         return Week(**kept)
     found = await PastWeekService.week(team, period)
@@ -261,15 +260,15 @@ async def _finished(team: OwnedTeamContext, period: int) -> Union[Week, NoWeek]:
     body = {"week": dumped(found.data), "live": None, "matchup": None, "boards": None,
             "today_day": None, "verdicts": []}
     week = Week(body=body, read_at=_now_ms(), history=[], boards_id=boards_id(None))
-    await week_hold.keep(team.user_id, team.team_id, what, asdict(week), stamp)
+    await week_hold.keep(team.user_id, team.team_id, what, asdict(week), mark)
     return week
 
 
 async def _ahead(team: OwnedTeamContext, period: int, read: Read) -> Union[Week, NoWeek]:
     """A later week of the season: kept between presses, and read whole whenever it is read again."""
-    stamp = write_stamp()
+    mark = await league_reader.mark(team.team_id)
     what = f"ahead:{period}"
-    kept = await week_hold.take(team.user_id, team.team_id, what) if read == "kept" else None
+    kept = await week_hold.take(team.user_id, team.team_id, what, mark) if read == "kept" else None
     if kept is not None:
         return Week(**kept)
     facts = await team_week.read_ahead(team, period)
@@ -277,7 +276,7 @@ async def _ahead(team: OwnedTeamContext, period: int, read: Read) -> Union[Week,
         return NoWeek(facts.status, facts.message)
     now = _now_ms()
     week = Week(body=facts.body, read_at=now, history=[], boards_id=boards_id(facts.body["boards"]), whole_at=now)
-    await week_hold.keep(team.user_id, team.team_id, what, asdict(week), stamp)
+    await week_hold.keep(team.user_id, team.team_id, what, asdict(week), mark)
     return week
 
 
@@ -491,14 +490,14 @@ async def desk(team: OwnedTeamContext, ask: WeekDeskReq) -> WeekDeskResp:
 
 async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
     """The free agents a market lists: the week's, or a day's. Kept for POOL_TTL_S, as the search
-    prices every one of them, and only for the version our copy of the league is at: a player somebody
-    else has taken since is on no list."""
+    prices every one of them, and only for the mark the league is at: a player somebody has taken since
+    is on no list."""
     league_info = await load_owned_league_info(team)
     if facts_of(league_info).sport.lineup_period == "week":
         day = None                  # his week is his day: one list, whichever is asked for
-    stamp = write_stamp()
-    what = f"pool:{'week' if day is None else day}:{await league_reader.version(team)}"
-    kept = await week_hold.take(team.user_id, team.team_id, what)
+    mark = await league_reader.mark(team.team_id)
+    what = f"pool:{'week' if day is None else day}"
+    kept = await week_hold.take(team.user_id, team.team_id, what, mark)
     if kept is not None:
         return kept
     found = await StreamerService.find_streamers(
@@ -508,7 +507,7 @@ async def _pool(team: OwnedTeamContext, day: Optional[int]) -> dict[str, Any]:
     rows = [dumped(f) for f in (found.data.streamers if found.data else [])]
     pool = pool_of(rows)
     if found.status == ApiStatus.SUCCESS:
-        await week_hold.keep(team.user_id, team.team_id, what, pool, stamp, ttl_s=POOL_TTL_S)
+        await week_hold.keep(team.user_id, team.team_id, what, pool, mark, ttl_s=POOL_TTL_S)
     return pool
 
 

@@ -96,7 +96,7 @@ def harness(monkeypatch):
     async def fake_apply(payload):
         h.writer_calls.append(payload)
         nxt = h.writer.pop(0) if h.writer else WriterResult(True, 200, 200, "{}")
-        if isinstance(nxt, Exception):
+        if isinstance(nxt, BaseException):
             raise nxt
         return nxt
 
@@ -140,6 +140,8 @@ def harness(monkeypatch):
     monkeypatch.setattr(move_door.secrets, "token_hex", lambda size: f"attempt-{next(attempts)}")
     h.moved = []
     h.moved_after_updates = []
+    h.league_told = []
+    monkeypatch.setattr(move_door.league_open, "moved", lambda team_id, log_id: h.league_told.append((team_id, log_id)))
     monkeypatch.setattr(ai_rosters, "moved", moved)
 
     from services.dime import events as ai_events
@@ -335,7 +337,7 @@ def test_a_writer_that_cant_be_reached_is_unavailable_and_audited_failed(harness
     harness.writer = [down]
     with pytest.raises(move_door.RosterWriteUnavailable):
         apply(req(drop=EDWARDS))
-    assert harness.updates == [(1, "failed", None, "down")] and harness.moved == []
+    assert harness.updates == [(1, "failed", None, "down")] and harness.moved == [] and harness.league_told == []
 
 
 @pytest.mark.unit
@@ -347,7 +349,8 @@ def test_an_add_with_no_answer_that_the_board_shows_was_made(harness):
     data = apply(req(add=KAWHI, drop=EDWARDS)).data
     assert data.verified is True and data.lineup.roster_version == "v2" and len(harness.writer_calls) == 1
     assert harness.updates == [(1, "applied", None, "No answer from ESPN, but the roster shows it")]
-    assert harness.moved == [(21, KAWHI, EDWARDS)]      # Dime's events follow the roster, as after any move
+    # Dime's events follow the roster, as after any move, and so does our copy of the league
+    assert harness.moved == [(21, KAWHI, EDWARDS)] and harness.league_told == [(21, 1)]
 
 
 @pytest.mark.unit
@@ -360,6 +363,8 @@ def test_an_add_with_no_answer_that_no_board_shows(harness, look, error):
     with pytest.raises(move_door.RosterWriteUnavailable) as exc:
         apply(req(add=KAWHI))
     assert exc.value.error_code == error and harness.updates[-1][1] == "failed" and harness.moved == []
+    # The league is looked at again when ESPN may have the move
+    assert harness.league_told == ([(21, 1)] if error == "ROSTER_WRITE_UNKNOWN" else [])
 
 
 @pytest.mark.unit
@@ -395,7 +400,7 @@ def test_the_roster_dime_s_events_follow_moves_once_espn_takes_it_and_never_befo
     harness.writer = [FantasyWriterRejected("Roster is full.", espn_status=400, espn_error_code="TRAN_ROSTER_FULL")]
     with pytest.raises(move_door.RosterWriteRejected):
         apply(req(add=KAWHI))
-    assert harness.moved == [(21, KAWHI, EDWARDS)]
+    assert harness.moved == [(21, KAWHI, EDWARDS)] and harness.league_told == [(21, 1)]
 
 
 @pytest.mark.unit
@@ -594,6 +599,7 @@ def test_an_add_drop_cancelled_while_waiting_to_show_still_settles_the_audit(har
     assert harness.updates == [(1, "applied_unverified", 200, "verify_read_cancelled")]
     # The move is today's and ESPN took it: Dime's stored roster follows it too, after the settle
     assert harness.moved == [(21, KAWHI, EDWARDS)] and harness.moved_after_updates == [1]
+    assert harness.league_told == [(21, 1)]
 
 
 @pytest.mark.unit
@@ -611,6 +617,19 @@ def test_a_cancel_while_an_unanswered_add_is_looked_for_still_settles_the_audit(
     with pytest.raises(TimeoutError):
         asyncio.run(turn())
     assert harness.updates == [(1, "failed", None, write_readback.MAY_BE_MADE)] and harness.moved == []
+    assert harness.league_told == [(21, 1)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("cut", [asyncio.CancelledError(), RuntimeError("the writer's own")])
+def test_the_league_is_looked_at_again_when_a_send_is_cut_while_the_writer_has_the_move(harness, cut):
+    harness.reads = [state(board())]
+    harness.pool = {KAWHI: pool()}
+    harness.writer = [cut]
+    with pytest.raises(type(cut)):
+        apply(req(add=KAWHI, drop=EDWARDS))
+    assert harness.updates == [] and harness.moved == []        # the row stays in flight
+    assert harness.league_told == [(21, 1)]
 
 
 @pytest.mark.unit
