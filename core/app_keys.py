@@ -6,7 +6,7 @@ keeps in the phone's Keychain and sends where a browser sends its session: `Auth
 The key lives for months, so it reaches only what the app's screens use, and every other route answers 403. A
 stolen key can't make API keys, read what a person signs in to ESPN with, take an ESPN account or a team away, or let
 another device in. One that may move can hand in an ESPN sign-in, by connecting it or along with a team. ESPN is asked
-about it before it is kept, so a dead one never takes a good one's place, and no answer ever carries it. It can also add
+about it before it is kept, one that it refuses isn't, and no answer ever carries it. It can also add
 a team, from a public league or from an ESPN or Yahoo account its person has connected.
 
 - Every key reads: `APP_ROUTES`.

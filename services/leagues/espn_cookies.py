@@ -2,7 +2,9 @@
 Whether an ESPN cookie pair works, asked of ESPN.
 
 Every pair somebody hands us is confirmed here before it is kept, wherever it comes in (connecting an account, adding or
-editing a team): one row holds an account's pair for every team on it, so a dead one must never take a good one's place.
+editing a team): one row holds an account's pair for every team on it, and one that ESPN refuses must not take its place.
+An account with only public leagues can't be confirmed, and its person must still be able to sign in again: there the new
+pair is kept, as not verified.
 """
 
 from __future__ import annotations
