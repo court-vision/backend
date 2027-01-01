@@ -86,6 +86,12 @@ class RosterWriteUnknown(RosterWriteUnavailable):
                        "Look at your roster in a minute before you send it again")
 
 
+class RosterWritePartial(RosterWriteUnavailable):
+    """A change that goes out in two parts: ESPN has the first, and couldn't be reached for the second. Its message says which
+    is which, and the page shows it, where it puts words of its own in place of `RosterWriteUnavailable`'s."""
+    error_code = "ROSTER_WRITE_PARTIAL"
+
+
 # ------------------------------- a move ------------------------------- #
 
 

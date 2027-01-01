@@ -728,9 +728,24 @@ def test_half_a_lineup_says_which_half_is_made(evening):
     assert err.value.message == "The move to or from IR is made, and the rest of the lineup isn't: no such seat"
 
     evening.reads = [evening.on(UT, IR, **tomorrow), evening.on(UT, IR), evening.on(UT, IR, **tomorrow)]
-    with pytest.raises(move_door.RosterWriteUnavailable, match="hasn't shown it yet, so the rest of the lineup waits"):
+    with pytest.raises(move_door.RosterWritePartial, match="hasn't shown it yet, so the rest of the lineup waits"):
         to_ir(both, period=13)
     assert len(evening.writer_calls) == 3
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("read, code, says", [
+    # The page has words of its own for ROSTER_WRITE_UNAVAILABLE, which don't say that the first half is made
+    (None, "ROSTER_WRITE_PARTIAL", "The move to or from IR is made, and the rest of the lineup isn't: "),
+    (ProviderTimeout("espn"), "ROSTER_WRITE_UNKNOWN", "The move to or from IR is made. Of the rest we can't say: ESPN didn't answer")])
+def test_the_second_half_with_no_answer_says_what_is_known(evening, read, code, says):
+    tomorrow = {"period": 13, "current": 12}
+    made = evening.on(IR, BE, **tomorrow)
+    evening.reads = [evening.on(UT, IR, **tomorrow), evening.on(UT, IR), made, *([read] if read else [made] * 6)]
+    evening.writer = [WriterResult(True, 200, 200, "{}"), FantasyWriterUnavailable("down")]
+    with pytest.raises(move_door.RosterWriteUnavailable) as err:
+        to_ir([(8, UT, IR), (11, IR, UT)], period=13)
+    assert (err.value.error_code, err.value.status_code) == (code, 503) and err.value.message.startswith(says)
 
 
 # ---- evaluate ---------------------------------------------------------------------------

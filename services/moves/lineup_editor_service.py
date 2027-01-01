@@ -68,7 +68,16 @@ from schemas.lineup_editor import (
 from services.moves import move_door, steering
 from services.leagues.lineup_planner import Move, Plan, PlannerPlayer, apply_moves, validate_moves
 from services.leagues.lineup_read_service import LineupReadService  # noqa: F401  (tests stand in for its read here)
-from services.moves.move_door import By, RosterWriteBlocked, RosterWriteRejected, RosterWriteUnavailable, Sent, SlotMoves
+from services.moves.move_door import (
+    By,
+    RosterWriteBlocked,
+    RosterWritePartial,
+    RosterWriteRejected,
+    RosterWriteUnavailable,
+    RosterWriteUnknown,
+    Sent,
+    SlotMoves,
+)
 from services.moves.next_day import day_label, ir_waits, next_day_period
 from services.leagues.providers import get_provider_adapter, provider_name, unavailable_message
 
@@ -462,15 +471,21 @@ class LineupEditorService:
         if all(m in of_ir and m.to_slot_id in (ir, bench) for m in moves):
             return sent if sent.board is not today else sent._replace(board=state)      # it couldn't be read after the send
         if not sent.shown:
-            raise RosterWriteUnavailable(message="ESPN has the move to or from IR and hasn't shown it yet, so the rest of the "
-                                                 "lineup waits. Send it again in a minute")
+            raise RosterWritePartial(message="ESPN has the move to or from IR and hasn't shown it yet, so the rest of the "
+                                             "lineup waits. Send it again in a minute")
         here = {p.player_id: p.lineup_slot_id for p in sent.board.players}
         rest = [Move(m.player_id, here.get(m.player_id, m.from_slot_id), m.to_slot_id) for m in moves
                 if here.get(m.player_id) != m.to_slot_id]
         try:
             return await move_door.send(SlotMoves(rest), by, sent.board)
+        except RosterWriteUnknown as exc:
+            exc.message = f"The move to or from IR is made. Of the rest we can't say: {exc.message}"
+            raise
         except AppError as exc:
-            exc.message = f"The move to or from IR is made, and the rest of the lineup isn't: {exc.message}"
+            message = f"The move to or from IR is made, and the rest of the lineup isn't: {exc.message}"
+            if isinstance(exc, RosterWriteUnavailable):
+                raise RosterWritePartial(message=message) from exc
+            exc.message = message
             raise
 
     @staticmethod
