@@ -19,11 +19,13 @@ from services.leagues.espn_service import EspnService
 from services.leagues.lineup_read_service import parse_espn_lineup, slot_rows
 from services.leagues.matchup_days import build_day
 from services.desks.matchup_service import MatchupService
+from services.numbers.matchup_whatif import counts
 from services.leagues.providers.vocab import espn_injury_status
 from services.scoring.providers.espn_settings import parse_espn_settings
 from services.scoring.resolver import resolve_scoring
 from services.sports import BASKETBALL, FOOTBALL, facts_for, facts_of
-from services.sports.football import Football, WeekLine, _share_left, _status
+from services.sports.espn import StatRow
+from services.sports.football import Football, _share_left, _status
 from tests import football_league as fl
 
 pytestmark = pytest.mark.unit
@@ -143,9 +145,9 @@ def test_a_matchup_can_turn_on_a_hundredth():
 def test_a_week_is_worth_what_espn_counted_and_else_what_we_count():
     scoring = resolve_scoring(league())
     line = {"rec": 6, "rec_yds": 60}
-    assert FOOTBALL.points(WeekLine(103, line), scoring, "WR") == 9.0
-    assert FOOTBALL.points(WeekLine(103, line), scoring, "TE") == 12.0             # paid a full point for a catch
-    assert FOOTBALL.points(WeekLine(103, line, official=12.5), scoring, "TE") == 12.5
+    assert FOOTBALL.points(StatRow(103, line), scoring, "WR") == 9.0
+    assert FOOTBALL.points(StatRow(103, line), scoring, "TE") == 12.0             # paid a full point for a catch
+    assert FOOTBALL.points(StatRow(103, line, official=12.5), scoring, "TE") == 12.5
 
 
 # ---- the league's settings, and a lineup -------------------------------------------------------
@@ -235,17 +237,32 @@ def test_the_live_matchup_lays_the_week_over_the_last_one(espn, league_at):
     assert (mine[103].opponent, mine[103].game_date) == ("@ NYJ", "2026-12-31")
 
 
+def test_a_weeks_bench_is_not_in_the_chance():
+    who = [SimpleNamespace(lineup_slot=slot, injured=False) for slot in ("QB", "FLEX", "BE", "IR")]
+    assert [counts(p, FantasyProvider.ESPN, NFL) for p in who] == [True, True, False, False]
+    assert counts(who[2], FantasyProvider.ESPN)                 # a day's bench plays the next
+
+
 # ---- the weeks behind and ahead ----------------------------------------------------------------
 
 
 def test_finished_weeks_come_from_espns_schedule():
-    weeks = past_week_service.scheduled_finals(fl.payload(), 1, FOOTBALL)
+    weeks = past_week_service.scheduled_finals(past_week_service.scheduled(fl.payload(), 1, FOOTBALL),
+                                               resolve_scoring(league()), FOOTBALL)
     assert [w.matchup_period for w in weeks] == list(range(1, 15))              # the round under way isn't one
     first, last = weeks[0], weeks[-1]
     assert (first.start_date, first.end_date, first.days, first.opponent_team_name) == ("2026-09-08", "2026-09-08", 1, "Third")
     assert (first.final.your_score, first.final.opponent_score, first.final.result, first.final.score_source) == (
         101.0, 100.5, "win", "provider")
     assert (last.start_date, last.end_date, last.days) == ("2026-12-08", "2026-12-15", 2)
+
+
+def test_a_final_is_told_to_the_hundredth():
+    body = fl.payload()
+    body["schedule"][0] = {**body["schedule"][0], "home": fl.side(1, 100.04), "away": fl.side(3, 100.02)}
+    final = past_week_service.scheduled_finals(past_week_service.scheduled(body, 1, FOOTBALL), resolve_scoring(league()),
+                                               FOOTBALL)[0].final
+    assert (final.your_score, final.opponent_score, final.result) == (100.04, 100.02, "win")
 
 
 def test_the_weeks_ahead_are_the_leagues_own():

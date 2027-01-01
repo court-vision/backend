@@ -44,6 +44,7 @@ from cv_core.sports import NBA, Sport, sport_of
 from db.base import run_db
 from services.numbers import fantasy_client
 from services.moves import steering
+from services.scoring.limits import board_limit
 from services.moves.lineup_editor_service import planner_players, slot_counts_of
 from services.leagues.lineup_planner import (
     DOUBTFUL_STATUSES,
@@ -128,6 +129,9 @@ def request(state: Any, espn: Sequence[PlannerPlayer], verdict: Sequence[Planner
         body["position_weights"] = paid["position_weights"]
     if categories is not None:
         body["categories"] = list(categories)
+    limit = board_limit(state)
+    if limit is not None:
+        body["limit"] = limit
     if fill is not None:
         body["fill"] = {"statuses": fill, "ir_first": bool(ir_first_)}
     if ir is not None:

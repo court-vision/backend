@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
-from typing import Any, ClassVar, Iterable, Mapping
+from functools import reduce
+from operator import add
+from typing import Any, ClassVar, Iterable, Mapping, Union
 
 from cv_core.league_scoring import CategorySpec as CategoryDef
 
@@ -91,6 +93,30 @@ class StatLine:
 
     def to_dict(self, keys: Iterable[str]) -> dict[str, float]:
         return {k: self.get(k) for k in keys}
+
+
+class Counts(dict[str, float]):
+    """A stat line of a sport that keeps its lines as maps by stat key; a stat that isn't in it is zero.
+    It holds counts only: a rate is worked out from them where one is asked for."""
+
+    def get(self, key: str, default: float = 0.0) -> float:     # type: ignore[override]
+        return float(super().get(key) or default)
+
+    def scaled(self, factor: float) -> "Counts":
+        return Counts({k: v * factor for k, v in self.items()})
+
+    def __add__(self, other: Mapping[str, float]) -> "Counts":
+        return Counts({k: self.get(k) + float(other.get(k) or 0.0) for k in {**self, **other}})
+
+
+#: A stat line as category scoring reads it: `get` by stat key, `scaled` and `+`.
+Line = Union[StatLine, Counts]
+
+
+def sum_lines(lines: Iterable[Line]) -> Line:
+    """The lines of one sport as one; empty where there are none."""
+    found = list(lines)
+    return reduce(add, found) if found else Counts()
 
 
 @dataclass

@@ -15,11 +15,12 @@ from cv_core.db.models.nba.players import Player
 from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from services.nba import player_lines_service
-from services.nba.player_lines_service import _team_lines, averages, lines
+from services.nba.player_lines_service import _team_lines, lines
 from services.nba.player_service import PlayerService
 from services.scoring.models import StatLine
 from services.scoring.points import DEFAULT_POINTS, PointsScoring
+from services.sports import basketball_totals
+from services.sports.basketball_totals import averages
 
 pytestmark = pytest.mark.integration
 
@@ -130,7 +131,7 @@ def test_a_team_s_league_decides_the_fantasy_points():
 
 def test_a_projection_s_averages_are_whole_lines_over_the_season_or_its_last_days(monkeypatch):
     today = OPENING + timedelta(days=20)
-    monkeypatch.setattr(player_lines_service, "get_nba_today", lambda: today)
+    monkeypatch.setattr(basketball_totals, "get_nba_today", lambda: today)
     game(WEMBY, date(2025, 3, 1), pts=99)                                 # last season's
     game(WEMBY, OPENING, pts=10, reb=4, ast=2, oreb=1, dreb=3, pf=2)
     game(WEMBY, today - timedelta(days=3), pts=30, reb=14, ast=11, oreb=4, dreb=10, pf=4)

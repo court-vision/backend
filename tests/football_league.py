@@ -8,7 +8,7 @@ import datetime as dt
 from typing import Any
 
 from cv_core.sports import NFL
-from services.sports.football import STATUS, FootballGame
+from services.sports.espn import STATUS, ProGame
 
 WEEK_16, WEEK_17 = dt.date(2026, 12, 22), dt.date(2026, 12, 29)
 #: Sunday, 3:10 PM in New York: the early games are on, the late ones to come
@@ -100,8 +100,8 @@ def payload() -> dict[str, Any]:
 
 
 def game(home: str, away: str, day: dt.date, at: dt.time, status: int, period: int | None = None,
-         clock: str | None = None) -> FootballGame:
-    return FootballGame(home, away, day, at, STATUS[status], status, period, clock)
+         clock: str | None = None) -> ProGame:
+    return ProGame(home, away, day, at, STATUS[status], status, period, clock)
 
 
 SUNDAY = dt.date(2027, 1, 3)
@@ -113,5 +113,5 @@ GAMES = {
 }
 
 
-def games(days: Any) -> dict[dt.date, list[FootballGame]]:
+def games(days: Any) -> dict[dt.date, list[ProGame]]:
     return {d: GAMES[d] for d in days if d in GAMES}

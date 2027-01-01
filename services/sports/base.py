@@ -11,6 +11,7 @@ from cv_core.season_calendar import Calendar
 from cv_core.sports import Sport
 
 if TYPE_CHECKING:
+    from services.scoring.models import Line
     from services.scoring.resolver import ResolvedScoring
 
 
@@ -35,6 +36,8 @@ class SportFacts(ABC):
     verdicts: bool = False
     #: What ESPN is asked for beside a league's own views, for its schedule's live scores.
     score_views: tuple[str, ...] = ()
+    #: And beside a team's board, for what the league's limits have left of its matchup.
+    lineup_views: tuple[str, ...] = ()
     #: How long after it starts a game nobody has said is over is taken to be.
     surely_over: timedelta = timedelta(hours=3)
     #: The decimals ESPN counts a team's score to, which can decide a matchup.
@@ -75,6 +78,14 @@ class SportFacts(ABC):
                       latest: Optional[int]) -> Optional[tuple[date, date]]:
         """A matchup's first and last days, from the league's `matchupPeriods`."""
         return self.calendar.matchup_dates(periods, matchup_period, latest)
+
+    def matchup_on(self, periods: Optional[Mapping[str, Any]], day: date) -> Optional[tuple[int, date, date]]:
+        """The league's matchup a day is in, and its first and last days."""
+        for period in periods or {}:
+            span = self.matchup_dates(dict(periods or {}), int(period), None)
+            if span is not None and span[0] <= day <= span[1]:
+                return int(period), *span
+        return None
 
     def week_of(self, day: date) -> Optional[dict]:
         """The calendar's week a day is in: its `matchup_number`, `start_date` and `end_date`."""
@@ -141,6 +152,10 @@ class SportFacts(ABC):
         that can't be told."""
         return None
 
+    def starters(self, days: Sequence[date]) -> dict[date, set[int]]:
+        """Who is named to start a game of these lineup days, by our id: baseball's pitchers."""
+        return {}
+
     @abstractmethod
     def resolver(self, roster: Iterable[Any]) -> Resolve:
         """Our ids for the players of a roster, by ESPN's id or by name."""
@@ -167,7 +182,26 @@ class SportFacts(ABC):
         """The live line of each of these players on a day, by the provider's id for him: a row with
         `game_status` (1 to come, 2 on, 3 final), `period`, `game_clock` and `last_updated`."""
 
+    def work_left(self, roster: Iterable[Any], day: date, live: Mapping[int, Any]) -> dict[int, float]:
+        """The share of a lineup day that each of these players has still to play, by the provider's id for
+        him, for those whose team has started; `live` is `live_rows`' answer. Empty where his live line says it."""
+        return {}
+
+    def averages(self, ids: Sequence[int], days: Optional[int] = None) -> dict[int, Line]:
+        """Each player's average line for a game of his team, this season or over its last `days` days, by
+        our id: what a category league's projection adds for each game left. One who hasn't played is absent."""
+        return {}
+
     # ---- a row of `box_scores` ------------------------------------------------
+
+    def counted(self, row: Any, slot_id: Optional[int]) -> Any:
+        """What of the row counts in a lineup slot: all of it, except in a sport where each slot is for one
+        kind of player (`Sport.player_kinds`)."""
+        return row
+
+    @abstractmethod
+    def line(self, row: Any) -> Line:
+        """The row as category scoring adds it up."""
 
     @abstractmethod
     def points(self, row: Any, scoring: ResolvedScoring, position: Optional[str]) -> float:
