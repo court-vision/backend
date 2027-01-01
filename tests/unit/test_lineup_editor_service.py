@@ -680,6 +680,15 @@ def test_the_rest_of_tomorrows_lineup_follows_on_the_board_espn_has_by_then(even
 
 
 @pytest.mark.unit
+def test_an_ir_move_undone_by_somebody_else_before_the_rest_is_not_called_seen(evening):
+    tomorrow = {"period": 13, "current": 12}
+    evening.reads = [evening.on(UT, IR, **tomorrow), evening.on(UT, IR), evening.on(IR, BE, version="v2", **tomorrow),
+                     evening.on(BE, UT, version="v3", **tomorrow)]
+    data = to_ir([(8, UT, IR), (11, IR, UT)], period=13).data
+    assert not data.verified and data.lineup.roster_version == "v3"
+
+
+@pytest.mark.unit
 def test_what_tonight_has_moved_already_is_moved_from_where_tomorrow_has_him(evening):
     """He went to IR earlier this evening, so today's board still has him in his seat."""
     evening.reads = [evening.on(IR, BE, period=13, current=12), evening.on(UT, BE), evening.on(BE, BE, period=13, current=12)]

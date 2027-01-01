@@ -477,7 +477,9 @@ class LineupEditorService:
         rest = [Move(m.player_id, here.get(m.player_id, m.from_slot_id), m.to_slot_id) for m in moves
                 if here.get(m.player_id) != m.to_slot_id]
         try:
-            return await move_door.send(SlotMoves(rest), by, sent.board)
+            sent = await move_door.send(SlotMoves(rest), by, sent.board)
+            # The IR moves too: somebody else may have moved one of them again in between
+            return sent._replace(shown=sent.shown and SlotMoves(moves).is_on(sent.board))
         except RosterWriteUnknown as exc:
             exc.message = f"The move to or from IR is made. Of the rest we can't say: {exc.message}"
             raise
