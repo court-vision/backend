@@ -142,6 +142,18 @@ def test_every_other_internal_route_refuses_a_good_key(phone, key, opens):
     assert sorted(opened) == sorted(opens)
 
 
+@pytest.mark.parametrize("key", [BEARER, MOVER], ids=["reads", "moves"])
+@pytest.mark.parametrize("route", [r for r in READS if "/league/" in r])
+def test_a_league_is_read_by_the_team_in_it(phone, monkeypatch, route, key):
+    """Team's reads take either key, the trade that is only tested too, and look whose team it is."""
+    asked = []
+    monkeypatch.setattr("services.leagues.owned_teams._owned_team", lambda team_id, user_id: asked.append((team_id, user_id)))
+    method, path = route.split()
+    r = phone.request(method, _filled(path), headers=key)
+    assert (r.status_code, r.json()["error_code"]) == (404, "TEAM_NOT_FOUND")
+    assert asked == [(7, 11)]
+
+
 @pytest.mark.parametrize("route", MOVES)
 def test_a_move_is_for_the_persons_own_team(phone, monkeypatch, route):
     """Each of them takes the key, and looks whose team it is before anything else."""
