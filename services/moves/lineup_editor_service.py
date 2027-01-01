@@ -455,8 +455,8 @@ class LineupEditorService:
     async def _send_ahead(by: By, today: LineupState, state: LineupState, moves: list[Move], of_ir: list[Move]) -> Sent:
         """Tomorrow's moves (`state` is its board), some of them to or from IR, once today's games have started. ESPN takes
         those as today's only and counts them from tomorrow (services/moves/next_day.py). So they go out first and
-        together, since a full roster has no place for one half of a swap. The rest follows as tomorrow's own lineup, and
-        so does the start of a player who comes off IR, which he does to the bench."""
+        together, since a full roster has no place for one half of a swap. What tomorrow's board then still needs follows
+        as its own lineup: the other moves, and who came off IR where ESPN has put him somewhere else."""
         sport = sport_of(state)
         ir, bench = sport.ir_slot_id, sport.bench_slot_id
         tonight = {p.player_id: p.lineup_slot_id for p in today.players}
@@ -468,14 +468,16 @@ class LineupEditorService:
 
         first = [as_todays(m) for m in of_ir]
         sent = await move_door.send(SlotMoves(first, later=first, later_day=state.scoring_period_id), by, today)
-        if all(m in of_ir and m.to_slot_id in (ir, bench) for m in moves):
-            return sent if sent.board is not today else sent._replace(board=state)      # it couldn't be read after the send
         if not sent.shown:
+            if all(m in of_ir and m.to_slot_id in (ir, bench) for m in moves):
+                return sent if sent.board is not today else sent._replace(board=state)      # it couldn't be read after the send
             raise RosterWritePartial(message="ESPN has the move to or from IR and hasn't shown it yet, so the rest of the "
                                              "lineup waits. Send it again in a minute")
         here = {p.player_id: p.lineup_slot_id for p in sent.board.players}
         rest = [Move(m.player_id, here.get(m.player_id, m.from_slot_id), m.to_slot_id) for m in moves
                 if here.get(m.player_id) != m.to_slot_id]
+        if not rest:
+            return sent
         try:
             sent = await move_door.send(SlotMoves(rest), by, sent.board)
             # The IR moves too: somebody else may have moved one of them again in between

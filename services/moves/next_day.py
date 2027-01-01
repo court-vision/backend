@@ -3,12 +3,16 @@ What counts from tomorrow. Once the day's first game has started, ESPN takes a c
 a drop, and a move to or from IR (seen on 2026-12-31: today's board stayed as it was, tomorrow's had it). A move among the
 other slots still counts tonight, for whoever hasn't played.
 
-A move to or from IR is the roster's more than a day's, and ESPN has rules of its own for it (all seen on 2026-12-31):
+A move to or from IR is the roster's more than a day's, and ESPN has rules of its own for it (seen on 2026-12-31 and the day
+after):
 
 - It is made as today's or not at all. In a later day's lineup ESPN refuses it: "BE moves not allowed for future lineup
   transactions".
 - Made in the evening it reaches every later day, those with a lineup of their own too, whose other slots stay as they are.
 - A player's own game doesn't hold it back: one who has played tonight still goes to IR, and comes off it to the bench.
+- Both halves of a swap go in one send, and a swap can be taken back the same evening.
+- Who comes off IR is put into an open seat he can play, on each later day by itself, whatever slot the send names: the seat
+  that the other half of the swap leaves, say. He is on the bench of the days that have none.
 """
 
 from __future__ import annotations

@@ -680,6 +680,30 @@ def test_the_rest_of_tomorrows_lineup_follows_on_the_board_espn_has_by_then(even
 
 
 @pytest.mark.unit
+def test_espn_may_seat_who_comes_off_ir_by_itself(evening):
+    """It puts him into an open seat he can play, whatever the send names (2027-01-01). So there is nothing more to send where
+    that is the seat he was to have, and where he was to sit he is benched after it."""
+    def swap(guard_to, *then):
+        tomorrow = {"period": 13, "current": 12}
+        evening.reads = [evening.on(UT, IR, **tomorrow), evening.on(UT, IR), *(evening.on(IR, slot, **tomorrow) for slot in then)]
+        evening.writer_calls, evening.audits, evening.updates = [], [], []
+        return to_ir([(8, UT, IR), (11, IR, guard_to)], period=13).data, writes(evening)
+    first = (12, None, [(8, UT, IR), (11, IR, BE)])
+
+    seated, sent = swap(UT, UT)
+    assert sent == [first] and seated.verified and evening.updates == [(1, "applied", 200, None)]
+    benched, sent = swap(BE, UT, BE)
+    assert sent == [first, (13, 12, [(11, UT, BE)])] and benched.verified and evening.reads == []
+
+
+@pytest.mark.unit
+def test_an_ir_swap_made_on_todays_board_is_seen_where_espn_seats_him_tomorrow(evening):
+    evening.reads = [evening.on(UT, IR), evening.on(IR, UT, period=13, current=12), evening.on(UT, IR)]
+    data = to_ir([(8, UT, IR), (11, IR, BE)]).data
+    assert data.verified and data.ir_counts_from == WEDNESDAY and evening.read_periods == [12, 13, None]
+
+
+@pytest.mark.unit
 def test_an_ir_move_undone_by_somebody_else_before_the_rest_is_not_called_seen(evening):
     tomorrow = {"period": 13, "current": 12}
     evening.reads = [evening.on(UT, IR, **tomorrow), evening.on(UT, IR), evening.on(IR, BE, version="v2", **tomorrow),
