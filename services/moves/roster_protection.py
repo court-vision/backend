@@ -43,13 +43,13 @@ from cv_core.sports import NBA
 from db.base import run_db
 from schemas.common import ApiStatus, LeagueInfo
 from schemas.lineup_editor import LineupPlayer
-from services.moves.next_day import next_day_period
 from schemas.roster_protection import (
     ProtectedPlayer,
     ProtectionCancelled,
     RosterProtectionsData,
     RosterProtectionsResp,
 )
+from services.moves.next_day import next_day_period
 
 log = get_logger("roster_protection")
 

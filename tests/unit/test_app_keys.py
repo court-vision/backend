@@ -33,6 +33,7 @@ def test_what_the_app_reads_is_open_to_every_key(method, path, may_move):
 
 @pytest.mark.parametrize("method,path", [
     ("POST", "/v1/internal/teams/21/lineup/moves"),
+    ("POST", "/v1/internal/teams/21/lineups"),
     ("POST", "/v1/internal/teams/21/roster/transactions"),
     ("POST", "/v1/internal/teams/21/pickups"),
     ("DELETE", "/v1/internal/teams/21/pickups/3"),
