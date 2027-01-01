@@ -344,7 +344,7 @@ async def _get_player_stats(args: PlayerStatsInput, ctx: ToolContext | None) -> 
 
 
 async def _get_player_status(args: PlayerStatusInput, ctx: ToolContext | None) -> dict[str, Any]:
-    resp = await PlayerService.get_player_status(args.player_id)
+    resp = await PlayerService.get_player_status(args.player_id, as_reported=True)
     # The service returns only a report from the last seven days, with its
     # age already on it; an older one comes back as no report at all.
     out: dict[str, Any] = {

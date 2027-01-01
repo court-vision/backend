@@ -33,6 +33,7 @@ from cv_core.logging import get_logger
 from cv_core.sports import NBA, Sport
 from db.base import run_db
 from schemas.common import LeagueInfo
+from services.nba.return_days import expected_back
 from services.numbers import league_projection as lp
 from services.numbers import league_projection_service as lps
 from services.numbers import league_values as lv
@@ -90,12 +91,12 @@ def value_free_agents(free_agents: list, snapshot, rostered: set[int], facts: Sp
 
 
 def expected_returns(hurt: set[int], facts: SportFacts = BASKETBALL) -> dict[int, str]:
-    """NBA id -> the day ESPN expects him back, of the hurt players it names one for. Sync: runs
+    """NBA id -> the day he is expected back, of the hurt players somebody names one for. Sync: runs
     through run_db."""
     if facts is not BASKETBALL:
         return {}
-    return {r.player_id: r.expected_return.isoformat() for r in PlayerInjury.get_injured_players()
-            if r.expected_return is not None and r.player_id in hurt}
+    back = expected_back(r for r in PlayerInjury.get_injured_players() if r.player_id in hurt)
+    return {pid: day.isoformat() for pid, day in back.items()}
 
 
 def _row(p: lp.ProjPlayer, price: features.PlayerPrice, sport: Sport = NBA, **meta: Any) -> dict[str, Any]:

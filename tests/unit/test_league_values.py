@@ -209,9 +209,9 @@ def _fake_reads(monkeypatch, listed, today_left=None, unplayed=()):
     monkeypatch.setattr(fantasy_client, "league_weights", lambda info: {"pts": 1.0, "reb": 1.2})
     monkeypatch.setattr(lvs, "value_free_agents", value)
     monkeypatch.setattr(lvs.PlayerInjury, "get_injured_players", lambda: [
-        SimpleNamespace(player_id=nba_id("A1"), expected_return=date(2027, 1, 20)),
-        SimpleNamespace(player_id=nba_id("B1"), expected_return=None),
-        SimpleNamespace(player_id=nba_id("A2"), expected_return=date(2027, 1, 5))])   # ESPN's roster has him active
+        SimpleNamespace(player_id=nba_id("A1"), status="Out", expected_return=date(2027, 1, 20)),
+        SimpleNamespace(player_id=nba_id("B1"), status="Out", expected_return=None),
+        SimpleNamespace(player_id=nba_id("A2"), status="Out", expected_return=date(2027, 1, 5))])   # ESPN's roster has him active
     return serve(monkeypatch, {
         features.LEAGUE_VALUES: lambda body: rust_priced(league, free_agents, body["window"])})
 
@@ -291,7 +291,7 @@ def test_where_the_points_come_from_is_the_service_s_answer(monkeypatch):
     assert [t.model_dump() for t in out.lineup_tiers] == [TIER]
 
 
-def test_a_hurt_player_says_when_espn_expects_him_back(monkeypatch):
+def test_a_hurt_player_says_when_he_is_expected_back(monkeypatch):
     _fake_reads(monkeypatch, [])
     out = LeagueValuesData(**asyncio.run(lvs.league_values(_league_info(), today=MON)))
     assert {p.name: (p.injury_status, p.expected_return) for p in out.players if p.name[0] in "AB"} == {

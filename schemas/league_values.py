@@ -37,7 +37,7 @@ class PlayerWindowValue(ApiModel):
     slot: Optional[str] = None                  # his ESPN lineup slot now, when rostered
     availability: Optional[str] = None          # free_agent | waivers, when not rostered
     injury_status: Optional[str] = None
-    expected_return: Optional[str] = None       # a rostered player who is hurt: ESPN's day for his return
+    expected_return: Optional[str] = None       # a rostered player who is hurt: the day he is expected back
     per_game: float                             # points per game he plays
     team_games: int                             # his NBA team's games left in the window
     games: float                                # games he's expected to play in them

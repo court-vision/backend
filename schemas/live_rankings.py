@@ -55,7 +55,10 @@ class LiveRankingsPlayer(ApiModel):
     team: str | None = Field(None, description="Current NBA team abbreviation; null without a team on record")
     position: str | None = None
     injury_status: str | None = Field(None, description="The availability flag the board was built with; null plays")
-    expected_return: date | None = Field(None, description="The day ESPN expects him back as of now, for a flagged player; null when it gives none")
+    expected_return: date | None = Field(
+        None, description="The day he is expected back: a note's when there is one, as his price goes by it, and ESPN's "
+                          "otherwise. A day after the regular season means not this season. Null when nobody gives one, "
+                          "or he carries no flag")
     season_gp: int | None = Field(None, description="Games played this season when the board was built")
     games: float | None = Field(None, description="Games he is expected to play from the board's day to the end of the season")
     points: LiveBoardPlace | None = None

@@ -22,17 +22,11 @@ pure.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date
 from typing import Mapping, Optional
 
 from core.sync_cache import SyncTTLCache
-
-SOURCE = "cv_live"
-
-# How old a snapshot may be and still price a board. Yesterday's is what a
-# board opened before this morning's run reads; past two days the job has been
-# failing and the blend, which reads this season's games directly, is nearer.
-FRESH_DAYS = 2
+from services.nba.live_rows import FRESH_DAYS as FRESH_DAYS, SOURCE as SOURCE, newest
 
 
 @dataclass(frozen=True)
@@ -61,29 +55,12 @@ class LiveSnapshot:
     run_id: Optional[str] = None
 
 
-def _newest(season: str, day: date):
-    """The filter for the season's rows, and its newest day a board counting from `day` may read."""
-    from cv_core.db.models.nba.player_projections import PlayerProjection
-
-    of_season = (PlayerProjection.season == season) & (PlayerProjection.source == SOURCE)
-    latest = (
-        PlayerProjection.select(PlayerProjection.as_of_date)
-        .where(of_season
-               & (PlayerProjection.as_of_date <= day)
-               & (PlayerProjection.as_of_date >= day - timedelta(days=FRESH_DAYS)))
-        .order_by(PlayerProjection.as_of_date.desc())
-        .limit(1)
-        .scalar()
-    )
-    return of_season, latest
-
-
 def load(season: str, day: date) -> Optional[LiveSnapshot]:
     """The newest live snapshot a board counting from `day` may read, or None."""
     from cv_core.db.models.nba.player_projections import PlayerProjection
     from cv_core.db.models.nba.players import Player
 
-    of_season, latest = _newest(season, day)
+    of_season, latest = newest(season, day)
     if latest is None:
         return None
     players: dict[int, LivePlayer] = {}
@@ -114,7 +91,7 @@ def carried(season: str, day: date) -> frozenset[int]:
     them there, so only their names and teams are wanted here."""
     from cv_core.db.models.nba.player_projections import PlayerProjection
 
-    of_season, latest = _newest(season, day)
+    of_season, latest = newest(season, day)
     if latest is None:
         return frozenset()
     rows = (PlayerProjection.select(PlayerProjection.player)

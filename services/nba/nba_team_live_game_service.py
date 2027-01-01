@@ -23,6 +23,7 @@ from schemas.teams import (
 )
 from services.nba.game_chance import with_chances
 from services.nba.game_detail_service import as_played
+from services.nba.return_days import expected_back
 
 
 from cv_core.nba_calendar import nba_date_et as _get_nba_today  # noqa: E402
@@ -54,16 +55,17 @@ def _get_injured_players(player_ids: set[int]) -> list[InjuredPlayer]:
     if not player_ids:
         return []
     names = {row.id: row.name for row in Player.select(Player.id, Player.name).where(Player.id.in_(player_ids))}
+    hurt = [injury for injury in PlayerInjury.get_injured_players() if injury.player_id in player_ids]
+    back = expected_back(hurt)
     return [
         InjuredPlayer(
             player_id=injury.player_id,
             name=names.get(injury.player_id, "Unknown"),
             status=injury.status,
             injury_type=injury.injury_type,
-            expected_return=injury.expected_return.isoformat() if injury.expected_return else None,
+            expected_return=back[injury.player_id].isoformat() if injury.player_id in back else None,
         )
-        for injury in PlayerInjury.get_injured_players()
-        if injury.player_id in player_ids
+        for injury in hurt
     ]
 
 

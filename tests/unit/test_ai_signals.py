@@ -95,7 +95,7 @@ def test_player_status_carries_his_roster_share(monkeypatch):
     from services.nba import news_service
     from services.dime import prices as ai_prices
 
-    async def status(pid):
+    async def status(pid, as_reported):
         return SimpleNamespace(data=None)
 
     async def nothing(*a, **k):

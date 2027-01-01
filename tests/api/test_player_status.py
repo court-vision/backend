@@ -35,6 +35,7 @@ def current_report(monkeypatch):
 
 def test_current_report_is_served_with_its_date_and_age(client, current_report):
     current_report["report"] = SimpleNamespace(
+        player_id=1630578,
         status="Out",
         injury_type="Ankle",
         injury_detail="Sprain",

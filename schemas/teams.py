@@ -111,7 +111,8 @@ class NBATeamRosterPlayer(ApiModel):
     ft_pct: Optional[float] = None
     injury_status: Optional[str] = None
     expected_return: Optional[date] = Field(
-        default=None, description="The day ESPN expects him back, while he is hurt; null when it gives none")
+        default=None, description="The day he is expected back, while he is hurt: a note's when there is one, and ESPN's "
+                                  "otherwise. Null when nobody gives one")
 
 
 class NBATeamRosterData(ApiModel):

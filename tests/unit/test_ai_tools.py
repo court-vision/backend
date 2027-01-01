@@ -183,7 +183,7 @@ class TestGetPlayerStatus:
 
     def test_no_current_report_is_null_not_healthy(self, monkeypatch):
         """The service answers None for last April's report in September, as for no report at all."""
-        async def fake(player_id):
+        async def fake(player_id, as_reported):
             return PlayerStatusResp(status=ApiStatus.SUCCESS, message="No current injury report", data=None)
         monkeypatch.setattr(PlayerService, "get_player_status", staticmethod(fake))
 
@@ -192,7 +192,7 @@ class TestGetPlayerStatus:
         assert body == {"player_id": 1630578, "injury": None, "availability": None, "latest_news": None}
 
     def test_a_current_report_keeps_its_date_and_age(self, monkeypatch):
-        async def fake(player_id):
+        async def fake(player_id, as_reported):
             return PlayerStatusResp(status=ApiStatus.SUCCESS, message="ok", data=PlayerStatusData(
                 status="Out", injury_type="Ankle", injury_detail="Sprain",
                 expected_return=None, report_date="2026-09-19", report_age_days=2))
