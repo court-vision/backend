@@ -462,7 +462,7 @@ async def _espn_side(team: OwnedTeamContext, facts: SportFacts, *, since: dateti
         ahead = period_on(fantasy_day(now) + timedelta(days=AHEAD_DAYS))
         periods = range(max(1, period_on(fantasy_day(since))), min(ahead, last) + 1)
         listed, read = await espn_transactions.read_days(league_info, periods, today=today,
-                                                         version=await league_reader.version(team))
+                                                         mark=await league_reader.mark(team.team_id))
         # A write just before the window's start isn't among the rows read, so a transaction in
         # the window's first minutes can't be told from ours: left out
         mine = [t for t in listed

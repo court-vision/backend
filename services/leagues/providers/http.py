@@ -16,7 +16,7 @@ from cv_core.errors import AppError, BadRequestError, ProviderAuthError, Provide
 from metrics_client import metric, often, over
 from core import guests
 from core.http_phases import mark_shared, phase_hooks
-from core.inflight import InFlight, provider_write, write_epoch
+from core.inflight import InFlight
 from cv_core.logging import get_logger
 from cv_core.resilience import ClientError, NetworkError, RateLimitError, ServerError
 from core.settings import settings
@@ -75,8 +75,8 @@ _capacity: dict[str, asyncio.Semaphore] = {}
 # The ESPN slots guests may hold among them (core/guests.py): one is taken here first, so a crowd of guests
 # waits for each other and an account finds the rest of the slots free.
 _guest_capacity: dict[str, asyncio.Semaphore] = {}
-# Identical GETs in flight at the same time share one request (core/inflight.py).
-_reads = InFlight("provider_get")
+# Identical GETs that start together share one request (core/inflight.py).
+_reads = InFlight("provider_get", joinable_s=0.25)
 
 
 def _limit_for(provider: str) -> int:
@@ -258,7 +258,6 @@ async def _send(
     url: str,
     *,
     timeout: Optional[float],
-    before_retry: Optional[Callable[[], None]] = None,
     **kwargs: Any,
 ) -> httpx.Response:
     client, capacity = _ensure_provider_runtime(provider)
@@ -294,8 +293,6 @@ async def _send(
                     get_logger("retry").warning(
                         "retry_attempt", function="provider_get", provider=provider, attempt=attempt
                     )
-                    if before_retry is not None:
-                        before_retry()
                     await asyncio.sleep(RETRY_BASE_DELAY)  # noqa: TID251 before one more try of a read
             raise AssertionError("unreachable")
         finally:
@@ -317,15 +314,14 @@ def _read_key(provider: str, url: str, *, params: Optional[dict], headers: dict,
     (ESPN's `view`) is kept. Every header is in the key, and with them the
     caller's identity -- ESPN's cookies, Yahoo's bearer token -- so two users,
     or one league read with two sets of cookies, never share a response. The
-    headers are hashed so the in-flight map never holds a credential. The write
-    epoch fences reads across a roster write (core/inflight.py). A guest's reads
-    are apart: they wait for the guests' slots, and an account that joined one
-    would wait there too.
+    headers are hashed so the in-flight map never holds a credential. A guest's
+    reads are apart: they wait for the guests' slots, and an account that joined
+    one would wait there too.
     """
     query = tuple(sorted(httpx.QueryParams(params or {}).multi_items(), key=lambda item: item[0]))
     header_items = sorted((name.lower(), str(value)) for name, value in headers.items())
     identity = hashlib.sha256(repr(header_items).encode()).hexdigest()
-    return (write_epoch(), provider, url, query, identity, timeout, guests.asking())
+    return (provider, url, query, identity, timeout, guests.asking())
 
 
 def _parse_body(response: httpx.Response) -> Any:
@@ -353,7 +349,7 @@ async def _dispatch(
     timeout: Optional[float],
     **kwargs: Any,
 ) -> httpx.Response:
-    """`_send`, except that a GET joins an identical GET already in flight.
+    """`_send`, except that a GET joins an identical GET that has just started.
 
     What is shared is the httpx.Response, never a parsed body: each caller runs
     its own `_parse_body` in `_call`, so callers that build objects from the
@@ -361,20 +357,9 @@ async def _dispatch(
     hold the same dict. A failure reaches every waiter as the same exception,
     and each maps it to its own error (`not_found`, `expect_key`).
 
-    A joiner shares the request's budgets, not just its answer:
-
-    - Retries: the read is sealed before its retry backoff, so only the callers
-      that joined before the first attempt failed share the second; one that
-      arrives after the failure sends its own request with its own two attempts,
-      exactly as it did before coalescing.
-    - Queue: a joiner gives up with the request when the request's own wait for
-      a provider slot runs out (PROVIDER_QUEUE_TIMEOUT_SECONDS, 5 s), so one
-      that joined t seconds into that wait gets `provider_capacity_timeout` t
-      seconds sooner than its own wait would have. Accepted: in the bursts this
-      exists for (one page load's routes fired together) joins come within
-      milliseconds of the start, and a read that has waited seconds for a slot
-      means the cap has been full all that time -- a request of its own would
-      have queued behind it, in the backlog that coalescing drains.
+    A joiner shares the request's two attempts and its wait for a slot, not just
+    its answer. It joined within a quarter of a second of the start, so its own
+    would have ended that much later at most.
     """
     if method != "GET" or not settings.provider_read_coalescing:
         return await _send(method, provider, url, timeout=timeout, **kwargs)
@@ -382,7 +367,7 @@ async def _dispatch(
                     timeout=timeout)
     return await _reads.run(
         key,
-        lambda seal: _send(method, provider, url, timeout=timeout, before_retry=seal, **kwargs),
+        lambda: _send(method, provider, url, timeout=timeout, **kwargs),
         log_fields={"provider": provider, "url": _redacted_url(url)},
         # A joiner's wire is the first caller's: its call is marked as shared.
         on_join=mark_shared,
@@ -534,14 +519,9 @@ async def provider_post(
     timeout: Optional[float] = None,
     auth_statuses: tuple[int, ...] = DEFAULT_AUTH_STATUSES,
 ) -> dict:
-    # Today's only POST is Yahoo's token exchange, which changes no league data;
-    # it is fenced like a roster write anyway, because a POST is the shape the
-    # next provider write would take and the fence costs nothing but one missed
-    # coalesce.
-    async with provider_write():
-        return await _call(
-            "POST", provider, url,
-            expect_key=expect_key, timeout=timeout,
-            auth_statuses=auth_statuses, league_404=False,
-            data=data, headers=dict(headers or {}),
-        )
+    return await _call(
+        "POST", provider, url,
+        expect_key=expect_key, timeout=timeout,
+        auth_statuses=auth_statuses, league_404=False,
+        data=data, headers=dict(headers or {}),
+    )

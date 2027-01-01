@@ -38,8 +38,7 @@ class Settings(BaseSettings):
     # the API as a whole holds no more Postgres connections and sends ESPN,
     # Yahoo and our own services no more calls at once than one process
     # did. cpu_max_in_flight stays per process: each has its own GIL. What the
-    # processes must agree on (the write fence, the late-scratch lock, the
-    # check-in leader) goes through Redis: core/shared_state.py.
+    # processes must agree on (the late-scratch lock, the check-in leader) goes through Redis: core/shared_state.py.
     api_workers: int = 1
 
     # Database
@@ -123,9 +122,8 @@ class Settings(BaseSettings):
     yahoo_max_in_flight: int = 8
     # Concurrent identical provider GETs share one upstream request (core/inflight.py):
     # a Week open fired 11 ESPN reads at once, and 3 of them repeated one in flight.
-    # In flight only (nothing is cached), never across credentials, and never across
-    # a roster write. False sends every read on its own again (kill switch). The
-    # write fence reaches other processes through Redis (core/inflight.py).
+    # In flight only (nothing is cached) and never across credentials. False sends every
+    # read on its own again (kill switch).
     provider_read_coalescing: bool = True
     # The Rust optimizers on the same features service (services/numbers/optimizer_client.py) are
     # called only with this shared token (FEATURES_TOKEN, set on both services). Unset, the
