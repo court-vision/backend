@@ -17,6 +17,11 @@ pytestmark = [pytest.mark.unit]
     ("GET", "/v1/internal/ai/usage"),
     ("GET", "/v1/internal/ai/checkins"),
     ("GET", "/v1/internal/teams/21/lineup"),
+    ("GET", "/v1/internal/teams/21/league/projections"),
+    ("GET", "/v1/internal/teams/21/league/values"),
+    ("GET", "/v1/internal/teams/21/league/trades"),
+    # What a trade would do is asked with its players, and nothing is sent
+    ("POST", "/v1/internal/teams/21/league/moves/test"),
     ("GET", "/v1/internal/drafts"),
     ("GET", "/v1/internal/drafts/7"),
     ("GET", "/v1/internal/drafts/7/board"),
@@ -100,7 +105,7 @@ def test_a_move_takes_a_key_that_may_move(method, path):
     ("POST", "/v1/internal/ai/turns/7/feedback"),
     ("PUT", "/v1/internal/ai/decisions/7/verdict"),
     ("GET", "/v1/internal/teams/21/lineup/plan"),
-    ("POST", "/v1/internal/teams/21/league/moves/test"),
+    ("POST", "/v1/internal/teams/21/league/sync"),
     ("POST", "/v1/internal/teams/21/lineup/moves\n"),
     # What the page that is in ESPN's draft room tells of it is the website's
     ("POST", "/v1/internal/drafts/7/sync/init"),

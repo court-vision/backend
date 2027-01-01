@@ -70,6 +70,7 @@ class MatchupView(ApiModel):
     rank: Optional[int] = None                  # among the league's that matchup
     opponent_score: Optional[float] = None
     win_chance: Optional[float] = None
+    partner: Optional[float] = None             # the team you trade with, whoever it plays; None: not a trade
 
 
 class MoveMatchup(ApiModel):

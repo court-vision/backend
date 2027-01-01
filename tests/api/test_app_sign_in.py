@@ -121,6 +121,9 @@ READS = [
     "GET /v1/internal/teams/overview",
     "GET /v1/internal/teams/{team_id}/activity",
     "GET /v1/internal/teams/{team_id}/holds",
+    "GET /v1/internal/teams/{team_id}/league/projections",
+    "GET /v1/internal/teams/{team_id}/league/trades",
+    "GET /v1/internal/teams/{team_id}/league/values",
     "GET /v1/internal/teams/{team_id}/lineup",
     "GET /v1/internal/teams/{team_id}/move-outcomes",
     "GET /v1/internal/teams/{team_id}/pickups",
@@ -129,6 +132,7 @@ READS = [
     "GET /v1/internal/teams/{team_id}/stream-lanes",
     "POST /v1/internal/teams/{team_id}/desk",
     "POST /v1/internal/teams/{team_id}/desk/market",
+    "POST /v1/internal/teams/{team_id}/league/moves/test",
 ]
 MOVES = [
     "DELETE /v1/internal/teams/{team_id}/holds/{hold_id}",
@@ -193,6 +197,18 @@ def test_every_other_internal_route_refuses_a_good_key(phone, key, opens):
         expected = {"APP_KEY_READ_ONLY"} if f"{method} {path}" in WRITES else REFUSALS
         assert r.json()["error_code"] in expected, f"{method} {path} answered {r.status_code}"
     assert sorted(opened) == sorted(opens)
+
+
+@pytest.mark.parametrize("key", [BEARER, MOVER], ids=["reads", "moves"])
+@pytest.mark.parametrize("route", [r for r in READS if "/league/" in r])
+def test_a_league_is_read_by_the_team_in_it(phone, monkeypatch, route, key):
+    """Team's reads take either key, the trade that is only tested too, and look whose team it is."""
+    asked = []
+    monkeypatch.setattr("services.leagues.owned_teams._owned_team", lambda team_id, user_id: asked.append((team_id, user_id)))
+    method, path = route.split()
+    r = phone.request(method, _filled(path), headers=key)
+    assert (r.status_code, r.json()["error_code"]) == (404, "TEAM_NOT_FOUND")
+    assert asked == [(7, 11)]
 
 
 @pytest.mark.parametrize("route", MOVES)

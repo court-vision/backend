@@ -52,6 +52,10 @@ APP_ROUTES: Routes = (
     (_GET, re.compile(r"/v1/internal/teams/\d+/(player-lines|lineup|pickups|stream-lanes|protections|holds)")),
     (_GET, re.compile(r"/v1/internal/matchups/(past|upcoming)-weeks/\d+")),
     (_GET, re.compile(r"/v1/internal/streamers/breakout")),
+    # Team: every roster in the league projected and priced over the season, the trades both sides gain from, and what
+    # one would do to both, which is a POST for the players it is asked about. Nothing here sends a trade
+    (_GET, re.compile(r"/v1/internal/teams/\d+/league/(projections|values|trades)")),
+    (_POST, re.compile(r"/v1/internal/teams/\d+/league/moves/test")),
     # Draft: every room, one with its picks, its board, how a finished one went, and who has the seat, Dime or the person
     (_GET, re.compile(r"/v1/internal/drafts")),
     (_GET, re.compile(r"/v1/internal/drafts/\d+(/(board|recap|dime))?")),
