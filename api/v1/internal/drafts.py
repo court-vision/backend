@@ -319,7 +319,7 @@ async def remove_draft_pick(
     description=(
         "Decodes the ESPN draft room's INIT snapshot and folds it into this session. On a session "
         "with no picks yet it sets the pick order, slot, rounds and draft type from the room; on one "
-        "that has picks it fills in an empty slot and only reports the rest. Then "
+        "that has picks it fills in an empty slot, if its pick order is the same, and only reports the rest. Then "
         "it records every pick the room has made, at that pick's ESPN number, skipping the ones "
         "already recorded and reporting (never overwriting) any that disagree.\n\n"
         "Idempotent by design: the room's tab posts this on every connect, so a reconnect re-posts "

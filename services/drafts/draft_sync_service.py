@@ -164,14 +164,15 @@ def fill_empty_seat(session: DraftSession, header: RoomHeader) -> list[str]:
 
     Nothing recorded hangs on an empty seat: a pick goes by its number, and a keeper of yours can't be
     recorded without a seat. So unlike the rest of the header this moves no pick. A seat that is set
-    stays as it is, and `header_warnings` says when ESPN's is another. A seat's number only means
-    something in a draft of the same size, so a session with another number of teams is left alone.
+    stays as it is, and `header_warnings` says when ESPN's is another. ESPN's number is a place in
+    ESPN's own pick order, and the session's picks are seated by the session's: where the two orders
+    differ the same number is another team's roster, so the seat stays empty.
     """
     if session.my_slot is not None or header.my_slot is None:
         return []
-    seats = len(session.pick_order or [])
-    if seats and seats != len(header.pick_order):
-        return [f"slot: ESPN says {header.my_slot} of {len(header.pick_order)}, but this session has {seats} teams"]
+    order = [int(team) for team in (session.pick_order or [])]
+    if order and order != header.pick_order:
+        return [f"slot: ESPN says {header.my_slot} of {len(header.pick_order)}, but in another pick order than this session's"]
     session.my_slot = header.my_slot
     session.updated_at = datetime.utcnow()
     session.save(only=[DraftSession.my_slot, DraftSession.updated_at])
