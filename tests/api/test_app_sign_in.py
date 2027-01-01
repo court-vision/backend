@@ -99,9 +99,20 @@ READS = [
     "GET /v1/internal/ai/timeline",
     "GET /v1/internal/ai/usage",
     "GET /v1/internal/app/me",
+    "GET /v1/internal/app/phones",
+    "GET /v1/internal/connections/",
+    "GET /v1/internal/cv/terminals",
+    "GET /v1/internal/drafts",
+    "GET /v1/internal/drafts/{session_id}",
+    "GET /v1/internal/drafts/{session_id}/board",
+    "GET /v1/internal/drafts/{session_id}/dime",
+    "GET /v1/internal/drafts/{session_id}/recap",
     "GET /v1/internal/matchups/live/{team_id}",
     "GET /v1/internal/matchups/past-weeks/{team_id}",
     "GET /v1/internal/matchups/upcoming-weeks/{team_id}",
+    "GET /v1/internal/notifications/preferences",
+    "GET /v1/internal/notifications/push",
+    "GET /v1/internal/notifications/team-preferences",
     "GET /v1/internal/streamers/breakout",
     "GET /v1/internal/teams/",
     "GET /v1/internal/teams/overview",
@@ -142,9 +153,28 @@ DIME = {
     "POST /v1/internal/ai/notes": ({"kind": "plan", "text": "Never drop Wembanyama"}, "add_note"),
     "POST /v1/internal/ai/proposals/{proposal_id}/dismiss": (None, "dismiss_proposal"),
 }
+DRAFT_MOVES = [
+    "DELETE /v1/internal/drafts/{session_id}/picks/{overall_pick}",
+    "PATCH /v1/internal/drafts/{session_id}",
+    "POST /v1/internal/drafts/{session_id}/dime/seat",
+    "POST /v1/internal/drafts/{session_id}/import",
+    "POST /v1/internal/drafts/{session_id}/mock/advance",
+    "POST /v1/internal/drafts/{session_id}/picks",
+]
+# Opening a room names no room or team that somebody else could own
+OPENS_A_ROOM = "POST /v1/internal/drafts"
+SETTINGS = [
+    "DELETE /v1/internal/app/phones/{phone_id}",
+    "DELETE /v1/internal/cv/terminals/{terminal_id}",
+    "PUT /v1/internal/ai/autopilot/{team_id}",
+    "PUT /v1/internal/ai/settings",
+    "PUT /v1/internal/notifications/preferences",
+    "PUT /v1/internal/notifications/team-preferences/{team_id}",
+]
+WRITES = [*MOVES, *DIME, *DRAFT_MOVES, OPENS_A_ROOM, *SETTINGS]
 
 
-@pytest.mark.parametrize("key,opens", [(BEARER, READS), (MOVER, [*READS, *MOVES, *DIME])], ids=["reads", "moves"])
+@pytest.mark.parametrize("key,opens", [(BEARER, READS), (MOVER, READS + WRITES)], ids=["reads", "moves"])
 def test_every_other_internal_route_refuses_a_good_key(phone, key, opens):
     """The whole API, route by route: a key opens what core/app_keys.py names for it and nothing more."""
     routes = _internal_routes(phone.app)
@@ -155,7 +185,7 @@ def test_every_other_internal_route_refuses_a_good_key(phone, key, opens):
             opened.append(f"{method} {path}")
             continue
         r = phone.request(method, _filled(path), headers=key)
-        expected = {"APP_KEY_READ_ONLY"} if f"{method} {path}" in {*MOVES, *DIME} else REFUSALS
+        expected = {"APP_KEY_READ_ONLY"} if f"{method} {path}" in WRITES else REFUSALS
         assert r.json()["error_code"] in expected, f"{method} {path} answered {r.status_code}"
     assert sorted(opened) == sorted(opens)
 
@@ -188,11 +218,35 @@ def test_dime_hears_who_the_key_is_of(phone, monkeypatch, route):
     assert len(asked) == 1 and 11 in asked[0]
 
 
+@pytest.mark.parametrize("route", DRAFT_MOVES)
+def test_a_draft_room_is_for_the_person_who_opened_it(phone, monkeypatch, route):
+    asked = []
+    monkeypatch.setattr(deps, "_owned_session", lambda session_id, user_id: asked.append((session_id, user_id)))
+    method, path = route.split()
+    r = phone.request(method, _filled(path), headers=MOVER)
+    assert (r.status_code, r.json()["error_code"]) == (404, "DRAFT_SESSION_NOT_FOUND")
+    assert asked == [(7, 11)]
+
+
+def test_a_team_s_settings_are_for_the_person_whose_team_it_is(phone, monkeypatch):
+    """The key says who asks, and neither route saves anything for a team of somebody else's."""
+    async def direct(_name, fn, *args):
+        return fn(*args)
+
+    asked = []
+    monkeypatch.setattr("api.v1.internal.notifications.run_db", direct)
+    monkeypatch.setattr("api.v1.internal.notifications._owns", lambda user_id, team_id: asked.append((user_id, team_id)))
+    monkeypatch.setattr("services.steps.settings_flow.put", lambda *_: pytest.fail("it was saved"))
+    r = phone.put("/v1/internal/notifications/team-preferences/7", headers=MOVER, json={"auto_lineup_enabled": True})
+    assert (r.status_code, r.json()["status"]) == (200, "not_found")
+    assert asked == [(11, 7)]
+
+
 def test_a_key_that_only_reads_is_told_how_to_get_one_that_moves(phone, monkeypatch):
     monkeypatch.setattr("services.leagues.owned_teams._owned_team", lambda *_: pytest.fail("it got past the key"))
     r = phone.post("/v1/internal/teams/7/lineup/moves", headers=BEARER)
     assert (r.status_code, r.json()["error_code"]) == (403, "APP_KEY_READ_ONLY")
-    assert r.json()["message"] == "Sign in again on this phone to make moves."
+    assert r.json()["message"] == "Sign in again on this phone to make moves and change settings."
 
 
 def test_the_app_maps_crawl_writes_nothing_with_the_key_either(phone):

@@ -1,7 +1,7 @@
 """What we measure about the moves we send to ESPN, and when that is a problem.
 
-Every lineup change and every add / drop goes through one of two write chains (`LineupEditorService._write`,
-`RosterTransactionService._write`), and both record here how it went. `usr.roster_moves` stays the user's own record;
+Every lineup change and every add / drop goes through one door (services/moves/move_door.py), which records here how it went.
+`usr.roster_moves` stays the user's own record;
 this is what tells James when moves stop working, and nothing in the app reads it back.
 
 What counts as what:

@@ -361,6 +361,17 @@ def test_the_callers_own_picks_come_off_the_board_and_onto_the_roster():
         (WEMBY, 55.2, "projection"), (ROOKIE, None, "market"), (STRANGER, None, "baseline")]
 
 
+def test_my_roster_says_what_a_board_row_says():
+    """His games and, in a category league, his line: he is off the board, so nothing else has them."""
+    scoring = resolve_scoring(league(scoring_type="categories", category_win_mode="each_category",
+                                     categories=nine_cat()))
+    line = {"pts": 26.0, "blk": 3.5}
+    resp = engine.response_of(scoring, frozenset({WEMBY}), frozenset({WEMBY}), facts(), session(),
+                              answer(players=[valued(WEMBY, 1, 11.4, categories=line)], market_only=[], recommendations=[]))
+    wemby = next(e for e in resp.roster if e.player_id == WEMBY)
+    assert (wemby.projected_gp, wemby.categories) == (72, line)
+
+
 def test_the_room_asks_for_its_own_order():
     scoring = resolve_scoring(league())
     cv = engine.response_of(scoring, frozenset(), frozenset(), facts(), session(board_source="cv"), answer())

@@ -451,6 +451,7 @@ def response_of(
             primary_position=primary.get(p["player_id"]), positions=eligible.get(p["player_id"]),
             value=p["value"], value_source=fantasy_client.word(p["value_source"]),
             injury_status=p["injury_status"],
+            projected_gp=facts.priors.projected_gp.get(p["player_id"]), categories=p["categories"],
         )
         for p in valued if p["player_id"] in mine
     ] + [

@@ -29,7 +29,7 @@ from schemas.flows import CameIn, LookAtTeam, VerdictKey
 from schemas.lineup_editor import LineupEvaluationData, LineupEvaluationResp, LineupMoveResult
 from core.settings import settings
 from services.steps import facts_flow, flow_timers, team_flow
-from services.moves import lineup_editor_service, pre_game
+from services.moves import move_door, pre_game
 from services.leagues.write_readback import MAY_BE_MADE
 
 pytestmark = [pytest.mark.integration]
@@ -234,7 +234,7 @@ def roster(monkeypatch):
         r.reads += 1
         return SimpleNamespace(nba_date=r.day.isoformat(), players=[
             SimpleNamespace(player_id=player, lineup_slot_id=slot) for player, slot in r.slots.items()])
-    monkeypatch.setattr(lineup_editor_service, "get_provider_adapter", lambda provider: SimpleNamespace(read_lineup=read_lineup))
+    monkeypatch.setattr(move_door, "get_provider_adapter", lambda provider: SimpleNamespace(read_lineup=read_lineup))
     return r
 
 

@@ -202,6 +202,23 @@ def no_kept_matchups():
     clear()
 
 
+@pytest.fixture
+def league_at(monkeypatch):
+    """The mark every team's league is at (services/leagues/league_reader.py), which what is kept of it goes by: `league_at.mark`,
+    another one after a move or a change of the league."""
+    from types import SimpleNamespace
+
+    from services.leagues import league_reader
+
+    at = SimpleNamespace(mark="version 12, moved None")
+
+    async def mark(team_id):
+        return at.mark
+
+    monkeypatch.setattr(league_reader, "mark", mark)
+    return at
+
+
 # ---- The teams overview's kept answers ----
 
 @pytest.fixture(autouse=True)
@@ -303,7 +320,7 @@ def protect(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def one_readback(monkeypatch):
-    """A write chain reads ESPN again while its read-back doesn't show the write yet
+    """The door reads ESPN again while its read-back doesn't show the write yet
     (services/leagues/write_readback.py), sleeping up to 5 s. A test reads back once unless it
     sets its own `READBACK_DELAYS_S`, so a stubbed read queue sized for one read-back
     still fits and no test waits."""
@@ -392,12 +409,7 @@ class FakeRedis:
         from core import shared_state
 
         self._check()
-        assert numkeys == 1 and script in (shared_state._RELEASE, shared_state._BUMP)
-        if script == shared_state._BUMP:
-            key, start = args
-            value = int(self._live(key) or start) + 1
-            self.values[key] = str(value)
-            return value
+        assert numkeys == 1 and script == shared_state._RELEASE
         key, token = args
         if self._live(key) == token:
             self.values.pop(key, None)
@@ -411,13 +423,10 @@ class FakeRedis:
 
 @pytest.fixture
 def shared_redis(monkeypatch):
-    """A Redis every "process" in the test shares (core/shared_state.py). Its counters
-    start at 0 (`_counter_start`), so a test can count writes; one that loses a counter
-    sets where the new one starts."""
+    """A Redis every "process" in the test shares (core/shared_state.py)."""
     from core import shared_state
 
     fake = FakeRedis()
-    monkeypatch.setattr(shared_state, "_counter_start", lambda: 0)
     shared_state.use_client_for_tests(fake)
     yield fake
     shared_state.use_client_for_tests(None)

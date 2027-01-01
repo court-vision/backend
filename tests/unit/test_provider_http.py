@@ -683,43 +683,6 @@ async def test_an_outage_is_retried_once_for_everyone_not_once_each(gated):
 
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_a_caller_arriving_after_a_failed_attempt_sends_its_own_request(gated):
-    """The read is sealed before its retry: the callers that joined before the
-    first attempt failed share the retry, but one arriving afterwards gets its
-    own request and its own two attempts, as before coalescing, rather than a
-    seat on the leader's last one."""
-    calls, statuses = [], [503, 200, 200]
-    gates = [asyncio.Event() for _ in statuses]
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        n = len(calls)
-        calls.append(request)
-        await gates[n].wait()
-        if statuses[n] != 200:
-            return httpx.Response(statuses[n], text="")
-        return httpx.Response(200, json={"teams": [], "call": n + 1})
-
-    provider_http._clients["espn"] = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-    try:
-        early = [_league_read() for _ in range(2)]
-        await _until(lambda: len(calls) == 1)
-        await _settle()
-        gates[0].set()                                    # the first attempt fails ...
-        await _until(lambda: len(calls) == 2)             # ... and its retry is on the wire
-        assert provider_http._reads.stats()["in_flight"] == 0
-        late = _league_read()
-        await _until(lambda: len(calls) == 3)             # a request of its own
-        gates[1].set()
-        gates[2].set()
-        bodies = await asyncio.gather(*early, late)
-    finally:
-        for gate in gates:
-            gate.set()
-    assert [body["call"] for body in bodies] == [2, 2, 3]
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
 async def test_an_unreadable_body_is_a_bad_response_for_every_joiner(gated):
     gated.text = "<html>maintenance</html>"
     tasks = [_league_read() for _ in range(2)]
@@ -763,91 +726,14 @@ async def test_a_lone_caller_giving_up_still_cancels_its_request(gated):
     assert provider_http._reads.stats()["in_flight"] == 0
 
 
-def _fake_writer(monkeypatch, answer):
-    """services.clients.fantasy_writer_client over a MockTransport that answers at once,
-    with a fresh runtime so its semaphore belongs to this test's loop."""
-    from services.clients import fantasy_writer_client as fw
-
-    requests = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return answer(request)
-
-    monkeypatch.setattr(fw, "_client", None)
-    monkeypatch.setattr(fw, "_capacity", None)
-    monkeypatch.setattr(fw, "client_factory",
-                        lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://writer.test"))
-    return fw, requests
-
-
 @pytest.mark.unit
 @pytest.mark.asyncio
-async def test_a_read_after_a_write_never_joins_one_from_before_it(gated, monkeypatch):
-    """The verify re-read after a lineup move, and the board the client then
-    refetches, must not be answered by a read that began before ESPN took the
-    write -- even though that read is still in flight."""
-    fw, writes = _fake_writer(monkeypatch, lambda request: httpx.Response(200, json={"ok": True, "http_status": 200}))
+async def test_a_read_joins_none_that_began_a_while_ago(gated, monkeypatch):
+    """What a page reads after a move is never answered by a read from before it that is still under way."""
     before = _league_read()
     await _until(lambda: len(gated.calls) == 1)
-    await fw.apply_lineup({"moves": [{"player_id": 1, "from_slot_id": 12, "to_slot_id": 0}]})
-    after = [_league_read() for _ in range(2)]
-    await _until(lambda: len(gated.calls) == 2)
-    await _settle()
-    gated.release.set()
-    stale, *fresh = await asyncio.gather(before, *after)
-    assert len(writes) == 1
-    assert stale["call"] == 1
-    assert [body["call"] for body in fresh] == [2, 2]     # they still share with each other
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_a_failed_write_fences_reads_too(gated, monkeypatch):
-    def timeout(request):
-        raise httpx.ReadTimeout("writer slow")       # ambiguous: ESPN may have taken it
-
-    fw, _ = _fake_writer(monkeypatch, timeout)
-    before = _league_read()
-    await _until(lambda: len(gated.calls) == 1)
-    with pytest.raises(fw.FantasyWriterUnavailable):
-        await fw.apply_transaction({"add_player_id": 7})
+    monkeypatch.setattr(provider_http._reads, "_joinable_s", 0.0)
     after = _league_read()
-    await _until(lambda: len(gated.calls) == 2)
-    gated.release.set()
-    stale, fresh = await asyncio.gather(before, after)
-    assert (stale["call"], fresh["call"]) == (1, 2)
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_reads_during_a_write_join_neither_side_of_it(gated):
-    from core.inflight import provider_write
-
-    before = _league_read()
-    await _until(lambda: len(gated.calls) == 1)
-    async with provider_write():
-        during = [_league_read() for _ in range(2)]
-        await _until(lambda: len(gated.calls) == 2)
-        await _settle()
-    after = _league_read()
-    await _until(lambda: len(gated.calls) == 3)
-    gated.release.set()
-    results = await asyncio.gather(before, *during, after)
-    assert [body["call"] for body in results] == [1, 2, 2, 3]
-
-
-@pytest.mark.unit
-@pytest.mark.asyncio
-async def test_a_provider_post_fences_reads(gated):
-    """Yahoo's token exchange is the only POST today; it is fenced like a write."""
-    provider_http._clients["yahoo"] = httpx.AsyncClient(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"access_token": "unused"})
-    ))
-    before = _league_read()
-    await _until(lambda: len(gated.calls) == 1)
-    await provider_http.provider_post("yahoo", TOKEN_URL, data={})
-    after = _league_read()                            # `before` is still in flight
     await _until(lambda: len(gated.calls) == 2)
     gated.release.set()
     stale, fresh = await asyncio.gather(before, after)

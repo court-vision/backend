@@ -25,7 +25,7 @@ from schemas.scheduled_pickup import (
     ScheduledPickupResp,
     SchedulePickupReq,
 )
-from services.moves import lineup_editor_service as editor
+from services.moves import lineup_editor_service as editor, move_door
 from services.moves import scheduled_pickup_service as svc
 
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="T", year=2027, espn_s2="x", swid="{y}")
@@ -141,7 +141,7 @@ def test_duplicate_is_409(authed_client, owned, monkeypatch):
 def test_writes_disabled_and_blocked_keep_the_editors_statuses(authed_client, owned, monkeypatch):
     _stub(monkeypatch, "schedule", editor.RosterWriteDisabled())
     assert authed_client.post("/v1/internal/teams/7/pickups", json=BODY).status_code == 403
-    _stub(monkeypatch, "schedule", editor.RosterWriteBlocked(data={"reason": "no_credentials"}))
+    _stub(monkeypatch, "schedule", move_door.RosterWriteBlocked(data={"reason": "no_credentials"}))
     r = authed_client.post("/v1/internal/teams/7/pickups", json=BODY)
     assert r.status_code == 409 and r.json()["data"]["reason"] == "no_credentials"
 

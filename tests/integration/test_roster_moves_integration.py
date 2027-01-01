@@ -26,7 +26,7 @@ from db.models.roster_moves import RosterMove
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from schemas.notifications import NotificationTeamPreferenceReq
-from services.moves import lineup_editor_service as svc
+from services.moves import lineup_editor_service as svc, move_door
 
 pytestmark = [pytest.mark.integration]
 
@@ -65,7 +65,7 @@ def test_one_counted_auto_attempt_per_team_per_day(user, team):
 
 def test_repository_functions_round_trip(user, team):
     assert svc._auto_counted_today(team.team_id, DAY) is False
-    audit_id = svc._audit_insert(user.user_id, team.team_id, DAY, 12, "auto",
+    audit_id = move_door._note(user.user_id, team.team_id, DAY, 12, "auto",
                                  [{"player_id": 1, "from_slot_id": 12, "to_slot_id": 11, "role": "start", "note": None}],
                                  "21:12:v1:abc")
     row = RosterMove.get_by_id(audit_id)
@@ -73,12 +73,12 @@ def test_repository_functions_round_trip(user, team):
     assert row.moves[0]["role"] == "start"
     assert svc._auto_counted_today(team.team_id, DAY) is False   # in flight does not count
 
-    svc._audit_taken(audit_id, 200)                              # ESPN has it, and nobody has read it back yet
+    move_door._took(audit_id, 200)                              # ESPN has it, and nobody has read it back yet
     row = RosterMove.get_by_id(audit_id)
     assert (row.status, row.provider_status, row.error) == ("applied_unverified", 200, "not_read_back")
     assert svc._auto_counted_today(team.team_id, DAY) is True
 
-    svc._audit_update(audit_id, "applied", provider_status=200)
+    move_door._settle(audit_id, "applied", provider_status=200)
     row = RosterMove.get_by_id(audit_id)
     assert row.status == "applied" and row.provider_status == 200 and row.error is None
     assert svc._auto_counted_today(team.team_id, DAY) is True
@@ -190,15 +190,15 @@ def test_the_check_refuses_an_unknown_kind(user, team):
                           kind="other", status="applied", moves=[])
 
 
-def test_transaction_audit_insert_round_trip(user, team):
-    audit_id = svc._audit_insert(user.user_id, team.team_id, DAY, 1, "manual",
+def test_a_transactions_row_round_trip(user, team):
+    audit_id = move_door._note(user.user_id, team.team_id, DAY, 1, "manual",
                                  [{"player_id": 6450, "action": "add", "name": "Kawhi Leonard"}],
                                  "21:txn:1:v1:6450:0", kind="transaction")
     row = RosterMove.get_by_id(audit_id)
     assert (row.kind, row.status, row.error, row.idempotency_key) == ("transaction", "failed", "in_flight", "21:txn:1:v1:6450:0")
     assert row.moves == [{"player_id": 6450, "action": "add", "name": "Kawhi Leonard"}]
     assert svc._auto_counted_today(team.team_id, DAY) is False          # manual, never the auto dedup's business
-    svc._audit_update(audit_id, "applied", provider_status=200)
+    move_door._settle(audit_id, "applied", provider_status=200)
     assert RosterMove.get_by_id(audit_id).status == "applied"
 
 

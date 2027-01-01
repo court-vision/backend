@@ -63,15 +63,12 @@ from services.moves import automation_settings
 from services.leagues.acquisitions import budget_block
 from services.moves import autonomy, levels
 from services.moves.daily_actions_service import DailyActionsService, open_spots, tipped
-from services.moves.lineup_editor_service import (
-    LineupEditorService,
-    RosterWriteRejected,
-    RosterWriteUnavailable,
-    _roster_slots,
-)
+from services.moves import move_door
+from services.moves.lineup_editor_service import _roster_slots
 from services.leagues.lineup_planner import Move
+from services.moves.move_door import By, RosterWriteRejected, RosterWriteUnavailable, SlotMoves, Transaction
 from services.leagues.providers import get_provider_adapter
-from services.moves.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService, _moves_json
+from services.moves.roster_transaction_service import RosterTransactionInvalid, RosterTransactionService
 
 log = get_logger("daily_actions_job")
 
@@ -261,7 +258,7 @@ class DailyActionsJob:
             return done("skipped", reason="after_first_tip")
 
         pending = await run_db("daily_actions_job.pending", _pending, req.team_id)
-        slots = _roster_slots(team)
+        by = By(req.user_id, req.team_id, league_info, _roster_slots(team), SOURCE)
         held: Optional[str] = None
         unread = False
         sent: set[str] = set()
@@ -289,10 +286,7 @@ class DailyActionsJob:
             sent.update(a.id for a in step.rows)
             try:
                 if step.kind == "ir":
-                    after, _, _ = await LineupEditorService._write(
-                        user_id=req.user_id, team_id=req.team_id, league_info=league_info, state=state,
-                        moves=_moves_of(step.rows), source=SOURCE, fallback_slot_counts=slots,
-                    )
+                    after, _, _ = await move_door.send(SlotMoves(_moves_of(step.rows)), by, state)
                     ir_moves.extend(_results_of(step.rows))
                 else:
                     row = step.rows[0]
@@ -302,11 +296,7 @@ class DailyActionsJob:
                         held = TIPPED_HELD
                         break
                     names = {add_id: entry.name if entry is not None else row.player.name}
-                    after, verified, audit_id = await RosterTransactionService._write(
-                        user_id=req.user_id, team_id=req.team_id, league_info=league_info, state=state,
-                        add=add_id, drop=None, moves=_moves_json(add_id, None, names), fallback_slot_counts=slots,
-                        source=SOURCE,
-                    )
+                    after, verified, audit_id = await move_door.send(Transaction(add_id, None, names), by, state)
                     adds.append(DailyActionsAdd(player=row.player, detail=row.detail, verified=verified,
                                                 audit_id=audit_id))
                 # The board the write confirmed (the pre-write one when its check-read failed): the
