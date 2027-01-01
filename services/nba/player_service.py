@@ -337,7 +337,9 @@ class PlayerService:
 
     @staticmethod
     @db_operation("players.status")
-    def get_player_status(player_id: int) -> PlayerStatusResp:
+    def get_player_status(player_id: int, *, as_reported: bool = False) -> PlayerStatusResp:
+        """His current injury report, with the day he is expected back as the screens show it.
+        `as_reported` keeps the report's own day: Dime is told the note beside it, and says whose is whose."""
         today = nba_date_et()
         injury = PlayerInjury.get_current_status(player_id, as_of=today)
         if not injury:
@@ -347,7 +349,7 @@ class PlayerService:
                 message="No current injury report",
                 data=None,
             )
-        back = expected_back([injury], today).get(player_id)
+        back = injury.expected_return if as_reported else expected_back([injury], today).get(player_id)
         return PlayerStatusResp(
             status=ApiStatus.SUCCESS,
             message="Player status fetched successfully",

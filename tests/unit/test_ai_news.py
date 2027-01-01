@@ -143,7 +143,7 @@ class TestDefinitions:
 
 class TestPlayerStatus:
     def test_it_carries_the_verdict_and_the_newest_item(self, monkeypatch):
-        async def status(player_id):
+        async def status(player_id, as_reported):
             return PlayerStatusResp(status=ApiStatus.SUCCESS, message="none", data=None)
 
         async def verdict_for(player_id, today):
@@ -161,7 +161,7 @@ class TestPlayerStatus:
         assert len(body["latest_news"]["body"]) == news_service.BODY_CHARS + 1
 
     def test_a_failed_news_read_leaves_the_report_alone(self, monkeypatch):
-        async def status(player_id):
+        async def status(player_id, as_reported):
             return PlayerStatusResp(status=ApiStatus.SUCCESS, message="none", data=None)
 
         async def broken(*args, **kwargs):

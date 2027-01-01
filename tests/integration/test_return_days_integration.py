@@ -110,3 +110,11 @@ def test_scout_and_the_team_desk_say_the_same_day(monkeypatch):
     assert (listed.expected_return, row.expected_return) == (NOTE, NOTE)
     assert beside.expected_return == own.expected_return == NOTE.isoformat()
     assert expected_returns({HURT}) == {HURT: NOTE.isoformat()}
+
+
+def test_dime_is_given_the_report_s_own_day(monkeypatch):
+    monkeypatch.setattr(player_service, "nba_date_et", lambda: TODAY)
+    report()
+    known(note=257, return_date=NOTE.isoformat())
+
+    assert asyncio.run(PlayerService.get_player_status(HURT, as_reported=True)).data.expected_return == ESPN.isoformat()
