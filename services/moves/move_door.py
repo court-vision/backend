@@ -34,6 +34,7 @@ from typing import Any, Awaitable, Callable, ClassVar, Iterator, Mapping, NamedT
 
 from cv_core.errors import ConflictError, ProviderAuthError, ServiceUnavailableError
 from cv_core.logging import get_logger
+from cv_core.sports import sport_of
 from db.base import run_db
 from schemas.common import LeagueInfo
 from schemas.lineup_editor import LineupState
@@ -140,9 +141,15 @@ class SlotMoves:
         return state.scoring_period_id if self._for_the_day() else self.later_day
 
     def is_on(self, board: LineupState) -> bool:
-        """Whether that day's board has the send."""
+        """Whether that day's board has the send. Who comes off IR to the bench for a later day may be in a seat there: ESPN
+        puts him into an open one he can play (services/moves/next_day.py)."""
         slots = {p.player_id: p.lineup_slot_id for p in board.players}
-        return all(slots.get(m.player_id) == m.to_slot_id for m in self._for_the_day() or self.moves)
+        if for_the_day := self._for_the_day():
+            return all(slots.get(m.player_id) == m.to_slot_id for m in for_the_day)
+        sport = sport_of(board)
+        return all(slots.get(m.player_id) == m.to_slot_id
+                   or (m.to_slot_id == sport.bench_slot_id and slots.get(m.player_id) not in (None, sport.ir_slot_id))
+                   for m in self.moves)
 
     async def allowed(self, team_id: int) -> None:
         pass
