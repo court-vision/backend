@@ -7,9 +7,10 @@ stored: `DraftBoardService` reads them and asks the features service for it on
 every read.
 
 Everything the provider already told us is prefilled at create time from the
-team's synced league: draft type, pick order, rounds, keeper allowance. The one
-field the user must supply is `my_slot`: `draft_settings.pick_order` holds ESPN
-team ids, and nothing maps them back to `usr.teams`, so the room asks.
+team's synced league: draft type, pick order, rounds, keeper allowance. Not
+`my_slot`: a league's order can still change before its draft. A room that
+follows an ESPN draft reads it from there when it connects
+(`draft_sync_service`); in any other room the user says it.
 
 A keeper is a pick spent before the draft starts. Recorded with `source:
 keeper` at the pick its round costs, it leaves the board like any pick but

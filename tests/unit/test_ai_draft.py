@@ -256,6 +256,7 @@ class TestSeatable:
         ({"rounds": None}, "pick order and rounds"),
         ({"pick_order": ()}, "pick order and rounds"),
         ({"my_slot": None}, "Set your seat"),
+        ({"kind": "live", "espn_league_id": 999, "my_slot": None}, "which says which seat is yours"),
     ])
     def test_every_other_room_says_why(self, change, words):
         assert words in draft.seatable(_room(**change))

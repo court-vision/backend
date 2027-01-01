@@ -72,8 +72,8 @@ _PLAYOFF_WEIGHT_DOC = (
         "linked to it at once — one active live room per league, so a second is refused with the "
         "first's id. `mock` follows an ESPN mock lobby and links to the first one it reconciles "
         "with. `manual` follows nothing.\n\n"
-        "`my_slot` is the one thing the caller must supply: `pick_order` holds ESPN team ids that "
-        "nothing maps back to our teams, so the room asks which seat is yours."
+        "`my_slot` is never prefilled. A room that follows an ESPN draft can go without it: ESPN says "
+        "which seat is yours when the Draft Tap connects. In any other room only the caller knows."
     ),
     responses={
         200: {"description": "Session created"},
@@ -318,7 +318,8 @@ async def remove_draft_pick(
     summary="Reconcile a session with the ESPN draft room's INIT frame",
     description=(
         "Decodes the ESPN draft room's INIT snapshot and folds it into this session. On a session "
-        "with no picks yet it sets the pick order, slot, rounds and draft type from the room; then "
+        "with no picks yet it sets the pick order, slot, rounds and draft type from the room; on one "
+        "that has picks it fills in an empty slot and only reports the rest. Then "
         "it records every pick the room has made, at that pick's ESPN number, skipping the ones "
         "already recorded and reporting (never overwriting) any that disagree.\n\n"
         "Idempotent by design: the room's tab posts this on every connect, so a reconnect re-posts "

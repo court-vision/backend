@@ -316,6 +316,44 @@ async def test_a_prior_manual_pick_of_a_synced_player_is_player_already_drafted(
     assert dup and dup[0].held_at == 7
 
 
+async def _room_with_a_pick(user, teams=8, **overrides):
+    """A room somebody entered a pick in before ESPN's room connected."""
+    session = await _mock_session(user, pick_order=list(range(1, teams + 1)), rounds=13, **overrides)
+    await DraftService.add_pick(session.id, DraftPickCreate(player_id=100, overall_pick=1))
+    return session
+
+
+async def test_an_empty_seat_is_filled_once_picks_are_in(user, players):
+    session = await _room_with_a_pick(user)
+
+    data = (await DraftSyncService.sync_init(session.id, DraftInitSyncRequest(payload=INPROGRESS))).data
+
+    assert data.session.my_slot == 4 and _header_of(session.id)["my_slot"] == 4
+    assert data.session.my_next_pick == 52      # 45 are made, and seat 4 of 8 is next up in round 7
+    # The rest of the header is still only compared, and the pick that was there stands.
+    assert data.header_applied is False and data.warnings == []
+    assert (data.skipped, data.inserted) == (1, 44) and _stored(session.id)[0].source == "manual"
+
+
+async def test_a_seat_somebody_set_is_reported_and_never_replaced_once_picks_are_in(user, players):
+    session = await _room_with_a_pick(user, my_slot=2)
+
+    data = (await DraftSyncService.sync_init(session.id, DraftInitSyncRequest(payload=INPROGRESS))).data
+
+    assert data.session.my_slot == 2
+    assert data.warnings == ["slot: session says 2, ESPN says 4"]
+
+
+async def test_a_seat_is_not_taken_from_a_draft_of_another_size(user, players):
+    # Seat 4 of 8 is another set of picks than seat 4 of 10.
+    session = await _room_with_a_pick(user, teams=10)
+
+    data = (await DraftSyncService.sync_init(session.id, DraftInitSyncRequest(payload=INPROGRESS))).data
+
+    assert data.session.my_slot is None
+    assert any("ESPN says 4 of 8, but this session has 10 teams" in w for w in data.warnings)
+
+
 async def test_a_linked_room_refuses_any_other_espn_draft_and_writes_nothing(user):
     session = await _mock_session(user)
     await DraftService.update_session(session.id, DraftSessionUpdate(espn_league_id=999))
