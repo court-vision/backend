@@ -2,14 +2,18 @@
 taken (api.deps.signed_in_user). The flow against the real tables is in
 tests/integration/test_app_sign_in_integration.py."""
 
+import inspect
+
 import pytest
 from fastapi.testclient import TestClient
 
 from api import deps
 from core import app_keys
 from core.rate_limit import limiter
+from cv_core.errors import NotFoundError
 from services.accounts import app_sign_in, cv_sign_in
 from services.accounts.cv_sign_in import CvUser
+from services.dime.agent_service import AgentService
 from tests.api.conftest import make_test_app
 from tests.api.test_cv_sign_in import _filled, _internal_routes
 
@@ -88,7 +92,13 @@ def test_a_signed_out_phone_is_401_wherever_it_calls(phone):
 
 READS = [
     "DELETE /v1/internal/app/me",
+    "GET /v1/internal/ai/asks",
     "GET /v1/internal/ai/checkins",
+    "GET /v1/internal/ai/conversations",
+    "GET /v1/internal/ai/conversations/{conversation_id}",
+    "GET /v1/internal/ai/notes",
+    "GET /v1/internal/ai/proposals/{proposal_id}",
+    "GET /v1/internal/ai/timeline",
     "GET /v1/internal/ai/usage",
     "GET /v1/internal/app/me",
     "GET /v1/internal/app/phones",
@@ -112,6 +122,7 @@ READS = [
     "GET /v1/internal/teams/{team_id}/activity",
     "GET /v1/internal/teams/{team_id}/holds",
     "GET /v1/internal/teams/{team_id}/lineup",
+    "GET /v1/internal/teams/{team_id}/move-outcomes",
     "GET /v1/internal/teams/{team_id}/pickups",
     "GET /v1/internal/teams/{team_id}/player-lines",
     "GET /v1/internal/teams/{team_id}/protections",
@@ -125,6 +136,7 @@ MOVES = [
     "DELETE /v1/internal/teams/{team_id}/protections/{player_id}",
     "DELETE /v1/internal/teams/{team_id}/stream-lanes/{lane_id}",
     "PATCH /v1/internal/teams/{team_id}/stream-lanes/{lane_id}",
+    "POST /v1/internal/teams/{team_id}/holds",
     "POST /v1/internal/teams/{team_id}/lineup/moves",
     "POST /v1/internal/teams/{team_id}/lineups",
     "POST /v1/internal/teams/{team_id}/pickups",
@@ -133,6 +145,18 @@ MOVES = [
     "POST /v1/internal/teams/{team_id}/stream-lanes/plan",
     "PUT /v1/internal/teams/{team_id}/protections/{player_id}",
 ]
+# What a person has Dime do: the route, what it is sent, and what of Dime's service it calls
+DIME = {
+    "DELETE /v1/internal/ai/asks/{ask_id}": (None, "cancel_ask"),
+    "DELETE /v1/internal/ai/conversations/{conversation_id}": (None, "delete"),
+    "DELETE /v1/internal/ai/notes/{note_id}": (None, "delete_note"),
+    "PATCH /v1/internal/ai/notes/{note_id}": ({"text": "Never drop Wembanyama"}, "edit_note"),
+    "POST /v1/internal/ai/checkins": ({"team_id": 7}, "run_checkin"),
+    "POST /v1/internal/ai/conversations": ({"team_id": 7}, "create"),
+    "POST /v1/internal/ai/conversations/{conversation_id}/turns": ({"message": "Who should I drop?"}, "start_turn"),
+    "POST /v1/internal/ai/notes": ({"kind": "plan", "text": "Never drop Wembanyama"}, "add_note"),
+    "POST /v1/internal/ai/proposals/{proposal_id}/dismiss": (None, "dismiss_proposal"),
+}
 DRAFT_MOVES = [
     "DELETE /v1/internal/drafts/{session_id}",
     "DELETE /v1/internal/drafts/{session_id}/picks/{overall_pick}",
@@ -152,7 +176,7 @@ SETTINGS = [
     "PUT /v1/internal/notifications/preferences",
     "PUT /v1/internal/notifications/team-preferences/{team_id}",
 ]
-WRITES = [*MOVES, *DRAFT_MOVES, OPENS_A_ROOM, *SETTINGS]
+WRITES = [*MOVES, *DIME, *DRAFT_MOVES, OPENS_A_ROOM, *SETTINGS]
 
 
 @pytest.mark.parametrize("key,opens", [(BEARER, READS), (MOVER, READS + WRITES)], ids=["reads", "moves"])
@@ -180,6 +204,24 @@ def test_a_move_is_for_the_persons_own_team(phone, monkeypatch, route):
     r = phone.request(method, _filled(path), headers=MOVER)
     assert (r.status_code, r.json()["error_code"]) == (404, "TEAM_NOT_FOUND")
     assert asked == [(7, 11)]
+
+
+@pytest.mark.parametrize("route", DIME)
+def test_dime_hears_who_the_key_is_of(phone, monkeypatch, route):
+    """Each of them hands Dime's service the person of the key, which looks for what is named among theirs alone."""
+    body, call = DIME[route]
+    takes = inspect.signature(getattr(AgentService, call))
+    asked = []
+
+    async def none_of_theirs(*args, **kwargs):
+        asked.append(takes.bind(*args, **kwargs).arguments["user_id"])
+        raise NotFoundError("NOT_THEIRS", "Not one of yours")
+
+    monkeypatch.setattr(AgentService, call, none_of_theirs)
+    method, path = route.split()
+    r = phone.request(method, _filled(path), headers=MOVER, json=body)
+    assert (r.status_code, r.json()["error_code"]) == (404, "NOT_THEIRS")
+    assert asked == [11]
 
 
 @pytest.mark.parametrize("route", DRAFT_MOVES)

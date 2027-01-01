@@ -15,8 +15,9 @@ stolen key can't make API keys, connect a fantasy account or read what one signs
 It is accepted in one place, `api.deps.signed_in_user`. A route guarded by Clerk's own dependencies
 (`core.clerk_auth`) takes it for a broken Clerk token, a 401, so nothing is open by omission.
 
-A new screen's routes get a line here, and one that changes a team, a draft or a setting gets it in `MOVE_ROUTES`. Never take one away
-while a version of the app that calls it is in use: an app on a phone is not the newest until its person updates it.
+A new screen's routes get a line here, and one that changes a team, a draft or a setting, or has Dime work, gets it in
+`MOVE_ROUTES`. Never take one away while a version of the app that calls it is in use: an app on a phone is not the newest until
+its person updates it.
 """
 
 import re
@@ -61,11 +62,15 @@ APP_ROUTES: Routes = (
     (_GET, re.compile(r"/v1/internal/notifications/(preferences|team-preferences|push)")),
     (_GET, re.compile(r"/v1/internal/connections/")),
     (_GET, re.compile(r"/v1/internal/(app/phones|cv/terminals)")),
+    # Dime: the past chats and one of them, a day of its check-ins, what it is asked to do later, what it keeps in mind and
+    # how its moves went. A move that it offers is read again right before it goes out
+    (_GET, re.compile(r"/v1/internal/ai/(conversations(/\d+)?|timeline|asks|notes|proposals/\d+)")),
+    (_GET, re.compile(r"/v1/internal/teams/\d+/move-outcomes")),
     # Whose key it is, and signing out: this key itself
     (frozenset({"GET", "DELETE"}), re.compile(r"/v1/internal/app/me")),
 )
 
-# What the Week desk does to a team, what a person does in a draft room, and what the Account desk sets
+# What the Week desk does to a team, what a person does in a draft room or has Dime do, and what the Account desk sets
 MOVE_ROUTES: Routes = (
     # Now, on ESPN: a day's lineup or several days', and an add or a drop
     (_POST, re.compile(r"/v1/internal/teams/\d+/(lineup/moves|lineups)")),
@@ -92,6 +97,15 @@ MOVE_ROUTES: Routes = (
     (_PUT, re.compile(r"/v1/internal/ai/(settings|autopilot/\d+)")),
     # Signing another phone or a terminal out
     (_DELETE, re.compile(r"/v1/internal/(app/phones|cv/terminals)/\d+")),
+    # Dime: a message to it, and a look at a team now. Either is paid for, and may end in a move on a team that is at AI
+    (_POST, re.compile(r"/v1/internal/ai/(conversations(/\d+/turns)?|checkins)")),
+    # What was asked for later, what it keeps in mind, and a chat
+    (_DELETE, re.compile(r"/v1/internal/ai/(asks|notes|conversations)/\d+")),
+    (_POST, re.compile(r"/v1/internal/ai/notes")),
+    (_PATCH, re.compile(r"/v1/internal/ai/notes/\d+")),
+    # A change that it offers: let go, or a hold of its set on the team (the service takes one only from an offer)
+    (_POST, re.compile(r"/v1/internal/ai/proposals/\d+/dismiss")),
+    (_POST, re.compile(r"/v1/internal/teams/\d+/holds")),
 )
 
 
