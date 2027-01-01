@@ -7,7 +7,29 @@ from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.nba.team_stats import TeamStats
 from db.base import DB_RUNTIME_ERRORS, db_operation
 from schemas.common import ApiStatus
-from schemas.teams import NBATeamStatsResp, NBATeamStatsData
+from schemas.teams import NBATeamsData, NBATeamsResp, NBATeamStatsResp, NBATeamStatsData
+
+# The columns NUMERIC gives back as Decimal, which a response carries as a float.
+_RATES = (
+    "w_pct", "pts", "reb", "ast", "stl", "blk", "tov", "fg_pct", "fg3_pct", "ft_pct",
+    "off_rating", "def_rating", "net_rating", "pace", "ts_pct", "efg_pct", "pie",
+)
+
+
+def _sheet(team: NBATeam, stats: TeamStats) -> NBATeamStatsData:
+    rates = {name: getattr(stats, name) for name in _RATES}
+    return NBATeamStatsData(
+        team=team.id,
+        team_name=team.name,
+        conference=team.conference,
+        division=team.division,
+        as_of_date=stats.as_of_date.isoformat(),
+        season=stats.season,
+        gp=stats.gp,
+        w=stats.w,
+        l=stats.l,
+        **{name: float(value) if value is not None else None for name, value in rates.items()},
+    )
 
 
 class NBATeamStatsService:
@@ -48,34 +70,7 @@ class NBATeamStatsService:
             return NBATeamStatsResp(
                 status=ApiStatus.SUCCESS,
                 message=f"Stats for {team.name}",
-                data=NBATeamStatsData(
-                    team=team_id,
-                    team_name=team.name,
-                    conference=team.conference,
-                    division=team.division,
-                    as_of_date=stats.as_of_date.isoformat(),
-                    season=stats.season,
-                    gp=stats.gp,
-                    w=stats.w,
-                    l=stats.l,
-                    w_pct=float(stats.w_pct) if stats.w_pct is not None else None,
-                    pts=float(stats.pts) if stats.pts is not None else None,
-                    reb=float(stats.reb) if stats.reb is not None else None,
-                    ast=float(stats.ast) if stats.ast is not None else None,
-                    stl=float(stats.stl) if stats.stl is not None else None,
-                    blk=float(stats.blk) if stats.blk is not None else None,
-                    tov=float(stats.tov) if stats.tov is not None else None,
-                    fg_pct=float(stats.fg_pct) if stats.fg_pct is not None else None,
-                    fg3_pct=float(stats.fg3_pct) if stats.fg3_pct is not None else None,
-                    ft_pct=float(stats.ft_pct) if stats.ft_pct is not None else None,
-                    off_rating=float(stats.off_rating) if stats.off_rating is not None else None,
-                    def_rating=float(stats.def_rating) if stats.def_rating is not None else None,
-                    net_rating=float(stats.net_rating) if stats.net_rating is not None else None,
-                    pace=float(stats.pace) if stats.pace is not None else None,
-                    ts_pct=float(stats.ts_pct) if stats.ts_pct is not None else None,
-                    efg_pct=float(stats.efg_pct) if stats.efg_pct is not None else None,
-                    pie=float(stats.pie) if stats.pie is not None else None,
-                ),
+                data=_sheet(team, stats),
             )
 
         except DB_RUNTIME_ERRORS:
@@ -83,6 +78,44 @@ class NBATeamStatsService:
         except Exception as e:
             log.error("nba_team_stats_fetch_error", error=str(e), team=team_id)
             return NBATeamStatsResp(
+                status=ApiStatus.ERROR,
+                message="Failed to fetch team stats",
+                data=None,
+            )
+
+    @staticmethod
+    @db_operation("nba_team.all_stats")
+    def get_all_team_stats() -> NBATeamsResp:
+        """
+        Every team's latest season stats, for what compares teams: records, places, league ranks.
+
+        Only the newest season's rows count. In the season's first days a team that hasn't played yet
+        still has last year's as its latest, and that record would stand beside this year's, so it is
+        left out until it has one.
+        """
+        log = get_logger()
+
+        try:
+            newest = TeamStats.select(TeamStats.season).order_by(TeamStats.as_of_date.desc()).limit(1).scalar()
+            rows = list(
+                TeamStats.select(TeamStats, NBATeam)
+                .join(NBATeam)
+                .where(TeamStats.season == newest)
+                .distinct([TeamStats.team])
+                .order_by(TeamStats.team, TeamStats.as_of_date.desc())
+            ) if newest else []
+
+            return NBATeamsResp(
+                status=ApiStatus.SUCCESS,
+                message=f"Stats for {len(rows)} teams",
+                data=NBATeamsData(season=newest, teams=[_sheet(row.team, row) for row in rows]),
+            )
+
+        except DB_RUNTIME_ERRORS:
+            raise
+        except Exception as e:
+            log.error("nba_team_all_stats_fetch_error", error=str(e))
+            return NBATeamsResp(
                 status=ApiStatus.ERROR,
                 message="Failed to fetch team stats",
                 data=None,

@@ -26,9 +26,10 @@ from schemas.games import GameDetailResp, GamePlaysResp, GamesOnDateResp
 from schemas.live_rankings import LivePlayerRankResp, LiveRankingsResp
 from schemas.market import PlayerProjectionResp
 from schemas.player import PlayerOwnershipResp, PlayerPercentilesResp, PlayerStatsResp, PlayerStatusResp
+from schemas.player_lines import SeasonPlayersResp
 from schemas.player_profiles import PlayerProfileResp
 from schemas.player_trends import PlayerTrendsResp
-from schemas.teams import NBATeamLiveGameResp, NBATeamRosterResp, NBATeamStatsResp, TeamScheduleResp
+from schemas.teams import NBATeamLiveGameResp, NBATeamRosterResp, NBATeamsResp, NBATeamStatsResp, TeamScheduleResp
 
 pytestmark = pytest.mark.api
 
@@ -104,6 +105,17 @@ TEAM_STATS = NBATeamStatsResp.model_validate({
     "data": {"team": "DEN", "team_name": "Denver Nuggets", "conference": "West", "division": "Northwest",
              "as_of_date": "2026-03-04", "season": "2025-26", "gp": 60, "w": 41, "l": 19, "w_pct": 0.683,
              "pts": 120.0, "def_rating": 111.5, "pie": None},
+})
+TEAMS = NBATeamsResp.model_validate({
+    "status": "success", "message": "Stats for 1 teams",
+    "data": {"season": "2025-26", "teams": [TEAM_STATS.data.model_dump()]},
+})
+SEASON_PLAYERS = SeasonPlayersResp.model_validate({
+    "status": "success", "message": "1 player(s)",
+    "data": {"season": "2025-26", "as_of_date": "2026-03-04", "players": [
+        {"nba_player_id": 203999, "name": "Nikola Jokić", "team": "DEN", "position": "C", "gp": 60, "fpts": 62.0, "min": 34.8,
+         "pts": 29.6, "reb": 12.7, "ast": 10.2, "stl": 1.4, "blk": 0.7, "tov": 3.1, "fg3m": 1.8, "fg_pct": 58.3, "ft_pct": 82.0,
+         "injury_status": "Questionable", "expected_return": "2026-03-06"}]},
 })
 ROSTER = NBATeamRosterResp.model_validate({
     "status": "success", "message": "Roster for Denver Nuggets",
@@ -200,6 +212,8 @@ ROUTES = [
     ("/v1/players/stats?player_id=203999", "nba.player_service", "PlayerService", "get_player_stats", STATS, "PLAYER_STATS"),
     ("/v1/players/203999/trends", "nba.trends_service", "TrendsService", "get_player_trends", TRENDS, "PLAYER_TRENDS"),
     ("/v1/players/203999/percentiles", "nba.player_service", "PlayerService", "get_player_percentiles", PERCENTILES, "PLAYER_PERCENTILES"),
+    ("/v1/players/season", "nba.season_players_service", "SeasonPlayersService", "everyone", SEASON_PLAYERS, "PLAYERS_SEASON"),
+    ("/v1/teams/", "nba.nba_team_stats_service", "NBATeamStatsService", "get_all_team_stats", TEAMS, "TEAMS"),
     ("/v1/teams/DEN/schedule?limit=82", "nba.team_schedule_service", "TeamScheduleService", "get_team_schedule", SCHEDULE, "TEAM_SCHEDULE"),
     ("/v1/teams/DEN/stats", "nba.nba_team_stats_service", "NBATeamStatsService", "get_team_stats", TEAM_STATS, "TEAM_STATS"),
     ("/v1/teams/DEN/roster", "nba.nba_team_roster_service", "NBATeamRosterService", "get_team_roster", ROSTER, "TEAM_ROSTER"),
