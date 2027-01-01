@@ -893,6 +893,27 @@ def test_get_lineup_for_a_later_day_reads_that_day_s_board(boards):
 
 
 @pytest.mark.unit
+def test_a_move_to_ir_is_offered_and_proposed_no_further_ahead_than_tomorrow(boards):
+    """ESPN takes one for tomorrow once today's games have started, and for no day after it."""
+    kawhi = lplayer(KAWHI, "Kawhi Leonard", BE, nba_id=NBA_KAWHI, team="LAC", status="OUT", injured=True,
+                    eligible=(PG, UT, BE, 13), value=30.0)
+    for day in (3, 4):
+        boards.later[day] = state([kawhi], counts={"11": 1, "12": 1, "13": 1}, period=day, nba_date=f"2026-10-{19 + day}"
+                                  ).model_copy(update={"current_scoring_period_id": 2})
+    boards.planned = DayPlan(fill=Plan(moves=(), unfilled=(), summary=""),
+                             ir=(IrAction("ir_in", KAWHI, mod.Move(KAWHI, BE, 13, "shift", "OUT")),))
+
+    def listed(day):
+        return [m["name"] for m in run(mod.get_lineup(TEAM, LEAGUE, mod.GetLineupInput(team_id=21, day=day)))["to_ir"]]
+
+    assert (listed(3), listed(4)) == (["Kawhi Leonard"], [])
+    propose_lineup(day=3, moves=[{"player_id": NBA_KAWHI, "to_slot": "IR"}])
+    with pytest.raises(AppError, match="ESPN takes no move to or from IR for Fri Oct 23 yet"):
+        propose_lineup(day=4, moves=[{"player_id": NBA_KAWHI, "to_slot": "IR"}])
+    assert len(boards.inserted) == 1
+
+
+@pytest.mark.unit
 def test_get_lineup_draws_every_board_from_our_copy_and_a_proposal_none(boards):
     """What Dime shows may come from our own copy of the league; what it proposes is checked against ESPN's."""
     ours = object()

@@ -679,7 +679,7 @@ def auto(monkeypatch, planner):
         moves = [SimpleNamespace(player_id=p, to_slot_id=slot) for p, slot in seen.fill]
         return SimpleNamespace(message="planned", data=SimpleNamespace(moves=moves, roster_version=seen.version))
 
-    async def send_day(team, league_info, adapter, ask, as_shown):
+    async def send_day(team, league_info, adapter, ask, as_shown, on_or_off_ir):
         period = ask.scoring_period_id
         if period in seen.refuse:
             raise seen.refuse[period]

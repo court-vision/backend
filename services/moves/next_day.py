@@ -2,6 +2,13 @@
 What counts from tomorrow. Once the day's first game has started, ESPN takes a change of the roster as the next day's: an add,
 a drop, and a move to or from IR (seen on 2026-12-31: today's board stayed as it was, tomorrow's had it). A move among the
 other slots still counts tonight, for whoever hasn't played.
+
+A move to or from IR is the roster's more than a day's, and ESPN has rules of its own for it (all seen on 2026-12-31):
+
+- It is made as today's or not at all. In a later day's lineup ESPN refuses it: "BE moves not allowed for future lineup
+  transactions".
+- Made in the evening it reaches every later day, those with a lineup of their own too, whose other slots stay as they are.
+- A player's own game doesn't hold it back: one who has played tonight still goes to IR, and comes off it to the bench.
 """
 
 from __future__ import annotations
@@ -33,6 +40,13 @@ def next_day_period(state: LineupState, now: datetime) -> Optional[int]:
     if final is None or state.scoring_period_id >= final:
         return None
     return state.scoring_period_id + 1
+
+
+def ir_waits(state: LineupState) -> str:
+    """Why a move to or from IR for the day of this board, a later one, can't be sent yet."""
+    when = day_label(state.nba_date) if state.nba_date else "that day"
+    return (f"ESPN takes no move to or from IR for {when} yet. Send it once the games of the day before have started, or on "
+            "the day itself")
 
 
 def day_label(d: Union[date, str]) -> str:
