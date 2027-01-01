@@ -578,7 +578,8 @@ def seatable(room: OwnedDraftSessionContext) -> Optional[str]:
         return ("Open your ESPN draft room first: the draft order comes from there" if follows_espn(room)
                 else "Set the room's pick order and rounds first")
     if room.my_slot is None:
-        return "Set your seat first"
+        return ("Open your ESPN draft room, which says which seat is yours, or set it yourself" if follows_espn(room)
+                else "Set your seat first")
     return None
 
 

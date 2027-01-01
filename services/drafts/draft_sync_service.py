@@ -159,6 +159,26 @@ def classify_pick(
     return "insert"
 
 
+def fill_empty_seat(session: DraftSession, header: RoomHeader) -> list[str]:
+    """Take your seat from the room when the session has none, however many picks are in.
+
+    Nothing recorded hangs on an empty seat: a pick goes by its number, and a keeper of yours can't be
+    recorded without a seat. So unlike the rest of the header this moves no pick. A seat that is set
+    stays as it is, and `header_warnings` says when ESPN's is another. ESPN's number is a place in
+    ESPN's own pick order, and the session's picks are seated by the session's: where the two orders
+    differ the same number is another team's roster, so the seat stays empty.
+    """
+    if session.my_slot is not None or header.my_slot is None:
+        return []
+    order = [int(team) for team in (session.pick_order or [])]
+    if order and order != header.pick_order:
+        return [f"slot: ESPN says {header.my_slot} of {len(header.pick_order)}, but in another pick order than this session's"]
+    session.my_slot = header.my_slot
+    session.updated_at = datetime.utcnow()
+    session.save(only=[DraftSession.my_slot, DraftSession.updated_at])
+    return []
+
+
 @dataclass(frozen=True)
 class IncomingPick:
     """One made pick as a room reports it, whatever reported it."""
@@ -183,14 +203,15 @@ def apply_header(session: DraftSession, header: RoomHeader, existing: list) -> t
     """Write the room's shape onto an empty session, or report the disagreement.
 
     Only an empty session is rewritten: re-deriving the header underneath
-    recorded picks would move every one of their rounds and slots. `rounds` is
+    recorded picks would move every one of their rounds and slots. Of a session
+    that has picks only an empty seat is filled (`fill_empty_seat`). `rounds` is
     the one field a league's room keeps — a session created from league
     settings already knows how long the draft is, and the lobby does not
     overrule it. A league-less room only assumed the standard count, so the
     lobby it joins says how long its draft is.
     """
     if existing:
-        return False, header_warnings(header, session)
+        return False, fill_empty_seat(session, header) + header_warnings(header, session)
 
     touched = []
     if header.pick_order:
@@ -381,7 +402,8 @@ class DraftSyncService:
 
             existing = DraftService._picks_of(session_id)
 
-            # 4. Header: written only onto an empty session (nothing to re-derive).
+            # 4. Header: written only onto an empty session (nothing to re-derive),
+            #    but for a seat nobody has set.
             header_applied, warnings = apply_header(session, header, existing)
 
             # 5. Fold in each made pick, ascending.

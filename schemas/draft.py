@@ -65,8 +65,9 @@ class DraftKeeper(ApiModel):
 class DraftSessionCreate(BaseRequest):
     """Everything omitted here is prefilled from the team's synced league.
 
-    `my_slot` is the exception: `pick_order` holds ESPN team ids we cannot map
-    back to `usr.teams`, so the user confirms their own slot at create time.
+    `my_slot` is the exception. A room that follows an ESPN draft can go without:
+    the draft says which seat is yours on the first INIT. In any other room only
+    the user knows.
     """
 
     team_id: Optional[int] = Field(default=None, ge=1, description="Owned team whose league settings the room uses; omit for generic settings")
@@ -348,7 +349,7 @@ class DraftInitSyncResp(ApiModel):
     conflicts: List[DraftSyncConflict] = []
     warnings: List[str] = Field(default=[], description="Header disagreements on a session that already has picks (not applied)")
     espn_front: int = Field(description="Next pick number to assign — one past the last made pick; what the live path numbers from")
-    header_applied: bool = Field(description="Whether pick order / slot / rounds / type were written from INIT (only on an empty session)")
+    header_applied: bool = Field(description="Whether pick order / slot / rounds / type were written from INIT (only on an empty session). An empty `my_slot` is filled on any session with the same pick order, and alone it doesn't count here")
     position_limits: dict[str, int] = Field(default={}, description="Hard per-position caps decoded from the room (display; the league's own are authoritative)")
     league_adopted: Optional[DraftLeagueAdoption] = Field(
         default=None,
@@ -1338,7 +1339,7 @@ class DraftImportResp(ApiModel):
     skipped: int = Field(description="Picks the session already held (a re-import)")
     conflicts: List[DraftSyncConflict] = []
     warnings: List[str] = Field(default=[], description="Header disagreements on a session that already has picks (not applied)")
-    header_applied: bool = Field(description="Whether pick order / slot / rounds / type were written from ESPN (only on an empty session)")
+    header_applied: bool = Field(description="Whether pick order / slot / rounds / type were written from ESPN (only on an empty session). An empty `my_slot` is filled on any session with the same pick order, and alone it doesn't count here")
 
 
 class DraftImportResponse(BaseResponse):
