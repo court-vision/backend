@@ -22,6 +22,7 @@ pytestmark = [pytest.mark.unit]
     ("GET", "/v1/internal/drafts/7/board"),
     ("GET", "/v1/internal/drafts/7/recap"),
     ("GET", "/v1/internal/drafts/7/dime"),
+    ("GET", "/v1/internal/teams/21/league"),
     ("GET", "/v1/internal/notifications/preferences"),
     ("GET", "/v1/internal/notifications/team-preferences"),
     ("GET", "/v1/internal/notifications/push"),
@@ -51,6 +52,7 @@ def test_what_the_app_reads_is_open_to_every_key(method, path, may_move):
     ("DELETE", "/v1/internal/teams/21/holds/3"),
     ("POST", "/v1/internal/drafts"),
     ("PATCH", "/v1/internal/drafts/7"),
+    ("DELETE", "/v1/internal/drafts/7"),
     ("POST", "/v1/internal/drafts/7/import"),
     ("POST", "/v1/internal/drafts/7/picks"),
     ("DELETE", "/v1/internal/drafts/7/picks/22"),
@@ -82,8 +84,7 @@ def test_a_move_takes_a_key_that_may_move(method, path):
     ("GET", "/v1/internal/teams/21/lineup/plan"),
     ("POST", "/v1/internal/teams/21/league/moves/test"),
     ("POST", "/v1/internal/teams/21/lineup/moves\n"),
-    # Deleting a room, and what the page that is in ESPN's draft room tells of it, are the website's
-    ("DELETE", "/v1/internal/drafts/7"),
+    # What the page that is in ESPN's draft room tells of it is the website's
     ("POST", "/v1/internal/drafts/7/sync/init"),
     ("POST", "/v1/internal/drafts/7/dime/notes"),
     ("POST", "/v1/internal/drafts/7/dime/chat"),
