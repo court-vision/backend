@@ -30,10 +30,9 @@ The schema's name says it, and Postgres refuses the rest (`0102__a_schema_has_on
   refresh (`nba.refresh_rankings`), and the files that say what the database's machine takes (`ops.machine_file`).
 - In the integration tests a service's own code runs in its role, and what the test itself sends runs as the owner. A
   `permission denied for table …` there is the boundary, not the test.
+- `usr.lineups` is used by nothing: the lineups users saved from the old generator. James keeps it (2027-01-01).
 - The roles belong to the database server, and a dump leaves them out: before one is restored on another server, run
   `CREATE ROLE backend NOLOGIN; CREATE ROLE data_platform NOLOGIN; CREATE ROLE features NOLOGIN;`.
-- `stats_s2` is left from before 0102. No service reads or writes it, but the Developer desk's query tool may read it: look
-  there before you drop it.
 
 A pull request that changes a migration also runs the database tests of data-platform, features and gofer's notifier on the
 tables it makes, with the code on their `main` (`.github/workflows/readers.yml`). Red there means that a service in production
