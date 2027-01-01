@@ -23,6 +23,8 @@ while it has an open seat, and the fill doesn't also start him, since the roster
 for a pickup is worth more than the slim chance he plays. With IR full there is no IR row, and the
 fill starts him over a player without a game (free, in case he is cleared late). A player the fill
 counts on today (a game, and healthy or questionable by our verdict or ESPN's) gets no IR row.
+Nor does anybody after the day's first tip-off: a move to IR counts from tomorrow then
+(services/moves/next_day.py), so it frees no seat tonight, and the fill benches him like anybody else.
 
 The pickup row is a streaming move, not an upgrade engine: the player to drop is
 the lowest-value roster player with no game today, the pickup is the day's best
@@ -51,10 +53,9 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-from datetime import date, datetime, time, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Collection, Mapping, NamedTuple, Optional, Sequence
 
-from cv_core.nba_calendar import EASTERN
 from cv_core.notifications import VERDICT_SOURCES
 
 from cv_core.logging import get_logger
@@ -85,6 +86,7 @@ from services.moves.lineup_editor_service import (
     unfilled_results,
 )
 from services.leagues.lineup_planner import IR_SLOT_ID, IrAction, Move, Plan
+from services.moves.next_day import tipped
 from services.sports import BASKETBALL, facts_of
 from services.leagues.matchup_days import index_games
 from services.leagues.providers import get_provider_adapter, unavailable_message
@@ -417,15 +419,6 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def tipped(state: LineupState, now: datetime) -> bool:
-    """The board's day has passed its first tip-off (no tip known: not tipped)."""
-    if not state.nba_date or not state.first_game_time_et:
-        return False
-    tip = EASTERN.localize(datetime.combine(date.fromisoformat(state.nba_date),
-                                            time.fromisoformat(state.first_game_time_et)))
-    return now >= tip
-
-
 class DailyActionsService:
 
     @staticmethod
@@ -490,7 +483,8 @@ class DailyActionsService:
         # counted): no pickup row, whatever the pool holds
         adds_blocked = (budget_block(state.acquisitions, today, pending=pending if isinstance(pending, list) else [])
                         if today is not None else None)
-        if adds_blocked is None and tipped(state, _now()):
+        after_tip = tipped(state, _now())
+        if adds_blocked is None and after_tip:
             adds_blocked = TIPPED_ADDS
 
         # The pool suggests a move only when it is for the board's day and in its value kind, and an add can count
@@ -531,7 +525,7 @@ class DailyActionsService:
             planned = await day_plan.plan(
                 held, league_info, day=today,
                 verdicts=planner_verdicts(list(verdicts.values()), today) if verdicts else None,
-                holds=holds, fill="verdicts", ir_first_=True, ir="verdicts",
+                holds=holds, fill="verdicts", ir_first_=not after_tip, ir=None if after_tip else "verdicts",
                 context={"team_id": team.team_id, "caller": "daily_actions"},
             )
             fill, ir = planned.fill, list(planned.ir or ())

@@ -101,10 +101,19 @@ class SlotMoves:
 
     kind: ClassVar[str] = "lineup"
     moves: Sequence[SlotMove]
+    # Those of them that count from a later ESPN day than the board's, and that day (services/moves/next_day.py)
+    later: Sequence[SlotMove] = ()
+    later_day: Optional[int] = None
 
     def logged(self) -> list[dict[str, Any]]:
         return [{"player_id": m.player_id, "from_slot_id": m.from_slot_id, "to_slot_id": m.to_slot_id,
                  "role": m.role, "note": m.note} for m in self.moves]
+
+    def _for_the_day(self) -> list[SlotMove]:
+        """Those that count on the board's own day. Where there are any, they are what the send is looked for by: ESPN takes
+        its moves whole or not at all, while the later day may have a lineup of its own, or the later ones from a send
+        before this."""
+        return [m for m in self.moves if m not in self.later]
 
     def key(self, team_id: int, state: LineupState) -> str:
         digest = hashlib.sha1(json.dumps(self.logged(), sort_keys=True).encode()).hexdigest()[:12]
@@ -115,12 +124,19 @@ class SlotMoves:
 
     def day(self, state: LineupState) -> Optional[int]:
         """The ESPN day it shows on; None: today, whichever that is by then."""
+        if not self._for_the_day():
+            return self.later_day
         return state.scoring_period_id if state.future else None
 
     def day_unanswered(self, state: LineupState) -> Optional[int]:
         # Today too is asked for by its number: once ESPN's day has turned that read is refused, while the plain one
         # would be the next day's lineup, which says nothing about this write
-        return state.scoring_period_id
+        return state.scoring_period_id if self._for_the_day() else self.later_day
+
+    def is_on(self, board: LineupState) -> bool:
+        """Whether that day's board has the send."""
+        slots = {p.player_id: p.lineup_slot_id for p in board.players}
+        return all(slots.get(m.player_id) == m.to_slot_id for m in self._for_the_day() or self.moves)
 
     async def allowed(self, team_id: int) -> None:
         pass
@@ -159,6 +175,9 @@ class Transaction:
 
     def day_unanswered(self, state: LineupState) -> Optional[int]:
         return self.shows_on
+
+    def is_on(self, board: LineupState) -> bool:
+        return shows(board, self.logged())
 
     async def allowed(self, team_id: int) -> None:
         """Raises when the user protects the player it drops, and when that can't be read."""
@@ -284,9 +303,6 @@ async def send(move: Move, by: By, state: LineupState, *,
         return get_provider_adapter(provider).read_lineup(team_id, by.league_info, fallback_slot_counts=by.roster_slots,
                                                           scoring_period_id=day)
 
-    def is_shown(board: LineupState) -> bool:
-        return shows(board, moves)
-
     try:
         await move.allowed(team_id)
         if before_send is not None:
@@ -312,7 +328,7 @@ async def send(move: Move, by: By, state: LineupState, *,
         except FantasyWriterUnavailable as exc:
             move.taken(team_id)         # it may have been
             try:
-                found = await after_no_answer(exc, lambda: read(move.day_unanswered(state)), is_shown)
+                found = await after_no_answer(exc, lambda: read(move.day_unanswered(state)), move.is_on)
             except asyncio.CancelledError:
                 await settle("failed", exc.espn_status, MAY_BE_MADE)
                 raise
@@ -325,7 +341,7 @@ async def send(move: Move, by: By, state: LineupState, *,
         move.taken(team_id)
         try:
             await run_db("move.took", _took, log_id, result.espn_status)
-            board, shown, reads = await read_until_shown(lambda: read(move.day(state)), is_shown)
+            board, shown, reads = await read_until_shown(lambda: read(move.day(state)), move.is_on)
         except asyncio.CancelledError:
             # Dime's turn timing out, or a shutdown, while waiting for the move to show. ESPN took it: the row says so first
             await settle("applied_unverified", result.espn_status, "verify_read_cancelled")

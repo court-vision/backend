@@ -1,5 +1,5 @@
 """
-LineupEditorService.apply_manual over the real ESPN reader (EspnAdapter ->
+LineupEditorService.apply_manual and send_days over the real ESPN reader (EspnAdapter ->
 LineupReadService.read): how many ESPN reads and valuations each write path
 costs, and that every board handed back to the client is exactly what a full
 read of that board returns, as it was when each read carried values.
@@ -25,9 +25,9 @@ import pytest
 from freezegun import freeze_time
 from structlog.testing import capture_logs
 
-from cv_core.errors import BadRequestError, ProviderTimeout
+from cv_core.errors import AppError, BadRequestError, ProviderTimeout
 from schemas.common import FantasyProvider, LeagueInfo
-from schemas.lineup_editor import ApplyLineupMovesReq, LineupMoveReq
+from schemas.lineup_editor import ApplyLineupMovesReq, LineupMoveReq, SendLineupsReq
 from cv_core import schedule_service
 from services.sports import BASKETBALL
 from services.clients import fantasy_writer_client
@@ -70,12 +70,13 @@ def _entry(pid, slot):
 class FakeEspn:
     def __init__(self):
         self.calls = []               # the scoringPeriodId of each league read; None = the plain read
-        self.days = {}                # day -> {player_id: slot} for days written in the test
+        self.days = {}                # day -> {player_id: slot} for days written in the test, each carried into later ones
         self.latest = TODAY           # status.latestScoringPeriod; None = ESPN left it out
         self.fail_on_call = None      # the n-th read (1-based) times out
 
     def roster(self, day):
-        return self.days.get(day, START)
+        edited = [d for d in self.days if d <= day]
+        return self.days[max(edited)] if edited else START
 
     async def fetch(self, league_info, views, *, expect_key="teams", scoring_period_id=None, roster_for=None):
         self.calls.append(scoring_period_id)
@@ -110,8 +111,8 @@ def world(monkeypatch):
 
     async def write(payload):
         w.writes.append(payload)
-        if w.writer:
-            raise w.writer.pop(0)
+        if w.writer and (error := w.writer.pop(0)) is not None:
+            raise error
         day = payload["scoring_period_id"]
         roster = dict(espn.roster(day))
         for m in payload["moves"]:
@@ -201,31 +202,150 @@ def test_a_later_days_write_never_reads_today(world):
     assert written_days(logs) == [(LATER, TODAY)]
 
 
-def whole(period, lineup):
-    return asyncio.run(svc.LineupEditorService.apply_lineup(TEAM, LEAGUE, period, lineup))
+# ---- several days in one send --------------------------------------------------------------
+
+SWAPPED = {8: BE, 11: UT}
+FULL = {11: UT}                                      # his place is taken: 8 is in it
+
+
+def day(period, slots, **more):
+    return {"scoring_period_id": period, "slots": [{"player_id": p, "to_slot_id": to} for p, to in slots.items()], **more}
+
+
+def send(*days, **more):
+    req = SendLineupsReq.model_validate({"days": list(days), **more})
+    return asyncio.run(svc.LineupEditorService.send_days(TEAM, LEAGUE, req)).data.days
+
+
+def moved(payload):
+    return payload["scoring_period_id"], [(m["player_id"], m["from_slot_id"], m["to_slot_id"]) for m in payload["moves"]]
 
 
 @pytest.mark.unit
-def test_a_whole_lineup_is_sent_as_the_moves_from_the_board_found(world):
-    resp = whole(LATER, {8: BE, 11: UT, 20: BE})
-    assert [(m["player_id"], m["from_slot_id"], m["to_slot_id"]) for m in world.writes[0]["moves"]] == [
-        (8, UT, BE), (11, BE, UT)]
-    assert resp.data.verified is True
-    assert world.espn.calls == [LATER, LATER]         # one read to find the moves and check them, then its re-read
-
-    # The day an earlier edit was carried into has it already: nothing is sent.
-    assert whole(LATER, {8: BE, 11: UT, 20: BE}).data is None
-    assert len(world.writes) == 1
+def test_each_day_is_sent_as_the_moves_from_the_board_espn_has_by_then(world):
+    # Today's swap is carried into the later days: the first of them has it, the other wants it undone.
+    sent = send(day(TODAY, SWAPPED), day(LATER, SWAPPED), day(LATER + 1, {8: UT, 11: BE, 20: BE}))
+    assert [d.outcome for d in sent] == ["sent", "had_it", "sent"]
+    assert [moved(w) for w in world.writes] == [
+        (TODAY, [(8, UT, BE), (11, BE, UT)]), (LATER + 1, [(8, BE, UT), (11, UT, BE)])]
+    # A read before each day and one after each write; only the boards handed back are priced.
+    assert world.espn.calls == [TODAY, None, LATER, LATER + 1, LATER + 1]
+    assert len(world.valuations) == 2
+    assert sent[0].lineup.model_dump(mode="json") == reference(world) and sent[0].verified
+    assert sent[1].lineup is None
+    assert sent[2].lineup.model_dump(mode="json") == reference(world, LATER + 1) and sent[2].verified
 
 
 @pytest.mark.unit
-def test_a_whole_lineup_of_another_roster_is_stale(world):
-    for lineup in ({8: BE, 11: UT}, {8: BE, 11: UT, 20: BE, 30: BE}):
-        with pytest.raises(svc.RosterStale):
-            whole(LATER, lineup)
+def test_the_board_on_screen_is_checked_until_something_is_made(world):
+    version = reference(world)["roster_version"]
+    with pytest.raises(svc.RosterStale) as exc:
+        send(day(TODAY, SWAPPED, roster_version="an-old-version"), day(LATER, SWAPPED))
+    assert exc.value.data["lineup"] == reference(world) and world.writes == []
+
+    # A day ESPN has so already makes nothing, so the next one's board is still looked at.
+    first, second = send(day(TODAY, START, roster_version="an-old-version"),
+                         day(LATER, SWAPPED, roster_version="an-old-version"))
+    assert (first.outcome, second.outcome, second.refusal.code) == ("had_it", "refused", "ROSTER_STALE")
+    assert second.refusal.data["lineup"]["scoring_period_id"] == LATER and world.writes == []
+
+    # Once a day is made, the boards after it have changed because of it.
+    assert [d.outcome for d in send(day(TODAY, SWAPPED, roster_version=version),
+                                    day(LATER, START, roster_version="an-old-version"))] == ["sent", "sent"]
+
+
+@pytest.mark.unit
+def test_no_day_begins_once_a_send_has_taken_too_long(world, monkeypatch):
+    clock = iter([0.0, 1.0, svc.BEGIN_WITHIN_S + 1])            # the start, and before each day
+    monkeypatch.setattr(svc, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    sent = send(day(TODAY, SWAPPED), day(LATER, START), day(LATER + 1, SWAPPED))
+    assert [d.outcome for d in sent] == ["sent", "refused", "not_sent"]
+    assert (sent[1].refusal.status_code, sent[1].refusal.code) == (503, "ROSTER_WRITE_UNAVAILABLE")
+    assert [w["scoring_period_id"] for w in world.writes] == [TODAY]
+
+
+@pytest.mark.unit
+def test_no_day_begins_after_one_that_espn_hasnt_shown(world):
+    """The next day's board may be the one from before it, and its moves would be worked out wrong."""
+    world.espn.fail_on_call = 2                       # the read after today's write
+    sent = send(day(TODAY, SWAPPED), day(LATER, START), day(LATER + 1, SWAPPED))
+    assert [(d.outcome, d.verified) for d in sent] == [("sent", False), ("refused", False), ("not_sent", False)]
+    assert sent[1].refusal.status_code == 503 and "Send this again" in sent[1].refusal.message
+    assert [w["scoring_period_id"] for w in world.writes] == [TODAY]
+
+
+@pytest.mark.unit
+def test_a_refused_day_ends_the_send_and_the_days_before_it_stay_made(world):
+    sent = send(day(TODAY, SWAPPED), day(LATER, {8: G}), day(LATER + 1, START))
+    assert [d.outcome for d in sent] == ["sent", "refused", "not_sent"]
+    why = sent[1].refusal
+    assert (why.status_code, why.code) == (422, "ROSTER_MOVE_INVALID") and why.data["errors"][0]["player_id"] == 8
+    assert [w["scoring_period_id"] for w in world.writes] == [TODAY]
+
+    # The first day's refusal is the request's own.
     with pytest.raises(svc.RosterMoveInvalid):
-        whole(LATER, {8: UT, 11: UT, 20: BE})
-    assert world.writes == []
+        send(day(LATER, {8: G}), day(LATER + 1, START))
+
+
+@pytest.mark.unit
+def test_a_day_that_waits_for_a_place_is_left_when_asked(world):
+    sent = send(day(TODAY, FULL), day(LATER, SWAPPED), leave_full_days=True)
+    assert [d.outcome for d in sent] == ["waits", "sent"] and sent[0].refusal.data["errors"][0]["code"] == "CAPACITY"
+    assert [w["scoring_period_id"] for w in world.writes] == [LATER]
+    with pytest.raises(svc.RosterMoveInvalid):
+        send(day(TODAY, FULL), day(LATER, SWAPPED))
+    with pytest.raises(svc.RosterMoveInvalid):        # refused for more than the place
+        send(day(TODAY, {8: G}), leave_full_days=True)
+
+
+@pytest.mark.unit
+def test_an_error_nobody_foresaw_leaves_what_was_made_in_the_answer(world):
+    world.espn.fail_on_call = 3                       # ESPN stops answering at the second day
+    sent = send(day(TODAY, SWAPPED), day(LATER, START))
+    assert [d.outcome for d in sent] == ["sent", "refused"] and sent[1].refusal.code == "PROVIDER_TIMEOUT"
+
+    world.espn.fail_on_call = None
+    world.writer = [None, RuntimeError("a slip of ours")]
+    sent = send(day(TODAY, START), day(LATER, SWAPPED))
+    assert [d.outcome for d in sent] == ["sent", "refused"]
+    assert (sent[1].refusal.code, sent[1].refusal.message) == ("INTERNAL_ERROR", "Something went wrong")
+
+
+@pytest.mark.unit
+def test_a_player_who_has_left_the_roster_is_left_out_except_of_a_chip(world):
+    assert send(day(TODAY, {**SWAPPED, 30: BE}))[0].outcome == "sent"
+    assert moved(world.writes[0]) == (TODAY, [(8, UT, BE), (11, BE, UT)])
+    with pytest.raises(svc.RosterMoveInvalid) as exc:
+        send(day(LATER, {**START, 30: UT}, proposal_id=5))
+    assert [(e["player_id"], e["code"]) for e in exc.value.data["errors"]] == [(30, "UNKNOWN_PLAYER")]
+
+
+@pytest.mark.unit
+def test_a_chip_is_looked_at_also_when_there_is_nothing_to_send(world, monkeypatch):
+    """Slots that leave out what the chip still needs aren't "ESPN has it"."""
+    from services.dime import proposals
+    asked = []
+
+    async def for_send(proposal_id, user_id, team_id, **kw):
+        asked.append((proposal_id, kw["scoring_period_id"], kw["moves"]))
+        if proposal_id == 6:
+            raise AppError("AI_PROPOSAL_MISMATCH", "not this chip", status_code=422)
+
+    monkeypatch.setattr(proposals, "for_send", for_send)
+    assert send(day(LATER, START, proposal_id=5))[0].outcome == "had_it"
+    with pytest.raises(AppError, match="not this chip"):
+        send(day(LATER, {}, proposal_id=6))
+    assert asked == [(5, LATER, []), (6, LATER, [])] and world.writes == []
+
+
+@pytest.mark.unit
+def test_a_day_that_has_passed_is_409_with_todays_board(world):
+    with pytest.raises(svc.RosterStale) as exc:
+        send(day(TODAY - 1, START))
+    assert exc.value.data["lineup"]["scoring_period_id"] == TODAY and world.writes == []
+
+
+# ---- a read that fails after the write ------------------------------------------------------
 
 
 @pytest.mark.unit

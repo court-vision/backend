@@ -1011,7 +1011,8 @@ def test_for_send_matches_a_lineup_chip_s_moves_still_needed_on_the_board_and_it
     # Nothing at all, a part of the chip (the rest would never go, marked sent whole), another slot, a
     # player the chip doesn't move, another day, another kind, no board
     for kw in ({"moves": []}, {"moves": swap[1:]}, {"moves": [(EDWARDS, PG), (JOKIC, BE)]},
-               {"moves": [*swap, (KAWHI, BE)]}, {"scoring_period_id": 3}, {"kind": "transaction"}, {"board": None}):
+               {"moves": [*swap, (KAWHI, BE)]}, {"scoring_period_id": 3}, {"kind": "transaction"}, {"board": None},
+               {"board": None, "moves": []}):
         with pytest.raises(AppError) as err:
             send(**kw)
         assert (err.value.error_code, err.value.status_code) == ("AI_PROPOSAL_MISMATCH", 422)
@@ -1021,11 +1022,12 @@ def test_for_send_matches_a_lineup_chip_s_moves_still_needed_on_the_board_and_it
     assert send(board=half_done, moves=swap[1:]).id == 40
     with pytest.raises(AppError, match="not the one this chip proposes"):
         send(board=half_done)
-    # All of it done: nothing is needed, so nothing matches
+    # All of it done: nothing is needed, so that is all that matches
     done = state([lplayer(JOKIC, "Nikola Jokic", BE, nba_id=NBA_JOKIC, game=False),
                   lplayer(EDWARDS, "Anthony Edwards", UT, nba_id=NBA_EDWARDS, team="MIN")])
     with pytest.raises(AppError, match="not the one this chip proposes"):
         send(board=done, moves=swap[1:])
+    assert send(board=done, moves=[]).id == 40
     # An add / drop chip can't be sent as a lineup
     with pytest.raises(AppError, match="not the one this chip proposes"):
         run(mod.for_send(31, 11, 21, kind="lineup", scoring_period_id=2, moves=swap, board=made_on, now=NOW))

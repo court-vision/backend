@@ -49,6 +49,7 @@ from schemas.roster_protection import (
     RosterProtectionsData,
     RosterProtectionsResp,
 )
+from services.moves.next_day import next_day_period
 
 log = get_logger("roster_protection")
 
@@ -263,7 +264,7 @@ class RosterProtectionService:
         `NOT_ON_ROSTER`."""
         from services.moves.lineup_editor_service import _roster_slots
         from services.leagues.providers import get_provider_adapter
-        from services.moves.roster_transaction_service import next_day_period, _now
+        from services.moves.roster_transaction_service import _now
 
         adapter = get_provider_adapter(league_info.provider)
         slots = _roster_slots(team)
@@ -415,7 +416,6 @@ async def seed(team, league_info: LeagueInfo, *, n: Optional[int] = None,
     from services.leagues.providers import get_provider_adapter
     from services.leagues.providers.http import provider_get
     from services.leagues.espn_service import EspnService
-    from services.moves.roster_transaction_service import next_day_period
     from utils.constants import espn_league_url
 
     n = settings.autopilot_seed_protected if n is None else n

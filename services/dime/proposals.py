@@ -1142,7 +1142,7 @@ async def for_send(proposal_id: int, user_id: int, team_id: int, *, kind: str, a
     can never send a different move than it shows, nor a part of one and be marked sent whole.
     A lineup's `moves` are (player, to-slot) pairs and `board` the day's board the write read: the
     request must carry every move the chip still needs on it (`live_moves`: each player from the
-    slot the board has him in, less what it already shows), and nothing else.
+    slot the board has him in, less what it already shows), and nothing else. It may need none.
     The state is read, not claimed: a dismiss that lands while the write is with ESPN is overtaken
     by `mark_sent` (the move is made either way), and a second send of the same chip is stopped by
     the write itself (the board's version, or the pickup already pending)."""
@@ -1154,10 +1154,9 @@ async def for_send(proposal_id: int, user_id: int, team_id: int, *, kind: str, a
     if state != PROPOSED:
         raise ConflictError("AI_PROPOSAL_NOT_PENDING", _NOT_PENDING[state], data={"state": state})
     if kind == LINEUP:
-        # Without the board nothing is known to be needed, and nothing matches
-        needed = {(m.player_id, m.to_slot_id) for m in live_moves(board, row)} if board is not None and row.kind == LINEUP else set()
-        same = (row.kind == LINEUP and row.scoring_period_id == scoring_period_id
-                and bool(needed) and set(moves or []) == needed)
+        # Without the board nobody knows what is needed, and nothing matches
+        same = (row.kind == LINEUP and row.scoring_period_id == scoring_period_id and board is not None
+                and set(moves or []) == {(m.player_id, m.to_slot_id) for m in live_moves(board, row)})
     else:
         same = (row.kind == kind and row.add_player_id == add and row.drop_player_id == drop
                 and (scoring_period_id is None or row.scoring_period_id == scoring_period_id))

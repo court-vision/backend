@@ -65,8 +65,8 @@ APP_ROUTES: Routes = (
 
 # What the Week desk does to a team, what a person does in a draft room, and what the Account desk sets
 MOVE_ROUTES: Routes = (
-    # Now, on ESPN: a day's lineup, and an add or a drop
-    (_POST, re.compile(r"/v1/internal/teams/\d+/lineup/moves")),
+    # Now, on ESPN: a day's lineup or several days', and an add or a drop
+    (_POST, re.compile(r"/v1/internal/teams/\d+/(lineup/moves|lineups)")),
     (_POST, re.compile(r"/v1/internal/teams/\d+/roster/transactions")),
     # Later, by itself: a pickup, and a spot that streams. What a lane would do is asked right before one is started
     (_POST, re.compile(r"/v1/internal/teams/\d+/pickups")),

@@ -125,6 +125,7 @@ MOVES = [
     "DELETE /v1/internal/teams/{team_id}/stream-lanes/{lane_id}",
     "PATCH /v1/internal/teams/{team_id}/stream-lanes/{lane_id}",
     "POST /v1/internal/teams/{team_id}/lineup/moves",
+    "POST /v1/internal/teams/{team_id}/lineups",
     "POST /v1/internal/teams/{team_id}/pickups",
     "POST /v1/internal/teams/{team_id}/roster/transactions",
     "POST /v1/internal/teams/{team_id}/stream-lanes",

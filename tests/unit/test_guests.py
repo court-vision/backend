@@ -35,6 +35,7 @@ def test_what_home_week_and_team_read_is_open(method, path):
     ("POST", "/v1/internal/teams/21/pickups"),
     ("PUT", "/v1/internal/teams/21/protections/7"),
     ("POST", "/v1/internal/teams/21/lineup/moves"),
+    ("POST", "/v1/internal/teams/21/lineups"),
     ("POST", "/v1/internal/teams/21/roster/transactions"),
     ("POST", "/v1/internal/teams/21/league/sync"),
     ("POST", "/v1/internal/teams/add"),
