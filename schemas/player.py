@@ -1,4 +1,8 @@
+from datetime import date
 from typing import List, Optional
+
+from pydantic import Field
+
 from .common import ApiModel, BaseResponse
 # One game-log model, shared. Two of them, named alike, made the OpenAPI export
 # non-deterministic (see migration-free fix in #24); one of them makes the
@@ -102,11 +106,25 @@ class PlayerStatusResp(BaseResponse):
     data: Optional[PlayerStatusData] = None
 
 
+class OwnershipDay(ApiModel):
+    """The share of ESPN leagues that rostered a player on one stored day."""
+
+    day: date
+    pct: float = Field(description="Percent of ESPN leagues that roster him, 0 to 100, to one decimal")
+
+
 class PlayerOwnershipData(ApiModel):
     current_ownership: float       # 0–100
     prev_ownership: Optional[float]
     change: Optional[float]        # percentage point delta
     snapshot_date: str
+    history: list[OwnershipDay] = Field(
+        default_factory=list,
+        description=(
+            "His reading on every stored day since this season's opening night, oldest first, whatever `days` is. "
+            "A day without a reading is left out. Empty before opening night."
+        ),
+    )
 
 
 class PlayerOwnershipResp(BaseResponse):

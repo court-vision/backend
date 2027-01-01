@@ -18,7 +18,7 @@ from schemas.market import (
     ESPNMarketResp,
     PlayerProjectionResp,
 )
-from schemas.player import PlayerStatsResp
+from schemas.player import OwnershipDay, PlayerOwnershipData, PlayerOwnershipResp, PlayerStatsResp
 from services.nba.public_market_service import PublicMarketService
 
 pytestmark = pytest.mark.api
@@ -68,6 +68,29 @@ def test_player_stats_window_is_validated_and_passed_on(client, monkeypatch):
     assert client.get("/v1/players/stats?player_id=2544&window=l5").status_code == 200
     stub.assert_awaited_once_with(espn_id=None, player_id=2544, name=None, team=None, window="l5")
     assert client.get("/v1/players/stats?player_id=2544&window=l0").status_code == 422
+
+
+def test_player_ownership_carries_the_seasons_readings(client, monkeypatch):
+    from services.nba.ownership_service import OwnershipService
+
+    stub = AsyncMock(return_value=PlayerOwnershipResp(
+        status=ApiStatus.SUCCESS, message="ok",
+        data=PlayerOwnershipData(
+            current_ownership=61.2, prev_ownership=40.0, change=21.2, snapshot_date="2026-12-19",
+            history=[OwnershipDay(day=date(2026, 12, 18), pct=60.0), OwnershipDay(day=date(2026, 12, 19), pct=61.2)],
+        ),
+    ))
+    monkeypatch.setattr(OwnershipService, "get_player_ownership", stub)
+
+    response = client.get("/v1/players/2544/ownership?days=30")
+
+    assert response.status_code == 200
+    assert response.json()["data"] == {
+        "current_ownership": 61.2, "prev_ownership": 40.0, "change": 21.2, "snapshot_date": "2026-12-19",
+        "history": [{"day": "2026-12-18", "pct": 60.0}, {"day": "2026-12-19", "pct": 61.2}],
+    }
+    stub.assert_awaited_once_with(player_id=2544, days=30)
+    assert client.get("/v1/players/2544/ownership?days=31").status_code == 422
 
 
 @pytest.mark.parametrize("path", [
