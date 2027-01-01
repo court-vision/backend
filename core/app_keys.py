@@ -4,13 +4,17 @@ What the iPhone app's key is, and what it reaches.
 The app never holds a Clerk session. Signing in (services/accounts/app_sign_in.py) gets it a key of its own, which it
 keeps in the phone's Keychain and sends where a browser sends its session: `Authorization: Bearer cva_…`.
 The key lives for months, so it reaches only what the app's screens use, and every other route answers 403. A
-stolen key can't make API keys, connect a fantasy account or read what one signs in with, or let another device in.
+stolen key can't make API keys, read what a person signs in to ESPN with, take an ESPN account or a team away, or let
+another device in. One that may move can hand in an ESPN sign-in, by connecting it or along with a team. ESPN is asked
+about it before it is kept, one that it refuses isn't, and no answer ever carries it. It can also add
+a team, from a public league or from an ESPN or Yahoo account its person has connected.
 
 - Every key reads: `APP_ROUTES`.
 - A key may move, on a team or in a draft room, only when its sign-in came back to the app through the address that
   iOS gives to our app alone (services/accounts/app_sign_in.py): `MOVE_ROUTES`. Any app can claim the other way back, the
   scheme, so a key handed out that way only reads, for good, and so does every key from before there were two ways. The
-  settings count as moves: what a team is set to is what Court Vision or Dime then sends to ESPN for it.
+  settings count as moves: what a team is set to is what Court Vision or Dime then sends to ESPN for it. So does
+  connecting ESPN, and looking through an account that is connected.
 
 It is accepted in one place, `api.deps.signed_in_user`. A route guarded by Clerk's own dependencies
 (`core.clerk_auth`) takes it for a broken Clerk token, a 401, so nothing is open by omission.
@@ -99,6 +103,10 @@ MOVE_ROUTES: Routes = (
     # What runs by itself, how its person hears of it, and Dime's memory and place in draft rooms
     (_PUT, re.compile(r"/v1/internal/notifications/(preferences|team-preferences/\d+)")),
     (_PUT, re.compile(r"/v1/internal/ai/(settings|autopilot/\d+)")),
+    # Adding a team: an ESPN account its person signed in to on ESPN's own page, the teams on it, and the ones they want
+    (_POST, re.compile(r"/v1/internal/connections/espn")),
+    (_GET, re.compile(r"/v1/internal/connections/\d+/espn/teams")),
+    (_POST, re.compile(r"/v1/internal/teams/add")),
     # Signing another phone or a terminal out
     (_DELETE, re.compile(r"/v1/internal/(app/phones|cv/terminals)/\d+")),
     # Dime: a message to it, and a look at a team now. Either is paid for, and may end in a move on a team that is at AI

@@ -191,16 +191,21 @@ def _classify_response(response: httpx.Response) -> None:
         raise _RefusedRequest(status, (response.text or "")[:_BODY_PREVIEW])
 
 
-def _cookie_header(cookies: Optional[dict]) -> Optional[str]:
+def _cookie_header(provider: str, cookies: Optional[dict]) -> Optional[str]:
     """Serialize cookies, dropping empty values.
 
     A blank `espn_s2=; SWID=` carries no credential but still looks like one to
     everything downstream — including the auth-failure message, which would then
     blame stored cookies for a request that never carried any.
+
+    One with a letter no cookie can have (a mangled paste) is refused here, as
+    the provider would refuse it: httpx would fail on it, which is a 500.
     """
     pairs = [(key, value) for key, value in (cookies or {}).items() if value]
     if not pairs:
         return None
+    if not all(value.isascii() and value.isprintable() for _, value in pairs):
+        raise ProviderAuthError(provider)
     return "; ".join(f"{key}={value}" for key, value in pairs)
 
 
@@ -492,7 +497,7 @@ async def provider_get(
     # A 404 reads as "league not found", which is what it means on the league
     # endpoint; other endpoints pass the error their 404 means as `not_found`.
     request_headers = dict(headers or {})
-    cookie = _cookie_header(cookies)
+    cookie = _cookie_header(provider, cookies)
     if cookie:
         request_headers["Cookie"] = cookie
     # An ended sign-in, or a league or an account that isn't there, is a normal no

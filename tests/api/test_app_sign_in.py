@@ -180,7 +180,12 @@ SETTINGS = [
     "PUT /v1/internal/notifications/preferences",
     "PUT /v1/internal/notifications/team-preferences/{team_id}",
 ]
-WRITES = [*MOVES, *DIME, *DRAFT_MOVES, OPENS_A_ROOM, *SETTINGS]
+ADDS_A_TEAM = [
+    "GET /v1/internal/connections/{connection_id}/espn/teams",
+    "POST /v1/internal/connections/espn",
+    "POST /v1/internal/teams/add",
+]
+WRITES = [*MOVES, *DIME, *DRAFT_MOVES, OPENS_A_ROOM, *SETTINGS, *ADDS_A_TEAM]
 
 
 @pytest.mark.parametrize("key,opens", [(BEARER, READS), (MOVER, READS + WRITES)], ids=["reads", "moves"])
@@ -262,6 +267,33 @@ def test_a_team_s_settings_are_for_the_person_whose_team_it_is(phone, monkeypatc
     r = phone.put("/v1/internal/notifications/team-preferences/7", headers=MOVER, json={"auto_lineup_enabled": True})
     assert (r.status_code, r.json()["status"]) == (200, "not_found")
     assert asked == [(11, 7)]
+
+
+def test_an_espn_account_and_its_teams_are_added_to_the_person_whose_key_it_is(phone, monkeypatch):
+    """The key alone says for whom: none of the three takes a user from the request."""
+    from cv_core.errors import BadRequestError
+    from services.accounts.connection_service import ConnectionService
+    from services.leagues.team_service import TeamService
+
+    asked = []
+
+    def stops(name):
+        async def call(user_id, *_):
+            asked.append((name, user_id))
+            raise BadRequestError("FAR_ENOUGH", "The route reached its service")
+        return staticmethod(call)
+
+    monkeypatch.setattr(ConnectionService, "connect_espn", stops("connect"))
+    monkeypatch.setattr(ConnectionService, "espn_teams", stops("list"))
+    monkeypatch.setattr(TeamService, "add_team", stops("add"))
+    league = {"provider": "espn", "league_id": 1111111, "team_name": "Alpha", "year": 2027, "espn_connection_id": 3}
+    answers = [
+        phone.post("/v1/internal/connections/espn", headers=MOVER, json={"espn_s2": "AEB", "swid": "{A}", "user_id": 12}),
+        phone.get("/v1/internal/connections/3/espn/teams", headers=MOVER, params={"user_id": 12}),
+        phone.post("/v1/internal/teams/add", headers=MOVER, json={"league_info": league, "user_id": 12}),
+    ]
+    assert [r.json()["error_code"] for r in answers] == ["FAR_ENOUGH"] * 3
+    assert asked == [("connect", 11), ("list", 11), ("add", 11)]
 
 
 def test_a_key_that_only_reads_is_told_how_to_get_one_that_moves(phone, monkeypatch):

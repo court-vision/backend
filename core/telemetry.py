@@ -9,13 +9,17 @@ unhandled 500s (ASGI integration), `OperationalError` 503s and every
 
 `scrub_request` is the `before_send` hook: it drops cookies and blanks any key
 that looks like a credential anywhere in the event (headers, extra, breadcrumb
-data, local variables), and redacts `token=...`-style query fragments inside
-strings. The SDK's own `EventScrubber` runs first with an extended denylist;
-this hook is the belt to its braces.
+data, local variables), and blanks a secret inside a string: behind its name
+(`token=...`, a model's repr, a JSON body) or by its looks, with no name near.
+The SDK's own `EventScrubber` runs first with an extended denylist; this hook is
+the belt to its braces.
+
+`scrub_http_log` does the same to the line httpx logs for every request.
 """
 
 from __future__ import annotations
 
+import logging
 import re
 from typing import Any, Iterable, Optional
 
@@ -65,6 +69,17 @@ _QUERY_SECRET_RE = re.compile(
     r"(?i)\b(espn_s2|swid|[a-z_]*token|api[_-]?key|password|secret|client_secret|code)=([^&\s\"'<>]+)"
 )
 
+# The same, quoted: a model's repr (`espn_s2='...'`), a JSON body or a dict inside a frame's locals (`"espn_s2": "..."`), also
+# escaped once more, and cut off before its closing quote. No bare `code` here: that is how an error names itself.
+_QUOTED_SECRET_RE = re.compile(
+    r"""(?i)\b(espn_s2|swid|[a-z_]*token|api[_-]?key|password|[a-z_]*secret)"""
+    r"""(\\*["']?\s*[:=]\s*\\*["'])(?:\\(?!["'])|[^"'\\])+"""
+)
+
+# Any run this long without a space, a dot or a quote is a key and not words: ESPN's `espn_s2` and Yahoo's tokens where
+# nothing names them, such as what a DB call was handed.
+_LONG_SECRET_RE = re.compile(r"[A-Za-z0-9%+/=_-]{100,}")
+
 # A SWID on its own -- `{GUID}`, raw or percent-encoded -- as ESPN's fan API
 # takes it in the URL path, where there is no `swid=` to key on.
 _SWID_RE = re.compile(r"(?i)(?:\{|%7B)[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?:\}|%7D)")
@@ -83,8 +98,10 @@ def is_sensitive_key(key: Any) -> bool:
 
 
 def scrub_string(value: str) -> str:
+    value = _QUOTED_SECRET_RE.sub(lambda m: f"{m.group(1)}{m.group(2)}{FILTERED}", value)
     value = _QUERY_SECRET_RE.sub(lambda m: f"{m.group(1)}={FILTERED}", value)
     value = _CV_SECRET_RE.sub(FILTERED, value)
+    value = _LONG_SECRET_RE.sub(FILTERED, value)
     return _SWID_RE.sub(FILTERED, value)
 
 
@@ -117,6 +134,16 @@ def scrub_request(event: dict, hint: Optional[dict] = None) -> dict:
     return scrub_value(event)
 
 
+def _scrub_record(record: logging.LogRecord) -> bool:
+    record.msg, record.args = scrub_string(record.getMessage()), ()
+    return True
+
+
+def scrub_http_log() -> None:
+    """httpx logs each request's address, and ESPN's fan API takes the whole SWID in its."""
+    logging.getLogger("httpx").addFilter(_scrub_record)
+
+
 def init_sentry(
     settings: Any,
     *,
@@ -138,6 +165,7 @@ def init_sentry(
         event_scrubber=EventScrubber(denylist=list(DEFAULT_DENYLIST) + EXTRA_DENYLIST, recursive=True),
         ignore_errors=list(ignore_errors),
         before_send=scrub_request,
+        before_send_transaction=scrub_request,  # a slow request's trace names the addresses it asked
     )
 
     scope = sentry_sdk.get_global_scope()
