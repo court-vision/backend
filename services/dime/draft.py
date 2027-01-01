@@ -61,10 +61,11 @@ from typing import Any, Optional
 from peewee import IntegrityError
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from services.leagues.owned_teams import OwnedDraftSessionContext, _owned_session
+from services.leagues.owned_teams import OwnedDraftSessionContext, _owned_session, refuse_other_sports, sport_played
 from cv_core.errors import AppError, ConflictError, ServiceUnavailableError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import nba_date_et
+from cv_core.sports import NBA
 from core.settings import settings
 from db.base import db, db_operation, run_db
 from db.models.dime_draft import AiDraftNote, AiDraftRoom
@@ -336,7 +337,7 @@ def _mark_took(session_id: int) -> None:
         return  # never handed over
     until = room.updated_at + _ON_ITS_WAY if room.seat == SEAT_OFF else None
     picks = {p.overall_pick: p for p in
-             DraftPick.select(DraftPick.overall_pick, DraftPick.round, DraftPick.player, DraftPick.created_at)
+             DraftPick.select(DraftPick.overall_pick, DraftPick.round, DraftPick.player_id, DraftPick.created_at)
              .where(DraftPick.session == session_id, DraftPick.by_me == True)}  # noqa: E712
     notes = AiDraftNote.select(AiDraftNote.id, AiDraftNote.for_pick, AiDraftNote.pick, AiDraftNote.took).where(
         AiDraftNote.session_id == session_id, AiDraftNote.kind == PICK, AiDraftNote.seat == False,  # noqa: E712
@@ -465,7 +466,7 @@ def _retire_now(session_id: int, for_pick: Optional[int], held: AiDraftNote) -> 
     if chosen is None:
         reason = "superseded"
     else:
-        if not DraftPick.select().where(DraftPick.session == session_id, DraftPick.player == chosen).exists():
+        if not DraftPick.select().where(DraftPick.session == session_id, DraftPick.player_id == chosen).exists():
             return False
         retaken = (AiDraftNote.select().where(AiDraftNote.session_id == session_id, AiDraftNote.kind == PICK,
                                               AiDraftNote.for_pick == for_pick, AiDraftNote.seat == False,  # noqa: E712
@@ -880,8 +881,8 @@ def note_view(row: AiDraftNote) -> dict[str, Any]:
 
 
 async def room_view(user_id: int, room: OwnedDraftSessionContext) -> dict[str, Any]:
-    """What the Draft desk shows of Dime in a room. Never refuses: off, or for a user who isn't on the
-    AI desk's list, it says so and the room hides Dime."""
+    """What the Draft desk shows of Dime in a room. Never refuses: off, for a user who isn't on the
+    AI desk's list, or in a sport Dime doesn't know, it says so and the room hides Dime."""
     from services.dime.agent_service import has_access
     out: dict[str, Any] = {
         "enabled": enabled(), "available": False, "switched_off": False, "lead": NOTE_LEAD,
@@ -889,7 +890,7 @@ async def room_view(user_id: int, room: OwnedDraftSessionContext) -> dict[str, A
         "seat": {"state": SEAT_OFF, "reason": None, "live": False, "espn": follows_espn(room)},
         "running": None, "notes": [], "chat_id": None,
     }
-    if not (out["enabled"] and has_access(user_id)):
+    if sport_played(room) is not NBA or not (out["enabled"] and has_access(user_id)):
         return out
     if not (await features(user_id)).draft_rooms:
         out["switched_off"] = True
@@ -1310,6 +1311,7 @@ async def _owned_room(user_id: int, room_id: int) -> OwnedDraftSessionContext:
     room = await run_db("ai.owned_session", _owned_session, room_id, user_id)
     if room is None:
         raise AppError("DRAFT_NOT_FOUND", f"Draft room {room_id} is not one of the user's rooms")
+    refuse_other_sports(room)
     return room
 
 
@@ -1366,7 +1368,7 @@ async def draft_pick(user_id: int, note_id: Optional[int], args: DraftPickInput)
     detail = await _detail(room.session_id)
     if detail.picks_until_my_turn != 0 or detail.my_next_pick != note.for_pick:
         raise AppError("AI_DRAFT_NOT_YOUR_TURN", f"Pick #{note.for_pick} isn't on the clock any more")
-    scoring = resolve_scoring_for_room(room.league, room.scoring_format)
+    scoring = resolve_scoring_for_room(room.league, room.scoring_format, room.sport)
     board = await DraftBoardService.get_board(scoring, session=BoardSession.of(room))
     row = next((r for r in (board.data or []) if r.player_id == args.player_id), None)
     if row is None:
@@ -1400,7 +1402,7 @@ async def recommend_pick(user_id: int, note_id: Optional[int], args: RecommendPi
     if note.pick:
         raise AppError("AI_DRAFT_ALREADY_PICKED", f"You already chose {note.pick.get('name')} for this pick")
     room = await _owned_room(user_id, args.room_id)
-    scoring = resolve_scoring_for_room(room.league, room.scoring_format)
+    scoring = resolve_scoring_for_room(room.league, room.scoring_format, room.sport)
     board = await DraftBoardService.get_board(scoring, session=BoardSession.of(room))
     row = next((r for r in (board.data or []) if r.player_id == args.player_id), None)
     if row is None:
@@ -1503,7 +1505,7 @@ def recap_of(recap: Any, *, league_team_ids: tuple[int, ...] = (),
 async def _recap_of_room(room: OwnedDraftSessionContext) -> dict[str, Any]:
     from services.drafts.draft_recap_service import DraftRecapService
     from services.scoring.resolver import resolve_scoring_for_room
-    scoring = resolve_scoring_for_room(room.league, room.scoring_format)
+    scoring = resolve_scoring_for_room(room.league, room.scoring_format, room.sport)
     recap = await DraftRecapService.get_recap(scoring, room)
     if follows_espn(room):
         await _mark_took(room.session_id)

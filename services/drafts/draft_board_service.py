@@ -82,7 +82,7 @@ from cv_core.db.models.nba.player_projections import PlayerProjection
 from cv_core.db.models.nba.players import Player
 from schemas.draft import DraftBoardResp, DraftBoardRow, DraftType, RankBasis, RankSource
 from cv_core import schedule_service
-from services.drafts import draft_in_season
+from services.drafts import draft_in_season, draft_live
 from services.scoring.fantasy_weeks import NON_STARTING_SLOTS as _NON_STARTING_SLOTS
 from services.scoring.fantasy_weeks import week_from_calendar
 from services.drafts.draft_service import draft_front, next_pick_for_slot, resolve_lagging_picks
@@ -90,20 +90,12 @@ from services.scoring.category_rank import PoolRow
 from services.scoring.models import StatLine
 from services.scoring.points import DEFAULT_POINTS
 from services.scoring.pool import baseline_season, load_baseline_pool
-from cv_core.sports import NBA
+from cv_core.sports import NBA, SportKey
 from cv_core.espn_vocab import POSITION_MAP
 
 if TYPE_CHECKING:  # pragma: no cover
     from services.leagues.owned_teams import OwnedDraftSessionContext
-    from services.drafts.draft_board_engine import BoardFacts
     from services.scoring.resolver import ResolvedScoring
-
-# ESPN's default lineup: what an ESPN mock lobby drafts for, and so what a room
-# with no league of its own is taken to field — the same assumption that gives
-# it ESPN's default playoff weeks. Thirteen roster spots, ten of them starters.
-DEFAULT_ROSTER_SLOTS: dict[str, int] = {
-    "PG": 1, "SG": 1, "SF": 1, "PF": 1, "C": 1, "G": 1, "F": 1, "UT": 3, "BE": 3, "IR": 1,
-}
 
 # How much a game in the league's fantasy-playoff weeks counts against one in the
 # regular season (the drafter's λ), and the steps the room offers.
@@ -184,7 +176,7 @@ class _Picks:
 
     session_picked: frozenset[int] = frozenset()        # drafted by anyone
     session_mine: frozenset[int] = frozenset()          # drafted by the caller
-    session_unlisted: tuple[int, ...] = ()              # the caller's picks of players not in nba.players yet
+    session_unlisted: tuple[int, ...] = ()              # the caller's picks of players our tables don't have yet
     used_picks: tuple[int, ...] = ()                    # pick numbers recorded in the session
     keeper_picks: tuple[int, ...] = ()                  # the subset spent before the draft started
     seat_players: dict[int, frozenset[int]] = field(default_factory=dict)   # seat -> its players
@@ -202,6 +194,34 @@ class _Priors:
     game_rates: dict[int, tuple[float, float]]
     projections_as_of: Optional[date]
     projection_source: Optional[RankSource]             # None with no projection at all
+
+
+@dataclass
+class BoardFacts:
+    """Everything a board reads from the database, before any of it is worked on."""
+
+    season: str
+    picks: _Picks
+    priors: _Priors
+    market: Mapping[int, Mapping] = field(default_factory=dict)    # player id -> market + position fields
+    market_as_of: Optional[date] = None
+    positions: dict[int, Optional[str]] = field(default_factory=dict)       # nba_api coarse position
+    names: dict[int, tuple[str, Optional[int]]] = field(default_factory=dict)   # id -> (name, espn_id)
+    current_team: dict[int, Optional[str]] = field(default_factory=dict)
+    # The whole season, dated. Empty when the calendar could not be read.
+    calendar: tuple[draft_in_season.DatedWeek, ...] = ()
+    # A draft held in season: its first day, this season's rows and today's injuries (never the
+    # stored live projection). None for the preseason valuation.
+    reads: Optional[_SeasonReads] = None
+    # The stored daily boards of a draft held in season, ESPN's ranks and auction values among them:
+    # this morning's, or for a recap those of the day it was drafted.
+    ranks: Optional[draft_live.StoredRanks] = None
+    # A sport whose players' seasons the features service has (`services.drafts.priced_board`): none of
+    # them are sent, and who a player is comes from his sport's table, not off the market snapshot.
+    priced: bool = False
+    primary: dict[int, str] = field(default_factory=dict)           # his first position
+    slots: dict[int, list[str]] = field(default_factory=dict)       # those he can start in
+    hurt: dict[int, str] = field(default_factory=dict)              # his injury flag; no key when he is well
 
 
 class DraftBoardService:
@@ -275,7 +295,8 @@ class DraftBoardService:
 
     @staticmethod
     def _drafted(session_id: Optional[int], today: date) -> tuple[Optional[str], Optional[date]]:
-        """What kind of room it is, and the fantasy day its draft happens."""
+        """What kind of room it is, and the fantasy day its draft happens. ESPN's day turns at the same hour in
+        every sport."""
         if session_id is None:
             return None, None
         room = (DraftSession.select(DraftSession.kind, DraftSession.status, DraftSession.started_at,
@@ -286,7 +307,7 @@ class DraftBoardService:
         return room.kind, draft_in_season.drafted_on(room.started_at, room.created_at, room.status, today)
 
     @staticmethod
-    def _read_picks(session_id: Optional[int]) -> "_Picks":
+    def _read_picks(session_id: Optional[int], sport: SportKey = "nba") -> "_Picks":
         """The room's recorded picks: who is drafted, by whom, and which pick numbers are spent."""
         session_picked: set[int] = set()
         session_mine: set[int] = set()
@@ -297,16 +318,16 @@ class DraftBoardService:
         if session_id is not None:
             picks = list(
                 DraftPick.select(
-                    DraftPick.player, DraftPick.by_me, DraftPick.espn_player_id,
+                    DraftPick.player_id, DraftPick.by_me, DraftPick.espn_player_id,
                     DraftPick.player_name, DraftPick.overall_pick, DraftPick.source,
                     DraftPick.slot,
                 ).where(DraftPick.session == session_id)
             )
-            # A pick recorded before its player reached nba.players carries
+            # A pick recorded before its player reached our tables carries
             # only the provider identity. Resolve it here, or the player would
             # be back on the board — and missing from the cap count — from the
             # day he synced, with nothing rewriting the row behind him.
-            resolve_lagging_picks(picks)
+            resolve_lagging_picks(picks, sport)
             for pick in picks:
                 used_picks.append(int(pick.overall_pick))
                 if pick.source == "keeper":
@@ -544,14 +565,14 @@ class DraftBoardService:
     # ---- positions -------------------------------------------------------------
 
     @staticmethod
-    def _primary_positions(facts: "BoardFacts") -> dict[int, str]:
-        """Player id -> ESPN primary position, from the market snapshot only.
+    def _primary_positions(facts: BoardFacts) -> dict[int, str]:
+        """Player id -> ESPN primary position: as the facts name it, else from the market snapshot only.
 
         `default_position_id` is 1-based (1=PG ... 5=C). nba.players.position is
         nba_api-coarse and never a substitute: it goes to the features service
         beside this one, as the cap rule's fallback.
         """
-        out: dict[int, str] = {}
+        out = dict(facts.primary)
         for pid, market in facts.market.items():
             name = NBA.position(market.get("default_position_id"))
             if name:
@@ -559,14 +580,14 @@ class DraftBoardService:
         return out
 
     @staticmethod
-    def _eligible_slots(facts: "BoardFacts") -> dict[int, list[str]]:
-        """Player id -> ESPN lineup-slot names, verbatim.
+    def _eligible_slots(facts: BoardFacts) -> dict[int, list[str]]:
+        """Player id -> ESPN lineup-slot names, verbatim, as the facts name them, else off the market snapshot.
 
         `eligible_slot_ids` are 0-based lineup-slot ids — a different space from
         `default_position_id` above. Bench and IR are dropped: they say nothing
         about where a player can start.
         """
-        out: dict[int, list[str]] = {}
+        out = dict(facts.slots)
         for pid, market in facts.market.items():
             slot_ids = market.get("eligible_slot_ids")
             if not slot_ids:
@@ -589,13 +610,14 @@ class DraftBoardService:
         """The lineup the room drafts for.
 
         A league's own, as synced. A room with no league at all — a mock, a
-        manual room — fields ESPN's default, so its roster zone has seats to
+        manual room — fields the lineup of ESPN's default league (`Sport.usual_lineup`),
+        what its mock lobbies draft for, so its roster zone has seats to
         fill and the `my_team` order has a lineup to measure against. A league
         whose settings never synced is the one case left empty: its real
         lineup is unknown, and assuming the default would say otherwise.
         """
         if scoring.league is None:
-            return dict(DEFAULT_ROSTER_SLOTS)
+            return dict(scoring.sport.usual_lineup)
         slots = getattr(scoring.league, "roster_slots", None)
         return dict(slots) if slots else {}
 
@@ -609,9 +631,12 @@ class DraftBoardService:
         return len(order) or None
 
     @staticmethod
-    def _injury_of(market: Mapping) -> Optional[str]:
-        """The market row's injury status, with "healthy" reported as nothing."""
-        status = market.get("injury_status")
+    def _injury_of(facts: BoardFacts, player_id: int) -> Optional[str]:
+        """His injury flag before the season, with "healthy" reported as nothing: as the facts have it, else the
+        market row's."""
+        if player_id in facts.hurt:
+            return facts.hurt[player_id]
+        status = facts.market.get(player_id, {}).get("injury_status")
         if not status or str(status).upper() in ("ACTIVE", "NORMAL"):
             return None
         return str(status)

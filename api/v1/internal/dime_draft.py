@@ -12,7 +12,7 @@ can hide Dime.
 from cv_core.errors import NotFoundError
 from fastapi import APIRouter, Body, Depends
 
-from api.deps import OwnedDraftSessionContext, get_owned_session
+from api.deps import OwnedDraftSessionContext, get_basketball_session, get_owned_session
 from schemas.ai import AiConversationResp
 from schemas.common import ApiStatus
 from schemas.dime_draft import (
@@ -67,7 +67,7 @@ async def get_dime(session: OwnedDraftSessionContext = Depends(get_owned_session
     responses={**_ERRORS, 409: {"description": "The account's Dime in draft rooms switch is off (AI_DRAFT_SWITCHED_OFF)"}},
 )
 async def set_dime(
-    req: DimeDraftRoomReq, session: OwnedDraftSessionContext = Depends(get_owned_session)
+    req: DimeDraftRoomReq, session: OwnedDraftSessionContext = Depends(get_basketball_session)
 ) -> DimeDraftRoomResp:
     data = await dime.set_notes(session.user_id, session, req.notes)
     message = "Notes at your picks on" if req.notes else "Notes at your picks off"
@@ -99,7 +99,7 @@ async def set_dime(
     },
 )
 async def ask_dime(
-    req: DimeDraftNoteReq, session: OwnedDraftSessionContext = Depends(get_owned_session)
+    req: DimeDraftNoteReq, session: OwnedDraftSessionContext = Depends(get_basketball_session)
 ) -> DimeDraftNoteResp:
     started = await dime.start(session.user_id, session, req.kind)
     if req.wait:
@@ -133,7 +133,7 @@ async def ask_dime(
     },
 )
 async def set_seat(
-    req: DimeDraftSeatReq, session: OwnedDraftSessionContext = Depends(get_owned_session)
+    req: DimeDraftSeatReq, session: OwnedDraftSessionContext = Depends(get_basketball_session)
 ) -> DimeDraftRoomResp:
     data = await dime.set_seat(session.user_id, session, req.on)
     message = "Dime has your seat" if req.on else "Your seat is yours again"
@@ -155,7 +155,7 @@ async def set_seat(
 )
 async def open_chat(
     req: DimeDraftChatReq = Body(default_factory=DimeDraftChatReq),
-    session: OwnedDraftSessionContext = Depends(get_owned_session),
+    session: OwnedDraftSessionContext = Depends(get_basketball_session),
 ) -> AiConversationResp:
     chat_id = await dime.room_chat(session.user_id, session, fresh=req.fresh)
     data = await AgentService.detail(chat_id, session.user_id)

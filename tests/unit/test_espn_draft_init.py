@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from cv_core.sports import MLB, NBA, NFL
 from utils.espn_draft_init import (
     decode_init,
     draft_type_of,
@@ -13,6 +14,7 @@ from utils.espn_draft_init import (
     pick_order_of,
     position_limits_of,
     rounds_of,
+    sport_of_draft,
     strip_init_prefix,
     team_count,
 )
@@ -90,3 +92,21 @@ def test_int32_decodes_the_signed_boundary():
     assert Reader(b"\x80\x00\x00\x00").int32() == -(1 << 31)   # INT32_MIN, inclusive boundary
     assert Reader(b"\x7f\xff\xff\xff").int32() == (1 << 31) - 1
     assert Reader(b"\xff\xff\xff\xff").int32() == -1            # the "unset" sentinel
+
+
+@pytest.mark.unit
+def test_a_rooms_sport_is_known_by_its_bench_and_injured_list(roomopen, inprogress):
+    assert sport_of_draft(roomopen) is sport_of_draft(inprogress) is NBA
+    rules = roomopen["league"]["draftRules"]
+    for sport in (MLB, NFL):
+        rules.update(benchSlotCategoryId=sport.bench_slot_id, injurySlotCategoryId=sport.ir_slot_id)
+        assert sport_of_draft(roomopen) is sport
+    rules.update(benchSlotCategoryId=99)
+    assert sport_of_draft(roomopen) is None
+    assert sport_of_draft({}) is None
+
+
+@pytest.mark.unit
+def test_a_cap_is_by_the_sports_own_positions(roomopen):
+    """ESPN's position 5 is a center in basketball and a third baseman in baseball."""
+    assert position_limits_of(roomopen, MLB) == {"3B": 4}

@@ -17,6 +17,10 @@ keeper` at the pick its round costs, it leaves the board like any pick but
 never counts as the draft front (`draft_front`), so whose-turn arithmetic steps
 over it the way a real keeper draft skips a kept slot.
 
+A room has a sport (`DraftSession.sport`): its league's, or the one it was made for. Who a pick
+is of is that sport's to say (`services.sports`), and so is how many rounds a room drafts when
+nothing else says it.
+
 Errors are raised, not returned (`core.responses`' rule): a missing session or
 player is a `NotFoundError`, a pick number already taken — or a player already
 drafted — a `ConflictError`, and anything the session's own shape forbids a
@@ -31,16 +35,13 @@ from typing import Iterable, Mapping, Optional
 
 from peewee import JOIN, IntegrityError
 
-from core.settings import settings
-from services.leagues.owned_teams import refuse_other_sports
+from services.leagues.owned_teams import sport_played
 from cv_core.errors import BadRequestError, ConflictError, NotFoundError
 from db.base import db, db_operation
 from db.models.drafts import DraftPick, DraftSession
 from cv_core.db.models.leagues import League
-from cv_core.db.models.nba.draft_market import DraftMarket
-from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
-from cv_core.sports import NBA
+from cv_core.sports import Sport, SportKey, get_sport, sport_of
 from cv_core.transformers import normalize_name
 from schemas.common import ApiStatus
 from schemas.draft import (
@@ -58,15 +59,12 @@ from schemas.draft import (
 )
 from services.scoring.category_value import rankable_categories
 from services.scoring.resolver import resolve_scoring_for_room, resolve_scoring_for_team
+from services.sports import facts_for, on_offer
+from services.sports.base import Known
 
 # Roster slots that are not drafted for: the injury slot is filled from the
 # roster, never from the draft board.
 NON_DRAFTABLE_SLOTS = frozenset({"IR", ""})
-
-# Rounds a room drafts when nothing says otherwise: ESPN's standard roster of
-# ten starters and a three-deep bench. A synced league whose roster shape is
-# known overrides it; a league-less room gets it outright.
-DEFAULT_ROUNDS = 13
 
 # How far past the next pick we look for the caller's next turn. A round of a
 # 30-team league is 30 picks; two rounds is a generous ceiling for a snake.
@@ -370,7 +368,7 @@ def punt_options(session: DraftSession) -> list[str]:
     scoring = (
         resolve_scoring_for_team(session.team_id, roto=True) if session.team_id is not None
         else resolve_scoring_for_room(
-            session.league if session.league_id is not None else None, session.scoring_format
+            session.league if session.league_id is not None else None, session.scoring_format, session.sport
         )
     )
     if not scoring.is_categories:
@@ -397,14 +395,16 @@ def normalize_punts(
     return kept, unknown
 
 
-def league_prefill(league: Optional[League]) -> dict:
+def league_prefill(league: Optional[League], sport: Optional[SportKey] = None) -> dict:
     """Draft-room defaults from a synced league: type, order, rounds, keepers.
 
     Rounds are the one field that always has an answer: the league's draftable
-    roster spots when it has synced them, else `DEFAULT_ROUNDS`.
+    roster spots when it has synced them, else those of ESPN's usual roster in
+    its sport, which is `sport` for a room without a league.
     """
+    usual = rounds_from_roster_slots((get_sport(sport) if league is None else sport_of(league)).usual_lineup)
     if league is None:
-        return {"draft_type": "snake", "pick_order": [], "rounds": DEFAULT_ROUNDS, "keeper_count": None}
+        return {"draft_type": "snake", "pick_order": [], "rounds": usual, "keeper_count": None}
 
     settings = dict(getattr(league, "draft_settings", None) or {})
     raw_type = str(settings.get("type") or "").upper()
@@ -424,7 +424,7 @@ def league_prefill(league: Optional[League]) -> dict:
         # ESPN's other types (OFFLINE, AUTOPICK) still draft in pick order.
         "draft_type": "auction" if raw_type == "AUCTION" else "snake",
         "pick_order": order,
-        "rounds": rounds_from_roster_slots(getattr(league, "roster_slots", None)) or DEFAULT_ROUNDS,
+        "rounds": rounds_from_roster_slots(getattr(league, "roster_slots", None)) or usual,
         "keeper_count": keeper_count,
     }
 
@@ -433,7 +433,7 @@ def league_prefill(league: Optional[League]) -> dict:
 
 
 def _normalize_name(name: Optional[str]) -> str:
-    """The `nba.players.name_normalized` rule, so names compare the way lookups do."""
+    """The rule of our tables' `name_normalized`, so names compare the way lookups do."""
     return normalize_name(str(name)) if name else ""
 
 
@@ -446,8 +446,8 @@ def duplicate_pick_of(
     """The overall pick already holding this player, or None.
 
     Each existing pick is compared at the strongest identity the two share:
-    NBA id when both have one, else ESPN id, else normalized name. That is
-    what lets a pick recorded before the player reached `nba.players` (ESPN id
+    our id when both have one, else ESPN id, else normalized name. That is
+    what lets a pick recorded before the player reached our tables (ESPN id
     or name only) still collide with the same player recorded after he did —
     while two resolved players who happen to share a name stay distinct.
     """
@@ -533,15 +533,15 @@ def plan_keeper_moves(keepers: Iterable, picks: Iterable) -> dict[int, int]:
     return moves
 
 
-def resolve_lagging_picks(picks: Iterable) -> int:
+def resolve_lagging_picks(picks: Iterable, sport: SportKey) -> int:
     """Fill in `player_id`, in memory, on picks whose player has since been synced.
 
     A pick may be recorded with only an ESPN id or a name — the lag
-    `usr.draft_picks` was shaped to carry. Once `nba.players` has the player,
-    every reader must count the pick as his: the board would otherwise offer
-    him again (and leave him out of the caller's cap count) from the day he
-    synced. Resolution is ESPN id first, then a normalized name that matches
-    exactly one player. Nothing is written; returns how many picks resolved.
+    `usr.draft_picks` was shaped to carry. Once the tables of the room's sport
+    have the player, every reader must count the pick as his: the board would
+    otherwise offer him again (and leave him out of the caller's cap count) from
+    the day he synced. Resolution is ESPN id first, then a normalized name that
+    matches exactly one player. Nothing is written; returns how many picks resolved.
     """
     lagging = [
         p for p in picks
@@ -549,31 +549,15 @@ def resolve_lagging_picks(picks: Iterable) -> int:
     ]
     if not lagging:
         return 0
-    espn_ids = {p.espn_player_id for p in lagging if p.espn_player_id is not None}
-    names = {_normalize_name(p.player_name) for p in lagging} - {""}
-    clauses = []
-    if espn_ids:
-        clauses.append(Player.espn_id.in_(list(espn_ids)))
-    if names:
-        # A name means a player in play: nba.players also holds retired namesakes (migration 0031)
-        clauses.append(Player.name_normalized.in_(list(names)) & Player.in_play())
-    where = clauses[0]
-    for clause in clauses[1:]:
-        where = where | clause
-
-    by_espn: dict[int, int] = {}
-    by_name: dict[str, set[int]] = {}
-    for rec in Player.select(Player.id, Player.espn_id, Player.name_normalized).where(where):
-        if rec.espn_id is not None:
-            by_espn[rec.espn_id] = rec.id
-        by_name.setdefault(rec.name_normalized, set()).add(rec.id)
-
+    by_espn, by_name = facts_for(sport).ids_of(
+        {p.espn_player_id for p in lagging if p.espn_player_id is not None},
+        {_normalize_name(p.player_name) for p in lagging} - {""},
+    )
     resolved = 0
     for pick in lagging:
         player_id = by_espn.get(pick.espn_player_id) if pick.espn_player_id is not None else None
         if player_id is None:
-            candidates = by_name.get(_normalize_name(pick.player_name), set())
-            player_id = next(iter(candidates)) if len(candidates) == 1 else None
+            player_id = by_name.get(_normalize_name(pick.player_name))
         if player_id is not None:
             pick.player_id = player_id
             resolved += 1
@@ -607,22 +591,9 @@ def _stored_keepers(keepers: Iterable[DraftKeeper]) -> list[dict]:
     return [k.model_dump(exclude_none=True, exclude={"overall_pick"}) for k in keepers]
 
 
-def positions_of(picks: Iterable[DraftPick]) -> dict[int, str]:
-    """Each picked player's primary position, as ESPN's market last had it this season."""
-    players = {p.player_id for p in picks if p.player_id is not None}
-    if not players:
-        return {}
-    newest = (
-        DraftMarket.select(DraftMarket.player, DraftMarket.default_position_id)
-        .where(
-            DraftMarket.player.in_(players) & (DraftMarket.season == settings.nba_season)
-            & DraftMarket.default_position_id.is_null(False)
-        )
-        .distinct(DraftMarket.player)
-        .order_by(DraftMarket.player, DraftMarket.as_of_date.desc())
-    )
-    named = {row.player_id: NBA.position(row.default_position_id) for row in newest}
-    return {player_id: name for player_id, name in named.items() if name}
+def positions_of(picks: Iterable[DraftPick], sport: SportKey) -> dict[int, str]:
+    """Each picked player's primary position."""
+    return facts_for(sport).positions({p.player_id for p in picks if p.player_id is not None})
 
 
 def _pick_resp(pick: DraftPick, positions: Mapping[int, str]) -> DraftPickResp:
@@ -672,7 +643,7 @@ def _session_resp(
     # never move the front — see `draft_front`.
     front = draft_front(used, spent)
     total_picks = (league_size * session.rounds) if (league_size and session.rounds) else None
-    positions = positions_of(picks or [])
+    positions = positions_of(picks or [], session.sport)
     my_next = next_pick_for_slot(
         front, session.my_slot, league_size, session.draft_type, skip=spent, last=total_picks
     )
@@ -685,6 +656,7 @@ def _session_resp(
         id=session.id,
         team_id=session.team_id,
         league_id=session.league_id,
+        sport=session.sport,
         kind=session.kind,
         status=session.status,
         name=session.name,
@@ -726,10 +698,11 @@ class DraftService:
             team = Team.get_or_none((Team.team_id == req.team_id) & (Team.user_id == user_id))
             if team is None:
                 raise NotFoundError("TEAM_NOT_FOUND", "Team not found")
-            refuse_other_sports(team)       # the board and the market are the NBA's, and so is an ESPN draft's number
             league = team.league if team.league_id is not None else None
+        sport = sport_played(team) if team is not None else get_sport(req.sport)
+        DraftService._check_has_rooms(sport, team)
 
-        prefill = league_prefill(league)
+        prefill = league_prefill(league, sport.key)
         draft_type = req.draft_type or prefill["draft_type"]
         pick_order = list(req.pick_order) if req.pick_order is not None else prefill["pick_order"]
         rounds = req.rounds if req.rounds is not None else prefill["rounds"]
@@ -751,11 +724,12 @@ class DraftService:
                     "DRAFT_LIVE_NEEDS_ESPN_LEAGUE",
                     "A live room needs a team in a synced ESPN league; use a mock room to practise with these settings",
                 )
-            DraftService._check_room_free(user_id, espn_league_id)
+            DraftService._check_room_free(user_id, sport.key, espn_league_id)
 
         try:
             session = DraftSession.create(
                 user_id=user_id,
+                sport=sport.key,
                 team_id=req.team_id,
                 league_id=league.id if league is not None else None,
                 kind=req.kind,
@@ -819,7 +793,7 @@ class DraftService:
     @db_operation("drafts.get")
     def get_session(session_id: int) -> DraftSessionResponse:
         session = DraftService._session_or_404(session_id)
-        picks = DraftService._picks_of(session_id)
+        picks = DraftService._picks_of(session_id, session.sport)
         return DraftSessionResponse(
             status=ApiStatus.SUCCESS,
             message="Draft session fetched",
@@ -864,7 +838,7 @@ class DraftService:
             # is checked against the status it will have, not the one it had.
             resulting_status = req.status if ("status" in fields and req.status is not None) else session.status
             if req.espn_league_id is not None and resulting_status == "active":
-                DraftService._check_room_free(session.user_id, req.espn_league_id, exclude_id=session.id)
+                DraftService._check_room_free(session.user_id, session.sport, req.espn_league_id, exclude_id=session.id)
             session.espn_league_id = req.espn_league_id
             touched.append(DraftSession.espn_league_id)
         if "punts" in fields and req.punts is not None:
@@ -882,7 +856,7 @@ class DraftService:
                 touched.append(DraftSession.completed_at)
 
         with db.atomic():
-            picks = DraftService._picks_of(session_id)
+            picks = DraftService._picks_of(session_id, session.sport)
             # It is the resulting session that has to hold together, whichever
             # fields the request carried: a pick order shrunk under a confirmed
             # slot, or a draft resized shorter than the picks already in it,
@@ -953,13 +927,13 @@ class DraftService:
         with db.atomic():
             existing = list(
                 DraftPick.select(
-                    DraftPick.overall_pick, DraftPick.player, DraftPick.espn_player_id, DraftPick.player_name
+                    DraftPick.overall_pick, DraftPick.player_id, DraftPick.espn_player_id, DraftPick.player_name
                 ).where(DraftPick.session == session_id)
             )
             overall = resolve_overall_pick(
                 (p.overall_pick for p in existing), req.overall_pick, total_picks_of(session)
             )
-            player = DraftService._resolve_player(req)
+            player = DraftService._resolve_player(req, session.sport)
             player_id = player.id if player is not None else None
             espn_player_id = req.espn_player_id or (player.espn_id if player is not None else None)
             player_name = req.player_name or (player.name if player is not None else None)
@@ -1018,10 +992,10 @@ class DraftService:
         return DraftPickResponse(
             status=ApiStatus.SUCCESS,
             message=(
-                f"Pick {overall} recorded (player not in nba.players yet)" if unresolved
+                f"Pick {overall} recorded (player not in our tables yet)" if unresolved
                 else f"Pick {overall} recorded"
             ),
-            data=_pick_resp(pick, positions_of([pick])),
+            data=_pick_resp(pick, positions_of([pick], session.sport)),
         )
 
     @staticmethod
@@ -1049,7 +1023,7 @@ class DraftService:
                 raise NotFoundError("DRAFT_PICK_NOT_FOUND", f"Pick {overall_pick} is not recorded")
             session = DraftService._session_or_404(session_id)
             if undone_on_espn is not None:
-                player = DraftService._resolve_player(DraftPickCreate(espn_player_id=undone_on_espn))
+                player = DraftService._resolve_player(DraftPickCreate(espn_player_id=undone_on_espn), session.sport)
                 his = duplicate_pick_of([pick], player.id if player else None, undone_on_espn, player.name if player else None)
                 if his is None:
                     raise NotFoundError("DRAFT_PICK_NOT_FOUND", f"Pick {overall_pick} is another player's by now")
@@ -1074,7 +1048,7 @@ class DraftService:
             held = DraftPick.select().where(DraftPick.session == session_id).count()
             reopens = session.status == "completed" and bool(total) and held - len(gone) < total
             if reopens and session.espn_league_id is not None:
-                DraftService._check_room_free(session.user_id, session.espn_league_id, exclude_id=session.id)
+                DraftService._check_room_free(session.user_id, session.sport, session.espn_league_id, exclude_id=session.id)
             DraftPick.delete().where(DraftPick.id.in_([p.id for p in gone])).execute()
             if reopens:
                 session.status = "active"
@@ -1092,10 +1066,21 @@ class DraftService:
     # ---- internals ---------------------------------------------------------
 
     @staticmethod
-    def _linked_elsewhere(user_id: int, espn_league_id: int, exclude_id: Optional[int] = None) -> Optional[int]:
-        """Another ACTIVE room of this user already following that ESPN draft, if any."""
+    def _check_has_rooms(sport: Sport, team: Optional[Team]) -> None:
+        """400 for a sport with no draft rooms, and, where no team of it says so already, for one that
+        people aren't offered yet."""
+        if facts_for(sport).draft_seasons is None or (team is None and not on_offer(sport)):
+            raise BadRequestError("SPORT_NOT_SUPPORTED", f"There are no draft rooms for {sport.name.lower()} yet.")
+
+    @staticmethod
+    def _linked_elsewhere(
+        user_id: int, sport: SportKey, espn_league_id: int, exclude_id: Optional[int] = None,
+    ) -> Optional[int]:
+        """Another ACTIVE room of this user already following that ESPN draft, if any. ESPN numbers
+        each sport's leagues on their own."""
         query = DraftSession.select(DraftSession.id).where(
             (DraftSession.user == user_id)
+            & (DraftSession.sport == sport)
             & (DraftSession.espn_league_id == espn_league_id)
             & (DraftSession.status == "active")
         )
@@ -1105,9 +1090,11 @@ class DraftService:
         return row.id if row is not None else None
 
     @staticmethod
-    def _check_room_free(user_id: int, espn_league_id: int, exclude_id: Optional[int] = None) -> None:
+    def _check_room_free(
+        user_id: int, sport: SportKey, espn_league_id: int, exclude_id: Optional[int] = None,
+    ) -> None:
         """One active room per ESPN draft: the refusal names the room that has it."""
-        other = DraftService._linked_elsewhere(user_id, espn_league_id, exclude_id)
+        other = DraftService._linked_elsewhere(user_id, sport, espn_league_id, exclude_id)
         if other is not None:
             raise ConflictError(
                 "DRAFT_ROOM_ALREADY_LINKED",
@@ -1174,15 +1161,15 @@ class DraftService:
         return league_prefill(league)["keeper_count"]
 
     @staticmethod
-    def _picks_of(session_id: int) -> list[DraftPick]:
+    def _picks_of(session_id: int, sport: SportKey) -> list[DraftPick]:
         picks = list(
             DraftPick.select()
             .where(DraftPick.session == session_id)
             .order_by(DraftPick.overall_pick)
         )
-        # A pick recorded before its player reached nba.players reports him
+        # A pick recorded before its player reached our tables reports him
         # once he has, without waiting for anything to rewrite the row.
-        resolve_lagging_picks(picks)
+        resolve_lagging_picks(picks, sport)
         return picks
 
     @staticmethod
@@ -1255,22 +1242,21 @@ class DraftService:
         return by_session
 
     @staticmethod
-    def _resolve_player(req: DraftPickCreate) -> Optional[Player]:
-        """NBA id -> ESPN id -> normalized name, in that order.
+    def _resolve_player(req: DraftPickCreate, sport: SportKey) -> Optional[Known]:
+        """Our id -> ESPN id -> normalized name, in that order.
 
-        Only an NBA id we cannot find is an error: an ESPN id or a name the
+        Only an id of ours we cannot find is an error: an ESPN id or a name the
         board has not resolved yet is exactly the lag `usr.draft_picks` was
         shaped to carry, so the pick is recorded provider-side either way.
         """
+        facts = facts_for(sport)
         if req.player_id is not None:
-            player = Player.get_or_none(Player.id == req.player_id)
+            player = facts.known(player_id=req.player_id)
             if player is None:
-                raise NotFoundError("PLAYER_NOT_FOUND", f"No NBA player {req.player_id}")
+                raise NotFoundError("PLAYER_NOT_FOUND", f"No {facts.sport.league} player {req.player_id}")
             return player
         if req.espn_player_id is not None:
-            player = Player.get_or_none(Player.espn_id == req.espn_player_id)
+            player = facts.known(espn_id=req.espn_player_id)
             if player is not None:
                 return player
-        if req.player_name:
-            return Player.find_by_name(req.player_name)
-        return None
+        return facts.known(name=req.player_name) if req.player_name else None

@@ -16,13 +16,13 @@ from types import SimpleNamespace
 import pytest
 
 from cv_core.db.models.nba.daily_rankings import BOARD_POINTS
+from cv_core.sports import NBA
 from schemas.draft import DraftBoardRow
 from services.drafts import draft_board_engine as engine
 from services.drafts import draft_board_service as module
 from services.drafts import draft_in_season, draft_live
 from services.drafts.draft_board_service import (
     DEFAULT_PLAYOFF_WEIGHT,
-    DEFAULT_ROSTER_SLOTS,
     BoardSession,
     DraftBoardService,
     _Picks,
@@ -617,7 +617,7 @@ def test_my_teams_board_is_the_room_rank_then_cvs_order_then_espns():
 
 
 def _facts(market) -> SimpleNamespace:
-    return SimpleNamespace(market=market)
+    return module.BoardFacts(season=SEASON, picks=_Picks(), priors=None, market=market)
 
 
 def test_the_primary_position_is_espns_one_based_id_from_the_market_only():
@@ -656,7 +656,7 @@ def test_a_league_less_room_fields_espns_default_lineup_and_no_caps():
     lobby drafts for."""
     scoring = resolve_scoring_for_room(None, "categories")
     slots = DraftBoardService._roster_slots(scoring)
-    assert slots == DEFAULT_ROSTER_SLOTS and slots is not DEFAULT_ROSTER_SLOTS
+    assert slots == NBA.usual_lineup and slots is not NBA.usual_lineup
     assert sum(slots.values()) == 14 and sum(n for k, n in slots.items() if k not in ("BE", "IR")) == 10
     assert DraftBoardService._position_limits(scoring) == {}
 
@@ -676,7 +676,9 @@ def test_the_drafts_size_is_the_rooms_pick_order_else_the_leagues():
 
 
 def test_a_healthy_market_flag_is_no_flag():
-    flag = DraftBoardService._injury_of
+    def flag(market):
+        return DraftBoardService._injury_of(_facts({1: market}), 1)
+
     assert flag({"injury_status": "OUT"}) == "OUT" and flag({"injury_status": "DAY_TO_DAY"}) == "DAY_TO_DAY"
     assert flag({"injury_status": "ACTIVE"}) is None and flag({"injury_status": "normal"}) is None
     assert flag({"injury_status": None}) is None and flag({}) is None

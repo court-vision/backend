@@ -31,6 +31,7 @@
     "services/drafts/draft_recap.py",
     "services/drafts/draft_recap_engine.py",
     "services/drafts/draft_recap_service.py",
+    "services/drafts/priced_board.py",
     "services/numbers/fantasy_client.py",
     "services/clients/fantasy_writer_client.py",
     "services/nba/game_chance.py",

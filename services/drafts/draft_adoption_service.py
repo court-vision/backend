@@ -22,7 +22,6 @@ from typing import Optional
 
 from cv_core.errors import BadRequestError
 from cv_core.logging import get_logger
-from core.settings import settings
 from db.base import DB_RUNTIME_ERRORS, db, run_db
 from db.models.drafts import DraftSession
 from cv_core.db.models.teams import Team
@@ -31,9 +30,11 @@ from schemas.draft import DraftInitSyncResponse, DraftLeagueAdoption
 from services.steps import settings_flow
 from services.drafts.draft_service import DraftService, league_pending, lock_room
 from services.leagues.espn_service import EspnService
+from services.leagues.espn_team_match import team_identifier
 from services.leagues.league_overview import _int
 from services.leagues.league_service import LeagueService
 from services.leagues.team_service import TeamService
+from services.sports import facts_for
 
 log = get_logger(__name__)
 
@@ -80,9 +81,11 @@ class DraftAdoptionService:
         # Cookies: the account's ESPN connection when it has exactly one; none
         # otherwise, which reads a public league fine and fails a private one
         # with ESPN's own refusal.
+        room = await run_db("drafts.adopt_room", DraftService._session_or_404, session_id)
+        facts = facts_for(room.sport)
         probe = LeagueInfo(
-            provider=FantasyProvider.ESPN, league_id=int(espn_league_id), team_name="?",
-            year=int(settings.espn_year), espn_team_id=int(espn_team_id),
+            provider=FantasyProvider.ESPN, sport=facts.sport.key, league_id=int(espn_league_id), team_name="?",
+            year=facts.calendar.espn_year, espn_team_id=int(espn_team_id),
         )
         league_info = await run_db(
             "drafts.adopt_connection", TeamService._resolve_connection_handle, user_id, probe
@@ -109,7 +112,7 @@ class DraftAdoptionService:
         # The rows the add-team flow writes, by the same identifier, so a team
         # already on the account is found rather than duplicated -- and one
         # saved last season moves to this season's league.
-        identifier = str(league_info.league_id) + league_info.team_name
+        identifier = team_identifier(league_info.sport, league_info.league_id, league_info.team_name)
         saved = await run_db(
             "drafts.adopt_team", TeamService._create_or_find, user_id, identifier, league_info, data.get("teams"),
         )

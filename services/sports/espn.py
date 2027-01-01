@@ -8,13 +8,13 @@ under way is only needed for the players ESPN sent no line of.
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time
 from typing import TYPE_CHECKING, Any, ClassVar, Optional
 
 from services.scoring.models import Counts, Line
-from services.sports.base import Resolve, SportFacts
+from services.sports.base import Known, Resolve, SportFacts
 
 if TYPE_CHECKING:
     from services.scoring.resolver import ResolvedScoring
@@ -95,8 +95,13 @@ class EspnSport(SportFacts):
     # ---- players -----------------------------------------------------------------------------
 
     @abstractmethod
+    def _players(self) -> Any:
+        """The sport's own table of them."""
+
     def _names(self, ids: Sequence[int]) -> dict[int, str]:
-        """The names of the players we know, off the sport's own table."""
+        """The names of the players we know."""
+        table = self._players()
+        return dict(table.select(table.id, table.name).where(table.id.in_(list(ids))).tuples())
 
     def resolver(self, roster: Iterable[Any]) -> Resolve:
         return lambda player: player.player_id
@@ -106,6 +111,31 @@ class EspnSport(SportFacts):
 
     def named(self, espn_ids: Sequence[int]) -> dict[int, tuple[Optional[int], str]]:
         return {i: (i, name) for i, name in self._names(espn_ids).items()} if espn_ids else {}
+
+    def known(self, *, player_id: Optional[int] = None, espn_id: Optional[int] = None,
+              name: Optional[str] = None) -> Optional[Known]:
+        """One whom ESPN names is known by that alone, whether or not our table has him yet."""
+        from cv_core.transformers import normalize_name
+
+        wanted = player_id if player_id is not None else espn_id
+        if wanted is None and name:
+            wanted = self.ids_of((), [normalize_name(name)])[1].get(normalize_name(name))
+        his = self._names([wanted]).get(wanted) if wanted is not None else None
+        return Known(wanted, wanted, his) if wanted is not None and (his is not None or espn_id is not None) else None
+
+    def ids_of(self, espn_ids: Collection[int], names: Collection[str]) -> tuple[dict[int, int], dict[str, int]]:
+        """Of two with one name, the one who is on a team."""
+        table = self._players()
+        teams: dict[str, dict[int, Optional[str]]] = {}
+        for name, player_id, team in (table.select(table.name_normalized, table.id, table.team)
+                                      .where(table.name_normalized.in_(list(names))).tuples() if names else ()):
+            teams.setdefault(name, {})[player_id] = team
+        alone = {name: [i for i, team in ids.items() if team or len(ids) == 1] for name, ids in teams.items()}
+        return {i: i for i in espn_ids}, {name: ids[0] for name, ids in alone.items() if len(ids) == 1}
+
+    def positions(self, ids: Collection[int]) -> dict[int, str]:
+        table = self._players()
+        return dict(table.select(table.id, table.position).where(table.id.in_(list(ids))).tuples()) if ids else {}
 
     # ---- a row -------------------------------------------------------------------------------
 

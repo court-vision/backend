@@ -81,10 +81,10 @@ class Football(EspnSport):
         return {team: _share_left(g) for g in self.games_on(day) if g.game_status > 1
                 for team in (g.home_team_id, g.away_team_id)}
 
-    def _names(self, ids: Sequence[int]) -> dict[int, str]:
+    def _players(self) -> Any:
         from cv_core.db.models.nfl import Player
 
-        return dict(Player.select(Player.id, Player.name).where(Player.id.in_(list(ids))).tuples())
+        return Player
 
     def box_scores(self, ids: Sequence[int], days: Sequence[date]) -> dict[tuple[int, date], Any]:
         from cv_core.db.models.nfl import PlayerWeek

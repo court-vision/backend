@@ -269,7 +269,7 @@ async def get_draft_board(room: OwnedDraftSessionContext, args: DraftBoardInput)
     from services.scoring.resolver import resolve_scoring_for_room
 
     detail = (await DraftService.get_session(room.session_id)).data
-    scoring = resolve_scoring_for_room(room.league, room.scoring_format)
+    scoring = resolve_scoring_for_room(room.league, room.scoring_format, room.sport)
     board = await DraftBoardService.get_board(
         scoring, session=BoardSession.of(room, rank_source=args.rank_source, board_source="espn"))
     meta = board.meta

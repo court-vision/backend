@@ -14,8 +14,10 @@ from types import SimpleNamespace
 import pytest
 
 from peewee import IntegrityError
+from pydantic import ValidationError
 
 from cv_core.errors import BadRequestError, ConflictError
+from schemas.draft import DraftSessionCreate
 from services.drafts.draft_service import (
     DraftService,
     _session_resp,
@@ -23,7 +25,6 @@ from services.drafts.draft_service import (
     check_slot_in_range,
     draft_front,
     duplicate_pick_of,
-    DEFAULT_ROUNDS,
     league_pending,
     league_prefill,
     next_pick_for_slot,
@@ -169,14 +170,13 @@ def test_no_league_means_the_standard_rounds_and_nothing_else_invented():
     # Every format drafts a bench, so a room with no league to ask is the
     # standard 13 rounds — not an empty count the user has to fill in.
     prefill = league_prefill(None)
-    assert DEFAULT_ROUNDS == 13
     assert prefill == {"draft_type": "snake", "pick_order": [], "rounds": 13, "keeper_count": None}
 
 
 @pytest.mark.unit
 def test_an_unsynced_league_prefills_only_what_it_knows():
     prefill = league_prefill(_league(draft_settings={}, roster_slots={}))
-    assert prefill["pick_order"] == [] and prefill["rounds"] == DEFAULT_ROUNDS
+    assert prefill["pick_order"] == [] and prefill["rounds"] == 13
     assert prefill["keeper_count"] is None and prefill["draft_type"] == "snake"
 
 
@@ -222,7 +222,7 @@ def _session(**overrides):
     base = dict(name=None, espn_league_id=None, 
         id=12, team_id=7, league_id=3, kind="manual", status="active", draft_type="snake",
         pick_order=[10, 6, 5, 8, 2, 3, 7, 4, 9, 1], my_slot=3, rounds=13, keepers=[], punts=[],
-        scoring_format=None,
+        scoring_format=None, sport="nba",
         started_at=None, completed_at=None, created_at=None, updated_at=None,
     )
     base.update(overrides)
@@ -304,7 +304,7 @@ def test_a_racing_insert_is_named_by_the_index_it_tripped():
 
 @pytest.mark.unit
 def test_lagging_picks_resolve_by_espn_id_then_by_an_unambiguous_name(monkeypatch):
-    from services.drafts import draft_service as module
+    from cv_core.db.models.nba.players import Player
 
     players = [
         SimpleNamespace(id=9, espn_id=109, name_normalized="rookie"),
@@ -316,18 +316,18 @@ def test_lagging_picks_resolve_by_espn_id_then_by_an_unambiguous_name(monkeypatc
         def where(self, *_args):
             return self
 
-    monkeypatch.setattr(module.Player, "select", classmethod(lambda cls, *fields: _Query(players)))
+    monkeypatch.setattr(Player, "select", classmethod(lambda cls, *fields: _Query(players)))
     picks = [
         _pick(1, espn_player_id=109, player_name="Somebody Else"),   # the ESPN id outranks the name
         _pick(2, player_name=" Rookie "),
         _pick(3, player_name="Jaren Jackson"),                      # two players: left alone
         _pick(4, player_id=5, espn_player_id=109),                  # already resolved: untouched
     ]
-    assert resolve_lagging_picks(picks) == 2
+    assert resolve_lagging_picks(picks, "nba") == 2
     assert [p.player_id for p in picks] == [9, 9, None, 5]
     # Nothing to resolve, nothing queried.
-    monkeypatch.setattr(module.Player, "select", classmethod(lambda cls, *f: pytest.fail("queried")))
-    assert resolve_lagging_picks([_pick(4, player_id=5)]) == 0
+    monkeypatch.setattr(Player, "select", classmethod(lambda cls, *f: pytest.fail("queried")))
+    assert resolve_lagging_picks([_pick(4, player_id=5)], "nba") == 0
 
 
 # ---- the shape a session must keep ------------------------------------------
@@ -540,7 +540,7 @@ def _punt_session(league, scoring_format=None):
     """A session with no team, so scoring resolves straight off its league --
     or, with no league either, off the format the room was created with."""
     return SimpleNamespace(team_id=None, league_id=getattr(league, "id", None), league=league,
-                           scoring_format=scoring_format)
+                           scoring_format=scoring_format, sport="nba")
 
 
 @pytest.mark.unit
@@ -658,3 +658,10 @@ def test_the_session_reports_the_punts_it_is_drafting_around():
     resp = _session_resp(_session(punts=["tov", "ft_pct"]), used_picks=[])
     assert resp.punts == ["tov", "ft_pct"]
     assert _session_resp(_session(punts=None), used_picks=[]).punts == []
+
+
+@pytest.mark.unit
+def test_a_sport_is_named_only_for_a_room_with_no_team():
+    assert DraftSessionCreate(sport="mlb").sport == "mlb"
+    with pytest.raises(ValidationError, match="sport is only for a room with no team"):
+        DraftSessionCreate(sport="mlb", team_id=7)

@@ -34,7 +34,14 @@ from typing import Any, Awaitable, Callable, Collection, Literal, Optional, Unio
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from services.leagues.owned_teams import OwnedTeamContext, ensure_team_owned, load_owned_league_info, refuse_other_sports
+from services.leagues import owned_teams
+from services.leagues.owned_teams import (
+    OwnedDraftSessionContext,
+    OwnedTeamContext,
+    ensure_team_owned,
+    load_owned_league_info,
+    refuse_other_sports,
+)
 from cv_core.errors import AppError
 from cv_core.logging import get_logger
 from db.base import db_operation, run_db
@@ -828,18 +835,23 @@ async def _get_draft_rooms(args: MyTeamsInput, ctx: ToolContext | None) -> dict[
                 "team_id": r.team_id,
                 "updated": r.updated_at,
             }
-            for r in (resp.data or [])
+            for r in (resp.data or []) if sport_of(r) is NBA       # the one it knows
         ]
     }
 
 
-async def _get_draft_room(args: DraftRoomInput, ctx: ToolContext | None) -> dict[str, Any]:
-    from services.leagues.owned_teams import _owned_session
-
+async def _owned_room(ctx: ToolContext | None, room_id: int) -> OwnedDraftSessionContext:
     if ctx is None:
         raise AppError("AI_NO_CALLER", "This lookup needs a signed-in user")
-    if await run_db("ai.owned_session", _owned_session, args.room_id, ctx.user_id) is None:
-        raise AppError("DRAFT_NOT_FOUND", f"Draft room {args.room_id} is not one of the user's rooms")
+    room = await run_db("ai.owned_session", owned_teams._owned_session, room_id, ctx.user_id)
+    if room is None:
+        raise AppError("DRAFT_NOT_FOUND", f"Draft room {room_id} is not one of the user's rooms")
+    refuse_other_sports(room)
+    return room
+
+
+async def _get_draft_room(args: DraftRoomInput, ctx: ToolContext | None) -> dict[str, Any]:
+    await _owned_room(ctx, args.room_id)
     room = (await DraftService.get_session(args.room_id)).data
     return {
         "room_id": room.id,
@@ -1420,14 +1432,7 @@ async def _get_league_activity(args: league.LeagueActivityInput, ctx: ToolContex
 
 
 async def _get_draft_board(args: league.DraftBoardInput, ctx: ToolContext | None) -> dict[str, Any]:
-    from services.leagues.owned_teams import _owned_session
-
-    if ctx is None:
-        raise AppError("AI_NO_CALLER", "This lookup needs a signed-in user")
-    room = await run_db("ai.owned_session", _owned_session, args.room_id, ctx.user_id)
-    if room is None:
-        raise AppError("DRAFT_NOT_FOUND", f"Draft room {args.room_id} is not one of the user's rooms")
-    return await league.get_draft_board(room, args)
+    return await league.get_draft_board(await _owned_room(ctx, args.room_id), args)
 
 
 # Dime's check-ins (the Dime autopilot plan, step 3): what the automations are set to do,

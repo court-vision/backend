@@ -340,7 +340,7 @@ def service(monkeypatch):
         return fn(*args, **kwargs)
 
     monkeypatch.setattr(db_base, "run_db", run_db)
-    monkeypatch.setattr(engine, "fetch", lambda session_id: (facts(), picks()))
+    monkeypatch.setattr(engine, "fetch", lambda session_id, sport: (facts(), picks()))
     return monkeypatch
 
 

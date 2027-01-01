@@ -16,6 +16,11 @@ The backend only reads and lays out, the way the board does since step 5a:
 - `check` holds the answer to the picks sent, and `response_of` lays it out: the picks' own columns, names and ESPN
   ids, the meta.
 
+A sport whose players' seasons the service has itself (`SportFacts.draft_seasons` says "priced") has only
+today's, so what a player was worth on draft day can't be worked out again in June. A completed draft of
+one is graded once, and `usr.draft_recaps` keeps the recap for as long as it is of the same draft
+(`graded_as`).
+
 `recap` is the whole trip. No Python works a recap out since step 5d: when the service isn't set
 up, can't answer, or answers something that can't be laid out, `recap` raises
 `fantasy_client.unavailable()` (503 `PRICING_UNAVAILABLE`), and the page and Dime's recap tool get
@@ -25,13 +30,18 @@ that error.
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+import hashlib
+import json
+from datetime import date, datetime
 from typing import TYPE_CHECKING, Mapping, Optional
 
+from pydantic import ValidationError
 from typestry import features
 
 from core.compute import run_cpu
+from cv_core.sports import Sport, get_sport
 from db import base as db_base
+from db.models.drafts import DraftRecap
 from schemas.common import ApiStatus, CategoryDefResp
 from schemas.draft import (
     DraftRecapResp,
@@ -51,13 +61,14 @@ from services.drafts.draft_recap import RecapPick, grade_basis_for
 from services.drafts.draft_service import DraftService
 from services.scoring.player_value_service import PlayerValueService
 from services.scoring.category_value import rankable_categories
+from services.sports import facts_for
 
 if TYPE_CHECKING:  # pragma: no cover
     from services.leagues.owned_teams import OwnedDraftSessionContext
     from services.scoring.resolver import ResolvedScoring
 
 
-def read_picks(session_id: int) -> list[RecapPick]:
+def read_picks(session_id: int, sport: Sport) -> list[RecapPick]:
     """The room's picks in full, detached from the ORM. Sync: call through `run_db`."""
     return [
         RecapPick(
@@ -72,13 +83,14 @@ def read_picks(session_id: int) -> list[RecapPick]:
             player_name=pick.player_name,
             bid=float(pick.bid) if pick.bid is not None else None,
         )
-        for pick in DraftService._picks_of(session_id)
+        for pick in DraftService._picks_of(session_id, sport.key)
     ]
 
 
-def fetch(session_id: int) -> tuple[BoardFacts, list[RecapPick]]:
+def fetch(session_id: int, sport: Sport) -> tuple[BoardFacts, list[RecapPick]]:
     """One trip to the database: the board's facts and the picks. Sync: call through `run_db`."""
-    return draft_board_engine.fetch_facts(frozenset(), session_id, graded=True), read_picks(session_id)
+    return (draft_board_engine.fetch_facts(frozenset(), session_id, graded=True, sport=sport),
+            read_picks(session_id, sport))
 
 
 def espn_list(scoring: "ResolvedScoring", facts: BoardFacts) -> tuple[Mapping[int, Mapping], Optional[date]]:
@@ -231,23 +243,75 @@ def response_of(
             my_slot=session.my_slot,
             draft_type=session.draft_type,
             categories=[CategoryDefResp(**c.to_json()) for c in cat_defs],
-            projections_as_of=facts.priors.projections_as_of,
+            projections_as_of=draft_board_engine.projections_as_of(facts, answer["engine"]),
             market_as_of=facts.market_as_of,
             espn_ranks_as_of=espn_day,
         ),
     )
 
 
+# ---- a recap that is kept ------------------------------------------------------------------------
+
+
+def graded_as(scoring: "ResolvedScoring", session: "OwnedDraftSessionContext", picks: list[RecapPick]) -> str:
+    """What a kept recap is the recap of: the picks, the draft's shape and the league's scoring and lineup. A pick
+    corrected later, or a league that changes its categories, is another draft and is graded again."""
+    league = scoring.league
+    said = [
+        [(p.overall_pick, p.slot, p.by_me, p.player_id, p.bid) for p in ordered(picks)],
+        session.draft_type, session.pick_order, session.my_slot, session.rounds, session.espn_league_id,
+        scoring.fingerprint, sorted((getattr(league, "roster_slots", None) or {}).items()),
+    ]
+    return hashlib.sha256(json.dumps(said, default=str).encode()).hexdigest()
+
+
+def _kept(
+    scoring: "ResolvedScoring", session: "OwnedDraftSessionContext", sport: Sport,
+) -> Optional[DraftRecapResp]:
+    """The recap the room was graded with, if it is still the same draft. Sync: call through `run_db`."""
+    key = graded_as(scoring, session, read_picks(session.session_id, sport))
+    row = DraftRecap.get_or_none((DraftRecap.session == session.session_id) & (DraftRecap.graded_as == key))
+    try:
+        return DraftRecapResp.model_validate(row.recap) if row is not None else None
+    except ValidationError:         # written by a build whose recap had another shape
+        return None
+
+
+def _keep(session_id: int, key: str, day: date, found: DraftRecapResp) -> None:
+    """Sync: call through `run_db`. Of two that graded it at once, the first stays."""
+    (DraftRecap.insert(session=session_id, graded_as=key, day=day, recap=found.model_dump(mode="json"),
+                       created_at=datetime.utcnow()).on_conflict_ignore().execute())
+
+
 async def recap(scoring: "ResolvedScoring", session: "OwnedDraftSessionContext") -> DraftRecapResp:
-    """The recap of one room, worked out by the features service. Raises
+    """The recap of one room: the one kept, in a sport that keeps them, else worked out by the features service.
+    Raises what `worked_out` does."""
+    sport = get_sport(session.sport)
+    keeps = facts_for(sport).draft_seasons == "priced" and session.status == "completed"
+    if keeps:
+        kept = await db_base.run_db("draft_recap.kept", _kept, scoring, session, sport)
+        if kept is not None:
+            return kept
+    picks, found = await worked_out(scoring, session)
+    day = found.meta.projections_as_of if found.meta is not None else None
+    if keeps and picks and day is not None:
+        await db_base.run_db(
+            "draft_recap.keep", _keep, session.session_id, graded_as(scoring, session, picks), day, found)
+    return found
+
+
+async def worked_out(
+    scoring: "ResolvedScoring", session: "OwnedDraftSessionContext",
+) -> tuple[list[RecapPick], DraftRecapResp]:
+    """A room's picks, and its recap as the features service has it now. Raises
     `fantasy_client.unavailable()` (503) when the service can't answer or its answer can't be laid
     out; either is logged `optimizer_answer_failed`."""
     context = {"session_id": session.session_id}
-    facts, picks = await db_base.run_db("draft_recap.facts", fetch, session.session_id)
+    facts, picks = await db_base.run_db("draft_recap.facts", fetch, session.session_id, get_sport(session.sport))
     body = await run_cpu("draft_recap.request", request_of, scoring, session, facts, picks)
     answer = await asyncio.to_thread(fantasy_client.answer, features.DRAFT_RECAP, body, context,
                                      check=lambda found: check(session, picks, found))
     try:
-        return await run_cpu("draft_recap.layout", response_of, scoring, session, facts, picks, answer)
+        return picks, await run_cpu("draft_recap.layout", response_of, scoring, session, facts, picks, answer)
     except (KeyError, TypeError, ValueError, OverflowError) as exc:
         raise fantasy_client.failed_here(features.DRAFT_RECAP.name, exc, context) from None

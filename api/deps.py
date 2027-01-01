@@ -158,3 +158,11 @@ async def get_owned_session(
     if session is None:
         raise NotFoundError("DRAFT_SESSION_NOT_FOUND", "Draft session not found")
     return session
+
+
+async def get_basketball_session(
+    session: OwnedDraftSessionContext = Depends(get_owned_session),
+) -> OwnedDraftSessionContext:
+    """The caller's draft room, for what knows basketball alone."""
+    refuse_other_sports(session)
+    return session

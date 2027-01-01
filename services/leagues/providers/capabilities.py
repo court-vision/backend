@@ -17,7 +17,9 @@ from dataclasses import asdict, dataclass, replace
 from typing import Optional
 
 from cv_core.errors import BadRequestError
+from cv_core.sports import SportKey
 from schemas.common import FantasyProvider
+from services.sports import facts_for
 
 PROVIDER_NOT_SUPPORTED = "PROVIDER_NOT_SUPPORTED"
 
@@ -53,21 +55,14 @@ ESPN_CAPABILITIES = ProviderCapabilities(
     draft_import=True,
 )
 
-# A football league is read, and nothing is sent to it yet
-ESPN_FOOTBALL_CAPABILITIES = replace(
-    ESPN_CAPABILITIES,
-    lineup_write=False,
-    transactions=False,
-    daily_lineups=False,
-    draft_sync=False,
-    draft_import=False,
-)
+# A league of any other sport is read, and nothing is sent to it yet
+ESPN_READ_CAPABILITIES = replace(ESPN_CAPABILITIES, lineup_write=False, transactions=False, daily_lineups=False)
 
 
-
-def espn_capabilities(sport: str = "nba") -> ProviderCapabilities:
+def espn_capabilities(sport: SportKey = "nba") -> ProviderCapabilities:
     """What ESPN's leagues of a sport can do here."""
-    return ESPN_CAPABILITIES if sport == "nba" else ESPN_FOOTBALL_CAPABILITIES
+    rooms = facts_for(sport).draft_seasons is not None
+    return replace(ESPN_CAPABILITIES if sport == "nba" else ESPN_READ_CAPABILITIES, draft_sync=rooms, draft_import=rooms)
 
 
 YAHOO_CAPABILITIES = ProviderCapabilities(

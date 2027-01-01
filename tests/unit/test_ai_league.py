@@ -193,7 +193,7 @@ def room(monkeypatch):
     asked = {}
     ctx = SimpleNamespace(session_id=5, user_id=42, team_id=21, league_id=7, league=None, kind="mock",
                           status="drafting", draft_type="snake", pick_order=(1, 2, 3, 4), my_slot=2, rounds=13,
-                          punts=("ft_pct",), scoring_format="categories", espn_league_id=None, league_size=4)
+                          punts=("ft_pct",), scoring_format="categories", espn_league_id=None, league_size=4, sport="nba")
 
     async def get_board(scoring, picked_ids=(), my_ids=(), session=None):
         asked.update(scoring=scoring.format, rank_source=session.rank_source, session_id=session.session_id)

@@ -32,6 +32,7 @@ from typing import Iterable, Optional, Union
 from peewee import IntegrityError
 
 from cv_core.errors import BadRequestError, ConflictError
+from cv_core.sports import get_sport
 from db.base import db, db_operation
 from db.models.drafts import DraftPick, DraftSession
 from schemas.common import ApiStatus
@@ -67,6 +68,7 @@ from utils.espn_draft_init import (
     pick_order_of,
     position_limits_of,
     rounds_of,
+    sport_of_draft,
     strip_init_prefix,
 )
 
@@ -100,6 +102,18 @@ def derive_header(decoded: dict) -> RoomHeader:
         rounds=rounds_of(decoded),
         espn_front=espn_front(decoded),
     )
+
+
+def check_sport(decoded: dict, session: DraftSession) -> None:
+    """A room holds one sport's draft. Player ids and league ids are each sport's own, so another's picks would
+    be taken for players who were never drafted."""
+    theirs, ours = sport_of_draft(decoded), get_sport(session.sport)
+    if theirs is not None and theirs is not ours:
+        raise ConflictError(
+            "DRAFT_INIT_SPORT_MISMATCH",
+            f"That ESPN room drafts {theirs.name.lower()}, and this one is for {ours.name.lower()}",
+            data={"sport": theirs.key, "session_sport": ours.key},
+        )
 
 
 def header_warnings(header: RoomHeader, session) -> list[str]:
@@ -262,7 +276,7 @@ def fold_picks(
 
     for made in incoming:
         pn, espn_id = made.pick_number, made.espn_player_id
-        player = DraftService._resolve_player(DraftPickCreate(espn_player_id=espn_id))
+        player = DraftService._resolve_player(DraftPickCreate(espn_player_id=espn_id), session.sport)
         player_id = player.id if player is not None else None
         player_name = player.name if player is not None else None
 
@@ -350,7 +364,7 @@ class DraftSyncService:
                 data={"espn_league_id": header.espn_league_id, "session_league_id": expected},
             )
         if session.espn_league_id is None and session.kind in ("live", "mock", "import"):
-            DraftService._check_room_free(session.user_id, header.espn_league_id, exclude_id=session.id)
+            DraftService._check_room_free(session.user_id, session.sport, header.espn_league_id, exclude_id=session.id)
             return header.espn_league_id
         return None
 
@@ -369,6 +383,7 @@ class DraftSyncService:
         # 2. Load the session (with its league).
         session = DraftService._session_or_404(session_id)
         header = derive_header(decoded)
+        check_sport(decoded, session)
 
         # 3. Which ESPN draft this room follows — decided here so a wrong room
         #    fails before anything takes a lock, and decided again below from
@@ -400,7 +415,7 @@ class DraftSyncService:
                     "This room holds simulated picks; open a fresh room to follow an ESPN draft",
                 )
 
-            existing = DraftService._picks_of(session_id)
+            existing = DraftService._picks_of(session_id, session.sport)
 
             # 4. Header: written only onto an empty session (nothing to re-derive),
             #    but for a seat nobody has set.
@@ -454,7 +469,7 @@ class DraftSyncService:
                 except IntegrityError as exc:
                     raise DraftService._link_conflict(exc) from exc
 
-        picks = DraftService._picks_of(session_id)
+        picks = DraftService._picks_of(session_id, session.sport)
         data = DraftInitSyncResp(
             session=_room_resp(session, picks),
             espn_league_id=header.espn_league_id,
@@ -468,7 +483,7 @@ class DraftSyncService:
             warnings=warnings,
             espn_front=header.espn_front,
             header_applied=header_applied,
-            position_limits=position_limits_of(decoded),
+            position_limits=position_limits_of(decoded, get_sport(session.sport)),
         )
         return DraftInitSyncResponse(
             status=ApiStatus.SUCCESS,

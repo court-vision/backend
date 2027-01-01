@@ -587,8 +587,10 @@ async def test_migration_0016_backfills_legacy_live_rooms_and_keeps_one_link_per
     # A faithful replay: the index does not exist yet when the migration's
     # data steps run, so it is dropped here and recreated by the file itself.
     db.execute_sql("DROP INDEX IF EXISTS usr.draft_sessions_user_espn_league_active_uq")
-    sql = (Path(__file__).resolve().parents[2] / "migrations" / "0016__draft_session_binding.sql").read_text()
-    db.execute_sql(sql)
+    # 0134 makes it again, a room's sport in it.
+    folder = Path(__file__).resolve().parents[2] / "migrations"
+    for migration in ("0016__draft_session_binding.sql", "0134__a_draft_rooms_sport.sql"):
+        db.execute_sql((folder / migration).read_text())
 
     assert DraftSession.get_by_id(newer.id).espn_league_id == 35392660
     assert DraftSession.get_by_id(older.id).espn_league_id is None
