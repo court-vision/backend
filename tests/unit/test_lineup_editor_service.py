@@ -573,19 +573,37 @@ def test_nobody_is_sent_into_the_seat_of_one_who_goes_to_ir_tomorrow(evening):
     assert evening.writer_calls == []
 
 
-@pytest.mark.unit
-def test_the_other_moves_of_the_send_have_to_show_today(evening):
-    """The bench guard to an open G counts tonight. Where today's board doesn't have him there, the send isn't confirmed."""
-    both = [(8, UT, IR), (11, BE, G)]
+BOTH = [(8, UT, IR), (11, BE, G)]        # the guard goes from the bench into the open G, and plays there tonight
+
+
+@pytest.fixture
+def open_g(evening):
     counts = {"slot_counts": {"11": 1, "12": 1, "5": 1, "13": 1}}
-    def on(*slots, **kw):
-        return evening.on(*slots, **kw).model_copy(update=counts)
-    evening.reads = [on(UT, BE), on(IR, BE, period=13), on(UT, G)]      # tomorrow has a lineup of its own
-    made = to_ir(both).data
-    evening.reads = [on(UT, BE), on(IR, G, period=13), on(UT, BE)]
-    lacking = to_ir(both).data
-    assert (made.verified, made.ir_counts_from) == (True, WEDNESDAY)
-    assert (lacking.verified, lacking.ir_counts_from) == (False, WEDNESDAY)
+    return lambda *slots, **kw: evening.on(*slots, **kw).model_copy(update=counts)
+
+
+@pytest.mark.unit
+def test_a_send_with_moves_for_tonight_too_is_looked_for_by_those(evening, open_g):
+    """ESPN takes a send whole or not at all, so today's board says it for the move to IR as well."""
+    evening.reads = [open_g(UT, BE), open_g(UT, G, version="v2")]
+    made = to_ir(BOTH).data
+    evening.reads = [open_g(UT, BE), open_g(UT, BE)]
+    unseen = to_ir(BOTH).data
+    assert evening.read_periods == [12, None, 12, None]
+    assert (made.verified, made.ir_counts_from, made.lineup.roster_version) == (True, WEDNESDAY, "v2")
+    assert (unseen.verified, unseen.ir_counts_from) == (False, WEDNESDAY)
+    assert [status for _, status, *_ in evening.updates] == ["applied", "applied_unverified"]
+
+
+@pytest.mark.unit
+def test_an_earlier_move_to_ir_doesnt_pass_for_a_send_that_was_never_made(evening, open_g):
+    """Tomorrow has him on IR since the first try. The second, with a move for tonight, got no answer and wasn't made."""
+    evening.writer = [FantasyWriterUnavailable("down")]
+    evening.reads = [open_g(UT, BE), open_g(UT, BE)]
+    with pytest.raises(move_door.RosterWriteUnavailable) as err:
+        to_ir(BOTH)
+    assert err.value.error_code == "ROSTER_WRITE_UNAVAILABLE" and evening.read_periods == [12, 12]
+    assert evening.updates[0][1] == "failed"
 
 
 @pytest.mark.unit

@@ -384,15 +384,20 @@ class LineupEditorService:
                                      scoring_period_id=state.scoring_period_id,
                                      moves=[(m.player_id, m.to_slot_id) for m in moves], board=state)
 
+        later = of_ir if next_day is not None else []
         fresh, verified, audit_id = await move_door.send(
-            SlotMoves(moves, ir_shows_on=next_day),
+            SlotMoves(moves, later=later, later_day=next_day),
             By(team.user_id, team.team_id, league_info, _roster_slots(team), source), state)
         ir_counts_from: Optional[str] = None
-        if next_day is not None:
-            fresh, late = await LineupEditorService._today_again(team, league_info, adapter, state, moves)
-            if late:
+        if later:
+            if len(later) == len(moves):        # looked for on tomorrow's board, and the page shows today's
+                fresh = await LineupEditorService._today_again(team, league_info, adapter, state)
+            slots = {p.player_id: p.lineup_slot_id for p in fresh.players}
+            missing = [m for m in moves if slots.get(m.player_id) != m.to_slot_id]
+            if not missing:
+                verified = True                 # sent right at the tip, and ESPN took it all for today
+            elif any(m in later for m in missing):
                 ir_counts_from = _tomorrow(state).isoformat()
-            verified = not late or (verified and all(m in of_ir for m in late))
         if fresh is state:
             # The verify read failed, so the board handed back is the one read before the
             # write, without values; it goes out as a full read would have returned it.
@@ -406,17 +411,14 @@ class LineupEditorService:
                                     ir_counts_from=ir_counts_from, audit_id=audit_id)
 
     @staticmethod
-    async def _today_again(team, league_info: LeagueInfo, adapter, state: LineupState,
-                           moves: list[Move]) -> tuple[LineupState, list[Move]]:
-        """Today's board after a move to or from IR that was looked for on tomorrow's, and the moves it doesn't have: the
-        ones that count from tomorrow, or all of them when it can't be read (the board is `state` then)."""
+    async def _today_again(team, league_info: LeagueInfo, adapter, state: LineupState) -> LineupState:
+        """Today's board after a send that was looked for on tomorrow's. `state`, the one from before it, when it can't be
+        read."""
         try:
-            today = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team))
+            return await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=_roster_slots(team))
         except Exception as exc:
             log.warning("lineup_today_reread_failed", team_id=team.team_id, error=str(exc))
-            today = state
-        slots = {p.player_id: p.lineup_slot_id for p in today.players}
-        return today, [m for m in moves if slots.get(m.player_id) != m.to_slot_id]
+            return state
 
     @staticmethod
     async def _board_to_write(adapter, team_id: int, league_info: LeagueInfo, expected: int,

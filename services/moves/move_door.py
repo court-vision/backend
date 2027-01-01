@@ -34,7 +34,6 @@ from typing import Any, Awaitable, Callable, ClassVar, Iterator, Mapping, NamedT
 
 from cv_core.errors import ConflictError, ProviderAuthError, ServiceUnavailableError
 from cv_core.logging import get_logger
-from cv_core.sports import sport_of
 from db.base import run_db
 from schemas.common import LeagueInfo
 from schemas.lineup_editor import LineupState
@@ -102,13 +101,19 @@ class SlotMoves:
 
     kind: ClassVar[str] = "lineup"
     moves: Sequence[SlotMove]
-    # The ESPN day a move to or from IR shows on, when that isn't the board's (services/moves/next_day.py). They alone are
-    # looked for there: ESPN takes the moves of one send whole or not at all, and that day may have a lineup of its own
-    ir_shows_on: Optional[int] = None
+    # Those of them that count from a later ESPN day than the board's, and that day (services/moves/next_day.py)
+    later: Sequence[SlotMove] = ()
+    later_day: Optional[int] = None
 
     def logged(self) -> list[dict[str, Any]]:
         return [{"player_id": m.player_id, "from_slot_id": m.from_slot_id, "to_slot_id": m.to_slot_id,
                  "role": m.role, "note": m.note} for m in self.moves]
+
+    def _for_the_day(self) -> list[SlotMove]:
+        """Those that count on the board's own day. Where there are any, they are what the send is looked for by: ESPN takes
+        its moves whole or not at all, while the later day may have a lineup of its own, or the later ones from a send
+        before this."""
+        return [m for m in self.moves if m not in self.later]
 
     def key(self, team_id: int, state: LineupState) -> str:
         digest = hashlib.sha1(json.dumps(self.logged(), sort_keys=True).encode()).hexdigest()[:12]
@@ -119,18 +124,19 @@ class SlotMoves:
 
     def day(self, state: LineupState) -> Optional[int]:
         """The ESPN day it shows on; None: today, whichever that is by then."""
-        return self.ir_shows_on or (state.scoring_period_id if state.future else None)
+        if not self._for_the_day():
+            return self.later_day
+        return state.scoring_period_id if state.future else None
 
     def day_unanswered(self, state: LineupState) -> Optional[int]:
         # Today too is asked for by its number: once ESPN's day has turned that read is refused, while the plain one
         # would be the next day's lineup, which says nothing about this write
-        return self.ir_shows_on or state.scoring_period_id
+        return state.scoring_period_id if self._for_the_day() else self.later_day
 
     def is_on(self, board: LineupState) -> bool:
-        """Whether that day's board has them."""
-        ir = sport_of(board).ir_slot_id
-        return shows(board, [m for m in self.logged()
-                             if self.ir_shows_on is None or ir in (m["from_slot_id"], m["to_slot_id"])])
+        """Whether that day's board has the send."""
+        slots = {p.player_id: p.lineup_slot_id for p in board.players}
+        return all(slots.get(m.player_id) == m.to_slot_id for m in self._for_the_day() or self.moves)
 
     async def allowed(self, team_id: int) -> None:
         pass
