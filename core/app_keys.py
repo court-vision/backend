@@ -54,6 +54,8 @@ APP_ROUTES: Routes = (
     # Draft: every room, one with its picks, its board, how a finished one went, and who has the seat, Dime or the person
     (_GET, re.compile(r"/v1/internal/drafts")),
     (_GET, re.compile(r"/v1/internal/drafts/\d+(/(board|recap|dime))?")),
+    # A new room is set up from its league's own settings: the order the teams pick in, and the rounds
+    (_GET, re.compile(r"/v1/internal/teams/\d+/league")),
     # Account: what runs by itself on each team, how its person hears of it and on which devices, which ESPN sign-ins
     # still work, and what else is signed in
     (_GET, re.compile(r"/v1/internal/notifications/(preferences|team-preferences|push)")),
@@ -83,6 +85,8 @@ MOVE_ROUTES: Routes = (
     (_PATCH, re.compile(r"/v1/internal/drafts/\d+")),
     (_POST, re.compile(r"/v1/internal/drafts/\d+/(import|picks|mock/advance|dime/seat)")),
     (_DELETE, re.compile(r"/v1/internal/drafts/\d+/picks/\d+")),
+    # The room that was opened for a finished ESPN draft goes again when ESPN has none to bring in
+    (_DELETE, re.compile(r"/v1/internal/drafts/\d+")),
     # What runs by itself, how its person hears of it, and Dime's memory and place in draft rooms
     (_PUT, re.compile(r"/v1/internal/notifications/(preferences|team-preferences/\d+)")),
     (_PUT, re.compile(r"/v1/internal/ai/(settings|autopilot/\d+)")),

@@ -99,6 +99,7 @@ READS = [
     "GET /v1/internal/drafts/{session_id}/board",
     "GET /v1/internal/drafts/{session_id}/dime",
     "GET /v1/internal/drafts/{session_id}/recap",
+    "GET /v1/internal/teams/{team_id}/league",
     "GET /v1/internal/matchups/live/{team_id}",
     "GET /v1/internal/matchups/past-weeks/{team_id}",
     "GET /v1/internal/matchups/upcoming-weeks/{team_id}",
@@ -132,6 +133,7 @@ MOVES = [
     "PUT /v1/internal/teams/{team_id}/protections/{player_id}",
 ]
 DRAFT_MOVES = [
+    "DELETE /v1/internal/drafts/{session_id}",
     "DELETE /v1/internal/drafts/{session_id}/picks/{overall_pick}",
     "PATCH /v1/internal/drafts/{session_id}",
     "POST /v1/internal/drafts/{session_id}/dime/seat",
