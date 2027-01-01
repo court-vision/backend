@@ -332,7 +332,10 @@ async def get_player_news(
     "/{player_id}/ownership",
     response_model=PlayerOwnershipResp,
     summary="Get player ownership",
-    description="Get the current fantasy ownership percentage for a player.",
+    description=(
+        "Get the current fantasy ownership percentage for a player, its change over the last `days`, "
+        "and every day's reading of this season."
+    ),
     responses={
         200: {"description": "Ownership data retrieved successfully"},
         429: {"description": "Rate limit exceeded"},
@@ -344,5 +347,5 @@ async def get_player_ownership(
     player_id: int = Path(..., description="NBA player ID"),
     days: int = Query(14, ge=1, le=30, description="Lookback window in days for trend comparison"),
 ) -> PlayerOwnershipResp:
-    """Get current ownership percentage for a player."""
+    """Get a player's current ownership percentage and this season's readings."""
     return respond(await OwnershipService.get_player_ownership(player_id=player_id, days=days))

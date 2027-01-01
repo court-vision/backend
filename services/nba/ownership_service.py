@@ -2,7 +2,7 @@
 Service for ownership trend operations.
 """
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Optional
 
 from cv_core.logging import get_logger
@@ -19,7 +19,8 @@ from schemas.ownership import (
     OwnershipTrendingData,
     TrendingPlayer,
 )
-from schemas.player import PlayerOwnershipData, PlayerOwnershipResp
+from schemas.player import OwnershipDay, PlayerOwnershipData, PlayerOwnershipResp
+from services.sports.basketball_totals import season_opening_night, season_start
 
 
 # How far before the baseline snapshot a player's own reading may come from
@@ -343,18 +344,29 @@ class OwnershipService:
     @db_operation("ownership.player_history")
     def get_player_ownership(player_id: int, days: int = 14) -> PlayerOwnershipResp:
         """
-        Get current ownership percentage for a player.
+        Get current ownership percentage for a player, and his readings of this season.
 
         Args:
             player_id: NBA player ID
-            days: Lookback window in days to find previous snapshot
+            days: Lookback window in days to find previous snapshot. The history doesn't go by it
 
         Returns:
-            PlayerOwnershipResp with current and previous ownership data
+            PlayerOwnershipResp with current and previous ownership data and the season's history
         """
         log = get_logger()
         try:
-            trend = PlayerOwnership.get_player_trend(player_id, days=days)
+            window_start = datetime.now(timezone.utc).date() - timedelta(days=days)
+            opening = season_opening_night() or season_start(settings.nba_season)
+            # One read for both. Early in the season the window starts before opening night.
+            rows = list(
+                PlayerOwnership.select(PlayerOwnership.snapshot_date, PlayerOwnership.rost_pct)
+                .where(
+                    (PlayerOwnership.player_id == player_id)
+                    & (PlayerOwnership.snapshot_date >= min(window_start, opening))
+                )
+                .order_by(PlayerOwnership.snapshot_date.asc())
+            )
+            trend = [row for row in rows if row.snapshot_date >= window_start]
             if not trend:
                 return PlayerOwnershipResp(
                     status=ApiStatus.SUCCESS,
@@ -381,6 +393,10 @@ class OwnershipService:
                     prev_ownership=prev_ownership,
                     change=change,
                     snapshot_date=snapshot_date,
+                    history=[
+                        OwnershipDay(day=row.snapshot_date, pct=round(float(row.rost_pct), 1))
+                        for row in rows if row.snapshot_date >= opening
+                    ],
                 ),
             )
 
