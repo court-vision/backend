@@ -6,6 +6,7 @@ upsert that makes a cookie refresh reach every team, the view the client sees,
 and owner-scoped deletion.
 """
 
+import itertools
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -25,7 +26,9 @@ from schemas.espn import ValidateLeagueResp
 from services.accounts import connection_service
 from services.leagues import credential_service
 from services.leagues.espn_service import EspnService
+from services.leagues.league_service import LeagueService
 from services.leagues.team_service import TeamService
+from services.steps import settings_flow
 
 pytestmark = [pytest.mark.integration]
 
@@ -134,25 +137,96 @@ def test_a_refresh_through_one_team_reaches_every_team_on_the_account(user):
     assert credential_service.hydrate(b, {})["espn_s2"] == "AEB-new"
 
 
-@pytest.mark.asyncio
-async def test_a_dead_pair_sent_with_a_public_league_leaves_the_good_one(user, monkeypatch):
-    """A public league answers whatever the cookies are, and every team on the account goes by the one pair kept."""
+@pytest.fixture
+def public_league(monkeypatch):
+    """ESPN with one public league, which answers whatever the cookies are, and no cookie pair that it accepts."""
     async def logged_out(espn_s2, swid):
         return {"anon": True, "preferences": []}
 
-    async def a_public_league(league_info, team_id=None):
+    async def league(league_info, team_id=None):
+        during()
         return ValidateLeagueResp(status=ApiStatus.SUCCESS, valid=True, message="")
 
-    good, _ = credential_service.store_espn_cookies(user.user_id, "AEB-GOOD", SWID)
+    async def nothing(*_, **__):
+        return None
+
+    def during():
+        state["during"]()
+
+    state = {"during": lambda: None}
     monkeypatch.setattr(EspnService, "fetch_fan", staticmethod(logged_out))
-    monkeypatch.setattr(TeamService, "_validate_league", staticmethod(a_public_league))
+    monkeypatch.setattr(TeamService, "_validate_league", staticmethod(league))
+    monkeypatch.setattr(LeagueService, "sync_for_team", staticmethod(nothing))
+    monkeypatch.setattr(settings_flow, "team_added", nothing)
+    return state
 
-    with pytest.raises(ProviderAuthError):
-        await TeamService.add_team(user.user_id, LeagueInfo(
-            provider=FantasyProvider.ESPN, league_id=5, team_name="A", year=2027, espn_s2="AEB-DEAD", swid=SWID))
 
-    assert credential_service.load_provider_tokens(user.user_id, good) == {"espn_s2": "AEB-GOOD", "swid": SWID}
-    assert not Team.select().where(Team.user_id == user.user_id).exists()
+def _asks(name, year=2027, **sent):
+    return LeagueInfo(provider=FantasyProvider.ESPN, league_id=1234, team_name=name, year=year, **sent)
+
+
+def _kept(user):
+    """Every ESPN sign-in on file, by its account."""
+    rows = ProviderConnection.select().where(ProviderConnection.user == user.user_id).order_by(ProviderConnection.id)
+    return {r.external_account_id: credential_service.load_provider_tokens(user.user_id, r.id) for r in rows}
+
+
+@pytest.mark.asyncio
+async def test_no_pair_is_kept_that_espn_did_not_accept(user, public_league):
+    """A public league answers anybody, and every team on an account goes by the one pair that is kept for it."""
+    good = {"espn_s2": "AEB-GOOD", "swid": SWID}
+    account, _ = credential_service.store_espn_cookies(user.user_id, **good)
+    edited = _team(user, "Edited", account)
+    sent = itertools.product((None, "", " ", "AEB-DEAD"), (None, "", "{}", "{ }", SWID, SWID.lower(), OTHER), (None, account))
+    refused = 0
+    for n, (espn_s2, swid, connection_id) in enumerate(sent):
+        cookies = {"espn_s2": espn_s2, "swid": swid, "espn_connection_id": connection_id}
+        last_season = Team.create(user_id=user.user_id, team_identifier=f"1234Old {n}", league_info=json.dumps(
+            {"provider": "espn", "league_id": 1234, "team_name": f"Old {n}", "year": 2026}), provider_connection=account)
+        for write in (
+            lambda: TeamService.add_team(user.user_id, _asks(f"New {n}", **cookies)),
+            lambda: TeamService.add_team(user.user_id, _asks(f"Old {n}", **cookies)),
+            lambda: TeamService.update_team(user.user_id, edited.team_id, _asks("Edited", **cookies)),
+        ):
+            try:
+                await write()
+            except ProviderAuthError:
+                refused += 1
+            assert _kept(user) == {SWID: good}, cookies
+        assert Team.get_by_id(last_season.team_id).provider_connection_id == account, cookies
+        assert Team.get_by_id(edited.team_id).provider_connection_id == account, cookies
+    assert refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write", ["add", "move to this season", "edit"])
+async def test_signing_in_again_while_a_team_is_saved_is_not_undone(user, public_league, write):
+    """The team goes by the pair on file, which is read before the league is. The newer one must not be written over."""
+    account, _ = credential_service.store_espn_cookies(user.user_id, "AEB-OLD", SWID)
+    team = _team(user, "Edited", account)
+    public_league["during"] = lambda: credential_service.store_espn_cookies(user.user_id, "AEB-NEW", SWID)
+
+    if write == "edit":
+        await TeamService.update_team(user.user_id, team.team_id, _asks("Renamed"))
+    else:
+        resp = await TeamService.add_team(user.user_id, _asks("New" if write == "add" else "Edited", 2028))
+        team = Team.get_by_id(resp.team_id)
+        assert (resp.moved_from_season is None) == (write == "add")
+
+    assert _kept(user) == {SWID: {"espn_s2": "AEB-NEW", "swid": SWID}}
+    assert Team.get_by_id(team.team_id).provider_connection_id == account
+
+
+@pytest.mark.asyncio
+async def test_half_a_pair_is_not_made_whole_with_half_of_an_old_one(user, public_league):
+    """A team from before the encrypted store, whose cookies still stand in its league info, moves to this season."""
+    old = {"espn_s2": "AEB-OLD", "swid": SWID}
+    Team.create(user_id=user.user_id, team_identifier="1234A", league_info=json.dumps(
+        {"provider": "espn", "league_id": 1234, "team_name": "A", "year": 2026, **old}))
+
+    resp = await TeamService.add_team(user.user_id, _asks("A", swid=OTHER))
+
+    assert resp.moved_from_season == 2026 and _kept(user) == {SWID: old}
 
 
 def _fingerprint(user, connection_id):

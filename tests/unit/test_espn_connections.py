@@ -44,6 +44,7 @@ from services.leagues.providers.http import LEAGUE_NOT_FOUND_CODE
 from services.leagues.team_service import TeamService
 
 SWID = "{3F2A9C1E-1B2C-4D5E-8F90-A1B2C3D4E5F6}"
+OTHER_SWID = "{00000000-AAAA-BBBB-CCCC-DDDDDDDDDDDD}"
 STORED = {"espn_s2": "AEB-STORED", "swid": SWID}
 ESPN_NO_COOKIES = dict(provider=FantasyProvider.ESPN, league_id=5, team_name="T", year=2026)
 NOW = datetime(2026, 9, 11, 12, tzinfo=timezone.utc)
@@ -89,7 +90,8 @@ class TestNormalizeSwid:
 
 @pytest.mark.unit
 class TestPartialPairsAreNotStored:
-    def test_half_an_espn_pair_is_stripped_but_not_written(self, keys, monkeypatch):
+    @pytest.mark.parametrize("half", [{"swid": SWID}, {"espn_s2": "AEB"}, {"espn_s2": "AEB", "swid": "{}"}], ids=str)
+    def test_half_an_espn_pair_is_stripped_but_not_written(self, keys, monkeypatch, half):
         """A lone SWID would replace the account's espn_s2 for every team on it."""
         writes = []
         monkeypatch.setattr(credential_service, "_upsert_connection",
@@ -97,11 +99,11 @@ class TestPartialPairsAreNotStored:
         saved = []
         team = SimpleNamespace(team_id=1, provider_connection_id=4, league_info="{}",
                                save=lambda: saved.append(1))
-        payload = {"provider": "espn", "league_id": 5, "team_name": "T", "year": 2026, "swid": SWID}
+        payload = {"provider": "espn", "league_id": 5, "team_name": "T", "year": 2026, **half}
 
         assert credential_service.persist(10, team, payload) == 4
         assert not writes
-        assert "swid" not in json.loads(team.league_info) and saved, "the half pair stays out of league_info too"
+        assert not {"espn_s2", "swid"} & set(json.loads(team.league_info)) and saved, "the half pair stays out of league_info too"
 
 
 @pytest.mark.unit
@@ -377,16 +379,15 @@ class TestAPairHandedWithATeam:
         async def a_public_league(league_info, team_id=None):
             return SimpleNamespace(valid=True, league_payload=None)
 
-        def keep(*args, verified):
-            raise Kept(next(a for a in args if isinstance(a, LeagueInfo)), verified)
-
-        def stored(user_id, team_id, incoming):
-            return incoming.model_copy(update={f: getattr(incoming, f) or v for f, v in STORED.items()})
+        def keep(*args, verdict):
+            raise Kept(next(a for a in args if isinstance(a, LeagueInfo)), verdict)
 
         monkeypatch.setattr(team_service, "run_db", direct_run_db)
         monkeypatch.setattr(credential_service, "connection_ids", lambda user_id, provider: [])
         monkeypatch.setattr(TeamService, "_validate_league", staticmethod(a_public_league))
-        monkeypatch.setattr(TeamService, "_merge_stored_credentials", staticmethod(stored))
+        monkeypatch.setattr(team_service.Team, "get_or_none",
+                            classmethod(lambda cls, *_: SimpleNamespace(league_info="{}")))
+        monkeypatch.setattr(credential_service, "hydrate", lambda team, payload: {**payload, **STORED})
         monkeypatch.setattr(TeamService, "_create_or_find", staticmethod(keep))
         monkeypatch.setattr(TeamService, "_persist_update", staticmethod(keep))
 
@@ -410,14 +411,14 @@ class TestAPairHandedWithATeam:
         espn.answers = {1111111: {"isPublic": False}}
         with pytest.raises(Kept) as kept:
             await write(LeagueInfo(**ESPN_NO_COOKIES, espn_s2=" AEB-NEW ", swid=SWID.strip("{}").lower()))
-        info, verified = kept.value.args
+        info, verdict = kept.value.args
         assert (info.espn_s2, info.swid) == espn.fan_calls[0] == ("AEB-NEW", SWID)
-        assert verified
+        assert verdict == "accepted"
 
     async def test_one_that_espn_cannot_judge_is_kept_unverified(self, espn):
         with pytest.raises(Kept) as kept:
             await TeamService.add_team(10, LeagueInfo(**ESPN_NO_COOKIES, espn_s2="AEB", swid=SWID))
-        assert kept.value.args[1] is False
+        assert kept.value.args[1] == "unconfirmed"
 
     async def test_half_a_pair_is_asked_about_with_the_half_on_file(self, espn):
         espn.fan = {**FAN, "anon": True}
@@ -426,10 +427,27 @@ class TestAPairHandedWithATeam:
         assert espn.fan_calls == [("AEB-DEAD", SWID)]
 
     @WRITES
-    async def test_without_one_espn_is_not_asked(self, espn, write):
+    @pytest.mark.parametrize("sent", [
+        {}, {"swid": SWID}, {"swid": "{}"}, {"espn_s2": " ", "swid": "{ }"}, {"swid": OTHER_SWID},
+    ], ids=str)
+    async def test_without_one_espn_is_not_asked(self, espn, write, sent):
         with pytest.raises(Kept) as kept:
-            await write(LeagueInfo(**ESPN_NO_COOKIES))
-        assert kept.value.args[1] is False and not espn.fan_calls
+            await write(LeagueInfo(**ESPN_NO_COOKIES, **sent))
+        assert kept.value.args[1] is None and not espn.fan_calls
+
+    @pytest.mark.parametrize("swid", ["", "{}", "{ }"])
+    async def test_an_espn_s2_with_an_empty_swid_is_half_a_pair(self, espn, swid):
+        """`{}` was two values to the store and none to the check, so the pair was kept as an account with no id."""
+        with pytest.raises(Kept) as kept:
+            await TeamService.add_team(10, LeagueInfo(**ESPN_NO_COOKIES, espn_s2="AEB", swid=swid))
+        info, verdict = kept.value.args
+        assert info.swid == "" and verdict is None
+
+    async def test_a_swid_alone_leaves_the_pair_on_file_whole(self, espn):
+        with pytest.raises(Kept) as kept:
+            await TeamService.update_team(10, 7, LeagueInfo(**ESPN_NO_COOKIES, swid=OTHER_SWID))
+        info, _ = kept.value.args
+        assert {"espn_s2": info.espn_s2, "swid": info.swid} == STORED
 
 
 @pytest_asyncio.fixture
