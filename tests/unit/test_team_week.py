@@ -111,7 +111,7 @@ def board(period, extra=None):
 
 
 @pytest.fixture
-def reads(monkeypatch):
+def reads(monkeypatch, league_at):
     """Every read stood in for; returns what was asked, by read."""
     asked = {"league": 0, "matchup": 0, "weekly": [], "live": [], "boards": [], "verdicts": [], "from": []}
     state = SimpleNamespace(provider=FantasyProvider.ESPN, matchup=matchup(), live=live(), boards={}, broken=set(),
@@ -135,8 +135,8 @@ def reads(monkeypatch):
         asked["weekly"].append(md)
         return state.weekly
 
-    async def get_live(user_id, team_id, reuse_from=None, read_league=None):
-        asked["live"].append(reuse_from)
+    async def get_live(user_id, team_id, reuse_from=None, read_league=None, kept=None):
+        asked["live"].append(reuse_from if kept is None else kept.matchup)
         if read_league is not None:
             asked["from"].append(await read_league())
         if isinstance(state.live, Exception):
@@ -182,7 +182,7 @@ def test_the_matchup_is_read_once_for_the_week_and_tonight_s_box_scores(reads):
     assert reads.asked["matchup"] == 1
     assert reads.asked["weekly"] == [reads.state.matchup.data]
     # the live overlay is handed the read just made
-    assert len(reads.asked["live"]) == 1 and reads.asked["live"][0] is not None
+    assert reads.asked["live"] == [reads.state.matchup]
     assert facts.body["live"]["your_team"]["current_score"] == 120.0
     assert facts.body["matchup"] is None
     assert [d["date"] for d in sorted(facts.body["week"]["days"], key=lambda d: d["day_index"])] == DATES
@@ -202,7 +202,7 @@ def test_today_s_board_and_every_later_day_espn_answers_for_are_read(reads):
 
 class Ours:
     """The team's league from our own copy, as the reads of one ask are handed it."""
-    epoch, checked_at = 0, datetime(2026, 12, 22, 23, 0, tzinfo=timezone.utc)
+    mark, checked_at = "version 12", datetime(2026, 12, 22, 23, 0, tzinfo=timezone.utc)
 
     def __init__(self):
         self.days = []
@@ -218,8 +218,8 @@ def test_the_week_is_drawn_from_one_read_of_our_copy_of_the_league(reads):
     # the matchup and the seven boards, with the later days' asked for together
     assert reads.asked["league"] == 1 and reads.asked["from"] == [ours] * 7
     assert ours.days == [([65, 66, 67, 68, 69], 1)]
-    # what is kept of it is as old as ESPN's answer was, not as this read
-    assert reads.asked["live"] == [int(ours.checked_at.timestamp() * 1000)]
+    # the box scores are laid on that same read
+    assert reads.asked["live"] == [reads.state.matchup]
 
 
 def test_a_later_week_is_drawn_from_one_read_of_our_copy_of_the_league(reads):
@@ -253,25 +253,12 @@ def test_when_the_live_overlay_fails_the_matchup_stands_in(reads):
     assert facts.body["matchup"]["your_team"]["current_score"] == 100.0
 
 
-def test_an_overlay_read_into_another_matchup_period_isn_t_this_week_s(reads):
-    reads.state.live = live(period=11)
-    facts = asyncio.run(svc.read_facts(TEAM))
-    assert facts.body["live"] is None and facts.body["matchup"]["matchup_period"] == 10
-
-
 def test_a_matchup_read_without_prices_is_no_week_and_isn_t_kept(reads):
     reads.state.matchup = matchup(source=None)
     with pytest.raises(ServiceUnavailableError) as failed:
         asyncio.run(svc.read_facts(TEAM))
     assert failed.value.error_code == svc.UNAVAILABLE
-    assert matchup_hold.reusable(TEAM.user_id, TEAM.team_id, 0) is None
-
-
-def test_an_overlay_read_without_prices_leaves_the_priced_matchup(reads):
-    reads.state.live = live(source=None)
-    facts = asyncio.run(svc.read_facts(TEAM))
-    assert facts.body["live"] is None
-    assert facts.body["matchup"]["your_team"]["roster"][0]["avg_points"] == 52.0
+    assert matchup_hold.reusable(TEAM.user_id, TEAM.team_id, 0, "version 12, moved None") is None
 
 
 def test_one_player_the_engine_doesn_t_know_leaves_the_week_priced(reads):

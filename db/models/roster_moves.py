@@ -25,6 +25,7 @@ SOURCES = ("manual", "auto", "scheduled", "availability", "autopilot")
 KINDS = ("lineup", "transaction")
 STATUSES = ("applied", "applied_unverified", "rejected", "failed", "noop")
 COUNTED_AUTO_STATUSES = ("applied", "applied_unverified", "noop")
+NOTHING_CHANGED = ("rejected", "noop")      # ESPN said no, or there was nothing to send
 
 
 class RosterMove(BaseModel):
@@ -44,6 +45,7 @@ class RosterMove(BaseModel):
     idempotency_key = CharField(max_length=96, null=True)
     trigger_player_id = IntegerField(null=True)  # availability rows: the NBA id whose verdict changed
     created_at = DateTimeField(default=datetime.utcnow)
+    settled_at = DateTimeField(null=True)       # the last that was heard of it (services/moves/move_door.py)
 
     class Meta:
         table_name = "roster_moves"

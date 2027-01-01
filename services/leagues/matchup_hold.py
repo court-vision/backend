@@ -19,18 +19,16 @@ What keeps an old lineup off the screen:
   copy of its league, as the provider has it now: services/leagues/league_reader.py), and
   so does the read a desk makes after a move: the frontend leaves the stamp out
   whenever something asked for the matchup again (`readLiveMatchup`).
-- **Never across a write.** A kept read carries the write epoch it began in
-  (core/inflight.py: bumped when any provider write starts and when it ends).
-  Once the epoch has moved it is not handed back, so a move Dime or the
-  auto-lineup sent shows on the next poll's own provider read.
+- **Never across a move or a change of the league.** A kept read carries the league's
+  mark from when it began (services/leagues/league_reader.py). Once that is another one it is
+  not handed back, so a move Dime or the auto-lineup sent shows on the next poll's
+  own provider read, whichever process sent it.
 - **Never older than the caller's.** A kept read made before the one the caller
   holds is not handed back. That cannot happen in one process; it is for the
   others, whose kept read could predate what this one served.
 
-Each worker process keeps its own reads. The write epoch it checks is fenced
-across processes (core/inflight.py): a move sent through another process moves
-this one's epoch before the next request runs here, so its kept reads are
-dropped then. And the desk's own re-reads after a move never reuse.
+Each worker process keeps its own reads, and the desk's own re-reads after a
+move never reuse one.
 
 The kept `MatchupResp` is shared between answers, so it is read-only: the live
 overlay builds new rows from it and changes nothing on it.
@@ -43,7 +41,6 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime
 
-from core.inflight import write_epoch
 from schemas.matchup import MatchupResp
 
 # How long a provider read may stand in for a new one. A desk on the 15 s beat
@@ -62,23 +59,18 @@ class Kept:
     matchup: MatchupResp
     read_ms: int        # wall clock, epoch ms: the stamp the answer carries and the caller hands back
     at: float           # monotonic seconds, for its age
-    epoch: int          # the write epoch the read began in
+    mark: str           # the league's when the read began
 
 
 _kept: OrderedDict[int, Kept] = OrderedDict()
 
 
-def reading() -> int:
-    """Call before the provider is read; hand the result to `keep` with what came back."""
-    return write_epoch()
-
-
-def keep(user_id: int, team_id: int, matchup: MatchupResp, epoch: int, *, as_of: datetime | None = None) -> Kept:
-    """Keep a provider read that began in `epoch` (`reading()`), and hand it back stamped. `as_of`: when the
-    provider had it so, for a matchup drawn from our own copy of the league (services/leagues/league_reader.py)."""
+def keep(user_id: int, team_id: int, matchup: MatchupResp, mark: str, *, as_of: datetime | None = None) -> Kept:
+    """Keep a provider read, and hand it back stamped. `mark`: the league's (services/leagues/league_reader.py), taken before the
+    provider was read. `as_of`: when the provider had it so, for a matchup drawn from our own copy of the league."""
     wall = time.time()
     read = wall if as_of is None else min(wall, as_of.timestamp())
-    kept = Kept(user_id=user_id, matchup=matchup, read_ms=int(read * 1000), at=time.monotonic() - (wall - read), epoch=epoch)
+    kept = Kept(user_id=user_id, matchup=matchup, read_ms=int(read * 1000), at=time.monotonic() - (wall - read), mark=mark)
     _kept[team_id] = kept
     _kept.move_to_end(team_id)
     while len(_kept) > MAX_TEAMS:
@@ -86,14 +78,15 @@ def keep(user_id: int, team_id: int, matchup: MatchupResp, epoch: int, *, as_of:
     return kept
 
 
-def reusable(user_id: int, team_id: int, reuse_from: int | None) -> Kept | None:
-    """The kept read that may answer a caller holding `reuse_from`, if there is one. See the module docstring."""
+def reusable(user_id: int, team_id: int, reuse_from: int | None, mark: str) -> Kept | None:
+    """The kept read that may answer a caller holding `reuse_from`, with the league at `mark` now, if there is one. See the
+    module docstring."""
     if reuse_from is None:
         return None
     kept = _kept.get(team_id)
     if kept is None or kept.user_id != user_id:
         return None
-    if kept.epoch != write_epoch() or kept.read_ms < reuse_from or time.monotonic() - kept.at > HOLD_SECONDS:
+    if kept.mark != mark or kept.read_ms < reuse_from or time.monotonic() - kept.at > HOLD_SECONDS:
         del _kept[team_id]
         return None
     return kept

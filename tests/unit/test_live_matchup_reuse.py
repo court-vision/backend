@@ -21,22 +21,12 @@ from types import SimpleNamespace
 import pytest
 from freezegun import freeze_time
 
-from core import inflight
-from core.inflight import provider_write
 from schemas.common import ApiStatus
 from schemas.matchup import MatchupData, MatchupPlayerResp, MatchupResp, MatchupTeamResp
 from services.desks import matchup_service
 from services.desks.matchup_service import MatchupService
 from services.leagues.matchup_window import MatchupWindow
 from services.scoring.resolver import resolve_scoring
-
-
-def write() -> None:
-    """One provider write (a move sent from here), start to end."""
-    async def bracket():
-        async with provider_write():
-            pass
-    asyncio.run(bracket())
 
 
 pytestmark = pytest.mark.unit
@@ -114,8 +104,10 @@ class Desk:
 
 
 @pytest.fixture
-def desk(monkeypatch) -> Desk:
-    return Desk(monkeypatch)
+def desk(monkeypatch, league_at) -> Desk:
+    desk = Desk(monkeypatch)
+    desk.league = league_at
+    return desk
 
 
 def test_the_answer_says_how_old_its_newest_line_is(desk) -> None:
@@ -180,7 +172,7 @@ def test_a_move_sent_from_here_is_never_answered_from_a_read_before_it(desk) -> 
     """Dime or the auto-lineup moved a player: the next poll, stamp and all, reads ESPN."""
     first = desk.data()
     desk.slots = {GUARD: "BE", WING: "PG"}
-    write()
+    desk.league.mark = "version 12, moved just now"
     after = desk.data(first.provider_read_ms)
     assert desk.provider_reads == 2
     assert {p.player_id: p.lineup_slot for p in after.your_team.roster} == {GUARD: "BE", WING: "PG"}
@@ -193,7 +185,7 @@ def ours(checked_at: datetime = NOW):
 
     async def read_league():
         asked.append(True)
-        return SimpleNamespace(epoch=inflight.write_epoch(), checked_at=checked_at.replace(tzinfo=timezone.utc))
+        return SimpleNamespace(mark="version 12, moved None", checked_at=checked_at.replace(tzinfo=timezone.utc))
 
     return read_league, asked
 
@@ -211,7 +203,7 @@ def test_the_provider_isnt_read_when_our_own_copy_has_the_league(desk) -> None:
 def test_what_was_kept_of_our_copy_is_never_handed_back_after_a_move(desk) -> None:
     read_league, asked = ours()
     first = desk.data(read_league=read_league)
-    write()
+    desk.league.mark = "version 12, moved just now"
     desk.data(first.provider_read_ms, read_league=read_league)
     assert len(asked) == 2
 
@@ -226,9 +218,23 @@ def test_with_no_answer_from_our_copy_the_provider_is_read(desk) -> None:
 
 def test_a_provider_read_that_failed_is_not_kept(desk) -> None:
     first = desk.data()
-    write()
+    desk.league.mark = "version 12, moved just now"
     desk.provider_status = ApiStatus.ERROR
     assert desk.read(first.provider_read_ms).data is None
     desk.provider_status = ApiStatus.SUCCESS
     assert desk.data(first.provider_read_ms).your_team.team_name == "You"
     assert desk.provider_reads == 3
+
+
+def test_a_page_that_has_just_read_the_matchup_has_the_box_scores_laid_on_that_read(desk, monkeypatch) -> None:
+    async def not_asked(team_id):
+        raise AssertionError("nothing is looked up for it")
+
+    first = desk.data()
+    [kept] = matchup_service.matchup_hold._kept.values()
+    monkeypatch.setattr(matchup_service.league_reader, "mark", not_asked)
+    desk.lines = {GUARD: line(GUARD, 21)}
+    with freeze_time(NOW):
+        again = asyncio.run(MatchupService.get_live_matchup_by_team_id(USER, TEAM, kept=kept)).data
+    assert desk.provider_reads == 1 and again.your_team.current_score == 21.0
+    assert again.provider_read_ms == first.provider_read_ms

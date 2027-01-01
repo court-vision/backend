@@ -15,7 +15,6 @@ from typestry import features
 
 from api.deps import OwnedTeamContext
 from cv_core.errors import AppError, BadRequestError, NotFoundError, ServiceUnavailableError
-from core.inflight import provider_write
 from schemas.common import ApiStatus
 from schemas.lineup_editor import LineupMoveResult, LineupPlanData, LineupPlanResp
 from schemas.matchup import DailyScorePoint, MatchupScoreHistory, MatchupScoreHistoryResp
@@ -86,7 +85,7 @@ def pickup():
 
 
 @pytest.fixture
-def desk(monkeypatch):
+def desk(monkeypatch, league_at):
     """Every read stood in for, and the service: `.asked` is what each was asked."""
     week_hold.clear()
     asked = {"whole": 0, "live": 0, "today": 0, "history": [], "games": [], "plan": 0, "streamers": [], "ahead": [],
@@ -287,14 +286,9 @@ def test_a_timer_that_can_t_read_the_whole_week_leaves_the_one_kept(desk, monkey
         desk.ask(read="all")
 
 
-def test_a_press_after_a_write_reads_the_week_again(desk):
+def test_a_press_after_a_move_reads_the_week_again(desk, league_at):
     desk.ask(read="all")
-
-    async def write():
-        async with provider_write():
-            pass
-
-    asyncio.run(write())
+    league_at.mark = "version 12, moved just now"
     desk.ask()
     assert reads(desk) == (2, 0, 0)
 
@@ -462,13 +456,9 @@ def test_a_press_on_a_later_week_is_worked_out_on_the_one_kept(desk):
     assert desk.asked["ahead"] == [11, 12, 11] and read.data.boards[0]["roster_version"] == "v2"
 
 
-def test_a_later_week_is_read_again_after_a_write(desk):
+def test_a_later_week_is_read_again_after_a_move(desk, league_at):
     desk.ask(period=11, read="all")
-
-    async def send():
-        async with provider_write():
-            pass
-    asyncio.run(send())
+    league_at.mark = "version 12, moved just now"
     desk.ask(period=11)
     assert desk.asked["ahead"] == [11, 11]
 
@@ -522,17 +512,11 @@ def test_the_market_searches_once_and_weighs_on_every_ask(desk):
     assert desk.sent[-1][1]["choices"]["drops"] == [BENCH] and desk.sent[-1][1]["ask"] == {"ask": "week"}
 
 
-def test_the_free_agents_are_searched_again_once_the_league_has_changed(desk, monkeypatch):
-    at = {"version": 12}
-
-    async def version(team):
-        return at["version"]
-
-    monkeypatch.setattr(svc.league_reader, "version", version)
+def test_the_free_agents_are_searched_again_once_the_league_has_changed(desk, league_at):
     for _ in range(2):
         desk.search()
     assert len(desk.asked["streamers"]) == 1
-    at["version"] = 13                      # somebody else took one of them
+    league_at.mark = "version 13"           # somebody else took one of them
     desk.search()
     assert len(desk.asked["streamers"]) == 2
 

@@ -219,7 +219,7 @@ def test_a_matchup_of_two_weeks(espn):
     assert mine[103].position == "TE" and mine[103].nba_player_id == 103
 
 
-def test_the_live_matchup_lays_the_week_over_the_last_one(espn):
+def test_the_live_matchup_lays_the_week_over_the_last_one(espn, league_at):
     data = asyncio.run(MatchupService.get_live_matchup_by_team_id(1, 1)).data
     mine, theirs = by_id(data.your_team), by_id(data.opponent_team)
     # 62 settled, his 14 and the tight end's 12; the bench's 12 don't count

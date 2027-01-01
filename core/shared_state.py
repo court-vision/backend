@@ -3,10 +3,8 @@ What the API's worker processes must agree on, kept in Redis.
 
 The API can run as several uvicorn processes (API_WORKERS, serve.py). Most of
 its in-memory state is fine per process: caches with a TTL, in-flight
-coalescing, gates. Three things are not, and ask Redis here:
+coalescing, gates. Two things are not, and ask Redis here:
 
-- **The write fence** (core/inflight.py): a roster write in one process must
-  fence the reads and the kept reads in every other one.
 - **The late-scratch lock** (services/moves/late_scratch_service.py): one team's
   count-and-write at a time, so two changes can't both pass the daily cap.
 - **The check-in leader** (services/dime/checkins.py): check-ins started together
@@ -27,8 +25,7 @@ Redis must never slow a request or fail one:
 - Every command is bounded by COMMAND_TIMEOUT_S.
 - A failed command raises `SharedStateUnavailable`, and Redis is then left alone
   for DOWN_SECONDS: callers get that answer at once and take their fallback,
-  each the safe side of what it guards (the fence treats it as a write, so
-  nothing begun before it is shared; the lock falls back to this process's).
+  each the safe side of what it guards (the lock falls back to this process's).
 """
 
 from __future__ import annotations
@@ -63,17 +60,6 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
     return redis.call('DEL', KEYS[1])
 end
 return 0
-"""
-
-
-# Increments a counter, first creating a missing one at ARGV[1] (`_counter_start`): a counter
-# Redis lost and made again starts far from any value it held before, so a process comparing
-# what it reads with what it last saw (core/inflight.py) can't take the new one for the old.
-_BUMP = """
-if redis.call('EXISTS', KEYS[1]) == 0 then
-    redis.call('SET', KEYS[1], ARGV[1])
-end
-return redis.call('INCR', KEYS[1])
 """
 
 
@@ -172,26 +158,6 @@ def _is_redis_error(exc: BaseException) -> bool:
     except ImportError:  # pragma: no cover - redis is a pinned dependency
         return False
     return isinstance(exc, RedisError)
-
-
-# --------------------------------- counters --------------------------------- #
-
-
-async def read_counter(name: str) -> int:
-    value = await _run("GET", lambda r: r.get(key(name)))
-    return int(value or 0)
-
-
-def _counter_start() -> int:
-    """Where a new counter starts: microseconds of wall clock, so each one made again starts
-    above the last (and far below the 64-bit limit of INCR)."""
-    return time.time_ns() // 1000
-
-
-async def bump_counter(name: str) -> int:
-    """One more on the counter; a missing one is made at `_counter_start` first."""
-    start = _counter_start()
-    return int(await _run("INCR", lambda r: r.eval(_BUMP, 1, key(name), start)))
 
 
 # ---------------------------------- leader ---------------------------------- #
