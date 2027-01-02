@@ -48,7 +48,8 @@ FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 BASKETBALLS_ROOM = strip_init_prefix((FIXTURES / "espn_draft_init_roomopen.b64").read_text())
 MARCH, MAY = datetime(2026, 3, 10, 17), datetime(2026, 5, 9, 17)
 LISTED, FIRST = date(2026, 3, 1), 30001
-ENGINE: features.EngineState = {"version": 1, "as_of": "2026-03-10", "built_at": "2026-03-10T10:00:00", "stored_run": None}
+# Built one evening in New York, pricing from opening day on
+ENGINE: features.EngineState = {"version": 1, "as_of": "2026-03-25", "built_at": "2026-03-11T02:00:00", "stored_run": None}
 
 
 def player(n: int, name: str, position: str, slots: list[int], **other) -> None:
@@ -212,8 +213,16 @@ async def test_the_service_is_sent_who_the_players_are_and_nobodys_season(user, 
     row = found.data[0]
     assert (row.player_id, row.espn_id, row.name, row.primary_position, row.positions, row.over) == (
         FIRST + 1, FIRST + 1, "Player 2", "C", ["C", "UTIL"], 498.0)
+    assert (row.value, row.season_games, row.season_value) == (19.98, 150.0, 1998.0)
     assert (row.market_rank, row.adp, row.auction_value) == (2, 7.0, 39.0)
     assert found.meta.projections_as_of == date(2026, 3, 10) and found.meta.market_as_of == LISTED
+
+
+async def test_my_own_players_carry_their_season(user):
+    session = await room(user)
+    DraftPick.create(session=session.id, overall_pick=2, round=1, slot=2, player_id=FIRST, by_me=True, source="manual")
+    mine = {entry.player_id: entry for entry in (await board(session, user)).roster}
+    assert (mine[FIRST].value, mine[FIRST].season_games, mine[FIRST].season_value) == (19.99, 150.0, 1999.0)
 
 
 async def test_a_category_room_goes_by_espns_other_list(user, asked):

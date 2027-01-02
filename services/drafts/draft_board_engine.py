@@ -29,7 +29,7 @@ lab and Dime's draft tools get that error.
 from __future__ import annotations
 
 import asyncio
-from datetime import date
+from datetime import date, datetime, timezone
 from typing import TYPE_CHECKING, Mapping, Optional
 
 from pydantic import ValidationError
@@ -37,6 +37,7 @@ from typestry import features
 
 from core.compute import run_cpu
 from core.settings import settings
+from cv_core.nba_calendar import EASTERN
 from cv_core.sports import NBA, Sport
 from db import base as db_base
 from schemas.common import ApiStatus, CategoryDefResp
@@ -374,6 +375,7 @@ def response_of(
             categories=p["categories"],
             category_z=p["category_z"],
             over=p.get("over"),
+            season_value=_season_value(facts, p),
             score=p["score"],
         ))
 
@@ -453,6 +455,7 @@ def response_of(
             value=p["value"], value_source=fantasy_client.word(p["value_source"]),
             injury_status=p["injury_status"],
             projected_gp=facts.priors.projected_gp.get(p["player_id"]), categories=p["categories"],
+            season_value=_season_value(facts, p), season_games=p["season_games"] if facts.priced else None,
         )
         for p in valued if p["player_id"] in mine
     ] + [
@@ -532,10 +535,16 @@ def response_of(
 
 
 def projections_as_of(facts: BoardFacts, engine: Optional[features.EngineState]) -> Optional[date]:
-    """The day of the projections the values are from: of those sent, else of the service's own."""
+    """The day of the projections the values are from: of those sent, else the day the service's own were built
+    (`as_of` is the day it prices from, which is opening day all winter)."""
     if facts.priced and engine is not None:
-        return date.fromisoformat(engine["as_of"])
+        built = datetime.fromisoformat(engine["built_at"]).replace(tzinfo=timezone.utc)
+        return built.astimezone(EASTERN).date()
     return facts.priors.projections_as_of
+
+
+def _season_value(facts: BoardFacts, p: features.DraftPlayer) -> Optional[float]:
+    return p["season_value"] if facts.priced else None
 
 
 def _congestion(found: features.CongestionOut) -> DraftCongestionResp:
