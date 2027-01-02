@@ -26,7 +26,9 @@ class Streamer:
     clearing; a spot's player now: 0), and their default position (for position limits). Dime's
     holds (services/moves/steering.py): `no_add`, the days they may not be added (a block), and `kept`,
     the days a spot's player may not leave it (a keep; a free agent's is ignored). `starts`: the
-    chance that a pitcher starts on each day, for a league that limits starts; none without."""
+    chance that a pitcher starts on each day, for a league that limits starts; none without. `kinds`:
+    which of his sport's kinds of player he is on each day, whose slots alone he may fill then; none
+    where a sport has one."""
 
     player_id: int
     values: tuple[float, ...]
@@ -36,6 +38,7 @@ class Streamer:
     no_add: frozenset[int] = frozenset()
     kept: frozenset[int] = frozenset()
     starts: tuple[float, ...] = ()
+    kinds: tuple[Optional[int], ...] = ()
 
 
 @dataclass(frozen=True)

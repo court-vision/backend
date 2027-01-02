@@ -107,6 +107,8 @@ def _streamer(s: msp.Streamer) -> features.PlanStreamer:
     }
     if any(s.starts):
         sent["starts"] = [float(c) for c in s.starts]
+    if any(kind is not None for kind in s.kinds):
+        sent["kinds"] = list(s.kinds)
     return sent
 
 

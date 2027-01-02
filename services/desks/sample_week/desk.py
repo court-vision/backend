@@ -67,6 +67,7 @@ from services.leagues.lineup_planner import IrAction, Plan
 from services.nba.player_lines_service import PlayerLinesService
 from services.desks.sample_week import to_look_at
 from services.desks.sample_week import week as sample
+from services.moves.move_door import RosterWriteBlocked
 from services.moves.scheduled_pickup_service import attempt_window, et_at
 from services.moves.stream_lane_service import (
     LaneDay,
@@ -262,6 +263,9 @@ def _lane_pool(state: sample.State) -> list[PoolPlayer]:
 async def _lane_to_look_at(league: to_look_at.SampleLeague, holder: int) -> StreamLanePlanResp:
     """`lane_plan` in a sample to look at: no other lane or pickup, and no limit on adds."""
     now, sport = league.now.astimezone(timezone.utc), league.espn
+    if sport.sport.lineup_period != "day":
+        raise RosterWriteBlocked(message=f"A spot can't be streamed in {sport.sport.name.lower()} yet.",
+                                 data={"reason": "sport_not_supported"})
     boards = [league.board(day) for day in range(league.today, len(league.days))]
     on_board = {p.player_id: p for p in boards[0].players}
     if holder not in on_board or on_board[holder].lineup_slot_id == sport.sport.ir_slot_id:

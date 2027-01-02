@@ -198,6 +198,8 @@ def test_a_lane_in_baseball_is_planned_in_starts(client, planner):
     thursday = {p.player_id: p for p in problem.rest_by_day[0]}
     assert SALE not in thursday and LUZARDO not in thursday and thursday[SKUBAL].starts == 0.96
     assert post(client, "/lane-plan", sport="mlb", player_id=LUZARDO).json()["error_code"] == "STREAM_LANE_INVALID"
+    # A football week is one lineup day, so there is nothing to stream a spot over
+    assert post(client, "/lane-plan", sport="nfl", player_id=1).json()["error_code"] == "ROSTER_WRITE_BLOCKED"
 
 
 def test_a_lane_is_planned_with_the_ones_running(client, planner):

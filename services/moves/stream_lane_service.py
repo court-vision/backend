@@ -323,15 +323,20 @@ async def lane_day_values(league_info: LeagueInfo, espn_ids: Sequence[int], days
 def starts_left(board: LineupState, first: date, tonight: DayTurns, facts: SportFacts) -> Optional[int]:
     """How many more starts the league's limit has room for when `first`, a plan's first day, begins: what it has
     left now, less those still to come today (`tonight`: what each player is on the board's day) when the plan
-    begins on a later one. None without a limit."""
+    begins on a later one. None without a limit.
+
+    A start of a team that plays already is to come too until the league has counted it: with two games in a day he
+    may have the second."""
     limit = board.limit
     if limit is None:
         return None
     left = math.ceil(limit.most - limit.before - limit.today)
     if board.nba_date and first > date.fromisoformat(board.nba_date):
-        to_come = (tonight[p.player_id][0] for p in board.players if p.player_id in tonight and not p.game_started
-                   and p.lineup_slot_id in facts.sport.active_slot_ids)
-        left -= round(sum(night["starts"] for night in to_come if night is not None))
+        expected = {True: 0.0, False: 0.0}      # by whether his team has begun
+        for p in board.players:
+            if p.lineup_slot_id in facts.sport.active_slot_ids and (his := tonight.get(p.player_id, (None,))[0]) is not None:
+                expected[p.game_started] += his["starts"]
+        left -= round(expected[False] + max(0.0, expected[True] - limit.today))
     return max(0, left)
 
 
@@ -411,8 +416,7 @@ def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[P
     it leaves out keeps the average, and a value function (`values`) is never overridden by it.
 
     `turns` is what each player is on each of `days`, in a sport whose players take turns: he fills the slots of
-    that kind of player alone, and the chance that he starts counts against `starts_left`. One who is now this kind
-    and now the other keeps the slots of both while he is a stream.
+    that kind of player alone, and the chance that he starts counts against `starts_left`.
 
     `steer` is Dime's holds over `days` (services/moves/steering.py): an override scales a player's value
     on its days, roster and pool alike; a block keeps a free agent from being added on its days; a
@@ -431,8 +435,13 @@ def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[P
         row = turns.get(player_id) if turns else None
         return row[i] if row is not None and i < len(row) else None
 
-    def chances(player_id: int) -> tuple[float, ...]:
-        return tuple(his["starts"] if (his := turn(player_id, i)) is not None else 0.0 for i in range(len(days)))
+    def days_as(player_id: int) -> dict[str, Any]:
+        """What a stream is on each day, as `Streamer` has it: nothing in a sport where everybody plays."""
+        if not turns:
+            return {}
+        row = [turn(player_id, i) for i in range(len(days))]
+        return {"starts": tuple(his["starts"] if his else 0.0 for his in row),
+                "kinds": tuple(his["kind"] if his else None for his in row)}
 
     def day_player(player_id: int, value: float, eligible: frozenset[int], i: int) -> DayPlayer:
         his = turn(player_id, i)
@@ -475,7 +484,7 @@ def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[P
     span = range(len(days))
     holders = [Streamer(pid, tuple(roster_value(on_board[pid], i) for i in span), roster_slots(on_board[pid]),
                         position=on_board[pid].default_position_id, kept=steer.kept.get(pid, frozenset()),
-                        starts=chances(pid) if turns else ())
+                        **days_as(pid))
                for pid in holder_ids]
     taken = {p.player_id for p in board.players} | {pk.add_player_id for pk in pending}
     candidates: list[Streamer] = []
@@ -487,8 +496,7 @@ def lane_problem(board: LineupState, holder_ids: Sequence[int], pool: Sequence[P
         blocked = steer.no_add.get(f.player_id, frozenset())
         if start < len(days) and not all(i in blocked for i in range(start, len(days))):
             candidates.append(Streamer(f.player_id, tuple(pool_value(f, i) for i in span), f.eligible, start,
-                                       f.default_position_id, no_add=blocked,
-                                       starts=chances(f.player_id) if turns else ()))
+                                       f.default_position_id, no_add=blocked, **days_as(f.player_id)))
 
     limits = {int(k): int(v) for k, v in board.position_limits.items() if int(v) > 0}
     position = {f.player_id: f.default_position_id for f in pool}

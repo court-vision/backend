@@ -17,6 +17,7 @@ from services.moves import stream_lane_service as lanes
 from services.moves.move_door import RosterWriteBlocked
 from services.moves.stream_lane_service import Budget, LaneDay, PendingPickup, PoolPlayer, lane_problem, starts_left
 from services.numbers import optimizer_client, stream_rank
+from services.numbers.multi_stream_planner import Streamer
 from services.sports import BASEBALL, BASKETBALL
 
 pytestmark = pytest.mark.unit
@@ -79,8 +80,9 @@ def test_a_pitcher_is_worth_the_day_he_starts_and_says_how_likely_that_is():
 def test_a_man_of_both_kinds_takes_the_slots_of_what_he_is_that_day():
     days = [{p.player_id: p for p in rest}[TWO_WAY] for rest in problem().rest_by_day]
     assert [(sorted(p.eligible), p.starts) for p in days] == [([UTIL], 0.0), ([P, SP_SLOT], 0.9), ([UTIL], 0.0)]
-    # As a stream he keeps the slots of both: the planner takes one set of them for his whole stay
-    assert problem(holders=[TWO_WAY]).holders[0].eligible == {UTIL, P, SP_SLOT}
+    # As a stream he says what he is each day, and the planner keeps him to the slots of that
+    his = problem(holders=[TWO_WAY]).holders[0]
+    assert (his.eligible, his.kinds) == ({UTIL, P, SP_SLOT}, (0, 1, 0))
 
 
 def test_the_bench_counts_and_the_injured_list_does_not():
@@ -100,11 +102,13 @@ def test_what_the_planner_is_sent_names_the_sport_and_the_starts():
     sent: Any = optimizer_client.plan_request(found.holders, found.candidates, found.rest_by_day, found.slots, adds=3,
                                               sport=found.sport, starts_left=found.starts_left)
     assert (sent["sport"], sent["starts_left"]) == ("mlb", 2.0)
-    assert sent["holders"][0]["starts"] == [1.0, 0.0, 0.25]
+    assert sent["holders"][0]["starts"] == [1.0, 0.0, 0.25] and sent["holders"][0]["kinds"] == [1, None, 1]
     # Only who starts says so: a hitter's night is as basketball's
     tuesday = {p["player_id"]: p for p in sent["rest_by_day"][1]}
     assert tuesday[TWO_WAY]["starts"] == 0.9 and "starts" not in tuesday[BAT]
     assert "starts_left" not in optimizer_client.plan_request([], [], [], {}, adds=None)
+    plain: Any = optimizer_client.plan_request([Streamer(1, (1.0,), frozenset({0}))], [], [[]], {0: 1}, adds=None)
+    assert not {"kinds", "starts"} & set(plain["holders"][0])
 
 
 # ---- the league's limit ----
@@ -125,10 +129,19 @@ def test_the_starts_a_league_has_left(limit, first, left):
     assert starts_left(board(limit), first, tonight, BASEBALL) == left
 
 
-def test_a_start_already_under_way_is_counted_by_the_league():
-    tonight = {ACE: (pitches(1.0),)}
-    started = board({"most": 12.0, "before": 8.0, "today": 1.0}, game_started=True)
-    assert starts_left(started, MON + timedelta(1), tonight, BASEBALL) == 3
+@pytest.mark.parametrize("today, left", [
+    (1.0, 3),       # the league has counted his start
+    (0.0, 3),       # his team is in the first of two games and he starts the second: it is still to come
+])
+def test_a_start_of_a_team_that_plays_already_counts_once(today, left):
+    started = board({"most": 12.0, "before": 8.0, "today": today}, game_started=True)
+    assert starts_left(started, MON + timedelta(1), {ACE: (pitches(1.0),)}, BASEBALL) == left
+
+
+def test_a_start_nobody_expected_leaves_the_others_to_come():
+    day = board({"most": 12.0, "before": 8.0, "today": 1.0})
+    day.players[1].game_started = True
+    assert starts_left(day, MON + timedelta(1), {ACE: (pitches(1.0),), BAT: (HITS,)}, BASEBALL) == 2
 
 
 # ---- what it is asked with ----
