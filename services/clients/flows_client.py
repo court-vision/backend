@@ -101,7 +101,8 @@ class HandedOver[Out: Message]:
     """A command that Restate has, and so will be carried out."""
 
     answer: Optional[Out]       # what came of it. None: it hasn't yet
-    again: bool = False         # somebody else's command under the same idempotency key got there first, and this one counts for nothing
+    again: bool = False         # somebody else's command under the same idempotency key got there first, and this one counts for nothing.
+                                # (After a send of ours that broke off, only the answer can say whose was taken)
 
 
 class _Accepted(BaseModel):

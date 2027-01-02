@@ -411,6 +411,9 @@ def test_a_player_who_is_scheduled_already_is_refused_before_and_by_restate(desk
     desk.asked, desk.comes = (0, False), flows_client.HandedOver(None, again=True)      # he is on his way there
     with pytest.raises(svc.ScheduledPickupDuplicate):
         run(pickup_flow.schedule(write_req()))
+    desk.comes = came_to(pickup_flow.answer("stored", row(id=40)))      # the command that was taken was another client's
+    with pytest.raises(svc.ScheduledPickupDuplicate):
+        run(pickup_flow.schedule(write_req()))
 
 
 @pytest.mark.unit

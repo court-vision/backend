@@ -256,8 +256,11 @@ async def schedule(req: SchedulePickup, before_send: Optional[Callable[[int], Aw
                                         idempotency_key=f"{req.add_player_id}-{asked}", step=lambda: write(pickup_id, req))
     if sent.again:
         raise ScheduledPickupDuplicate()
-    if sent.answer is not None and sent.answer.outcome != "stored":
-        raise _refusal(sent.answer)
+    got = sent.answer
+    if got is not None and got.outcome != "stored":
+        raise _refusal(got)
+    if got is not None and got.pickup is not None and got.pickup.get("id") != pickup_id:
+        raise ScheduledPickupDuplicate()    # our first send broke off, and another client's command for him was the one taken
     return to_schema(_model()(**_fields(pickup_id, req, datetime.now(timezone.utc))))
 
 
