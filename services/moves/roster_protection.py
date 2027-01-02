@@ -301,7 +301,9 @@ class RosterProtectionService:
         if sending:
             parts.append(" and ".join(sending) + " was already being sent")
         if claims:
-            parts.append("ESPN couldn't take back the waiver claim of " + " and ".join(claims))
+            # The pickup's own next looks at its claim take it back (`ScheduledPickupService._follow_claim`)
+            parts.append("ESPN couldn't take back the waiver claim of " + " and ".join(claims)
+                         + " yet, and Court Vision keeps trying until ESPN runs it")
         return await RosterProtectionService._resp(team.team_id, "; ".join(parts), cancelled=cancelled,
                                                    not_cancelled=not_cancelled)
 

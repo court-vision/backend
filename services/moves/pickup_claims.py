@@ -3,10 +3,10 @@ How a scheduled pickup's waiver claim stands at ESPN, and what that makes of the
 
 A pickup whose owner let it claim (`claim_on_waivers`) puts the claim in on the evening before its day, when the player is still
 on waivers and clears on that day. ESPN runs a league's claims early in the morning, and until then nobody has come or gone:
-the pickup stays pending, with the claim's id on it, and looks again after the run (services/moves/scheduled_pickup_service.py
-does the looking and the settling).
+the pickup stays pending, with the claim's id on it, and looks again from shortly before the run
+(services/moves/scheduled_pickup_service.py does the looking and the settling).
 
-These are the rules, without a read or a write in them: `may_claim`, `standing` and `next_look`.
+These are the rules, without a read or a write in them: `may_claim`, `standing`, `is_gone` and `next_look`.
 """
 
 from __future__ import annotations
@@ -20,14 +20,15 @@ from schemas.lineup_editor import AcquisitionState, LineupState
 from services.leagues.espn_claims import Claims
 
 CLAIM_IN = "claim_in"               # a pending pickup's reason while its claim waits for ESPN's run
-CLAIM_UNSEEN = "claim_unseen"       # ... and while ESPN shows neither the claim nor how it ended
+CLAIM_UNSEEN = "claim_unseen"       # ... and while ESPN shows neither the claim nor how it ended; its end too, if that stays so
 CLAIM_FAILED = "claim_failed"       # ESPN ran it and gave a reason that isn't in LOST
 
 DUPLICATE_CODE = "TRAN_DUPLICATE_PENDING_TRANSACTION"   # the same claim is in already
 
 # ESPN says 3 AM ET and came to it between 3:10 and 4:30 in the leagues we have seen
-FIRST_LOOK = timedelta(minutes=30)
+FIRST_LOOK = timedelta(minutes=30)  # before the run
 LOOK_AGAIN = timedelta(minutes=20)
+RUN_BY = timedelta(hours=3)         # after the day's start: a claim that ESPN has neither in nor ended by then is gone
 GIVE_UP = timedelta(days=1)         # after the day's start: ESPN has long run a claim for that day
 
 # What ESPN says of a claim that it ran and didn't grant (the part after FAILED_), as a pickup's reason
@@ -43,10 +44,11 @@ LOST = {
 def may_claim(row, *, period: int, acquisitions: Optional[AcquisitionState]) -> Optional[date]:
     """The day on which a player's waivers have to end for this pickup to claim him now, and None when it may not. That is
     the pickup's own day: ESPN runs the claims as the day begins, so one put in on the day itself is too late, and one on
-    somebody who clears later can't be won for it. In a league that bids, a claim needs an amount that nobody was asked for."""
+    somebody who clears later can't be won for it. In a league that bids, a claim needs an amount that nobody was asked for,
+    and one that doesn't say whether it does is taken for one."""
     if not getattr(row, "claim_on_waivers", False) or period >= row.scoring_period_id:
         return None
-    return None if acquisitions is not None and acquisitions.bids else row.nba_date
+    return None if acquisitions is None or acquisitions.bids else row.nba_date
 
 
 @dataclass(frozen=True)
@@ -92,7 +94,14 @@ def may_give_up(row, reason: Optional[str], now: datetime) -> bool:
     return not may_be_in or (reason != CLAIM_IN and now >= fantasy_day_start(row.nba_date) + GIVE_UP)
 
 
+def is_gone(nba_date: date, now: datetime) -> bool:
+    """Whether a claim that was in, and that ESPN now has neither in nor ended, is gone for good. Until then ESPN may be
+    running it. The pickup ends with it and is never made a plain add: its owner may have taken it back on ESPN's own site."""
+    return now >= fantasy_day_start(nba_date) + RUN_BY
+
+
 def next_look(nba_date: date, runs_at: Optional[datetime], now: datetime) -> datetime:
-    """When to ask how a claim that waits has ended."""
-    first = (runs_at or fantasy_day_start(nba_date)) + FIRST_LOOK
+    """When to look at a claim that waits: from half an hour before ESPN runs it, since the player it drops may have been
+    protected, until ESPN says how it ended."""
+    first = (runs_at or fantasy_day_start(nba_date)) - FIRST_LOOK
     return first if now < first else now + LOOK_AGAIN

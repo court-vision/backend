@@ -11,7 +11,8 @@ import pytest
 
 from cv_core.errors import ProviderAuthError
 from schemas.scheduled_pickup import SchedulePickupReq
-from services.clients.fantasy_writer_client import FantasyWriterRejected, FantasyWriterUnavailable
+from services.clients.fantasy_writer_client import FantasyWriterRejected, FantasyWriterUnavailable, WriterResult
+from services.dime import rosters
 from services.leagues.espn_claims import Claims, EndedClaim, PendingClaim
 from services.moves import pickup_claims, roster_protection
 from services.moves import scheduled_pickup_service as svc
@@ -24,7 +25,7 @@ from tests.unit.test_scheduled_pickup_service import (
 h, scheduling = pickups.h, pickups.scheduling
 
 RUN_AT = ROLLOVER                                       # ESPN's processDate: the day's own 3 AM
-LOOK = ROLLOVER + pickup_claims.FIRST_LOOK
+LOOK = ROLLOVER - pickup_claims.FIRST_LOOK
 AFTER = ROLLOVER + timedelta(minutes=45)                # the morning after, once ESPN has run the claims
 IN = Claims(pending=(PendingClaim(CLAIM, KAWHI, EDWARDS, RUN_AT),))
 NOTHING = Claims()
@@ -50,6 +51,7 @@ def waiver_entry(until):
 
 def on_waivers(h, until=DAY_D):
     arrange_day_before(h)
+    with_limits(h, limits())
     h.pool = {KAWHI: waiver_entry(until)}
     h.claims = [IN]
 
@@ -126,9 +128,10 @@ def test_a_free_agent_is_simply_added(h):
 
 
 @pytest.mark.unit
-def test_a_league_that_bids_is_never_sent_a_claim(h):
+@pytest.mark.parametrize("acquisitions", [limits(bids=True), None])
+def test_a_league_that_bids_or_may_is_never_sent_a_claim(h, acquisitions):
     on_waivers(h)
-    with_limits(h, limits(bids=True))
+    with_limits(h, acquisitions)
     assert (execute(h, asked()).reason, h.claim_calls) == ("add_on_waivers", [])
 
 
@@ -161,7 +164,7 @@ def test_the_claim_waits_for_the_first_tip_as_the_add_does(h):
 @pytest.mark.unit
 def test_a_claim_whose_drop_is_gone_goes_in_alone_into_an_open_spot(h):
     on_waivers(h)
-    h.boards[None] = state([jokic()])
+    h.boards[None] = state([jokic()], acq=limits())
     h.claims = [Claims(pending=(PendingClaim(CLAIM, KAWHI, None, RUN_AT),))]
     r = execute(h, asked())
     assert (r.reason, h.claim_calls[0][1]["drop_player_id"], h.claim_ids) == ("claim_in", None, [CLAIM])
@@ -177,6 +180,14 @@ def test_a_claim_espn_took_and_doesnt_list_goes_by_the_id_it_answered_with(h):
 
 
 @pytest.mark.unit
+def test_a_claim_without_an_id_is_looked_for_soon(h):
+    on_waivers(h)
+    h.claim, h.claims = [WriterResult(True, 200, 200, "{}")], [NOTHING]
+    r = execute(h, asked())
+    assert (r.reason, r.next_attempt_at, h.claim_ids) == ("claim_in", NOW + svc.RETRY, [None])
+
+
+@pytest.mark.unit
 def test_the_same_claim_in_already_is_this_pickups(h):
     """Put in on ESPN, or by an attempt whose answer was lost."""
     on_waivers(h)
@@ -184,6 +195,7 @@ def test_the_same_claim_in_already_is_this_pickups(h):
                                      espn_error_code="TRAN_DUPLICATE_PENDING_TRANSACTION")]
     r = execute(h, asked())
     assert (r.outcome, r.reason, h.claim_ids, h.deferred_audit_ids) == ("deferred", "claim_in", [CLAIM], [1])
+    assert h.updates[0][1] == "rejected" and h.claims_taken == [1]      # refused, and in all the same
 
 
 @pytest.mark.unit
@@ -250,7 +262,12 @@ def test_a_claim_with_no_answer_that_espn_ran_is_known_by_its_players(h):
 
 
 @pytest.mark.unit
-def test_a_won_claim_is_the_pickup_made_and_he_is_seated(h):
+def test_a_won_claim_is_the_pickup_made_and_he_is_seated(h, monkeypatch):
+    followed_by_dime = []
+
+    async def moved(*who):
+        followed_by_dime.append(who)
+    monkeypatch.setattr(rosters, "moved", moved)
     morning(h, [jokic(), kawhi()])
     h.claims = [ended("EXECUTED")]
     r = execute(h, followed(), now=AFTER)
@@ -258,7 +275,7 @@ def test_a_won_claim_is_the_pickup_made_and_he_is_seated(h):
     assert h.claim_reads == [(1, 3)] and h.claim_calls == [] and h.txn_calls == []
     (_, fields), = h.settled
     assert (fields["status"], fields["audit_id"], fields["claim_id"]) == ("executed", 7, CLAIM)
-    assert h.claims_over == []
+    assert h.claims_over == [] and followed_by_dime == [(21, KAWHI, EDWARDS)]
 
 
 @pytest.mark.unit
@@ -318,13 +335,33 @@ def test_a_claim_still_waiting_is_looked_at_again_past_the_deadline_too(h):
 
 
 @pytest.mark.unit
-def test_a_claim_espn_shows_nothing_of_is_asked_about_twice_and_then_the_pickup_goes_on(h):
+def test_a_claim_taken_back_on_espns_site_the_evening_before_ends_the_pickup(h):
+    """ESPN files it under the day it was taken back on, and has nothing of it under the pickup's own."""
+    arrange_day_of(h)
+    h.claims_sent, h.claims = {7: (KAWHI, EDWARDS)}, [NOTHING, ended("CANCELED")]
+    r = execute(h, followed(), now=AFTER)
+    assert (r.outcome, r.reason, h.claim_reads) == ("skipped", "claim_canceled", [(1, 3), (1, 2)])
+    assert h.txn_calls == [] and h.claims_over == [(7, "claim_canceled")]
+
+
+@pytest.mark.unit
+def test_a_claim_that_was_in_and_is_gone_without_a_word_is_never_made_an_add(h):
+    """He is a free agent by now, and his owner may have let him be one."""
     arrange_day_of(h)
     h.claims_sent, h.claims = {7: (KAWHI, EDWARDS)}, [NOTHING]
     r = execute(h, followed(), now=AFTER)
-    assert (r.outcome, r.reason, h.claim_ids) == ("deferred", "claim_unseen", [CLAIM]) and h.txn_calls == []
-    # He is a free agent by now, and nobody's claim took him
-    r = execute(h, followed(attempts=3, put_off_for="claim_unseen"), now=AFTER + svc.RETRY)
+    assert (r.outcome, r.reason, h.claim_ids) == ("deferred", "claim_unseen", [CLAIM])
+    assert r.next_attempt_at == AFTER + pickup_claims.LOOK_AGAIN
+    r = execute(h, followed(attempts=9, put_off_for="claim_unseen"), now=ROLLOVER + pickup_claims.RUN_BY)
+    assert (r.outcome, r.reason, r.detail) == ("failed", "claim_unseen", None)
+    assert h.txn_calls == h.claim_calls == [] and h.claims_over == [(7, "claim_unseen")]
+
+
+@pytest.mark.unit
+def test_a_claim_that_espn_never_had_leaves_the_pickup_to_go_on(h):
+    arrange_day_of(h)
+    h.claims_sent, h.claims = {7: (KAWHI, EDWARDS)}, [NOTHING]
+    r = execute(h, asked(audit_id=7, attempts=3), now=AFTER)
     assert (r.outcome, r.reason) == ("executed", None) and len(h.txn_calls) == 1
     assert h.unmarked == [1] and h.claims_over == [(7, "claim_unseen")]
 
@@ -333,7 +370,7 @@ def test_a_claim_espn_shows_nothing_of_is_asked_about_twice_and_then_the_pickup_
 def test_a_row_cancelled_under_the_look_sends_nothing(h):
     arrange_day_of(h)
     h.claims_sent, h.claims, h.held = {7: (KAWHI, EDWARDS)}, [NOTHING], False
-    assert execute(h, followed(put_off_for="claim_unseen"), now=AFTER) is None and h.txn_calls == []
+    assert execute(h, asked(audit_id=7, attempts=2), now=AFTER) is None and h.txn_calls == []
 
 
 @pytest.mark.unit
@@ -367,10 +404,66 @@ def test_an_unknown_reason_is_told_to_james_and_a_lost_claim_isnt(h, monkeypatch
     monkeypatch.setattr(svc, "SETTLED", SimpleNamespace(
         ok=lambda **kw: said.append("ok"), failed=lambda why, **kw: said.append(why), refused=lambda why, **kw: said.append("no")))
     morning(h, [jokic(), edwards()])
-    for status in ("FAILED_INVALIDPLAYERSOURCE", "FAILED_NEWRULE"):
-        h.claims = [ended(status)]
-        execute(h, followed(), now=AFTER)
-    assert said == ["no", "claim_failed: NEWRULE"]
+    for claims in (ended("FAILED_INVALIDPLAYERSOURCE"), ended("FAILED_NEWRULE"), NOTHING):
+        h.claims = [claims]
+        execute(h, followed(), now=ROLLOVER + pickup_claims.RUN_BY)
+    assert said == ["no", "claim_failed: NEWRULE", "claim_unseen"]
+
+
+# ---- the player it drops is protected while it waits ---------------------------------
+
+
+@pytest.fixture
+def protected(h, monkeypatch):
+    """The claim is in, and its drop was protected after: taking it back failed then."""
+    on_waivers(h)
+    h.claims_sent = {7: (KAWHI, EDWARDS)}
+
+    async def ids(team_id):
+        return frozenset({EDWARDS})
+    monkeypatch.setattr(roster_protection, "ids", ids)
+    return h
+
+
+@pytest.mark.unit
+def test_the_look_before_the_run_takes_the_claim_back(protected):
+    full = [jokic(), edwards(), player(1, "A", BE), player(2, "B", BE)]
+    protected.boards[None] = state(full, acq=limits())
+    r = execute(protected, followed(), now=LOOK)
+    assert [kind for kind, _ in protected.claim_calls] == ["cancel"]
+    assert (r.outcome, r.reason) == ("skipped", "drop_protected")
+    assert protected.claims_over == [(7, "taken_back")] and protected.unmarked == [1]
+
+
+@pytest.mark.unit
+def test_with_an_open_spot_he_is_claimed_again_and_nobody_goes(protected):
+    """As a pickup whose drop was protected before its claim went in."""
+    alone = Claims(pending=(PendingClaim("another", KAWHI, None, RUN_AT),))
+    protected.claims = [IN, NOTHING, alone]                 # the look, the read after the cancel, the one after the claim
+    protected.claim = [WriterResult(True, 200, 200, "{}"), WriterResult(True, 200, 200, "{}", claim_id="another")]
+    r = execute(protected, followed(), now=LOOK)
+    assert [(kind, sent.get("drop_player_id")) for kind, sent in protected.claim_calls] == [("cancel", None), ("claim", None)]
+    assert (r.outcome, r.reason, r.next_attempt_at, protected.claim_ids) == (
+        "deferred", "claim_in", LOOK + pickup_claims.LOOK_AGAIN, ["another"])
+
+
+@pytest.mark.unit
+def test_a_claim_that_cant_be_taken_back_is_tried_again_until_the_run(protected):
+    protected.claim = [FantasyWriterUnavailable("down")]
+    r = execute(protected, followed(), now=LOOK)
+    assert (r.outcome, r.reason, r.next_attempt_at) == ("deferred", "claim_in", LOOK + svc.RETRY)
+    assert protected.claim_ids == [CLAIM] and protected.deferred_audit_ids == [7]
+    assert protected.claims_over == protected.unmarked == protected.settled == []
+
+
+@pytest.mark.unit
+def test_protections_nobody_could_read_are_asked_for_again_soon(protected, monkeypatch):
+    async def down(team_id):
+        raise RuntimeError("the database is down")
+    monkeypatch.setattr(roster_protection, "ids", down)
+    r = execute(protected, followed(), now=LOOK)
+    assert (r.reason, r.next_attempt_at) == ("protections_unread", LOOK + svc.RETRY)
+    assert protected.claim_ids == [CLAIM] and protected.claim_calls == []
 
 
 # ---- the cancel ----------------------------------------------------------------------
@@ -426,6 +519,13 @@ def test_a_claim_that_isnt_waiting_any_more_is_asked_about(held, claims, on_rost
 
 
 @pytest.mark.unit
+def test_a_cancel_after_the_run_finds_that_it_was_taken_back_the_evening_before(held):
+    morning(held, [jokic(), edwards()])
+    held.claim, held.claims = [NOT_FOUND], [NOTHING, ended("CANCELED")]
+    assert take_back(held) == "cancelled" and held.claim_reads == [(1, 3), (1, 2)]
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("breaks", ["writer", "board", "sign_in", "writes_off"])
 def test_a_claim_that_couldnt_be_taken_back_is_never_said_to_be(held, monkeypatch, breaks):
     if breaks == "writer":
@@ -476,5 +576,5 @@ def test_the_owner_is_told_that_the_claim_is_still_in(monkeypatch):
 @pytest.mark.unit
 def test_when_a_waiting_claim_is_looked_at():
     at = pickup_claims.next_look
-    assert at(DAY_D, RUN_AT, NOW) == at(DAY_D, None, NOW) == LOOK
+    assert at(DAY_D, RUN_AT, NOW) == at(DAY_D, None, NOW) == LOOK < RUN_AT
     assert at(DAY_D, RUN_AT, LOOK) == LOOK + pickup_claims.LOOK_AGAIN

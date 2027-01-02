@@ -147,7 +147,8 @@ def test_a_pickup_whose_waiver_claim_stays_in_is_named_for_that(authed_client, o
     assert r["data"]["cancelled"] == []
     assert r["data"]["not_cancelled"] == ["Thu's pickup of Kawhi Leonard", "Fri's pickup of Joel Embiid"]
     assert r["message"] == ("Protected Anthony Edwards; Thu's pickup of Kawhi Leonard was already being sent; "
-                            "ESPN couldn't take back the waiver claim of Fri's pickup of Joel Embiid")
+                            "ESPN couldn't take back the waiver claim of Fri's pickup of Joel Embiid yet, and Court "
+                            "Vision keeps trying until ESPN runs it")
 
 
 @pytest.mark.api

@@ -90,6 +90,17 @@ def test_only_a_claims_own_write_is_read_as_one_and_marked_as_over(user, team):
         ("rejected", "ROSTERLIMIT"), ("applied", None), ("applied", None)]
 
 
+def test_a_claim_found_at_espn_is_ours_in_the_log_whatever_its_answer_was(user, team):
+    lost, twice = (_write(user, team, Claim(WEMBY, HOLDER, {}), status) for status in ("failed", "rejected"))
+    lineup = RosterMove.create(user=user.user_id, team=team.team_id, nba_date=DAY, scoring_period_id=74, source="scheduled",
+                               kind="lineup", status="failed", error="no answer", moves=[])
+    RosterMove.update(error="no answer").execute()
+    for write in (lost, twice, lineup):
+        svc._claim_taken(write.id)
+    assert [(w.status, w.error) for w in map(RosterMove.get_by_id, (lost.id, twice.id, lineup.id))] == [
+        ("applied", None), ("applied", None), ("failed", "no answer")]
+
+
 def test_an_attempt_may_send_again_once_espn_shows_no_claim_of_its(user, team):
     row = _claimed(user, team)
     held = svc._claim_due(RUN, row.id)

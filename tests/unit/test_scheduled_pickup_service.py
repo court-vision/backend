@@ -112,7 +112,7 @@ def h(monkeypatch):
     h = SimpleNamespace(boards={}, after_txn={}, after_lineup={}, reads=[], pool={}, pool_calls=[],
                         txn=[], txn_calls=[], lineup=[], lineup_calls=[], audits=[], updates=[],
                         settled=[], deferred=[], deferred_audit_ids=[], marked=[], team=(LEAGUE, dict(COUNTS)),
-                        claims=[], claim_reads=[], claim=[], claim_calls=[], claims_sent={}, claims_over=[], unmarked=[],
+                        claims=[], claim_reads=[], claim=[], claim_calls=[], claims_sent={}, claims_over=[], claims_taken=[], unmarked=[],
                         claim_ids=[], held=True, settle_crashes=False, lane_holders=set(), lane_status="active",
                         auto_lineup=True, starts=(), planned=[])
 
@@ -231,6 +231,7 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "_mark_in_flight", mark_in_flight)
     monkeypatch.setattr(svc, "_claim_sent", claim_sent)
     monkeypatch.setattr(svc, "_claim_over", lambda audit_id, why: h.claims_over.append((audit_id, why)))
+    monkeypatch.setattr(svc, "_claim_taken", h.claims_taken.append)
     monkeypatch.setattr(svc, "_unmark", unmark)
     monkeypatch.setattr(svc, "_lane_holders", lambda team_id: h.lane_holders)   # no lane unless a test sets one
     monkeypatch.setattr(svc, "_lane_status", lambda lane_id: h.lane_status)
