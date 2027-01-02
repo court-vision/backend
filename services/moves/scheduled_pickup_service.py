@@ -7,9 +7,9 @@ a later ESPN day, made at the earliest moment the roster can take it.
     cancel         DELETE /teams/{id}/pickups/{pickup_id}  a pending row no attempt holds
     attempt        POST   /flows/pickups/{id}/attempt      one attempt at a due row (the Pickup object's timer)
 
-When. Each pickup is a durable flow of its own (services/steps/pickup_flow.py): its Pickup object on
-Restate stores the row, holds a timer for its first attempt, and asks for an attempt when it comes
-(POST /flows/pickups/{id}/attempt). While the row is still pending after one, the object times the
+When. Each pickup is a durable flow (services/steps/pickup_flow.py): it is scheduled once Restate has its command,
+and a flow then stores the row. Its Pickup object holds a timer for its first attempt, and asks for an attempt when
+it comes (POST /flows/pickups/{id}/attempt). While the row is still pending after one, the object times the
 next at the later of the row's first attempt and its retry (or lease). Nothing scans for due rows.
 
 Timing. ESPN counts a transaction for the day it is made only before that day's
@@ -612,7 +612,7 @@ class ScheduledPickupService:
             scoring_period_id=day, nba_date=nba_date, not_before_at=window.not_before_at,
             deadline_at=window.deadline_at, made_by_autopilot=by_autopilot, start_over_idle=req.start_over_idle,
         )
-        # The Pickup object stores the row and times its attempts
+        # Once Restate has it, it is scheduled: the flow stores the row and times its attempts
         from services.steps import pickup_flow
         stored = await pickup_flow.schedule(SchedulePickup(user_id=team.user_id, team_id=team.team_id, **fields),
                                             before_send)
@@ -664,7 +664,7 @@ class ScheduledPickupService:
             # Dime's cancel_pickup chip: checked to be this very pickup before anything changes
             from services.dime.steering import for_apply
             chip = await for_apply(proposal_id, team.user_id, team.team_id, "cancel_pickup", pickup_id=pickup_id)
-        # Its Pickup object cancels it, and drops its timer
+        # The flow cancels it, after everything the team asked for before, and drops its timer
         from services.steps import pickup_flow
         outcome, stored = await pickup_flow.cancel(team.team_id, pickup_id)
         if outcome == "not_found" or stored is None:

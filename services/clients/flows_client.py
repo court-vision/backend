@@ -26,7 +26,6 @@ running it). When Restate can't be reached, answers an error or a body that isn'
 answer, or doesn't answer in time, the call raises FlowsUnavailable (503 FLOWS_UNAVAILABLE), and the
 command settles what happened itself:
 
-- A pickup (services/steps/pickup_flow.py) leaves a cancelled row under its id, which a late write finds.
 - A lane or an ask (services/steps/lane_flow.py, services/steps/ask_flow.py) carries `good_until`, the moment its
   caller stops waiting. Its step does nothing after that, so once it has passed (`wait_out`) the
   database says for good whether it got in.
@@ -40,19 +39,26 @@ longer): nothing was taken.
 `send` is a command nobody waits on: a hint that something an object waits for has changed. One that
 is lost costs time, never the work: the object's own timer comes round later.
 
+`hand_over` is how every command is to go (so far the pickups do): once Restate has the command it will be
+carried out, whatever goes down in between, so that is the yes its caller gives. It waits ANSWER_SECONDS more
+for what came of it, which shows a refusal while the person is still looking and lets the read that follows
+find the row. No answer by then changes nothing. Nobody settles anything afterwards: what Restate never took
+never happens, and a send that broke off is sent again with its key, which Restate knows.
+
 With no RESTATE_INGRESS_URL the command's step runs right here, in a development environment only
-(`run`): the row is written, and nothing times it. On Railway that is an outage (FlowsUnavailable).
+(`run`, `hand_over`): the row is written, and nothing times it. On Railway that is an outage (FlowsUnavailable).
 """
 
 from __future__ import annotations
 
 import asyncio
 import time
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
-from typing import Awaitable, Callable, Optional
+from typing import Awaitable, Callable, Literal, Optional
 
 import httpx  # noqa: TID251 Restate's client
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from cv_core import flows
 from cv_core.flows import Command, Message
@@ -65,6 +71,8 @@ log = get_logger("flows_client")
 PAUSES = (0.5, 1.0, 2.0, 3.0, 3.0)     # before each send of a call after the first, all with its idempotency key
 HINT_SENDS = 3                         # of a `send`, one after the other: a hint isn't worth waiting for
 CONNECT_SECONDS = 3.0
+ANSWER_SECONDS = 2.0                   # how long `hand_over` waits for what came of a command that Restate has
+NOTHING_SAVED = "The scheduler can't be reached right now, so nothing was saved. Try again in a minute."
 STEP_MARGIN = timedelta(seconds=2)     # a step checks `good_until` this long before its caller gives up
 
 _client: Optional[httpx.AsyncClient] = None
@@ -86,6 +94,21 @@ def in_time(good_until: Optional[datetime]) -> None:
     database can outlast the caller, who has then been told it didn't happen. Raises TooLate."""
     if good_until is not None and datetime.now(timezone.utc) > good_until:
         raise TooLate()
+
+
+@dataclass(frozen=True)
+class HandedOver[Out: Message]:
+    """A command that Restate has, and so will be carried out."""
+
+    answer: Optional[Out]       # what came of it. None: it hasn't yet
+    again: bool = False         # somebody else's command under the same idempotency key got there first, and this one counts for nothing
+
+
+class _Accepted(BaseModel):
+    """What Restate's ingress says when it has saved a command."""
+
+    invocationId: str
+    status: Literal["Accepted", "PreviouslyAccepted"]
 
 
 def _untaken() -> FlowsUnavailable:
@@ -124,11 +147,84 @@ async def run[In: Message, Out: Message](command: Command[In, Out], key: str | i
     """`call`, or with no Restate in a development environment, the command's own `step` here."""
     if settings.restate_ingress_url:
         return await call(command, key, message, idempotency_key=idempotency_key)
+    return await _here(command, key, step)
+
+
+async def _here[Out: Message](command: Command, key: str | int, step: Callable[[], Awaitable[Out]]) -> Out:
     if settings.environment != "development":
         log.error("flows_not_configured", obj=command.object, key=str(key), handler=command.handler)
         raise _untaken()
     log.warning("flows_step_run_here", obj=command.object, key=str(key), handler=command.handler)
     return await step()
+
+
+async def hand_over[In: Message, Out: Message](command: Command[In, Out], key: str | int, message: In, *, idempotency_key: str,
+                                               step: Callable[[], Awaitable[Out]]) -> HandedOver[Out]:
+    """Have `command` carried out, and say what came of it if that is known within a moment. Raises FlowsUnavailable when
+    Restate didn't take it, or the flow ended without doing it: it won't happen then. (`maybe_taken`: no send was answered
+    and one may have got there all the same.)"""
+    if not settings.restate_ingress_url:
+        return HandedOver(await _here(command, key, step))
+    about = dict(obj=command.object, key=str(key), handler=command.handler)
+    sent = _request(command, key, message, idempotency_key, wait=False)
+    last, maybe_taken = "", False
+    gives_up = time.monotonic() + settings.restate_timeout_seconds
+    for n, pause in enumerate((0.0, *PAUSES), start=1):
+        if gives_up - time.monotonic() <= pause:
+            break
+        await asyncio.sleep(pause)  # noqa: TID251 before asking Restate again, within its caller's time
+        try:
+            resp = await _http().post(sent.url, content=sent.body, headers=sent.headers,
+                                      timeout=min(CONNECT_SECONDS, gives_up - time.monotonic()))
+        except httpx.HTTPError as exc:
+            last = f"{type(exc).__name__}: {exc}"
+            maybe_taken = maybe_taken or not isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
+            log.warning("flows_command_unanswered", **about, send=n, error=last)
+            continue
+        last = f"{resp.status_code}: {resp.text[:300]}"
+        if resp.status_code < 300:
+            try:
+                taken = _Accepted.model_validate_json(resp.content)
+            except ValidationError:
+                break       # whatever said this, it isn't Restate
+            if taken.status == "PreviouslyAccepted" and not maybe_taken:
+                log.info("flows_command_known", **about, invocation=taken.invocationId)
+                return HandedOver(None, again=True)
+            return HandedOver(await _came_to(command, key, taken.invocationId))
+        if resp.status_code not in (502, 503, 504):
+            break           # 404: no such handler, yet or any longer
+        log.warning("flows_command_unanswered", **about, send=n, error=last)
+    log.error("flows_command_not_taken", **about, maybe_taken=maybe_taken, error=last)
+    failed = FlowsUnavailable(data={"handler": f"{command.object}.{command.handler}"},
+                              message=None if maybe_taken else NOTHING_SAVED)
+    failed.maybe_taken = maybe_taken
+    raise failed
+
+
+async def _came_to[Out: Message](command: Command[Message, Out], key: str | int, invocation: str) -> Optional[Out]:
+    """The answer of a command that Restate has, or None when there is none within ANSWER_SECONDS. Raises FlowsUnavailable
+    when the flow ended with an error (it refused the signature, or was stopped by hand): nothing will come of it."""
+    about = dict(obj=command.object, key=str(key), handler=command.handler, invocation=invocation)
+    try:
+        resp = await _http().get(f"{(settings.restate_ingress_url or '').rstrip('/')}/restate/attach/{invocation}",
+                                 timeout=ANSWER_SECONDS)
+    except httpx.HTTPError as exc:
+        log.warning("flows_command_still_on_its_way", **about, error=type(exc).__name__)
+        return None
+    if resp.status_code < 300:
+        try:
+            return command.answers.model_validate_json(resp.content)
+        except ValidationError as exc:      # it is done, in the words of another build
+            log.error("flows_answer_unusable", **about, error=str(exc.errors(include_url=False))[:600])
+            return None
+    said = f"{resp.status_code}: {resp.text[:300]}"
+    if resp.status_code in (404, 502, 503, 504):        # the ingress itself: the command is where it was
+        log.warning("flows_command_still_on_its_way", **about, error=said)
+        return None
+    log.error("flows_command_failed", **about, error=said)
+    failed = FlowsUnavailable(data={"handler": f"{command.object}.{command.handler}"}, message=NOTHING_SAVED)
+    failed.maybe_taken = False
+    raise failed
 
 
 async def send(command: Command, key: str | int, message: Message, *, idempotency_key: str) -> bool:

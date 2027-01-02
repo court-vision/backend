@@ -2,10 +2,11 @@
 Integration: the Pickup object's step functions against the real schema.
 
 The write step is an upsert by the id the backend took from the sequence, so a rerun returns the row
-it stored. A command whose answer was lost is settled under that id, so the write and the settle can't
-both win. An attempt claims the row by its id.
+it stored. What it refuses it keeps as a failed row. A command whose process died is settled under that id, so
+the write and the settle can't both win. An attempt claims the row by its id.
 """
 
+import asyncio
 import json
 from datetime import date, datetime, timedelta, timezone
 
@@ -55,20 +56,42 @@ def test_a_stored_row_is_claimed_by_its_attempt(user, team):
     assert pickup_flow.due_at(claimed) == NOW + pickups.LEASE
 
 
-def test_the_write_step_is_an_upsert_by_id_and_refuses_a_second_pending_pickup(user, team):
+def test_the_write_step_is_an_upsert_by_id_and_keeps_a_second_pending_pickup_as_failed(user, team):
     pickup_id = pickup_flow._next_id()
     first = pickup_flow._store(pickup_id, _req(user, team), NOW)
     again = pickup_flow._store(pickup_id, _req(user, team, add_name="changed"), NOW + timedelta(seconds=5))
     assert again.id == first.id and again.add_name == "Victor Wembanyama"     # a rerun returns what it stored
     assert ScheduledPickup.select().where(ScheduledPickup.add_player_id == WEMBY).count() == 1
-    with pytest.raises(pickups.ScheduledPickupDuplicate):                     # one pending row per team and player
-        pickup_flow._store(pickup_flow._next_id(), _req(user, team), NOW)
+    assert pickup_flow._asked(team.team_id, WEMBY) == (1, True)
+    second = pickup_flow._next_id()
+    refused = pickup_flow._store(second, _req(user, team), NOW)               # one pending row per team and player
+    assert (refused.id, refused.status, refused.reason, refused.detail) == (
+        second, "failed", "duplicate", "he was already scheduled")
+    assert pickup_flow._store(second, _req(user, team), NOW).status == "failed"           # and a rerun says so again
+    pickups._cancel_pickup(team.team_id, pickup_id, NOW)
+    assert pickup_flow._asked(team.team_id, WEMBY) == (2, False)              # so he can be scheduled under a key of its own
     nxt = pickup_flow._next_id()
     assert nxt > pickup_id
     plain = ScheduledPickup.create(user=user.user_id, team=team.team_id, add_player_id=6450, add_name="Kawhi Leonard",
                                    scoring_period_id=62, nba_date=DAY, not_before_at=NOW, created_at=NOW,
                                    updated_at=NOW)
     assert plain.id > nxt                                                     # the sequence is shared
+
+
+def test_the_step_answers_and_tells_what_it_refused(user, team, monkeypatch):
+    told = []
+
+    async def pickup_result(result):
+        told.append((result.pickup_id, result.outcome, result.reason))
+    monkeypatch.setattr(pickup_flow.flow_emails, "pickup_result", pickup_result)
+    first, second = pickup_flow._next_id(), pickup_flow._next_id()
+    assert asyncio.run(pickup_flow.write(first, _req(user, team))).outcome == "stored"
+    got = asyncio.run(pickup_flow.write(second, _req(user, team)))
+    assert (got.outcome, got.due_at, got.pickup["status"]) == ("duplicate", None, "failed")
+    assert told == [(second, "failed", "he was already scheduled")]
+    gone = _req(user, team, team_id=team.team_id + 1000)
+    got = asyncio.run(pickup_flow.write(pickup_flow._next_id(), gone))
+    assert (got.outcome, got.error.error_code) == ("refused", "TEAM_NOT_FOUND")
 
 
 def test_a_lost_answer_keeps_a_write_that_got_in(user, team):
@@ -103,8 +126,8 @@ def test_the_write_takes_only_ids_handed_out_and_no_lane_holder(user, team):
     StreamLane.create(user=user.user_id, team=team.team_id, holder_player_id=HOLDER, holder_name="Anthony Edwards",
                       original_player_id=HOLDER, original_name="Anthony Edwards", start_period=62, end_period=68,
                       end_date=DAY + timedelta(days=6), next_period=62)
-    with pytest.raises(pickups.ScheduledPickupInvalid):
-        pickup_flow._store(pickup_flow._next_id(), _req(user, team, add_player_id=6450 + 1), NOW)
+    refused = pickup_flow._store(pickup_flow._next_id(), _req(user, team, add_player_id=6450 + 1), NOW)
+    assert (refused.status, refused.reason) == ("failed", "drop_is_lane_holder")
     assert pickup_flow._store(handed, _req(user, team), NOW).id == handed      # a rerun of a stored write still answers
 
 
