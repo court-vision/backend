@@ -182,13 +182,13 @@ type LaneOutcome = Annotated[
     Field(description="What a step did about a team's stream lanes. An answer, never an error, so nothing retries "
                       "a step that gave one."),
     Words({
-        "stored": "start: the lane is in (this call's, or an earlier run of it)",
-        "exists": "start: that spot already has an open lane",
-        "limit": "start: the team has as many open lanes as it may",
-        "changed": "change: done (by this call, or an earlier run of it)",
-        "busy": "change: the lane's pickup is being made right now, so it can't be called off",
-        "ended": "change: the lane had already ended",
-        "not_found": "change: no such lane of this team's",
+        "stored": "take: the lane is in (this call's, or an earlier run of it)",
+        "exists": "take: that spot already has an open lane, so this one is kept as ended",
+        "limit": "take: the team has as many open lanes as it may, so this one is kept as ended",
+        "changed": "update: done (by this call, or an earlier run of it)",
+        "busy": "update: the lane's pickup is being made right now, so it can't be called off",
+        "ended": "update: the lane had already ended",
+        "not_found": "update: no such lane of this team's. take: the team is gone",
         "late": "start, change: the caller had stopped waiting by the time it ran, so nothing was done",
         "looked": "decide: every decision that was due has been made, or put off to a time",
     }),
@@ -206,15 +206,13 @@ class LanePlan(Message):
     """who holds its spot each day, as the backend stores it, passed on unread"""
 
 
-class StartLane(Message):
-    """A stream lane the backend has checked and planned, to store and to decide day by day."""
+class TakeLane(Message):
+    """A stream lane the backend has checked and planned, to have stored and decided day by day. Its key is the team's id."""
 
     lane_id: LaneId
     """the id it will have, taken from the table's sequence before the call"""
     user_id: UserId
     """whose lane it is"""
-    team_id: TeamId
-    """the team it is on"""
     holder_player_id: EspnPlayerId
     """the player whose spot it streams"""
     holder_name: str
@@ -241,17 +239,14 @@ class StartLane(Message):
     """why it was started, when Dime proposed it"""
     detail: Optional[str] = None
     """Dime's own words for that"""
-    good_until: AwareDatetime
-    """when the caller stops waiting: a write that would land later doesn't"""
 
 
-class ChangeLane(Message):
-    """Pause, resume or stop one of the team's stream lanes, or change where its owner hears of it."""
+class UpdateLane(Message):
+    """Pause, resume or stop one of the team's stream lanes, or change where its owner hears of it. Its key is the team's id,
+    so what a team asks for is done in order."""
 
     lane_id: LaneId
     """which lane"""
-    team_id: TeamId
-    """the team the caller owns"""
     status: Optional[LaneStatus] = None
     """what it becomes; none: it stays as it is"""
     notify: Optional[LaneNotify] = None
@@ -264,6 +259,22 @@ class ChangeLane(Message):
     """resuming: the next day it decides"""
     next_decision_at: Optional[AwareDatetime] = None
     """resuming: when that decision is made"""
+
+
+class StartLane(TakeLane):
+    """A lane to store, as it was asked for before TakeLane."""
+
+    team_id: TeamId
+    """the team it is on"""
+    good_until: AwareDatetime
+    """when the caller stops waiting: a write that would land later doesn't"""
+
+
+class ChangeLane(UpdateLane):
+    """A change to a lane, as it was asked for before UpdateLane."""
+
+    team_id: TeamId
+    """the team the caller owns"""
     good_until: AwareDatetime
     """when the caller stops waiting: a change that would land later doesn't"""
 
@@ -305,32 +316,40 @@ type AskOutcome = Annotated[
     Field(description="What a step did about a team's asks. An answer, never an error, so nothing retries a step "
                       "that gave one."),
     Words({
-        "stored": "schedule: the ask is in (this call's, or an earlier run of it)",
+        "stored": "take: the ask is in (this call's, or an earlier run of it)",
         "limit": "schedule: the team has as many asks waiting as it may",
         "cancelled": "cancel: it was waiting, and now it is off (by this call, or an earlier run of it)",
         "closed": "cancel: it had already run or closed",
-        "not_found": "cancel: no such ask of this team's",
+        "not_found": "cancel: no such ask of this team's. take: the team is gone",
         "late": "schedule: the caller had stopped waiting by the time it ran, so nothing was done",
         "looked": "run: the asks that were due have started, closed, or wait for the check-in running now",
     }),
 ]
 
 
-class ScheduleAsk(Message):
-    """Something the user asked Dime to do at a time, checked by the backend, to store and to run then."""
+class TakeAsk(Message):
+    """Something the user asked Dime to do at a time, checked by the backend, to have stored and run then. Its key is the
+    id of the team it is about."""
 
     ask_id: AskId
     """the id it will have, taken from the table's sequence before the call"""
     user_id: UserId
     """who asked"""
-    team_id: TeamId
-    """the team it is about"""
     conversation_id: ConversationId
     """the chat it was asked in"""
     what: str
     """what to do, in the user's words"""
     due_at: AwareDatetime
     """when to do it"""
+    move: Optional[dict[str, Any]] = None
+    """the one move it comes down to, as the backend stores it, passed on unread"""
+
+
+class ScheduleAsk(TakeAsk):
+    """An ask to store, as it was asked for before TakeAsk."""
+
+    team_id: TeamId
+    """the team it is about"""
     good_until: AwareDatetime
     """when the caller stops waiting: a write that would land later doesn't"""
 
@@ -689,16 +708,16 @@ PICKUP_TAKE = Command("Pickups", "take", TakePickup, PickupAnswer,
                       "team's id.")
 PICKUP_CALL_OFF = Command("Pickups", "cancel", CallOffPickup, PickupAnswer,
                           "Call one of the team's pickups off and drop its timer. The key is the team's id.")
-# As they were before the two above, for what is on its way while this is deployed. Nothing sends them any more
-PICKUP_SCHEDULE = Command("Pickup", "schedule", SchedulePickup, PickupAnswer,
-                          "Store the pickup and time its first attempt.")
-PICKUP_CANCEL = Command("Pickup", "cancel", CancelPickup, PickupAnswer, "Call it off and drop its timer.")
-
-LANE_START = Command("Lane", "start", StartLane, LaneAnswer, "Store the lane and time the team's next decision.")
-LANE_CHANGE = Command("Lane", "change", ChangeLane, LaneAnswer,
-                      "Pause, resume or stop a lane, and time what is left. A pause or a stop calls off its pickup.")
-ASK_SCHEDULE = Command("Ask", "schedule", ScheduleAsk, AskAnswer, "Store the ask and time it.")
-ASK_CANCEL = Command("Ask", "cancel", CancelAsk, AskAnswer, "Call the ask off and time what is left.")
+LANE_TAKE = Command("Lane", "take", TakeLane, LaneAnswer,
+                    "Store one of the team's lanes, however long that takes, and time the team's next decision. The key is the "
+                    "team's id.")
+LANE_UPDATE = Command("Lane", "update", UpdateLane, LaneAnswer,
+                      "Pause, resume or stop a lane, however long that takes, and time what is left. A pause or a stop calls off "
+                      "its pickup. The key is the team's id.")
+ASK_TAKE = Command("Ask", "take", TakeAsk, AskAnswer,
+                   "Store one of the team's asks, however long that takes, and have it run at its time. The key is the team's id.")
+ASK_CALL_OFF = Command("Ask", "call_off", CancelAsk, AskAnswer,
+                       "Call one of the team's asks off and time what is left. The key is the team's id.")
 ASK_LOOK = Command("Ask", "look", Look, AskAnswer,
                    "Run the team's asks that are due: its check-in has ended, so the ones that waited for it can go.")
 
@@ -720,6 +739,17 @@ LEAGUE_MOVED = Command("League", "moved", LeagueMoved, Told,
                        "is the league's id.")
 
 # Every command the backend sends, for the contract.
-COMMANDS: tuple[Command, ...] = (PICKUP_TAKE, PICKUP_CALL_OFF, PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE,
-                                 ASK_SCHEDULE, ASK_CANCEL, ASK_LOOK, TEAM_LOOK, CHECKIN_RUN, ACCOUNT_SAVE, CALENDAR_LOOK,
-                                 LEAGUE_OPEN, LEAGUE_MOVED)
+COMMANDS: tuple[Command, ...] = (PICKUP_TAKE, PICKUP_CALL_OFF, LANE_TAKE, LANE_UPDATE, ASK_TAKE, ASK_CALL_OFF, ASK_LOOK,
+                                 TEAM_LOOK, CHECKIN_RUN, ACCOUNT_SAVE, CALENDAR_LOOK, LEAGUE_OPEN, LEAGUE_MOVED)
+
+# Pickups, lanes and asks as they were sent before, for what is on its way while the new ones are deployed. Nothing sends
+# these any more: the flows service lets go of them next, and then they are deleted
+PICKUP_SCHEDULE = Command("Pickup", "schedule", SchedulePickup, PickupAnswer,
+                          "Store the pickup and time its first attempt.")
+PICKUP_CANCEL = Command("Pickup", "cancel", CancelPickup, PickupAnswer, "Call it off and drop its timer.")
+LANE_START = Command("Lane", "start", StartLane, LaneAnswer, "Store the lane and time the team's next decision.")
+LANE_CHANGE = Command("Lane", "change", ChangeLane, LaneAnswer,
+                      "Pause, resume or stop a lane, and time what is left. A pause or a stop calls off its pickup.")
+ASK_SCHEDULE = Command("Ask", "schedule", ScheduleAsk, AskAnswer, "Store the ask and time it.")
+ASK_CANCEL = Command("Ask", "cancel", CancelAsk, AskAnswer, "Call the ask off and time what is left.")
+GOING: tuple[Command, ...] = (PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE, ASK_SCHEDULE, ASK_CANCEL)

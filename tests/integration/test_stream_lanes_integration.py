@@ -26,6 +26,7 @@ from db.models.scheduled_pickups import ScheduledPickup
 from db.models.stream_lanes import StreamLane, StreamLaneEvent, active_lane_holders
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
+from schemas.flows import UpdateLane
 from schemas.stream_lane import StreamLaneUpdateReq
 from services.steps import lane_flow
 from services.moves import scheduled_pickup_service as pickups
@@ -85,16 +86,23 @@ def test_0030_and_0037_are_applied_by_the_chain(integration_db):
 
 
 def _new_lane(user, team, holder, others=(), **kw):
-    return svc._insert_lane(dict(user=user.user_id, team=team.team_id, holder_player_id=holder, holder_name="K",
-                                 original_player_id=holder, original_name="K", start_period=28, end_period=34,
-                                 end_date=date(2026, 11, 22), next_period=28, updated_at=NOW, **kw),
+    return svc._insert_lane({**dict(id=svc._next_lane_id(), user=user.user_id, team=team.team_id, holder_player_id=holder,
+                                    holder_name="K", original_player_id=holder, original_name="K", start_period=28,
+                                    end_period=34, end_date=date(2026, 11, 22), next_period=28, next_decision_at=NOW,
+                                    status="active", created_at=NOW, updated_at=NOW), **kw},
                             dict(action="started"), others)
+
+
+def _kept_as(lane):
+    """How a new lane is kept, and its events."""
+    lane = StreamLane.get_by_id(lane.id)
+    events = [e.action for e in StreamLaneEvent.select().where(StreamLaneEvent.lane == lane.id)]
+    return lane.status, lane.reason, lane.next_decision_at, lane.ended_at, events
 
 
 def test_one_open_lane_per_spot(user, team):
     first = _lane(user, team)
-    with pytest.raises(svc.StreamLaneExists):
-        _new_lane(user, team, HOLDER)
+    assert _kept_as(_new_lane(user, team, HOLDER)) == ("ended", "already_streaming", None, NOW, ["ended"])
     StreamLane.update(status="paused").where(StreamLane.id == first.id).execute()
     with pytest.raises(IntegrityError), db.atomic():
         _lane(user, team)                                          # paused is still open
@@ -108,11 +116,26 @@ def test_one_open_lane_per_spot(user, team):
 def test_four_open_lanes_per_team(user, team):
     for holder in range(1, svc.MAX_LANES + 1):
         _new_lane(user, team, holder)
-    with pytest.raises(svc.StreamLaneLimit):
-        _new_lane(user, team, 99)
-    assert StreamLane.select().count() == svc.MAX_LANES
+    assert _kept_as(_new_lane(user, team, 99)) == ("ended", "too_many_lanes", None, NOW, ["ended"])
+    assert len(svc._open_lanes(team.team_id)) == svc.MAX_LANES
     StreamLane.update(status="ended", ended_at=NOW).where(StreamLane.holder_player_id == 1).execute()
-    _new_lane(user, team, 99)
+    assert _kept_as(_new_lane(user, team, 99)) == ("active", None, NOW, None, ["started"])
+
+
+def test_a_lane_for_a_team_that_is_gone_is_nothing_to_keep(user, team):
+    gone = team.team_id
+    team.delete_instance()
+    assert svc._insert_lane(dict(id=svc._next_lane_id(), team=gone), dict(action="started")) is None
+
+
+def test_how_many_lanes_a_spot_has_had_and_whether_one_streams_it(user, team):
+    assert lane_flow._asked(team.team_id, HOLDER) == (0, False)
+    first = _new_lane(user, team, HOLDER)
+    assert lane_flow._asked(team.team_id, HOLDER) == (1, True)
+    StreamLane.update(holder_player_id=FA).where(StreamLane.id == first.id).execute()      # its first switch was made
+    assert lane_flow._asked(team.team_id, HOLDER) == (1, False) and lane_flow._asked(team.team_id, FA) == (0, True)
+    StreamLane.update(status="ended", ended_at=NOW).where(StreamLane.id == first.id).execute()
+    assert lane_flow._asked(team.team_id, FA) == (0, False)
 
 
 def test_two_starts_at_once_still_stop_at_four(user, team, monkeypatch):
@@ -134,7 +157,7 @@ def test_two_starts_at_once_still_stop_at_four(user, team, monkeypatch):
 
     def start(name, holder):
         try:
-            outcome[name] = _new_lane(user, team, holder).id
+            outcome[name] = _new_lane(user, team, holder).reason
         except Exception as exc:
             outcome[name] = exc
         finally:
@@ -151,8 +174,8 @@ def test_two_starts_at_once_still_stop_at_four(user, team, monkeypatch):
     first.join(5)
     second.join(5)
     assert blocked
-    assert isinstance(outcome["first"], int) and isinstance(outcome["second"], svc.StreamLaneLimit)
-    assert StreamLane.select().count() == svc.MAX_LANES
+    assert outcome == {"first": None, "second": "too_many_lanes"}
+    assert len(svc._open_lanes(team.team_id)) == svc.MAX_LANES
 
 
 @pytest.mark.parametrize("field, value", [("status", "stopped"), ("notify", "sms")])
@@ -299,6 +322,17 @@ def test_a_users_change_fences_out_a_running_decision(user, team):
 
 
 # ---- pickups and the holder ---------------------------------------------------------------------------
+
+
+def test_the_same_change_made_twice_at_once_is_made_once(user, team, monkeypatch):
+    """The flow's step and the one beside it both read the lane as it was."""
+    lane = _lane(user, team, next_decision_at=NOW + timedelta(hours=1))
+    for _ in range(2):
+        assert asyncio.run(svc.StreamLaneService.apply_change(lane, UpdateLane(lane_id=lane.id, status="paused"), NOW)) == []
+    assert _kept_as(lane)[0] == "paused" and _kept_as(lane)[4] == ["paused"]
+    asyncio.run(svc.StreamLaneService.apply_change(lane, UpdateLane(lane_id=lane.id, status="ended"), NOW))
+    with pytest.raises(svc.StreamLaneEnded):
+        asyncio.run(svc.StreamLaneService.apply_change(lane, UpdateLane(lane_id=lane.id, status="paused"), NOW))
 
 
 def test_a_settled_lane_pickup_moves_the_holder_or_records_the_day(user, team):

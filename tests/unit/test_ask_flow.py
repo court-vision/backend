@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from schemas.flows import ASK_CANCEL, ASK_LOOK, ASK_SCHEDULE, AskAnswer, CancelAsk, ScheduleAsk
+from cv_core.errors import NotFoundError
+from schemas.flows import ASK_CALL_OFF, ASK_LOOK, ASK_TAKE, AskAnswer, CancelAsk, ScheduleAsk, TakeAsk
 from services.steps import ask_flow
 from services.clients import flows_client
 from services.dime import asks
@@ -23,10 +24,7 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def req(**kw):
-    base = dict(ask_id=5, user_id=11, team_id=21, conversation_id=31, what="Start Wemby if he plays", due_at=AT,
-                good_until=datetime.now(timezone.utc) + timedelta(seconds=10))
-    return ScheduleAsk(**{**base, **kw})
+ASKED = dict(ask_id=5, user_id=11, conversation_id=31, what="Start Wemby if he plays", due_at=AT)
 
 
 def row(**kw):
@@ -35,18 +33,18 @@ def row(**kw):
 
 @pytest.fixture
 def flow(monkeypatch):
-    f = SimpleNamespace(rows={}, admitted=[], closed=[], calls=[], sent=[], answer=None, waited=[], looks=[], full=False)
+    f = SimpleNamespace(rows={}, admitted=[], closed=[], calls=[], sent=[], answer=None, looks=[], gone=False)
 
     async def get(ask_id, user_id=None):
         return f.rows.get(ask_id)
 
-    async def admit(ask_id, user_id, team_id, conversation_id, what, due_at, now, good_until):
-        if ask_id not in f.rows:
-            if f.full:
-                return None
-            f.admitted.append(ask_id)
-            f.rows[ask_id] = row(id=ask_id, due_at=due_at)
-        return f.rows[ask_id]
+    async def admit(team_id, req, now):
+        if f.gone:
+            return None
+        if req.ask_id not in f.rows:
+            f.admitted.append(req.ask_id)
+            f.rows[req.ask_id] = row(id=req.ask_id, team_id_id=team_id, due_at=req.due_at)
+        return f.rows[req.ask_id]
 
     async def close(ask_id, state, reason, now):
         if f.rows[ask_id].state != asks.PENDING:
@@ -65,26 +63,21 @@ def flow(monkeypatch):
         f.looks.append(team_id)
         return {}
 
-    async def call(command, key, message, *, idempotency_key):
+    async def hand_over(command, key, message, *, idempotency_key, step):
         f.calls.append((command, key, message, idempotency_key))
         if isinstance(f.answer, Exception):
             raise f.answer
-        return f.answer
+        return flows_client.HandedOver(f.answer)
 
     async def send(command, key, message, *, idempotency_key):
         f.sent.append((command, key, idempotency_key))
         return True
 
-    async def wait_out(until):
-        f.waited.append(until)
-
     for name, fn in (("get", get), ("admit", admit), ("close", close), ("next_look", next_look),
                      ("waiting_of", waiting_of), ("run_team", run_team)):
         monkeypatch.setattr(asks, name, fn)
-    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
-    monkeypatch.setattr(flows_client, "call", call)
+    monkeypatch.setattr(flows_client, "hand_over", hand_over)
     monkeypatch.setattr(flows_client, "send", send)
-    monkeypatch.setattr(flows_client, "wait_out", wait_out)
     return f
 
 
@@ -92,47 +85,33 @@ def flow(monkeypatch):
 
 
 @pytest.mark.unit
-def test_an_ask_is_sent_under_its_team_and_read_back(flow):
-    flow.answer, flow.rows = AskAnswer(outcome="stored", due_at=AT), {5: row()}
-    asked = req()
-    assert run(ask_flow.schedule(asked)).id == 5
-    assert flow.calls == [(ASK_SCHEDULE, 21, asked, "ask-5-schedule")] and flow.waited == []
+@pytest.mark.parametrize("answer", [AskAnswer(outcome="stored", due_at=AT), None])
+def test_an_ask_is_saved_once_restate_has_it(flow, answer):
+    flow.answer, asked = answer, TakeAsk(**ASKED, move={"add": {"espn_id": 5104157}})
+    run(ask_flow.schedule(21, asked))
+    assert flow.calls == [(ASK_TAKE, 21, asked, "ask-5")] and flow.rows == {}
 
 
 @pytest.mark.unit
-def test_a_team_with_all_it_may_have_waiting_is_told_so(flow):
-    flow.answer = AskAnswer(outcome="limit", due_at=AT)
-    assert run(ask_flow.schedule(req())) is None
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("answer", [flows_client.FlowsUnavailable(), AskAnswer(outcome="late")])
-def test_an_unanswered_ask_is_read_from_the_database_once_that_is_final(flow, answer):
-    flow.answer, asked = answer, req()
-    with pytest.raises(flows_client.FlowsUnavailable):
-        run(ask_flow.schedule(asked))
-    flow.rows = {5: row()}
-    assert run(ask_flow.schedule(asked)).id == 5 and flow.waited == [asked.good_until] * 2
-
-
-@pytest.mark.unit
-def test_an_ask_restate_never_had_fails_at_once(flow):
-    flow.answer = flows_client._untaken()
-    with pytest.raises(flows_client.FlowsUnavailable):
-        run(ask_flow.schedule(req()))
-    assert flow.waited == []
+@pytest.mark.parametrize("answer, error", [(AskAnswer(outcome="not_found"), NotFoundError),
+                                           (flows_client._untaken(), flows_client.FlowsUnavailable)])
+def test_an_ask_that_is_not_saved(flow, answer, error):
+    flow.answer = answer
+    with pytest.raises(error):
+        run(ask_flow.schedule(21, TakeAsk(**ASKED)))
 
 
 @pytest.mark.unit
 def test_a_cancel_is_restate_s_answer_or_done_here_when_there_is_none(flow):
     flow.answer = AskAnswer(outcome="cancelled")
-    assert run(ask_flow.cancel(21, 5)) is True
-    ((command, key, message, _),) = flow.calls
-    assert (command, key, message) == (ASK_CANCEL, 21, CancelAsk(ask_id=5)) and flow.closed == []
+    assert run(ask_flow.cancel(21, 5)) is True and run(ask_flow.cancel(21, 5)) is True
+    (command, key, message, first), (_, _, _, second) = flow.calls
+    assert (command, key, message) == (ASK_CALL_OFF, 21, CancelAsk(ask_id=5)) and first != second and flow.closed == []
     flow.answer = AskAnswer(outcome="closed")
     assert run(ask_flow.cancel(21, 5)) is False
-    flow.answer, flow.rows = flows_client.FlowsUnavailable(), {5: row()}
-    assert run(ask_flow.cancel(21, 5)) is True and flow.closed == [(5, asks.CANCELLED, "user")]
+    for silence in (flows_client.FlowsUnavailable(), None):
+        flow.answer, flow.rows, flow.closed = silence, {5: row()}, []
+        assert run(ask_flow.cancel(21, 5)) is True and flow.closed == [(5, asks.CANCELLED, "user")]
 
 
 @pytest.mark.unit
@@ -155,19 +134,23 @@ def test_a_check_in_s_end_is_told_only_to_a_team_with_an_ask_that_is_due(flow, m
 
 
 @pytest.mark.unit
-def test_the_store_step_admits_once_and_says_when_to_look(flow):
-    got = run(ask_flow.store(21, req()))
-    assert (got.outcome, got.due_at) == ("stored", AT)
-    late = req(good_until=NOW - timedelta(days=1))
-    assert run(ask_flow.store(21, late)).outcome == "stored" and flow.admitted == [5]    # the step again
+def test_the_write_admits_once_and_says_when_to_look(flow):
+    for _ in range(2):      # the step again
+        got = run(ask_flow.write(21, TakeAsk(**ASKED)))
+        assert (got.outcome, got.due_at) == ("stored", AT) and flow.admitted == [5]
+    assert run(ask_flow.write(24, TakeAsk(**ASKED))).outcome == "not_found"      # the id is another team's
+    flow.gone = True
+    assert run(ask_flow.write(21, TakeAsk(**ASKED))).outcome == "not_found"
 
 
 @pytest.mark.unit
-def test_the_store_step_past_its_caller_or_the_limit_or_for_another_team_stores_nothing(flow):
-    assert run(ask_flow.store(21, req(good_until=NOW - timedelta(days=1)))).outcome == "late"
-    assert run(ask_flow.store(24, req())).outcome == "not_found"
-    flow.full = True
-    assert run(ask_flow.store(21, req())).outcome == "limit" and flow.admitted == []
+def test_what_was_sent_before_the_new_command_still_ends_with_its_caller(flow):
+    """Its caller waited, and then took the database for final."""
+    late = ScheduleAsk(**ASKED, team_id=21, good_until=NOW - timedelta(days=1))
+    assert run(ask_flow.store(21, late)).outcome == "late" and flow.admitted == []
+    in_time = late.model_copy(update={"good_until": datetime.now(timezone.utc) + timedelta(seconds=10)})
+    assert run(ask_flow.store(21, in_time)).outcome == "stored"
+    assert run(ask_flow.store(21, late)).outcome == "stored" and flow.admitted == [5]      # the step again
 
 
 @pytest.mark.unit

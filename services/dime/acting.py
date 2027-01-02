@@ -198,6 +198,29 @@ def _pickup_committed_under(pickup_id: int) -> tuple[Optional[str], Optional[dat
     return capability, approved_at if capability == ASK else None
 
 
+@db_operation("acting.pickup_being_sent")
+def _being_sent(pickup_id: int) -> Optional[tuple[AiProposal, AiCheckin]]:
+    """The chip a pickup of Dime's was sent from, and the check-in that sent it. The chip names the pickup before it goes out
+    (proposals.name_pickup), and its action is written only afterwards: one that is due at once can be made in between."""
+    row = (AiDecision.select(AiDecision, AiProposal, AiCheckin)
+           .join(AiProposal, on=(AiDecision.proposal_id == AiProposal.id), attr="chip")
+           .switch(AiDecision).join(AiCheckin, on=(AiDecision.checkin_id == AiCheckin.id), attr="run")
+           .where((AiProposal.pickup_id == pickup_id) & (AiProposal.kind == proposals.SCHEDULED))
+           .order_by(AiDecision.id.desc()).first())
+    return (row.chip, row.run) if row is not None else None
+
+
+async def _committed_under(pickup_id: int) -> tuple[Optional[str], Optional[datetime]]:
+    """`_pickup_committed_under`, also while the pickup's action isn't written yet: then as it will be written."""
+    under, approved_at = await _pickup_committed_under(pickup_id)
+    sending = await _being_sent(pickup_id) if under is None else None
+    if sending is None:
+        return under, approved_at
+    chip, checkin = sending
+    approved_at = await _approval(checkin, chip)
+    return _under(checkin, chip, approved=approved_at is not None), approved_at
+
+
 @db_operation("acting.record")
 def _record(**fields: Any) -> Optional[AutopilotAction]:
     """The action, or None when another decision recorded this proposal first. Anything else the table refuses is raised."""
@@ -407,7 +430,7 @@ async def pickup_block(team_id: int, user_id: int, pickup_id: Optional[int] = No
     if not settings.ai_enabled or not settings.autopilot_enabled:
         return P_OFF, "Dime is switched off on the server"
     autopilot = await _autopilot_row(team_id)
-    row, approved_at = await _pickup_committed_under(pickup_id) if pickup_id is not None else (None, None)
+    row, approved_at = await _committed_under(pickup_id) if pickup_id is not None else (None, None)
     if approved_at is not None:
         if _paused_since(autopilot, _aware(approved_at)):
             return P_PAUSED, "Dime was paused on this team after you approved the move"
@@ -426,7 +449,7 @@ async def pickup_block(team_id: int, user_id: int, pickup_id: Optional[int] = No
 
 async def approved_as_is(pickup_id: int) -> bool:
     """Whether the user approved this very pickup on their ask: it is then made as they read it or not at all."""
-    return (await _pickup_committed_under(pickup_id))[0] == ASK
+    return (await _committed_under(pickup_id))[0] == ASK
 
 
 # ------------------------------- the send ------------------------------- #
@@ -588,13 +611,17 @@ def _lock(team_id: int) -> asyncio.Lock:
     return _locks.setdefault(team_id, asyncio.Lock())
 
 
+def _under(checkin: AiCheckin, row: AiProposal, *, approved: bool) -> str:
+    """What a move counts under: the automation it is for, or `ASK` for the one the user approved."""
+    return ASK if approved else autonomy.primary(
+        autonomy.rows_of(row, event=autonomy.is_event(getattr(checkin, "kind", None))))
+
+
 def _entry(checkin: AiCheckin, user_id: int, decision_id: int, row: AiProposal, now: datetime, *,
            approved: bool) -> dict[str, Any]:
     """An action's row, without what became of the move. `approved`: it is the move the user approved."""
-    event = autonomy.is_event(getattr(checkin, "kind", None))
-    under = ASK if approved else autonomy.primary(autonomy.rows_of(row, event=event))
     return dict(team_id=checkin.team_id_id, user_id=user_id, checkin_id=checkin.id, decision_id=decision_id,
-                proposal_id=row.id, capability=under, kind=row.kind,
+                proposal_id=row.id, capability=_under(checkin, row, approved=approved), kind=row.kind,
                 nba_date=row.nba_date, adds=autonomy.adds_of(row), created_at=now)
 
 
@@ -630,10 +657,13 @@ async def _became(row: AiProposal) -> Optional[Verdict]:
     return Verdict(autonomy.AI, FAILED, "error", "Something went wrong sending it; left as a chip for the user", write.id)
 
 
-async def settle_cut_off(checkin: AiCheckin) -> None:
+async def settle_cut_off(checkin: AiCheckin, only: Optional[int] = None) -> None:
     """Record the adds and drops a check-in's cut-off run was sending, so that the caps count them and
-    its next run doesn't make them again. Raises when it can't tell: the check-in must not go on then."""
+    its next run doesn't make them again; with `only`, that chip's. Raises when it can't tell: the check-in must not go
+    on then."""
     for decision_id, row in await _unrecorded(checkin.id):
+        if only is not None and row.id != only:
+            continue
         verdict = await _became(row)
         if verdict is None or verdict.outcome is None:
             continue
@@ -644,10 +674,11 @@ async def settle_cut_off(checkin: AiCheckin) -> None:
                     outcome=verdict.outcome, rule=verdict.rule, audit_id=verdict.audit_id, checkin_id=checkin.id)
 
 
-async def _settle_ours(checkin: AiCheckin) -> None:
-    """`settle_cut_off` by the run that is being cut off. When it can't tell, a next run asks again."""
+async def _settle_ours(checkin: AiCheckin, proposal_id: int) -> None:
+    """`settle_cut_off` by the run that is being cut off, of the chip it was sending. When it can't tell, a next run asks
+    again."""
     try:
-        await settle_cut_off(checkin)
+        await settle_cut_off(checkin, only=proposal_id)
     except Exception:
         log.exception("autopilot_cut_off_unsettled", team_id=checkin.team_id_id, checkin_id=checkin.id)
 
@@ -707,7 +738,7 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
             log.warning("autopilot_run_taken_over", team_id=team_id, proposal_id=row.id, checkin_id=checkin.id)
             return Verdict(ai, message="This check-in was started again, so nothing was sent")
         except asyncio.CancelledError:  # the check-in is out of time, or we are stopping, and the move may be on its way
-            await asyncio.shield(_settle_ours(checkin))
+            await asyncio.shield(_settle_ours(checkin, row.id))
             raise
         except Exception as exc:
             from services.moves.move_door import RosterWriteUnknown
@@ -716,6 +747,10 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
             unknown = isinstance(exc, RosterWriteUnknown) or (isinstance(exc, FlowsUnavailable) and exc.maybe_taken)
             named = await _proposal(row.id) if unknown else None
             verdict = await _became(named) if named is not None else None
+            if unknown and row.kind == proposals.LANE and (row.action or {}).get("op") == "start":
+                # Nothing says yet whether Restate has it: a chip the user sends too starts no second lane on the spot
+                verdict = Verdict(ai, SENT, R_UNCONFIRMED, "Sent by Dime: a stream lane, but the scheduler didn't confirm it. If "
+                                  "your lanes don't show it, the chip is still yours to send")
             if verdict is None:
                 outcome, rule, message = _classify(exc)
                 if outcome == FAILED and rule == "error":

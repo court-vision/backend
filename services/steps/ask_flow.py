@@ -3,8 +3,8 @@ What the user asks Dime to do at a time, as a durable flow on Restate (Backboard
 the Ask object, keyed by the team, since a team's asks run one at a time.
 
     Dime     schedule_ask                        services/dime/asks.py checks what is asked
-    backend  ->  Restate  Ask/{team}/schedule    `schedule` (or `cancel`)
-    flows    ->  backend  /flows/asks/{team}/store       `store`: the row, under its id
+    backend  ->  Restate  Ask/{team}/take        `schedule` (or `cancel`)
+    flows    ->  backend  /flows/asks/{team}/write       `write`: the row, under its id
     flows:   a timer for the team's next ask, held by Restate
     flows    ->  backend  /flows/asks/{team}/run         `run`, at that time: the asks that are due
 
@@ -13,20 +13,19 @@ An ask whose team has a check-in running waits for it. The check-in, an ask's ow
 Ask/{team}/look. The object's own timer stands at the check-in's stale time meanwhile, so a check-in that no
 run brings to its end, or a word that was lost, costs minutes and never the ask.
 
-A command whose answer never comes back: `schedule` waits out its `good_until`, and then the database says
-whether the ask got in; `cancel` closes the ask in the database directly, and the object's timer finds it
-closed.
+An ask is saved once Restate has it (James, 2027-01-02, as for a pickup: see services/steps/pickup_flow.py): the flow
+tries the write until the backend answers it. A cancel goes the same way, and closes the ask in the database directly
+too when no answer comes within a moment: the object's timer then finds it closed.
 """
 
 from __future__ import annotations
 
 import uuid
 from datetime import datetime, timezone
-from typing import Optional
 
+from cv_core.errors import NotFoundError
 from cv_core.logging import get_logger
-from db.models.autopilot import AiAsk
-from schemas.flows import ASK_CANCEL, ASK_LOOK, ASK_SCHEDULE, AskAnswer, AskOutcome, CancelAsk, Look, ScheduleAsk
+from schemas.flows import ASK_CALL_OFF, ASK_LOOK, ASK_TAKE, AskAnswer, AskOutcome, CancelAsk, Look, ScheduleAsk, TakeAsk
 from services.clients import flows_client
 from services.dime import asks
 
@@ -36,37 +35,26 @@ log = get_logger("ask_flow")
 # ------------------------------- commands (the backend -> Restate) ------------------------------- #
 
 
-async def schedule(req: ScheduleAsk) -> Optional[AiAsk]:
-    """Store a checked ask through the Ask object, and return it; None when the team has as many waiting
-    as it may. Raises FlowsUnavailable when no answer came and the ask isn't stored (it never will be)."""
-    try:
-        got = await flows_client.run(ASK_SCHEDULE, req.team_id, req, step=lambda: store(req.team_id, req),
-                                     idempotency_key=f"ask-{req.ask_id}-schedule")
-        if got.outcome == "limit":
-            return None
-        if got.outcome != "stored":
-            raise flows_client.FlowsUnavailable()
-    except flows_client.FlowsUnavailable as exc:
-        if not exc.maybe_taken:
-            raise
-        await flows_client.wait_out(req.good_until)
-        row = await asks.get(req.ask_id)
-        log.warning("ai_ask_schedule_unanswered", ask_id=req.ask_id, team_id=req.team_id, kept=row is not None)
-        if row is None:
-            raise
-        return row
-    return await asks.get(req.ask_id)
+async def schedule(team_id: int, req: TakeAsk) -> None:
+    """Have a checked ask stored and run at its time. Raises FlowsUnavailable when Restate didn't take it, and NotFoundError
+    when the team is gone."""
+    sent = await flows_client.hand_over(ASK_TAKE, team_id, req, idempotency_key=f"ask-{req.ask_id}",
+                                        step=lambda: write(team_id, req))
+    if sent.answer is not None and sent.answer.outcome != "stored":
+        raise NotFoundError("TEAM_NOT_FOUND", "That team isn't in Court Vision any more")
 
 
 async def cancel(team_id: int, ask_id: int) -> bool:
     """Call a waiting ask off. False when it had already run or closed."""
+    req = CancelAsk(ask_id=ask_id)
     try:
-        got = await flows_client.run(ASK_CANCEL, team_id, CancelAsk(ask_id=ask_id),
-                                     step=lambda: cancel_step(team_id, CancelAsk(ask_id=ask_id)),
-                                     idempotency_key=f"ask-{ask_id}-cancel-{uuid.uuid4()}")
+        got = (await flows_client.hand_over(ASK_CALL_OFF, team_id, req, step=lambda: cancel_step(team_id, req),
+                                            idempotency_key=f"cancel-{ask_id}-{uuid.uuid4()}")).answer
     except flows_client.FlowsUnavailable:
+        got = None
+    if got is None:
         log.warning("ai_ask_cancel_unanswered", ask_id=ask_id, team_id=team_id)
-        got = await cancel_step(team_id, CancelAsk(ask_id=ask_id))
+        got = await cancel_step(team_id, req)
     return got.outcome == "cancelled"
 
 
@@ -88,18 +76,12 @@ async def _answer(outcome: AskOutcome, team_id: int) -> AskAnswer:
     return AskAnswer(outcome=outcome, due_at=await asks.next_look(team_id, datetime.now(timezone.utc)))
 
 
-async def store(team_id: int, req: ScheduleAsk) -> AskAnswer:
-    now = datetime.now(timezone.utc)
-    if req.team_id != team_id:
+async def write(team_id: int, req: TakeAsk) -> AskAnswer:
+    row = await asks.admit(team_id, req, datetime.now(timezone.utc))
+    if row is None or row.team_id_id != team_id:
+        log.error("ai_ask_not_stored", team_id=team_id, ask_id=req.ask_id, why="team_gone" if row is None else "id_taken")
         return await _answer("not_found", team_id)
-    if now > req.good_until and await asks.get(req.ask_id) is None:
-        return await _answer("late", team_id)
-    try:
-        row = await asks.admit(req.ask_id, req.user_id, team_id, req.conversation_id, req.what, req.due_at, now,
-                               req.good_until)
-    except flows_client.TooLate:
-        return await _answer("late", team_id)
-    return await _answer("stored" if row is not None else "limit", team_id)
+    return await _answer("stored", team_id)
 
 
 async def cancel_step(team_id: int, req: CancelAsk) -> AskAnswer:
@@ -114,3 +96,11 @@ async def cancel_step(team_id: int, req: CancelAsk) -> AskAnswer:
 async def run(team_id: int) -> AskAnswer:
     await asks.run_team(team_id)
     return await _answer("looked", team_id)
+
+
+async def store(team_id: int, req: ScheduleAsk) -> AskAnswer:
+    """`write` as it was before TakeAsk, for what is on its way while that is deployed: its caller waited, and took an ask
+    that wasn't stored by its `good_until` for one that never would be."""
+    if datetime.now(timezone.utc) > req.good_until and await asks.get(req.ask_id) is None:
+        return await _answer("late", team_id)
+    return await write(team_id, req)

@@ -39,20 +39,22 @@ def token(monkeypatch):
 AUTH = {"Authorization": "Bearer pipe-token"}
 FLOWS = "/v1/internal/flows"
 UNTIL = "2026-12-23T20:00:13+00:00"
-START = {"lane_id": 7, "user_id": 11, "team_id": 21, "holder_player_id": WEMBY, "holder_name": "Victor Wembanyama",
-         "start_period": 64, "start_date": "2026-12-23", "end_period": 69, "end_date": "2026-12-27",
-         "first_decision_at": "2026-12-23T20:00:00+00:00", "notify": "email", "projection": {}, "others": [],
-         "good_until": UNTIL}
-CHANGE = {"lane_id": 7, "team_id": 21, "status": "paused", "good_until": UNTIL}
-ASK = {"ask_id": 5, "user_id": 11, "team_id": 21, "conversation_id": 31, "what": "Start Wemby if he plays",
-       "due_at": "2026-12-23T23:30:00+00:00", "good_until": UNTIL}
+LANE = {"lane_id": 7, "user_id": 11, "holder_player_id": WEMBY, "holder_name": "Victor Wembanyama",
+        "start_period": 64, "start_date": "2026-12-23", "end_period": 69, "end_date": "2026-12-27",
+        "first_decision_at": "2026-12-23T20:00:00+00:00", "notify": "email", "projection": {}, "others": []}
+PAUSE = {"lane_id": 7, "status": "paused"}
+ASK = {"ask_id": 5, "user_id": 11, "conversation_id": 31, "what": "Start Wemby if he plays",
+       "due_at": "2026-12-23T23:30:00+00:00"}
+BEFORE = {"team_id": 21, "good_until": UNTIL}       # what the three carried before, while a caller still waited
 SCRATCH = {"player_id": 1641705, "game_date": "2026-12-22", "verdict": "out", "previous_verdict": "available",
            "changed_at": "2026-12-22T22:40:00+00:00"}
 HEARD = {"verdicts": [{"player_id": 1641705, "game_date": "2026-12-22"}], "news": [40]}
 SAVE = {"kind": "team", "team_id": 21, "values": {"lineup_alerts_enabled": True}, "good_until": UNTIL}
 STEPS = [("pickups/41/write", WRITE), ("pickups/41/cancel", {"team_id": 21}), ("pickups/41/attempt", {}),
-         ("lanes/21/start", START), ("lanes/21/change", CHANGE), ("lanes/21/decide", {}),
-         ("asks/21/store", ASK), ("asks/21/cancel", {"ask_id": 5}), ("asks/21/run", {}), ("questions/redact", {}),
+         ("lanes/21/write", LANE), ("lanes/21/update", PAUSE), ("lanes/21/decide", {}),
+         ("asks/21/write", ASK), ("asks/21/cancel", {"ask_id": 5}), ("asks/21/run", {}),
+         ("lanes/21/start", {**LANE, **BEFORE}), ("lanes/21/change", {**PAUSE, **BEFORE}), ("asks/21/store", {**ASK, **BEFORE}),
+         ("questions/redact", {}),
          ("checkins/7/run", {"reservation_id": 55}), ("facts", {**HEARD, "schedule_moved": True}),
          ("timers", {}), ("late-scratches/answer", SCRATCH), ("teams/21/look", HEARD), ("accounts/11/save", SAVE)]
 
@@ -110,14 +112,15 @@ def test_the_lane_and_ask_steps_reach_theirs_with_the_team_and_answer_the_next_l
             return answer
         return ran
     looked = LaneAnswer(outcome="looked", due_at=DUE, timed=[{"pickup_id": 41, "due_at": DUE}], dropped=[])
-    for name in ("start_step", "change_step", "decide"):
+    for name in ("write", "update_step", "decide", "start_step", "change_step"):
         monkeypatch.setattr(lane_flow, name, step(name, looked))
-    for name in ("store", "cancel_step", "run"):
+    for name in ("write", "cancel_step", "run", "store"):
         monkeypatch.setattr(ask_flow, name, step(name, AskAnswer(outcome="looked", due_at=DUE)))
-    answers = [client.post(f"{FLOWS}/{path}", json=body, headers=AUTH) for path, body in STEPS[3:9]]
-    assert [r.status_code for r in answers] == [200] * 6
-    assert seen == [("start_step", 21, "StartLane"), ("change_step", 21, "ChangeLane"), ("decide", 21),
-                    ("store", 21, "ScheduleAsk"), ("cancel_step", 21, "CancelAsk"), ("run", 21)]
+    answers = [client.post(f"{FLOWS}/{path}", json=body, headers=AUTH) for path, body in STEPS[3:12]]
+    assert [r.status_code for r in answers] == [200] * 9
+    assert seen == [("write", 21, "TakeLane"), ("update_step", 21, "UpdateLane"), ("decide", 21),
+                    ("write", 21, "TakeAsk"), ("cancel_step", 21, "CancelAsk"), ("run", 21),
+                    ("start_step", 21, "StartLane"), ("change_step", 21, "ChangeLane"), ("store", 21, "ScheduleAsk")]
     lane, ask = answers[2].json()["data"], answers[5].json()["data"]
     assert lane["due_at"].startswith("2026-12-22T22:00:00") and lane["timed"][0]["pickup_id"] == 41
     assert ask["outcome"] == "looked" and ask["due_at"].startswith("2026-12-22T22:00:00")

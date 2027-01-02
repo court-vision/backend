@@ -18,7 +18,7 @@ from db.models.scheduled_pickups import ScheduledPickup
 from db.models.stream_lanes import StreamLane, StreamLaneEvent
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from schemas.flows import ChangeLane, LanePlan, StartLane
+from schemas.flows import LanePlan, StartLane, TakeLane, UpdateLane
 from services.steps import flow_timers, lane_flow, pickup_flow
 from services.clients import flows_client
 from services.moves import scheduled_pickup_service as pickups
@@ -109,30 +109,26 @@ def test_the_timers_are_the_waiting_pickups_and_each_teams_soonest_lane_and_ask(
 # ---- the Lane object's steps --------------------------------------------------------------------
 
 
-def _start(user, team, **kw):
+def _take(user, **kw):
     now = _now()
-    fields = dict(lane_id=lanes._next_lane_id(), user_id=user.user_id, team_id=team.team_id, holder_player_id=HOLDER,
+    fields = dict(lane_id=lanes._next_lane_id(), user_id=user.user_id, holder_player_id=HOLDER,
                   holder_name="Anthony Edwards", holder_team="MIN", start_period=64, end_period=70, start_date=DAY,
                   end_date=DAY + timedelta(days=6), first_decision_at=now + timedelta(hours=1), notify="email",
-                  projection=PROJECTION, reason=None, detail=None, others=[],
-                  good_until=now + timedelta(seconds=13))
-    return StartLane(**{**fields, **kw})
-
-
-def _change(team, lane_id, **kw):
-    return ChangeLane(**{**dict(lane_id=lane_id, team_id=team.team_id, good_until=_now() + timedelta(seconds=13)), **kw})
+                  projection=PROJECTION, reason=None, detail=None, others=[])
+    return TakeLane(**{**fields, **kw})
 
 
 def test_a_start_stores_the_lane_once_and_says_when_its_first_decision_is_due(user, team):
     first = _lane(user, team, _now() + timedelta(hours=9), holder=OTHER)
-    req = _start(user, team, others=[LanePlan(lane_id=first.id, attempts=0, projection={"lanes": 2})])
+    req = _take(user, others=[LanePlan(lane_id=first.id, attempts=0, projection={"lanes": 2})])
     for _ in range(2):
-        got = run(lane_flow.start_step(team.team_id, req))
+        got = run(lane_flow.write(team.team_id, req))
         assert (got.outcome, got.due_at, got.timed, got.lane["id"]) == ("stored", req.first_decision_at, [], req.lane_id)
     assert StreamLaneEvent.select().where(StreamLaneEvent.lane == req.lane_id).count() == 1
     assert StreamLane.get_by_id(first.id).projection == {"lanes": 2}
-    assert run(lane_flow.start_step(team.team_id, _start(user, team))).outcome == "exists"
-    late = _start(user, team, holder_player_id=99, good_until=_now() - timedelta(seconds=1))
+    refused = run(lane_flow.write(team.team_id, _take(user)))       # the spot again: kept as ended, for its owner to see
+    assert (refused.outcome, refused.lane["status"], refused.due_at) == ("exists", "ended", req.first_decision_at)
+    late = StartLane(**_take(user, holder_player_id=99).model_dump(), team_id=team.team_id, good_until=_now() - timedelta(seconds=1))
     assert run(lane_flow.start_step(team.team_id, late)).outcome == "late"
     assert StreamLane.get_or_none(StreamLane.id == late.lane_id) is None
 
@@ -144,11 +140,11 @@ def test_a_pause_cancels_the_lanes_pickup_names_it_and_says_what_is_left(user, t
     pickup = _pickup(user, team, now + timedelta(hours=2), lane_id=paused.id)
     waiting = _pickup(user, team, now + timedelta(hours=4), add=77, lane_id=kept.id)
     for dropped in ([pickup.id], []):              # the second time the step finds the lane already paused
-        got = run(lane_flow.change_step(team.team_id, _change(team, paused.id, status="paused")))
+        got = run(lane_flow.update_step(team.team_id, UpdateLane(lane_id=paused.id, status="paused")))
         assert (got.outcome, got.due_at, got.dropped) == ("changed", kept.next_decision_at, dropped)
         assert [(t.pickup_id, t.due_at) for t in got.timed] == [(waiting.id, now + timedelta(hours=4))]
     assert ScheduledPickup.get_by_id(pickup.id).status == "cancelled"
-    assert run(lane_flow.change_step(team.team_id + 1000, _change(team, paused.id, status="paused"))).outcome == "not_found"
+    assert run(lane_flow.update_step(team.team_id + 1000, UpdateLane(lane_id=paused.id, status="ended"))).outcome == "not_found"
 
 
 def test_writes_off_a_look_pushes_the_teams_lanes_back(user, team, monkeypatch):
@@ -202,21 +198,3 @@ def test_a_pickup_held_up_by_the_teams_other_one_looks_again_soon_not_at_once(us
     got = run(pickup_flow.attempt(second.id))
     assert got.outcome == "waiting"
     assert _now() + timedelta(seconds=2) < got.due_at <= _now() + pickup_flow.TEAM_BUSY + timedelta(seconds=2)
-
-
-def test_a_command_that_waited_for_the_database_past_its_time_writes_nothing(user, team):
-    """The step checked the time, then waited for the team's lock: its caller has been told it didn't happen."""
-    past, now = _now() - timedelta(seconds=1), _now()
-    late = _start(user, team, good_until=past)
-    with pytest.raises(flows_client.TooLate):
-        lanes._insert_lane(dict(id=late.lane_id, user=user.user_id, team=team.team_id, holder_player_id=HOLDER,
-                                holder_name="x", original_player_id=HOLDER, original_name="x", start_period=64,
-                                end_period=70, end_date=DAY, next_period=64, created_at=now, updated_at=now),
-                           dict(action="started"), good_until=past)
-    lane = _lane(user, team, None, status="paused")
-    with pytest.raises(flows_client.TooLate):
-        lanes._lane_step(lane.id, None, now, {"status": "active"}, dict(action="resumed"), past)
-    with pytest.raises(flows_client.TooLate):
-        run(asks.admit(900, user.user_id, team.team_id, None, "Start Wemby", now, now, past))
-    assert StreamLane.get_by_id(lane.id).status == "paused" and StreamLaneEvent.select().count() == 0
-    assert AiAsk.select().count() == 0 and StreamLane.select().count() == 1

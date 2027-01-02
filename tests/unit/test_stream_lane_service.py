@@ -174,11 +174,11 @@ def h(monkeypatch):
                                           pickup=pickup))
         return svc.Recorded(pickup_id=501 if pickup else None) if h.held else None
 
-    def step(lane_id, attempts, now, lane_fields, event=None, good_until=None):
+    def step(lane_id, attempts, now, lane_fields, event=None):
         h.steps.append(SimpleNamespace(lane_id=lane_id, attempts=attempts, fields=lane_fields, event=event))
         return h.held
 
-    def insert(lane_fields, event_fields, others=(), good_until=None):
+    def insert(lane_fields, event_fields, others=()):
         h.inserted.append((lane_fields, event_fields))
         h.projections.extend(others)
         return SimpleNamespace(team_id=21, user_id=11, ended_at=None, reason=None, detail=None,
@@ -206,6 +206,7 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "_open_lanes", lambda team_id: list(h.open_lanes))
     monkeypatch.setattr(svc, "_next_lane_id", lambda: 7)
     monkeypatch.setattr(lane_flow, "run_db", direct_run_db)
+    monkeypatch.setattr(lane_flow, "_asked", lambda team_id, player_id: (0, False))
     monkeypatch.setattr(lane_flow, "_insert_lane", insert)
     monkeypatch.setattr(lane_flow, "_lane_timers", lambda team_id, now: (None, []))
     monkeypatch.setattr(svc.settings, "restate_ingress_url", None)
@@ -689,6 +690,21 @@ def test_pause_and_notify(h, monkeypatch):
     assert step.event["action"] == "paused"
     with pytest.raises(NotFoundError):
         run(svc.StreamLaneService.update(TEAM, LEAGUE, 8, StreamLaneUpdateReq(status="paused")))
+
+
+@pytest.mark.unit
+def test_a_pause_goes_out_also_when_the_lane_reads_paused(h, monkeypatch):
+    """A resume that Restate has may not be in the row yet: a pause that is left out would be undone by it."""
+    row, sent = lane(status="paused"), []
+    _team_lane(h, monkeypatch, row)
+
+    async def update(team_id, req, lane):
+        sent.append((req.status, req.notify))
+        return svc.lane_schema(lane)
+    monkeypatch.setattr(lane_flow, "update", update)
+    run(svc.StreamLaneService.update(TEAM, LEAGUE, 7, StreamLaneUpdateReq(status="paused")))
+    run(svc.StreamLaneService.update(TEAM, LEAGUE, 7, StreamLaneUpdateReq(notify=row.notify)))
+    assert sent == [("paused", None), (None, row.notify)]
 
 
 @pytest.mark.unit

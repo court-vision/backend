@@ -18,7 +18,7 @@ from cv_core.db.models.nba.games import Game
 from cv_core.db.models.nba.teams import NBATeam
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from schemas.flows import LookAtTeam
+from schemas.flows import LookAtTeam, TakeAsk
 from services.steps import flow_timers, team_flow
 from services.clients import flows_client
 from services.dime import asks, checkins, events
@@ -117,8 +117,8 @@ def test_a_check_in_whose_process_died_is_given_up_on_by_the_look_and_its_asks_t
         told.append((command.object, key, idempotency_key))
         return True
     monkeypatch.setattr(flows_client, "send", send)
-    row = run(asks.admit(910_001, me.user_id, team.team_id, None, "Start Wemby if he plays",
-                         _now() - timedelta(minutes=2), _now()))
+    row = run(asks.admit(team.team_id, TakeAsk(ask_id=910_001, user_id=me.user_id, conversation_id=1, what="Start Wemby if he plays",
+                                               due_at=_now() - timedelta(minutes=2)), _now()))
     got = _look(team)
     assert got.did == f"gave up on check-in {dead.id}" and got.due_at is None and _timers() == {}
     assert AiCheckin.get_by_id(dead.id).reason == "stale" and row is not None
