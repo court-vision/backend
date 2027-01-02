@@ -73,7 +73,7 @@ def plan(**fields) -> MockPlan:
     """A four-seat, three-round snake at its first pick, me in seat 3, one centre allowed."""
     geometry = fields.pop("geometry", None) or MockGeometry(
         session_id=7, league_size=4, draft_type="snake", total_picks=12, front=1, my_slot=3)
-    base = dict(session_id=7, scoring=None, limits={"C": 1}, geometry=geometry, seat_rosters={},
+    base = dict(session_id=7, scoring=resolve_scoring(None), limits={"C": 1}, geometry=geometry, seat_rosters={},
                 drafted=frozenset(), pool=market_pool())
     base.update(fields)
     return MockPlan(**base)

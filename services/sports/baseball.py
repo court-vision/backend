@@ -9,20 +9,23 @@ Nothing here reads an inning, so how much of a game is left goes by the time sin
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 
+from peewee import fn
+
 from cv_core.nba_calendar import EASTERN
 from cv_core.sports import MLB
 from services.scoring.models import Counts, Line
-from services.sports.base import GameOn
+from services.sports.base import DraftList, GameOn, Person
 from services.sports.espn import FINAL, ON, STATUS, TO_COME, EspnSport, ProGame, StatRow
 
 GAME = timedelta(hours=2, minutes=45)
 #: Long enough for one that waited for rain to pass
 SURELY_OVER = timedelta(hours=5)
+WELL = frozenset({"ACTIVE", "NORMAL"})
 #: The part of a game that a starter pitches, and the part at its end that the others are used in
 STARTERS_PART, RELIEF_PART = 0.6, 0.45
 
@@ -77,6 +80,7 @@ class Baseball(EspnSport):
     split = 5
     lineup_views = ("mMatchupScore",)
     surely_over = SURELY_OVER
+    draft_seasons = "priced"
 
     def games_left(self, team: str, span: Optional[tuple[date, date]], *, under_way: bool) -> int:
         """Every game, so a day with two counts twice."""
@@ -142,10 +146,30 @@ class Baseball(EspnSport):
             out.setdefault(day, set()).add(player)
         return out
 
-    def _names(self, ids: Sequence[int]) -> dict[int, str]:
+    def _players(self) -> Any:
         from cv_core.db.models.mlb import Player
 
-        return dict(Player.select(Player.id, Player.name).where(Player.id.in_(list(ids))).tuples())
+        return Player
+
+    def draft_list(self, day: date) -> DraftList:
+        from cv_core.db.models.mlb import DraftMarket
+
+        said = [row for row in DraftMarket.on(day) if row.overall_rank or row.roto_rank or row.adp]
+        return DraftList(max((row.day for row in said), default=None), {row.player_id: {
+            "overall_rank": row.overall_rank, "auction_value": row.auction_value,
+            "roto_rank": row.roto_rank, "roto_auction_value": row.roto_auction_value, "adp": row.adp,
+        } for row in said})
+
+    def draft_people(self, season: str, ids: Collection[int]) -> dict[int, Person]:
+        from cv_core.db.models.mlb import Player, Projection
+
+        year = int(season)
+        expected = Projection.select(Projection.player_id).where(
+            (Projection.player_id == Player.id) & Projection.day.between(date(year, 1, 1), date(year, 12, 31)))
+        return {p.id: Person(
+            p.id, p.id, p.name, p.position, tuple(self.seats([self.sport.slot_names.get(s, "") for s in p.eligible_slots])),
+            p.team, None if p.injury_status in WELL else p.injury_status,
+        ) for p in Player.select().where(Player.id.in_(list(ids)) | fn.EXISTS(expected))}
 
     def box_scores(self, ids: Sequence[int], days: Sequence[date]) -> dict[tuple[int, date], Any]:
         from cv_core.db.models.mlb import PlayerGame

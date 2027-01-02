@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import date, timedelta
-from typing import TYPE_CHECKING, Any, Optional, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol
 
 from cv_core.season_calendar import Calendar
 from cv_core.sports import Sport
@@ -29,6 +30,34 @@ class GameOn(Protocol):
 Resolve = Callable[[Any], Optional[int]]
 
 
+@dataclass(frozen=True)
+class Known:
+    """Who a player is, by our id for him and by ESPN's."""
+
+    id: int
+    espn_id: Optional[int]
+    name: Optional[str]
+
+
+@dataclass(frozen=True)
+class Person(Known):
+    """A player of a draft board, as he is today."""
+
+    position: Optional[str]             # his first
+    slots: tuple[str, ...]              # those he can start in
+    team: Optional[str]
+    injury: Optional[str]               # the provider's word; None when he is well
+
+
+@dataclass(frozen=True)
+class DraftList:
+    """Whom ESPN says to draft as of a day: its ranks, auction values and average picks, by our id for the player, in the
+    columns `services.drafts.draft_market` reads."""
+
+    as_of: Optional[date] = None        # the newest day it changed on
+    players: Mapping[int, Mapping[str, Any]] = field(default_factory=dict)
+
+
 class SportFacts(ABC):
     sport: Sport
     #: Whether we hold verdicts of our own on who plays (services/nba/availability_service.py); without
@@ -42,6 +71,10 @@ class SportFacts(ABC):
     surely_over: timedelta = timedelta(hours=3)
     #: The decimals ESPN counts a team's score to, which can decide a matchup.
     score_decimals: int = 1
+    #: Where a draft room has its players' seasons from: "sent", the backend sends each one's line (basketball,
+    #: `services.drafts.draft_board_service`), or "priced", the features service has them, and is sent ESPN's list and
+    #: who the players are (`draft_list`, `draft_people`). None: the sport has no draft rooms.
+    draft_seasons: Optional[Literal["sent", "priced"]] = None
 
     # ---- lineup days ---------------------------------------------------------
 
@@ -167,6 +200,31 @@ class SportFacts(ABC):
     @abstractmethod
     def named(self, espn_ids: Sequence[int]) -> dict[int, tuple[Optional[int], str]]:
         """ESPN's id -> (ours, his name), for the players we know."""
+
+    # ---- who a pick is of ----------------------------------------------------------------------
+
+    @abstractmethod
+    def known(self, *, player_id: Optional[int] = None, espn_id: Optional[int] = None,
+              name: Optional[str] = None) -> Optional[Known]:
+        """The player of one of these: our id, ESPN's, or a name that is one player's alone."""
+
+    @abstractmethod
+    def ids_of(self, espn_ids: Collection[int], names: Collection[str]) -> tuple[dict[int, int], dict[str, int]]:
+        """Our ids by ESPN's, and by the normalized names that are one player's alone."""
+
+    @abstractmethod
+    def positions(self, ids: Collection[int]) -> dict[int, str]:
+        """Each player's first position, by our id."""
+
+    # ---- a draft room whose players the features service prices (`draft_seasons`) --------------
+
+    def draft_list(self, day: date) -> DraftList:
+        """Whom ESPN said to draft as of a day."""
+        return DraftList()
+
+    def draft_people(self, season: str, ids: Collection[int]) -> dict[int, Person]:
+        """These players, and everybody something is expected of in a season."""
+        return {}
 
     @abstractmethod
     def box_scores(self, ids: Sequence[int], days: Sequence[date]) -> dict[tuple[int, date], Any]:

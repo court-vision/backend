@@ -179,7 +179,7 @@ class DraftImportService:
                     "This room holds simulated picks; open a fresh room to import a draft",
                 )
 
-            existing = DraftService._picks_of(session_id)
+            existing = DraftService._picks_of(session_id, session.sport)
             header_applied, warnings = apply_header(session, header, existing)
 
             folded = fold_picks(
@@ -213,7 +213,7 @@ class DraftImportService:
                 except IntegrityError as exc:  # the one-room-per-draft index
                     raise DraftService._link_conflict(exc) from exc
 
-        picks = DraftService._picks_of(session_id)
+        picks = DraftService._picks_of(session_id, session.sport)
         made = len(list(made_picks(detail)))
         return DraftImportResponse(
             status=ApiStatus.SUCCESS,

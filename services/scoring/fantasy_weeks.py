@@ -1,8 +1,8 @@
 """
 The fantasy calendar's weeks as their readers pass them on, and the lineup slots nobody starts in.
 
-A week is its days, and a day is the set of NBA teams with a game (`SampleWeek`, built by
-`week_from_calendar` from the schedule service's weeks). The draft board's request, the league
+A week is its days, and a day is the teams with a game, one with two of them named twice (`SampleWeek`,
+built by `week_from_calendar` from the schedule service's weeks for the NBA, where nobody has two). The draft board's request, the league
 projection's and the in-season draft's dated calendar all carry weeks in this shape for the
 features service, which seats lineups on them (the Draft lab's lineup congestion, a roster's day).
 No lineup is matched here since "Facts in Python, processing in Rust" step 5d: the Python matching
@@ -12,7 +12,7 @@ that measured the board's congestion went with the board's other Python.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Mapping
+from typing import Collection, Mapping
 
 # Lineup slots that hold a rostered player who does not start: bench, IR, and whatever ESPN
 # leaves unnamed.
@@ -24,7 +24,7 @@ class SampleWeek:
     """One fantasy week: per day, the teams with a game."""
 
     number: int
-    days: tuple[frozenset[str], ...]
+    days: tuple[Collection[str], ...]
 
 
 def week_from_calendar(number: int, game_span: int, games: Mapping[str, Mapping]) -> SampleWeek:

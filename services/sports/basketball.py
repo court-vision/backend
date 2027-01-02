@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from datetime import date
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
 
+from core.settings import settings
 from cv_core import schedule_service
 from cv_core.season import current_season
 from cv_core.season_calendar import Calendar
 from cv_core.sports import NBA
 from services.scoring.models import Line, StatLine
-from services.sports.base import GameOn, Resolve, SportFacts
+from services.sports.base import GameOn, Known, Resolve, SportFacts
 
 if TYPE_CHECKING:
     from services.scoring.resolver import ResolvedScoring
@@ -34,6 +35,7 @@ def _live(stat: Any) -> SimpleNamespace:
 class Basketball(SportFacts):
     sport = NBA
     verdicts = True
+    draft_seasons = "sent"
 
     # The configured season's calendar, through `schedule_service` as everything else basketball reads it
 
@@ -134,6 +136,55 @@ class Basketball(SportFacts):
             return {}
         return {r.espn_id: (r.id, r.name)
                 for r in Player.select(Player.id, Player.espn_id, Player.name).where(Player.espn_id.in_(list(espn_ids)))}
+
+    def known(self, *, player_id: Optional[int] = None, espn_id: Optional[int] = None,
+              name: Optional[str] = None) -> Optional[Known]:
+        """A name means a player in play: nba.players also holds retired namesakes (migration 0031)."""
+        from cv_core.db.models.nba.players import Player
+
+        player = None
+        if player_id is not None:
+            player = Player.get_or_none(Player.id == player_id)
+        elif espn_id is not None:
+            player = Player.get_or_none(Player.espn_id == espn_id)
+        elif name:
+            player = Player.find_by_name(name)
+        return Known(player.id, player.espn_id, player.name) if player is not None else None
+
+    def ids_of(self, espn_ids: Collection[int], names: Collection[str]) -> tuple[dict[int, int], dict[str, int]]:
+        from cv_core.db.models.nba.players import Player
+
+        clauses = []
+        if espn_ids:
+            clauses.append(Player.espn_id.in_(list(espn_ids)))
+        if names:
+            clauses.append(Player.name_normalized.in_(list(names)) & Player.in_play())
+        if not clauses:
+            return {}, {}
+        by_espn: dict[int, int] = {}
+        by_name: dict[str, set[int]] = {}
+        where = clauses[0] if len(clauses) == 1 else clauses[0] | clauses[1]
+        for rec in Player.select(Player.id, Player.espn_id, Player.name_normalized).where(where):
+            if rec.espn_id is not None:
+                by_espn[rec.espn_id] = rec.id
+            by_name.setdefault(rec.name_normalized, set()).add(rec.id)
+        return by_espn, {name: next(iter(ids)) for name, ids in by_name.items() if len(ids) == 1}
+
+    def positions(self, ids: Collection[int]) -> dict[int, str]:
+        """As ESPN's draft market last had them this season."""
+        from cv_core.db.models.nba.draft_market import DraftMarket
+
+        if not ids:
+            return {}
+        newest = (
+            DraftMarket.select(DraftMarket.player, DraftMarket.default_position_id)
+            .where(DraftMarket.player.in_(set(ids)) & (DraftMarket.season == settings.nba_season)
+                   & DraftMarket.default_position_id.is_null(False))
+            .distinct(DraftMarket.player)
+            .order_by(DraftMarket.player, DraftMarket.as_of_date.desc())
+        )
+        named = {row.player_id: NBA.position(row.default_position_id) for row in newest}
+        return {player_id: name for player_id, name in named.items() if name}
 
     def box_scores(self, ids: Sequence[int], days: Sequence[date]) -> dict[tuple[int, date], Any]:
         """The post-game run's row first. A night it has not written yet (from ESPN's 3 AM ET rollover

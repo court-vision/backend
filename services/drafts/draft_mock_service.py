@@ -39,8 +39,8 @@ was deleted):
 2. **A cap stops the run; it is never breached.** If every remaining player
    would break the seat-on-the-clock's caps, the advance stops and says so.
    Silently relaxing a cap would make the room's own `CAP` badges a lie.
-3. **The pool is who that list ranks** (~450 players in the snapshot, 400 in
-   season). Primary positions come from the snapshot, so the exact ESPN cap rule
+3. **The pool is who that list ranks** (in basketball ~450 players in the
+   snapshot, 400 in season). Primary positions come from the snapshot, so the exact ESPN cap rule
    applies; a player it doesn't carry counts by his coarse position. Only when
    the season has no market snapshot at all are the seats drafted by CV value:
    the service is sent the room's board facts and ranks them itself, and the
@@ -60,13 +60,14 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Iterable, Mapping, Optional, cast
 
 from peewee import IntegrityError
 from typestry import features
 
 from core.compute import run_cpu
 from cv_core.errors import BadRequestError, ConflictError
+from cv_core.sports import NBA
 from core.settings import settings
 from db import base as db_base
 from db.base import db
@@ -98,8 +99,8 @@ from services.drafts.draft_service import (
     total_picks_of,
 )
 from services.drafts.draft_market import market_rank_of, rank_type_for
-from cv_core.sports import NBA
 from services.scoring.resolver import resolve_scoring_for_room
+from services.sports import facts_for
 
 if TYPE_CHECKING:  # pragma: no cover
     from services.drafts.draft_board_engine import BoardFacts
@@ -214,6 +215,9 @@ class MockPool:
     # With no market snapshot: the room's board facts, which the service ranks by CV value itself.
     # `candidates` is then empty.
     facts: Optional["BoardFacts"] = None
+    # Where each can start, in a sport where no slot takes everybody: its seats draft teams that can
+    # fill the league's lineup. None in basketball.
+    slots: Optional[dict[int, tuple[str, ...]]] = None
 
 
 @dataclass
@@ -256,10 +260,14 @@ def request_of(plan: MockPlan, until: MockUntil) -> features.MockRequest:
         "drafted": sorted(plan.drafted),
     }
     if pool.facts is None:
-        body["people"] = [
+        people: list[features.PersonIn] = [
             {"player_id": pid, "primary": pool.primary.get(pid), "coarse": pool.coarse.get(pid)}
             for pid in sorted(set(pool.primary) | set(pool.coarse))
         ]
+        if pool.slots is not None:
+            for person in people:
+                person["slots"] = list(pool.slots.get(person["player_id"], ()))
+        body["people"] = people
         body["candidates"] = [
             {"player_id": c.player_id, "order_key": c.order_key}
             for c in pool.candidates if c.player_id not in plan.drafted
@@ -269,12 +277,13 @@ def request_of(plan: MockPlan, until: MockUntil) -> features.MockRequest:
         # The board as the recap ranks it: the league's own size, nobody taken off
         board = draft_board_engine.request_of(plan.scoring, frozenset(), frozenset(), pool.facts, BoardSession())
         body["board"] = board
-        body["people"] = [
-            {"player_id": person["player_id"], "primary": person.get("primary"), "coarse": person.get("coarse")}
-            for person in board.get("people", [])
-        ]
+        keys = ("player_id", "primary", "coarse") if pool.slots is None else ("player_id", "primary", "coarse", "slots")
+        body["people"] = [cast(features.PersonIn, {key: person.get(key) for key in keys})
+                          for person in board.get("people", [])]
         body["candidates"] = None
-    return body
+    if pool.slots is not None:
+        body["roster_slots"] = [(slot, count) for slot, count in DraftBoardService._roster_slots(plan.scoring).items()]
+    return fantasy_client.of_its_sport(body, plan.scoring.sport)
 
 
 def result_of(plan: MockPlan, until: MockUntil, body: features.MockRequest, answer: features.MockAnswer) -> MockResult:
@@ -354,9 +363,9 @@ class DraftMockService:
         session = DraftService._session_or_404(session_id)
         DraftMockService._check_simulatable(session, until)
         scoring = resolve_scoring_for_room(
-            session.league if session.league_id is not None else None, session.scoring_format
+            session.league if session.league_id is not None else None, session.scoring_format, session.sport
         )
-        picks = DraftService._picks_of(session_id)
+        picks = DraftService._picks_of(session_id, session.sport)
         drafted = frozenset(p.player_id for p in picks if p.player_id is not None)
         # The pool is the expensive read and nothing in it is per-room.
         pool = DraftMockService._pool(session_id, scoring, drafted)
@@ -416,7 +425,7 @@ class DraftMockService:
             # seeing the state before it.
             session = DraftMockService._locked_session(session_id)
             DraftMockService._check_simulatable(session, until)
-            picks = DraftService._picks_of(session_id)
+            picks = DraftService._picks_of(session_id, session.sport)
             # The picks were decided for the room as it was read: a pick entered since, a slot
             # changed or a keeper moved makes them picks for a draft that no longer exists.
             if (DraftMockService._geometry(session, picks) != geometry
@@ -430,7 +439,7 @@ class DraftMockService:
                 DraftMockService._record(session_id, result.picks)
                 completed = DraftMockService._stamp(session, len(picks) + len(result.picks))
 
-        stored = DraftService._picks_of(session_id)
+        stored = DraftService._picks_of(session_id, session.sport)
         data = MockAdvanceResp(
             session=_room_resp(session, stored),
             picks_made=len(result.picks),
@@ -445,7 +454,7 @@ class DraftMockService:
         )
         return MockAdvanceResponse(
             status=ApiStatus.SUCCESS,
-            message=DraftMockService._message(result, decision.fallback),
+            message=DraftMockService._message(result, plan.pool.facts),
             data=data,
         )
 
@@ -541,6 +550,8 @@ class DraftMockService:
         board-sized fetch, the dev database's only path) for the features
         service to rank, and the response flags it so nobody reads it as ADP.
         """
+        if facts_for(scoring.sport).draft_seasons == "priced":
+            return DraftMockService._listed_pool(session_id, scoring, drafted)
         season = settings.nba_season
         market = {rec.player_id: rec for rec in DraftMarket.latest_for_season(season)}
         if market:
@@ -552,6 +563,34 @@ class DraftMockService:
         from services.drafts import draft_board_engine
         return MockPool(candidates=[], primary={}, coarse={}, fallback=True, drafted_by="cv_value",
                         facts=draft_board_engine.fetch_facts(frozenset(), session_id))
+
+    @staticmethod
+    def _listed_pool(session_id: int, scoring: "ResolvedScoring", drafted: frozenset[int] | set[int]) -> MockPool:
+        """The same of a sport whose board sends nobody's season (`services.drafts.priced_board`). Its drafters take
+        few of the thousands ESPN ranks, so most have a rank and no ADP: those come after everybody with one,
+        in the order of their rank."""
+        from services.drafts import priced_board
+
+        facts = facts_for(scoring.sport)
+        board = priced_board.fetch_facts(facts, frozenset(), session_id, graded=False)
+        rank_type = rank_type_for(scoring.is_categories)
+        ranked: list[tuple[bool, float, int]] = []
+        for pid, listed in board.market.items():
+            adp = listed.get("adp") if board.reads is None else None
+            key = order_key_of(adp, market_rank_of(listed, rank_type))
+            if key is not None and pid in board.names:
+                ranked.append((adp is None, key, pid))
+        slots = {pid: tuple(names) for pid, names in board.slots.items()}
+        if not ranked:
+            return MockPool(candidates=[], primary={}, coarse={}, fallback=True, drafted_by="cv_value", facts=board,
+                            slots=slots)
+        return MockPool(
+            candidates=[MockCandidate(player_id=pid, name=board.names[pid][0], espn_id=board.names[pid][1],
+                                      order_key=float(place))
+                        for place, (_, _, pid) in enumerate(sorted(ranked), start=1) if pid not in drafted],
+            primary=board.primary, coarse={}, slots=slots, market_as_of=board.market_as_of,
+            drafted_by="espn_rank" if all(unlisted for unlisted, _, _ in ranked) else "adp",
+        )
 
     @staticmethod
     def _market_pool(
@@ -635,7 +674,7 @@ class DraftMockService:
                 "overall_pick": pick.overall_pick,
                 "round": pick.round,
                 "slot": pick.slot,
-                "player": pick.candidate.player_id,
+                "player_id": pick.candidate.player_id,
                 "espn_player_id": pick.candidate.espn_id,
                 "espn_team_id": None,
                 "player_name": pick.candidate.name,
@@ -674,7 +713,8 @@ class DraftMockService:
     # ---- copy --------------------------------------------------------------
 
     @staticmethod
-    def _message(result: MockResult, fallback: bool) -> str:
+    def _message(result: MockResult, ranked: Optional["BoardFacts"]) -> str:
+        """`ranked`: the board facts the seats drafted by, with no market snapshot."""
         made = len(result.picks)
         picks = f"{made} pick{'s' if made != 1 else ''}"
         if result.stopped_reason == "end":
@@ -694,6 +734,6 @@ class DraftMockService:
                 f"Simulated {picks} — stopped at pick {result.stopped_at}:"
                 " nothing draftable is left on the board"
             )
-        if fallback:
-            body += f" (seats drafted by CV value — no market snapshot for {settings.nba_season})"
+        if ranked is not None:
+            body += f" (seats drafted by CV value — no market snapshot for {ranked.season})"
         return body

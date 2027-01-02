@@ -15,7 +15,7 @@ from peewee import JOIN
 from cv_core.db.models.leagues import League
 from cv_core.db.models.teams import Team
 from cv_core.errors import BadRequestError, NotFoundError
-from cv_core.sports import NBA, Sport, get_sport, sport_of
+from cv_core.sports import NBA, Sport, SportKey, get_sport, sport_of
 from db.base import run_db
 from db.models.drafts import DraftSession
 from schemas.common import LeagueInfo
@@ -56,6 +56,7 @@ class OwnedDraftSessionContext:
     punts: tuple[str, ...] = ()
     scoring_format: Optional[str] = None   # points | categories, only when there is no league
     espn_league_id: Optional[int] = None   # the ESPN draft the room follows, when it does
+    sport: SportKey = "nba"                # its league's, or the one a room with no league was made for
 
     @property
     def league_size(self) -> Optional[int]:
@@ -90,7 +91,10 @@ def ensure_team_owned(team_id: int, user_id: int) -> Optional[OwnedTeamContext]:
 
 
 def sport_played(team: Any) -> Sport:
-    """The sport a team plays: its league's, or what was saved with it while its league isn't stored."""
+    """The sport a team plays: its league's, or what was saved with it while its league isn't stored. Or a draft
+    room's, which says its own."""
+    if isinstance(team, OwnedDraftSessionContext):
+        return get_sport(team.sport)
     league = getattr(team, "league", None)
     if league is not None:
         return sport_of(league)
@@ -102,7 +106,8 @@ def sport_played(team: Any) -> Sport:
 
 
 def refuse_other_sports(team: Any) -> None:
-    """400 for a team of a sport that what was asked for doesn't know yet: basketball is all it reads."""
+    """400 for a team or a draft room of a sport that what was asked for doesn't know yet: basketball is all it
+    reads."""
     sport = sport_played(team)
     if sport is not NBA:
         raise BadRequestError("SPORT_NOT_SUPPORTED", f"This isn't there for {sport.name.lower()} yet.")
@@ -147,6 +152,7 @@ def _owned_session(session_id: int, user_id: int) -> Optional[OwnedDraftSessionC
         punts=tuple(str(k) for k in (session.punts or []) if isinstance(k, str)),
         scoring_format=session.scoring_format,
         espn_league_id=session.espn_league_id,
+        sport=session.sport,
     )
 
 

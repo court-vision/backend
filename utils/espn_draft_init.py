@@ -10,7 +10,7 @@ current the instant a client connects, which is what makes it the reconciliation
 and late-join path.
 
 Validated to consume every byte of the two fixture payloads under
-tests/fixtures/espn_draft_init_*.b64. Stdlib only, no I/O — safe to import from
+tests/fixtures/espn_draft_init_*.b64. No I/O — safe to import from
 a unit test without pulling in the app.
 
 Format notes:
@@ -26,6 +26,8 @@ from __future__ import annotations
 import base64
 import re
 from typing import Optional
+
+from cv_core.sports import NBA, SPORTS, Sport
 
 UNSET = -1
 
@@ -255,10 +257,6 @@ def decode_init(b64: str) -> dict:
 
 DRAFT_TYPE_AUCTION = 4
 
-# ESPN position ids on the draft snapshot: 1..5 = PG/SG/SF/PF/C. Id 0 is a
-# "no position" bucket that always carries max 0 and is not a real cap.
-_POSITION_NAMES = {1: "PG", 2: "SG", 3: "SF", 4: "PF", 5: "C"}
-
 
 def strip_init_prefix(payload: str) -> str:
     """The base64 body of an `INIT <base64>` frame, prefix and whitespace removed."""
@@ -324,6 +322,14 @@ def rounds_of(decoded: dict) -> Optional[int]:
     return total // n or None
 
 
+def sport_of_draft(decoded: dict) -> Optional[Sport]:
+    """What the room drafts. The snapshot doesn't say, but it names the league's bench and IR by ESPN's slot
+    ids, and no two sports have the same two; None when they are none we know."""
+    rules = _league(decoded).get("draftRules") or {}
+    slots = (rules.get("benchSlotCategoryId"), rules.get("injurySlotCategoryId"))
+    return next((s for s in SPORTS.values() if (s.bench_slot_id, s.ir_slot_id) == slots), None)
+
+
 def draft_type_of(decoded: dict) -> str:
     return "auction" if _league(decoded).get("draftType") == DRAFT_TYPE_AUCTION else "snake"
 
@@ -334,16 +340,17 @@ def espn_front(decoded: dict) -> int:
     return (max(p["pickNumber"] for p in made) + 1) if made else 1
 
 
-def position_limits_of(decoded: dict) -> dict[str, int]:
-    """Hard per-position caps keyed by ESPN position name (PG..C).
+def position_limits_of(decoded: dict, sport: Sport = NBA) -> dict[str, int]:
+    """Hard per-position caps keyed by ESPN position name (PG..C in basketball).
 
-    Only real caps: the id-0 "no position" bucket and -1 (unlimited) are dropped.
+    Only real caps: the id-0 "no position" bucket, which always carries max 0, and -1
+    (unlimited) are dropped.
     """
     caps: dict[str, int] = {}
     for pos in _league(decoded).get("draftPositions", []):
         if not pos:
             continue
-        name = _POSITION_NAMES.get(pos.get("positionId"))
+        name = sport.position(pos.get("positionId"))
         maximum = pos.get("positionMax")
         if name is not None and isinstance(maximum, int) and maximum >= 0:
             caps[name] = maximum

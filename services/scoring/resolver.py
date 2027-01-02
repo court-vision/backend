@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import cached_property
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Optional
 
 from cv_core.league_scoring import resolve_league_scoring
-from cv_core.sports import NBA, Sport, sport_of
+from cv_core.sports import NBA, Sport, SportKey, get_sport, sport_of
 
 from services.scoring.categories import CategoryScoring
 from services.scoring.points import PointsScoring
@@ -102,23 +103,24 @@ def _preview_of(league_info_json: Optional[str]) -> Optional[str]:
 
 
 def resolve_scoring_for_room(
-    league: Optional["League"], room_format: Optional[str] = None
+    league: Optional["League"], room_format: Optional[str] = None, sport: Optional[SportKey] = None,
 ) -> ResolvedScoring:
     """Scoring for a draft room.
 
     A room with a league takes that league's format -- the team's
     `scoring_preview` included, already applied by whoever loaded the league
     (`get_owned_session`, `resolve_scoring_for_team`). A room with no league has
-    nothing to inherit, so it uses the format it was created with: `points`
-    unless it asked for the standard 9-cat. The two are exclusive by database
-    constraint, which is what keeps a room from having two answers.
+    nothing to inherit, so it uses the format it was created with, as its
+    `sport` scores it: `points` unless it asked for the standard categories. The
+    two are exclusive by database constraint, which is what keeps a room from
+    having two answers.
 
     A roto league's room drafts it as roto: the board values season totals
     against the league's own categories, with no weeks and no playoffs.
     """
     if league is not None:
         return resolve_scoring(league, roto=True)
-    return resolve_scoring(None, room_format)
+    return replace(resolve_scoring(SimpleNamespace(sport=get_sport(sport).key), room_format), league=None)
 
 
 def resolve_scoring_for_team(team_id: int | None, roto: bool = False) -> ResolvedScoring:

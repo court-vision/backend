@@ -20,7 +20,12 @@ from services.leagues.providers import (
 )
 from services.leagues.providers import vocab
 from services.leagues.providers.adapters import EspnAdapter, YahooAdapter
-from services.leagues.providers.capabilities import ESPN_CAPABILITIES, YAHOO_CAPABILITIES, ProviderCapabilities
+from services.leagues.providers.capabilities import (
+    ESPN_CAPABILITIES,
+    YAHOO_CAPABILITIES,
+    ProviderCapabilities,
+    espn_capabilities,
+)
 
 YAHOO = LeagueInfo(provider=FantasyProvider.YAHOO, league_id=1, team_name="Y", year=2027, yahoo_team_key="466.l.1.t.3")
 ESPN = LeagueInfo(provider=FantasyProvider.ESPN, league_id=1, team_name="E", year=2027)
@@ -109,3 +114,11 @@ def test_yahoo_statuses_land_in_the_planners_vocabulary():
     assert vocab.normalize_injury_status("yahoo", "") is None
     assert vocab.normalize_injury_status("espn", "ACTIVE") is None
     assert vocab.normalize_injury_status("espn", "day_to_day") == "DAY_TO_DAY"
+
+
+@pytest.mark.unit
+def test_what_an_espn_league_can_do_here_goes_by_its_sport():
+    """Moves are basketball's alone; a draft room is for a sport whose players the board can value."""
+    assert espn_capabilities("nba") == ESPN_CAPABILITIES
+    assert [(c.draft_sync, c.draft_import, c.transactions, c.lineup_write) for c in map(espn_capabilities, ("mlb", "nfl"))] == [
+        (True, True, False, False), (False, False, False, False)]

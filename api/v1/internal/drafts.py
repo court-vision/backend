@@ -64,7 +64,7 @@ _PLAYOFF_WEIGHT_DOC = (
         "Creates a draft room. With a `team_id`, everything the provider already told us is "
         "prefilled from that team's synced league: draft type, pick order, rounds (the league's "
         "draftable roster spots, starters plus bench) and the keeper allowance. Omit `team_id` for "
-        "generic settings: a snake of 13 rounds.\n\n"
+        "generic settings: a snake of the sport's standard league, 13 rounds in basketball.\n\n"
         "A `live` room without a `team_id` is `league_pending`: for a league joined minutes before "
         "its draft. It opens on the generic settings and, when the Draft Tap connects, links to "
         "that ESPN draft, syncs the league and adds your team there (`sync/init`).\n\n"
@@ -77,7 +77,8 @@ _PLAYOFF_WEIGHT_DOC = (
     ),
     responses={
         200: {"description": "Session created"},
-        400: {"description": "Slot outside the draft, or a live room without a synced ESPN league"},
+        400: {"description": "Slot outside the draft, a live room without a synced ESPN league, or a sport "
+                             "without draft rooms (SPORT_NOT_SUPPORTED)"},
         404: {"description": "No such team, or it does not belong to the caller"},
         409: {"description": "An active room already follows that ESPN draft (`existing_session_id`)"},
         422: {"description": "Invalid session fields"},
@@ -238,7 +239,7 @@ async def get_draft_session_board(
     session: OwnedDraftSessionContext = Depends(get_owned_session),
 ):
     # `get_owned_session` already loaded the league, so scoring resolution is pure.
-    scoring = resolve_scoring_for_room(session.league, session.scoring_format)
+    scoring = resolve_scoring_for_room(session.league, session.scoring_format, session.sport)
     return respond(await DraftBoardService.get_board(
         scoring, session=BoardSession.of(
             session, rank_source=rank_source, board_source=board,
@@ -254,8 +255,8 @@ async def get_draft_session_board(
     description=(
         "Appends a pick. `overall_pick` defaults to the session's lowest unused number, so the "
         "normal path is to post the player alone; passing it explicitly is how a correction lands "
-        "in a hole an undo left. The player is resolved NBA id → ESPN id → normalized name, and a "
-        "pick whose player is not in `nba.players` yet is still recorded with the provider identity. "
+        "in a hole an undo left. The player is resolved our id → ESPN id → normalized name, and a "
+        "pick whose player our tables don't have yet is still recorded with the provider identity. "
         "A player already in the session cannot be recorded a second time — undo the earlier pick "
         "to correct it.\n\n"
         "`source: keeper` records a keeper at the pick its round costs (the session's `keepers` "
@@ -424,7 +425,7 @@ async def advance_mock_draft(
 )
 async def get_draft_recap(session: OwnedDraftSessionContext = Depends(get_owned_session)):
     # `get_owned_session` already loaded the league, so scoring resolution is pure.
-    scoring = resolve_scoring_for_room(session.league, session.scoring_format)
+    scoring = resolve_scoring_for_room(session.league, session.scoring_format, session.sport)
     return respond(await DraftRecapService.get_recap(scoring, session))
 
 

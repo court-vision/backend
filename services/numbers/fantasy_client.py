@@ -60,7 +60,7 @@ from __future__ import annotations
 
 import time
 from datetime import date
-from typing import Any, Callable, Mapping, NotRequired, Optional, Sequence, TypedDict, cast
+from typing import Any, Callable, Mapping, NotRequired, Optional, Sequence, TypedDict, TypeVar, cast
 
 import httpx  # noqa: TID251 features' client, its league half
 from pydantic import BaseModel
@@ -175,6 +175,16 @@ def sport_scoring(scoring: Any) -> SportScoring:
     if points.sport is NBA:
         return {}
     return {"sport": cast(features.Sport, points.sport.key), "position_weights": {p: dict(w) for p, w in points.position_weights.items()}}
+
+
+Asked = TypeVar("Asked", features.DraftRequest, features.MockRequest)
+
+
+def of_its_sport(body: Asked, sport: Sport) -> Asked:
+    """A request that says its sport in a field of its own, and nothing for basketball."""
+    if sport is not NBA:
+        body["sport"] = cast(features.Sport, sport.key)
+    return body
 
 
 def paid_part(scoring: Optional[Mapping[str, Any]], sport: Sport) -> SportScoring:

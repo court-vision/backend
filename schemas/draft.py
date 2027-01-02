@@ -6,7 +6,11 @@ from typing import List, Literal, Optional
 
 from pydantic import Field, model_validator
 
+from cv_core.sports import SportKey
+
 from .common import ApiModel, BaseRequest, BaseResponse, CategoryDefResp
+
+OUR_ID = "Our id for the player: the NBA's in basketball (nba.players.id), ESPN's in any other sport"
 
 DraftKind = Literal["live", "manual", "mock", "import"]
 DraftStatus = Literal["active", "completed", "abandoned"]
@@ -49,7 +53,7 @@ class DraftKeeper(ApiModel):
     """One pre-designated keeper. Identity is whatever the client knows; the
     room resolves it the same way a pick is resolved."""
 
-    player_id: Optional[int] = Field(default=None, description="NBA player id (nba.players.id)")
+    player_id: Optional[int] = Field(default=None, description=OUR_ID)
     espn_player_id: Optional[int] = None
     name: Optional[str] = None
     round: Optional[int] = Field(default=None, ge=1, description="Round the keeper costs, when the league assigns one")
@@ -87,14 +91,20 @@ class DraftSessionCreate(BaseRequest):
     my_slot: Optional[int] = Field(default=None, ge=1, description="1-based slot the caller drafts from")
     rounds: Optional[int] = Field(
         default=None, ge=1, le=40,
-        description="Defaults to the league's draftable roster spots (starters plus bench, IR excluded), else 13",
+        description="Defaults to the league's draftable roster spots (starters plus bench, IR excluded), else to those "
+                    "of ESPN's default league in the sport (13 in basketball)",
     )
     keepers: List[DraftKeeper] = []
+    sport: Optional[SportKey] = Field(
+        default=None,
+        description="What a room with no team drafts: basketball unless it says. Rejected with a `team_id`, whose "
+                    "league has one",
+    )
     scoring_format: Optional[ScoringFormat] = Field(
         default=None,
         description=(
             "What a room with no team drafts for: `points` (the default) or `categories`, the "
-            "standard 9-cat. Rejected with a `team_id` — a room that has a league takes that "
+            "sport's standard ones (the 9-cat in basketball). Rejected with a `team_id` — a room that has a league takes that "
             "league's format, and the team's `scoring_preview` is how that one is overridden."
         ),
     )
@@ -106,6 +116,8 @@ class DraftSessionCreate(BaseRequest):
                 "scoring_format is only for a room with no team; a room with one drafts for its "
                 "league's format (set the team's scoring_preview to override that)"
             )
+        if self.sport is not None and self.team_id is not None:
+            raise ValueError("sport is only for a room with no team; a room with one drafts its league's")
         return self
 
 
@@ -146,9 +158,9 @@ class DraftSessionUpdate(BaseRequest):
 
 class DraftPickCreate(BaseRequest):
     """One pick. The player is identified by whatever the client has; the
-    service resolves NBA id -> ESPN id -> normalized name, in that order."""
+    service resolves our id -> ESPN id -> normalized name, in that order."""
 
-    player_id: Optional[int] = Field(default=None, description="NBA player id (nba.players.id)")
+    player_id: Optional[int] = Field(default=None, description=OUR_ID)
     espn_player_id: Optional[int] = None
     player_name: Optional[str] = Field(default=None, max_length=255)
     espn_team_id: Optional[int] = Field(
@@ -194,7 +206,7 @@ class DraftPickResp(ApiModel):
             "team is known, else derived from the pick number (snake drafts only)"
         ),
     )
-    player_id: Optional[int] = Field(default=None, description="NBA player id, when the pick resolved to one")
+    player_id: Optional[int] = Field(default=None, description=OUR_ID + "; null until the pick resolves to one")
     espn_player_id: Optional[int] = None
     espn_team_id: Optional[int] = Field(default=None, description="The ESPN team that made the pick, when ESPN said")
     player_name: Optional[str] = None
@@ -209,6 +221,7 @@ class DraftPickResp(ApiModel):
 
 class DraftSessionResp(ApiModel):
     id: int
+    sport: SportKey = Field(default="nba", description="What the room drafts: its league's, or the one it was made for")
     team_id: Optional[int] = None
     league_id: Optional[int] = None
     kind: DraftKind
@@ -443,22 +456,25 @@ class MockAdvanceResponse(BaseResponse):
 
 
 class DraftBoardRow(ApiModel):
-    player_id: int = Field(description="NBA player id (nba.players.id) — the id terminal panels expect")
+    player_id: int = Field(
+        description=OUR_ID + ": the id terminal panels expect"
+    )
     espn_id: Optional[int] = None
     name: str
     team: Optional[str] = Field(
         default=None,
         description=(
-            "Current NBA team abbreviation (nba.player_profiles), falling back to last season's "
+            "Current team's abbreviation. In basketball (nba.player_profiles) falling back to last season's "
             "stats team; None when neither knows him (a rookie before his profile syncs)"
         ),
     )
-    position: Optional[str] = Field(default=None, description="NBA-style position (G, F, C, F-C, ...)")
+    position: Optional[str] = Field(
+        default=None, description="NBA-style position (G, F, C, F-C, ...). Null in any other sport")
     primary_position: Optional[str] = Field(
         default=None,
         description=(
-            "ESPN primary position (PG/SG/SF/PF/C) from the market snapshot — what hard position "
-            "caps are counted against. None until the market snapshot carries the player."
+            "ESPN primary position (PG/SG/SF/PF/C, or the sport's own) — what hard position caps are "
+            "counted against. In basketball from the market snapshot: None until it carries the player."
         ),
     )
     positions: Optional[List[str]] = Field(
@@ -525,6 +541,14 @@ class DraftBoardRow(ApiModel):
         description=(
             "Rank by `room_score` among the players the caller can still draft — the `my_team` "
             "board's order. Like `fit_rank` and unlike `cv_rank`, it moves with every pick."
+        ),
+    )
+    over: Optional[float] = Field(
+        default=None,
+        description=(
+            "In a sport where no lineup slot takes everybody: his season's value over that of the last "
+            "starter the league has at his position, before anybody is drafted, which is what `cv_rank` goes "
+            "by there. Null in basketball, where it goes by the season's value."
         ),
     )
     value_season: Optional[str] = Field(
@@ -800,8 +824,8 @@ class DraftCongestionResp(ApiModel):
 
 
 class DraftedPlayer(ApiModel):
-    """One of the caller's drafted players: his id, or the pick that took him when he isn't in
-    `nba.players` yet."""
+    """One of the caller's drafted players: his id, or the pick that took him when our tables don't
+    have him yet."""
 
     player_id: Optional[int] = None
     pick: Optional[int] = Field(default=None, description="The overall pick; set only without a `player_id`")
@@ -876,7 +900,8 @@ class DraftInSeasonResp(ApiModel):
             "game left); a game he misses is charged at the gap to a replacement, and no injury "
             "term is added on top. season-blend-1: the projection blended with this season's "
             "games by `prior_games`, his projected share of the games left; what a board shows "
-            "on a morning with no fresh live projection"
+            "on a morning with no fresh live projection. season-lines-1: in baseball, each player's "
+            "season so far and what was projected of him, over the games his team has left"
         ),
     )
     live_as_of: Optional[date] = Field(
@@ -1306,7 +1331,13 @@ class RecapMeta(ApiModel):
     my_slot: Optional[int] = None
     draft_type: DraftType
     categories: List[CategoryDefResp] = []
-    projections_as_of: Optional[date] = None
+    projections_as_of: Optional[date] = Field(
+        default=None,
+        description=(
+            "Day of the projections the picks are priced on. In a sport whose prices are kept only as they "
+            "are today (baseball), a completed draft is graded once and its grades are kept: the day that was"
+        ),
+    )
     market_as_of: Optional[date] = Field(
         default=None, description="Day of the preseason market snapshot, which ADP is always from"
     )

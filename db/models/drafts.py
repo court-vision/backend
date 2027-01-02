@@ -5,6 +5,8 @@ from peewee import (
     BigIntegerField,
     BooleanField,
     CharField,
+    CompositeKey,
+    DateField,
     DateTimeField,
     DecimalField,
     ForeignKeyField,
@@ -14,7 +16,6 @@ from playhouse.postgres_ext import BinaryJSONField
 
 from db.base import BaseModel
 from cv_core.db.models.leagues import League
-from cv_core.db.models.nba.players import Player
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 
@@ -25,6 +26,7 @@ class DraftSession(BaseModel):
 
     id = AutoField()
     user = ForeignKeyField(User, column_name="user_id", backref="draft_sessions")
+    sport = CharField(max_length=8, default="nba")          # its league's; a room without one says its own (migration 0134)
     team = ForeignKeyField(Team, column_name="team_id", null=True, backref="draft_sessions")   # null for mock drafts
     league = ForeignKeyField(League, column_name="league_id", null=True, backref="draft_sessions")
     kind = CharField(max_length=16, default="manual")       # live | manual | mock | import
@@ -55,8 +57,8 @@ class DraftSession(BaseModel):
 
 
 class DraftPick(BaseModel):
-    """One pick in a session. `player` may lag resolution (sync/import can see an
-    ESPN id or name before the NBA-id lookup lands), so the provider identity
+    """One pick in a session. `player_id` may lag resolution (sync/import can see an
+    ESPN id or name before the lookup of our own id lands), so the provider identity
     rides along."""
 
     id = AutoField()
@@ -64,7 +66,7 @@ class DraftPick(BaseModel):
     overall_pick = IntegerField()
     round = IntegerField(null=True)                         # null for auction drafts
     slot = IntegerField(null=True)                          # drafting team's slot in pick_order
-    player = ForeignKeyField(Player, column_name="player_id", null=True, backref="draft_picks")
+    player_id = IntegerField(null=True)                     # our id for him in the room's sport
     espn_player_id = IntegerField(null=True)
     espn_team_id = BigIntegerField(null=True)               # who ESPN says picked (an id from pick_order); null for a hand-entered pick
     player_name = CharField(max_length=255, null=True)
@@ -87,12 +89,29 @@ class DraftPick(BaseModel):
         )
 
 
-# One ACTIVE room per user per ESPN draft (migration 0016): the bijection the
+class DraftRecap(BaseModel):
+    """The recap of a finished room, as it was first graded (migration 0135): kept in the sports whose
+    past prices nobody could work out again."""
+
+    session = ForeignKeyField(DraftSession, column_name="session_id", backref="recaps")
+    graded_as = CharField(max_length=64)                    # what was graded: picks, shape and scoring, as sha-256
+    day = DateField()                                       # the day whose prices graded it
+    recap = BinaryJSONField()
+    created_at = DateTimeField(default=datetime.utcnow)
+
+    class Meta:
+        table_name = "draft_recaps"
+        schema = "usr"
+        primary_key = CompositeKey("session", "graded_as")
+
+
+# One ACTIVE room per user per ESPN draft (migrations 0016 and 0134): the bijection the
 # room relies on to know which ESPN draft it is linked to. Partial, so a
 # finished room does not block next season's draft in the same league.
 DraftSession.add_index(
     DraftSession.index(
         DraftSession.user,
+        DraftSession.sport,
         DraftSession.espn_league_id,
         unique=True,
         where=(DraftSession.status == "active") & DraftSession.espn_league_id.is_null(False),
@@ -103,14 +122,14 @@ DraftSession.add_index(
 
 # One pick per resolved player per session: the race-settling backstop for the
 # duplicate check in DraftService.add_pick (migration 0013). Partial on purpose —
-# a pick recorded before its player reached nba.players has no player_id and
+# a pick recorded before its player reached our tables has no player_id and
 # carries only a provider identity, which the service compares instead.
 DraftPick.add_index(
     DraftPick.index(
         DraftPick.session,
-        DraftPick.player,
+        DraftPick.player_id,
         unique=True,
-        where=DraftPick.player.is_null(False),
+        where=DraftPick.player_id.is_null(False),
         name="draft_picks_session_player_uq",
     )
 )

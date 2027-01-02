@@ -425,7 +425,7 @@ async def test_a_pick_entered_while_the_seats_were_deciding_is_never_written_ove
     async def enter_then_decide(plan, until):
         if not entered:
             entered.append(DraftPick.create(
-                session=session.id, overall_pick=1, round=1, slot=1, player=pool[40], espn_player_id=500_041,
+                session=session.id, overall_pick=1, round=1, slot=1, player_id=pool[40], espn_player_id=500_041,
                 player_name="Entered By Hand", by_me=False, source="manual", created_at=datetime.utcnow(),
             ))
         return await original(plan, until)
@@ -454,7 +454,7 @@ async def test_a_room_that_keeps_moving_is_given_up_on_with_nothing_simulated(te
     async def enter_then_decide(plan, until):
         number = len(entered) + 1
         entered.append(DraftPick.create(
-            session=session.id, overall_pick=number, round=1, slot=number, player=pool[60 + number],
+            session=session.id, overall_pick=number, round=1, slot=number, player_id=pool[60 + number],
             espn_player_id=None, player_name=f"Entered {number}", by_me=False, source="manual",
             created_at=datetime.utcnow(),
         ))
