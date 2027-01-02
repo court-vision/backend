@@ -129,19 +129,15 @@ def test_the_starts_a_league_has_left(limit, first, left):
     assert starts_left(board(limit), first, tonight, BASEBALL) == left
 
 
-@pytest.mark.parametrize("today, left", [
-    (1.0, 3),       # the league has counted his start
-    (0.0, 3),       # his team is in the first of two games and he starts the second: it is still to come
+@pytest.mark.parametrize("today_by, left", [
+    ({ACE: 1.0}, 3),                # the league has counted his start
+    ({}, 3),                        # his team is in the first of two games and he starts the second: still to come
+    ({TWO_WAY: 1.0}, 2),            # one nobody expected was made, and his is to come all the same
 ])
-def test_a_start_of_a_team_that_plays_already_counts_once(today, left):
-    started = board({"most": 12.0, "before": 8.0, "today": today}, game_started=True)
-    assert starts_left(started, MON + timedelta(1), {ACE: (pitches(1.0),)}, BASEBALL) == left
-
-
-def test_a_start_nobody_expected_leaves_the_others_to_come():
-    day = board({"most": 12.0, "before": 8.0, "today": 1.0})
-    day.players[1].game_started = True
-    assert starts_left(day, MON + timedelta(1), {ACE: (pitches(1.0),), BAT: (HITS,)}, BASEBALL) == 2
+def test_a_start_is_to_come_until_the_league_has_counted_it(today_by, left):
+    limit = {"most": 12.0, "before": 8.0, "today": sum(today_by.values()), "today_by": today_by}
+    tonight = {ACE: (pitches(1.0),), TWO_WAY: (HITS,)}
+    assert starts_left(board(limit, game_started=True), MON + timedelta(1), tonight, BASEBALL) == left
 
 
 # ---- what it is asked with ----

@@ -305,12 +305,13 @@ async def _ask_espn(team_id: int, league_info: LeagueInfo, scoring_period_id: Op
     return payload
 
 
-def _used_on(payload: Mapping[str, Any], espn_team_id: int, facts: SportFacts, day: date, stat: str) -> float:
-    """What a team has used of a limited stat on the day this read of the league is of."""
+def _used_on(payload: Mapping[str, Any], espn_team_id: int, facts: SportFacts, day: date, stat: str) -> dict[int, float]:
+    """What each of a team's players has used of a limited stat on the day this read of the league is of."""
     entries = next(t for t in payload["teams"] if t.get("id") == espn_team_id)["roster"]["entries"]
-    rows = ((facts.sent_by(_entry_player(e)).get(day), e.get("lineupSlotId")) for e in entries)
-    return used_in((facts.line(facts.counted(row, slot)) for row, slot in rows
-                    if row is not None and slot in facts.sport.active_slot_ids), stat)
+    rows = ((_entry_player(e), e.get("lineupSlotId")) for e in entries)
+    used = {p["id"]: used_in([facts.line(facts.counted(row, slot))], stat) for p, slot in rows
+            if slot in facts.sport.active_slot_ids and (row := facts.sent_by(p).get(day)) is not None}
+    return {player_id: n for player_id, n in used.items() if n}
 
 
 async def _board_limit(payload: Mapping[str, Any], espn_team_id: int, facts: SportFacts, day: Optional[date],
@@ -326,13 +327,14 @@ async def _board_limit(payload: Mapping[str, Any], espn_team_id: int, facts: Spo
     period, first, last = found
     sides = [side for m in payload.get("schedule") or [] if m.get("matchupPeriodId") == period
              for side in (m.get("home"), m.get("away")) if side and side.get("teamId") == espn_team_id]
-    before, today, now = most.used(sides[0]) if sides else 0.0, 0.0, facts.today()
+    before, now = most.used(sides[0]) if sides else 0.0, facts.today()
+    today: dict[int, float] = {}
     if day == now:
         today = _used_on(payload, espn_team_id, facts, now, most.stat)
     elif first <= now <= last:
-        before += _used_on(await todays(), espn_team_id, facts, now, most.stat)
+        before += sum(_used_on(await todays(), espn_team_id, facts, now, most.stat).values())
     return LineupLimit(stat=most.stat, label=facts.sport.stats[most.stat].label, most=most.over(len(facts.days(first, last))),
-                       before=before, today=today, last_day=last)
+                       before=before, today=sum(today.values()), today_by=today, last_day=last)
 
 
 class LineupReadService:

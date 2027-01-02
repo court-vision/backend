@@ -233,11 +233,14 @@ class SampleLeague:
     def _counted(self, players: Sequence[Player], day: int) -> float:
         return round(sum(self._points(p, day) for p in players if p["slot"] in self.sport.active_slot_ids), 2)
 
-    def _used(self, players: Sequence[Player], days: Iterable[int]) -> float:
-        """What a side's lineups have used of the stat the league limits."""
+    def _used_by(self, players: Sequence[Player], day: int) -> dict[int, float]:
+        """What each of a side's lineup has used of the stat the league limits."""
         stat = self.data["limit"]["stat"]
-        lineup = [p for p in players if p["slot"] in self.sport.active_slot_ids]
-        return sum((self._line(p, day) or {}).get(stat, 0) for p in lineup for day in days)
+        used = {p["id"]: (self._line(p, day) or {}).get(stat, 0) for p in players if p["slot"] in self.sport.active_slot_ids}
+        return {player_id: n for player_id, n in used.items() if n}
+
+    def _used(self, players: Sequence[Player], days: Iterable[int]) -> float:
+        return sum(sum(self._used_by(players, day).values()) for day in days)
 
     @cached_property
     def limit(self) -> Optional[MatchupLimit]:
@@ -252,7 +255,8 @@ class SampleLeague:
         """The same as today's board has it, and every later one: no start of theirs is made yet."""
         limit = self.limit
         return limit and LineupLimit(stat=limit.stat, label=limit.label, most=limit.most, before=limit.you.before,
-                                     today=limit.you.today, last_day=self.days[-1])
+                                     today=limit.you.today, today_by=self._used_by(self.data["roster"], self.today),
+                                     last_day=self.days[-1])
 
     def _live_side(self, name: str, players: Sequence[Player]) -> dict[str, Any]:
         score = sum(self._counted(players, day) for day in range(self.today + 1))

@@ -325,18 +325,15 @@ def starts_left(board: LineupState, first: date, tonight: DayTurns, facts: Sport
     left now, less those still to come today (`tonight`: what each player is on the board's day) when the plan
     begins on a later one. None without a limit.
 
-    A start of a team that plays already is to come too until the league has counted it: with two games in a day he
-    may have the second."""
+    A start is to come until the league has counted it, also once his team plays: it may be the second of two games."""
     limit = board.limit
     if limit is None:
         return None
     left = math.ceil(limit.most - limit.before - limit.today)
     if board.nba_date and first > date.fromisoformat(board.nba_date):
-        expected = {True: 0.0, False: 0.0}      # by whether his team has begun
-        for p in board.players:
-            if p.lineup_slot_id in facts.sport.active_slot_ids and (his := tonight.get(p.player_id, (None,))[0]) is not None:
-                expected[p.game_started] += his["starts"]
-        left -= round(expected[False] + max(0.0, expected[True] - limit.today))
+        to_come = (tonight[p.player_id][0] for p in board.players if p.player_id in tonight and p.player_id not in limit.today_by
+                   and p.lineup_slot_id in facts.sport.active_slot_ids)
+        left -= round(sum(night["starts"] for night in to_come if night is not None))
     return max(0, left)
 
 
