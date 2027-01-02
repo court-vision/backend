@@ -405,8 +405,9 @@ def _claim_due(now: datetime, pickup_id: int):
     A due row that has used up its attempt budget is not claimed again — its last attempts died
     before they could settle or defer it (where `_defer` enforces the budget). It settles here
     as failed max_attempts, keeping its last reason in `detail`, and comes back settled for the
-    attempt to report. A row whose write is out is still claimed once past the budget: that attempt
-    only reads the board, and learns whether the write landed.
+    attempt to report (not while its waiver claim may be in: `pickup_claims.may_give_up`). A row
+    whose write is out is still claimed once past the budget: that attempt only reads the board, and
+    learns whether the write landed.
 
     The claimed row's `put_off_for` is the reason it was last put off for, for the metric. None when
     it was never tried, or when this try comes so late that the wait itself is what went wrong."""
@@ -416,11 +417,13 @@ def _claim_due(now: datetime, pickup_id: int):
     due = _due_clause(Row, now) & (Row.id == pickup_id)
     with db.atomic():
         over = (Row.attempts >= MAX_ATTEMPTS) & (Row.audit_id.is_null(True) | (Row.attempts > MAX_ATTEMPTS))
-        spent = list(Row.update(status=FAILED, reason="max_attempts", detail=fn.CONCAT_WS(": ", Row.reason, Row.detail),
-                                next_attempt_at=None, updated_at=now)
-                     .where(due & over).returning(Row).execute())
-        if spent:
-            return spent[0]
+        worn = Row.select().where(due & over).first()
+        if worn is not None and pickup_claims.may_give_up(worn, worn.reason, now):
+            spent = list(Row.update(status=FAILED, reason="max_attempts", detail=fn.CONCAT_WS(": ", Row.reason, Row.detail),
+                                    next_attempt_at=None, updated_at=now)
+                         .where(due & over).returning(Row).execute())
+            if spent:
+                return spent[0]
         row = Row.select(Row.team, Row.reason, Row.next_attempt_at).where(due).first()
         if row is None:
             return None
@@ -864,6 +867,8 @@ class ScheduledPickupService:
         try:
             state = await adapter.read_lineup(row.team_id, league_info, fallback_slot_counts=slots)
         except ProviderAuthError:
+            if not pickup_claims.may_give_up(row, "auth_expired", now):     # signed in again, the owner can still call it off
+                return await defer(row, now, "auth_expired", team_name=team_name)
             return await settle(row, now, FAILED, "auth_expired", team_name=team_name)
         except Exception as exc:
             return await defer(row, now, "provider_error", detail=str(exc)[:300], team_name=team_name)
@@ -1290,7 +1295,8 @@ class ScheduledPickupService:
         that is past the deadline or the attempt budget, which settles it instead. A row whose
         write is out, or whose waiver claim is in, keeps its mark, is retried no sooner than the lease its send renewed, is not
         expired by the deadline, and gets one attempt past the budget: the retry only reads the
-        board, and D's first tip-off does not change whether the write landed. None when the row
+        board, and D's first tip-off does not change whether the write landed. One whose claim is in
+        isn't bound by the budget until ESPN must have run it. None when the row
         is no longer this attempt's."""
         when = max(at, now + RETRY) if at is not None else now + (after or RETRY)
         in_flight = row.audit_id is not None
@@ -1299,7 +1305,7 @@ class ScheduledPickupService:
         if not in_flight and row.deadline_at is not None and when >= row.deadline_at:
             return await ScheduledPickupService._settle(row, now, EXPIRED, "deadline", detail=f"{reason}: {detail}" if detail else reason,
                                                         team_name=team_name, waited_for=reason)
-        if row.attempts >= MAX_ATTEMPTS + (1 if in_flight else 0):
+        if row.attempts >= MAX_ATTEMPTS + (1 if in_flight else 0) and pickup_claims.may_give_up(row, reason, now):
             return await ScheduledPickupService._settle(row, now, FAILED, "max_attempts", detail=f"{reason}: {detail}" if detail else reason,
                                                         team_name=team_name, waited_for=reason)
         if not await run_db("pickup.defer", _defer_row, row.id, row.attempts, now, when, reason, detail,

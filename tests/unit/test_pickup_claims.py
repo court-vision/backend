@@ -345,6 +345,23 @@ def test_espn_out_of_reach_keeps_the_claim_on_the_row(h):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("fails, reason", [(None, "claim_in"), (RuntimeError("down"), "provider_error"),
+                                           (ProviderAuthError("espn", "Sign in again"), "auth_expired")])
+def test_a_pickup_out_of_attempts_goes_on_looking_while_its_claim_may_be_in(h, fails, reason):
+    """Ended, it couldn't be called off any more, and ESPN would still bring the one and drop the other."""
+    morning(h, [jokic(), edwards()])
+    h.claims = [IN]
+    if fails:
+        h.boards[None] = fails
+    worn = followed(attempts=svc.MAX_ATTEMPTS + 5, next_attempt_at=None)
+    r = execute(h, worn, now=AFTER)
+    assert (r.outcome, r.reason, h.settled, h.claim_ids) == ("deferred", reason, [], [CLAIM])
+    # A day after the run nothing else keeps it, only ESPN's own word that the claim waits
+    late = execute(h, followed(attempts=svc.MAX_ATTEMPTS + 5, next_attempt_at=None), now=ROLLOVER + pickup_claims.GIVE_UP)
+    assert late.outcome == ("failed" if fails else "deferred")
+
+
+@pytest.mark.unit
 def test_an_unknown_reason_is_told_to_james_and_a_lost_claim_isnt(h, monkeypatch):
     said = []
     monkeypatch.setattr(svc, "SETTLED", SimpleNamespace(
@@ -426,8 +443,18 @@ def test_a_claim_that_couldnt_be_taken_back_is_never_said_to_be(held, monkeypatc
 @pytest.mark.unit
 def test_a_cancel_with_no_answer_that_espn_shows_was_made(held, monkeypatch):
     monkeypatch.setattr("services.leagues.write_readback.READBACK_DELAYS_S", (0.0,))
-    held.claim, held.claims = [FantasyWriterUnavailable("down")], [IN, NOTHING]
+    held.claim, held.claims = [FantasyWriterUnavailable("down")], [IN, ended("CANCELED")]
     assert take_back(held) == "cancelled"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("claims", [NOTHING, ended("EXECUTED"), ended("FAILED_INVALIDPLAYERSOURCE")])
+def test_a_claim_that_left_the_list_while_no_answer_came_may_have_been_run(held, monkeypatch, claims):
+    """ESPN takes a claim off the list when it runs it too: the pickup stays, and its next look says how it ended."""
+    monkeypatch.setattr("services.leagues.write_readback.READBACK_DELAYS_S", (0.0,))
+    held.claim, held.claims = [FantasyWriterUnavailable("down")], [claims]
+    assert take_back(held) == "claim_kept"
+    assert held.settled == [] and held.claim_ids == [CLAIM] and held.claims_over == []
 
 
 @pytest.mark.unit

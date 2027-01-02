@@ -31,6 +31,7 @@ import asyncio
 import hashlib
 import json
 import secrets
+from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -132,6 +133,10 @@ class Move[Board](Protocol):
 
     def is_on(self, board: Board) -> bool: ...
 
+    def made_unanswered(self, board: Board) -> bool:
+        """Whether the board proves that one without an answer was made."""
+        ...
+
     def unseen(self, board: Optional[Board], state: LineupState, result: WriterResult) -> Board:
         """The board to answer with when ESPN took the move and doesn't show it, or couldn't be read (None)."""
         ...
@@ -149,7 +154,17 @@ class Move[Board](Protocol):
         ...
 
 
-class _OnTheRoster:
+class _ShownOnItsBoard[Board](ABC):
+    """A move that its board shows, whether ESPN's answer came or not."""
+
+    @abstractmethod
+    def is_on(self, board: Board) -> bool: ...
+
+    def made_unanswered(self, board: Board) -> bool:
+        return self.is_on(board)
+
+
+class _OnTheRoster(_ShownOnItsBoard[LineupState]):
     """A move that the roster's board shows."""
 
     def read(self, by: By, state: LineupState, day: Optional[int]) -> Awaitable[LineupState]:
@@ -275,7 +290,7 @@ class Transaction(_OnTheRoster):
         await ai_rosters.moved(team_id, self.add, self.drop)
 
 
-class _AmongTheClaims:
+class _AmongTheClaims(_ShownOnItsBoard[Claims]):
     """A move that the team's list of claims shows, and the roster doesn't: nobody has come or gone yet."""
 
     def read(self, by: By, state: LineupState, day: Optional[int]) -> Awaitable[Claims]:
@@ -348,6 +363,11 @@ class ClaimBack(_AmongTheClaims):
 
     def is_on(self, board: Claims) -> bool:
         return board.waiting(self.claim_id, self.add, self.drop) is None
+
+    def made_unanswered(self, board: Claims) -> bool:
+        """A claim leaves the list when ESPN runs it too, and may bring him then. So ESPN has to say that it was canceled."""
+        ended = board.end_of(self.claim_id)
+        return self.is_on(board) and ended is not None and ended.canceled
 
     def unseen(self, board: Optional[Claims], state: LineupState, result: WriterResult) -> Claims:
         return Claims()
@@ -476,7 +496,8 @@ async def send[Board](move: Move[Board], by: By, state: LineupState, *,
         except FantasyWriterUnavailable as exc:
             move.taken(team_id)         # it may have been
             try:
-                found = await after_no_answer(exc, lambda: move.read(by, state, move.day_unanswered(state)), move.is_on)
+                found = await after_no_answer(exc, lambda: move.read(by, state, move.day_unanswered(state)),
+                                              move.made_unanswered)
             except asyncio.CancelledError:
                 await settle("failed", exc.espn_status, MAY_BE_MADE)
                 raise

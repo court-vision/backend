@@ -15,11 +15,13 @@ from peewee import IntegrityError
 
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
+from cv_core.nba_calendar import fantasy_day_start
 from db.base import db
 from db.migrate import MIGRATIONS_DIR
 from db.models.roster_moves import RosterMove
 from db.models.scheduled_pickups import ScheduledPickup
 from schemas.flows import SchedulePickup
+from services.moves import pickup_claims
 from services.moves import scheduled_pickup_service as svc
 from services.moves.move_door import Claim, ClaimBack
 from services.steps import pickup_flow
@@ -118,6 +120,17 @@ def test_a_cancel_that_died_gives_the_pickup_up_when_its_lease_runs_out(user, te
     row = _claimed(user, team)
     assert svc._hold_claim(team.team_id, row.id, NOW) is not None
     assert svc._hold_claim(team.team_id, row.id, NOW + svc.LEASE + timedelta(seconds=1)) is not None
+
+
+def test_a_pickup_out_of_attempts_is_looked_at_again_while_its_claim_may_be_in(user, team):
+    row = _claimed(user, team)
+    ScheduledPickup.update(attempts=svc.MAX_ATTEMPTS + 3).execute()
+    got = svc._claim_due(RUN, row.id)
+    assert (got.status, got.attempts, got.claim_id) == ("pending", svc.MAX_ATTEMPTS + 4, "a-claim")
+    # That look died, as did those after it. A day after ESPN's run the pickup ends
+    late = fantasy_day_start(row.nba_date) + pickup_claims.GIVE_UP
+    assert svc._claim_due(late - timedelta(minutes=1), row.id).status == "pending"
+    assert svc._claim_due(late + svc.LEASE, row.id).status == "failed"
 
 
 def test_a_pickup_without_a_claim_or_with_an_attempt_running_isnt_held(user, team):

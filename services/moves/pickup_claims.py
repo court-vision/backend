@@ -28,6 +28,7 @@ DUPLICATE_CODE = "TRAN_DUPLICATE_PENDING_TRANSACTION"   # the same claim is in a
 # ESPN says 3 AM ET and came to it between 3:10 and 4:30 in the leagues we have seen
 FIRST_LOOK = timedelta(minutes=30)
 LOOK_AGAIN = timedelta(minutes=20)
+GIVE_UP = timedelta(days=1)         # after the day's start: ESPN has long run a claim for that day
 
 # What ESPN says of a claim that it ran and didn't grant (the part after FAILED_), as a pickup's reason
 LOST = {
@@ -81,6 +82,14 @@ def standing(claims: Claims, board: LineupState, *, claim_id: Optional[str], add
         return Standing("lost", claim_id, reason="claim_canceled")      # by its owner, on ESPN
     reason = LOST.get(ended.why)
     return Standing("lost", claim_id, reason=reason or CLAIM_FAILED, says=None if reason else ended.why)
+
+
+def may_give_up(row, reason: Optional[str], now: datetime) -> bool:
+    """Whether a pickup that is out of attempts may end. One whose claim is in, or may be, goes on looking while ESPN says that
+    the claim waits, and until a day after its run whatever else keeps it from finding out: a pickup that has ended can't be
+    called off, and the claim would still bring one player and drop the other."""
+    may_be_in = row.audit_id is not None and getattr(row, "claim_on_waivers", False)
+    return not may_be_in or (reason != CLAIM_IN and now >= fantasy_day_start(row.nba_date) + GIVE_UP)
 
 
 def next_look(nba_date: date, runs_at: Optional[datetime], now: datetime) -> datetime:
