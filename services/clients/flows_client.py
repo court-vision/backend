@@ -100,9 +100,10 @@ def in_time(good_until: Optional[datetime]) -> None:
 class HandedOver[Out: Message]:
     """A command that Restate has, and so will be carried out."""
 
-    answer: Optional[Out]       # what came of it. None: it hasn't yet
-    again: bool = False         # somebody else's command under the same idempotency key got there first, and this one counts for nothing.
-                                # (After a send of ours that broke off, only the answer can say whose was taken)
+    answer: Optional[Out]           # what came of it. None: it hasn't yet
+    ours: Optional[bool] = True     # False: a command sent before this one with the same idempotency key is the one Restate has, and
+                                    # this one counts for nothing. None: that, or an earlier send of ours that broke off: the answer
+                                    # says which
 
 
 class _Accepted(BaseModel):
@@ -162,8 +163,8 @@ async def _here[Out: Message](command: Command, key: str | int, step: Callable[[
 async def hand_over[In: Message, Out: Message](command: Command[In, Out], key: str | int, message: In, *, idempotency_key: str,
                                                step: Callable[[], Awaitable[Out]]) -> HandedOver[Out]:
     """Have `command` carried out, and say what came of it if that is known within a moment. Raises FlowsUnavailable when
-    Restate didn't take it, or the flow ended without doing it: it won't happen then. (`maybe_taken`: no send was answered
-    and one may have got there all the same.)"""
+    Restate didn't take it, which won't happen then, or when the flow ended with an error. (`maybe_taken`: no send was answered
+    and one may have got there all the same, or the flow may have done it before it ended.)"""
     if not settings.restate_ingress_url:
         return HandedOver(await _here(command, key, step))
     about = dict(obj=command.object, key=str(key), handler=command.handler)
@@ -188,10 +189,11 @@ async def hand_over[In: Message, Out: Message](command: Command[In, Out], key: s
                 taken = _Accepted.model_validate_json(resp.content)
             except ValidationError:
                 break       # whatever said this, it isn't Restate
-            if taken.status == "PreviouslyAccepted" and not maybe_taken:
+            known = taken.status == "PreviouslyAccepted"
+            if known and not maybe_taken:
                 log.info("flows_command_known", **about, invocation=taken.invocationId)
-                return HandedOver(None, again=True)
-            return HandedOver(await _came_to(command, key, taken.invocationId))
+                return HandedOver(None, ours=False)
+            return HandedOver(await _came_to(command, key, taken.invocationId), ours=None if known else True)
         if resp.status_code not in (502, 503, 504):
             break           # 404: no such handler, yet or any longer
         log.warning("flows_command_unanswered", **about, send=n, error=last)
@@ -204,7 +206,7 @@ async def hand_over[In: Message, Out: Message](command: Command[In, Out], key: s
 
 async def _came_to[Out: Message](command: Command[Message, Out], key: str | int, invocation: str) -> Optional[Out]:
     """The answer of a command that Restate has, or None when there is none within ANSWER_SECONDS. Raises FlowsUnavailable
-    when the flow ended with an error (it refused the signature, or was stopped by hand): nothing will come of it."""
+    when the flow ended with an error: it refused the signature, or was stopped by hand, maybe after its step."""
     about = dict(obj=command.object, key=str(key), handler=command.handler, invocation=invocation)
     try:
         resp = await _http().get(f"{(settings.restate_ingress_url or '').rstrip('/')}/restate/attach/{invocation}",
@@ -223,9 +225,7 @@ async def _came_to[Out: Message](command: Command[Message, Out], key: str | int,
         log.warning("flows_command_still_on_its_way", **about, error=said)
         return None
     log.error("flows_command_failed", **about, error=said)
-    failed = FlowsUnavailable(data={"handler": f"{command.object}.{command.handler}"}, message=NOTHING_SAVED)
-    failed.maybe_taken = False
-    raise failed
+    raise FlowsUnavailable(data={"handler": f"{command.object}.{command.handler}"})
 
 
 async def send(command: Command, key: str | int, message: Message, *, idempotency_key: str) -> bool:

@@ -5,6 +5,7 @@ tests/integration/test_pickup_flow_integration.py runs the steps on a real Postg
 """
 
 import asyncio
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -298,20 +299,21 @@ def test_a_command_restate_has_needs_no_answer(restate, attached):
 
 
 @pytest.mark.unit
-def test_a_flow_that_ended_in_an_error_did_nothing(restate):
+def test_a_flow_that_ended_in_an_error_may_have_done_it(restate):
+    """Stopped by hand after its step, say: only the table knows."""
     restate.answers = [taken(), (401, {"message": "not signed by the backend"})]
     with pytest.raises(flows_client.FlowsUnavailable) as exc:
         hand_over()
-    assert not exc.value.maybe_taken
+    assert exc.value.maybe_taken and "Reload to see" in exc.value.message
 
 
 @pytest.mark.unit
 def test_a_second_command_under_the_same_key_is_told_apart_from_our_own_resend(restate):
     restate.answers = [taken("PreviouslyAccepted")]
-    assert hand_over() == flows_client.HandedOver(None, again=True)
+    assert hand_over() == flows_client.HandedOver(None, ours=False)
     # The first send broke off with its answer: Restate knows the second because of it
     restate.answers = [httpx.ReadTimeout("no answer"), taken("PreviouslyAccepted"), (200, {"outcome": "stored"})]
-    assert hand_over() == flows_client.HandedOver(PickupAnswer(outcome="stored"))
+    assert hand_over() == flows_client.HandedOver(PickupAnswer(outcome="stored"), ours=None)
 
 
 @pytest.mark.unit
@@ -409,12 +411,23 @@ def test_a_player_who_is_scheduled_already_is_refused_before_and_by_restate(desk
     with pytest.raises(svc.ScheduledPickupDuplicate):
         run(pickup_flow.schedule(write_req()))
     assert desk.sent == []
-    desk.asked, desk.comes = (0, False), flows_client.HandedOver(None, again=True)      # he is on his way there
+    desk.asked, desk.comes = (0, False), flows_client.HandedOver(None, ours=False)      # he is on his way there
     with pytest.raises(svc.ScheduledPickupDuplicate):
         run(pickup_flow.schedule(write_req()))
     desk.comes = came_to(pickup_flow.answer("stored", row(id=40)))      # the command that was taken was another client's
     with pytest.raises(svc.ScheduledPickupDuplicate):
         run(pickup_flow.schedule(write_req()))
+
+
+@pytest.mark.unit
+def test_whose_pickup_was_taken_is_said_only_once_it_is_known(desk):
+    """Our first send broke off, and Restate knew the second one's key: ours, or a second tab's pickup of him with an id of its own."""
+    desk.comes = replace(came_to(pickup_flow.answer("stored", row(id=41))), ours=None)
+    assert run(pickup_flow.schedule(write_req())).id == 41
+    desk.comes = flows_client.HandedOver(None, ours=None)
+    with pytest.raises(flows_client.FlowsUnavailable) as exc:
+        run(pickup_flow.schedule(write_req()))
+    assert "Reload to see" in exc.value.message
 
 
 @pytest.mark.unit

@@ -249,7 +249,8 @@ async def schedule(req: SchedulePickup, before_send: Optional[Callable[[int], Aw
                    ) -> ScheduledPickup:
     """Have a checked pickup stored and made, and return it as it is stored. Raises ScheduledPickupDuplicate when that
     player is scheduled already, ScheduledPickupInvalid when the write refused it at once, and FlowsUnavailable when
-    Restate didn't take it. `before_send(pickup_id)` runs before the command goes out; when it raises, nothing is sent."""
+    Restate didn't take it, or when it can't be told yet whether it has this pickup of him or another client's.
+    `before_send(pickup_id)` runs before the command goes out; when it raises, nothing is sent."""
     asked, waiting = await run_db("pickup_flow.asked", _asked, req.team_id, req.add_player_id)
     if waiting:
         raise ScheduledPickupDuplicate()
@@ -258,9 +259,11 @@ async def schedule(req: SchedulePickup, before_send: Optional[Callable[[int], Aw
         await before_send(pickup_id)
     sent = await flows_client.hand_over(PICKUP_TAKE, req.team_id, TakePickup(pickup_id=pickup_id, pickup=req),
                                         idempotency_key=f"{req.add_player_id}-{asked}", step=lambda: write(pickup_id, req))
-    if sent.again:
+    if sent.ours is False:
         raise ScheduledPickupDuplicate()
     got = sent.answer
+    if got is None and sent.ours is None:
+        raise flows_client.FlowsUnavailable()
     if got is not None and got.outcome != "stored":
         raise _refusal(got)
     if got is not None and got.pickup is not None and got.pickup.get("id") != pickup_id:
