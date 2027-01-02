@@ -27,7 +27,7 @@ whether the row got in. What Restate didn't take is an error, and nothing was sc
 - A row stored after its time is past is tried once, found expired, and told.
 
 A cancel goes to the same object (`cancel` -> Pickups/{team}/cancel -> `cancel_step`), which takes a team's
-commands in order: one sent right after its pickup finds it stored. The Pickup object then drops its timer. When no
+commands in order: one sent right after its pickup finds it stored, and isn't timed yet. The Pickup object then drops its timer. When no
 answer comes within a moment, the row is cancelled here too, by the same step, which may run twice.
 
 A pickup whose waiver claim is in has the claim taken back at ESPN before it is cancelled. Of two cancel steps at once one
@@ -38,9 +38,10 @@ The step routes are safe to call twice, which is what lets Restate rerun a step 
 `attempt` claims the row (bumping `attempts` fences it), so a rerun finds it settled, or held by the
 attempt that is still running, and says so.
 
-When Dime's process dies with a pickup's command out, its next run has to know whether that one counts, so that
-it doesn't make the move a second time. `got_in` decides it in one statement: the row stays if the write got in, and
-otherwise a cancelled row takes its id, which a later write finds and leaves as it is.
+Dime has nobody to reload the page: when no answer comes to a pickup of its own, or its check-in is cut off with the
+command out, it has to know at once whether that one counts toward its caps, and may not make the move a second time.
+`got_in` decides it in one statement: the row stays if the write got in, and otherwise a cancelled row takes its id,
+which a later write finds and leaves as it is.
 
 The step routes take the pipeline token. `write` stores only under an id the sequence has handed out
 (it never takes one a later insert needs), never for an id stored for anyone else, and never a drop
@@ -272,7 +273,7 @@ async def schedule(req: SchedulePickup, before_send: Optional[Callable[[int], Aw
 
 
 async def got_in(pickup_id: int, req: SchedulePickup) -> bool:
-    """Whether a command whose process died before its answer came stored its pickup. If it didn't, it never
+    """Whether a command of Dime's whose answer never came stored its pickup. If it didn't, it never
     will (`_settle`), so the pickup can be made again."""
     row = await run_db("pickup_flow.settle", _settle, pickup_id, req, datetime.now(timezone.utc))
     if not _same(row, req):

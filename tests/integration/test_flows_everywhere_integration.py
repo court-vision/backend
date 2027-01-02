@@ -65,7 +65,7 @@ def team(user):
 def _pickup(user, team, at, add=WEMBY, **kw):
     fields = dict(user=user.user_id, team=team.team_id, add_player_id=add, add_name="Victor Wembanyama",
                   scoring_period_id=64, nba_date=DAY, not_before_at=at, deadline_at=at + timedelta(days=1),
-                  status="pending", created_at=_now(), updated_at=_now())
+                  status="pending", created_at=_now() - timedelta(minutes=2), updated_at=_now())
     return ScheduledPickup.create(**{**fields, **kw})
 
 
@@ -90,6 +90,7 @@ def test_the_timers_are_the_waiting_pickups_and_each_teams_soonest_lane_and_ask(
     waiting = _pickup(user, team, now + timedelta(hours=2))
     retry = _pickup(user, team, now - timedelta(hours=1), add=OTHER, next_attempt_at=now + timedelta(minutes=10))
     _pickup(user, team, now, add=3, status="executed")
+    _pickup(user, team, now, add=4, created_at=now)         # the flow that stored it is giving it its time
     _lane(user, team, now + timedelta(hours=3))
     _lane(user, team, now + timedelta(hours=1), holder=OTHER)
     _lane(user, other, now, status="paused")

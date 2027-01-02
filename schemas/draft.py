@@ -551,6 +551,14 @@ class DraftBoardRow(ApiModel):
             "by there. Null in basketball, where it goes by the season's value."
         ),
     )
+    season_value: Optional[float] = Field(
+        default=None,
+        description=(
+            "What he is worth over his season, in a sport where a game isn't worth the same to everybody (a "
+            "starter's 28 games are not a hitter's 140): `value` over `season_games`, each of a two-way player's "
+            "kinds over its own games. Null in basketball."
+        ),
+    )
     value_season: Optional[str] = Field(
         default=None,
         description=(
@@ -745,6 +753,9 @@ class DraftRosterEntry(ApiModel):
     categories: Optional[dict[str, Optional[float]]] = Field(
         default=None, description="As on his board row: per-game stats in the league's categories. Null in a points league"
     )
+    season_value: Optional[float] = Field(default=None, description="As on his board row. Null in basketball")
+    season_games: Optional[float] = Field(
+        default=None, description="As on his board row: the games `season_value` is over. Null in basketball")
 
 
 class CategoryNeedResp(ApiModel):
