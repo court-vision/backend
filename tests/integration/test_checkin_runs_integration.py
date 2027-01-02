@@ -324,12 +324,12 @@ class _FirstRun:
         AiCheckin.update(runs=1).where(AiCheckin.id == self.id).execute()
         self.row = AiCheckin.get_by_id(self.id)
 
-    def decided(self, add=WEMBY, drop=KORNET, *, kind="transaction", state="proposed"):
+    def decided(self, add=WEMBY, drop=KORNET, *, kind="transaction", state="proposed", **kw):
         chip = AiProposal.create(user_id=self.me.user_id, conversation_id=self.row.conversation_id_id,
                                  team_id=self.team.team_id, kind=kind, day=1, scoring_period_id=20,
                                  nba_date=self.row.nba_date, add_player_id=add, add_name="Victor Wembanyama",
                                  drop_player_id=drop, drop_name="Luke Kornet", reason="Plays", summary="Add Wemby",
-                                 state=state, expires_at=_now() + timedelta(hours=8))
+                                 state=state, expires_at=_now() + timedelta(hours=8), **kw)
         AiDecision.create(checkin_id=self.id, user_id=self.me.user_id, team_id=self.team.team_id, area="adds_drops",
                           call="change", summary="Add Wemby", reason="Plays", proposal_id=chip)
         return chip
@@ -389,7 +389,7 @@ def test_an_add_still_on_its_way_to_espn_counts_as_made_and_stays_the_user_s_to_
     chip = first_run.decided()
     first_run.wrote(chip, **left)
     first_run.run_again(handed)
-    assert "- change: Add Wemby (went to ESPN, whose answer never came: it counts as made)" in turns[0].message
+    assert "- change: Add Wemby (sent, but its answer never came: it counts as made)" in turns[0].message
     action = AutopilotAction.get()
     assert (action.outcome, action.rule) == ("sent", "unconfirmed") and why in action.message
     assert AiProposal.get_by_id(chip.id).state == "proposed" and first_run.adds() == 1
@@ -454,6 +454,25 @@ def test_a_pickup_whose_answer_never_came_is_sent_or_never_made(first_run, monke
     assert [a.outcome for a in AutopilotAction.select()] == (["sent"] if stored else [] if cut_off else ["failed"])
 
 
+@pytest.mark.parametrize("error, verdict", [(flows_client.FlowsUnavailable(), ("sent", "unconfirmed")),
+                                            (flows_client._untaken(), ("failed", "FLOWS_UNAVAILABLE"))], ids=["maybe", "never"])
+def test_a_lane_that_may_have_started_isn_t_called_a_failure(first_run, monkeypatch, error, verdict):
+    chip = first_run.decided(add=None, drop=None, kind=proposals.LANE, action={"op": "start", "holder": {"espn_id": KORNET}})
+    Autopilot.create(team_id=first_run.team.team_id, user_id=first_run.me.user_id, autopilot=True)
+
+    async def allowed(*_):
+        return None
+
+    async def send(*_):
+        raise error
+    monkeypatch.setattr(acting, "blocked_by", allowed)
+    monkeypatch.setattr(acting, "_send", send)
+    decision = AiDecision.get(AiDecision.proposal_id == chip.id)
+    got = asyncio.run(acting.commit(first_run.me.user_id, first_run.row, decision.id, chip.id))
+    assert (got.outcome, got.rule) == verdict
+    assert AiProposal.get_by_id(chip.id).state == "proposed"
+
+
 def test_an_add_espn_refused_isn_t_tried_again(first_run, turns, handed):
     first_run.wrote(first_run.decided(), status="rejected", error="Your roster is full")
     first_run.run_again(handed)
@@ -497,6 +516,24 @@ def test_a_pickup_dime_scheduled_before_the_run_died_is_sent_and_counted(first_r
     assert (chip.state, chip.pickup_id) == ("sent", pickup_id) and first_run.adds() == 1
     assert (other.state, other.pickup_id) == ("proposed", None)
     assert asyncio.run(acting._pickup_committed_under(pickup_id))[0] == "daily_actions"
+
+
+def test_a_pickup_made_before_its_action_is_written_counts_under_its_chip_s_automation(first_run):
+    pickup_id, _ = first_run.scheduling(first_run.decided(kind="scheduled"))
+    assert asyncio.run(acting._committed_under(pickup_id)) == ("daily_actions", None)
+    assert asyncio.run(acting._committed_under(pickup_id + 1)) == (None, None)
+
+
+def test_a_run_that_is_cut_off_settles_the_chip_it_was_sending_alone(first_run):
+    """The next run settles the other, and the one that is cut off mustn't decide what it isn't sending."""
+    sending, other = first_run.decided(), first_run.decided(kind="scheduled", drop=DUNN)
+    first_run.wrote(sending, status="applied")
+    pickup_id, req = first_run.scheduling(other)
+    asyncio.run(acting._settle_ours(first_run.row, sending.id))
+    assert [a.proposal_id_id for a in AutopilotAction.select()] == [sending.id]
+    assert ScheduledPickup.get_or_none(ScheduledPickup.id == pickup_id) is None
+    asyncio.run(acting.settle_cut_off(first_run.row))
+    assert ScheduledPickup.get_by_id(pickup_id).status == "cancelled"
 
 
 def test_a_pickup_still_on_its_way_to_be_stored_never_is(first_run, turns, handed):

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from cv_core.errors import NotFoundError
-from schemas.flows import LANE_CHANGE, LANE_START, ChangeLane, LaneAnswer, StartLane
+from schemas.flows import LANE_TAKE, LANE_UPDATE, ChangeLane, LaneAnswer, StartLane, TakeLane, UpdateLane
 from services.clients import flows_client
 from services.steps import lane_flow
 from services.moves import stream_lane_service as svc
@@ -24,10 +24,6 @@ def run(coro):
     return asyncio.run(coro)
 
 
-def soon():
-    return datetime.now(timezone.utc) + timedelta(seconds=10)
-
-
 def lane(**kw):
     base = dict(id=7, team_id=21, user_id=11, holder_player_id=WEMBY, holder_name="Victor Wembanyama", holder_team="SA",
                 original_player_id=WEMBY, original_name="Victor Wembanyama", start_period=64, end_period=69,
@@ -37,32 +33,34 @@ def lane(**kw):
     return SimpleNamespace(**{**base, **kw})
 
 
-def start_req(**kw):
-    base = dict(lane_id=7, user_id=11, team_id=21, holder_player_id=WEMBY, holder_name="Victor Wembanyama",
-                start_period=64, start_date=date(2026, 12, 23), end_period=69, end_date=date(2026, 12, 27),
-                first_decision_at=NOW, notify="email", projection={"days": []}, others=[], good_until=soon())
-    return StartLane(**{**base, **kw})
+PLANNED = {"as_of": NOW.isoformat(), "value": 0.0, "hold_value": 0.0, "gain": 0.0, "adds": 0, "rehold_after": 0, "days": []}
+TAKE = dict(lane_id=7, user_id=11, holder_player_id=WEMBY, holder_name="Victor Wembanyama", start_period=64,
+            start_date=date(2026, 12, 23), end_period=69, end_date=date(2026, 12, 27), first_decision_at=NOW, notify="email",
+            projection=PLANNED, others=[])
+GONE = flows_client.HandedOver(None)                     # Restate has it, and no answer came within a moment
 
 
-def change_req(**kw):
-    return ChangeLane(**{**dict(lane_id=7, team_id=21, good_until=soon()), **kw})
+def take(**kw):
+    return TakeLane(**{**TAKE, **kw})
+
+
+def change(**kw):
+    return UpdateLane(**{**dict(lane_id=7), **kw})
 
 
 @pytest.fixture
 def flow(monkeypatch):
-    """The rows a step reads and writes, and Restate's answers: `answer` is returned (or raised) by the
-    command, and `calls` holds what was sent."""
-    f = SimpleNamespace(row=lane(), inserted=[], applied=[], dropped=[], calls=[], answer=None, waited=[],
-                        due_at=NOW + timedelta(hours=4), waiting=[(501, NOW + timedelta(hours=1))], fail=None)
+    """The rows a step reads and writes, and Restate: `sent` is what comes of a command that is handed over (or raised
+    for it), and `calls` holds what was."""
+    f = SimpleNamespace(row=lane(), inserted=[], applied=[], dropped=[], calls=[], sent=None, asked=(0, False),
+                        due_at=NOW + timedelta(hours=4), waiting=[(501, NOW + timedelta(hours=1))], fail=None, refuse=None)
 
     async def run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
-    def insert(lane_fields, event_fields, others, good_until):
-        if f.fail:
-            raise f.fail
+    def insert(lane_fields, event_fields, others):
         f.inserted.append((lane_fields, event_fields, others))
-        f.row = lane(id=lane_fields["id"])
+        f.row = lane(id=lane_fields["id"], **(dict(status="ended", reason=f.refuse) if f.refuse else {}))
         return f.row
 
     async def apply_change(row, req, now):
@@ -72,19 +70,15 @@ def flow(monkeypatch):
         f.row = lane(status=req.status or row.status, notify=req.notify or row.notify)
         return list(f.dropped)
 
-    async def call(command, key, message, *, idempotency_key):
+    async def hand_over(command, key, message, *, idempotency_key, step):
         f.calls.append((command, key, message, idempotency_key))
-        if isinstance(f.answer, Exception):
-            raise f.answer
-        return f.answer
+        if isinstance(f.sent, Exception):
+            raise f.sent
+        return f.sent if isinstance(f.sent, flows_client.HandedOver) else flows_client.HandedOver(f.sent)
 
-    async def wait_out(until):
-        f.waited.append(until)
-
-    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
-    monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(flows_client, "wait_out", wait_out)
+    monkeypatch.setattr(flows_client, "hand_over", hand_over)
     monkeypatch.setattr(lane_flow, "run_db", run_db)
+    monkeypatch.setattr(lane_flow, "_asked", lambda team_id, player_id: f.asked)
     monkeypatch.setattr(lane_flow, "_insert_lane", insert)
     monkeypatch.setattr(lane_flow, "_team_lane", lambda team_id, lane_id: f.row)
     monkeypatch.setattr(lane_flow, "_lane_timers", lambda team_id, now: (f.due_at, f.waiting))
@@ -108,97 +102,110 @@ def answer(outcome, row=None):
 
 
 @pytest.mark.unit
-def test_a_start_is_sent_under_the_team_and_answers_the_lane(flow):
-    flow.answer = answer("stored", lane())
-    req = start_req()
-    got = run(lane_flow.start(req))
-    assert flow.calls == [(LANE_START, 21, req, "lane-7-start")]
-    assert got.id == 7 and got.holder.name == "Victor Wembanyama" and flow.waited == []
+@pytest.mark.parametrize("sent", [answer("stored", lane()), GONE])
+def test_a_lane_is_started_once_restate_has_it(flow, sent):
+    flow.sent, flow.asked, flow.row = sent, (2, False), None
+    got = run(lane_flow.start(21, take()))
+    assert flow.calls == [(LANE_TAKE, 21, take(), f"{WEMBY}-2")]      # the third lane on this spot
+    assert (got.id, got.team_id, got.status, got.next_period, got.next_decision_at) == (7, 21, "active", 64, NOW)
+    assert got.holder.name == got.original.name == "Victor Wembanyama"
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("outcome, error", [("exists", svc.StreamLaneExists), ("limit", svc.StreamLaneLimit)])
-def test_a_refused_start_raises_as_the_insert_would(flow, outcome, error):
-    flow.answer = answer(outcome)
+def test_a_spot_that_a_lane_streams_is_refused_without_asking(flow):
+    flow.asked = (1, True)
+    with pytest.raises(svc.StreamLaneExists):
+        run(lane_flow.start(21, take()))
+    assert flow.calls == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("sent, error", [
+    (flows_client.HandedOver(None, ours=False), svc.StreamLaneExists),              # another client's came first
+    (flows_client.HandedOver(None, ours=None), flows_client.FlowsUnavailable),      # ours that broke off, or another's
+    (flows_client.HandedOver(answer("stored", lane(id=8)), ours=None), svc.StreamLaneExists),     # another's: its answer says so
+    (answer("exists"), svc.StreamLaneExists), (answer("limit"), svc.StreamLaneLimit), (answer("not_found"), NotFoundError),
+    (lost(maybe_taken=False), flows_client.FlowsUnavailable)])
+def test_a_lane_that_did_not_start(flow, sent, error):
+    flow.sent = sent
     with pytest.raises(error):
-        run(lane_flow.start(start_req()))
-    assert flow.waited == []
+        run(lane_flow.start(21, take()))
+    assert flow.inserted == []
 
 
 @pytest.mark.unit
-def test_a_start_whose_answer_is_lost_waits_until_the_database_is_final(flow):
-    flow.answer = lost()
-    req = start_req()
-    assert run(lane_flow.start(req)).id == 7 and flow.waited == [req.good_until]     # it got in
-    flow.row = None
-    with pytest.raises(flows_client.FlowsUnavailable):                               # it didn't, and never will
-        run(lane_flow.start(req))
-
-
-@pytest.mark.unit
-def test_a_start_restate_never_had_fails_at_once(flow):
-    flow.answer, flow.row = lost(maybe_taken=False), None
-    with pytest.raises(flows_client.FlowsUnavailable):
-        run(lane_flow.start(start_req()))
-    assert flow.waited == []
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("got", [answer("stored"), LaneAnswer(outcome="stored", lane={"id": 7}, timed=[], dropped=[]),
-                                 answer("late")])
-def test_a_start_answer_the_desk_cannot_use_is_settled_as_a_lost_one(flow, got):
-    flow.answer = got
-    assert run(lane_flow.start(start_req())).id == 7 and len(flow.waited) == 1
+def test_ours_that_was_sent_again_and_answered_is_ours(flow):
+    flow.sent = flows_client.HandedOver(answer("stored", lane()), ours=None)
+    assert run(lane_flow.start(21, take())).id == 7
 
 
 @pytest.mark.unit
 def test_a_change_is_sent_with_a_key_of_its_own_each_time(flow):
-    flow.answer = answer("changed", lane(status="paused"))
-    assert run(lane_flow.change(change_req(status="paused"))).status == "paused"
-    run(lane_flow.change(change_req(status="paused")))
+    flow.sent = answer("changed", lane(status="paused"))
+    assert run(lane_flow.update(21, change(status="paused"), lane())).status == "paused"
+    run(lane_flow.update(21, change(status="paused"), lane()))
     (one, key, _, first), (_, _, _, second) = flow.calls
-    assert (one, key) == (LANE_CHANGE, 21) and first != second and first.startswith("lane-7-change-")
+    assert (one, key) == (LANE_UPDATE, 21) and first != second and first.startswith("7-")
+    assert flow.applied == []       # the flow did it
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize("outcome, error", [("busy", svc.StreamLaneBusy), ("ended", svc.StreamLaneEnded),
                                             ("not_found", NotFoundError)])
 def test_a_refused_change_raises_what_the_desk_shows(flow, outcome, error):
-    flow.answer = answer(outcome)
+    flow.sent = answer(outcome)
     with pytest.raises(error):
-        run(lane_flow.change(change_req(status="paused")))
+        run(lane_flow.update(21, change(status="paused"), lane()))
     assert flow.applied == []
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("change", [dict(status="paused"), dict(status="ended"), dict(notify="desk")])
-def test_a_stop_restate_does_not_answer_is_done_here(flow, change):
-    """However late: the owner can always stop a lane."""
-    flow.answer = lost()
-    req = change_req(**change, good_until=NOW - timedelta(days=1))
-    got = run(lane_flow.change(req))
-    assert flow.applied == [req] and flow.waited == []
-    assert (got.status, got.notify) == (change.get("status", "active"), change.get("notify", "email"))
+@pytest.mark.parametrize("sent", [GONE, lost(), lost(maybe_taken=False)])
+@pytest.mark.parametrize("what", [dict(status="paused"), dict(status="ended"), dict(notify="desk")])
+def test_a_stop_without_an_answer_is_done_here_too(flow, sent, what):
+    """The owner can always stop a lane."""
+    flow.sent = sent
+    got = run(lane_flow.update(21, change(**what), lane()))
+    assert flow.applied == [change(**what)]
+    assert (got.status, got.notify) == (what.get("status", "active"), what.get("notify", "email"))
 
 
 @pytest.mark.unit
-def test_a_resume_restate_does_not_answer_either_got_in_or_did_not_happen(flow):
-    """Only the object holds the timer a resumed lane needs, so it is never resumed here."""
-    flow.answer, flow.row = lost(), lane(status="paused")
-    req = change_req(status="active", next_period=65, next_decision_at=NOW)
+@pytest.mark.parametrize("sent, says", [(GONE, "It will be, right after"), (lost(maybe_taken=False), "can't be reached either")])
+def test_a_lane_that_is_still_being_saved_is_stopped_in_line_behind_it(flow, sent, says):
+    flow.sent, flow.row = sent, None
+    with pytest.raises(flows_client.FlowsUnavailable, match="still being saved") as refused:
+        run(lane_flow.update(21, change(status="ended"), None))
+    assert says in refused.value.message and len(flow.calls) == 1
+
+
+@pytest.mark.unit
+def test_a_resume_is_made_once_restate_has_it_and_never_here(flow):
+    """Only the object holds the timer that a resumed lane needs."""
+    flow.sent = GONE
+    resume = change(status="active", next_period=65, next_decision_at=NOW)
+    got = run(lane_flow.update(21, resume, lane(status="paused", reason="paused_by_user", next_decision_at=None)))
+    assert (got.status, got.next_period, got.next_decision_at, got.reason) == ("active", 65, NOW, None)
+    flow.sent = lost(maybe_taken=False)
     with pytest.raises(flows_client.FlowsUnavailable):
-        run(lane_flow.change(req))
-    flow.row = lane()
-    assert run(lane_flow.change(req)).status == "active"
-    assert flow.applied == [] and flow.waited == [req.good_until] * 2
+        run(lane_flow.update(21, resume, lane(status="paused")))
+    assert flow.applied == []
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("unusable", [None, {"id": 7}])
+def test_an_answer_the_desk_cannot_read_is_an_error(flow, unusable):
+    flow.sent = LaneAnswer(outcome="changed", lane=unusable, timed=[], dropped=[])
+    with pytest.raises(flows_client.FlowsUnavailable):
+        run(lane_flow.update(21, change(status="paused"), lane()))
 
 
 # ---- steps -----------------------------------------------------------------------------------
 
 
 @pytest.mark.unit
-def test_the_start_step_stores_the_lane_and_says_what_to_time(flow):
-    got = run(lane_flow.start_step(21, start_req(others=[dict(lane_id=5, attempts=2, projection={"days": []})])))
+def test_the_write_stores_the_lane_and_says_what_to_time(flow):
+    got = run(lane_flow.write(21, take(others=[dict(lane_id=5, attempts=2, projection={"days": []})])))
     ((fields, event, others),) = flow.inserted
     assert (fields["id"], fields["team"], fields["next_decision_at"], fields["attempts"]) == (7, 21, NOW, 0)
     assert event["action"] == "started" and others == [(5, 2, {"days": []})]
@@ -207,63 +214,67 @@ def test_the_start_step_stores_the_lane_and_says_what_to_time(flow):
 
 
 @pytest.mark.unit
-def test_a_start_step_past_its_caller_stores_nothing_but_finds_what_an_earlier_run_stored(flow):
-    late = start_req(good_until=NOW - timedelta(days=1))
-    assert run(lane_flow.start_step(21, late)).outcome == "stored"       # the row is there: the same step again
-    flow.inserted.clear()
-    flow.row = None
-    assert run(lane_flow.start_step(21, late)).outcome == "late" and flow.inserted == []
+@pytest.mark.parametrize("why, outcome", [("already_streaming", "exists"), ("too_many_lanes", "limit")])
+def test_a_lane_that_can_start_no_more_is_an_answer_not_an_error(flow, why, outcome):
+    flow.refuse = why
+    got = run(lane_flow.write(21, take()))
+    assert (got.outcome, got.lane["status"], got.lane["reason"]) == (outcome, "ended", why)
+    assert got.due_at == flow.due_at                                  # the team's other lanes'
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("error, outcome", [(svc.StreamLaneExists(), "exists"), (svc.StreamLaneLimit(), "limit")])
-def test_a_refusal_is_an_answer_not_an_error(flow, error, outcome):
-    flow.fail = error
-    got = run(lane_flow.start_step(21, start_req()))
-    assert got.outcome == outcome and got.lane is None and got.due_at == flow.due_at   # the team's other lanes'
+@pytest.mark.parametrize("stored", [None, lane(team_id=24)])
+def test_a_lane_whose_team_is_gone_or_whose_id_is_another_teams(flow, monkeypatch, stored):
+    monkeypatch.setattr(lane_flow, "_insert_lane", lambda *a: stored)
+    assert run(lane_flow.write(21, take())).outcome == "not_found"
 
 
 @pytest.mark.unit
-def test_a_step_for_another_team_than_its_object_does_nothing(flow):
-    assert run(lane_flow.start_step(24, start_req())).outcome == "not_found"
-    assert run(lane_flow.change_step(24, change_req(status="ended"))).outcome == "not_found"
-    assert flow.inserted == [] and flow.applied == []
-
-
-@pytest.mark.unit
-def test_the_change_step_answers_what_it_did_and_the_pickups_it_called_off(flow):
+def test_the_update_answers_what_it_did_and_the_pickups_it_called_off(flow):
     flow.dropped, flow.due_at, flow.waiting = [501], None, []
-    got = run(lane_flow.change_step(21, change_req(status="paused", reason="paused_by_user")))
+    got = run(lane_flow.update_step(21, change(status="paused", reason="paused_by_user")))
     assert got.outcome == "changed" and got.lane["status"] == "paused"
     assert got.dropped == [501] and got.due_at is None and got.timed == []
 
 
 @pytest.mark.unit
-def test_the_change_step_run_again_changes_nothing(flow):
+def test_the_update_run_again_changes_nothing(flow):
     flow.row = lane(status="paused")
-    late = change_req(status="paused", good_until=NOW - timedelta(days=1))
-    assert run(lane_flow.change_step(21, late)).outcome == "changed" and flow.applied == []
+    assert run(lane_flow.update_step(21, change(status="paused"))).outcome == "changed" and flow.applied == []
 
 
 @pytest.mark.unit
 def test_a_notify_change_beside_a_status_it_already_has_leaves_the_status_alone(flow):
-    run(lane_flow.change_step(21, change_req(status="active", notify="desk")))
+    run(lane_flow.update_step(21, change(status="active", notify="desk")))
     (req,) = flow.applied
     assert req.status is None and req.notify == "desk"
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("row, error, late, outcome", [
-    (None, None, False, "not_found"),
-    (lane(status="ended"), None, False, "ended"),
-    (lane(), svc.StreamLaneBusy(), False, "busy"),
-    (lane(), svc.StreamLaneEnded(), False, "ended"),
-    (lane(), None, True, "late"),
-])
-def test_a_change_that_cannot_be_made_is_an_answer(flow, row, error, late, outcome):
+@pytest.mark.parametrize("row, error, outcome", [
+    (None, None, "not_found"), (lane(status="ended"), None, "ended"),
+    (lane(), svc.StreamLaneBusy(), "busy"), (lane(), svc.StreamLaneEnded(), "ended")])
+def test_a_change_that_cannot_be_made_is_an_answer(flow, row, error, outcome):
     flow.row, flow.fail = row, error
-    req = change_req(status="paused", **({"good_until": NOW - timedelta(days=1)} if late else {}))
-    assert run(lane_flow.change_step(21, req)).outcome == outcome and flow.applied == []
+    assert run(lane_flow.update_step(21, change(status="paused"))).outcome == outcome and flow.applied == []
+
+
+@pytest.mark.unit
+def test_what_was_sent_before_the_new_commands_still_ends_with_its_caller(flow):
+    """Its caller waited, and then took the database for final."""
+    past, soon = datetime.now(timezone.utc) - timedelta(seconds=1), datetime.now(timezone.utc) + timedelta(seconds=10)
+    start = StartLane(**TAKE, team_id=21, good_until=past)
+    assert run(lane_flow.start_step(21, start)).outcome == "stored"       # the row is there: the same step again
+    flow.inserted.clear()
+    flow.row = None
+    assert run(lane_flow.start_step(21, start)).outcome == "late" and flow.inserted == []
+    assert run(lane_flow.start_step(21, start.model_copy(update={"good_until": soon}))).outcome == "stored"
+
+    flow.row = lane(status="paused")
+    resume = ChangeLane(lane_id=7, team_id=21, status="active", good_until=past)
+    assert run(lane_flow.change_step(21, resume)).outcome == "late" and flow.applied == []
+    assert run(lane_flow.change_step(21, resume.model_copy(update={"good_until": soon}))).outcome == "changed"
+    assert run(lane_flow.change_step(21, resume.model_copy(update={"status": "ended"}))).outcome == "changed"  # never too late
 
 
 @pytest.mark.unit

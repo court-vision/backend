@@ -43,9 +43,10 @@ from cv_core.logging import get_logger
 from cv_core.nba_calendar import EASTERN
 from core.settings import settings
 from db.base import db, db_operation
+from db.models.ai_conversations import AiConversation
 from db.models.autopilot import AiAsk, AiCheckin, Autopilot
 from cv_core.db.models.teams import Team
-from schemas.flows import ScheduleAsk
+from schemas.flows import TakeAsk
 from services.clients import flows_client
 from services.dime import ask_moves
 from services.dime.ask_moves import AskMoveInput
@@ -67,6 +68,8 @@ PER_TEAM = 10
 AHEAD = timedelta(days=14)
 # An ask still waiting this long past its time (the team was busy, the server was down) is missed
 GRACE = timedelta(hours=1)
+# An ask is saved once Restate has it, and its row comes a moment later
+JUST_SAVED = "One that was just saved can take a minute to show up: try again then"
 # Why an ask that fell due while the server's switch was off (AI_ENABLED, AUTOPILOT_ENABLED) closed
 OFF = "off"
 
@@ -196,21 +199,32 @@ def _next_id() -> int:
 
 
 @db_operation("ai.ask_admit")
-def admit(ask_id: int, user_id: int, team_id: int, conversation_id: int, what: str, due_at: datetime,
-          now: datetime, good_until: Optional[datetime] = None) -> Optional[AiAsk]:
-    """Save the ask under its id (already there: the step ran before), or None when the team has
-    `PER_TEAM` waiting. Two turns at once (two chats) would each count the other's out: the team row's
-    lock makes the count and the insert one step a team. TooLate past `good_until`."""
+def admit(team_id: int, req: TakeAsk, now: datetime) -> Optional[AiAsk]:
+    """Save the ask under its id (already there: the step ran before), or None when the team is gone. The user has been told
+    that it is saved, so nothing else refuses it: one more than `PER_TEAM`, saved from two chats at once, does no harm."""
     with db.atomic():
-        Team.select(Team.team_id).where(Team.team_id == team_id).for_update().first()
-        stored = AiAsk.get_or_none(AiAsk.id == ask_id)
+        stored = AiAsk.get_or_none(AiAsk.id == req.ask_id)
         if stored is not None:
             return stored
-        flows_client.in_time(good_until)
-        if AiAsk.select().where(AiAsk.team_id == team_id, AiAsk.state == PENDING).count() >= PER_TEAM:
+        if Team.get_or_none(Team.team_id == team_id) is None:
             return None
-        return AiAsk.create(id=ask_id, user_id=user_id, team_id=team_id, conversation_id=conversation_id, what=what,
-                            due_at=due_at, state=PENDING, created_at=now, updated_at=now)
+        fields = _fields(team_id, req, now)
+        if not AiConversation.select().where(AiConversation.id == req.conversation_id).exists():
+            fields["conversation_id"] = None    # deleted since, which an ask outlives
+        return AiAsk.create(**fields)
+
+
+def _fields(team_id: int, req: TakeAsk, now: datetime) -> dict[str, Any]:
+    return dict(id=req.ask_id, user_id=req.user_id, team_id=team_id, conversation_id=req.conversation_id, what=req.what,
+                due_at=req.due_at, move=req.move, state=PENDING, created_at=now, updated_at=now)
+
+
+@db_operation("ai.ask_as_sent")
+def _as_sent(team_id: int, req: TakeAsk, now: datetime) -> AiAsk:
+    """The ask as it is stored (`get`), which may take a moment yet."""
+    row = AiAsk(**_fields(team_id, req, now))
+    row.pilot = Autopilot.get_or_none(Autopilot.team_id == team_id)
+    return row
 
 
 @db_operation("ai.ask_get")
@@ -227,13 +241,6 @@ def close(ask_id: int, state: str, reason: Optional[str], now: datetime) -> bool
     only a waiting one moves."""
     return (AiAsk.update(state=state, reason=reason, updated_at=now)
             .where(AiAsk.id == ask_id, AiAsk.state == PENDING).execute()) > 0
-
-
-@db_operation("ai.ask_set_move")
-def _set_move(ask_id: int, move: dict[str, Any], now: datetime) -> bool:
-    """The move a waiting ask carries, put on it once, as it is saved: what the user approves never changes."""
-    return (AiAsk.update(move=move, updated_at=now)
-            .where(AiAsk.id == ask_id, AiAsk.state == PENDING, AiAsk.move.is_null(True)).execute()) > 0
 
 
 @db_operation("ai.ask_approve")
@@ -375,16 +382,21 @@ async def schedule(user_id: int, conversation_id: Optional[int], checkin_id: Opt
     if at > now + AHEAD:
         raise AppError("AI_ASK_INVALID", "An ask can be at most two weeks ahead")
     move = await ask_moves.check(team, league_info, args.move, at) if args.move is not None else None
-    from services.steps import ask_flow
-    row = await ask_flow.schedule(ScheduleAsk(ask_id=await _next_id(), user_id=user_id, team_id=team_id,
-                                              conversation_id=conversation_id, what=args.what, due_at=at,
-                                              good_until=flows_client.good_until()))
-    if row is None:
+    if len(await waiting_of(team_id)) >= PER_TEAM:
         raise AppError("AI_ASK_LIMIT", f"This team already has {PER_TEAM} asks waiting: the user can cancel one "
                                        "on the AI desk, or you can with cancel_ask")
-    # Not in the flow's message: one cut off in between leaves an ask with no move, which is a chip at its time
-    if move is not None and await _set_move(row.id, move, now):
-        row.move = move
+    req = TakeAsk(ask_id=await _next_id(), user_id=user_id, conversation_id=conversation_id, what=args.what, due_at=at,
+                  move=move)
+    from services.steps import ask_flow
+    try:
+        await ask_flow.schedule(team_id, req)
+    except flows_client.FlowsUnavailable as exc:
+        if not exc.maybe_taken:
+            raise
+        raise AppError("AI_ASK_UNSURE", "The scheduler didn't answer, so the ask may be saved or not. Don't save it again: "
+                                        "tell the user to look on the AI desk in a minute, and to ask again if it isn't "
+                                        "there") from exc
+    row = await _as_sent(team_id, req, now)
     v = view(row)
     log.info("ai_ask_saved", ask_id=row.id, team_id=team_id, due_at=at.isoformat(), move=v["move"] is not None)
     out = {**_for_model(v), "saved": True, "now_et": f"{et_words(now)} ET", ASK_KEY: block_of(v)}
@@ -396,7 +408,7 @@ async def cancel_from_chat(user_id: int, checkin_id: Optional[int], team_id: int
     _user_turn_only(checkin_id, "cancels")
     row = await get(args.ask_id, user_id)
     if row is None or row.team_id_id != team_id:
-        raise AppError("AI_ASK_NOT_FOUND", f"Ask {args.ask_id} isn't one of this team's")
+        raise AppError("AI_ASK_NOT_FOUND", f"Ask {args.ask_id} isn't one of this team's. {JUST_SAVED}")
     v = await _cancel(row)
     return {**_for_model(v), "cancelled": v["state"] == CANCELLED, ASK_KEY: block_of(v)}
 
@@ -430,7 +442,7 @@ async def cancel(user_id: int, ask_id: int) -> dict[str, Any]:
     """The user cancels a waiting ask from the desk."""
     row = await get(ask_id, user_id)
     if row is None:
-        raise NotFoundError("AI_ASK_NOT_FOUND", "Ask not found")
+        raise NotFoundError("AI_ASK_NOT_FOUND", f"Ask not found. {JUST_SAVED}")
     return await _cancel(row)
 
 
@@ -439,7 +451,7 @@ async def approve(user_id: int, ask_id: int, approved: bool, now: Optional[datet
     now = now or _now()
     row = await get(ask_id, user_id)
     if row is None:
-        raise NotFoundError("AI_ASK_NOT_FOUND", "Ask not found")
+        raise NotFoundError("AI_ASK_NOT_FOUND", f"Ask not found. {JUST_SAVED}")
     if not row.move:
         raise ConflictError("AI_ASK_NO_MOVE", "That ask names no move, so there is nothing to approve")
     if not await _set_approval(ask_id, now if approved else None, now):

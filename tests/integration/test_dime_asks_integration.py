@@ -30,7 +30,7 @@ from db.models.ai_conversations import AiConversation, AiProposal, AiSpend
 from db.models.autopilot import AiAsk, AiCheckin, AiDecision, Autopilot, AutopilotAction
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
-from schemas.flows import CancelAsk, ScheduleAsk
+from schemas.flows import CancelAsk, ScheduleAsk, TakeAsk
 from services.steps import ask_flow, checkin_flow
 from services.clients import flows_client
 from services.leagues.owned_teams import OwnedTeamContext
@@ -154,21 +154,39 @@ class TestSaving:
         assert out.is_error and "10 asks waiting" in out.content
         assert AiAsk.select().count() == asks.PER_TEAM
 
-    def test_two_turns_at_once_cannot_both_take_the_last_place(self, mine):
+    def test_an_ask_that_restate_has_is_stored_whatever_else_is_waiting(self, mine):
+        """The user has been told that it is saved: two chats at once may make it eleven, and the chat may be deleted since."""
         me, team, chat = mine
-        other = run(conversations.create(me.user_id, team.team_id, title="Also tonight"))
-        for n in range(asks.PER_TEAM - 1):
+        for n in range(asks.PER_TEAM):
             _ask(me, team, chat, _now() + timedelta(hours=n + 1))
-        at = _now() + timedelta(hours=20)
-        asks_ids = [run(asks._next_id()), run(asks._next_id())]
+        req = TakeAsk(ask_id=run(asks._next_id()), user_id=me.user_id, conversation_id=chat.id + 1000, what="Start Wemby",
+                      due_at=_now() + timedelta(hours=20))
+        row = run(asks.admit(team.team_id, req, _now()))
+        assert (row.id, row.conversation_id_id) == (req.ask_id, None)
+        assert AiAsk.select().where(AiAsk.state == "pending").count() == asks.PER_TEAM + 1
 
-        async def both():
-            return await asyncio.gather(asks.admit(asks_ids[0], me.user_id, team.team_id, chat.id, "One", at, _now()),
-                                        asks.admit(asks_ids[1], me.user_id, team.team_id, other.id, "Two", at, _now()))
+    def test_dime_says_it_is_saved_before_the_row_is_there_and_never_saves_one_twice(self, mine, monkeypatch):
+        me, team, chat = mine
+        sent = []
 
-        saved = [r for r in run(both()) if r is not None]
-        assert len(saved) == 1
-        assert AiAsk.select().where(AiAsk.state == "pending").count() == asks.PER_TEAM
+        async def hand_over(command, key, message, *, idempotency_key, step):
+            sent.append(message)
+            if isinstance(comes, Exception):
+                raise comes
+            return comes
+        monkeypatch.setattr(flows_client, "hand_over", hand_over)
+        at, comes = (_now() + timedelta(hours=1)).isoformat(), flows_client.HandedOver(None)
+        out, data = _schedule(me, team, chat, at)
+        assert not out.is_error and data["saved"] is True and data["ask_id"] == sent[0].ask_id
+        assert data[asks.ASK_KEY]["state"] == "pending" and AiAsk.select().count() == 0
+        with pytest.raises(NotFoundError, match="just saved can take a minute"):
+            run(asks.cancel(me.user_id, data["ask_id"]))
+        comes = flows_client.FlowsUnavailable()                     # Restate may have it
+        out, _ = _schedule(me, team, chat, at)
+        assert out.is_error and "Don't save it again" in out.content
+        comes = flows_client._untaken()                             # it doesn't
+        out, _ = _schedule(me, team, chat, at)
+        assert out.is_error and "Don't save it again" not in out.content
 
     def test_only_for_the_user_s_own_team(self, mine):
         me, _, chat = mine
@@ -421,6 +439,28 @@ class TestTheApprovedMove:
         assert not out.is_error, out.content
         return json.loads(out.content)
 
+    def test_an_approved_pickup_that_is_due_at_once_goes_before_its_action_is_written(self, mine, league, monkeypatch):
+        """Restate may ask for the pickup while the check-in still sends it: Dime is off on this team, and may make it all the
+        same."""
+        me, team, chat = mine
+        monkeypatch.setattr(checkins, "allowed", lambda team_id, user_id: True)
+        data = self._saved(me, team, chat)
+        run(asks.approve(me.user_id, data["ask_id"], True))
+        self._due(data["ask_id"])
+        asked = []
+
+        async def send(team_, league_info, row, checkin):
+            await proposals.name_pickup(row.id, checkin.id, checkin.runs or 0, 900)
+            assert AutopilotAction.select().count() == 0
+            asked.append((await acting.pickup_block(team.team_id, me.user_id, 900), await acting.approved_as_is(900)))
+            return "Pickup of Kawhi Leonard scheduled", None
+        monkeypatch.setattr(acting, "_send", send)
+        _fake_turn(monkeypatch, self._proposes(me, team, kind="scheduled"))
+        self._run(team)
+        assert asked == [(None, True)] and AutopilotAction.get().capability == "ask"
+        assert run(acting.approved_as_is(900)) is True                 # and after it is written
+        assert run(acting.pickup_block(team.team_id, me.user_id, 901))[0] == acting.P_PAUSED       # no chip names it
+
     def test_the_user_s_press_lets_dime_send_it_and_nothing_is_at_ai(self, mine, league, monkeypatch):
         me, team, chat = mine
         data = self._saved(me, team, chat)
@@ -484,13 +524,6 @@ class TestTheApprovedMove:
             run(asks.approve(me.user_id, named.id, True))
         assert AiAsk.select().where(AiAsk.approved_at.is_null(False)).count() == 0
 
-    def test_a_move_never_changes_once_it_is_on_the_ask(self, mine):
-        me, team, chat = mine
-        ask = _ask(me, team, chat, _now() + timedelta(hours=1))
-        assert run(asks._set_move(ask.id, _move(), _now())) is True
-        assert run(asks._set_move(ask.id, _move(drop=None), _now())) is False
-        assert AiAsk.get_by_id(ask.id).move["drop"] == EDWARDS
-
     def test_the_database_keeps_an_approval_with_its_move(self, mine):
         me, team, chat = mine
         ask = _ask(me, team, chat, _now() + timedelta(hours=1))
@@ -502,27 +535,30 @@ class TestSteps:
     """The Ask object's steps (services/steps/ask_flow.py), as the flows service calls them."""
 
     def _req(self, me, team, chat, at, **kw):
-        fields = dict(ask_id=run(asks._next_id()), user_id=me.user_id, team_id=team.team_id,
-                      conversation_id=chat.id, what="Start Wemby if he plays", due_at=at,
-                      good_until=_now() + timedelta(seconds=13))
-        return ScheduleAsk(**{**fields, **kw})
+        fields = dict(ask_id=run(asks._next_id()), user_id=me.user_id, conversation_id=chat.id,
+                      what="Start Wemby if he plays", due_at=at)
+        return TakeAsk(**{**fields, **kw})
 
-    def test_store_is_an_upsert_by_id_and_says_when_the_next_one_is_due(self, mine):
+    def test_write_is_an_upsert_by_id_and_says_when_the_next_one_is_due(self, mine):
         me, team, chat = mine
         soon, later = _now() + timedelta(hours=1), _now() + timedelta(hours=2)
         second = self._req(me, team, chat, later)
-        assert run(ask_flow.store(team.team_id, second)).due_at == later
-        first = self._req(me, team, chat, soon)
+        assert run(ask_flow.write(team.team_id, second)).due_at == later
+        first = self._req(me, team, chat, soon, move=_move())
         for _ in range(2):
-            got = run(ask_flow.store(team.team_id, first))
+            got = run(ask_flow.write(team.team_id, first))
             assert (got.outcome, got.due_at) == ("stored", soon)
-        assert AiAsk.select().count() == 2
+        assert AiAsk.select().count() == 2 and AiAsk.get_by_id(first.ask_id).move == _move()
+        assert AiAsk.select().where(AiAsk.move.is_null(True)).count() == 1
+        team_gone = self._req(me, team, chat, soon)
+        assert run(ask_flow.write(team.team_id + 1000, team_gone)).outcome == "not_found"
         got = run(ask_flow.cancel_step(team.team_id, CancelAsk(ask_id=first.ask_id)))
         assert (got.outcome, got.due_at) == ("cancelled", later)
 
-    def test_a_write_past_its_caller_never_lands(self, mine):
+    def test_one_sent_before_the_new_command_never_lands_past_its_caller(self, mine):
         me, team, chat = mine
-        req = self._req(me, team, chat, _now() + timedelta(hours=1), good_until=_now() - timedelta(seconds=1))
+        req = ScheduleAsk(**self._req(me, team, chat, _now() + timedelta(hours=1)).model_dump(), team_id=team.team_id,
+                          good_until=_now() - timedelta(seconds=1))
         assert run(ask_flow.store(team.team_id, req)).outcome == "late" and AiAsk.select().count() == 0
 
     def test_a_look_behind_a_running_check_in_comes_back_at_its_stale_time(self, mine, monkeypatch):

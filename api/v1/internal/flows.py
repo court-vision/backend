@@ -5,10 +5,10 @@ service with the shared pipeline bearer token.
     POST /v1/internal/flows/pickups/{id}/write      store the checked row under its id (an upsert)
     POST /v1/internal/flows/pickups/{id}/cancel     cancel it, if it is still the team's and pending
     POST /v1/internal/flows/pickups/{id}/attempt    one attempt, if it is due
-    POST /v1/internal/flows/lanes/{team}/start      store a stream lane under its id
-    POST /v1/internal/flows/lanes/{team}/change     pause, resume or stop one, or change its emails
+    POST /v1/internal/flows/lanes/{team}/write      store a stream lane under its id
+    POST /v1/internal/flows/lanes/{team}/update     pause, resume or stop one, or change its emails
     POST /v1/internal/flows/lanes/{team}/decide     make the team's due decisions
-    POST /v1/internal/flows/asks/{team}/store       store what the user asked Dime to do, under its id
+    POST /v1/internal/flows/asks/{team}/write       store what the user asked Dime to do, under its id
     POST /v1/internal/flows/asks/{team}/cancel      call one off
     POST /v1/internal/flows/asks/{team}/run         start the team's asks that are due
     POST /v1/internal/flows/late-scratches/answer   the swap a verdict change calls for, on every team
@@ -55,8 +55,11 @@ from schemas.flows import (
     ScratchStepResp,
     SettingsStepResp,
     StartLane,
+    TakeAsk,
+    TakeLane,
     TeamStepResp,
     TimersStepResp,
+    UpdateLane,
 )
 from services.steps import (
     ask_flow,
@@ -100,15 +103,27 @@ def _lane(got: LaneAnswer) -> LaneStepResp:
     return LaneStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
 
 
-@router.post("/lanes/{team_id}/start", response_model=LaneStepResp)
-async def start_lane(team_id: int, req: StartLane):
+@router.post("/lanes/{team_id}/write", response_model=LaneStepResp)
+async def write_lane(team_id: int, req: TakeLane):
     """Store the checked lane under its id. Run again, it answers the lane it stored."""
+    return _lane(await lane_flow.write(team_id, req))
+
+
+@router.post("/lanes/{team_id}/update", response_model=LaneStepResp)
+async def update_lane(team_id: int, req: UpdateLane):
+    """Pause, resume or stop a lane, or change where its owner hears of it."""
+    return _lane(await lane_flow.update_step(team_id, req))
+
+
+@router.post("/lanes/{team_id}/start", response_model=LaneStepResp, deprecated=True)
+async def start_lane(team_id: int, req: StartLane):
+    """write_lane, as it was asked for before TakeLane."""
     return _lane(await lane_flow.start_step(team_id, req))
 
 
-@router.post("/lanes/{team_id}/change", response_model=LaneStepResp)
+@router.post("/lanes/{team_id}/change", response_model=LaneStepResp, deprecated=True)
 async def change_lane(team_id: int, req: ChangeLane):
-    """Pause, resume or stop a lane, or change where its owner hears of it."""
+    """update_lane, as it was asked for before UpdateLane."""
     return _lane(await lane_flow.change_step(team_id, req))
 
 
@@ -122,9 +137,15 @@ def _ask(got: AskAnswer) -> AskStepResp:
     return AskStepResp(status=ApiStatus.SUCCESS, message=got.outcome, data=got)
 
 
-@router.post("/asks/{team_id}/store", response_model=AskStepResp)
-async def store_ask(team_id: int, req: ScheduleAsk):
+@router.post("/asks/{team_id}/write", response_model=AskStepResp)
+async def write_ask(team_id: int, req: TakeAsk):
     """Store the ask under its id. Run again, it answers as it did."""
+    return _ask(await ask_flow.write(team_id, req))
+
+
+@router.post("/asks/{team_id}/store", response_model=AskStepResp, deprecated=True)
+async def store_ask(team_id: int, req: ScheduleAsk):
+    """write_ask, as it was asked for before TakeAsk."""
     return _ask(await ask_flow.store(team_id, req))
 
 

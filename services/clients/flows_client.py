@@ -24,14 +24,9 @@ for it instead of failing. All of them together take no longer than one command 
 (`restate_timeout_seconds`). A call that times out isn't sent again (Restate has it and is still
 running it). When Restate can't be reached, answers an error or a body that isn't the command's
 answer, or doesn't answer in time, the call raises FlowsUnavailable (503 FLOWS_UNAVAILABLE), and the
-command settles what happened itself:
-
-- A lane or an ask (services/steps/lane_flow.py, services/steps/ask_flow.py) carries `good_until`, the moment its
-  caller stops waiting. Its step does nothing after that, so once it has passed (`wait_out`) the
-  database says for good whether it got in.
-- Whatever only stops something (cancel, pause, stop) is then done in the database directly. The
-  timer the flow still holds finds nothing to do and ends.
-- A save of settings (services/steps/settings_flow.py) is then written directly, by the same step.
+command settles what happened itself. A save of settings (services/steps/settings_flow.py) carries `good_until`, the
+moment its caller stops waiting: its step does nothing after that, so once it has passed (`wait_out`) the save is
+written directly, by the same step.
 
 A 404 is Restate saying it knows no such handler (a flows service that doesn't serve it yet, or no
 longer): nothing was taken.
@@ -39,7 +34,7 @@ longer): nothing was taken.
 `send` is a command nobody waits on: a hint that something an object waits for has changed. One that
 is lost costs time, never the work: the object's own timer comes round later.
 
-`hand_over` is how every command is to go (so far the pickups do): once Restate has the command it will be
+`hand_over` is how every command is to go (all but the saves of settings do): once Restate has the command it will be
 carried out, whatever goes down in between, so that is the yes its caller gives. It waits ANSWER_SECONDS more
 for what came of it, which shows a refusal while the person is still looking and lets the read that follows
 find the row. No answer by then changes nothing. Nobody settles anything afterwards: what Restate never took
