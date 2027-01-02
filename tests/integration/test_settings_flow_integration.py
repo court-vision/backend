@@ -211,13 +211,13 @@ def test_a_save_that_comes_again_never_undoes_a_later_one(me, monkeypatch, kind,
 
 def test_a_save_that_was_never_in_force_stays_out_once_the_user_has_saved_again(me):
     """Restate had the first, and the backend went down before it stored it: its user saw an error, and saved another."""
-    left = req("account", {"alert_minutes_before": 45}, ago=timedelta(minutes=2))
+    left = req("account", {"alert_minutes_before": 45}, ago=timedelta(seconds=3))
     step(me, req("account", {"alert_minutes_before": 60}))
     got, timed = step(me, _passed_on(left))
     assert (got.outcome, got.error.error_code, timed) == ("refused", "SETTINGS_SAVED_SINCE", set())
     assert NotificationPreference.get(NotificationPreference.user == me.user_id).alert_minutes_before == 60
     # Two at once may come in the other order, and with nothing saved since the late one is what the user wants
-    assert step(me, req("account", {"lineup_alerts_enabled": False}, ago=timedelta(seconds=5)))[0].outcome == "saved"
+    assert step(me, req("account", {"lineup_alerts_enabled": False}, ago=timedelta(seconds=1)))[0].outcome == "saved"
     other = _user(3)
     assert step(other, left)[0].outcome == "saved"
 

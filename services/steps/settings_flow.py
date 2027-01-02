@@ -17,9 +17,9 @@ in time, the same step is run here, and the flow finds it done and has the teams
 
 A save is stored once. Each leaves its answer in usr.settings_saves in the transaction that stores it, under the user and
 its `asked_at`, a time taken to the microsecond for each request, so it says which save it is. One that runs again
-finds that answer and gives it: what was saved after it stays, and the teams to look at are the ones it named. One that wasn't stored
-in `LEFT_BEHIND` and has a later save after it stays out: the backend went down before it could store it, so nobody was told
-that it is in force, and the later one is.
+finds that answer and gives it: what was saved after it stays, and the teams to look at are the ones it named. One that
+still isn't stored when its sender would have stored it here, while a later one is, stays out (`_left_behind`): the backend went down
+with it, say, and its user saw an error and saved again. Whoever still waits for it hears so.
 
 `save_step` takes a save as it was sent before, with a time it was good until. It goes with the command.
 
@@ -55,7 +55,6 @@ from services.moves import levels
 log = get_logger("settings_flow")
 
 RECEIPTS_KEPT = timedelta(days=7)       # long past the last moment the flows may still bring a save that is stored already
-LEFT_BEHIND = timedelta(minutes=1)      # past the last moment that anybody still waits for a save
 
 type Save = TakeSettings | SaveSettings
 
@@ -121,7 +120,8 @@ def write(user_id: int, req: Save, good_until: Optional[datetime] = None) -> Set
         flows_client.in_time(good_until)
         if isinstance(req, TakeSettings) and _left_behind(user_id, req):
             return SettingsAnswer(outcome="refused", timed=[], error=SettingsRefusal(
-                status_code=409, error_code="SETTINGS_SAVED_SINCE", message="Your settings were saved again since"))
+                status_code=409, error_code="SETTINGS_SAVED_SINCE",
+                message="Your settings were saved again in the meantime, so this change was left out. Reload to see what is in force"))
         if req.kind == "account":
             return _saved(user_id, req, _account(user_id, req))
         team_id = req.team_id
@@ -148,7 +148,10 @@ def _receipt(user_id: int, req: Save) -> Optional[SettingsAnswer]:
 
 
 def _left_behind(user_id: int, req: TakeSettings) -> bool:
-    return req.asked_at < _now() - LEFT_BEHIND and db.execute_sql(
+    """Whether a later save is in force, which this one would undo. The order in the Account object sees to that, but not for a
+    save that was stored here, past its turn. That takes ANSWER_SECONDS, so an earlier one is older by then. Two that are younger
+    were sent at once, and came in the other order."""
+    return req.asked_at < _now() - timedelta(seconds=flows_client.ANSWER_SECONDS) and db.execute_sql(
         "SELECT 1 FROM usr.settings_saves WHERE user_id = %s AND good_until > %s LIMIT 1", (user_id, req.asked_at)).fetchone() is not None
 
 
