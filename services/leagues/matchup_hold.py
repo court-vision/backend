@@ -4,9 +4,9 @@ The provider read behind the live matchup, kept between box score refreshes.
 GET /v1/internal/matchups/live/{team_id} answers with two things: the
 provider's matchup (a full ESPN or Yahoo league read and a valuation of both
 rosters) and tonight's box scores from nba.live_player_stats laid over it. The
-box scores are written every 15 seconds; the rosters under them change when
+box scores are written every 5 seconds; the rosters under them change when
 somebody makes a move. A Week desk that reads once per write (core/live_age.py)
-would ask the provider four times a minute to learn nothing new.
+would ask the provider twelve times a minute to learn nothing new.
 
 So a desk that already holds an answer says which one (`reuse_from`: that
 answer's `provider_read_ms`), and the provider read behind its next answer may
@@ -43,9 +43,8 @@ from datetime import datetime
 
 from schemas.matchup import MatchupResp
 
-# How long a provider read may stand in for a new one. A desk on the 15 s beat
-# then reads the provider on every other poll: every 30 s, as often as it did
-# when every poll read it, while the box scores come twice as often.
+# How long a provider read may stand in for a new one. A desk that
+# reads once per write (every 5 s) then reads the provider about twice a minute.
 HOLD_SECONDS = 25.0
 # One entry a team with a Week desk open in the last HOLD_SECONDS.
 MAX_TEAMS = 256

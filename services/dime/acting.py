@@ -88,7 +88,7 @@ from db.models.ai_conversations import AiProposal
 from db.models.autopilot import AiAsk, AiCheckin, AiDecision, Autopilot, AutopilotAction
 from cv_core import schedule_service
 from services.clients import notifier_client
-from services.moves import roster_protection, steering
+from services.moves import roster_protection, steering, waiting_pickups
 from services.leagues.acquisitions import budget_block, matchup_room, season_room
 from services.moves import autonomy
 from services.dime import ask_moves, asks, proposals
@@ -238,11 +238,7 @@ def _write_of(audit_id: int) -> Any:
 
 @db_operation("acting.pending_days")
 def _pending_days(team_id: int) -> list[date]:
-    """The days of the team's pickups still to be made, whoever scheduled them: each will take
-    one of the league's adds that ESPN's counter doesn't show yet."""
-    from db.models.scheduled_pickups import ScheduledPickup
-    return [r.nba_date for r in (ScheduledPickup.select(ScheduledPickup.nba_date)
-                                 .where((ScheduledPickup.team == team_id) & (ScheduledPickup.status == "pending")))]
+    return waiting_pickups.days(team_id)
 
 
 @db_operation("acting.count_since")

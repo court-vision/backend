@@ -74,7 +74,7 @@ from schemas.ai import AiCancelPickupAction, AiLaneAction, AiSteerAction
 from schemas.common import ApiModel, FantasyProvider, LeagueInfo
 from schemas.lineup_editor import LineupState
 from cv_core import schedule_service
-from services.moves import automation_settings, day_plan, flagged_drops, roster_protection, steering
+from services.moves import automation_settings, day_plan, flagged_drops, roster_protection, steering, waiting_pickups
 from services.leagues.acquisitions import budget_block
 from services.dime import prices as ai_prices
 from services.dime.fantasy import MoveInput, ProjectMatchupInput, _first_open_day, _identities, project_matchup
@@ -681,7 +681,8 @@ async def _problems(team: Any, league_info: LeagueInfo, state: LineupState, kind
         if drop is None and not has_open_seat(state):
             problems.append(f"The roster is full: name a player to drop for {add.name} "
                             "(project_matchup picks one by the rule when the move names none).")
-        blocked = budget_block(state.acquisitions, nba_date)
+        waiting = await run_db("ai.proposal_waiting_pickups", waiting_pickups.days, team.team_id, besides=add.espn_id)
+        blocked = budget_block(state.acquisitions, nba_date, pending=waiting)
         if blocked:
             problems.append(blocked + ".")
     # Dime's own holds (services/moves/steering.py): a block on the add, a keep on the drop
