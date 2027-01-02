@@ -61,6 +61,7 @@ def direct_db(monkeypatch):
     async def direct_run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
     monkeypatch.setattr(pickup_flow, "run_db", direct_run_db)
+    monkeypatch.setattr(pickup_flow, "_hold_claim", lambda team_id, pickup_id, now: None)     # no waiver claim is in
 
 
 @pytest.fixture
@@ -540,6 +541,24 @@ def test_cancel_step_answers_what_the_cancel_found(direct_db, monkeypatch, found
     got = run(pickup_flow.cancel_step(9, 21))
     assert got.outcome == outcome
     assert got.due_at == (NOW + timedelta(hours=2) if outcome == "in_progress" else None)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("outcome, after", [("cancelled", row(status="cancelled")), ("claim_kept", row(reason="claim_in")),
+                                            ("in_progress", row(reason="claim_in"))])
+def test_a_pickup_whose_claim_is_in_has_it_taken_back_first(direct_db, monkeypatch, outcome, after):
+    taken = []
+
+    async def take_back(held, now, reason, next_attempt_at):
+        taken.append((held.id, reason, next_attempt_at))
+        return outcome
+    monkeypatch.setattr(pickup_flow, "_hold_claim", lambda team_id, pickup_id, now: (row(reason="in_progress"), "claim_in", NOW))
+    monkeypatch.setattr(pickup_flow.ScheduledPickupService, "take_back", staticmethod(take_back))
+    monkeypatch.setattr(pickup_flow, "_get", lambda pickup_id: after)
+    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("cancelled with its claim in"))
+    got = run(pickup_flow.cancel_step(9, 21))
+    assert (got.outcome, got.pickup["status"], taken) == (outcome, after.status, [(9, "claim_in", NOW)])
+    assert outcome in pickup_flow.CANCEL_OUTCOMES
 
 
 @pytest.mark.unit

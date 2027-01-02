@@ -32,6 +32,7 @@ from services.moves import roster_transaction_service as txn
 from services.moves import scheduled_pickup_service as svc
 from services.moves.automation_settings import AutomationSettings
 from services.moves.day_plan import DayPlan
+from services.leagues import espn_claims
 from services.leagues.espn_service import EspnService, PoolEntry
 from services.clients.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterRejected, FantasyWriterUnavailable, WriterResult
 from services.leagues.lineup_planner import Move, Plan
@@ -44,6 +45,7 @@ LEAGUE = LeagueInfo(provider=FantasyProvider.ESPN, league_id=552315826, team_nam
                     espn_s2="s2", swid="{SWID}", espn_team_id=1)
 TEAM = SimpleNamespace(team_id=21, user_id=11, league_info_json="{}", league_id=None, league=None)
 JOKIC, EDWARDS, KAWHI, EMBIID, WEMBY = 3112335, 4594268, 6450, 3059318, 5104157
+CLAIM = "11111111-2222-4333-8444-555555555555"              # ESPN's id for a waiver claim
 TODAY, DAY_D = date(2026, 10, 21), date(2026, 10, 22)       # ESPN days 2 and 3 (opening night = day 1)
 NOW = datetime(2026, 10, 21, 23, 5, tzinfo=timezone.utc)    # 7:05 PM EDT Wed, after the first tip
 DEADLINE = svc.et_at(DAY_D, time(19, 30))
@@ -96,7 +98,7 @@ def row(**kw):
                 not_before_at=NOW - timedelta(minutes=5), deadline_at=DEADLINE, next_attempt_at=NOW + svc.LEASE,
                 attempts=1, status="pending", reason=None, detail=None, audit_id=None, lineup_audit_id=None,
                 seated_slot_id=None, created_at=NOW - timedelta(days=1), updated_at=NOW, executed_at=None,
-                start_over_idle=False)
+                start_over_idle=False, claim_on_waivers=False, claim_id=None)
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -110,7 +112,8 @@ def h(monkeypatch):
     h = SimpleNamespace(boards={}, after_txn={}, after_lineup={}, reads=[], pool={}, pool_calls=[],
                         txn=[], txn_calls=[], lineup=[], lineup_calls=[], audits=[], updates=[],
                         settled=[], deferred=[], deferred_audit_ids=[], marked=[], team=(LEAGUE, dict(COUNTS)),
-                        held=True, settle_crashes=False, lane_holders=set(), lane_status="active",
+                        claims=[], claim_reads=[], claim=[], claim_calls=[], claims_sent={}, claims_over=[], unmarked=[],
+                        claim_ids=[], held=True, settle_crashes=False, lane_holders=set(), lane_status="active",
                         auto_lineup=True, starts=(), planned=[])
 
     async def fake_read(team_id, league_info, *, fallback_slot_counts=None, now=None, scoring_period_id=None,
@@ -143,6 +146,29 @@ def h(monkeypatch):
         h.boards.update(h.after_lineup)
         return nxt
 
+    def fake_claim_write(kind):
+        async def write(payload):
+            h.claim_calls.append((kind, payload))
+            nxt = h.claim.pop(0) if h.claim else WriterResult(True, 200, 200, "{}", claim_id=CLAIM if kind == "claim" else None)
+            if isinstance(nxt, Exception):
+                raise nxt
+            return nxt
+        return write
+
+    async def fake_claims(league_info, espn_team_id, *, scoring_period_id=None):
+        h.claim_reads.append((espn_team_id, scoring_period_id))
+        nxt = h.claims.pop(0) if len(h.claims) > 1 else h.claims[0]      # the last answer stands
+        if isinstance(nxt, Exception):
+            raise nxt
+        return nxt
+
+    def claim_sent(audit_id):
+        made = [a for a in h.audits if a["kind"] == "claim"]
+        if made and audit_id == len(h.audits):
+            who = {m["action"]: m["player_id"] for m in made[-1]["moves"]}
+            return who["add"], who.get("drop")
+        return h.claims_sent.get(audit_id)
+
     async def direct_run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
 
@@ -173,9 +199,14 @@ def h(monkeypatch):
         h.settled.append((pickup_id, fields))
         return h.held
 
-    def defer_row(pickup_id, attempts, now, when, reason, detail, audit_id):
+    def defer_row(pickup_id, attempts, now, when, reason, detail, audit_id, claim_id=None):
         h.deferred.append((pickup_id, when, reason, detail))
         h.deferred_audit_ids.append(audit_id)
+        h.claim_ids.append(claim_id)
+        return h.held
+
+    def unmark(pickup_id, attempts, now):
+        h.unmarked.append(pickup_id)
         return h.held
 
     def mark_in_flight(pickup_id, attempts, audit_id, now, lease_until):
@@ -186,6 +217,9 @@ def h(monkeypatch):
     monkeypatch.setattr(EspnService, "get_player_pool_entries", staticmethod(fake_pool))
     monkeypatch.setattr(fantasy_writer_client, "apply_transaction", fake_txn)
     monkeypatch.setattr(fantasy_writer_client, "apply_lineup", fake_lineup)
+    monkeypatch.setattr(fantasy_writer_client, "apply_claim", fake_claim_write("claim"))
+    monkeypatch.setattr(fantasy_writer_client, "cancel_claim", fake_claim_write("cancel"))
+    monkeypatch.setattr(espn_claims, "read", fake_claims)
     for module in (svc, txn, editor, move_door):
         monkeypatch.setattr(module, "run_db", direct_run_db)
     monkeypatch.setattr(move_door, "_note", audit_insert)
@@ -195,6 +229,9 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "_settle_row", settle_row)
     monkeypatch.setattr(svc, "_defer_row", defer_row)
     monkeypatch.setattr(svc, "_mark_in_flight", mark_in_flight)
+    monkeypatch.setattr(svc, "_claim_sent", claim_sent)
+    monkeypatch.setattr(svc, "_claim_over", lambda audit_id, why: h.claims_over.append((audit_id, why)))
+    monkeypatch.setattr(svc, "_unmark", unmark)
     monkeypatch.setattr(svc, "_lane_holders", lambda team_id: h.lane_holders)   # no lane unless a test sets one
     monkeypatch.setattr(svc, "_lane_status", lambda lane_id: h.lane_status)
     monkeypatch.setattr(svc, "_automation", lambda user_id, team_id: AutomationSettings(

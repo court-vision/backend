@@ -218,12 +218,11 @@ def _audit_source(row: Any) -> str:
 SETTLED = metric(
     "pickup.settled", "A scheduled pickup that ended: how long after it could first go", subject="by", unit="s",
     alert=in_a_row(1, level="warning", title="A pickup wasn't made in time",
-                   do="The pickup is in the point's detail, and the why says what it still waited for. day_passed, or "
-                      "deadline alone: it wasn't tried in time, so look at the Pickup flow in Restate. provider_error: "
-                      "ESPN couldn't be read. writer_unavailable or interrupted: the writer's log, and the team's board, "
-                      "since the move may have gone through. claim_in: ESPN never ran the waiver claim. claim_failed: it "
-                      "ran the claim and gave a reason that pickup_claims.LOST doesn't have: add it there. Tell the "
-                      "team's owner if a day was lost."))
+                   do="The detail has the pickup, the why what it waited for. day_passed, or deadline alone: not tried in "
+                      "time, so look at the Pickup flow in Restate. provider_error: ESPN couldn't be read. "
+                      "writer_unavailable or interrupted: the writer's log, and the team's board, since the move may have "
+                      "gone through. claim_in: ESPN never ran the waiver claim. claim_failed: it gave a reason that "
+                      "pickup_claims.LOST lacks. Tell the team's owner if a day was lost."))
 # What a pickup may wait for until its deadline with nothing wrong: he never cleared, the league had no adds left, ESPN
 # said no, or writes are turned off
 NORMAL_WAITS = frozenset({"add_on_waivers", "add_locked", "drop_locked", "acquisition_limit", "espn_rejected",
@@ -795,7 +794,8 @@ class ScheduledPickupService:
             # It isn't waiting any more: run, or taken back on ESPN. A claim that gave him to the team is no longer a claim
             claims = await adapter.waiver_claims(league_info, state, scoring_period_id=state.scoring_period_id)
             stands = pickup_claims.standing(claims, state, claim_id=row.claim_id, add=add, drop=drop, meant_to_drop=None)
-            return "claim_kept" if stands.how == "waits" else "in_progress" if stands.how == "won" else "cancelled"
+            # Unseen: ESPN is running the claims, and it may still give him to the team
+            return {"waits": "claim_kept", "unseen": "claim_kept", "won": "in_progress", "lost": "cancelled"}[stands.how]
         return "cancelled"
 
     # ---- an attempt ----

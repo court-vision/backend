@@ -225,3 +225,30 @@ def test_a_write_that_never_got_a_writer_slot_is_unavailable(monkeypatch):
     monkeypatch.setattr(fw.settings, "provider_queue_timeout_seconds", 0.01)
     with pytest.raises(fw.FantasyWriterUnavailable):
         asyncio.run(fw.apply_transaction(TXN_PAYLOAD))
+
+
+# ---- waiver claims ----------------------------------------------------------------------
+
+
+CLAIM_PAYLOAD = {**TXN_PAYLOAD, "idempotency_key": "21:claim:12:6450:3112335"}
+BACK_PAYLOAD = {k: v for k, v in TXN_PAYLOAD.items() if not k.endswith("player_id")} | {"claim_id": "a-claim"}
+
+
+@pytest.mark.unit
+def test_a_claim_answers_with_the_id_that_takes_it_back(writer):
+    writer.responses.append(httpx.Response(200, json={"ok": True, "http_status": 200, "claim_id": "a-claim"}))
+    assert asyncio.run(fw.apply_claim(CLAIM_PAYLOAD)).claim_id == "a-claim"
+    back = asyncio.run(fw.cancel_claim(BACK_PAYLOAD))
+    assert back.ok and back.claim_id is None
+    assert [(r.url.path, json.loads(r.content)) for r in writer.requests] == [
+        ("/v1/espn/claim", CLAIM_PAYLOAD), ("/v1/espn/claim/cancel", BACK_PAYLOAD)]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("send, payload, default", [(fw.apply_claim, CLAIM_PAYLOAD, "ESPN rejected the claim"),
+                                                    (fw.cancel_claim, BACK_PAYLOAD, "ESPN rejected taking the claim back")])
+def test_a_refused_claim_keeps_espns_code(writer, send, payload, default):
+    writer.responses.append(httpx.Response(409, json={"ok": False, "http_status": 409, "espn_error_code": "TRAN_NOT_FOUND"}))
+    with pytest.raises(fw.FantasyWriterRejected) as no:
+        asyncio.run(send(payload))
+    assert (no.value.message, no.value.espn_error_code) == (default, "TRAN_NOT_FOUND")
