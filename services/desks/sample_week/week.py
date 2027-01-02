@@ -292,7 +292,8 @@ def _pickup(state: State, sent: SentPickup, number: int) -> State:
     made = ScheduledPickup(
         id=number, team_id=0, scoring_period_id=period_of(sent.day), nba_date=DATES[sent.day], status="pending",
         add=_pickup_player(add), drop=_pickup_player(drop) if drop else None, not_before_at=window.not_before_at,
-        deadline_at=window.deadline_at, created_at=NOW, start_over_idle=sent.start_over_idle)
+        deadline_at=window.deadline_at, created_at=NOW, start_over_idle=sent.start_over_idle,
+        claim_on_waivers=sent.claim_on_waivers)
     return replace(state, pickups=tuple(sorted((*state.pickups, made), key=lambda p: (p.nba_date, p.id))))
 
 

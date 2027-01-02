@@ -138,6 +138,19 @@ def test_protecting_cancels_the_pickups_dropping_him_and_stops_the_lanes_on_his_
 
 
 @pytest.mark.api
+def test_a_pickup_whose_waiver_claim_stays_in_is_named_for_that(authed_client, owned, store):
+    """ESPN couldn't be asked to take it back: if the claim is won, he goes, and the user has to hear of it."""
+    store.pickups = [SimpleNamespace(id=11, drop_player_id=EDWARDS, nba_date=date(2026, 11, 19), add_name="Kawhi Leonard"),
+                     SimpleNamespace(id=12, drop_player_id=EDWARDS, nba_date=date(2026, 11, 20), add_name="Joel Embiid")]
+    store.prior = {11: "in_progress", 12: "claim_kept"}
+    r = authed_client.put(f"/v1/internal/teams/7/protections/{EDWARDS}").json()
+    assert r["data"]["cancelled"] == []
+    assert r["data"]["not_cancelled"] == ["Thu's pickup of Kawhi Leonard", "Fri's pickup of Joel Embiid"]
+    assert r["message"] == ("Protected Anthony Edwards; Thu's pickup of Kawhi Leonard was already being sent; "
+                            "ESPN couldn't take back the waiver claim of Fri's pickup of Joel Embiid")
+
+
+@pytest.mark.api
 def test_a_lane_whose_pickup_is_being_made_is_named_as_not_cancelled(authed_client, owned, store):
     store.lanes = [SimpleNamespace(id=3, holder_player_id=EDWARDS)]
     store.busy_lanes = {3}
