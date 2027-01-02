@@ -26,6 +26,7 @@ from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from cv_core.nba_calendar import fantasy_day
 from cv_core.jev import JevClient
+from db.base import run_db
 from db.models.ai_conversations import AiConversation, AiProposal, AiSpend, AiTurn
 from db.models.autopilot import AiCheckin, AiCheckinGraph, AiDecision, Autopilot, AutopilotAction
 from db.models.scheduled_pickups import ScheduledPickup
@@ -403,7 +404,7 @@ def test_an_add_espn_never_answered_counts_as_made_at_once(first_run, monkeypatc
         return None
 
     async def send(*_):
-        await asyncio.to_thread(first_run.wrote, chip, status="failed", error=MAY_BE_MADE)
+        await run_db("test", first_run.wrote, chip, status="failed", error=MAY_BE_MADE)
         raise RosterWriteUnknown()
 
     monkeypatch.setattr(acting, "blocked_by", allowed)
@@ -428,7 +429,7 @@ def test_a_pickup_whose_answer_never_came_is_sent_or_never_made(first_run, monke
         return None
 
     async def send(*_):
-        out.append(await asyncio.to_thread(first_run.scheduling, chip))
+        out.append(await run_db("test", first_run.scheduling, chip))
         if stored:
             await pickup_flow.write(*out[0])
         if cut_off:
