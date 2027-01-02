@@ -18,7 +18,7 @@ engine knows these players at today's.
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta, timezone
+from datetime import date, timedelta, timezone
 from typing import Any, Optional, Sequence
 
 from typestry import features
@@ -79,7 +79,7 @@ from services.moves.stream_lane_service import (
     solve_lanes,
 )
 from cv_core.espn_vocab import normalize_nba_abbrev
-from cv_core.sports import NBA
+from cv_core.sports import NBA, sport_of
 
 CONTEXT = {"team": "sample"}
 # The sample never moves by itself, so every ask reads the same week: the desk asks its market again
@@ -119,9 +119,10 @@ async def _plan_day(board: LineupState, *, ir: bool) -> tuple[Plan, Sequence[IrA
     """Today's fill (after IR's moves, with `ir`) and IR's moves, as the lineup editor and today's moves
     ask for them, for today's `board`."""
     players, counts = planner_players(board), slot_counts_of(board)
-    body = day_plan.request(board, players, players, day=sample.DATES[sample.TODAY], weights=None, pinned=(),
+    assert board.nba_date is not None       # every sample's board says its day
+    body = day_plan.request(board, players, players, day=date.fromisoformat(board.nba_date), weights=None, pinned=(),
                             sitting=(), fill="espn", ir="espn" if ir else None, ir_first_=ir, reaction=None,
-                            reaction_on="espn")
+                            reaction_on="espn", paid=fantasy_client.paid_part(None, sport_of(board)))
     for row in body["players"]:
         row["nba_id"] = None        # priced as the board has him
 
@@ -142,6 +143,9 @@ async def desk(ask: SampleDeskReq) -> SampleDeskResp:
         week = _to_look_at(league)
         # Not marked a sample's, which is what lets one take a send: this one is to look at, as its board says.
         facts = week_desk.desk_facts(week, ask, now=league.now, lanes=(), pickups=(), protected=(), schedules={})
+        if week_desk.plans_today(ask, week):
+            fill, _ = await _plan_day(league.board(league.today), ir=False)
+            today = [(m.player_id, m.to_slot_id) for m in fill.moves]
     elif ask.period is not None:
         week, facts = _finished(ask.period), week_desk.FINISHED
     else:

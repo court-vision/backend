@@ -11,7 +11,8 @@ line and price is made up (`football.json`, `baseball.json`), and the points are
 A file's `slate` has the games of each lineup day by the date they are on, which in football isn't the day's own.
 One of today's says how it stands: nothing before it starts, "final", "on", or its period and clock. A player's
 `lines` are by lineup day, `avg` is what he is worth in a game of his team, and for a starting pitcher `start` is
-what a start of his is, on the days in `starts`.
+what a start of his is, and `starts` the chance of one on each day he may make it. `limit` is the most of a stat the
+league counts for a side.
 """
 from __future__ import annotations
 
@@ -20,13 +21,14 @@ from collections import Counter
 from datetime import date, datetime, time, timezone
 from functools import cached_property, lru_cache
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from typestry import features
 
 from cv_core.nba_calendar import EASTERN
 from schemas.common import FantasyProvider
-from schemas.lineup_editor import LineupPlayer, LineupState
+from schemas.lineup_editor import LineupLimit, LineupPlayer, LineupState
+from schemas.matchup import MatchupLimit, StatUse
 from services.leagues.lineup_planner import OUT_STATUSES
 from services.leagues.lineup_read_service import slot_rows
 from services.leagues.matchup_days import game_date, game_words, index_games
@@ -35,6 +37,8 @@ from services.sports import BASEBALL, FOOTBALL
 from services.sports.espn import FINAL, ON, STATUS, TO_COME, EspnSport, ProGame
 
 Player = Mapping[str, Any]
+# As likely as this to start a day, he has been named to.
+NAMED = 0.9
 
 
 class SampleLeague:
@@ -96,14 +100,30 @@ class SampleLeague:
     def _points(self, p: Player, day: int) -> float:
         return round(self.scoring.points(self._line(p, day) or {}, p["position"]), 2)
 
+    def _start(self, p: Player, day: int) -> float:
+        """The chance that he starts that day."""
+        return p.get("starts", {}).get(str(day), 0.0)
+
     def _worth(self, p: Player, day: int) -> Optional[float]:
         """His price for a day: a starting pitcher's is nothing on the days he doesn't start."""
         games = len(self.plays(p, day))
         if not games or p.get("injury") in OUT_STATUSES:
             return None
         if "starts" in p:
-            return p["start"] if day in p["starts"] else 0.0
+            return round(p["start"] * self._start(p, day), 1)
         return round(p["avg"] * games, 1)
+
+    def _holds(self, p: Player, day: int) -> list[features.DayHeld]:
+        """The same as the features service's own model says it of a real team's players, whom it knows; none in a
+        sport with one kind of player."""
+        games, kinds = len(self.plays(p, day)), self.sport.player_kinds
+        if not games or not kinds:
+            return []
+        if "starts" in p:
+            chance = self._start(p, day)
+            return [{"kind": kinds.index("pitcher"), "value": p["start"], "chance": chance, "starts": chance}]
+        first = next(slot.player for slot in self.sport.slots if slot.id == self._eligible(p)[0])
+        return [{"kind": kinds.index(first or ""), "value": p["avg"], "chance": games, "starts": 0.0}]
 
     def _eligible(self, p: Player) -> list[int]:
         names = [name for position in p.get("fits", [p["position"]]) for name in self.data["fits"][position]]
@@ -123,7 +143,7 @@ class SampleLeague:
             lineup_slot=self.sport.slot_names[p["slot"]], eligible_slot_ids=eligible,
             eligible_slots=[self.sport.slot_names[s] for s in eligible], injured=out, injury_status=p.get("injury"),
             has_game_today=bool(games), **self._when(p, day), game_started=started, locked=started,
-            playable=bool(games) and not out, starts=day in p.get("starts", ()), avg_points=p["avg"],
+            playable=bool(games) and not out, starts=self._start(p, day) >= NAMED, avg_points=p["avg"],
             value_source="engine", live_season=p["avg"], live_night=self._worth(p, day))
 
     def board(self, day: int) -> LineupState:
@@ -135,7 +155,7 @@ class SampleLeague:
             current_scoring_period_id=self.period(self.today), final_scoring_period_id=self.data["final_period"],
             first_game_time_et=starts, first_game_date=on.isoformat() if on != self.days[day] else None,
             slot_counts={str(slot): n for slot, n in self.slot_counts.items()}, slots=slot_rows(self.slot_counts, self.sport),
-            lock_type="INDIVIDUAL_GAME", players=[self._lineup_player(p, day) for p in self.data["roster"]], can_write=False,
+            lock_type="INDIVIDUAL_GAME", limit=self._board_limit(), players=[self._lineup_player(p, day) for p in self.data["roster"]], can_write=False,
             write_blocked_reason="sport_not_supported", roster_version=f"sample-{self.sport.key}",
             fetched_at=self.now.astimezone(timezone.utc).isoformat())
 
@@ -155,6 +175,27 @@ class SampleLeague:
     def _counted(self, players: Sequence[Player], day: int) -> float:
         return round(sum(self._points(p, day) for p in players if p["slot"] in self.sport.active_slot_ids), 2)
 
+    def _used(self, players: Sequence[Player], days: Iterable[int]) -> float:
+        """What a side's lineups have used of the stat the league limits."""
+        stat = self.data["limit"]["stat"]
+        lineup = [p for p in players if p["slot"] in self.sport.active_slot_ids]
+        return sum((self._line(p, day) or {}).get(stat, 0) for p in lineup for day in days)
+
+    @cached_property
+    def limit(self) -> Optional[MatchupLimit]:
+        if "limit" not in self.data:
+            return None
+        stat, most = self.data["limit"]["stat"], self.data["limit"]["most"]
+        you, opponent = (StatUse(before=self._used(players, range(self.today)), today=self._used(players, [self.today]))
+                         for _, players in self.sides.values())
+        return MatchupLimit(stat=stat, label=self.sport.stats[stat].label, most=most, you=you, opponent=opponent)
+
+    def _board_limit(self) -> Optional[LineupLimit]:
+        """The same as today's board has it, and every later one: no start of theirs is made yet."""
+        limit = self.limit
+        return limit and LineupLimit(stat=limit.stat, label=limit.label, most=limit.most, before=limit.you.before,
+                                     today=limit.you.today, last_day=self.days[-1])
+
     def _live_side(self, name: str, players: Sequence[Player]) -> dict[str, Any]:
         score = sum(self._counted(players, day) for day in range(self.today + 1))
         return {"team_name": name, "current_score": round(score, 2), "roster": [
@@ -173,7 +214,8 @@ class SampleLeague:
                 "roster_source": "provider_history"}
 
     def _coming_side(self, name: str, players: Sequence[Player], day: int) -> dict[str, Any]:
-        rows = [{**self._who(p), **self._when(p, day), "has_game": bool(self.plays(p, day))} for p in players]
+        rows = [{**self._who(p), **self._when(p, day), "has_game": bool(self.plays(p, day)),
+                 "holds": self._holds(p, day)} for p in players]
         return {"team_name": name, "total_fpts": None, "roster": rows, "roster_source": "current"}
 
     def _day(self, day: int) -> dict[str, Any]:
@@ -188,7 +230,7 @@ class SampleLeague:
         key = self.sport.key
         live = {"sport": key, **{side: self._live_side(name, players) for side, (name, players) in self.sides.items()},
                 "game_date": self.days[self.today].isoformat(), "scoring_format": "points", "category_comparison": None,
-                "live_age_ms": None}
+                "limit": self.limit and self.limit.model_dump(mode="json"), "live_age_ms": None}
         return {"week": {"sport": key, "matchup_period": self.data["matchup_period"],
                          "days": [self._day(day) for day in range(len(self.days))]},
                 "live": live, "matchup": None, "today_day": self.today, "verdicts": [],
