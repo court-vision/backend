@@ -1,6 +1,6 @@
 """
-Scheduled pickups as a durable flow (Backboard row `restate-flows`): the commands the desk's routes send to the Pickup object (services/clients/flows_client.py, services/steps/pickup_flow.py) and the steps
-the flows service calls back (api/v1/internal/flows.py). The database and Restate are faked here;
+Scheduled pickups as a durable flow (Backboard row `restate-flows`): the commands the desk's routes send to the team's Pickups object (services/clients/flows_client.py,
+services/steps/pickup_flow.py) and the steps the flows service calls back (api/v1/internal/flows.py). The database and Restate are faked here;
 tests/integration/test_pickup_flow_integration.py runs the steps on a real Postgres.
 """
 
@@ -13,7 +13,10 @@ import pytest
 from pydantic import SecretStr
 
 from cv_core.flows import signature
-from schemas.flows import ASK_LOOK, PICKUP_CANCEL, PICKUP_SCHEDULE, CancelPickup, Look, PickupAnswer, SchedulePickup
+from schemas.flows import (
+    ASK_LOOK, PICKUP_CALL_OFF, PICKUP_CANCEL, PICKUP_SCHEDULE, PICKUP_TAKE, CallOffPickup, CancelPickup, Look, PickupAnswer,
+    SchedulePickup, TakePickup,
+)
 from schemas.scheduled_pickup import PickupResult, ScheduledPickupPlayer
 from services.clients import flows_client
 from services.steps import pickup_flow
@@ -259,169 +262,194 @@ def test_an_answer_that_is_not_the_commands_is_503(monkeypatch, body):
         run(flows_client.call(PICKUP_SCHEDULE, 9, write_req(), idempotency_key="k"))
 
 
-# ---- commands --------------------------------------------------------------------------------
+# ---- handing a command over: Restate has it, so it will happen ----
+
+
+def taken(status="Accepted", invocation="inv_1"):
+    return 202, {"invocationId": invocation, "status": status}
+
+
+def hand_over():
+    return run(flows_client.hand_over(PICKUP_TAKE, 21, TakePickup(pickup_id=41, pickup=write_req()), idempotency_key="5104157-0",
+                                      step=lambda: pytest.fail("run here")))
 
 
 @pytest.mark.unit
-def test_schedule_takes_an_id_first_and_returns_the_stored_row(direct_db, monkeypatch):
-    calls = []
+def test_a_command_is_handed_over_and_its_answer_waited_for_a_moment(restate, monkeypatch):
+    monkeypatch.setattr(flows_client.settings, "pipeline_api_token", SecretStr("test-token"))
+    restate.answers = [httpx.ConnectError("refused"), (503, {"message": "starting"}), taken(), (200, {"outcome": "stored"})]
+    assert hand_over() == flows_client.HandedOver(PickupAnswer(outcome="stored"))
+    *sends, attach = restate.requests
+    assert [str(r.url) for r in sends] == ["http://restate:8080/Pickups/21/take/send"] * 3
+    assert {r.headers["idempotency-key"] for r in sends} == {"5104157-0"}
+    assert sends[0].headers["x-cv-command"] == signature("test-token", "Pickups", 21, "take", sends[0].content)
+    assert (attach.method, str(attach.url)) == ("GET", "http://restate:8080/restate/attach/inv_1")
+    assert attach.extensions["timeout"]["read"] == flows_client.ANSWER_SECONDS
 
-    async def call(command, key, message, *, idempotency_key):
-        calls.append((command, key, message, idempotency_key))
-        return over_the_wire(pickup_flow.answer("stored", row(id=key)))
+
+@pytest.mark.unit
+@pytest.mark.parametrize("attached", [httpx.ReadTimeout("still running"), httpx.ReadError("reset"), (503, {}), (404, {}),
+                                      (200, {"outcome": "a word of a later build"})])
+def test_a_command_restate_has_needs_no_answer(restate, attached):
+    """The flows are down, or Restate goes down right after: it will be carried out all the same."""
+    restate.answers = [taken(), attached]
+    assert hand_over() == flows_client.HandedOver(None)
+
+
+@pytest.mark.unit
+def test_a_flow_that_ended_in_an_error_did_nothing(restate):
+    restate.answers = [taken(), (401, {"message": "not signed by the backend"})]
+    with pytest.raises(flows_client.FlowsUnavailable) as exc:
+        hand_over()
+    assert not exc.value.maybe_taken
+
+
+@pytest.mark.unit
+def test_a_second_command_under_the_same_key_is_told_apart_from_our_own_resend(restate):
+    restate.answers = [taken("PreviouslyAccepted")]
+    assert hand_over() == flows_client.HandedOver(None, again=True)
+    # The first send broke off with its answer: Restate knows the second because of it
+    restate.answers = [httpx.ReadTimeout("no answer"), taken("PreviouslyAccepted"), (200, {"outcome": "stored"})]
+    assert hand_over() == flows_client.HandedOver(PickupAnswer(outcome="stored"))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("answers, maybe_taken", [
+    ([httpx.ConnectError("refused")] * 3, False),                                   # it never left
+    ([httpx.ReadTimeout("no answer")] + [httpx.ConnectError("refused")] * 2, True),
+    ([(404, {"message": "service 'Pickups' not found"})], False),
+    ([(200, {"hello": "I am some proxy"})], False),                                 # only Restate's own word is a yes
+])
+def test_a_command_restate_did_not_take_is_an_error(restate, answers, maybe_taken):
+    restate.answers = answers
+    with pytest.raises(flows_client.FlowsUnavailable) as exc:
+        hand_over()
+    assert exc.value.maybe_taken is maybe_taken and not restate.answers
+    assert ("nothing was saved" in exc.value.message) is not maybe_taken
+
+
+@pytest.mark.unit
+def test_a_command_is_not_sent_for_longer_than_its_caller_waits(restate, clock, monkeypatch):
+    monkeypatch.setattr(flows_client, "PAUSES", PAUSES)
+    began = clock.now
+
+    def hang(request):
+        clock.now += request.extensions["timeout"]["connect"]
+        raise httpx.ConnectTimeout("no answer")
+    monkeypatch.setattr(flows_client, "_client", httpx.AsyncClient(transport=httpx.MockTransport(hang)))
+    with pytest.raises(flows_client.FlowsUnavailable):
+        hand_over()
+    assert clock.now - began <= 15
+
+
+@pytest.mark.unit
+def test_with_no_restate_a_command_is_done_here_in_development_only(monkeypatch):
+    async def step():
+        return PickupAnswer(outcome="stored")
+    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", None)
+    monkeypatch.setattr(flows_client.settings, "railway_environment_name", None)
+
+    def command():
+        return run(flows_client.hand_over(PICKUP_CALL_OFF, 21, CallOffPickup(pickup_id=9), idempotency_key="k", step=step))
+    assert command() == flows_client.HandedOver(PickupAnswer(outcome="stored"))
+    monkeypatch.setattr(flows_client.settings, "railway_environment_name", "production")
+    with pytest.raises(flows_client.FlowsUnavailable):
+        command()
+
+
+# ---- commands --------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def desk(direct_db, monkeypatch):
+    """What `hand_over` is given (`sent`), and what it comes to (`comes`: what it returns, or raises)."""
+    h = SimpleNamespace(sent=[], comes=flows_client.HandedOver(None), asked=(0, False))
+
+    async def hand_over(command, key, message, *, idempotency_key, step):
+        h.sent.append((command, key, message, idempotency_key))
+        if isinstance(h.comes, Exception):
+            raise h.comes
+        return h.comes
+    monkeypatch.setattr(flows_client, "hand_over", hand_over)
     monkeypatch.setattr(pickup_flow, "_next_id", lambda: 41)
-    monkeypatch.setattr(flows_client, "call", call)
-    stored = run(pickup_flow.schedule(write_req()))
-    assert calls == [(PICKUP_SCHEDULE, 41, write_req(), "pickup-41-schedule")]
-    assert stored.id == 41 and stored.add.name == "Victor Wembanyama" and stored.status == "pending"
+    monkeypatch.setattr(pickup_flow, "_asked", lambda team_id, player_id: h.asked)
+    return h
 
-    # What has to hear its id first can still stop it
+
+def came_to(got: PickupAnswer):
+    return flows_client.HandedOver(over_the_wire(got))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stored_in_time", [True, False])
+def test_a_pickup_is_scheduled_once_restate_has_it(desk, stored_in_time):
+    """The same row comes back whether or not the flow has stored it by then."""
+    desk.asked = (2, False)                     # he was scheduled twice before
+    if stored_in_time:
+        desk.comes = came_to(pickup_flow.answer("stored", row(id=41)))
+    got = run(pickup_flow.schedule(write_req(start_over_idle=True)))
+    assert desk.sent == [(PICKUP_TAKE, 21, TakePickup(pickup_id=41, pickup=write_req(start_over_idle=True)), f"{WEMBY}-2")]
+    assert (got.id, got.status, got.attempts, got.add.name, got.start_over_idle) == (41, "pending", 0, "Victor Wembanyama", True)
+    assert got.not_before_at == NOW + timedelta(hours=2)
+
+
+@pytest.mark.unit
+def test_what_has_to_hear_its_id_first_can_still_stop_it(desk):
     async def before_send(pickup_id):
         raise RuntimeError(f"{pickup_id} can't be named")
     with pytest.raises(RuntimeError, match="41 can't be named"):
         run(pickup_flow.schedule(write_req(), before_send))
-    assert len(calls) == 1
+    assert desk.sent == []
 
 
 @pytest.mark.unit
-def test_schedule_raises_the_duplicate_the_write_step_found(direct_db, monkeypatch):
-    async def call(*a, **kw):
-        return PickupAnswer(outcome="duplicate", error={"error_code": "SCHEDULED_PICKUP_DUPLICATE", "message": "x"})
-    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 42)
-    monkeypatch.setattr(flows_client, "call", call)
+def test_a_player_who_is_scheduled_already_is_refused_before_and_by_restate(desk):
+    desk.asked = (1, True)                      # he waits in the table
+    with pytest.raises(svc.ScheduledPickupDuplicate):
+        run(pickup_flow.schedule(write_req()))
+    assert desk.sent == []
+    desk.asked, desk.comes = (0, False), flows_client.HandedOver(None, again=True)      # he is on his way there
+    with pytest.raises(svc.ScheduledPickupDuplicate):
+        run(pickup_flow.schedule(write_req()))
+    desk.comes = came_to(pickup_flow.answer("stored", row(id=40)))      # the command that was taken was another client's
     with pytest.raises(svc.ScheduledPickupDuplicate):
         run(pickup_flow.schedule(write_req()))
 
 
-UNUSABLE = [
-    {"outcome": "stored"},                                       # a PickupAnswer, but no pickup in it
-    {"outcome": "stored", "pickup": {}},                         # ... or something that isn't one
-    {"outcome": "attempted", "pickup": {"id": 43}},              # another step's outcome
-    {"outcome": "conflict", "error": {"error_code": "SCHEDULED_PICKUP_ID_TAKEN", "message": "x"}},
-    {"outcome": "refused"},                                      # refused, and not why
-]
-
-
 @pytest.mark.unit
-@pytest.mark.parametrize("body", UNUSABLE)
-def test_an_answer_the_desk_cannot_use_is_settled_as_a_lost_one(direct_db, monkeypatch, body):
-    async def call(*a, **kw):
-        return PickupAnswer.model_validate(body)
-    seen = []
-    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 43)
-    monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: seen.append(pickup_id) or row(id=pickup_id))
-    assert run(pickup_flow.schedule(write_req())).id == 43
-    assert seen == [43]
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("settled, reason, kept", [
-    ("pending", None, True),                    # the write got in: the Pickup object times it
-    ("executed", None, True),                   # ... and already made it, inside the wait
-    ("cancelled", "user", True),                # ... and the owner already cancelled it
-    ("cancelled", "flows_unavailable", False),  # it didn't, and now never will
-])
-def test_a_lost_answer_is_settled_in_the_database(direct_db, monkeypatch, settled, reason, kept):
-    async def call(*a, **kw):
-        raise flows_client.FlowsUnavailable()
-    seen = []
-    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 43)
-    monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: seen.append(pickup_id) or row(
-        id=pickup_id, status=settled, reason=reason))
-    if kept:   # the desk gets the stored row
-        assert run(pickup_flow.schedule(write_req())).id == 43
-    else:      # it didn't, and now never will
-        with pytest.raises(flows_client.FlowsUnavailable):
-            run(pickup_flow.schedule(write_req()))
-    assert seen == [43]
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("found", [row(id=43, team_id=24), row(id=43, drop_player_id=7),
-                                   row(id=43, scoring_period_id=63), row(id=43, made_by_autopilot=True)])
-def test_a_lost_answer_never_hands_back_another_pickup_under_its_id(direct_db, monkeypatch, found):
-    """Another pickup took the id before this command's write got in: the desk is told it wasn't
-    stored, never given (or a Dime chip linked to) that pickup."""
-    async def call(*a, **kw):
-        raise flows_client.FlowsUnavailable()
-    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 43)
-    monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: found)
+def test_a_refusal_of_the_write_that_comes_in_time_is_raised(desk):
+    desk.comes = came_to(PickupAnswer(outcome="duplicate", error={"error_code": "SCHEDULED_PICKUP_DUPLICATE", "message": "x"}))
+    with pytest.raises(svc.ScheduledPickupDuplicate):
+        run(pickup_flow.schedule(write_req()))
+    desk.comes = came_to(PickupAnswer(outcome="refused", error={"error_code": "SCHEDULED_PICKUP_INVALID", "message": "lane",
+                                                                "data": {"reason": "drop_is_lane_holder", "player_id": 7}}))
+    with pytest.raises(svc.ScheduledPickupInvalid) as got:
+        run(pickup_flow.schedule(write_req()))
+    assert got.value.data == {"reason": "drop_is_lane_holder", "player_id": 7}
+    desk.comes = came_to(PickupAnswer(outcome="conflict", error={"error_code": "SCHEDULED_PICKUP_ID_TAKEN", "message": "x"}))
     with pytest.raises(flows_client.FlowsUnavailable):
         run(pickup_flow.schedule(write_req()))
 
 
 @pytest.mark.unit
-def test_a_caller_cancelled_while_the_settle_waits_for_the_database_leaves_it_running(monkeypatch):
-    """The answer was lost, and the check-in's deadline cancels the schedule while the settle waits
-    for a database slot: the settle runs once the slot comes."""
-    waiting, slot = asyncio.Event(), asyncio.Event()
-
-    async def run_db(name, fn, *args, **kwargs):
-        if name == "pickup_flow.settle":
-            waiting.set()
-            await slot.wait()
-        return fn(*args, **kwargs)
-
-    async def call(*a, **kw):
-        raise flows_client.FlowsUnavailable()
-    seen = []
-    monkeypatch.setattr(flows_client.settings, "restate_ingress_url", "http://restate:8080")
-    monkeypatch.setattr(pickup_flow, "run_db", run_db)
-    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 46)
-    monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: seen.append(pickup_id) or row(
-        id=pickup_id, status="cancelled", reason="flows_unavailable"))
-
-    async def give_up():
-        task = asyncio.create_task(pickup_flow.schedule(write_req()))
-        await waiting.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        assert seen == []
-        slot.set()
-        await asyncio.gather(*pickup_flow._settling)
-    run(give_up())
-    assert seen == [46] and not pickup_flow._settling
-
-
-@pytest.mark.unit
-def test_a_command_the_caller_gave_up_on_is_settled_all_the_same(direct_db, monkeypatch):
-    """A check-in's deadline cancels the schedule with the command out: the settle still runs."""
-    out = asyncio.Event()
-
-    async def call(*a, **kw):
-        out.set()
-        await asyncio.sleep(60)
-    seen = []
-    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 44)
-    monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: seen.append(pickup_id) or row(
-        id=pickup_id, status="cancelled", reason="flows_unavailable"))
-
-    async def give_up():
-        task = asyncio.create_task(pickup_flow.schedule(write_req()))
-        await out.wait()
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-    run(give_up())
-    assert seen == [44]
-
-
-@pytest.mark.unit
-def test_schedule_raises_the_refusal_the_write_step_found(direct_db, monkeypatch):
-    async def call(*a, **kw):
-        return PickupAnswer(outcome="refused", error={"error_code": "SCHEDULED_PICKUP_INVALID", "message": "lane",
-                                                      "data": {"reason": "drop_is_lane_holder", "player_id": 7}})
-    monkeypatch.setattr(pickup_flow, "_next_id", lambda: 45)
-    monkeypatch.setattr(flows_client, "call", call)
-    with pytest.raises(svc.ScheduledPickupInvalid) as got:
+def test_what_restate_did_not_take_is_not_scheduled(desk):
+    desk.comes = flows_client.FlowsUnavailable()
+    with pytest.raises(flows_client.FlowsUnavailable):
         run(pickup_flow.schedule(write_req()))
-    assert got.value.data == {"reason": "drop_is_lane_holder", "player_id": 7}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("found, kept", [
+    (row(id=43), True),                                                 # the write got in
+    (row(id=43, status="executed"), True),                              # ... and it is made
+    (row(id=43, status="cancelled"), True),                             # ... and the owner called it off
+    (row(id=43, status="cancelled", reason="flows_unavailable"), False),    # it didn't, and now never will
+    (row(id=43, status="failed", reason="duplicate"), False),           # the write refused it
+    (row(id=43, team_id=24), False), (row(id=43, made_by_autopilot=True), False),   # another pickup's id
+])
+def test_whether_a_pickup_whose_process_died_got_in(direct_db, monkeypatch, found, kept):
+    monkeypatch.setattr(pickup_flow, "_settle", lambda pickup_id, req, now: found)
+    assert run(pickup_flow.got_in(43, write_req())) is kept
 
 
 # ---- steps -----------------------------------------------------------------------------------
@@ -455,14 +483,30 @@ def test_write_answers_conflict_for_an_id_the_sequence_never_handed_out(handed_o
 
 
 @pytest.mark.unit
-def test_write_answers_a_refusal_for_a_lane_holder(handed_out, monkeypatch):
-    def refuse(pickup_id, req, now):
-        raise svc._invalid("drop_is_lane_holder", "lane", req.drop_player_id)
-    monkeypatch.setattr(pickup_flow, "_store", refuse)
+@pytest.mark.parametrize("reason, outcome, code", [("duplicate", "duplicate", "SCHEDULED_PICKUP_DUPLICATE"),
+                                                   ("drop_is_lane_holder", "refused", "SCHEDULED_PICKUP_INVALID")])
+def test_a_refusal_of_the_write_is_told_to_the_owner_too(handed_out, monkeypatch, reason, outcome, code):
+    """They may have been told that it is scheduled."""
+    told = []
+
+    async def pickup_result(result):
+        told.append((result.pickup_id, result.outcome, result.reason))
+    monkeypatch.setattr(pickup_flow.flow_emails, "pickup_result", pickup_result)
+    monkeypatch.setattr(pickup_flow, "_store", lambda pickup_id, req, now: row(
+        id=41, drop_player_id=4594268, drop_name="Anthony Edwards", status="failed", reason=reason,
+        detail=pickup_flow.REFUSED_HERE[reason]))
     got = run(pickup_flow.write(41, write_req(drop_player_id=4594268)))
-    assert got.outcome == "refused" and got.pickup is None and got.due_at is None
-    assert got.error.error_code == "SCHEDULED_PICKUP_INVALID"
-    assert got.error.data == {"reason": "drop_is_lane_holder", "player_id": 4594268}
+    assert (got.outcome, got.error.error_code, got.pickup["status"], got.due_at) == (outcome, code, "failed", None)
+    assert told == [(41, "failed", pickup_flow.REFUSED_HERE[reason])]
+    if outcome == "refused":
+        assert got.error.data == {"reason": "drop_is_lane_holder", "player_id": 4594268}
+
+
+@pytest.mark.unit
+def test_a_pickup_of_a_team_that_is_gone_ends_there(handed_out, monkeypatch):
+    monkeypatch.setattr(pickup_flow, "_store", lambda *a: None)
+    got = run(pickup_flow.write(41, write_req()))
+    assert (got.outcome, got.error.error_code, got.pickup, got.due_at) == ("refused", "TEAM_NOT_FOUND", None, None)
 
 
 @pytest.mark.unit
@@ -476,7 +520,7 @@ def test_write_answers_conflict_for_an_id_stored_for_someone_else(handed_out, mo
 
 
 @pytest.mark.unit
-def test_write_keeps_the_cancelled_row_a_lost_answer_left(handed_out, monkeypatch):
+def test_write_keeps_the_cancelled_row_that_got_in_left(handed_out, monkeypatch):
     monkeypatch.setattr(pickup_flow, "_store",
                         lambda pickup_id, req, now: row(id=41, status="cancelled", reason="flows_unavailable"))
     got = run(pickup_flow.write(41, write_req()))
@@ -484,18 +528,9 @@ def test_write_keeps_the_cancelled_row_a_lost_answer_left(handed_out, monkeypatc
 
 
 @pytest.mark.unit
-def test_write_answers_a_duplicate_instead_of_raising(handed_out, monkeypatch):
-    def dup(pickup_id, req, now):
-        raise svc.ScheduledPickupDuplicate()
-    monkeypatch.setattr(pickup_flow, "_store", dup)
-    got = run(pickup_flow.write(41, write_req()))
-    assert got.outcome == "duplicate" and got.pickup is None and got.due_at is None
-    assert got.error.error_code == "SCHEDULED_PICKUP_DUPLICATE"
-
-
-@pytest.mark.unit
 @pytest.mark.parametrize("found, outcome", [
     (("pending", row(status="cancelled")), "cancelled"),
+    (("cancelled", row(status="cancelled")), "cancelled"),         # the same step, run beside this one or before it
     (("executed", row(status="executed")), "not_pending"),
     (("in_progress", row(reason="in_progress")), "in_progress"),
     (None, "not_found"),
@@ -508,18 +543,26 @@ def test_cancel_step_answers_what_the_cancel_found(direct_db, monkeypatch, found
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("body", [None, {"outcome": "cancelled"}, {"outcome": "cancelled", "pickup": {}},
-                                  {"outcome": "stored", "pickup": {"id": 9}}])
-def test_a_cancel_restate_does_not_answer_cancels_the_row_here(direct_db, monkeypatch, body):
-    """The owner can always call a pickup off: with Restate's door down (or an answer the desk can't
+def test_a_cancel_goes_to_the_team_s_object_and_its_answer_is_the_answer(desk, monkeypatch):
+    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("cancelled here"))
+    desk.comes = came_to(pickup_flow.answer("cancelled", row(status="cancelled")))
+    outcome, stored = run(pickup_flow.cancel(21, 9))
+    assert (outcome, stored.id, stored.add.name) == ("cancelled", 9, "Victor Wembanyama")
+    desk.comes = came_to(PickupAnswer(outcome="not_found"))
+    assert run(pickup_flow.cancel(21, 9)) == ("not_found", None)
+    assert [sent[:3] for sent in desk.sent] == [(PICKUP_CALL_OFF, 21, CallOffPickup(pickup_id=9))] * 2
+    assert desk.sent[0][3] != desk.sent[1][3]       # each cancel is one of its own
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("comes", [flows_client.FlowsUnavailable(), flows_client.HandedOver(None)] + [
+    flows_client.HandedOver(PickupAnswer.model_validate(body)) for body in (
+        {"outcome": "cancelled"}, {"outcome": "cancelled", "pickup": {}}, {"outcome": "stored", "pickup": {"id": 9}})])
+def test_a_cancel_nobody_answers_cancels_the_row_here(desk, monkeypatch, comes):
+    """The owner can always call a pickup off: with Restate's door down, the flows down (or an answer the desk can't
     use), the row is cancelled as the object's step would, and the timer the object still holds finds
     it ended."""
-    async def call(*a, **kw):
-        if body is None:
-            raise flows_client.FlowsUnavailable()
-        return PickupAnswer.model_validate(body)
-    cancelled = []
-    monkeypatch.setattr(flows_client, "call", call)
+    desk.comes, cancelled = comes, []
     monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda team_id, pickup_id, now: cancelled.append(
         (team_id, pickup_id)) or ("pending", row(status="cancelled")))
     outcome, stored = run(pickup_flow.cancel(21, 9))
@@ -527,23 +570,14 @@ def test_a_cancel_restate_does_not_answer_cancels_the_row_here(direct_db, monkey
 
 
 @pytest.mark.unit
-def test_a_cancel_restate_answers_is_its_answer(direct_db, monkeypatch):
-    async def call(command, key, message, *, idempotency_key):
-        assert (command, key, message) == (PICKUP_CANCEL, 9, CancelPickup(team_id=21))
-        return over_the_wire(pickup_flow.answer("cancelled", row(status="cancelled")))
-    monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("cancelled here"))
-    outcome, stored = run(pickup_flow.cancel(21, 9))
-    assert (outcome, stored.id, stored.add.name) == ("cancelled", 9, "Victor Wembanyama")
-
-
-@pytest.mark.unit
-def test_a_cancel_of_nothing_is_an_answer_too(direct_db, monkeypatch):
-    async def call(*a, **kw):
-        return PickupAnswer(outcome="not_found")
-    monkeypatch.setattr(flows_client, "call", call)
-    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("looked here"))
-    assert run(pickup_flow.cancel(21, 9)) == ("not_found", None)
+@pytest.mark.parametrize("comes, says", [(flows_client.HandedOver(None), "It will be, right after"),
+                                         (flows_client.FlowsUnavailable(), "try again in a minute")])
+def test_a_pickup_that_is_not_stored_yet_is_never_said_to_be_cancelled(desk, monkeypatch, comes, says):
+    desk.comes = comes
+    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: None)
+    with pytest.raises(flows_client.FlowsUnavailable) as exc:
+        run(pickup_flow.cancel(21, 9))
+    assert "isn't cancelled yet" in exc.value.message and says in exc.value.message
 
 
 @pytest.fixture

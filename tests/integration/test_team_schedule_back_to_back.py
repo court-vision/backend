@@ -202,6 +202,14 @@ def test_back_to_backs_and_ratings_are_the_expected_ones():
     assert (rows["2025-10-23"].team_score, rows["2025-10-23"].opponent_score) == (112, 104)
 
 
+def test_only_the_cup_final_says_that_it_is_one():
+    game("0062500001", date(2025, 12, 16), "DEN", "OKC", status="final", score=(99, 101))
+
+    resp = TeamScheduleService.get_team_schedule.__wrapped__("DEN", upcoming=False, limit=200)
+
+    assert [g.date for g in resp.data.schedule if g.cup_final] == ["2025-12-16"]
+
+
 def test_query_count_no_longer_grows_with_the_schedule(count_queries):
     TeamScheduleService.get_team_schedule.__wrapped__("DEN", upcoming=False, limit=1)
     one_game = len(count_queries.statements)

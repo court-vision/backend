@@ -19,6 +19,7 @@ class ScheduleGame(ApiModel):
     team_score: Optional[int] = Field(default=None, description="Team's score (if game completed)")
     opponent_score: Optional[int] = Field(default=None, description="Opponent's score (if game completed)")
     opponent_def_rating: Optional[float] = Field(default=None, description="Opponent's defensive rating (points allowed per 100 possessions)")
+    cup_final: bool = Field(default=False, description="The NBA Cup final, which is in no team's record")
 
 
 class TeamScheduleData(ApiModel):

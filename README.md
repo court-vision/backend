@@ -246,6 +246,7 @@ No authentication required. Rate-limited to **100 requests/minute per endpoint p
 | `GET` | `/v1/teams/{team_abbrev}/schedule` | NBA team schedule |
 | `GET` | `/v1/teams/{team_abbrev}/stats` | Latest NBA team statistics |
 | `GET` | `/v1/teams/{team_abbrev}/roster` | Last known season-stat roster, including inactive players |
+| `GET` | `/v1/teams/{team_abbrev}/lines` | Each player's line in each of the team's games this season |
 | `GET` | `/v1/teams/{team_abbrev}/live-game` | Live, upcoming, or most recent team game |
 | `GET` | `/v1/rankings/espn` | ESPN draft ranks, ADP, auction values, eligibility, injury snapshot; paginated and historical |
 | `GET` | `/v1/rankings/espn/movement` | ESPN rank, ADP, and auction movement between two resolved snapshots |
