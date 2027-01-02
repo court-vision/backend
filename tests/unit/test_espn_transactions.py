@@ -74,6 +74,7 @@ def test_a_day_s_transactions_are_read_as_espn_filed_them():
     assert [i.kind for i in both.items] == ["lineup", "drop"]
     assert (withdrawn.type, withdrawn.status) == ("WAIVER", "CANCELED")
     assert withdrawn.items[0] == tx.Item("add", 507, None, None)
+    assert (withdrawn.related_id, add.related_id) == ("920d1c7b", None)       # the claim it took back
 
 
 def test_an_item_of_a_kind_not_seen_yet_is_counted_not_kept():

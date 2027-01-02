@@ -30,6 +30,9 @@ A cancel goes to the same object (`cancel` -> Pickups/{team}/cancel -> `cancel_s
 commands in order: one sent right after its pickup finds it stored, and isn't timed yet. The Pickup object then drops its timer. When no
 answer comes within a moment, the row is cancelled here too, by the same step, which may run twice.
 
+A pickup whose waiver claim is in has the claim taken back at ESPN before it is cancelled. Of two cancel steps at once one
+does that, holding the row as an attempt would, and the other answers that the pickup is held.
+
 The step routes are safe to call twice, which is what lets Restate rerun a step after a crash:
 `write` returns the stored row for an id it already has, `cancel_step` finds the row cancelled, and
 `attempt` claims the row (bumping `attempts` fences it), so a rerun finds it settled, or held by the
@@ -83,6 +86,7 @@ from services.moves.scheduled_pickup_service import (
     _cancel_pickup,
     _claim_due,
     _due_clause,
+    _hold_claim,
     _lane_holders,
     _model,
     to_schema,
@@ -98,8 +102,10 @@ DUPLICATE, LANE_HOLDS_DROP = "duplicate", "drop_is_lane_holder"
 REFUSED_HERE = {DUPLICATE: "he was already scheduled",
                 LANE_HOLDS_DROP: "a stream lane holds its spot with the player to drop"}
 
+CLAIM_BACK_SECONDS = 15.0       # how long a cancel waits for ESPN to give a claim back: its board, the cancel, and a look that it took
+
 # What the cancel step answers (`cancel_step`), so what the cancel command can.
-CANCEL_OUTCOMES: tuple[PickupOutcome, ...] = ("cancelled", "not_pending", "in_progress", "not_found")
+CANCEL_OUTCOMES: tuple[PickupOutcome, ...] = ("cancelled", "not_pending", "in_progress", "not_found", "claim_kept")
 
 
 # ------------------------------- DB ------------------------------- #
@@ -134,6 +140,12 @@ def _get(pickup_id: int):
     return Row.get_or_none(Row.id == pickup_id)
 
 
+def _claim_is_in(team_id: int, pickup_id: int) -> bool:
+    Row = _model()
+    return (Row.select().where((Row.id == pickup_id) & (Row.team == team_id) & (Row.status == PENDING)
+                               & Row.claim_id.is_null(False)).exists())
+
+
 def _fields(pickup_id: int, req: SchedulePickup, now: datetime) -> dict[str, Any]:
     return dict(
         id=pickup_id, user=req.user_id, team=req.team_id, add_player_id=req.add_player_id,
@@ -141,7 +153,7 @@ def _fields(pickup_id: int, req: SchedulePickup, now: datetime) -> dict[str, Any
         drop_name=req.drop_name, drop_team=req.drop_team, scoring_period_id=req.scoring_period_id,
         nba_date=req.nba_date, not_before_at=req.not_before_at, deadline_at=req.deadline_at,
         status=PENDING, created_at=now, updated_at=now, made_by_autopilot=req.made_by_autopilot,
-        start_over_idle=req.start_over_idle,
+        start_over_idle=req.start_over_idle, claim_on_waivers=req.claim_on_waivers,
     )
 
 
@@ -284,12 +296,15 @@ async def cancel(team_id: int, pickup_id: int) -> tuple[PickupOutcome, Optional[
     """Call a pickup off through the team's Pickups object, and return what happened with the row. When no usable answer
     comes, the row is cancelled here, as the object's own step does: the owner can always call a pickup off, and a
     timer that the Pickup object still holds then finds it ended and stops. Raises FlowsUnavailable when it isn't stored yet:
-    the cancel then waits in line behind it, and nobody can say yet that it is off."""
+    the cancel then waits in line behind it, and nobody can say yet that it is off.
+
+    Taking a waiver claim back takes ESPN a few seconds, and its owner has to hear whether it is off, so that one is waited for."""
     in_line = True
+    wait = CLAIM_BACK_SECONDS if await run_db("pickup_flow.claim_is_in", _claim_is_in, team_id, pickup_id) else flows_client.ANSWER_SECONDS
     try:
         sent = await flows_client.hand_over(PICKUP_CALL_OFF, team_id, CallOffPickup(pickup_id=pickup_id),
                                             idempotency_key=f"cancel-{pickup_id}-{uuid.uuid4()}",
-                                            step=lambda: cancel_step(pickup_id, team_id))
+                                            step=lambda: cancel_step(pickup_id, team_id), answer_seconds=wait)
         got = sent.answer
         if got is not None and got.outcome in CANCEL_OUTCOMES and (got.pickup is not None or got.outcome == "not_found"):
             return got.outcome, _row(got)
@@ -341,7 +356,14 @@ async def write(pickup_id: int, req: SchedulePickup) -> PickupAnswer:
 
 
 async def cancel_step(pickup_id: int, team_id: int) -> PickupAnswer:
-    found = await run_db("pickup_flow.cancel", _cancel_pickup, team_id, pickup_id, datetime.now(timezone.utc))
+    """Call the pickup off. One whose waiver claim is in has the claim taken back at ESPN first, and stays as it is when that
+    can't be done (`claim_kept`)."""
+    now = datetime.now(timezone.utc)
+    if (held := await run_db("pickup_flow.hold_claim", _hold_claim, team_id, pickup_id, now)) is not None:
+        outcome = await ScheduledPickupService.take_back(held[0], now, *held[1:])
+        log.info("scheduled_pickup_claim_back", team_id=team_id, pickup_id=pickup_id, outcome=outcome)
+        return answer(outcome, await run_db("pickup_flow.get", _get, pickup_id))
+    found = await run_db("pickup_flow.cancel", _cancel_pickup, team_id, pickup_id, now)
     if found is None:
         return answer("not_found")
     prior, row = found

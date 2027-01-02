@@ -25,9 +25,10 @@ flows service that doesn't serve it yet, or no longer): nothing was taken.
 
 `hand_over` is how a command goes: once Restate has it, it will be carried out, whatever goes down in between,
 so that is the yes its caller gives. It waits ANSWER_SECONDS more for what came of it, which shows a refusal
-while the person is still looking and lets the read that follows find the row. No answer by then changes
-nothing. Nobody settles anything afterwards: what Restate never took never happens, and a send that broke off is
-sent again with its key, which Restate knows.
+while the person is still looking and lets the read that follows find the row. A command whose step speaks to
+ESPN may be waited for longer (`answer_seconds`). No answer by then changes nothing. Nobody settles anything
+afterwards: what Restate never took never happens, and a send that broke off is sent again with its key, which
+Restate knows.
 
 `send` is a command nobody waits on: a hint that something an object waits for has changed. One that
 is lost costs time, never the work: the object's own timer comes round later.
@@ -127,7 +128,8 @@ async def _here[Out: Message](command: Command, key: str | int, step: Callable[[
 
 
 async def hand_over[In: Message, Out: Message](command: Command[In, Out], key: str | int, message: In, *, idempotency_key: str,
-                                               step: Callable[[], Awaitable[Out]]) -> HandedOver[Out]:
+                                               step: Callable[[], Awaitable[Out]],
+                                               answer_seconds: float = ANSWER_SECONDS) -> HandedOver[Out]:
     """Have `command` carried out, and say what came of it if that is known within a moment. Raises FlowsUnavailable when
     Restate didn't take it, which won't happen then, or when the flow ended with an error. (`maybe_taken`: no send was answered
     and one may have got there all the same, or the flow may have done it before it ended.)"""
@@ -159,7 +161,7 @@ async def hand_over[In: Message, Out: Message](command: Command[In, Out], key: s
             if known and not maybe_taken:
                 log.info("flows_command_known", **about, invocation=taken.invocationId)
                 return HandedOver(None, ours=False)
-            return HandedOver(await _came_to(command, key, taken.invocationId), ours=None if known else True)
+            return HandedOver(await _came_to(command, key, taken.invocationId, answer_seconds), ours=None if known else True)
         if resp.status_code not in (502, 503, 504):
             break           # 404: no such handler, yet or any longer
         log.warning("flows_command_unanswered", **about, send=n, error=last)
@@ -170,13 +172,14 @@ async def hand_over[In: Message, Out: Message](command: Command[In, Out], key: s
     raise failed
 
 
-async def _came_to[Out: Message](command: Command[Message, Out], key: str | int, invocation: str) -> Optional[Out]:
-    """The answer of a command that Restate has, or None when there is none within ANSWER_SECONDS. Raises FlowsUnavailable
+async def _came_to[Out: Message](command: Command[Message, Out], key: str | int, invocation: str,
+                                 answer_seconds: float) -> Optional[Out]:
+    """The answer of a command that Restate has, or None when there is none within `answer_seconds`. Raises FlowsUnavailable
     when the flow ended with an error: it refused the signature, or was stopped by hand, maybe after its step."""
     about = dict(obj=command.object, key=str(key), handler=command.handler, invocation=invocation)
     try:
         resp = await _http().get(f"{(settings.restate_ingress_url or '').rstrip('/')}/restate/attach/{invocation}",
-                                 timeout=ANSWER_SECONDS)
+                                 timeout=answer_seconds)
     except httpx.HTTPError as exc:
         log.warning("flows_command_still_on_its_way", **about, error=type(exc).__name__)
         return None

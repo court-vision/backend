@@ -41,7 +41,8 @@ def start(player_id, note="vs LAL · 7:30 PM"):
     return {"player_id": player_id, "from_slot_id": BE, "to_slot_id": UT, "role": "start", "note": note}
 
 
-def pickup(id, *, status="executed", lane_id=None, by_dime=False, audit_id=None, lineup_audit_id=None, at=None):
+def pickup(id, *, status="executed", lane_id=None, by_dime=False, audit_id=None, lineup_audit_id=None, at=None,
+           claim_id=None):
     at = at or ago(30)
     return SimpleNamespace(
         id=id, team_id=7, add_player_id=501, add_name="Ayo Dosunmu", add_team="CHI", drop_player_id=502,
@@ -49,7 +50,8 @@ def pickup(id, *, status="executed", lane_id=None, by_dime=False, audit_id=None,
         deadline_at=None, next_attempt_at=None, attempts=1, status=status,
         reason="add_unavailable" if status == "skipped" else None, detail=None, audit_id=audit_id,
         lineup_audit_id=lineup_audit_id, seated_slot_id=UT if status == "executed" else None, created_at=ago(600),
-        updated_at=at, executed_at=at if status == "executed" else None, lane_id=lane_id, made_by_autopilot=by_dime)
+        updated_at=at, executed_at=at if status == "executed" else None, lane_id=lane_id, made_by_autopilot=by_dime,
+        claim_id=claim_id)
 
 
 def lane_event(id, action, *, pickup_id=None, at=None, reason=None):
@@ -306,9 +308,9 @@ def item(kind, player_id, frm=None, to=None):
     return Item(kind=kind, player_id=player_id, from_slot_id=frm, to_slot_id=to)
 
 
-def espn(id, items, *, type="FREEAGENT", status="EXECUTED", at=None, period=PERIOD):
+def espn(id, items, *, type="FREEAGENT", status="EXECUTED", at=None, period=PERIOD, related=None):
     return Transaction(id=id, team_id=4, at=at or ago(60), scoring_period_id=period, type=type, status=status,
-                       items=tuple(items))
+                       items=tuple(items), related_id=related)
 
 
 ADD_DROP = [item("add", 501, None, BE), item("drop", 502, UT, None)]
@@ -360,6 +362,24 @@ def test_a_pickup_s_own_writes_claim_espn_s_record_of_it():
                espn=[espn("t-1", ADD_DROP, at=ago(30)),
                      espn("t-2", [item("lineup", 501, BE, UT)], type="ROSTER", at=ago(30))])
     assert ids(made) == ["p:4"]
+
+
+def test_a_waiver_claim_is_its_pickup_s_line_from_the_evening_it_went_in():
+    # Dime's pickups write under its own source, and a claim taken back leaves two writes the pickup doesn't name
+    writes = [write(i, source, kind=kind, moves=OUR_ADD_DROP, at=ago(300))
+              for i, (source, kind) in enumerate([("scheduled", "claim"), ("autopilot", "claim"), ("autopilot", "claim_cancel")])]
+    assert log(writes=writes, pickups=[pickup(4, status="pending", claim_id="c-1")]) == []
+    # ESPN gives him to the team overnight, in a row that names the claim
+    won = espn("t-1", ADD_DROP, type="WAIVER", at=ago(60), related="c-1")
+    assert ids(log(writes=writes, pickups=[pickup(4, claim_id="c-1")], espn=[won])) == ["p:4"]
+
+
+@pytest.mark.parametrize("related", [None, "c-2"])
+def test_a_waiver_claim_made_on_espn_is_espn_s_line(related):
+    # ... though a claim of ours on the same two went in a moment before
+    ours = write(1, "scheduled", kind="claim", moves=OUR_ADD_DROP, at=ago(60))
+    won = espn("t-1", ADD_DROP, type="WAIVER", at=ago(60), related=related)
+    assert ids(log(writes=[ours], pickups=[pickup(4, status="pending", claim_id="c-1")], espn=[won])) == ["x:t-1"]
 
 
 def test_two_writes_of_ours_claim_what_espn_filed_as_one():

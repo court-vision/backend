@@ -387,6 +387,9 @@ PICKUP_WORDS = {
     "unverified": UNVERIFIED, "dime_off": "Dime is switched off", "dime_paused": "Dime is paused on this team",
     "dime_not_allowed": "the account no longer has Dime", "dime_not_acting": "daily actions aren't at AI on this team any more",
     "dime_reserve": "it would have used the add Dime keeps for you",
+    "claim_in": "your waiver claim is in", "claim_won": "on a waiver claim", "claim_lost": "another team's claim got him",
+    "claim_canceled": "the waiver claim was taken back on ESPN", "claim_failed": "ESPN didn't grant the waiver claim",
+    "claim_unseen": "ESPN hasn't said what became of the waiver claim",
 }
 # A pickup made as an add alone, into an open spot: why the player to drop stayed.
 KEPT_DROP = ("drop_locked", "drop_missing", "drop_protected")

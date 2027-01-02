@@ -72,6 +72,7 @@ class SentPickup(ApiModel):
     drop: Optional[int] = None
     day: Day
     start_over_idle: bool = False                # on a full lineup he starts over a starter with no game
+    claim_on_waivers: bool = False               # he is claimed if he is still on waivers the evening before
 
 
 class SentCancel(ApiModel):

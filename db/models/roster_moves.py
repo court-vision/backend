@@ -1,7 +1,10 @@
 """
 usr.roster_moves — every roster write Court Vision sent (or tried to send) to a
 provider on a user's behalf: lineup slot moves (manual or automatic) and
-add/drop transactions (manual, or a scheduled pickup's), told apart by `kind`.
+add/drop transactions (manual, or a scheduled pickup's), and a scheduled pickup's
+waiver claims, put in and taken back, told apart by `kind`. `applied` says of a claim
+that ESPN took it. One that ESPN then ran without giving the player, or that was taken
+back, becomes `rejected` with what it was in `error` (migration 0136).
 
 The row is the audit trail and the auto-run dedup: a partial unique index keeps
 one *counted* auto attempt (applied / applied_unverified / noop) per team per
@@ -22,7 +25,7 @@ from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 
 SOURCES = ("manual", "auto", "scheduled", "availability", "autopilot")
-KINDS = ("lineup", "transaction")
+KINDS = ("lineup", "transaction", "claim", "claim_cancel")
 STATUSES = ("applied", "applied_unverified", "rejected", "failed", "noop")
 COUNTED_AUTO_STATUSES = ("applied", "applied_unverified", "noop")
 NOTHING_CHANGED = ("rejected", "noop")      # ESPN said no, or there was nothing to send
@@ -35,10 +38,10 @@ class RosterMove(BaseModel):
     nba_date = DateField()
     scoring_period_id = IntegerField(null=True)
     source = CharField(max_length=16)          # manual | auto | scheduled | availability | autopilot
-    kind = CharField(max_length=12, default="lineup")   # lineup | transaction
+    kind = CharField(max_length=12, default="lineup")   # lineup | transaction | claim | claim_cancel
     status = CharField(max_length=20)          # applied | applied_unverified | rejected | failed | noop
     # lineup rows: [{player_id, from_slot_id, to_slot_id, role, note}]
-    # transaction rows: [{player_id, action: "add" | "drop", name}]
+    # every other kind: [{player_id, action: "add" | "drop", name}], the claim's own two on the row that takes it back
     moves = BinaryJSONField(default=list)
     provider_status = IntegerField(null=True)  # ESPN's HTTP status, when a write was attempted
     error = TextField(null=True)

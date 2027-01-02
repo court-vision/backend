@@ -38,7 +38,8 @@ class RosterProtectionsData(ApiModel):
     not_cancelled: list[str] = Field(
         default_factory=list,
         description="Protecting only: what would drop him and was already being sent to ESPN, so it could not be "
-                    "cancelled; the check before ESPN still refuses it unless it was out already")
+                    "cancelled; the check before ESPN still refuses it unless it was out already. A pickup whose waiver "
+                    "claim ESPN couldn't take back too: that one still drops him if it is won")
 
 
 class RosterProtectionsResp(BaseResponse):

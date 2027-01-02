@@ -219,6 +219,7 @@ class RosterTransactionService:
     async def _validate(league_info: LeagueInfo, state: LineupState, add: Optional[int], drop: Optional[int],
                         *, for_future_day: bool = False, check_locks: bool = True,
                         roster: Optional[LineupState] = None, protected: Collection[int] = (),
+                        claim_day: Optional[date] = None,
                         ) -> tuple[Optional[LineupPlayer], Optional[PoolEntry]]:
         """The board's answer for the drop and ESPN's pool answer for the add — or the
         first reason the request cannot go. Only the add needs the pool lookup.
@@ -231,7 +232,8 @@ class RosterTransactionService:
         not consulted — ESPN's own answer is — while a waiver period still refuses.
         `roster` is the board whose roster the move is checked against when that is not
         `state`'s (tomorrow's, for an add after today's first tip); the pool stays today's.
-        `protected` is the team's protected players (ESPN ids, `roster_protection.ids`): none is a drop."""
+        `protected` is the team's protected players (ESPN ids, `roster_protection.ids`): none is a drop.
+        `claim_day`: a player whose waivers end on that day passes too, for the caller to claim (services/moves/pickup_claims.py)."""
         skip_locks = for_future_day or not check_locks
         if add is None and drop is None:
             raise _invalid("nothing_to_do", "Choose a player to add or a player to drop")
@@ -260,7 +262,8 @@ class RosterTransactionService:
             pool_entry = entries.get(add)
             if pool_entry is None:
                 raise _invalid("add_not_found", f"{label} does not list that player in this league", add)
-            if pool_entry.status == "WAIVERS" and not for_future_day:
+            claimable = claim_day is not None and pool_entry.waivers_until == claim_day
+            if pool_entry.status == "WAIVERS" and not for_future_day and not claimable:
                 until = f" until {pool_entry.waivers_until.isoformat()}" if pool_entry.waivers_until else ""
                 raise _invalid("add_on_waivers", f"{pool_entry.name} is on waivers{until} — place the claim on {label}", add)
             if pool_entry.status == "ONTEAM" or pool_entry.on_team_id:
