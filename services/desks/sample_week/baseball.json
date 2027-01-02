@@ -7,6 +7,7 @@
   "final_period": 187,
   "today": 2,
   "now": "2026-07-22T17:20:00",
+  "limit": {"stat": "gs", "most": 12},
   "slots": {"C": 1, "1B": 1, "2B": 1, "3B": 1, "SS": 1, "OF": 3, "UTIL": 1, "P": 7, "BE": 3, "IR": 3},
   "fits": {"C": ["C", "UTIL"], "1B": ["1B", "1B/3B", "IF", "UTIL"], "2B": ["2B", "2B/SS", "IF", "UTIL"], "3B": ["3B", "1B/3B", "IF", "UTIL"], "SS": ["SS", "2B/SS", "IF", "UTIL"], "OF": ["OF", "UTIL"], "DH": ["DH", "UTIL"], "SP": ["SP", "P"], "RP": ["RP", "P"]},
   "slate": [
@@ -28,17 +29,17 @@
     {"id": 42404, "name": "Corbin Carroll", "team": "ARI", "position": "OF", "slot": 5, "avg": 2.6, "lines": {"0": {"g": 1, "pa": 4, "ab": 4, "h": 1, "hr": 1, "r": 1, "rbi": 2, "tb": 4}, "1": {"g": 1, "pa": 3, "ab": 3, "so": 2}, "2": {"g": 1, "pa": 2, "ab": 2, "h": 1, "1b": 1, "tb": 1, "so": 1}}},
     {"id": 4918256, "name": "James Wood", "team": "WSH", "position": "OF", "slot": 5, "avg": 2.8, "lines": {"0": {"g": 1, "pa": 5, "ab": 4, "h": 2, "1b": 2, "bb": 1, "tb": 2}, "1": {"g": 1, "pa": 5, "ab": 4, "h": 1, "hr": 1, "r": 1, "rbi": 2, "bb": 1, "tb": 4}, "2": {"g": 1, "pa": 2, "ab": 2, "h": 1, "1b": 1, "tb": 1, "so": 1}}},
     {"id": 39832, "name": "Shohei Ohtani", "team": "LAD", "position": "DH", "fits": ["DH", "SP"], "slot": 12, "avg": 3.9, "lines": {"0": {"g": 1, "pa": 4, "ab": 4, "so": 1}, "1": {"g": 1, "pa": 4, "ab": 3, "bb": 1, "p_g": 1, "gs": 1, "outs": 18, "tbf": 22, "p_h": 3, "p_bb": 1, "er": 1, "k": 9, "qs": 1, "w": 1}}},
-    {"id": 4719507, "name": "Paul Skenes", "team": "PIT", "position": "SP", "slot": 13, "avg": 3.3, "start": 17.0, "starts": [2], "lines": {"2": {"p_g": 1, "gs": 1, "outs": 15, "tbf": 21, "p_h": 5, "p_bb": 1, "er": 2, "k": 10}}},
-    {"id": 42409, "name": "Tarik Skubal", "team": "DET", "position": "SP", "slot": 13, "avg": 3.4, "start": 18.1, "starts": [3], "lines": {}},
-    {"id": 41221, "name": "Logan Gilbert", "team": "SEA", "position": "SP", "slot": 13, "avg": 2.6, "start": 13.8, "starts": [2], "lines": {"2": {"p_g": 1, "gs": 1, "outs": 12, "tbf": 15, "p_h": 3, "er": 1, "k": 6}}},
-    {"id": 5080761, "name": "Jacob Misiorowski", "team": "MIL", "position": "SP", "slot": 13, "avg": 3.5, "start": 18.6, "starts": [0, 5], "lines": {"0": {"p_g": 1, "gs": 1, "outs": 21, "tbf": 26, "p_h": 4, "p_bb": 1, "k": 10, "qs": 1}}},
+    {"id": 4719507, "name": "Paul Skenes", "team": "PIT", "position": "SP", "slot": 13, "avg": 3.3, "start": 17.0, "starts": {"2": 1}, "lines": {"2": {"p_g": 1, "gs": 1, "outs": 15, "tbf": 21, "p_h": 5, "p_bb": 1, "er": 2, "k": 10}}},
+    {"id": 42409, "name": "Tarik Skubal", "team": "DET", "position": "SP", "slot": 13, "avg": 3.4, "start": 18.1, "starts": {"3": 0.96}, "lines": {}},
+    {"id": 41221, "name": "Logan Gilbert", "team": "SEA", "position": "SP", "slot": 13, "avg": 2.6, "start": 13.8, "starts": {"2": 1}, "lines": {"2": {"p_g": 1, "gs": 1, "outs": 12, "tbf": 15, "p_h": 3, "er": 1, "k": 6}}},
+    {"id": 5080761, "name": "Jacob Misiorowski", "team": "MIL", "position": "SP", "slot": 13, "avg": 3.5, "start": 18.6, "starts": {"0": 1, "5": 0.62, "6": 0.14}, "lines": {"0": {"p_g": 1, "gs": 1, "outs": 21, "tbf": 26, "p_h": 4, "p_bb": 1, "k": 10, "qs": 1}}},
     {"id": 4987924, "name": "Cade Smith", "team": "CLE", "position": "RP", "slot": 13, "avg": 2.7, "lines": {"0": {"p_g": 1, "outs": 3, "tbf": 3, "sv": 1}, "1": {"p_g": 1, "outs": 3, "tbf": 4, "p_h": 1, "k": 1, "hld": 1}}},
     {"id": 4730225, "name": "Mason Miller", "team": "SD", "position": "RP", "slot": 13, "avg": 2.8, "lines": {"1": {"p_g": 1, "outs": 3, "tbf": 3, "k": 2, "hld": 1}}},
     {"id": 30442, "name": "Aroldis Chapman", "team": "BOS", "position": "RP", "slot": 13, "avg": 2.4, "lines": {"0": {"p_g": 1, "outs": 3, "tbf": 4, "p_h": 1, "hld": 1}, "1": {"p_g": 1, "outs": 3, "tbf": 3, "sv": 1}}},
     {"id": 30951, "name": "Bryce Harper", "team": "PHI", "position": "OF", "slot": 16, "avg": 2.6, "lines": {"0": {"g": 1, "pa": 3, "ab": 3, "so": 2}, "1": {"g": 1, "pa": 4, "ab": 4, "h": 3, "1b": 1, "2b": 2, "so": 1, "tb": 5}}},
-    {"id": 4872587, "name": "Yoshinobu Yamamoto", "team": "LAD", "position": "SP", "slot": 16, "avg": 3.2, "start": 17.2, "starts": [6], "lines": {}},
-    {"id": 30948, "name": "Chris Sale", "team": "ATL", "position": "SP", "slot": 16, "avg": 3.0, "start": 16.1, "starts": [1, 6], "lines": {"1": {"p_g": 1, "gs": 1, "outs": 19, "tbf": 26, "p_h": 5, "p_bb": 2, "er": 2, "k": 8, "qs": 1, "w": 1}}},
-    {"id": 39667, "name": "Jesus Luzardo", "team": "PHI", "position": "SP", "slot": 17, "avg": 2.9, "start": 15.2, "starts": [], "injury": "OUT", "lines": {}}
+    {"id": 4872587, "name": "Yoshinobu Yamamoto", "team": "LAD", "position": "SP", "slot": 16, "avg": 3.2, "start": 17.2, "starts": {"5": 0.18, "6": 0.55}, "lines": {}},
+    {"id": 30948, "name": "Chris Sale", "team": "ATL", "position": "SP", "slot": 16, "avg": 3.0, "start": 16.1, "starts": {"1": 1, "6": 0.58}, "lines": {"1": {"p_g": 1, "gs": 1, "outs": 19, "tbf": 26, "p_h": 5, "p_bb": 2, "er": 2, "k": 8, "qs": 1, "w": 1}}},
+    {"id": 39667, "name": "Jesus Luzardo", "team": "PHI", "position": "SP", "slot": 17, "avg": 2.9, "start": 15.2, "starts": {}, "injury": "OUT", "lines": {}}
   ],
   "opponents": [
     {"id": 39895, "name": "William Contreras", "team": "MIL", "position": "C", "slot": 0, "avg": 2.5, "lines": {"0": {"g": 1, "pa": 5, "ab": 5, "h": 3, "1b": 3, "rbi": 2, "so": 1, "tb": 3}, "1": {"g": 1, "pa": 5, "ab": 4, "h": 2, "1b": 1, "2b": 1, "bb": 1, "tb": 3}, "2": {"g": 1, "pa": 4, "ab": 3, "h": 1, "1b": 1, "r": 1, "rbi": 2, "bb": 1, "tb": 1}}},
@@ -50,15 +51,15 @@
     {"id": 4717833, "name": "Pete Crow-Armstrong", "team": "CHC", "position": "OF", "slot": 5, "avg": 3.1, "lines": {"0": {"g": 1, "pa": 4, "ab": 4, "h": 1, "1b": 1, "r": 1, "rbi": 1, "tb": 1}, "1": {"g": 1, "pa": 4, "ab": 4, "so": 1}}},
     {"id": 36488, "name": "Randy Arozarena", "team": "SEA", "position": "OF", "slot": 5, "avg": 2.6, "lines": {"0": {"g": 1, "pa": 4, "ab": 4, "h": 1, "1b": 1, "tb": 1}, "1": {"g": 1, "pa": 5, "ab": 5, "h": 1, "1b": 1, "r": 1, "so": 1, "tb": 1}, "2": {"g": 1, "pa": 2, "ab": 2, "h": 1, "1b": 1, "tb": 1, "so": 1}}},
     {"id": 33712, "name": "Kyle Schwarber", "team": "PHI", "position": "OF", "slot": 12, "avg": 2.7, "lines": {"0": {"g": 1, "pa": 5, "ab": 4, "h": 3, "1b": 2, "2b": 1, "r": 1, "bb": 1, "tb": 4}, "1": {"g": 1, "pa": 5, "ab": 4, "bb": 1, "so": 2}}},
-    {"id": 5134581, "name": "Cameron Schlittler", "team": "NYY", "position": "SP", "slot": 13, "avg": 3.3, "start": 17.0, "starts": [2], "lines": {"2": {"p_g": 1, "gs": 1, "outs": 20, "tbf": 26, "p_h": 5, "p_bb": 1, "k": 10, "qs": 1, "w": 1}}},
-    {"id": 31267, "name": "Zack Wheeler", "team": "PHI", "position": "SP", "slot": 13, "avg": 2.9, "start": 15.1, "starts": [4], "lines": {}},
-    {"id": 34943, "name": "Dylan Cease", "team": "TOR", "position": "SP", "slot": 13, "avg": 3.1, "start": 16.2, "starts": [0, 5], "lines": {"0": {"p_g": 1, "gs": 1, "outs": 20, "tbf": 23, "p_h": 2, "p_bb": 1, "er": 2, "k": 8, "qs": 1, "w": 1}}},
-    {"id": 32082, "name": "Sonny Gray", "team": "BOS", "position": "SP", "slot": 13, "avg": 2.5, "start": 13.1, "starts": [2], "lines": {"2": {"p_g": 1, "gs": 1, "outs": 20, "tbf": 26, "p_h": 5, "p_bb": 1, "er": 1, "k": 9, "qs": 1, "w": 1}}},
+    {"id": 5134581, "name": "Cameron Schlittler", "team": "NYY", "position": "SP", "slot": 13, "avg": 3.3, "start": 17.0, "starts": {"2": 1}, "lines": {"2": {"p_g": 1, "gs": 1, "outs": 20, "tbf": 26, "p_h": 5, "p_bb": 1, "k": 10, "qs": 1, "w": 1}}},
+    {"id": 31267, "name": "Zack Wheeler", "team": "PHI", "position": "SP", "slot": 13, "avg": 2.9, "start": 15.1, "starts": {"4": 0.91}, "lines": {}},
+    {"id": 34943, "name": "Dylan Cease", "team": "TOR", "position": "SP", "slot": 13, "avg": 3.1, "start": 16.2, "starts": {"0": 1, "4": 0.12, "5": 0.6}, "lines": {"0": {"p_g": 1, "gs": 1, "outs": 20, "tbf": 23, "p_h": 2, "p_bb": 1, "er": 2, "k": 8, "qs": 1, "w": 1}}},
+    {"id": 32082, "name": "Sonny Gray", "team": "BOS", "position": "SP", "slot": 13, "avg": 2.5, "start": 13.1, "starts": {"2": 1}, "lines": {"2": {"p_g": 1, "gs": 1, "outs": 20, "tbf": 26, "p_h": 5, "p_bb": 1, "er": 1, "k": 9, "qs": 1, "w": 1}}},
     {"id": 32760, "name": "Josh Hader", "team": "HOU", "position": "RP", "slot": 13, "avg": 2.5, "lines": {"0": {"p_g": 1, "outs": 3, "tbf": 4, "p_h": 1, "k": 3, "sv": 1}}},
     {"id": 38303, "name": "David Bednar", "team": "NYY", "position": "RP", "slot": 13, "avg": 2.3, "lines": {"1": {"p_g": 1, "outs": 3, "tbf": 3, "k": 1, "hld": 1}, "2": {"p_g": 1, "outs": 3, "tbf": 4, "p_h": 1, "k": 1, "hld": 1}}},
     {"id": 33618, "name": "Raisel Iglesias", "team": "ATL", "position": "RP", "slot": 13, "avg": 2.2, "lines": {}},
     {"id": 35013, "name": "Jake Bauers", "team": "MIL", "position": "1B", "fits": ["1B", "OF"], "slot": 16, "avg": 2.4, "lines": {"0": {"g": 1, "pa": 4, "ab": 4, "h": 1, "2b": 1, "tb": 2, "sb": 1}, "1": {"g": 1, "pa": 4, "ab": 4}, "2": {"g": 1, "pa": 3, "ab": 3, "so": 1}}},
-    {"id": 4308037, "name": "Cade Cavalli", "team": "WSH", "position": "SP", "slot": 16, "avg": 2.5, "start": 12.9, "starts": [1], "lines": {"1": {"p_g": 1, "gs": 1, "outs": 20, "tbf": 26, "p_h": 4, "p_bb": 2, "er": 2, "k": 10, "qs": 1}}},
-    {"id": 32796, "name": "Jacob deGrom", "team": "TEX", "position": "SP", "slot": 16, "avg": 2.3, "start": 11.9, "starts": [3], "lines": {}}
+    {"id": 4308037, "name": "Cade Cavalli", "team": "WSH", "position": "SP", "slot": 16, "avg": 2.5, "start": 12.9, "starts": {"1": 1, "6": 0.48}, "lines": {"1": {"p_g": 1, "gs": 1, "outs": 20, "tbf": 26, "p_h": 4, "p_bb": 2, "er": 2, "k": 10, "qs": 1}}},
+    {"id": 32796, "name": "Jacob deGrom", "team": "TEX", "position": "SP", "slot": 16, "avg": 2.3, "start": 11.9, "starts": {"3": 0.96}, "lines": {}}
   ]
 }
