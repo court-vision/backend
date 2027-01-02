@@ -15,7 +15,8 @@ types are generated from there (api/contract.py). A pickup a stream lane schedul
 lane's own step (services/steps/lane_flow.py), and the lane's flow tells the Pickup object when it is due.
 
 A cancel is a command too (`cancel` -> Pickup/{id}/cancel -> `cancel_step`), so the object drops its
-timer and nothing fires for a cancelled pickup.
+timer and nothing fires for a cancelled pickup. The object runs one handler at a time, so a cancel
+that has a waiver claim to take back never meets an attempt that asks how the claim ended.
 
 The step routes are safe to call twice, which is what lets Restate rerun a step after a crash:
 `write` returns the stored row for an id it already has, `cancel_step` says a cancelled row is no
@@ -72,6 +73,7 @@ from services.moves.scheduled_pickup_service import (
     _cancel_pickup,
     _claim_due,
     _due_clause,
+    _hold_claim,
     _invalid,
     _lane_holders,
     _model,
@@ -83,7 +85,7 @@ log = get_logger("pickup_flow")
 TEAM_BUSY = timedelta(seconds=5)     # another of the team's pickups is being attempted: this one looks again then
 
 # What the cancel step answers (`cancel_step`), so what the cancel command can.
-CANCEL_OUTCOMES: tuple[PickupOutcome, ...] = ("cancelled", "not_pending", "in_progress", "not_found")
+CANCEL_OUTCOMES: tuple[PickupOutcome, ...] = ("cancelled", "not_pending", "in_progress", "not_found", "claim_kept")
 
 
 # ------------------------------- DB ------------------------------- #
@@ -115,7 +117,7 @@ def _fields(pickup_id: int, req: SchedulePickup, now: datetime) -> dict[str, Any
         drop_name=req.drop_name, drop_team=req.drop_team, scoring_period_id=req.scoring_period_id,
         nba_date=req.nba_date, not_before_at=req.not_before_at, deadline_at=req.deadline_at,
         status=PENDING, created_at=now, updated_at=now, made_by_autopilot=req.made_by_autopilot,
-        start_over_idle=req.start_over_idle,
+        start_over_idle=req.start_over_idle, claim_on_waivers=req.claim_on_waivers,
     )
 
 
@@ -328,7 +330,14 @@ async def write(pickup_id: int, req: SchedulePickup) -> PickupAnswer:
 
 
 async def cancel_step(pickup_id: int, team_id: int) -> PickupAnswer:
-    found = await run_db("pickup_flow.cancel", _cancel_pickup, team_id, pickup_id, datetime.now(timezone.utc))
+    """Call the pickup off. One whose waiver claim is in has the claim taken back at ESPN first, and stays as it is when that
+    can't be done (`claim_kept`)."""
+    now = datetime.now(timezone.utc)
+    if (held := await run_db("pickup_flow.hold_claim", _hold_claim, team_id, pickup_id, now)) is not None:
+        outcome = await ScheduledPickupService.take_back(held[0], now, *held[1:])
+        log.info("scheduled_pickup_claim_back", team_id=team_id, pickup_id=pickup_id, outcome=outcome)
+        return answer(outcome, await run_db("pickup_flow.get", _get, pickup_id))
+    found = await run_db("pickup_flow.cancel", _cancel_pickup, team_id, pickup_id, now)
     if found is None:
         return answer("not_found")
     prior, row = found

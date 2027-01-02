@@ -3,11 +3,15 @@ The door every roster move goes through (Backboard row `next-infra-project`, ste
 
     sent = await move_door.send(SlotMoves(moves), by, state)            players into other slots
     sent = await move_door.send(Transaction(add, drop, names), by, state)    a player added, one dropped, or both
+    sent = await move_door.send(Claim(add, drop, names), by, state)          a claim on a player on waivers
+    sent = await move_door.send(ClaimBack(claim_id, add, drop, names), by, state)    that claim taken back
 
 `send` notes the move in the log (usr.roster_moves), sends it through the private fantasy-writer, reads the roster back until
 ESPN shows it (services/leagues/write_readback.py), and settles the log. It comes back once the move shows, or a few seconds later
 without that (`shown` is false), and raises when ESPN didn't take it. Nobody else sends a move, waits for one or
 writes down how it went, whoever asked: the desk, Dime, auto-lineup, daily actions, a scheduled pickup, a lane, a late scratch.
+A claim moves nobody until ESPN has run it, hours later. It shows on the team's own list of claims
+(services/leagues/espn_claims.py), and that it is made means that it is in, not that it is won.
 (A lineup that would change nothing isn't sent; services/moves/lineup_editor_service.py notes it as a `noop`.)
 
 The caller has checked the move against `state`, the board it was made from: a manager's own rules, the league's limits and the
@@ -30,7 +34,7 @@ import secrets
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Any, Awaitable, Callable, ClassVar, Iterator, Mapping, NamedTuple, Optional, Sequence, Union
+from typing import Any, Awaitable, Callable, ClassVar, Iterator, Mapping, NamedTuple, Optional, Protocol, Sequence
 
 from cv_core.errors import ConflictError, ProviderAuthError, ServiceUnavailableError
 from cv_core.logging import get_logger
@@ -40,6 +44,7 @@ from schemas.common import LeagueInfo
 from schemas.lineup_editor import LineupState
 from services.clients import fantasy_writer_client
 from services.leagues import league_open
+from services.leagues.espn_claims import Claims, PendingClaim
 from services.moves import roster_protection
 from services.measures import signup_steps
 from services.clients.fantasy_writer_client import (
@@ -102,8 +107,61 @@ def attempt_key(*says: object) -> str:
     return ":".join([*map(str, says), secrets.token_hex(6)])
 
 
+class Move[Board](Protocol):
+    """One kind of move. `Board` is what ESPN shows it on."""
+
+    kind: ClassVar[str]
+
+    def logged(self) -> list[dict[str, Any]]:
+        """Its log row's moves."""
+        ...
+
+    def key(self, team_id: int, state: LineupState) -> str: ...
+
+    def write(self, writer: RosterWriter, league_info: LeagueInfo, state: LineupState, key: str) -> Awaitable[WriterResult]: ...
+
+    def day(self, state: LineupState) -> Optional[int]:
+        """The ESPN day it shows on; None: today, whichever that is by then."""
+        ...
+
+    def day_unanswered(self, state: LineupState) -> Optional[int]:
+        """The day to look for one on that got no answer."""
+        ...
+
+    def read(self, by: By, state: LineupState, day: Optional[int]) -> Awaitable[Board]: ...
+
+    def is_on(self, board: Board) -> bool: ...
+
+    def unseen(self, board: Optional[Board], state: LineupState, result: WriterResult) -> Board:
+        """The board to answer with when ESPN took the move and doesn't show it, or couldn't be read (None)."""
+        ...
+
+    async def allowed(self, team_id: int) -> None:
+        """Raises when the move must not go out."""
+        ...
+
+    def taken(self, team_id: int) -> None:
+        """ESPN has it, or may have."""
+        ...
+
+    async def settled(self, team_id: int, state: LineupState) -> None:
+        """ESPN has it, and the log says so."""
+        ...
+
+
+class _OnTheRoster:
+    """A move that the roster's board shows."""
+
+    def read(self, by: By, state: LineupState, day: Optional[int]) -> Awaitable[LineupState]:
+        return get_provider_adapter(by.league_info.provider).read_lineup(
+            by.team_id, by.league_info, fallback_slot_counts=by.roster_slots, scoring_period_id=day)
+
+    def unseen(self, board: Optional[LineupState], state: LineupState, result: WriterResult) -> LineupState:
+        return board if board is not None else state
+
+
 @dataclass(frozen=True)
-class SlotMoves:
+class SlotMoves(_OnTheRoster):
     """Players of one day's lineup into other slots."""
 
     kind: ClassVar[str] = "lineup"
@@ -130,7 +188,6 @@ class SlotMoves:
         return writer.apply_lineup(league_info, state, list(self.moves), key)
 
     def day(self, state: LineupState) -> Optional[int]:
-        """The ESPN day it shows on; None: today, whichever that is by then."""
         if not self._for_the_day():
             return self.later_day
         return state.scoring_period_id if state.future else None
@@ -161,8 +218,13 @@ class SlotMoves:
         pass
 
 
+def _add_and_drop(add: Optional[int], drop: Optional[int], names: Mapping[int, str]) -> list[dict[str, Any]]:
+    return [{"player_id": player, "action": action, "name": names.get(player, str(player))}
+            for player, action in ((add, "add"), (drop, "drop")) if player is not None]
+
+
 @dataclass(frozen=True)
-class Transaction:
+class Transaction(_OnTheRoster):
     """A player added, one dropped, or one for the other. `names` has theirs by ESPN id, for the log."""
 
     kind: ClassVar[str] = "transaction"
@@ -174,8 +236,7 @@ class Transaction:
     shows_on: Optional[int] = None
 
     def logged(self) -> list[dict[str, Any]]:
-        return [{"player_id": player, "action": action, "name": self.names.get(player, str(player))}
-                for player, action in ((self.add, "add"), (self.drop, "drop")) if player is not None]
+        return _add_and_drop(self.add, self.drop, self.names)
 
     def key(self, team_id: int, state: LineupState) -> str:
         return attempt_key(team_id, "txn", state.scoring_period_id, state.roster_version, self.add or 0, self.drop or 0)
@@ -214,7 +275,85 @@ class Transaction:
         await ai_rosters.moved(team_id, self.add, self.drop)
 
 
-Move = Union[SlotMoves, Transaction]
+class _AmongTheClaims:
+    """A move that the team's list of claims shows, and the roster doesn't: nobody has come or gone yet."""
+
+    def read(self, by: By, state: LineupState, day: Optional[int]) -> Awaitable[Claims]:
+        return get_provider_adapter(by.league_info.provider).waiver_claims(by.league_info, state, scoring_period_id=day)
+
+    def day(self, state: LineupState) -> Optional[int]:
+        return None                 # what waits is the same whichever day is asked for
+
+    def day_unanswered(self, state: LineupState) -> Optional[int]:
+        return None
+
+    def taken(self, team_id: int) -> None:
+        pass
+
+    async def settled(self, team_id: int, state: LineupState) -> None:
+        pass
+
+
+@dataclass(frozen=True)
+class Claim(_AmongTheClaims):
+    """A claim on a player on waivers, and who goes for him if it is won. ESPN takes one without looking at the roster: whether
+    there is room, and who else wants him, it settles when it runs the claims. It refuses a second one for the same two
+    (`TRAN_DUPLICATE_PENDING_TRANSACTION`), so a claim that got no answer may be sent again."""
+
+    kind: ClassVar[str] = "claim"
+    add: int
+    drop: Optional[int]
+    names: Mapping[int, str] = field(default_factory=dict)
+
+    def logged(self) -> list[dict[str, Any]]:
+        return _add_and_drop(self.add, self.drop, self.names)
+
+    def key(self, team_id: int, state: LineupState) -> str:
+        return attempt_key(team_id, "claim", state.scoring_period_id, self.add, self.drop or 0)
+
+    def write(self, writer: RosterWriter, league_info: LeagueInfo, state: LineupState, key: str) -> Awaitable[WriterResult]:
+        return writer.apply_claim(league_info, state, self.add, self.drop, key)
+
+    def is_on(self, board: Claims) -> bool:
+        return board.waiting(None, self.add, self.drop) is not None
+
+    def unseen(self, board: Optional[Claims], state: LineupState, result: WriterResult) -> Claims:
+        """The claim as ESPN's answer to it had it."""
+        return Claims(pending=(PendingClaim(result.claim_id, self.add, self.drop),) if result.claim_id else ())
+
+    async def allowed(self, team_id: int) -> None:
+        """Raises when the user protects the player it would drop, and when that can't be read."""
+        await roster_protection.guard(team_id, self.drop, self.names.get(self.drop) if self.drop is not None else None)
+
+
+@dataclass(frozen=True)
+class ClaimBack(_AmongTheClaims):
+    """A claim of the team's taken back before ESPN runs it. One that isn't waiting any more is refused
+    (`TRAN_NOT_FOUND`), whatever became of it."""
+
+    kind: ClassVar[str] = "claim_cancel"
+    claim_id: str
+    add: int
+    drop: Optional[int]
+    names: Mapping[int, str] = field(default_factory=dict)
+
+    def logged(self) -> list[dict[str, Any]]:
+        return _add_and_drop(self.add, self.drop, self.names)
+
+    def key(self, team_id: int, state: LineupState) -> str:
+        return attempt_key(team_id, "claim_cancel", self.claim_id)
+
+    def write(self, writer: RosterWriter, league_info: LeagueInfo, state: LineupState, key: str) -> Awaitable[WriterResult]:
+        return writer.cancel_claim(league_info, state, self.claim_id, key)
+
+    def is_on(self, board: Claims) -> bool:
+        return board.waiting(self.claim_id, self.add, self.drop) is None
+
+    def unseen(self, board: Optional[Claims], state: LineupState, result: WriterResult) -> Claims:
+        return Claims()
+
+    async def allowed(self, team_id: int) -> None:
+        pass
 
 
 @dataclass(frozen=True)
@@ -229,8 +368,8 @@ class By:
     trigger_player_id: Optional[int] = None     # the NBA id whose verdict a late scratch's swap answers
 
 
-class Sent(NamedTuple):
-    board: LineupState      # ESPN's, after the move; the one it was made from when that can't be read
+class Sent[Board](NamedTuple):
+    board: Board            # ESPN's, after the move; when that can't be read, what is known without it (`Move.unseen`)
     shown: bool             # whether ESPN shows it: false, and it is made all the same
     log_id: int
 
@@ -290,8 +429,8 @@ def _league_told(team_id: int, log_id: int) -> Iterator[None]:
             league_open.moved(team_id, log_id)
 
 
-async def send(move: Move, by: By, state: LineupState, *,
-               before_send: Optional[Callable[[int], Awaitable[None]]] = None) -> Sent:
+async def send[Board](move: Move[Board], by: By, state: LineupState, *,
+                      before_send: Optional[Callable[[int], Awaitable[None]]] = None) -> Sent[Board]:
     """Make the move, from the board it was checked on. Raises RosterWriteRejected (ESPN said no), ProviderAuthError,
     RosterWriteUnavailable (it isn't made) and RosterWriteUnknown (nobody can say yet).
 
@@ -311,10 +450,6 @@ async def send(move: Move, by: By, state: LineupState, *,
 
     def settle(status: str, provider_status: Optional[int] = None, error: Optional[str] = None) -> Awaitable[None]:
         return run_db("move.settle", _settle, log_id, status, provider_status=provider_status, error=error)
-
-    def read(day: Optional[int]) -> Awaitable[LineupState]:
-        return get_provider_adapter(provider).read_lineup(team_id, by.league_info, fallback_slot_counts=by.roster_slots,
-                                                          scoring_period_id=day)
 
     try:
         await move.allowed(team_id)
@@ -341,7 +476,7 @@ async def send(move: Move, by: By, state: LineupState, *,
         except FantasyWriterUnavailable as exc:
             move.taken(team_id)         # it may have been
             try:
-                found = await after_no_answer(exc, lambda: read(move.day_unanswered(state)), move.is_on)
+                found = await after_no_answer(exc, lambda: move.read(by, state, move.day_unanswered(state)), move.is_on)
             except asyncio.CancelledError:
                 await settle("failed", exc.espn_status, MAY_BE_MADE)
                 raise
@@ -354,7 +489,7 @@ async def send(move: Move, by: By, state: LineupState, *,
         move.taken(team_id)
         try:
             await run_db("move.took", _took, log_id, result.espn_status)
-            board, shown, reads = await read_until_shown(lambda: read(move.day(state)), move.is_on)
+            board, shown, reads = await read_until_shown(lambda: move.read(by, state, move.day(state)), move.is_on)
         except asyncio.CancelledError:
             # Dime's turn timing out, or a shutdown, while waiting for the move to show. ESPN took it: the row says so first
             await settle("applied_unverified", result.espn_status, "verify_read_cancelled")
@@ -366,14 +501,14 @@ async def send(move: Move, by: By, state: LineupState, *,
             MOVE_SHOWN.refused(UNREAD, source=by.source, team=team_id, kind=move.kind)
             log.warning("move_not_read_back", **about, **days, log_id=log_id, espn_status=result.espn_status, error=str(exc))
             await move.settled(team_id, state)
-            return Sent(state, False, log_id)
+            return Sent(move.unseen(None, state, result), False, log_id)
 
         await settle("applied" if shown else "applied_unverified", result.espn_status)
         MOVE_SHOWN(shown, source=by.source, team=team_id, kind=move.kind, why=f"not after {reads} reads")
         log.info("move_made", **about, **days, log_id=log_id, shown=shown, reads=reads, espn_status=result.espn_status,
                  idempotent_replay=result.idempotent_replay)
         await move.settled(team_id, state)
-        return Sent(board, shown, log_id)
+        return Sent(board if shown else move.unseen(board, state, result), shown, log_id)
 
 
 # ------------------------------- writes nobody heard back from ------------------------------- #

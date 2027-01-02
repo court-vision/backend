@@ -119,6 +119,7 @@ class AcquisitionState(ApiModel):
     season_limit: Optional[int] = None           # None = no season cap
     season_used: int = 0
     waiver_hours: Optional[int] = None           # how long a dropped player sits on waivers; None = not sent
+    bids: bool = False                           # a claim on waivers names an amount of the league's budget
 
 
 class LineupLimit(ApiModel):

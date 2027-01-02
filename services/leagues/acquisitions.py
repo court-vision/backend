@@ -8,6 +8,7 @@ The rules are in mSettings `settings.acquisitionSettings`:
                                   that says 0 logged up to six adds in a matchup, 2026-12-29)
     acquisitionLimit              adds per season; -1 = no limit
     waiverHours                   how long a dropped player sits on waivers
+    isUsingAcquisitionBudget      claims on waivers are bids out of a budget. False: the league goes by its waiver order
 
 A per-scoring-period limit is still a matchup total, not a daily one: ESPN gives that many adds
 for each day of the matchup with at least one NBA game and lets the team use them on any day (a
@@ -73,6 +74,7 @@ def parse_acquisitions(payload: Mapping[str, Any], team: Mapping[str, Any]) -> O
         season_limit=_limit(rules.get("acquisitionLimit", -1)),
         season_used=int(counter.get("acquisitions") or 0),
         waiver_hours=_limit(rules.get("waiverHours")),
+        bids=bool(rules.get("isUsingAcquisitionBudget")),
     )
 
 

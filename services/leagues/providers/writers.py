@@ -34,6 +34,14 @@ class RosterWriter(Protocol):
         self, league_info: LeagueInfo, state: LineupState, add: Optional[int], drop: Optional[int], key: str
     ) -> WriterResult: ...
 
+    async def apply_claim(
+        self, league_info: LeagueInfo, state: LineupState, add: int, drop: Optional[int], key: str
+    ) -> WriterResult: ...
+
+    async def cancel_claim(
+        self, league_info: LeagueInfo, state: LineupState, claim_id: str, key: str
+    ) -> WriterResult: ...
+
 
 def _held[Value](value: Optional[Value], name: str) -> Value:
     """Something every write to ESPN carries. Without it nothing is sent, and the services record a refused write."""
@@ -80,6 +88,35 @@ def espn_transaction_payload(league_info: LeagueInfo, state: LineupState, add: O
     }
 
 
+def espn_claim_payload(league_info: LeagueInfo, state: LineupState, add: int, drop: Optional[int],
+                       key: str) -> fantasy_writer.ClaimWriteRequest:
+    return {
+        "season": league_info.year,
+        "league_id": league_info.league_id,
+        "espn_team_id": _held(state.espn_team_id, "ESPN team"),
+        "member_id": _held(league_info.swid, "ESPN sign-in"),
+        "credentials": _cookies(league_info),
+        "scoring_period_id": _held(state.scoring_period_id, "scoring period"),
+        "add_player_id": add,
+        "drop_player_id": drop,
+        "idempotency_key": key,
+    }
+
+
+def espn_claim_cancel_payload(league_info: LeagueInfo, state: LineupState, claim_id: str,
+                              key: str) -> fantasy_writer.ClaimCancelRequest:
+    return {
+        "season": league_info.year,
+        "league_id": league_info.league_id,
+        "espn_team_id": _held(state.espn_team_id, "ESPN team"),
+        "member_id": _held(league_info.swid, "ESPN sign-in"),
+        "credentials": _cookies(league_info),
+        "scoring_period_id": _held(state.scoring_period_id, "scoring period"),
+        "claim_id": claim_id,
+        "idempotency_key": key,
+    }
+
+
 class EspnRosterWriter:
     provider = FantasyProvider.ESPN
 
@@ -92,6 +129,16 @@ class EspnRosterWriter:
             espn_transaction_payload(league_info, state, add, drop, key)
         )
 
+    async def apply_claim(self, league_info, state, add, drop, key):
+        return await fantasy_writer_client.apply_claim(  # noqa: TID251 the moves' way to ESPN
+            espn_claim_payload(league_info, state, add, drop, key)
+        )
+
+    async def cancel_claim(self, league_info, state, claim_id, key):
+        return await fantasy_writer_client.cancel_claim(  # noqa: TID251 the moves' way to ESPN
+            espn_claim_cancel_payload(league_info, state, claim_id, key)
+        )
+
 
 class YahooRosterWriter:
     """Not built yet; refuses before anything is sent."""
@@ -102,6 +149,12 @@ class YahooRosterWriter:
         raise ProviderCapabilityMissing(self.provider, "lineup_changes")
 
     async def apply_transaction(self, league_info, state, add, drop, key):
+        raise ProviderCapabilityMissing(self.provider, "roster_changes")
+
+    async def apply_claim(self, league_info, state, add, drop, key):
+        raise ProviderCapabilityMissing(self.provider, "roster_changes")
+
+    async def cancel_claim(self, league_info, state, claim_id, key):
         raise ProviderCapabilityMissing(self.provider, "roster_changes")
 
 
