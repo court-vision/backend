@@ -62,6 +62,7 @@ def test_the_desk_s_what_ifs_go_with_the_facts_and_the_grid_comes_back(authed_cl
     assert [route for route, _ in asked] == [features.TEAM_WEEK]
     sent = asked[0][1]
     assert sent["facts"] == FACTS and sent["terminal"] is None
+    assert sent["weights"]["pts"] == 1 and sent["position_weights"] == {}      # a game to come is priced by it
     assert sent["ask"] == {"view_day": 3, "mode": "best", "staged": {"2": {"5104157": 11}},
                            "dropping": [{"id": 4066261, "from": 2}],
                            "incoming": [{"player": NEW_GUY, "replaces": 4066261, "from": 2, "until": 4}],

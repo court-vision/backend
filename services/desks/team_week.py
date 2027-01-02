@@ -46,7 +46,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import date, timedelta
 from functools import partial
-from typing import Any, Mapping, Optional, Sequence, Union, cast
+from typing import Any, Mapping, Optional, Sequence, TypedDict, Union, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from typestry import features
@@ -66,6 +66,7 @@ from services.leagues.league_reader import LeagueNow
 from services.moves.lineup_editor_service import LineupEditorService
 from services.leagues.lineup_planner import OUT_STATUSES
 from services.desks.matchup_service import MatchupService
+from services.scoring.resolver import resolve_scoring
 from services.sports import SportFacts, facts_for, facts_of
 
 log = get_logger("team_week")
@@ -370,13 +371,35 @@ def _check_terminal(answer: features.WeekAnswer) -> None:
         raise ValueError("an answer without its terminal")
 
 
+class WeekScoring(TypedDict, total=False):
+    """What a league scores, as a question about one of its weeks carries it."""
+
+    categories: list[features.Category]
+    weights: dict[str, float]
+    position_weights: dict[str, dict[str, float]]
+
+
+def scoring_of(team: OwnedTeamContext) -> WeekScoring:
+    """What the league scores, which the service prices each game to come with: what a player scores in it if he
+    plays, and the chance that he does. A points league's weights, or a category league's categories, each rate with
+    its makes and attempts, from which a day and the week are worked out stat by stat."""
+    scoring = resolve_scoring(team.league)
+    if scoring.is_categories:
+        return {"categories": fantasy_client.categories_of(scoring)}
+    paid = fantasy_client.scoring_body(scoring)
+    return {"weights": paid["weights"], "position_weights": paid.get("position_weights") or {}}
+
+
 async def answer(facts: Mapping[str, Any], ask: WeekAsk, context: Mapping[str, Any],
                  terminal: Optional[features.TerminalAsk] = None,
-                 pool: Optional[Sequence[features.MarketFreeAgent]] = None) -> features.WeekAnswer:
+                 pool: Optional[Sequence[features.MarketFreeAgent]] = None,
+                 scoring: Optional[WeekScoring] = None) -> features.WeekAnswer:
     """The service's answer on `facts` (a `Facts.body`); with `pool` (the market's free agents), the
-    terminal's layout names them too. Its refusal of the ask (422 WEEK_BAD_ASK) is the caller's 400;
-    a service that can't answer is 503 WEEK_UNAVAILABLE (logged by the client)."""
-    body: features.WeekRequest = {"facts": facts_in(facts), "ask": dumped(ask, by_alias=True), "terminal": terminal}
+    terminal's layout names them too, and with `scoring` the games to come are priced by it. Its refusal
+    of the ask (422 WEEK_BAD_ASK) is the caller's 400; a service that can't answer is 503
+    WEEK_UNAVAILABLE (logged by the client)."""
+    body: features.WeekRequest = {"facts": facts_in(facts), "ask": dumped(ask, by_alias=True), "terminal": terminal,
+                                  **(scoring or {})}
     if pool is not None:
         body["pool"], body["market"] = list(pool), True
     try:
@@ -390,7 +413,7 @@ async def answer(facts: Mapping[str, Any], ask: WeekAsk, context: Mapping[str, A
 async def _answer(team: OwnedTeamContext, facts: Mapping[str, Any], ask: WeekAsk,
                   terminal: Optional[features.TerminalAsk] = None,
                   pool: Optional[Sequence[features.MarketFreeAgent]] = None) -> features.WeekAnswer:
-    return await answer(facts, ask, {"team_id": team.team_id}, terminal, pool)
+    return await answer(facts, ask, {"team_id": team.team_id}, terminal, pool, scoring_of(team))
 
 
 async def week(team: OwnedTeamContext, ask: WeekAsk) -> TeamWeekResp:
