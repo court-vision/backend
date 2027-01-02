@@ -1040,17 +1040,20 @@ async def _make(team: OwnedTeamContext, league_info: LeagueInfo, write: PlanWrit
         else:
             resp = await ScheduledPickupService.schedule(team, league_info, SchedulePickupReq(
                 add_player_id=write.add, drop_player_id=write.drop, scoring_period_id=write.scoring_period_id,
-                proposal_id=proposal, start_over_idle=write.start_over_idle))
+                proposal_id=proposal, start_over_idle=write.start_over_idle, claim_on_waivers=write.claim_on_waivers))
     except AppError as exc:                          # ServiceUnavailableError among them
         return False, _why_not(exc.error_code, exc.message, exc.data,
                                STALE_LINEUP if isinstance(write, WriteLineup) else STALE_ROSTER)
     if resp.status != ApiStatus.SUCCESS:
         return False, resp.message
+    if isinstance(write, WriteCancel):          # its row names a move only when that was a claim, taken back just now
+        was_claimed = isinstance(resp.data, ScheduledPickup) and resp.data.audit_id is not None
+        return True, "called off, and his waiver claim on ESPN with it" if was_claimed else "called off: nothing goes to ESPN"
     if isinstance(write, WriteSchedule) or isinstance(resp.data, ScheduledPickup):      # the one makes the other
-        return True, (f"queued: it tries before {plan.get('day') or 'that day'}'s games, and the Week desk's "
-                      "pickups list shows how it goes")
-    if isinstance(write, WriteCancel):
-        return True, "called off: nothing goes to ESPN"
+        day = plan.get("day") or "that day"
+        when = (f"his claim goes in before ESPN runs them early {day}"
+                if isinstance(write, WriteSchedule) and write.claim_on_waivers else f"it tries before {day}'s games")
+        return True, f"queued: {when}, and the Week desk's pickups list shows how it goes"
     if resp.data is None or not resp.data.verified:
         return True, UNSEEN
     if isinstance(write, WriteLineup):
