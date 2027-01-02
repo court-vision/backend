@@ -1102,9 +1102,10 @@ class StreamLaneService:
         now = datetime.now(timezone.utc)
         changes: dict[str, Any] = {}
         message = "Stream lane updated"
-        if req.notify is not None and req.notify != lane.notify:
+        # Both go out also when the row says so already: a change sent before, a resume, may still be on its way to it
+        if req.notify is not None:
             changes["notify"] = req.notify
-        if req.status == PAUSED and lane.status == ACTIVE:
+        if req.status == PAUSED:
             # Nothing more changes on ESPN while it is paused: the pickup the lane scheduled goes (unless it
             # is being made right now), and its day is decided again on resume.
             changes.update(status=PAUSED, **(_by_dime(chip, "pause", by) or dict(reason="paused_by_user")))

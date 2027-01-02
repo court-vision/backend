@@ -693,6 +693,21 @@ def test_pause_and_notify(h, monkeypatch):
 
 
 @pytest.mark.unit
+def test_a_pause_goes_out_also_when_the_lane_reads_paused(h, monkeypatch):
+    """A resume that Restate has may not be in the row yet: a pause that is left out would be undone by it."""
+    row, sent = lane(status="paused"), []
+    _team_lane(h, monkeypatch, row)
+
+    async def update(team_id, req, lane):
+        sent.append((req.status, req.notify))
+        return svc.lane_schema(lane)
+    monkeypatch.setattr(lane_flow, "update", update)
+    run(svc.StreamLaneService.update(TEAM, LEAGUE, 7, StreamLaneUpdateReq(status="paused")))
+    run(svc.StreamLaneService.update(TEAM, LEAGUE, 7, StreamLaneUpdateReq(notify=row.notify)))
+    assert sent == [("paused", None), (None, row.notify)]
+
+
+@pytest.mark.unit
 def test_pause_cancels_the_lanes_pickup_and_its_day_is_decided_again_on_resume(h, monkeypatch):
     """Tuesday's switch is scheduled (the lane has moved on to Wednesday): pausing takes it back off ESPN's way."""
     _team_lane(h, monkeypatch, lane(reason=None, next_period=30))

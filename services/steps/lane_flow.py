@@ -142,14 +142,16 @@ async def start(team_id: int, req: TakeLane) -> StreamLane:
 
 async def update(team_id: int, req: UpdateLane, lane: Any = None) -> StreamLane:
     """Change a lane through the team's Lane object, which times what is left, and return it as it is then. `lane`: its row as
-    it was read; None when it isn't stored yet. Raises what the change was refused with, and FlowsUnavailable when a resume
-    didn't get to Restate, or when the lane to stop isn't stored yet: the stop then waits in line behind it."""
+    it was read; None when it isn't stored yet. Raises what the change was refused with, and FlowsUnavailable when a resume,
+    or a pause of a lane that reads paused, didn't get to Restate, or when the lane to stop isn't stored yet: the stop then waits in line behind it."""
     got, in_line = None, True
     try:
         got = (await flows_client.hand_over(LANE_UPDATE, team_id, req, step=lambda: update_step(team_id, req),
                                             idempotency_key=f"{req.lane_id}-{uuid.uuid4()}")).answer
     except flows_client.FlowsUnavailable:
-        if req.status == ACTIVE:    # it needs its timer, which only the object holds
+        # A resume needs its timer, which only the object holds. And a lane that reads paused may have a resume on its way, which
+        # only a pause in line behind it can stop
+        if req.status == ACTIVE or (lane is not None and req.status == lane.status):
             raise
         in_line = False
     if got is None and req.status == ACTIVE and lane is not None:

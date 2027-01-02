@@ -193,6 +193,18 @@ def test_a_resume_is_made_once_restate_has_it_and_never_here(flow):
 
 
 @pytest.mark.unit
+def test_a_pause_of_a_lane_that_reads_paused_is_not_over_until_restate_has_it(flow):
+    """A resume may still be on its way to the row: the pause has to come after it."""
+    flow.row = lane(status="paused")
+    flow.sent = GONE
+    assert run(lane_flow.update(21, change(status="paused"), flow.row)).status == "paused"
+    for flow.sent in (lost(), lost(maybe_taken=False)):
+        with pytest.raises(flows_client.FlowsUnavailable):
+            run(lane_flow.update(21, change(status="paused"), flow.row))
+    assert len(flow.calls) == 3 and flow.applied == []
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("unusable", [None, {"id": 7}])
 def test_an_answer_the_desk_cannot_read_is_an_error(flow, unusable):
     flow.sent = LaneAnswer(outcome="changed", lane=unusable, timed=[], dropped=[])
