@@ -46,9 +46,27 @@ def test_a_day_with_two_games_is_on_between_them(body):
 def test_a_pitcher_is_worth_something_on_the_days_he_starts(body):
     on = [next(p for p in b["players"] if p["player_id"] == SKUBAL) for b in body["boards"][2:]]
     assert [p["starts"] for p in on] == [False, True, False, False, False]
-    assert [p["live_night"] for p in on] == [0, 18.1, 0, 0, 0] and all(p["has_game_today"] for p in on)
+    # the 18.1 a start of his is worth, and the small chance that he is put off
+    assert [p["live_night"] for p in on] == [0, 17.4, 0, 0, 0] and all(p["has_game_today"] for p in on)
     twice = next(p for p in body["boards"][2]["players"] if p["player_id"] == RICE)
     assert twice["live_night"] == 2 * twice["avg_points"]
+
+
+def test_each_day_to_come_says_what_it_holds_for_him(body):
+    """What the model says of a real team's players, whom it knows."""
+    of = lambda player, day: players(body["week"]["days"][day]["your_team"])[player]["holds"]
+    assert of(SKUBAL, 3) == [{"kind": 1, "value": 18.1, "chance": 0.96, "starts": 0.96}]
+    assert of(SKUBAL, 4) == [{"kind": 1, "value": 18.1, "chance": 0.0, "starts": 0.0}]
+    assert of(RICE, 2) == [{"kind": 0, "value": 2.8, "chance": 2, "starts": 0.0}]
+    assert of(CHAPMAN, 2)[0]["kind"] == 1 and "holds" not in players(body["week"]["days"][1]["your_team"])[RICE]
+
+
+def test_the_league_counts_so_many_starts(body):
+    """One before today, two under way; Sale's on Tuesday was made on the bench."""
+    assert body["live"]["limit"] == {"stat": "gs", "label": "GS", "most": 12, "you": {"before": 1, "today": 2},
+                                     "opponent": {"before": 1, "today": 2}}
+    assert body["boards"][2]["limit"] == {"stat": "gs", "label": "GS", "most": 12, "before": 1, "today": 2,
+                                          "last_day": "2026-07-26"}
 
 
 def test_what_counts_goes_by_the_slot(body):

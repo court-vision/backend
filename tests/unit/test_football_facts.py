@@ -255,6 +255,7 @@ def test_finished_weeks_come_from_espns_schedule():
     assert (first.final.your_score, first.final.opponent_score, first.final.result, first.final.score_source) == (
         101.0, 100.5, "win", "provider")
     assert (last.start_date, last.end_date, last.days) == ("2026-12-08", "2026-12-15", 2)
+    assert all(w.stored_days == w.days for w in weeks)                          # ESPN has every lineup of theirs
 
 
 def test_a_final_is_told_to_the_hundredth():

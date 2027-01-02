@@ -183,8 +183,8 @@ def desk(monkeypatch, league_at):
     def ask(team=TEAM, **kw):
         return asyncio.run(svc.desk(team, WeekDeskReq.model_validate(kw)))
 
-    def search(**kw):
-        return asyncio.run(svc.market(TEAM, WeekDeskMarketReq.model_validate(kw)))
+    def search(team=TEAM, **kw):
+        return asyncio.run(svc.market(team, WeekDeskMarketReq.model_validate(kw)))
 
     def macro(name, **kw):
         return asyncio.run(svc.terminal_macro(TEAM, name, **kw))
@@ -418,6 +418,11 @@ def test_a_finished_week_is_its_stored_lineups_alone(desk):
     assert r.data.period == 4 and r.data.boards == [] and r.data.periods == [None]
     assert reads(desk) == (0, 0, 0)
 
+    # with no board to say it, whose slots they are goes by the week's own word
+    desk.state.past.data.sport = "mlb"
+    desk.ask(period=3)
+    assert [body["week"]["sport"] for _, body in desk.sent] == ["nba", "mlb"]
+
 
 # ---- a later week ----
 
@@ -444,6 +449,23 @@ def test_a_category_league_s_desk_goes_with_its_categories(desk):
             {"key": "pts", "higher_is_better": True, "numerator": None, "denominator": None},
             {"key": "fg_pct", "higher_is_better": True, "numerator": "fgm", "denominator": "fga"},
             {"key": "tov", "higher_is_better": False, "numerator": None, "denominator": None}]
+
+
+def test_a_league_of_hitters_and_pitchers_goes_with_what_it_pays(desk):
+    """Each day is priced for each of them, whom no board says the turn of. Basketball's boards say what it takes."""
+    of = lambda sport, weights: dataclasses.replace(TEAM, league=SimpleNamespace(
+        provider="yahoo", sport=sport, scoring_type="points", category_win_mode=None, categories=[], point_weights=weights,
+        position_weights={"SP": {"qs": 2.0}} if sport == "mlb" else {}, settings_synced_at=datetime(2027, 3, 1)))
+    for period in (None, 11):
+        desk.ask(team=of("mlb", {"k": 1.0, "er": -2.0, "sv": 0}), period=period)
+        sent = desk.sent[-1][1]["desk"]
+        assert (sent["weights"], sent["position_weights"]) == ({"k": 1.0, "er": -2.0}, {"SP": {"qs": 2.0}})
+    # and the market weighs a free agent by the same days
+    desk.search(team=of("mlb", {"k": 1.0}))
+    assert desk.sent[-1][1]["desk"]["weights"] == {"k": 1.0}
+    for asked in (desk.ask, desk.search):
+        asked(team=of("nba", {"pts": 1.0}))
+        assert not {"weights", "position_weights", "categories"} & set(desk.sent[-1][1]["desk"])
 
 
 def test_a_press_on_a_later_week_is_worked_out_on_the_one_kept(desk):
