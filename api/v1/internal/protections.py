@@ -33,7 +33,8 @@ async def protect_player(player_id: int, team: OwnedTeamContext = Depends(get_ow
     What would drop him goes: the open stream lanes holding his spot are stopped and the
     pending pickups dropping him are cancelled, each named in `cancelled`. One already being
     sent to ESPN can't be cancelled and is named in `not_cancelled` (the check before ESPN
-    still refuses it unless it was out already). 422 PROTECTION_NOT_ON_ROSTER.
+    still refuses it unless it was out already), and so is one whose waiver claim ESPN couldn't
+    take back. 422 PROTECTION_NOT_ON_ROSTER.
     """
     league_info = await load_owned_league_info(team)
     return respond(await RosterProtectionService.protect(team, league_info, player_id))

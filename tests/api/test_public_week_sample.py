@@ -317,9 +317,9 @@ def test_a_macro_on_the_sample_week_names_its_free_agents_only_for_fa(client, te
     ({"kind": "swap", "a": MAXEY, "b": HART}, {"do": "lineup", "day": 2, "moves": [[MAXEY, UT], [HART, PG]]}),
     ({"kind": "drop", "p": HART}, {"do": "roster", "add": None, "drop": HART}),
     ({"kind": "add", "fa": CAMARA, "drop": HART}, {"do": "pickup", "add": CAMARA, "drop": HART, "day": 3,
-                                                       "start_over_idle": False}),
+                                                       "start_over_idle": False, "claim_on_waivers": False}),
     ({"kind": "add", "fa": CAMARA, "drop": HART, "bench": False}, {"do": "pickup", "add": CAMARA, "drop": HART, "day": 3,
-                                                                   "start_over_idle": True})])
+                                                                   "start_over_idle": True, "claim_on_waivers": False})])
 def test_a_write_on_the_sample_is_planned_with_the_send_that_makes_it(client, terminal, op, sent):
     r = post(client, "/terminal/plans", day=2, op=op, sent=[{"do": "protect", "player": KESSLER}])
     assert r.status_code == 200, r.text

@@ -29,7 +29,7 @@ class ProviderCapabilities:
     lineup_read: bool          # a per-day board with slots, eligibility and locks
     lineup_write: bool         # slot moves through the writer
     transactions: bool         # add / drop / add+drop through the writer
-    waiver_claims: bool        # ESPN: refused today; Yahoo: not built
+    waiver_claims: bool        # a claim on a player on waivers, put in and taken back. Not in a league that bids
     position_limits: bool      # ESPN's per-position roster caps; Yahoo has slot counts only
     live_totals: bool          # the provider's own matchup totals move during games
     daily_lineups: bool        # False for a Yahoo league with a weekly deadline
@@ -46,7 +46,7 @@ ESPN_CAPABILITIES = ProviderCapabilities(
     lineup_read=True,
     lineup_write=True,
     transactions=True,
-    waiver_claims=False,
+    waiver_claims=True,
     position_limits=True,
     live_totals=False,
     daily_lineups=True,
@@ -56,7 +56,8 @@ ESPN_CAPABILITIES = ProviderCapabilities(
 )
 
 # A league of any other sport is read, and nothing is sent to it yet
-ESPN_READ_CAPABILITIES = replace(ESPN_CAPABILITIES, lineup_write=False, transactions=False, daily_lineups=False)
+ESPN_READ_CAPABILITIES = replace(ESPN_CAPABILITIES, lineup_write=False, transactions=False, waiver_claims=False,
+                                 daily_lineups=False)
 
 
 def espn_capabilities(sport: SportKey = "nba") -> ProviderCapabilities:

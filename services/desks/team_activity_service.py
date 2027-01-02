@@ -9,7 +9,8 @@ without Postgres):
   * usr.roster_moves is every roster write. Its `source` says what made it: the desk (you),
     auto-lineup, late scratches, daily actions, Dime. A scheduled pickup's own writes are
     left out, since the pickup is the entry: every `scheduled` row, and any row a pickup
-    names as its add/drop or its seat (a pickup Dime scheduled writes under `autopilot`).
+    names as its add/drop or its seat (a pickup Dime scheduled writes under `autopilot`). So
+    are waiver claims, put in or taken back: only a pickup makes one.
   * A write is seeded as an in-flight failure and settled by services/moves/move_door.py. A row still
     in flight after a few minutes never finished and is listed as that; a younger one is
     still being written and is not listed yet.
@@ -41,15 +42,16 @@ sent from one made in its app. So the team's part of that list is read for the w
     (a drop and the lineup move after it) is ours too. Only a write that went through
     counts. One that failed claims nothing: if ESPN has the move all the same (the answer
     was lost on the way back, or it was made again by hand), it is listed as ESPN's, next
-    to our failure, which is what happened.
+    to our failure, which is what happened. A **claim that won** is ours when a pickup of the
+    team's put it in: ESPN's row names the claim (`related_id`), and is made overnight, by ESPN.
   * ESPN's own **replay** of a lineup set ahead (`is_replay`) is nobody's move. When a day
     begins (3 AM ET) ESPN files the lineup set for it once more, timed that moment and under
     no day at all (day 0). The lineup is already in the log, as our write or as the ESPN
     move it was when it was set, so the replay is left out and counted. Seen on every one
     of the first real leagues read (2026-12-03): one a day on a team with lineups set ahead.
   * Anything else that went through (EXECUTED) is a move made on ESPN: one `espn` entry,
-    timed when it was made and dated the day it counts for. A claim withdrawn, one still
-    waiting, a trade and anything else not seen yet are left out, and counted in the read's
+    timed when it was made and dated the day it counts for. A claim withdrawn, one that lost,
+    a trade and anything else not seen yet are left out, and counted in the read's
     log line (`team_activity_espn`) so the next leagues show what else ESPN files.
 
 Nothing of ESPN's is stored. ESPN's days are kept in memory for a while, the read has a
@@ -64,7 +66,7 @@ import asyncio
 import json
 from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Callable, Mapping, Optional, Sequence
+from typing import Any, Callable, Collection, Mapping, Optional, Sequence
 
 from pydantic import ValidationError
 
@@ -85,7 +87,7 @@ from schemas.team_activity import (
 )
 from services.leagues.espn_transactions import Transaction
 from services.moves.lineup_editor_service import _slot_name
-from services.moves.move_door import IN_FLIGHT
+from services.moves.move_door import IN_FLIGHT, Claim, ClaimBack
 from services.moves.scheduled_pickup_service import to_schema as pickup_schema
 from services.sports import SportFacts, facts_for
 from services.moves.stream_lane_service import event_schema
@@ -108,6 +110,7 @@ SHOWN_PICKUPS = ("executed", "skipped", "failed", "expired")
 EMAIL_TYPES = ("lineup_alert", "auto_lineup")
 MOVE_ACTIONS = ("start", "bench", "shift", "add", "drop")
 APPLIED = ("applied", "applied_unverified")
+CLAIMS = (Claim.kind, ClaimBack.kind)
 
 # Per-table read caps: far above a team's fortnight, there so one odd team can't read forever
 _ROWS = 400
@@ -280,15 +283,18 @@ def _made_by(write: Any) -> set[tuple]:
     return made
 
 
-def is_ours(t: Transaction, writes: Sequence[Any]) -> bool:
-    """Whether an ESPN transaction is the record of roster writes of ours (the module's rule)."""
+def is_ours(t: Transaction, writes: Sequence[Any], claims: Collection[str] = ()) -> bool:
+    """Whether an ESPN transaction is the record of roster writes of ours, or of a claim of ours that won (the module's
+    rule). `claims`: the ids of those our pickups put in."""
+    if t.related_id is not None and t.related_id in claims:
+        return True
     moves = {("lineup", i.player_id, i.to_slot_id) if i.kind == "lineup" else (i.kind, i.player_id)
              for i in t.items}
     if not moves:
         return False
     made: set[tuple] = set()
     for w in writes:
-        if w.status not in APPLIED or abs(_aware(w.created_at) - t.at) > JOIN_WINDOW:
+        if w.status not in APPLIED or w.kind in CLAIMS or abs(_aware(w.created_at) - t.at) > JOIN_WINDOW:
             continue
         period = getattr(w, "scoring_period_id", None)
         if w.kind == "lineup" and period is not None and period != t.scoring_period_id:
@@ -308,6 +314,7 @@ def espn_split(found: Found) -> tuple[list[Transaction], int, dict[str, int]]:
     were ours, and what was left out, counted by `TYPE/STATUS` (a replay as `TYPE/STATUS/replay`)."""
     shown: list[Transaction] = []
     ours, left_out = 0, {}
+    claims = {p.claim_id for p in found.pickups if p.claim_id}
     for t in found.espn:
         if t.status != ESPN_DONE or t.type not in ESPN_HOW or not t.items:
             key = f"{t.type or '?'}/{t.status or '?'}"
@@ -315,7 +322,7 @@ def espn_split(found: Found) -> tuple[list[Transaction], int, dict[str, int]]:
         elif is_replay(t):
             key = f"{t.type}/{t.status}/replay"
             left_out[key] = left_out.get(key, 0) + 1
-        elif is_ours(t, found.writes):
+        elif is_ours(t, found.writes, claims):
             ours += 1
         else:
             shown.append(t)
@@ -357,7 +364,7 @@ def entries_of(found: Found, *, now: datetime, limit: int = DEFAULT_LIMIT,
     auto_by_day: dict[Any, ActivityWrite] = {}
 
     for w in found.writes:
-        if w.source == PICKUP_SOURCE or w.id in of_pickups or w.source not in SOURCE_BY:
+        if w.source == PICKUP_SOURCE or w.kind in CLAIMS or w.id in of_pickups or w.source not in SOURCE_BY:
             continue
         at = _aware(w.created_at)
         in_flight = w.status == "failed" and w.error == IN_FLIGHT

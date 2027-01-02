@@ -14,7 +14,8 @@ yet, and only then calls it unconfirmed. A write that shows on the first read
 costs nothing extra; the wait is spent only while ESPN is behind.
 
 The board is also what says whether a write that got no answer was made after
-all (`after_no_answer`).
+all (`after_no_answer`). A waiver claim's board is the team's own list of claims
+(services/leagues/espn_claims.py).
 """
 
 from __future__ import annotations
@@ -24,7 +25,6 @@ from dataclasses import dataclass
 from typing import Awaitable, Callable, Optional, Sequence
 
 from cv_core.logging import get_logger
-from schemas.lineup_editor import LineupState
 from services.clients.fantasy_writer_client import FantasyWriterUnavailable, never_sent
 
 log = get_logger("write_readback")
@@ -41,12 +41,12 @@ LOOK_S = 10.0
 MAY_BE_MADE = "No answer from ESPN, and the roster couldn't be read: it may have gone through"
 
 
-async def read_until_shown(
-    read: Callable[[], Awaitable[LineupState]],
-    shows: Callable[[LineupState], bool],
+async def read_until_shown[Board](
+    read: Callable[[], Awaitable[Board]],
+    shows: Callable[[Board], bool],
     *,
     delays: Optional[Sequence[float]] = None,
-) -> tuple[LineupState, bool, int]:
+) -> tuple[Board, bool, int]:
     """Read the board, and read it again after each of `delays` (default
     `READBACK_DELAYS_S`) while `shows(board)` is false.
 
@@ -73,17 +73,17 @@ async def read_until_shown(
 
 
 @dataclass(frozen=True)
-class NoAnswer:
+class NoAnswer[Board]:
     """What came of a write that got no usable answer: made, not made, or not known."""
 
-    board: Optional[LineupState]    # the board that shows the write: it was made
+    board: Optional[Board]    # the board that shows the write: it was made
     known: bool                     # False: it may have been made, and ESPN couldn't be read to see
     says: str                       # for the audit row
 
 
-async def after_no_answer(
-    exc: FantasyWriterUnavailable, read: Callable[[], Awaitable[LineupState]], shows: Callable[[LineupState], bool],
-) -> NoAnswer:
+async def after_no_answer[Board](
+    exc: FantasyWriterUnavailable, read: Callable[[], Awaitable[Board]], shows: Callable[[Board], bool],
+) -> NoAnswer[Board]:
     """Ask the board, unless the write never left. ESPN can take longer than we wait for it and make the write all the
     same: called a failure, the move log would be wrong and the user would send a move that is there already.
 
@@ -92,7 +92,7 @@ async def after_no_answer(
         return NoAnswer(None, True, exc.message)
     unread: list[Exception] = []
 
-    async def reading() -> LineupState:
+    async def reading() -> Board:
         try:
             return await read()
         except Exception as error:

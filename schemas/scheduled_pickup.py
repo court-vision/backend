@@ -5,7 +5,10 @@ A free-agent pickup a user schedules for a later ESPN day — the week grid's
 `SchedulePickupReq` names the player to add (ESPN id), optionally the player to
 drop, and the ESPN day D. He takes an open spot of D's lineup by himself; whether he
 also starts on a full one, over a starter with no game, is the user's to say
-(`start_over_idle`). The row that comes back carries its first-attempt
+(`start_over_idle`). So is whether to claim a player who is still on waivers the
+evening before D (`claim_on_waivers`): a won claim costs the team its place in the
+league's waiver order, and without one the pickup waits for him to clear, which
+loses him to anybody who claimed him. The row that comes back carries its first-attempt
 time (`not_before_at`), its deadline (D's first tip-off), and, once settled,
 the outcome: executed (with the audit ids and the seat he was given for D),
 skipped (he was gone — the no-op), failed (ESPN refused, the connection
@@ -39,6 +42,10 @@ class SchedulePickupReq(ApiModel):
     start_over_idle: bool = Field(default=False, description=(
         "On a full lineup he starts over a starter with no game that day; false: he joins the bench. Sent true only "
         "by what showed the user who sits, a chip's pickup too"))
+    claim_on_waivers: bool = Field(default=False, description=(
+        "Put in a waiver claim when he is still on waivers the evening before and clears on that day; false: wait until he "
+        "clears. Sent true only by what told the user that a won claim moves the team to the back of the waiver order. "
+        "Refused in a league that bids for its claims"))
 
 
 class ScheduledPickupPlayer(ApiModel):
@@ -63,6 +70,7 @@ class ScheduledPickup(ApiModel):
     next_attempt_at: Optional[datetime] = None   # a deferred retry
     attempts: int = 0
     start_over_idle: bool = False                # on a full lineup he starts over a starter with no game
+    claim_on_waivers: bool = False               # he is claimed if he is still on waivers the evening before
     audit_id: Optional[int] = None               # usr.roster_moves row of the add/drop
     lineup_audit_id: Optional[int] = None        # usr.roster_moves row of the seat-on-D move
     seated_slot_id: Optional[int] = None

@@ -363,7 +363,8 @@ def test_an_add_on_a_later_day_is_a_scheduled_pickup(authed_client, owned, week,
     p = plan(authed_client, {"kind": "add", "fa": 4432, "drop": None, "bench": bench}, day=2)
     assert sent(authed_client, p["id"]) == (
         True, "queued: it tries before Thu 12/24's games, and the Week desk's pickups list shows how it goes")
-    assert writes.made == [("schedule", {"add_player_id": 4432, "scoring_period_id": 62, "start_over_idle": not bench})]
+    assert writes.made == [("schedule", {"add_player_id": 4432, "scoring_period_id": 62, "start_over_idle": not bench,
+                                         "claim_on_waivers": False})]
 
 
 @pytest.mark.api

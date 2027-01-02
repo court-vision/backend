@@ -310,6 +310,7 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
     in_flows = (Path(MIGRATIONS_DIR) / "0081__asks_and_lanes_in_flows.sql").read_text()   # 0081 takes the triggers away
     without = (Path(MIGRATIONS_DIR) / "0121__drop_pickups_timed_by.sql").read_text()       # and 0121 the column
     may_start = (Path(MIGRATIONS_DIR) / "0128__a_scheduled_pickup_may_start.sql").read_text()
+    may_claim = (Path(MIGRATIONS_DIR) / "0136__waiver_claims.sql").read_text()
 
     def table_exists():
         return db.execute_sql("SELECT to_regclass('usr.scheduled_pickups')").fetchone()[0] is not None
@@ -334,6 +335,7 @@ def test_0028_rollback_keeps_the_scheduled_audit_rows_and_the_forward_file_resto
         db.execute_sql(in_flows)
         db.execute_sql(without)
         db.execute_sql(may_start)
+        db.execute_sql(may_claim)
     assert table_exists() and "'scheduled'" in _source_check_values()
     assert "NOT VALID" not in _source_check_values()
 

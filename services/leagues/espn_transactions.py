@@ -4,8 +4,8 @@ endpoint (the union with ESPN, step 1). Court Vision keeps every move it sends
 (usr.roster_moves); this is the other half, the moves made on ESPN itself.
 
 What ESPN gives, as read on a public points league of the 2025-26 season and, since
-2026-12-03, on private leagues of this one. A trade and a waiver claim that lost have not
-been seen yet, so the parse keeps what it knows and drops the rest without failing:
+2026-12-03, on private leagues of this one. A trade has not been seen yet, so the parse keeps
+what it knows and drops the rest without failing:
 
   * One call is one fantasy day (`scoringPeriodId`) for the whole league, a few kilobytes
     in 0.1 to 0.4 s. No call spans days and no filter widens it.
@@ -14,7 +14,9 @@ been seen yet, so the parse keeps what it knows and drops the rest without faili
     is for. `proposedDate` (milliseconds) is when it was made.
   * `type` is FREEAGENT (an add, usually with its drop), WAIVER (a claim), ROSTER (a same-day
     change: a drop, a lineup move) or FUTURE_ROSTER (a lineup set ahead). `status` is
-    EXECUTED, or CANCELED for a claim the manager withdrew.
+    EXECUTED, CANCELED for a claim the manager withdrew, or FAILED_ and ESPN's word for why
+    it didn't grant one. How a claim ended is a row of its own, which names the claim
+    (`relatedTransactionId`); services/leagues/espn_claims.py follows one.
   * `items` are ADD, DROP and LINEUP, each with the player and the lineup slots he left and
     took (-1 off the roster).
   * On a league with daily lineups, a lineup set ahead comes back a second time: as its day
@@ -80,6 +82,7 @@ class Transaction:
     status: str                       # EXECUTED | CANCELED | one not seen yet
     items: tuple[Item, ...]           # the items this build knows; a trade's are not among them
     unread_items: int = 0             # items of a kind it doesn't
+    related_id: Optional[str] = None  # the claim that a WAIVER row ended
 
 
 def _slot(value: Any) -> Optional[int]:
@@ -115,9 +118,11 @@ def parse(payload: Any) -> tuple[Transaction, ...]:
             continue
         raw_items = raw.get("items") if isinstance(raw.get("items"), list) else []
         items = tuple(i for i in (_item(r) for r in raw_items) if i is not None)
+        related = raw.get("relatedTransactionId")
         out.append(Transaction(id=tx_id, team_id=team_id, at=at, scoring_period_id=period,
                                type=str(raw.get("type") or ""), status=str(raw.get("status") or ""),
-                               items=items, unread_items=len(raw_items) - len(items)))
+                               items=items, unread_items=len(raw_items) - len(items),
+                               related_id=related if isinstance(related, str) else None))
     return tuple(out)
 
 
