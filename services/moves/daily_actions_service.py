@@ -73,7 +73,7 @@ from schemas.availability import Verdict
 from schemas.lineup_editor import LineupPlayer, LineupState
 from schemas.streamer import StreamerData, StreamerMode, StreamerPlayerResp
 from cv_core import schedule_service
-from services.moves import day_plan, flagged_drops, roster_protection, steering
+from services.moves import day_plan, flagged_drops, roster_protection, steering, waiting_pickups
 from services.leagues.acquisitions import budget_block
 from services.nba.availability_service import SITS, AvailabilityService, planner_verdicts
 from services.moves.lineup_editor_service import (
@@ -391,17 +391,11 @@ def _next_game_label(team: str, pool: StreamerData, streamer_day: date) -> Optio
     return f"next plays {(pool.start_date + timedelta(days=min(later))).strftime('%a')}"
 
 
-def _pending_days(team_id: int) -> list[date]:
-    from db.models.scheduled_pickups import ScheduledPickup as Row
-    return [r.nba_date for r in Row.select(Row.nba_date)
-            .where((Row.team == team_id) & (Row.status == "pending"))]
-
-
 async def _pending_pickup_days(team_id: int) -> list[date]:
     """The days of the team's pickups still to be made (each takes one of the league's adds on its
     day); none when they can't be read, so the counter alone decides."""
     try:
-        return await run_db("daily_actions.pending_pickups", _pending_days, team_id)
+        return await run_db("daily_actions.pending_pickups", waiting_pickups.days, team_id)
     except Exception as exc:
         log.warning("daily_actions_pending_pickups_failed", team_id=team_id, error=str(exc))
         return []

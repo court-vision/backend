@@ -186,7 +186,7 @@ def harness(monkeypatch):
     monkeypatch.setattr(svc.StreamerService, "find_streamers", staticmethod(fake_find))
     monkeypatch.setattr(svc, "run_db", direct_run_db)
     monkeypatch.setattr(BASKETBALL, "games_on", lambda nba_date: h.games)
-    monkeypatch.setattr(svc, "_pending_days", fake_pending)
+    monkeypatch.setattr(svc.waiting_pickups, "days", fake_pending)
     monkeypatch.setattr(svc.AvailabilityService, "today", staticmethod(fake_today))
     monkeypatch.setattr(svc.schedule_service, "get_remaining_game_days",
                         lambda team, current_date=None: h.game_days.get(team, []))

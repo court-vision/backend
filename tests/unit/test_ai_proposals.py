@@ -214,7 +214,7 @@ def test_the_header_line_lists_what_became_of_the_conversation_s_proposals(monke
 
 @pytest.fixture
 def checks(monkeypatch):
-    h = SimpleNamespace(validate_error=None, lane_holders=set(), scheduled_drop=None, pending_add=None, budget=None)
+    h = SimpleNamespace(validate_error=None, lane_holders=set(), scheduled_drop=None, pending_add=None, budget=None, waiting=[])
 
     async def validate(league_info, st, add, drop, for_future_day=False):
         h.validate_args = (add, drop, for_future_day)
@@ -230,7 +230,13 @@ def checks(monkeypatch):
     monkeypatch.setattr(mod, "_lane_holders", lambda team_id: h.lane_holders)
     monkeypatch.setattr(mod, "_scheduled_drop", lambda team_id, pid: h.scheduled_drop)
     monkeypatch.setattr(mod, "_pending_pickup_of", lambda team_id, pid: h.pending_add)
-    monkeypatch.setattr(mod, "budget_block", lambda acq, d: h.budget)
+    monkeypatch.setattr(mod.waiting_pickups, "days", lambda team_id, besides=None: h.waiting + [besides])
+
+    def budget_block(acq, d, *, pending=()):
+        h.counted = pending
+        return h.budget
+
+    monkeypatch.setattr(mod, "budget_block", budget_block)
     return h
 
 
@@ -245,6 +251,10 @@ def test_a_clean_move_has_no_problems_and_a_scheduled_one_is_checked_for_a_futur
     assert run(mod._problems(TEAM, LEAGUE, state(board()), "scheduled", ADD, None, date(2026, 10, 22))) == [
         "The roster is full: name a player to drop for Kawhi Leonard (project_matchup picks one by the rule when the move names none)."]
     assert checks.validate_args == (KAWHI, None, True)
+    # The pickups still to be made are counted toward the league's adds, but for his own
+    checks.waiting = [TODAY]
+    run(mod._problems(TEAM, LEAGUE, state(board()), "scheduled", ADD, DROP, date(2026, 10, 22)))
+    assert checks.counted == [TODAY, KAWHI]
     # An open seat makes an add alone fine
     assert run(mod._problems(TEAM, LEAGUE, state(board(), counts={"11": 1, "12": 2}), "scheduled", ADD, None, date(2026, 10, 22))) == []
 

@@ -1142,6 +1142,12 @@ def scheduling(h, monkeypatch):
     """The Pickup flow's commands are faked: `flow_writes` is what it was asked to store."""
     h.windows = []
     h.flow_writes = []
+    h.boards_before_waiting = []
+    h.waiting = {}                               # the team's other pickups still to be made: player -> day
+
+    def waiting_days(team_id, besides=None):
+        h.boards_before_waiting.append(len(h.reads))
+        return [day for player_id, day in h.waiting.items() if player_id != besides]
 
     def window_for(nba_date):
         h.windows.append(nba_date)
@@ -1156,6 +1162,7 @@ def scheduling(h, monkeypatch):
                                  add_name=req.add_name, drop_player_id=req.drop_player_id, drop_name=req.drop_name))
 
     monkeypatch.setattr(svc, "_window_for", window_for)
+    monkeypatch.setattr(svc.waiting_pickups, "days", waiting_days)
     monkeypatch.setattr(pickup_flow, "schedule", flow_schedule)
     # The lineup reader maps an ESPN day through the season calendar; pin it to 2026-27 here.
     from cv_core import schedule_service
@@ -1213,6 +1220,24 @@ def test_schedule_refuses_an_add_the_leagues_limit_leaves_no_room_for(scheduling
     # A day in the next matchup may still count there.
     resp = schedule(SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=8))
     assert resp.data.status == "pending"
+
+
+@pytest.mark.unit
+def test_schedule_counts_the_pickups_already_waiting_toward_the_leagues_limit(scheduling):
+    h = scheduling
+    h.boards = {None: h.boards[None].model_copy(update={"acquisitions": limits(matchup_used=3)})}
+    ask = SchedulePickupReq(add_player_id=KAWHI, drop_player_id=EDWARDS, scoring_period_id=3)
+    h.waiting = {99: DAY_D}                      # it takes the last add, so this one would be skipped when it came due
+    with pytest.raises(svc.ScheduledPickupInvalid) as exc:
+        schedule(ask)
+    assert exc.value.data["reason"] == "acquisition_limit"
+    assert exc.value.message == "Every add this matchup allows is used (3 of 4), with 1 more scheduled"
+    assert h.boards_before_waiting == [0]        # read first: one made between the two reads is counted twice, never missed
+    assert h.flow_writes == []
+    # One for the next matchup takes nothing from this one, and his own is told as scheduled twice (the flow's answer)
+    for waiting in ({99: date(2026, 10, 27)}, {KAWHI: DAY_D}):
+        h.waiting = waiting
+        assert schedule(ask).data.status == "pending"
 
 
 @pytest.mark.unit

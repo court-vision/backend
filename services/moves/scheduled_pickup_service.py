@@ -93,7 +93,7 @@ from schemas.scheduled_pickup import (
     ScheduledPickupPlayer,
     ScheduledPickupResp,
 )
-from services.moves import automation_settings, day_plan, move_door, roster_protection
+from services.moves import automation_settings, day_plan, move_door, roster_protection, waiting_pickups
 from services.leagues.acquisitions import budget_block, in_current_matchup, is_limit_refusal
 from services.nba.availability_service import board_verdicts
 from services.moves.daily_actions_service import has_open_seat
@@ -567,6 +567,9 @@ class ScheduledPickupService:
                                      data={"reason": "provider_not_supported"})
 
         slots = _roster_slots(team)
+        # Before the board: a pickup made between the two reads is then counted twice, never missed. The same player's
+        # own pickup isn't counted, so that scheduling him twice is told as that
+        waiting = await run_db("pickup.waiting", waiting_pickups.days, team.team_id, besides=req.add_player_id)
         state = await adapter.read_lineup(team.team_id, league_info, fallback_slot_counts=slots)
         if not state.can_write:
             raise RosterWriteBlocked(data={"reason": state.write_blocked_reason})
@@ -593,7 +596,7 @@ class ScheduledPickupService:
                                                                             team.team_id):
             raise _invalid("drop_is_lane_holder", f"{holder.name} holds the spot a stream lane is streaming — "
                                                   "stop the lane to drop them", drop)
-        blocked = budget_block(state.acquisitions, nba_date)
+        blocked = budget_block(state.acquisitions, nba_date, pending=waiting)
         if blocked:
             raise _invalid("acquisition_limit", blocked)
         if req.proposal_id is not None:

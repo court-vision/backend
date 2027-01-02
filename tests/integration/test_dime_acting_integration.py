@@ -30,7 +30,7 @@ from db.models.scheduled_pickups import ScheduledPickup
 from cv_core.db.models.teams import Team
 from cv_core.db.models.users import User
 from services.dime import acting, ai_settings, checkins, conversations
-from services.moves import levels
+from services.moves import levels, waiting_pickups
 
 pytestmark = [pytest.mark.integration]
 
@@ -267,6 +267,8 @@ class TestTheWrites:
         ScheduledPickup.create(**{**fields, "add_player_id": 98, "status": "executed"})       # already made
         ScheduledPickup.create(**{**fields, "add_player_id": 97, "nba_date": DAY, "scoring_period_id": 20})
         assert sorted(run(acting._pending_days(team.team_id))) == [DAY, tomorrow, tomorrow]
+        # A question about one player's own pickup leaves that one out (scheduling him, or a chip that would)
+        assert sorted(waiting_pickups.days(team.team_id, besides=97)) == [tomorrow, tomorrow]
 
     def test_dime_s_writes_are_their_own_source_outside_auto_lineup_s_once_a_day(self, team):
         for _ in range(2):
