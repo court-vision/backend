@@ -371,7 +371,7 @@ def _calls_so_far(checkin_id: int) -> list[str]:
         if row.proposal_id_id is not None:
             action = done.get(row.proposal_id_id)
             if action is not None and action.rule == acting.R_UNCONFIRMED:
-                became = " (went to ESPN, whose answer never came: it counts as made)"
+                became = " (sent, but its answer never came: it counts as made)"
             elif row.chip.state == "sent":
                 became = " (sent)"
             elif action is not None:

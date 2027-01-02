@@ -626,7 +626,7 @@ def dime(h, monkeypatch):
         return d.committed_under, d.approved_at
 
     monkeypatch.setattr(acting, "_autopilot_row", autopilot_row)
-    monkeypatch.setattr(acting, "_pickup_committed_under", committed_under)
+    monkeypatch.setattr(acting, "_committed_under", committed_under)
     for name, value in (("ai_enabled", True), ("autopilot_enabled", True),
                         ("ai_agent_user_ids", [11])):
         monkeypatch.setattr(svc.settings, name, value)
