@@ -9,6 +9,9 @@ events to flows, for the rows stored before it. The calendar's timer (the daily 
 row: its time is worked out, as a team's before the first tip is, from its settings and the schedule
 (services/moves/pre_game.py).
 
+A pickup stored within the last minute is left out: the flow that stored it is giving it its time, behind a cancel that
+may be in line for it. The flows service reads the list a second time five minutes after it starts.
+
 It asks each morning too, which is when last night is looked back on.
 """
 
@@ -27,7 +30,7 @@ log = get_logger("flow_timers")
 # One row per object: which kind, its key, and when its next step is due. A row that is already due says so.
 TIMERS_SQL = """
 SELECT 'Pickup', id::text, GREATEST(not_before_at, COALESCE(next_attempt_at, not_before_at))
-FROM usr.scheduled_pickups WHERE status = 'pending'
+FROM usr.scheduled_pickups WHERE status = 'pending' AND created_at < now() - interval '1 minute'
 UNION ALL
 SELECT 'Lane', team_id::text, MIN(next_decision_at)
 FROM usr.stream_lanes WHERE status = 'active' AND next_decision_at IS NOT NULL GROUP BY team_id

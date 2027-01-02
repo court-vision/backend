@@ -12,6 +12,7 @@ import subprocess
 import sys
 import textwrap
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -382,7 +383,7 @@ def test_an_add_espn_took_before_the_run_died_is_sent_and_counted(first_run, tur
 
 
 @pytest.mark.parametrize("left, why", [
-    ({}, "restarted before ESPN answered"), ({"status": "failed", "error": MAY_BE_MADE}, "ESPN didn't answer")])
+    ({}, "cut off before ESPN answered"), ({"status": "failed", "error": MAY_BE_MADE}, "ESPN didn't answer")])
 def test_an_add_still_on_its_way_to_espn_counts_as_made_and_stays_the_user_s_to_send(first_run, turns, handed, left, why):
     chip = first_run.decided()
     first_run.wrote(chip, **left)
@@ -413,6 +414,43 @@ def test_an_add_espn_never_answered_counts_as_made_at_once(first_run, monkeypatc
     assert (verdict.outcome, verdict.rule) == ("sent", "unconfirmed") and "ESPN didn't answer" in verdict.message
     assert verdict.audit_id == chip.audit_id == AutopilotAction.get().audit_id is not None
     assert chip.state == "proposed" and first_run.adds() == 1
+
+
+@pytest.mark.parametrize("cut_off", [False, True], ids=["no answer came", "the check-in ran out of time"])
+@pytest.mark.parametrize("stored", [True, False])
+def test_a_pickup_whose_answer_never_came_is_sent_or_never_made(first_run, monkeypatch, stored, cut_off):
+    """Restate has its command, maybe: the table decides at once, so what Dime records is what becomes of the pickup."""
+    chip = first_run.decided(kind=proposals.SCHEDULED)
+    Autopilot.create(team_id=first_run.team.team_id, user_id=first_run.me.user_id, autopilot=True)
+    out = []
+
+    async def allowed(*_):
+        return None
+
+    async def send(*_):
+        out.append(await asyncio.to_thread(first_run.scheduling, chip))
+        if stored:
+            await pickup_flow.write(*out[0])
+        if cut_off:
+            await asyncio.sleep(60)
+        raise flows_client.FlowsUnavailable()
+
+    monkeypatch.setattr(acting, "blocked_by", allowed)
+    monkeypatch.setattr(acting, "_send", send)
+    decision = AiDecision.get(AiDecision.proposal_id == chip.id)
+
+    async def commit():
+        async with asyncio.timeout(0.5 if cut_off else None):
+            return await acting.commit(first_run.me.user_id, first_run.row, decision.id, chip.id)
+
+    with pytest.raises(TimeoutError) if cut_off else nullcontext():
+        assert asyncio.run(commit()).outcome == ("sent" if stored else "failed")
+    asyncio.run(pickup_flow.write(*out[0]))                     # the command, or a rerun of its step, gets there late
+    pickup = ScheduledPickup.get_by_id(out[0][0])
+    assert pickup.status == ("pending" if stored else "cancelled")
+    assert first_run.adds() == (1 if stored else 0)
+    assert AiProposal.get_by_id(chip.id).state == ("sent" if stored else "proposed")
+    assert [a.outcome for a in AutopilotAction.select()] == (["sent"] if stored else [] if cut_off else ["failed"])
 
 
 def test_an_add_espn_refused_isn_t_tried_again(first_run, turns, handed):
