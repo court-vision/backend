@@ -1,6 +1,6 @@
 """What we measure about the moves we send to ESPN, and when that is a problem.
 
-Every lineup change and every add / drop goes through one door (services/moves/move_door.py), which records here how it went.
+Every lineup change, every add / drop and every waiver claim goes through one door (services/moves/move_door.py), which records here how it went.
 `usr.roster_moves` stays the user's own record;
 this is what tells James when moves stop working, and nothing in the app reads it back.
 
@@ -26,11 +26,11 @@ from metrics_client import check, in_a_row, metric, often, over
 from services.clients.fantasy_writer_client import FantasyWriterAuthRejected, FantasyWriterError, FantasyWriterRejected
 from services.leagues.providers.capabilities import ProviderCapabilityMissing
 
-Kind = Literal["lineup", "transaction"]
+Kind = Literal["lineup", "transaction", "claim", "claim_cancel"]
 ESPN_RULE_CODE = "TRAN_"      # how the codes start that ESPN gives for a move its rules don't allow
 
 MOVES = metric(
-    "espn.move", "A lineup change or an add / drop that we sent to ESPN", subject="source", unit="ms",
+    "espn.move", "A lineup change, an add / drop or a waiver claim that we sent to ESPN", subject="source", unit="ms",
     alert=[
         in_a_row(3, across="team", level="critical", title="ESPN isn't taking our moves",
                  do="ESPN may have changed its write API. Check one move by hand."),

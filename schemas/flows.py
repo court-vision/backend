@@ -54,7 +54,7 @@ type SpendId = Annotated[int, Field(gt=0, description="an entry in the AI's spen
 type PickupOutcome = Annotated[
     Literal["stored", "duplicate", "refused", "conflict",
             "cancelled", "not_pending", "in_progress", "not_found",
-            "attempted", "waiting", "settled"],
+            "attempted", "waiting", "settled", "claim_kept"],
     Field(description="What a step did about a pickup. An answer, never an error, so nothing retries a step that "
                       "gave one."),
     Words({
@@ -69,6 +69,8 @@ type PickupOutcome = Annotated[
         "attempted": "attempt: this call ran the attempt (the row says how it went)",
         "waiting": "attempt: not due yet, or another attempt holds it",
         "settled": "attempt: it had already ended",
+        "claim_kept": "cancel: its waiver claim is in, and the provider couldn't be reached to take it back, so the pickup "
+                      "stays as it is",
     }),
 ]
 
@@ -104,6 +106,8 @@ class SchedulePickup(Message):
     """whether Dime scheduled it"""
     start_over_idle: bool = False
     """whether he starts over a starter with no game when that day's lineup is full"""
+    claim_on_waivers: bool = False
+    """whether to put in a waiver claim when he is still on waivers at the first attempt"""
 
 
 class TakePickup(Message):

@@ -41,6 +41,13 @@ on it settles the row executed (and seats him), his absence settles it failed
 `interrupted`. Only a writer that was provably never reached (no
 free slot, no connection) clears the mark, so that retry may send.
 
+Waiver claims. He may still be on waivers on the evening before D and clear as D begins. An owner who said so when
+scheduling (`claim_on_waivers`) has him claimed then, in place of the add: the claim goes out as the add would, and the row
+stays pending with ESPN's id for it (`claim_id`, its audit id kept) until ESPN has run the league's claims, early on D
+(services/moves/pickup_claims.py). Won: executed, and seated on D. Lost: settled with ESPN's reason. Every other pickup
+waits for him to clear, as does one that ESPN refused the claim of. A claim whose answer was lost is asked about, and
+put in again when it isn't there: ESPN refuses a second one for the same two players.
+
 Acquisition limits. Scheduling refuses, and an attempt skips, an add the league's limit
 certainly leaves no room for (`services.leagues.acquisitions.budget_block`): the season used up, or
 the matchup's adds used up for a day in the current matchup (a per-game-day limit is a
@@ -58,7 +65,8 @@ pickup, and an attempt that finds the lane paused or ended cancels it instead of
 Cancelling. Refused while an attempt holds the row — claimed (reason
 `in_progress`) and inside its lease, or with a write out — so a user told
 "cancelled" never sees the move made anyway; the check and the update are one
-statement, so a claim cannot slip between them.
+statement, so a claim cannot slip between them. A pickup whose waiver claim is in has it taken back
+at ESPN first (`take_back`); when that can't be done the pickup stays, and its owner is told so.
 
 The rules (`attempt_window`, `on_refusal`, `pick_seat`) are pure and table-tested;
 the repository functions run through `run_db`; the service composes them.
@@ -69,13 +77,14 @@ from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta, timezone
-from typing import Any, Awaitable, Callable, Optional
+from enum import Enum
+from typing import Any, Awaitable, Callable, Literal, Optional, Union
 
 import pytz
 from metrics_client import in_a_row, metric
 from peewee import fn
 
-from cv_core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError
+from cv_core.errors import AppError, ConflictError, NotFoundError, ProviderAuthError, ServiceUnavailableError
 from cv_core.logging import get_logger
 from cv_core.nba_calendar import FANTASY_DAY_ROLLOVER_ET, fantasy_day_start
 from core.settings import settings
@@ -93,7 +102,7 @@ from schemas.scheduled_pickup import (
     ScheduledPickupPlayer,
     ScheduledPickupResp,
 )
-from services.moves import automation_settings, day_plan, move_door, roster_protection, waiting_pickups
+from services.moves import automation_settings, day_plan, move_door, pickup_claims, roster_protection, waiting_pickups
 from services.leagues.acquisitions import budget_block, in_current_matchup, is_limit_refusal
 from services.nba.availability_service import board_verdicts
 from services.moves.daily_actions_service import has_open_seat
@@ -107,8 +116,11 @@ from services.moves.lineup_editor_service import (
 )
 from services.leagues.lineup_planner import ACTIVE_SLOT_IDS, BENCH_SLOT_ID, Move, validate_moves
 from services.leagues.lineup_read_service import LineupReadService
+from services.leagues.espn_claims import Claims
 from services.moves.move_door import (
     By,
+    Claim,
+    ClaimBack,
     RosterWriteBlocked,
     RosterWriteRejected,
     RosterWriteUnavailable,
@@ -145,7 +157,7 @@ POSITION_LIMIT_CODE = "TRAN_ROSTER_POSITION_LIMIT_EXCEEDED"   # waiting changes 
 class ScheduledPickupInvalid(AppError):
     """The board or the pool refuses the pickup before it is stored. `data.reason` is one
     of: not_future, no_scoring_period, same_player, add_already_on_roster, add_not_found,
-    add_not_available, drop_not_on_roster, acquisition_limit, drop_is_lane_holder."""
+    add_not_available, drop_not_on_roster, acquisition_limit, drop_is_lane_holder, league_bids."""
 
     status_code = 422
     api_status = ApiStatus.VALIDATION_ERROR
@@ -167,6 +179,12 @@ class ScheduledPickupNotPending(ConflictError):
 class ScheduledPickupInProgress(ConflictError):
     error_code = "SCHEDULED_PICKUP_IN_PROGRESS"
     default_message = "That pickup is being attempted right now and cannot be cancelled — check back in a few minutes"
+
+
+class ScheduledPickupClaimKept(ServiceUnavailableError):
+    error_code = "SCHEDULED_PICKUP_CLAIM_KEPT"
+    default_message = ("ESPN couldn't be reached to take the waiver claim back, so it is still in and the pickup stays. "
+                       "Try again in a minute, or cancel the claim on ESPN")
 
 
 class ClaimLost(Exception):
@@ -200,10 +218,11 @@ def _audit_source(row: Any) -> str:
 SETTLED = metric(
     "pickup.settled", "A scheduled pickup that ended: how long after it could first go", subject="by", unit="s",
     alert=in_a_row(1, level="warning", title="A pickup wasn't made in time",
-                   do="The pickup is in the point's detail, and the why says what it still waited for. day_passed, or "
-                      "deadline alone: it wasn't tried in time, so look at the Pickup flow in Restate. provider_error: "
-                      "ESPN couldn't be read. writer_unavailable or interrupted: the writer's log, and the team's board, "
-                      "since the move may have gone through. Tell the team's owner if a day was lost."))
+                   do="The detail has the pickup, the why what it waited for. day_passed, or deadline alone: not tried in "
+                      "time, so look at the Pickup flow in Restate. provider_error: ESPN couldn't be read. "
+                      "writer_unavailable or interrupted: the writer's log, and the team's board, since the move may have "
+                      "gone through. claim_in: ESPN never ran the waiver claim. claim_failed: it gave a reason that "
+                      "pickup_claims.LOST lacks. Tell the team's owner if a day was lost."))
 # What a pickup may wait for until its deadline with nothing wrong: he never cleared, the league had no adds left, ESPN
 # said no, or writes are turned off
 NORMAL_WAITS = frozenset({"add_on_waivers", "add_locked", "drop_locked", "acquisition_limit", "espn_rejected",
@@ -221,7 +240,8 @@ def _record(row: Any, now: datetime, status: str, reason: Optional[str], waited_
     why = f"{reason}: {waited_for}" if waited_for else reason or status
     if status == EXECUTED:
         SETTLED.ok(**said)
-    elif (status == EXPIRED or reason in ("max_attempts", "interrupted")) and waited_for not in NORMAL_WAITS:
+    elif ((status == EXPIRED or reason in ("max_attempts", "interrupted", pickup_claims.CLAIM_FAILED, pickup_claims.CLAIM_UNSEEN))
+          and waited_for not in NORMAL_WAITS):
         SETTLED.failed(why, **said)
     else:
         SETTLED.refused(why, **said)
@@ -385,8 +405,9 @@ def _claim_due(now: datetime, pickup_id: int):
     A due row that has used up its attempt budget is not claimed again — its last attempts died
     before they could settle or defer it (where `_defer` enforces the budget). It settles here
     as failed max_attempts, keeping its last reason in `detail`, and comes back settled for the
-    attempt to report. A row whose write is out is still claimed once past the budget: that attempt
-    only reads the board, and learns whether the write landed.
+    attempt to report (not while its waiver claim may be in: `pickup_claims.may_give_up`). A row
+    whose write is out is still claimed once past the budget: that attempt only reads the board, and
+    learns whether the write landed.
 
     The claimed row's `put_off_for` is the reason it was last put off for, for the metric. None when
     it was never tried, or when this try comes so late that the wait itself is what went wrong."""
@@ -396,11 +417,13 @@ def _claim_due(now: datetime, pickup_id: int):
     due = _due_clause(Row, now) & (Row.id == pickup_id)
     with db.atomic():
         over = (Row.attempts >= MAX_ATTEMPTS) & (Row.audit_id.is_null(True) | (Row.attempts > MAX_ATTEMPTS))
-        spent = list(Row.update(status=FAILED, reason="max_attempts", detail=fn.CONCAT_WS(": ", Row.reason, Row.detail),
-                                next_attempt_at=None, updated_at=now)
-                     .where(due & over).returning(Row).execute())
-        if spent:
-            return spent[0]
+        worn = Row.select().where(due & over).first()
+        if worn is not None and pickup_claims.may_give_up(worn, worn.reason, now):
+            spent = list(Row.update(status=FAILED, reason="max_attempts", detail=fn.CONCAT_WS(": ", Row.reason, Row.detail),
+                                    next_attempt_at=None, updated_at=now)
+                         .where(due & over).returning(Row).execute())
+            if spent:
+                return spent[0]
         row = Row.select(Row.team, Row.reason, Row.next_attempt_at).where(due).first()
         if row is None:
             return None
@@ -435,24 +458,72 @@ def _mark_in_flight(pickup_id: int, attempts: int, audit_id: int, now: datetime,
 
 
 def _settle_row(pickup_id: int, attempts: int, now: datetime, *, status: str, reason: Optional[str] = None,
-                detail: Optional[str] = None, audit_id: Optional[int] = None,
+                detail: Optional[str] = None, audit_id: Optional[int] = None, claim_id: Optional[str] = None,
                 lineup_audit_id: Optional[int] = None, seated_slot_id: Optional[int] = None,
                 executed_at: Optional[datetime] = None) -> bool:
     """False when the row is no longer this attempt's (nothing changed)."""
     Row = _model()
-    return bool(Row.update(status=status, reason=reason, detail=detail, audit_id=audit_id,
+    return bool(Row.update(status=status, reason=reason, detail=detail, audit_id=audit_id, claim_id=claim_id,
                            lineup_audit_id=lineup_audit_id, seated_slot_id=seated_slot_id,
                            executed_at=executed_at, next_attempt_at=None, updated_at=now)
                 .where(_held(Row, pickup_id, attempts)).execute())
 
 
 def _defer_row(pickup_id: int, attempts: int, now: datetime, when: datetime, reason: str,
-               detail: Optional[str], audit_id: Optional[int]) -> bool:
-    """`audit_id` stays on a row whose write is out (the next attempt confirms it) and is None
-    otherwise. False when the row is no longer this attempt's (nothing changed)."""
+               detail: Optional[str], audit_id: Optional[int], claim_id: Optional[str] = None) -> bool:
+    """`audit_id` stays on a row whose write is out (the next attempt confirms it) or whose waiver
+    claim is in (`claim_id`, too), and is None otherwise. False when the row is no longer this
+    attempt's (nothing changed)."""
     Row = _model()
-    return bool(Row.update(next_attempt_at=when, reason=reason, detail=detail, audit_id=audit_id, updated_at=now)
+    return bool(Row.update(next_attempt_at=when, reason=reason, detail=detail, audit_id=audit_id, claim_id=claim_id,
+                           updated_at=now)
                 .where(_held(Row, pickup_id, attempts)).execute())
+
+
+def _claim_sent(audit_id: int) -> Optional[tuple[int, Optional[int]]]:
+    """Whom the waiver claim that went out as this write adds, and whom it drops. None when the write isn't a claim."""
+    from db.models.roster_moves import RosterMove
+    move = RosterMove.get_or_none((RosterMove.id == audit_id) & (RosterMove.kind == Claim.kind))
+    if move is None:
+        return None
+    who = {m["action"]: m["player_id"] for m in move.moves}
+    return who["add"], who.get("drop")
+
+
+def _claim_taken(audit_id: int) -> None:
+    """ESPN has the claim, whatever its row in the log of moves says: the answer to it was lost, or it came twice."""
+    from db.models.roster_moves import RosterMove
+    RosterMove.update(status="applied", error=None).where((RosterMove.id == audit_id) & (RosterMove.kind == Claim.kind)
+                                                          & (RosterMove.status != "applied")).execute()
+
+
+def _claim_over(audit_id: int, why: str) -> None:
+    """A claim that ESPN took came to nothing: its row in the log of moves says so (db/models/roster_moves.py)."""
+    from db.models.roster_moves import RosterMove
+    RosterMove.update(status="rejected", error=why).where((RosterMove.id == audit_id) & (RosterMove.kind == Claim.kind)).execute()
+
+
+def _unmark(pickup_id: int, attempts: int, now: datetime) -> bool:
+    """Take the write off a row whose waiver claim isn't at ESPN, so that this attempt may send. False when the row is no
+    longer this attempt's."""
+    Row = _model()
+    return bool(Row.update(audit_id=None, claim_id=None, updated_at=now).where(_held(Row, pickup_id, attempts)).execute())
+
+
+def _hold_claim(team_id: int, pickup_id: int, now: datetime):
+    """The team's pending row with a waiver claim in, leased to a cancel as an attempt leases it, and the reason and the
+    next attempt it had: what it goes back to when the claim can't be taken back. None when it has no claim in, or an
+    attempt holds it."""
+    Row = _model()
+    with db.atomic():
+        row = (Row.select(Row.reason, Row.next_attempt_at)
+               .where((Row.id == pickup_id) & (Row.team == team_id) & (Row.status == PENDING) & Row.claim_id.is_null(False))
+               .for_update().first())
+        if row is None or (row.reason == IN_PROGRESS and row.next_attempt_at is not None and row.next_attempt_at > now):
+            return None
+        held = list(Row.update(next_attempt_at=now + LEASE, attempts=Row.attempts + 1, reason=IN_PROGRESS, updated_at=now)
+                    .where(Row.id == pickup_id).returning(Row).execute())
+        return held[0], row.reason, row.next_attempt_at
 
 
 def _list_pickups(team_id: int, since: datetime) -> list:
@@ -535,7 +606,15 @@ def to_schema(row, nba_ids: Optional[dict[int, int]] = None) -> ScheduledPickup:
         seated_slot_id=row.seated_slot_id, seated_slot=_slot_name(row.seated_slot_id),
         created_at=row.created_at, executed_at=row.executed_at, lane_id=getattr(row, "lane_id", None),
         start_over_idle=bool(getattr(row, "start_over_idle", False)),
+        claim_on_waivers=bool(getattr(row, "claim_on_waivers", False)),
     )
+
+
+class NoClaim(Enum):
+    NO_CLAIM = "no_claim"
+
+
+NO_CLAIM = NoClaim.NO_CLAIM         # `_follow_claim`: no claim is in, and the attempt may send
 
 
 @dataclass(frozen=True)
@@ -599,6 +678,9 @@ class ScheduledPickupService:
         blocked = budget_block(state.acquisitions, nba_date, pending=waiting)
         if blocked:
             raise _invalid("acquisition_limit", blocked)
+        if req.claim_on_waivers and state.acquisitions is not None and state.acquisitions.bids:
+            raise _invalid("league_bids", "This league bids for players on waivers, which Court Vision can't do yet. "
+                                          f"Without the claim, {pool_entry.name} is added once he clears", add)
         if req.proposal_id is not None:
             # An AI desk chip: the same move it shows, still proposed, before the pickup is stored
             from services.dime import proposals  # the proposals module checks moves with this one
@@ -611,6 +693,7 @@ class ScheduledPickupService:
             drop_name=holder.name if holder else None, drop_team=holder.team if holder else None,
             scoring_period_id=day, nba_date=nba_date, not_before_at=window.not_before_at,
             deadline_at=window.deadline_at, made_by_autopilot=by_autopilot, start_over_idle=req.start_over_idle,
+            claim_on_waivers=req.claim_on_waivers,
         )
         # Once Restate has it, it is scheduled: the flow stores the row and times its attempts
         from services.steps import pickup_flow
@@ -618,7 +701,8 @@ class ScheduledPickupService:
                                             before_send)
         log.info("scheduled_pickup_created", team_id=team.team_id, pickup_id=stored.id, add=add, drop=drop,
                  day=day, nba_date=nba_date.isoformat(), rule=window.rule,
-                 not_before_at=window.not_before_at.isoformat(), start_over_idle=req.start_over_idle)
+                 not_before_at=window.not_before_at.isoformat(), start_over_idle=req.start_over_idle,
+                 claim_on_waivers=req.claim_on_waivers)
         if req.proposal_id is not None:
             from services.dime import proposals
             await proposals.mark_sent(req.proposal_id, pickup_id=stored.id)
@@ -671,6 +755,8 @@ class ScheduledPickupService:
             raise NotFoundError("SCHEDULED_PICKUP_NOT_FOUND", "Scheduled pickup not found")
         if outcome == "in_progress":
             raise ScheduledPickupInProgress(data={"status": stored.status, "pickup": stored.model_dump(mode="json")})
+        if outcome == "claim_kept":
+            raise ScheduledPickupClaimKept(data={"status": stored.status, "pickup": stored.model_dump(mode="json")})
         if outcome != "cancelled":
             raise ScheduledPickupNotPending(data={"status": stored.status, "pickup": stored.model_dump(mode="json")})
         log.info("scheduled_pickup_cancelled", team_id=team.team_id, pickup_id=pickup_id, proposal_id=proposal_id)
@@ -679,6 +765,47 @@ class ScheduledPickupService:
             await proposals.mark_sent(chip.id, pickup_id=pickup_id)
         return ScheduledPickupResp(status=ApiStatus.SUCCESS, message=f"Pickup of {stored.add.name} cancelled",
                                    data=stored)
+
+    @staticmethod
+    async def take_back(row, now: datetime, reason: Optional[str], next_attempt_at: Optional[datetime]
+                        ) -> Literal["cancelled", "in_progress", "claim_kept"]:
+        """Cancel a pickup whose waiver claim is in, held by `_hold_claim`: the claim is taken back at ESPN, and only then is
+        the pickup cancelled. `in_progress`: ESPN has run the claim and given him to the team, and the next attempt says so.
+        `claim_kept`: ESPN couldn't be reached, or wouldn't. The row goes back to what it was with both (`reason` and
+        `next_attempt_at`), and if this process dies the next attempt finds what became of the claim."""
+        try:
+            how = await ScheduledPickupService._claim_back(row)
+        except Exception as exc:
+            log.warning("scheduled_pickup_claim_kept", pickup_id=row.id, team_id=row.team_id, claim_id=row.claim_id,
+                        error=f"{type(exc).__name__}: {exc}")
+            how = "claim_kept"
+        if how != "cancelled":
+            await run_db("pickup.defer", _defer_row, row.id, row.attempts, now, next_attempt_at or now,
+                         reason or pickup_claims.CLAIM_IN, row.detail, row.audit_id, row.claim_id)
+            return how
+        await run_db("pickup.claim_over", _claim_over, row.audit_id, "taken_back")
+        await run_db("pickup.settle", _settle_row, row.id, row.attempts, now, status=CANCELLED, audit_id=row.audit_id,
+                     claim_id=row.claim_id)
+        return how
+
+    @staticmethod
+    async def _claim_back(row) -> Literal["cancelled", "in_progress", "claim_kept"]:
+        if not settings.roster_writes_enabled:
+            return "claim_kept"
+        league_info, slots = await run_db("pickup.job_team", _load_team_for_job, row.team_id, row.user_id)
+        adapter = get_provider_adapter(league_info.provider)
+        state = await adapter.read_lineup(row.team_id, league_info, fallback_slot_counts=slots, with_values=False)
+        add, drop = await run_db("pickup.claim_sent", _claim_sent, row.audit_id) or (row.add_player_id, row.drop_player_id)
+        names = {row.add_player_id: row.add_name, **({row.drop_player_id: row.drop_name} if row.drop_player_id else {})}
+        try:
+            await move_door.send(ClaimBack(row.claim_id, add, drop, names),
+                                 By(row.user_id, row.team_id, league_info, slots, _audit_source(row)), state)
+        except RosterWriteRejected:
+            # It isn't waiting any more: run, or taken back on ESPN. A claim that gave him to the team is no longer a claim
+            stands = await ScheduledPickupService._claim_stands(row, (add, drop), state, league_info, adapter)
+            # Unseen: ESPN is running the claims, and it may still give him to the team
+            return {"waits": "claim_kept", "unseen": "claim_kept", "won": "in_progress", "lost": "cancelled"}[stands.how]
+        return "cancelled"
 
     # ---- an attempt ----
 
@@ -746,15 +873,23 @@ class ScheduledPickupService:
         try:
             state = await adapter.read_lineup(row.team_id, league_info, fallback_slot_counts=slots)
         except ProviderAuthError:
+            if not pickup_claims.may_give_up(row, "auth_expired", now):     # signed in again, the owner can still call it off
+                return await defer(row, now, "auth_expired", team_name=team_name)
             return await settle(row, now, FAILED, "auth_expired", team_name=team_name)
         except Exception as exc:
             return await defer(row, now, "provider_error", detail=str(exc)[:300], team_name=team_name)
 
         if row.audit_id is not None:
-            # A write went out on an earlier attempt and was never settled — the worker died, or
-            # the writer gave no answer. It is never sent again: the board says whether it landed.
-            return await ScheduledPickupService._confirm_sent(row, now, state, league_info, slots, adapter,
-                                                              team_name=team_name)
+            claim = await run_db("pickup.claim_sent", _claim_sent, row.audit_id)
+            if claim is None:
+                # A write went out on an earlier attempt and was never settled — the worker died, or
+                # the writer gave no answer. It is never sent again: the board says whether it landed.
+                return await ScheduledPickupService._confirm_sent(row, now, state, league_info, slots, adapter,
+                                                                  team_name=team_name)
+            followed = await ScheduledPickupService._follow_claim(row, now, claim, state, league_info, slots, adapter,
+                                                                  team_name=team_name)
+            if followed is not NO_CLAIM:
+                return followed
 
         period = state.scoring_period_id
         put_off_for = getattr(row, "put_off_for", None)
@@ -819,9 +954,11 @@ class ScheduledPickupService:
                 return await settle(row, now, SKIPPED, roster_protection.DROP_PROTECTED,
                                     detail=roster_protection.refusal_words(holder.name if holder else "That player"),
                                     team_name=team_name)
+        claim_day = pickup_claims.may_claim(row, period=period, acquisitions=acq)
         try:
             holder, pool_entry = await RosterTransactionService._validate(league_info, state, add, drop,
-                                                                          check_locks=check_locks, protected=protected)
+                                                                          check_locks=check_locks, protected=protected,
+                                                                          claim_day=claim_day)
         except RosterTransactionInvalid as exc:
             decision = on_refusal(exc.data["reason"], period=period, day=day, nba_date=nba_date,
                                   seat_free=await ScheduledPickupService._goes_alone(row, state))
@@ -833,7 +970,7 @@ class ScheduledPickupService:
             drop, note = None, decision.reason                       # add_only
             try:
                 holder, pool_entry = await RosterTransactionService._validate(league_info, state, add, None,
-                                                                              check_locks=check_locks)
+                                                                              check_locks=check_locks, claim_day=claim_day)
             except RosterTransactionInvalid as exc2:
                 second = on_refusal(exc2.data["reason"], period=period, day=day, nba_date=nba_date, seat_free=False)
                 if second.action == "defer":
@@ -843,8 +980,10 @@ class ScheduledPickupService:
                                     team_name=team_name)
         assert pool_entry is not None
 
+        claiming = pool_entry.status == "WAIVERS"        # `_validate` let him through for a claim
         # Where he should sit on day D: the seat of the player he replaces, read before the add changes it.
-        preferred = await ScheduledPickupService._holder_slot_on_day(row, league_info, slots, adapter, holder, period)
+        preferred = (await ScheduledPickupService._holder_slot_on_day(row, league_info, slots, adapter, holder, period)
+                     if not claiming else None)
 
         async def last_check(audit_id: int) -> None:
             # Right before the write leaves: the row must still be this attempt's, and takes the
@@ -856,10 +995,13 @@ class ScheduledPickupService:
 
         names = {p.player_id: p.name for p in state.players}
         names[pool_entry.player_id] = pool_entry.name
+        by = By(row.user_id, row.team_id, league_info, slots, _audit_source(row))
         try:
+            if claiming:
+                claims, _, _ = await move_door.send(Claim(add, drop, names), by, state, before_send=last_check)
+                return await ScheduledPickupService._claim_is_in(row, now, claims, add, drop, team_name=team_name)
             _, verified, audit_id = await move_door.send(
-                Transaction(add, drop, names, shows_on=day if period < day else None),
-                By(row.user_id, row.team_id, league_info, slots, _audit_source(row)), state, before_send=last_check)
+                Transaction(add, drop, names, shows_on=day if period < day else None), by, state, before_send=last_check)
         except ClaimLost:
             log.warning("scheduled_pickup_claim_lost", pickup_id=row.id, team_id=row.team_id, step="send")
             return None
@@ -871,6 +1013,12 @@ class ScheduledPickupService:
                                 team_name=team_name)
         except RosterWriteRejected as exc:
             code = (exc.data or {}).get("espn_error_code")
+            if code == pickup_claims.DUPLICATE_CODE:
+                # The same claim is in already, put in on ESPN or by an attempt whose answer was lost: it is this pickup's
+                followed = await ScheduledPickupService._follow_claim(row, now, (add, drop), state, league_info, slots,
+                                                                      adapter, team_name=team_name)
+                if followed is not NO_CLAIM:
+                    return followed
             if code == ROSTER_FULL_CODE:
                 return await settle(row, now, SKIPPED, "roster_full", detail=exc.message, team_name=team_name)
             if is_limit_refusal(code, exc.message):
@@ -908,6 +1056,106 @@ class ScheduledPickupService:
                                                            period=period, preferred=preferred)
         return await settle(row, now, EXECUTED, note if note else (None if verified else "unverified"),
                             audit_id=audit_id, seated=seated, verified=verified, team_name=team_name)
+
+    # ---- a waiver claim ----
+
+    @staticmethod
+    async def _claim_is_in(row, now: datetime, claims: Claims, add: int, drop: Optional[int], *,
+                           team_name: str) -> Optional[PickupResult]:
+        """ESPN took the claim: the row waits for the run, with the claim's id. Without one, the next attempt comes soon and
+        finds the claim by its players."""
+        waiting = claims.waiting(None, add, drop)
+        row.claim_id = waiting.id if waiting is not None else None
+        log.info("scheduled_pickup_claimed", pickup_id=row.id, team_id=row.team_id, add=add, drop=drop,
+                 day=row.scoring_period_id, claim_id=row.claim_id)
+        return await ScheduledPickupService._defer(
+            row, now, pickup_claims.CLAIM_IN, team_name=team_name,
+            at=pickup_claims.next_look(row.nba_date, waiting.runs_at, now) if waiting is not None else None)
+
+    @staticmethod
+    async def _claim_stands(row, claim: tuple[int, Optional[int]], state: LineupState, league_info, adapter
+                            ) -> pickup_claims.Standing:
+        """How the claim on a row stands at ESPN. `claim`: whom it adds and drops. Raises when ESPN can't be read."""
+        add, drop = claim
+        period, day = state.scoring_period_id, row.scoring_period_id
+        # ESPN files how it ran a claim under the day that began with the run, and one that was taken back under the day on
+        # which it was: the evening before, as often as not
+        of_days = (day, day - 1) if period is not None and period >= day else (None,)
+        for of_day in of_days:
+            claims = await adapter.waiver_claims(league_info, state, scoring_period_id=of_day)
+            stands = pickup_claims.standing(claims, state, claim_id=row.claim_id, add=add, drop=drop,
+                                            meant_to_drop=row.drop_player_id)
+            if stands.how != "unseen":
+                break
+        return stands
+
+    @staticmethod
+    async def _follow_claim(row, now: datetime, claim: tuple[int, Optional[int]], state: LineupState, league_info, slots,
+                            adapter, *, team_name: str) -> Union[PickupResult, None, NoClaim]:
+        """What became of the waiver claim on a row: it waits still, or the row is settled by how it ended. `claim`: whom it
+        adds and drops. NO_CLAIM when none is in, so the write is off the row and this attempt goes on as if it had never
+        gone out: ESPN never had it, or the player it drops was protected since and it is taken back here."""
+        add, drop = claim
+        settle, defer = ScheduledPickupService._settle, ScheduledPickupService._defer
+        period, day = state.scoring_period_id, row.scoring_period_id
+        try:
+            stands = await ScheduledPickupService._claim_stands(row, claim, state, league_info, adapter)
+        except Exception as exc:
+            return await defer(row, now, "provider_error", detail=str(exc)[:300], team_name=team_name)
+        was_in, row.claim_id = row.claim_id is not None, stands.claim_id
+        if stands.how in ("waits", "won"):
+            await run_db("pickup.claim_taken", _claim_taken, row.audit_id)
+        if stands.how == "waits":
+            try:
+                protected = drop is not None and drop in await roster_protection.ids(row.team_id)
+            except Exception as exc:
+                return await defer(row, now, "protections_unread", detail=str(exc)[:300], team_name=team_name)
+            if not protected:
+                return await defer(row, now, pickup_claims.CLAIM_IN, team_name=team_name,
+                                   at=pickup_claims.next_look(row.nba_date, stands.runs_at, now))
+            # Protecting him took it back (services/moves/roster_protection.py), and ESPN didn't answer, or this pickup was
+            # being made just then. Won, it would drop him whatever Court Vision says by then
+            try:
+                how = await ScheduledPickupService._claim_back(row)
+            except Exception as exc:
+                log.warning("scheduled_pickup_claim_kept", pickup_id=row.id, team_id=row.team_id, claim_id=row.claim_id,
+                            error=f"{type(exc).__name__}: {exc}")
+                how = "claim_kept"
+            if how != "cancelled":
+                return await defer(row, now, pickup_claims.CLAIM_IN, team_name=team_name)
+            return await ScheduledPickupService._without_claim(row, now, "taken_back")
+        if stands.how == "won":
+            # He is on the roster since ESPN's run, as after an add of ours: what Dime hears about follows it
+            await Transaction(add, drop).settled(row.team_id, state)
+            seated = Seated()
+            if state.can_write and period is not None and period <= day:
+                seated = await ScheduledPickupService._seat_on_day(row, now, league_info, slots, adapter,
+                                                                   period=period, preferred=None)
+            return await settle(row, now, EXECUTED, stands.reason, seated=seated, team_name=team_name,
+                                verified=drop is None or drop not in {p.player_id for p in state.players})
+        if stands.how == "lost":
+            await run_db("pickup.claim_over", _claim_over, row.audit_id, stands.says or stands.reason)
+            status = FAILED if stands.reason == pickup_claims.CLAIM_FAILED else SKIPPED
+            return await settle(row, now, status, stands.reason, team_name=team_name, waited_for=stands.says,
+                                detail=f"ESPN ran the claim and said {stands.says}" if stands.says else None)
+        if was_in and not pickup_claims.is_gone(row.nba_date, now):
+            return await defer(row, now, pickup_claims.CLAIM_UNSEEN, team_name=team_name,
+                               at=pickup_claims.next_look(row.nba_date, None, now))
+        log.warning("scheduled_pickup_claim_unseen", pickup_id=row.id, team_id=row.team_id, claim_id=row.claim_id)
+        if was_in:
+            await run_db("pickup.claim_over", _claim_over, row.audit_id, pickup_claims.CLAIM_UNSEEN)
+            return await settle(row, now, FAILED, pickup_claims.CLAIM_UNSEEN, team_name=team_name)
+        return await ScheduledPickupService._without_claim(row, now, pickup_claims.CLAIM_UNSEEN)
+
+    @staticmethod
+    async def _without_claim(row, now: datetime, why: str) -> Optional[NoClaim]:
+        """No claim of the row's is at ESPN: the write comes off it, and the attempt may send. None when the row is no longer
+        this attempt's."""
+        await run_db("pickup.claim_over", _claim_over, row.audit_id, why)
+        if not await run_db("pickup.unmark", _unmark, row.id, row.attempts, now):
+            return None
+        row.audit_id = row.claim_id = None
+        return NO_CLAIM
 
     @staticmethod
     async def _goes_alone(row, state: LineupState) -> bool:
@@ -1072,7 +1320,8 @@ class ScheduledPickupService:
         if seated.note:
             detail = f"{detail}; {seated.note}" if detail else seated.note
         if not await run_db("pickup.settle", _settle_row, row.id, row.attempts, now, status=status, reason=reason,
-                            detail=detail, audit_id=audit_id, lineup_audit_id=seated.lineup_audit_id,
+                            detail=detail, audit_id=audit_id, claim_id=getattr(row, "claim_id", None),
+                            lineup_audit_id=seated.lineup_audit_id,
                             seated_slot_id=seated.slot_id, executed_at=now if status == EXECUTED else None):
             log.warning("scheduled_pickup_claim_lost", pickup_id=row.id, team_id=row.team_id, step="settle",
                         status=status, reason=reason)
@@ -1094,9 +1343,10 @@ class ScheduledPickupService:
                      team_name: str = "") -> Optional[PickupResult]:
         """Keep the row pending and try again at `at`, or after `after` (default RETRY) — unless
         that is past the deadline or the attempt budget, which settles it instead. A row whose
-        write is out keeps its mark, is retried no sooner than the lease its send renewed, is not
+        write is out, or whose waiver claim is in, keeps its mark, is retried no sooner than the lease its send renewed, is not
         expired by the deadline, and gets one attempt past the budget: the retry only reads the
-        board, and D's first tip-off does not change whether the write landed. None when the row
+        board, and D's first tip-off does not change whether the write landed. One whose claim is in
+        isn't bound by the budget until ESPN must have run it. None when the row
         is no longer this attempt's."""
         when = max(at, now + RETRY) if at is not None else now + (after or RETRY)
         in_flight = row.audit_id is not None
@@ -1105,10 +1355,11 @@ class ScheduledPickupService:
         if not in_flight and row.deadline_at is not None and when >= row.deadline_at:
             return await ScheduledPickupService._settle(row, now, EXPIRED, "deadline", detail=f"{reason}: {detail}" if detail else reason,
                                                         team_name=team_name, waited_for=reason)
-        if row.attempts >= MAX_ATTEMPTS + (1 if in_flight else 0):
+        if row.attempts >= MAX_ATTEMPTS + (1 if in_flight else 0) and pickup_claims.may_give_up(row, reason, now):
             return await ScheduledPickupService._settle(row, now, FAILED, "max_attempts", detail=f"{reason}: {detail}" if detail else reason,
                                                         team_name=team_name, waited_for=reason)
-        if not await run_db("pickup.defer", _defer_row, row.id, row.attempts, now, when, reason, detail, row.audit_id):
+        if not await run_db("pickup.defer", _defer_row, row.id, row.attempts, now, when, reason, detail,
+                            row.audit_id, getattr(row, "claim_id", None)):
             log.warning("scheduled_pickup_claim_lost", pickup_id=row.id, team_id=row.team_id, step="defer",
                         reason=reason)
             return None

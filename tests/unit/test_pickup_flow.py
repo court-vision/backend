@@ -62,6 +62,7 @@ def direct_db(monkeypatch):
     async def direct_run_db(name, fn, *args, **kwargs):
         return fn(*args, **kwargs)
     monkeypatch.setattr(pickup_flow, "run_db", direct_run_db)
+    monkeypatch.setattr(pickup_flow, "_hold_claim", lambda team_id, pickup_id, now: None)     # no waiver claim is in
 
 
 @pytest.fixture
@@ -168,6 +169,13 @@ def test_a_command_restate_has_needs_no_answer(restate, attached):
 
 
 @pytest.mark.unit
+def test_a_command_may_be_waited_for_longer(restate):
+    restate.answers = [taken(), (200, {"outcome": "cancelled"})]
+    run(flows_client.hand_over(PICKUP_CALL_OFF, 21, CallOffPickup(pickup_id=9), idempotency_key="k", step=None, answer_seconds=15.0))
+    assert restate.requests[-1].extensions["timeout"]["read"] == 15.0
+
+
+@pytest.mark.unit
 def test_a_flow_that_ended_in_an_error_may_have_done_it(restate):
     """Stopped by hand after its step, say: only the table knows."""
     restate.answers = [taken(), (401, {"message": "not signed by the backend"})]
@@ -252,16 +260,18 @@ def test_with_no_restate_a_command_is_done_here_in_development_only(monkeypatch)
 @pytest.fixture
 def desk(direct_db, monkeypatch):
     """What `hand_over` is given (`sent`), and what it comes to (`comes`: what it returns, or raises)."""
-    h = SimpleNamespace(sent=[], comes=flows_client.HandedOver(None), asked=(0, False))
+    h = SimpleNamespace(sent=[], comes=flows_client.HandedOver(None), asked=(0, False), claim_in=False, waited=[])
 
-    async def hand_over(command, key, message, *, idempotency_key, step):
+    async def hand_over(command, key, message, *, idempotency_key, step, answer_seconds=flows_client.ANSWER_SECONDS):
         h.sent.append((command, key, message, idempotency_key))
+        h.waited.append(answer_seconds)
         if isinstance(h.comes, Exception):
             raise h.comes
         return h.comes
     monkeypatch.setattr(flows_client, "hand_over", hand_over)
     monkeypatch.setattr(pickup_flow, "_next_id", lambda: 41)
     monkeypatch.setattr(pickup_flow, "_asked", lambda team_id, player_id: h.asked)
+    monkeypatch.setattr(pickup_flow, "_claim_is_in", lambda team_id, pickup_id: h.claim_in)
     return h
 
 
@@ -443,6 +453,24 @@ def test_cancel_step_answers_what_the_cancel_found(direct_db, monkeypatch, found
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("outcome, after", [("cancelled", row(status="cancelled")), ("claim_kept", row(reason="claim_in")),
+                                            ("in_progress", row(reason="claim_in"))])
+def test_a_pickup_whose_claim_is_in_has_it_taken_back_first(direct_db, monkeypatch, outcome, after):
+    taken = []
+
+    async def take_back(held, now, reason, next_attempt_at):
+        taken.append((held.id, reason, next_attempt_at))
+        return outcome
+    monkeypatch.setattr(pickup_flow, "_hold_claim", lambda team_id, pickup_id, now: (row(reason="in_progress"), "claim_in", NOW))
+    monkeypatch.setattr(pickup_flow.ScheduledPickupService, "take_back", staticmethod(take_back))
+    monkeypatch.setattr(pickup_flow, "_get", lambda pickup_id: after)
+    monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("cancelled with its claim in"))
+    got = run(pickup_flow.cancel_step(9, 21))
+    assert (got.outcome, got.pickup["status"], taken) == (outcome, after.status, [(9, "claim_in", NOW)])
+    assert outcome in pickup_flow.CANCEL_OUTCOMES
+
+
+@pytest.mark.unit
 def test_a_cancel_goes_to_the_team_s_object_and_its_answer_is_the_answer(desk, monkeypatch):
     monkeypatch.setattr(pickup_flow, "_cancel_pickup", lambda *a: pytest.fail("cancelled here"))
     desk.comes = came_to(pickup_flow.answer("cancelled", row(status="cancelled")))
@@ -452,6 +480,15 @@ def test_a_cancel_goes_to_the_team_s_object_and_its_answer_is_the_answer(desk, m
     assert run(pickup_flow.cancel(21, 9)) == ("not_found", None)
     assert [sent[:3] for sent in desk.sent] == [(PICKUP_CALL_OFF, 21, CallOffPickup(pickup_id=9))] * 2
     assert desk.sent[0][3] != desk.sent[1][3]       # each cancel is one of its own
+    assert desk.waited == [flows_client.ANSWER_SECONDS] * 2
+
+
+@pytest.mark.unit
+def test_a_cancel_waits_for_espn_to_give_a_claim_back(desk):
+    """After the usual two seconds a cancel here would find the pickup held by the flow's, and say that it can't be called off."""
+    desk.claim_in, desk.comes = True, came_to(pickup_flow.answer("cancelled", row(status="cancelled")))
+    assert run(pickup_flow.cancel(21, 9))[0] == "cancelled"
+    assert desk.waited == [pickup_flow.CLAIM_BACK_SECONDS]
 
 
 @pytest.mark.unit

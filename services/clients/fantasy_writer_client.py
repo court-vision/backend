@@ -2,9 +2,9 @@
 
 fantasy-writer is the only place the ESPN transaction protocol lives; this API
 is its only client, reached over Railway private networking with a bearer
-token. Its messages are its own contract's (`typestry.fantasy_writer`). Two
-routes, slot moves and add/drop, are both POSTs that ESPN executes immediately,
-so the client **never retries**: an ambiguous timeout, or an answer that isn't
+token. Its messages are its own contract's (`typestry.fantasy_writer`). Its
+routes (slot moves, add/drop, a waiver claim put in and one taken back) are
+POSTs that ESPN takes at once, so the client **never retries**: an ambiguous timeout, or an answer that isn't
 the writer's, is reported as unavailable and the caller re-reads the roster to
 learn what happened (`never_sent` tells the ones that need no look).
 
@@ -70,6 +70,7 @@ class WriterResult:
     espn_status: Optional[int]       # ESPN's status as relayed
     excerpt: Optional[str]
     idempotent_replay: bool = False
+    claim_id: Optional[str] = None   # a claim's: ESPN's id for it
 
 
 def make_client() -> httpx.AsyncClient:
@@ -180,6 +181,20 @@ async def apply_transaction(payload: fantasy_writer.TransactionWriteRequest) -> 
                        refused_default="The writer refused the change")
 
 
+async def apply_claim(payload: fantasy_writer.ClaimWriteRequest) -> WriterResult:
+    """POST one waiver claim. ESPN taking it means that it waits for ESPN's run of the day, not that it is won."""
+    return await _post(fantasy_writer.ESPN_CLAIM, payload, item_count=2 if payload.get("drop_player_id") else 1,
+                       rejected_default="ESPN rejected the claim",
+                       refused_default="The writer refused the claim")
+
+
+async def cancel_claim(payload: fantasy_writer.ClaimCancelRequest) -> WriterResult:
+    """POST one waiver claim's cancel."""
+    return await _post(fantasy_writer.ESPN_CLAIM_CANCEL, payload, item_count=1,
+                       rejected_default="ESPN rejected taking the claim back",
+                       refused_default="The writer refused taking the claim back")
+
+
 async def _post[Takes](route: Route[Takes, fantasy_writer.WriteResponse], payload: Takes, *, item_count: int,
                        rejected_default: str, refused_default: str) -> WriterResult:
     client, capacity = _ensure_runtime()
@@ -220,7 +235,8 @@ async def _post[Takes](route: Route[Takes, fantasy_writer.WriteResponse], payloa
     )
 
     if response.status_code == 200 and body.get("ok"):
-        return WriterResult(True, response.status_code, espn_status, excerpt, bool(body.get("idempotent_replay")))
+        return WriterResult(True, response.status_code, espn_status, excerpt, bool(body.get("idempotent_replay")),
+                            body.get("claim_id"))
     if response.status_code == 409:
         message, code = espn_error(body)
         raise FantasyWriterRejected(message or rejected_default, espn_status=espn_status,

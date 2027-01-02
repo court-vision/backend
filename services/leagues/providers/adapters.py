@@ -39,6 +39,7 @@ from services.scoring.resolver import ResolvedScoring
 from services.sports import BASKETBALL, SportFacts
 
 if TYPE_CHECKING:
+    from services.leagues.espn_claims import Claims
     from services.leagues.league_reader import LeagueNow
 
 
@@ -119,6 +120,10 @@ class FantasyProviderAdapter(Protocol):
     async def player_pool_entries(
         self, league_info: LeagueInfo, player_ids: Sequence[int], *, scoring_period_id: int | None = None
     ) -> dict[int, Any]: ...
+
+    async def waiver_claims(
+        self, league_info: LeagueInfo, state: LineupState, *, scoring_period_id: int | None = None
+    ) -> Claims: ...
 
     def nba_ids(self, players: Sequence[Any], facts: SportFacts = BASKETBALL) -> dict[object, int]: ...
 
@@ -206,6 +211,11 @@ class EspnAdapter:
             league_info, list(player_ids), scoring_period_id=scoring_period_id
         )
 
+    async def waiver_claims(self, league_info, state, *, scoring_period_id=None):
+        from services.leagues import espn_claims
+
+        return await espn_claims.read(league_info, state.espn_team_id, scoring_period_id=scoring_period_id)
+
     def nba_ids(self, players: Sequence[Any], facts: SportFacts = BASKETBALL) -> dict[object, int]:
         return dict(facts.player_ids([player.player_id for player in players]))
 
@@ -270,6 +280,9 @@ class YahooAdapter:
         raise ProviderCapabilityMissing(self.provider, "lineup_editing")
 
     async def player_pool_entries(self, league_info, player_ids, *, scoring_period_id=None):
+        raise ProviderCapabilityMissing(self.provider, "roster_changes")
+
+    async def waiver_claims(self, league_info, state, *, scoring_period_id=None):
         raise ProviderCapabilityMissing(self.provider, "roster_changes")
 
     def nba_ids(self, players: Sequence[Any], facts: SportFacts = BASKETBALL) -> dict[object, int]:

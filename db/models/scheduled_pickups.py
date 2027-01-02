@@ -57,6 +57,8 @@ class ScheduledPickup(BaseModel):
     lane_id = IntegerField(null=True)              # usr.stream_lanes row when a lane made it
     made_by_autopilot = BooleanField(default=False)  # Dime scheduled it on its own: its writes are source autopilot
     start_over_idle = BooleanField(default=False)  # on a full lineup he starts over a starter with no game (0128)
+    claim_on_waivers = BooleanField(default=False)  # still on waivers the evening before: claim him, don't wait (0136)
+    claim_id = CharField(max_length=64, null=True)  # ESPN's id for the claim it put in (0136)
 
     class Meta:
         table_name = "scheduled_pickups"

@@ -46,5 +46,7 @@ external = ["E", "F", "BLE"] # the older notes, for linters that don't run here
 # Writes to ESPN
 "services.clients.fantasy_writer_client.apply_lineup".msg = "Only a move writes to ESPN: send it with services/moves/move_door.py"
 "services.clients.fantasy_writer_client.apply_transaction".msg = "Only a move writes to ESPN: send it with services/moves/move_door.py"
+"services.clients.fantasy_writer_client.apply_claim".msg = "Only a move writes to ESPN: send it with services/moves/move_door.py"
+"services.clients.fantasy_writer_client.cancel_claim".msg = "Only a move writes to ESPN: send it with services/moves/move_door.py"
 "services.leagues.providers.get_roster_writer".msg = "Only a move writes to ESPN: send it with services/moves/move_door.py"
 "services.leagues.providers.writers".msg = "Only a move writes to ESPN: send it with services/moves/move_door.py"

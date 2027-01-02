@@ -25,8 +25,8 @@ backstop, worded for Dime (`dime_words`).
 
 Protecting cancels what would drop him (James, 2026-11-15): the open stream lanes holding his
 spot are stopped, and the pending pickups dropping him are cancelled. The row is stored first,
-so an attempt already under way meets the check before ESPN; one already sending is named in
-the answer (`not_cancelled`).
+so an attempt already under way meets the check before ESPN; one already sending, or whose
+waiver claim ESPN couldn't take back, is named in the answer (`not_cancelled`).
 """
 
 from __future__ import annotations
@@ -291,24 +291,31 @@ class RosterProtectionService:
         player = await RosterProtectionService.on_roster(team, league_info, player_id)
         row, made = await run_db("protections.insert", _insert, team.team_id, team.user_id, player_id,
                                  player.nba_player_id, player.name, player.team or None)
-        cancelled, not_cancelled = await RosterProtectionService._cancel_drops(team, player_id, player.name)
+        cancelled, sending, claims = await RosterProtectionService._cancel_drops(team, player_id, player.name)
+        not_cancelled = [*sending, *claims]
         log.info("roster_protection_set", team_id=team.team_id, player_id=player_id, new=made,
                  cancelled=[c.summary for c in cancelled], not_cancelled=not_cancelled)
         parts = [f"Protected {player.name}"]
         if cancelled:
             parts.append("cancelled " + " and ".join(c.summary for c in cancelled))
-        if not_cancelled:
-            parts.append(" and ".join(not_cancelled) + " was already being sent")
+        if sending:
+            parts.append(" and ".join(sending) + " was already being sent")
+        if claims:
+            # The pickup's own looks at its claim take it back, and go on without the drop (`ScheduledPickupService._follow_claim`)
+            parts.append("ESPN couldn't take back the waiver claim of " + " and ".join(claims) + " yet. Court Vision tries again "
+                         "shortly before ESPN runs it, and then adds him only if nobody has to go")
         return await RosterProtectionService._resp(team.team_id, "; ".join(parts), cancelled=cancelled,
                                                    not_cancelled=not_cancelled)
 
     @staticmethod
-    async def _cancel_drops(team, player_id: int, name: str) -> tuple[list[ProtectionCancelled], list[str]]:
+    async def _cancel_drops(team, player_id: int, name: str) -> tuple[list[ProtectionCancelled], list[str], list[str]]:
+        """What was cancelled, what was being sent already, and the pickups whose waiver claim is still in."""
         from services.steps import pickup_flow
         from services.moves.stream_lane_service import StreamLaneBusy, StreamLaneEnded, StreamLaneService
 
         cancelled: list[ProtectionCancelled] = []
         busy: list[str] = []
+        claims: list[str] = []
         for lane in await run_db("protections.lanes", _lanes_holding, team.team_id, player_id):
             try:
                 await StreamLaneService.stop(team, lane.id, why=dict(reason=LANE_STOPPED))
@@ -327,7 +334,9 @@ class RosterProtectionService:
                                                      summary=pickup_words(pickup.nba_date, pickup.add_name)))
             elif outcome == "in_progress":
                 busy.append(pickup_words(pickup.nba_date, pickup.add_name))
-        return cancelled, busy
+            elif outcome == "claim_kept":
+                claims.append(pickup_words(pickup.nba_date, pickup.add_name))
+        return cancelled, busy, claims
 
     @staticmethod
     async def unprotect(team, player_id: int) -> RosterProtectionsResp:
