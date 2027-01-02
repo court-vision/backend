@@ -130,6 +130,8 @@ class LineupLimit(ApiModel):
     most: float
     before: float                                # used on the matchup's days before the board's
     today: float = 0.0                           # used on the board's day so far
+    # Who used it, on the board's day. For a plan's own count, and not sent
+    today_by: dict[int, float] = Field(default_factory=dict, exclude=True)
     last_day: date                               # the matchup's
 
 

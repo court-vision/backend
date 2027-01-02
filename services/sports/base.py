@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import date, timedelta
+from datetime import date, time, timedelta
 from typing import TYPE_CHECKING, Any, Literal, Optional, Protocol
 
 from cv_core.season_calendar import Calendar
@@ -165,6 +165,15 @@ class SportFacts(ABC):
         starting = {s.name for s in self.sport.slots if s.kind == "start"}
         return [name for name in slots if name in starting]
 
+    def start_slots(self, names: Iterable[str]) -> frozenset[int]:
+        """The slots a free agent can start in, by ESPN's ids, from the names his list has (`seats`)."""
+        ids = self.sport.slot_ids
+        return frozenset(ids[name] for name in names if name in ids) & self.sport.active_slot_ids
+
+    def team_code(self, team: str) -> str:
+        """A team's code as `games` has it, from the one ESPN sends with a player."""
+        return team
+
     # ---- the sport's own tables; each reads the database, so run it through run_db -------------
 
     @abstractmethod
@@ -173,6 +182,10 @@ class SportFacts(ABC):
 
     def games_on(self, day: date) -> list[GameOn]:
         return self.games([day]).get(day, [])
+
+    def first_start(self, day: date) -> Optional[time]:
+        """When the first game of a lineup day starts, Eastern; None with no game, or no time for one."""
+        return min((g.start_time_et for g in self.games_on(day) if g.start_time_et is not None), default=None)
 
     def team_games(self, teams: Sequence[str], days: Sequence[date]) -> list[tuple[date, GameOn]]:
         """The games any of these teams plays on these lineup days, in order."""

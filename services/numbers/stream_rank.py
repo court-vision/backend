@@ -306,6 +306,8 @@ class PlayerPrices:
     # each day asked for: his expected points (the line that night times the chance he plays it),
     # None on a day his team is off or past the service's reach; None when no days were asked
     nights: Optional[tuple[Optional[float], ...]] = None
+    # in a sport whose players take turns, what he is on each of `nights`
+    nights_as: Optional[tuple[Optional[features.NightAs], ...]] = None
 
     def on(self, i: int) -> Optional[float]:
         """His expected points on the `i`th day asked for."""
@@ -324,13 +326,14 @@ def read_prices(answer: features.SeasonAnswer, asked: Sequence[int], days: Seque
         raise ValueError("prices for other players than the ones asked")
     out: dict[int, PlayerPrices] = {}
     for r in rows:
-        per_game, nights = r["per_game"], r.get("nights")
-        if nights is not None and len(nights) != len(days):
+        per_game, nights, turns = r["per_game"], r.get("nights"), r.get("nights_as")
+        if any(each is not None and len(each) != len(days) for each in (nights, turns)):
             raise ValueError(f"player {r['nba_id']} priced on other days than the ones asked")
         if nights is None and days and per_game is not None:
             raise ValueError(f"player {r['nba_id']} priced but not on the days asked")
         if per_game is not None or nights is not None:
-            out[r["nba_id"]] = PlayerPrices(per_game, tuple(nights) if nights is not None else None)
+            out[r["nba_id"]] = PlayerPrices(per_game, tuple(nights) if nights is not None else None,
+                                            tuple(turns) if turns is not None else None)
     return out
 
 
@@ -366,10 +369,10 @@ async def player_prices(league_info: Any, nba_ids: Iterable[Optional[int]], *, t
     # back onto the days asked for, in their order (`read_prices` checked one night a day asked)
     at = {d: i for i, d in enumerate(priceable)}
 
-    def spread(nights: tuple[Optional[float], ...]) -> tuple[Optional[float], ...]:
-        return tuple(nights[at[d]] if d in at else None for d in days)
+    def spread[Night](nights: Optional[tuple[Optional[Night], ...]]) -> Optional[tuple[Optional[Night], ...]]:
+        return None if nights is None else tuple(nights[at[d]] if d in at else None for d in days)
 
-    return {nba: PlayerPrices(found.per_game, spread(found.nights) if found.nights is not None else None)
+    return {nba: PlayerPrices(found.per_game, spread(found.nights), spread(found.nights_as))
             for nba, found in priced.items()}
 
 

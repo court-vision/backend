@@ -557,6 +557,20 @@ def test_a_player_priced_without_nights_when_days_were_asked_is_an_error(service
     assert found[1641705].on(0) == 44.5 and 1642000 not in found
 
 
+def test_what_a_player_is_on_each_night_comes_back_on_the_days_given(service):
+    """Baseball's: a pitcher who starts tomorrow, in a league priced as basketball's here (the sport is the scoring's)."""
+    starts = {"kind": 1, "starts": 0.9}
+    answer = season_answer((7, 2.8, [None, 13.0]), (8, 2.4, [2.5, 2.5]))
+    answer["players"][0]["nights_as"] = [None, starts]
+    stand_in(service, {features.PLAYERS_SEASON: answer})
+    tomorrow = TODAY + timedelta(days=1)
+    found = prices([7, 8], days=[tomorrow, TODAY - timedelta(days=1), TODAY])
+    assert found[7].nights_as == (starts, None, None) and found[8].nights_as is None
+    answer["players"][0]["nights_as"] = [starts]
+    with unavailable():
+        prices([7, 8], days=[TODAY, tomorrow])
+
+
 def test_a_points_only_read_asks_nothing_in_a_category_league(service):
     service.setattr(fc, "board_scoring", lambda info, team_id=None: CATS)
     stand_in(service, {})

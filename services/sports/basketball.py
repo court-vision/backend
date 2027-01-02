@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
-from datetime import date
+from datetime import date, time
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Optional
 
 from core.settings import settings
 from cv_core import schedule_service
+from cv_core.espn_vocab import POSITION_MAP, UTIL_SLOT_ID, normalize_nba_abbrev
 from cv_core.season import current_season
 from cv_core.season_calendar import Calendar
 from cv_core.sports import NBA
@@ -21,6 +22,8 @@ if TYPE_CHECKING:
 STAT_FIELDS = ("pts", "reb", "ast", "stl", "blk", "tov", "min", "fgm", "fga", "fg3m", "fg3a", "ftm", "fta")
 
 SEATS = frozenset({"PG", "SG", "SF", "PF", "C", "G", "F"})
+#: ESPN's slots for two positions: SG/SF, G/F, PF/C and F/C
+PAIRED = {7: {"SG", "SF"}, 8: {"PG", "SG", "SF", "PF", "G", "F"}, 9: {"PF", "C"}, 10: {"SF", "PF", "C", "F"}}
 
 
 def _live(stat: Any) -> SimpleNamespace:
@@ -81,6 +84,15 @@ class Basketball(SportFacts):
         """Without the paired slots, and with each of the three UT seats, which everybody can take."""
         return [name for name in slots if name in SEATS] + ["UT1", "UT2", "UT3"]
 
+    def start_slots(self, names: Iterable[str]) -> frozenset[int]:
+        """The list has the base positions: the paired slots follow from them, and everybody can take UT."""
+        his = {name.upper() for name in names}
+        paired = {slot for slot, bases in PAIRED.items() if his & bases}
+        return frozenset({POSITION_MAP[name] for name in SEATS & his} | paired | {UTIL_SLOT_ID})
+
+    def team_code(self, team: str) -> str:
+        return normalize_nba_abbrev(team)
+
     def games(self, days: Sequence[date]) -> dict[date, list[GameOn]]:
         from cv_core.db.models.nba.games import Game
 
@@ -93,6 +105,11 @@ class Basketball(SportFacts):
         from cv_core.db.models.nba.games import Game
 
         return list(Game.get_games_on_date(day))
+
+    def first_start(self, day: date) -> Optional[time]:
+        from cv_core.db.models.nba.games import Game
+
+        return Game.get_earliest_game_time_on_date(day)
 
     def team_games(self, teams: Sequence[str], days: Sequence[date]) -> list[tuple[date, GameOn]]:
         """Those that count in fantasy."""

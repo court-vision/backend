@@ -17,6 +17,8 @@ MAXEY, HART, WHITE, KESSLER = 4431678, 4278073, 3078576, 4433136
 CAMARA, THOMPSON, DANIELS = 4683749, 4683678, 4869342
 MARSHALL, HUFF, LOPEZ = 4066372, 4278052, 3448
 
+SKENES, SKUBAL, SALE, LUZARDO, WILLIAMS, WACHA = 4719507, 42409, 30948, 39667, 4345076, 32640
+
 pytestmark = pytest.mark.api
 
 
@@ -115,9 +117,27 @@ def test_the_baseball_sample_is_a_week_to_look_at(client, asked):
         None, None, *(("mlb", f"2026-07-{d}", False) for d in range(22, 27))]
     [(_, sent)] = asked
     assert [d["day_type"] for d in sent["week"]["week"]["days"]] == ["past"] * 2 + ["today"] + ["future"] * 4
-    assert len(sent["desk"]["history"]) == 3 and "sample" not in sent["desk"]
+    # a move can be staged with who is left, and its board is what keeps it from being sent
+    assert len(sent["desk"]["history"]) == 3 and sent["desk"]["sample"] is True
     refused = post(client, "/desk", sport="mlb", period=1)
     assert refused.status_code == 422 and "the baseball sample is one week" in refused.text
+
+
+def test_baseball_s_free_agents_come_with_the_days_they_play(client, asked):
+    """What the model says of a real team's, whom it knows: on the market's list, and of one the desk has picked."""
+    week = post(client, "/desk/market", sport="mlb").json()["data"]
+    [(route, sent)] = asked
+    assert route is features.WEEK_DESK_MARKET and [f["player_id"] for f in sent["pool"]] == [f["player_id"] for f in week["pool"]]
+    williams = next(f for f in sent["pool"] if f["player_id"] == WILLIAMS)
+    assert williams["game_days"] == [2, 3, 4, 5, 6] and [held["starts"] for [held] in williams["holds"]] == [0, 0.97, 0, 0, 0]
+    assert williams["live_values"] == [0, 13.2, 0, 0, 0] and williams["valid_positions"] == ["SP", "P"]
+    assert sent["desk"]["schedules"]["CLE"][0] == {"date": "2026-07-20", "home": True, "status": "final", "opponent": "MIN"}
+
+    thursday = post(client, "/desk/market", sport="mlb", ask="day", day=3).json()["data"]["pool"]
+    assert [f["player_id"] for f in thursday][:2] == [WILLIAMS, WACHA] and all(f["live_day"] for f in thursday)
+    picked = {"player_id": WILLIAMS, "name": "Gavin Williams", "team": "CLE"}
+    post(client, "/desk", sport="mlb", free_agents=[picked])
+    assert asked[-1][1]["desk"]["free_agents"] == [williams]
 
 
 def test_the_market_weighs_who_is_left_and_a_day_s_own_players(client, asked):
@@ -164,6 +184,22 @@ def planner(monkeypatch):
 
     monkeypatch.setattr(sample_desk, "solve_lanes", keep)
     return seen
+
+
+def test_a_lane_in_baseball_is_planned_in_starts(client, planner):
+    plan = post(client, "/lane-plan", sport="mlb", player_id=SALE).json()["data"]
+    assert (plan["holder"]["name"], plan["end_date"], plan["projection"]["adds_left"]) == ("Chris Sale", "2026-07-26", None)
+    assert [d["nba_date"] for d in plan["projection"]["days"]] == [f"2026-07-{d}" for d in range(23, 27)]
+    [problem] = planner
+    # twelve, less the one before today, the two under way and none still to come
+    assert (problem.sport, problem.starts_left) == ("mlb", 9)
+    williams = next(c for c in problem.candidates if c.player_id == WILLIAMS)
+    assert (williams.values, williams.starts) == ((13.2, 0, 0, 0), (0.97, 0, 0, 0))
+    thursday = {p.player_id: p for p in problem.rest_by_day[0]}
+    assert SALE not in thursday and LUZARDO not in thursday and thursday[SKUBAL].starts == 0.96
+    assert post(client, "/lane-plan", sport="mlb", player_id=LUZARDO).json()["error_code"] == "STREAM_LANE_INVALID"
+    # A football week is one lineup day, so there is nothing to stream a spot over
+    assert post(client, "/lane-plan", sport="nfl", player_id=1).json()["error_code"] == "ROSTER_WRITE_BLOCKED"
 
 
 def test_a_lane_is_planned_with_the_ones_running(client, planner):

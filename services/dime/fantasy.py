@@ -72,7 +72,6 @@ from services.moves.stream_lane_service import (
     StreamLaneService,
     _days,
     _pending_pickups,
-    active_slots,
     first_open_period,
     lane_budget,
     lane_day_values,
@@ -87,6 +86,7 @@ from services.scoring.stream_value import (
     VALUE_LABELS,
     category_rate,
 )
+from services.sports import BASKETBALL
 from cv_core.espn_vocab import normalize_nba_abbrev
 
 if TYPE_CHECKING:
@@ -678,7 +678,7 @@ async def _scheduled_pool(league_info: LeagueInfo, espn_ids: list[int]) -> tuple
     no longer free is absent."""
     players = await _read_by_ids(league_info, espn_ids)
     out = {p.player_id for p in players if _is_out(p.injury_status)}
-    pool = [PoolPlayer(p.player_id, p.name, normalize_nba_abbrev(p.team), active_slots(p.valid_positions),
+    pool = [PoolPlayer(p.player_id, p.name, normalize_nba_abbrev(p.team), BASKETBALL.start_slots(p.valid_positions),
                        0.0 if p.player_id in out else float(p.avg_points or 0.0), p.default_position_id)
             for p in players]
     return pool, out

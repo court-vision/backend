@@ -6,7 +6,7 @@ browser keeps the list (`Sent`, oldest first) and the server works the week out 
 """
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal, Optional, Union
+from typing import Annotated, Any, Literal, Optional, Self, Union
 
 from pydantic import ConfigDict, Field, field_validator, model_validator
 from typestry import features
@@ -130,22 +130,32 @@ class SampleBase(ApiModel):
                              description="What was sent in the demo so far, oldest first")
 
 
-class SampleDeskReq(SampleBase, WeekDeskReq):
-    """One ask of the sample desk. `read` changes nothing: the sample never moves on its own."""
+class SampleOf(SampleBase):
+    """What is asked of one sport's sample."""
     sport: SportKey = Field(default="nba", description="Whose sample week: any but basketball's is one week, to look at")
 
     @model_validator(mode="after")
-    def _others_are_to_look_at(self) -> "SampleDeskReq":
-        if self.sport != NBA.key and (self.sent or self.period is not None):
-            raise ValueError(f"the {SPORTS[self.sport].name.lower()} sample is one week, and takes nothing sent to it")
+    def _others_are_to_look_at(self) -> Self:
+        if self.sport != NBA.key and self.sent:
+            raise ValueError(f"the {SPORTS[self.sport].name.lower()} sample takes nothing sent to it")
         return self
 
 
-class SampleMarketReq(SampleBase, WeekDeskMarketReq):
+class SampleDeskReq(SampleOf, WeekDeskReq):
+    """One ask of the sample desk. `read` changes nothing: the sample never moves on its own."""
+
+    @model_validator(mode="after")
+    def _others_are_one_week(self) -> Self:
+        if self.sport != NBA.key and self.period is not None:
+            raise ValueError(f"the {SPORTS[self.sport].name.lower()} sample is one week")
+        return self
+
+
+class SampleMarketReq(SampleOf, WeekDeskMarketReq):
     """The sample's free agents weighed against the week on the desk."""
 
 
-class SampleLaneReq(SampleBase):
+class SampleLaneReq(SampleOf):
     player_id: int = Field(gt=0, description="The player whose spot to stream")
 
 

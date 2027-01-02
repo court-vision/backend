@@ -92,7 +92,7 @@ def free_agents_for(pool: list) -> list[sl.LineFreeAgent]:
     """The free agents a lane could take, as the lanes read the pool: out players left out, a
     waiver claim available the day after his waivers clear."""
     from services.leagues.lineup_planner import OUT_STATUSES
-    from services.moves.stream_lane_service import active_slots
+    from services.sports import BASKETBALL
 
     out = []
     for f, p in pool:
@@ -103,7 +103,7 @@ def free_agents_for(pool: list) -> list[sl.LineFreeAgent]:
             if f.waivers_until is None:
                 continue
             available_on = f.waivers_until + timedelta(days=1)
-        out.append(sl.LineFreeAgent(f.player_id, p, active_slots(f.valid_positions), available_on))
+        out.append(sl.LineFreeAgent(f.player_id, p, BASKETBALL.start_slots(f.valid_positions), available_on))
     return out
 
 

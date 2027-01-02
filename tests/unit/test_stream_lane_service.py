@@ -89,7 +89,7 @@ def run(coro):
 
 
 def fake_plan(holders, candidates, rest_by_day, slot_counts, *, adds, day_limits=None, rehold_after=2,
-              position_room=None, context=None):
+              position_room=None, sport="nba", starts_left=None, context=None):
     """A stand-in for the stream planner on the features service, enough for these scenarios (and
     Dime's, tests/unit/test_ai_fantasy.py): each spot in turn takes, on a day, the free agent worth
     the most that day among those it may add then (waivers cleared, adds and the day's limit left,
@@ -147,7 +147,7 @@ def h(monkeypatch):
 
     class Adapter:
         def capabilities(self, league_info):
-            return SimpleNamespace(transactions=True)
+            return SimpleNamespace(transactions=True, lineup_read=True)
 
         async def read_lineup(self, team_id, league_info, *, fallback_slot_counts=None, **kw):
             h.reads += 1
@@ -158,7 +158,7 @@ def h(monkeypatch):
         async def get_free_agents(self, league_info, fa_count, team_id=None):
             return TeamDataResp(status=ApiStatus.SUCCESS, message="ok", data=list(h.pool))
 
-    def days(start, end, base_period, base_date):
+    def days(start, end, base_period, base_date, facts):
         out = []
         for p in range(start, end + 1):
             d = base_date + timedelta(days=p - base_period)
@@ -216,7 +216,7 @@ def h(monkeypatch):
     monkeypatch.setattr(svc, "_adopt_executed", lambda lane_id, holder_id, on_board: h.adopted)
     monkeypatch.setattr(svc, "_lane_pickups", lambda lane_id: list(h.lane_pickups))
     monkeypatch.setattr(svc, "_cancel_pickup", cancel)
-    monkeypatch.setattr(svc, "nba_ids_by_espn_id", lambda ids: {})
+    monkeypatch.setattr(svc.BASKETBALL, "player_ids", lambda ids: {})
     monkeypatch.setattr(svc.settings, "roster_writes_enabled", True)
     return h
 
@@ -984,7 +984,8 @@ def test_rusts_plan_is_waited_for_off_the_cpu_pool(monkeypatch):
     assert asyncio.run(svc.solve_lanes(problem, {"caller": "test"})) is rust
     assert cpu == [] and asked == [(
         (problem.holders, problem.candidates, problem.rest_by_day, problem.slots),
-        {"adds": 1, "day_limits": (None, None), "rehold_after": 2, "position_room": {}}, {"caller": "test"})]
+        {"adds": 1, "day_limits": (None, None), "rehold_after": 2, "position_room": {}, "sport": "nba",
+         "starts_left": None}, {"caller": "test"})]
 
     monkeypatch.setattr(svc.optimizer_client, "answer_plan", unanswered)
     with pytest.raises(ServiceUnavailableError) as err:
