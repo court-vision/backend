@@ -257,7 +257,8 @@ async def _finished(team: OwnedTeamContext, period: int) -> Union[Week, NoWeek]:
     found = await PastWeekService.week(team, period)
     if found.status != ApiStatus.SUCCESS or found.data is None or not found.data.days:
         return NoWeek(found.status, found.message)
-    body = {"week": dumped(found.data), "live": None, "matchup": None, "boards": None,
+    # with no board to say it, the sport is said here
+    body = {"sport": found.data.sport, "week": dumped(found.data), "live": None, "matchup": None, "boards": None,
             "today_day": None, "verdicts": []}
     week = Week(body=body, read_at=_now_ms(), history=[], boards_id=boards_id(None))
     await week_hold.keep(team.user_id, team.team_id, what, asdict(week), mark)
@@ -370,11 +371,18 @@ def ahead_facts(*, now: datetime, protected: Collection[int]) -> features.DeskFa
             "protected": sorted(protected)}
 
 
-def categories_facts(team: OwnedTeamContext) -> features.DeskFacts:
-    """A category league's categories, with the makes and attempts of each rate: the service works out what each day
-    and the week come to stat by stat with them. Nothing for a points league."""
+def scoring_facts(team: OwnedTeamContext) -> features.DeskFacts:
+    """What of the league's scoring the service prices with: a category league's categories, each rate with its makes
+    and attempts, from which it works out what each day and the week come to stat by stat; and, in a sport whose
+    players take turns, a points league's weights, for what each day holds for each player. Nothing for the others:
+    their boards say what a game of a player's is worth."""
     scoring = resolve_scoring(team.league)
-    return {"categories": fantasy_client.categories_of(scoring)} if scoring.is_categories else {}
+    if scoring.is_categories:
+        return {"categories": fantasy_client.categories_of(scoring)}
+    if not scoring.sport.player_kinds:
+        return {}
+    paid = fantasy_client.scoring_body(scoring)
+    return {"weights": paid["weights"], "position_weights": paid.get("position_weights") or {}}
 
 
 async def _facts(team: OwnedTeamContext, week: Week, ask: WeekDeskBase,
@@ -483,7 +491,7 @@ async def desk(team: OwnedTeamContext, ask: WeekDeskReq) -> WeekDeskResp:
     else:
         facts = (ahead_facts(now=datetime.now(EASTERN), protected=await roster_protection.ids(team.team_id)) if ahead
                  else await _facts(team, week, ask))
-        facts.update(categories_facts(team))
+        facts.update(scoring_facts(team))
     return WeekDeskResp(status=ApiStatus.SUCCESS, message="Week fetched",
                         data=await draw(week, facts, ask, act_of(ask, today), {"team_id": team.team_id}, plan_error))
 
@@ -593,6 +601,8 @@ async def market(team: OwnedTeamContext, ask: WeekDeskMarketReq) -> WeekDeskMark
     found = await with_pool(team, "kept", ask, ask.day)
     if isinstance(found, NoWeek):
         return WeekDeskMarketResp(status=found.status, message=found.message, data=None)
+    if resolve_scoring(team.league).sport.player_kinds:     # he is worth on each day what the desk says
+        found.facts.update(scoring_facts(team))
     return WeekDeskMarketResp(status=ApiStatus.SUCCESS, message=f"{len(found.pool['rows'])} free agents",
                               data=await weigh(found.week, found.facts, found.pool, ask, {"team_id": team.team_id}))
 

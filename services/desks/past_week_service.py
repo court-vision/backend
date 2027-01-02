@@ -444,10 +444,13 @@ def scheduled(payload: Mapping[str, Any], mine: int, facts: SportFacts) -> list[
 
 
 def scheduled_finals(weeks: Iterable[Scheduled], scoring: ResolvedScoring, facts: SportFacts) -> list[PastWeek]:
-    return [PastWeek(
-        matchup_period=w.period, start_date=w.start.isoformat(), end_date=w.end.isoformat(),
-        opponent_team_name=w.opponent_name, days=facts.steps(w.start, w.end) + 1, stored_days=0,
-        final=w.final(scoring)) for w in weeks]
+    def one(w: Scheduled) -> PastWeek:
+        days = facts.steps(w.start, w.end) + 1
+        return PastWeek(
+            matchup_period=w.period, start_date=w.start.isoformat(), end_date=w.end.isoformat(),
+            # ESPN holds the lineups of all its days
+            opponent_team_name=w.opponent_name, days=days, stored_days=days, final=w.final(scoring))
+    return [one(w) for w in weeks]
 
 
 def _full_limit(settings: Mapping[str, Any], facts: SportFacts, days: int) -> Optional[MatchupLimit]:
