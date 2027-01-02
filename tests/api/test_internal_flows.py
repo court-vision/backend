@@ -49,14 +49,15 @@ BEFORE = {"team_id": 21, "good_until": UNTIL}       # what the three carried bef
 SCRATCH = {"player_id": 1641705, "game_date": "2026-12-22", "verdict": "out", "previous_verdict": "available",
            "changed_at": "2026-12-22T22:40:00+00:00"}
 HEARD = {"verdicts": [{"player_id": 1641705, "game_date": "2026-12-22"}], "news": [40]}
-SAVE = {"kind": "team", "team_id": 21, "values": {"lineup_alerts_enabled": True}, "good_until": UNTIL}
+SAVE = {"kind": "team", "team_id": 21, "values": {"lineup_alerts_enabled": True}}
 STEPS = [("pickups/41/write", WRITE), ("pickups/41/cancel", {"team_id": 21}), ("pickups/41/attempt", {}),
          ("lanes/21/write", LANE), ("lanes/21/update", PAUSE), ("lanes/21/decide", {}),
          ("asks/21/write", ASK), ("asks/21/cancel", {"ask_id": 5}), ("asks/21/run", {}),
          ("lanes/21/start", {**LANE, **BEFORE}), ("lanes/21/change", {**PAUSE, **BEFORE}), ("asks/21/store", {**ASK, **BEFORE}),
          ("questions/redact", {}),
          ("checkins/7/run", {"reservation_id": 55}), ("facts", {**HEARD, "schedule_moved": True}),
-         ("timers", {}), ("late-scratches/answer", SCRATCH), ("teams/21/look", HEARD), ("accounts/11/save", SAVE)]
+         ("timers", {}), ("late-scratches/answer", SCRATCH), ("teams/21/look", HEARD),
+         ("accounts/11/write", {**SAVE, "asked_at": UNTIL}), ("accounts/11/save", {**SAVE, "good_until": UNTIL})]
 
 
 @pytest.mark.api
@@ -138,19 +139,21 @@ def test_the_scratch_team_and_account_steps_reach_theirs_and_answer(client, toke
         seen.append((team_id, req.verdicts[0].player_id, req.news))
         return TeamAnswer(did="started a event check-in", due_at=DUE)
 
-    async def save_step(user_id, req):
-        seen.append((user_id, req.kind, req.team_id, req.values))
+    async def save(user_id, req):
+        seen.append((user_id, type(req).__name__, req.kind, req.team_id, req.values))
         return SettingsAnswer(outcome="saved", timed=[Timer(object="Team", key="21", due_at=DUE)])
     monkeypatch.setattr(late_scratch_flow, "answer", answer)
     monkeypatch.setattr(team_flow, "look", look)
-    monkeypatch.setattr(settings_flow, "save_step", save_step)
-    scratch, team, save = (client.post(f"{FLOWS}/{path}", json=body, headers=AUTH) for path, body in STEPS[-3:])
-    assert [r.status_code for r in (scratch, team, save)] == [200] * 3
+    monkeypatch.setattr(settings_flow, "write_step", save)
+    monkeypatch.setattr(settings_flow, "save_step", save)
+    scratch, team, written, saved = (client.post(f"{FLOWS}/{path}", json=body, headers=AUTH) for path, body in STEPS[-4:])
+    assert [r.status_code for r in (scratch, team, written, saved)] == [200] * 4
     assert seen == [(1641705, "out", "2026-12-22T22:40:00+00:00"), (21, 1641705, [40]),
-                    (11, "team", 21, {"lineup_alerts_enabled": True})]
+                    (11, "TakeSettings", "team", 21, {"lineup_alerts_enabled": True}),
+                    (11, "SaveSettings", "team", 21, {"lineup_alerts_enabled": True})]
     assert (scratch.json()["data"]["outcome"], scratch.json()["data"]["applied"]) == ("again", 1)
     assert team.json()["data"]["due_at"].startswith("2026-12-22T22:00:00")
-    assert save.json()["data"]["timed"][0]["key"] == "21"
+    assert written.json()["data"]["timed"][0]["key"] == saved.json()["data"]["timed"][0]["key"] == "21"
 
 
 @pytest.mark.api

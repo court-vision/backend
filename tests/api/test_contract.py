@@ -48,13 +48,13 @@ def test_its_webhooks_are_the_commands_sent(doc):
 def test_every_operation_has_a_name_of_its_own(doc):
     ids = [op["operationId"] for ops in (*doc["paths"].values(), *doc["webhooks"].values()) for op in ops.values()]
     assert sorted(ids) == [
-        "account_save", "answer_late_scratch", "ask_call_off", "ask_cancel", "ask_look", "ask_schedule",
+        "account_save", "account_take", "answer_late_scratch", "ask_call_off", "ask_cancel", "ask_look", "ask_schedule",
         "ask_take", "attempt_pickup", "calendar_look", "cancel_ask", "cancel_pickup", "change_lane",
         "checkin_run", "decide_lanes", "lane_change", "lane_start", "lane_take", "lane_update",
         "league_moved", "league_open", "look_at_team", "pickup_cancel", "pickup_schedule", "pickups_cancel",
         "pickups_take", "read_timers", "redact_old_questions", "run_asks", "run_checkin", "save_settings",
         "start_lane", "store_ask", "take_facts", "team_look", "update_lane", "write_ask", "write_lane",
-        "write_pickup"]
+        "write_pickup", "write_settings"]
 
 
 @pytest.mark.api
