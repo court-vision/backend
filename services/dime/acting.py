@@ -88,6 +88,7 @@ from db.models.ai_conversations import AiProposal
 from db.models.autopilot import AiAsk, AiCheckin, AiDecision, Autopilot, AutopilotAction
 from cv_core import schedule_service
 from services.clients import notifier_client
+from services.clients.flows_client import FlowsUnavailable
 from services.moves import roster_protection, steering, waiting_pickups
 from services.leagues.acquisitions import budget_block, matchup_room, season_room
 from services.moves import autonomy
@@ -110,7 +111,7 @@ R_CREDENTIALS = "credentials"
 # On a sent action: no answer of ESPN's was seen, so ESPN may not have taken it (`_became`)
 R_UNCONFIRMED = "unconfirmed"
 # What the move log holds of a write that may have been made, and why nobody knows
-UNCONFIRMED = {IN_FLIGHT: "the app restarted before ESPN answered", MAY_BE_MADE: "ESPN didn't answer"}
+UNCONFIRMED = {IN_FLIGHT: "the check-in was cut off before ESPN answered", MAY_BE_MADE: "ESPN didn't answer"}
 # The user protected the drop (the roster lock, services/moves/roster_protection.py). Dime can't propose
 # that drop, so one stopped here was proposed before the protection: not Dime's mistake either.
 R_USER_PROTECTED = "user_protected"
@@ -643,6 +644,14 @@ async def settle_cut_off(checkin: AiCheckin) -> None:
                     outcome=verdict.outcome, rule=verdict.rule, audit_id=verdict.audit_id, checkin_id=checkin.id)
 
 
+async def _settle_ours(checkin: AiCheckin) -> None:
+    """`settle_cut_off` by the run that is being cut off. When it can't tell, a next run asks again."""
+    try:
+        await settle_cut_off(checkin)
+    except Exception:
+        log.exception("autopilot_cut_off_unsettled", team_id=checkin.team_id_id, checkin_id=checkin.id)
+
+
 async def commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_id: int,
                  now: Optional[datetime] = None) -> Verdict:
     """What a check-in's change does under the team's levels: a review (nothing sent) unless every
@@ -697,10 +706,15 @@ async def _commit(user_id: int, checkin: AiCheckin, decision_id: int, proposal_i
         except proposals.TakenOver:       # the move is that run's to make, and to record
             log.warning("autopilot_run_taken_over", team_id=team_id, proposal_id=row.id, checkin_id=checkin.id)
             return Verdict(ai, message="This check-in was started again, so nothing was sent")
+        except asyncio.CancelledError:  # the check-in is out of time, or we are stopping, and the move may be on its way
+            await asyncio.shield(_settle_ours(checkin))
+            raise
         except Exception as exc:
             from services.moves.move_door import RosterWriteUnknown
-            # An add ESPN may have made counts as made, here as after a restart
-            named = await _proposal(row.id) if isinstance(exc, RosterWriteUnknown) else None
+            # An add ESPN may have made counts as made, here as after a restart. A pickup Restate may have is looked up
+            # the same way: stored, it is sent, and if not it never will be
+            unknown = isinstance(exc, RosterWriteUnknown) or (isinstance(exc, FlowsUnavailable) and exc.maybe_taken)
+            named = await _proposal(row.id) if unknown else None
             verdict = await _became(named) if named is not None else None
             if verdict is None:
                 outcome, rule, message = _classify(exc)

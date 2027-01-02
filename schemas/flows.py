@@ -59,10 +59,10 @@ type PickupOutcome = Annotated[
                       "gave one."),
     Words({
         "stored": "write: the row is in (this call's, or an earlier run of it)",
-        "duplicate": "write: that player already has a pending pickup on the team",
-        "refused": "write: the player to drop holds an active stream lane",
+        "duplicate": "write: that player already has a pending pickup on the team, so this one is kept as failed",
+        "refused": "write: the player to drop holds an active stream lane, so this one is kept as failed",
         "conflict": "write: the id is another pickup's, or one the table's sequence never handed out",
-        "cancelled": "cancel: it was pending, and now it is off",
+        "cancelled": "cancel: it is off, by this call or an earlier one",
         "not_pending": "cancel: it had already ended",
         "in_progress": "cancel: an attempt has its move out with no answer yet, so it can't be called back",
         "not_found": "cancel, attempt: no such pickup of this team's",
@@ -104,6 +104,22 @@ class SchedulePickup(Message):
     """whether Dime scheduled it"""
     start_over_idle: bool = False
     """whether he starts over a starter with no game when that day's lineup is full"""
+
+
+class TakePickup(Message):
+    """A checked pickup to have stored and made. Its key is the team's id, so what a team asks for goes in order."""
+
+    pickup_id: PickupId
+    """the id it will have, taken from the table's sequence"""
+    pickup: SchedulePickup
+    """what to store"""
+
+
+class CallOffPickup(Message):
+    """Call one of the team's pickups off. Its key is the team's id, so it comes after the pickup itself."""
+
+    pickup_id: PickupId
+    """the pickup"""
 
 
 class CancelPickup(Message):
@@ -668,6 +684,12 @@ class SettingsStepResp(BaseResponse):
 # ------------------------------- commands ------------------------------- #
 # Handlers of the flows service that the backend calls through Restate's ingress (services/clients/flows_client.py).
 
+PICKUP_TAKE = Command("Pickups", "take", TakePickup, PickupAnswer,
+                      "Store one of the team's pickups, however long that takes, and have it made at its time. The key is the "
+                      "team's id.")
+PICKUP_CALL_OFF = Command("Pickups", "cancel", CallOffPickup, PickupAnswer,
+                          "Call one of the team's pickups off and drop its timer. The key is the team's id.")
+# As they were before the two above, for what is on its way while this is deployed. Nothing sends them any more
 PICKUP_SCHEDULE = Command("Pickup", "schedule", SchedulePickup, PickupAnswer,
                           "Store the pickup and time its first attempt.")
 PICKUP_CANCEL = Command("Pickup", "cancel", CancelPickup, PickupAnswer, "Call it off and drop its timer.")
@@ -698,6 +720,6 @@ LEAGUE_MOVED = Command("League", "moved", LeagueMoved, Told,
                        "is the league's id.")
 
 # Every command the backend sends, for the contract.
-COMMANDS: tuple[Command, ...] = (PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE, ASK_SCHEDULE, ASK_CANCEL,
-                                 ASK_LOOK, TEAM_LOOK, CHECKIN_RUN, ACCOUNT_SAVE, CALENDAR_LOOK, LEAGUE_OPEN,
-                                 LEAGUE_MOVED)
+COMMANDS: tuple[Command, ...] = (PICKUP_TAKE, PICKUP_CALL_OFF, PICKUP_SCHEDULE, PICKUP_CANCEL, LANE_START, LANE_CHANGE,
+                                 ASK_SCHEDULE, ASK_CANCEL, ASK_LOOK, TEAM_LOOK, CHECKIN_RUN, ACCOUNT_SAVE, CALENDAR_LOOK,
+                                 LEAGUE_OPEN, LEAGUE_MOVED)
